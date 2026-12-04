@@ -67,9 +67,10 @@ def set_issue_tag(
             if all(getattr(tag, name) == value for name, value in fields.items()):
                 return True
             before, updated_at = _replace_tag(tags, tag, fields)
-        # A rule answer tells whether the event matched a property that some members may not read, and every member
-        # can read the activity log. So the log holds no rule answer, as a change or as the value a correction replaced.
-        if before != after and source != ErrorTrackingIssueTag.Source.RULE:
+        # A tagger answers from event properties that some members may not read, and every member can read the
+        # activity log. So the log holds only the answers of a person, and never a tagger's answer, as a change or as
+        # the value a correction replaced.
+        if before != after and source == ErrorTrackingIssueTag.Source.MANUAL:
             _log_tag_change(issue, answer.set_by, was_impersonated, before, after, strict=True)
         _sync_tag_on_commit(issue, key, answer.value, updated_at)
     return True
@@ -108,8 +109,8 @@ def carry_issue_tags_on_merge(target: ErrorTrackingIssue, source_issue_ids: list
             updated_at = tags.create(team=team, issue=target, key=key, **fields).updated_at
         else:
             before, updated_at = _replace_tag(tags, current, fields)
-        # The activity log holds no rule answer, for the reason in set_issue_tag.
-        if label.source != ErrorTrackingIssueTag.Source.RULE:
+        # The activity log holds only the answers of a person, for the reason in set_issue_tag.
+        if label.source == ErrorTrackingIssueTag.Source.MANUAL:
             after: dict[str, object] = {"key": key, "value": True, "source": label.source}
             # strict=False defers the activity insert and its internal event until the merge releases its row locks.
             _log_tag_change(target, user=None, was_impersonated=False, before=before, after=after, strict=False)
@@ -134,13 +135,13 @@ def _replace_tag(
 ) -> tuple[dict[str, object] | None, datetime]:
     """Overwrite the locked row with `fields`. Return the answer it held, for the activity log, and its new updated_at.
 
-    The answer is None when a rule wrote it, because the activity log holds no rule answer.
+    The answer is None unless a person wrote it, because the activity log holds only the answers of a person.
     """
     # Pods do not share one clock, so a later write can read an earlier time. Each write to the
     # locked row moves updated_at forward, which keeps the ClickHouse versions of a tag in commit order.
     updated_at = max(timezone.now(), tag.updated_at + timedelta(microseconds=1))
     tags.filter(pk=tag.pk).update(**fields, updated_at=updated_at)
-    if tag.source == ErrorTrackingIssueTag.Source.RULE:
+    if tag.source != ErrorTrackingIssueTag.Source.MANUAL:
         return None, updated_at
     return {"key": tag.key, "value": tag.value, "source": tag.source}, updated_at
 
