@@ -625,7 +625,8 @@ def playlist_recordings(
 
 def _require_project(playlist: Playlist, team_id: int) -> None:
     # Item and viewed writes key on the playlist id alone, so a playlist read for another project must not reach them.
-    if playlist.team_id != team_id:
+    # A built-in collection belongs to no project and has no rows to write, so its writes stay the no-ops they were.
+    if not playlist.is_synthetic and playlist.team_id != team_id:
         raise PlaylistNotFoundError(playlist.short_id)
 
 
@@ -711,18 +712,19 @@ def mark_playlist_viewed(
     *, team_id: int, user_id: int, playlist: Playlist, viewed_at: datetime
 ) -> PlaylistFileSystemEntry:
     _require_project(playlist, team_id)
-    # only create if it doesn't exist
-    try:
-        with transaction.atomic():
-            SessionRecordingPlaylistViewed.objects.create(
-                user_id=user_id,
-                playlist_id=playlist.id,
-                team_id=team_id,
-                viewed_at=viewed_at,
-            )
-    except IntegrityError:
-        # that's okay... if the viewed at clashes then we're ok skipping creation
-        pass
+    # A built-in collection has no row for a viewed mark to reference.
+    if not playlist.is_synthetic:
+        try:
+            with transaction.atomic():
+                SessionRecordingPlaylistViewed.objects.create(
+                    user_id=user_id,
+                    playlist_id=playlist.id,
+                    team_id=team_id,
+                    viewed_at=viewed_at,
+                )
+        except IntegrityError:
+            # that's okay... if the viewed at clashes then we're ok skipping creation
+            pass
 
     representation = SessionRecordingPlaylist(
         id=playlist.id,
