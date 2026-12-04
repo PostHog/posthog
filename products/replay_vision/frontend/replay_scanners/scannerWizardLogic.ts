@@ -799,7 +799,9 @@ export const scannerWizardLogic: LogicWrapper<scannerWizardLogicType> = kea<scan
                 // survive the AI draft the same way it survives a fresh start, or a scanner started
                 // from an experiment would end up watching every visitor instead of the participants.
                 // A draft that named an experiment itself is fresher intent, so it wins.
-                const prefillMode = experimentPrefillMode()
+                // The backend decides at draft time whether a scope comes back; reading the page's
+                // own flag instead would drop a scope the two disagree about.
+                const prefillMode = goalDraft.scope ? 'scope' : experimentPrefillMode()
                 const draftedExperiment = draftExperimentScope(goalDraft)
                 // Under the flag the draft names its experiment in `scope`, where the legacy reader
                 // finds nothing. Read as no draft, the prefill's own experiment would keep its name

@@ -758,14 +758,9 @@ class ReplayScannerViewSet(
         except UnknownExperimentVariantError as error:
             raise ValidationError({"query": f"The experiment has no variant named {error.variant!r}."})
         except UnrepresentableChosenScopeError as error:
-            raise ValidationError(
-                {
-                    "query": (
-                        f"{error.experiment_name!r} has too many variants, or a variant name that is too long, "
-                        "for a scanner to watch. Pick the variants to watch and try again."
-                    )
-                }
-            )
+            # The query may carry no experiment at all; a chosen one arrives on its own field.
+            field = "chosen_scope" if body.validated_data.get("chosen_scope") else "query"
+            raise ValidationError({field: f"A scanner cannot watch {error.experiment_name!r}, because {error.reason}."})
         except DraftError as e:
             # The 503 below is deliberately uniform, so the reason only survives here.
             logger.warning(

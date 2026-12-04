@@ -1557,16 +1557,17 @@ class TestFinalizeExperimentsUnderScope:
             "variants_source": "all_at_creation",
         }
 
-    def test_a_variant_the_model_guessed_is_not_a_persons_choice(self):
-        # `user` means someone picked the subset, and the launch receiver never extends such a
-        # list. Labelling the model's guess that way would freeze the scan on one variant forever.
+    def test_a_narrowed_list_is_not_the_full_variant_set(self):
+        # `variants_source` describes the list, which is what the API documents it as: only a list
+        # that was the full set is extended on launch. A guessed subset labelled that way would be
+        # widened past the variants the draft was costed against.
         draft = self._finalize(filter_experiment="AI creation flow", filter_experiment_variant="test")
 
         assert draft.scope == {
             "kind": "experiment",
             "experiment_id": 11,
             "variants": ["test"],
-            "variants_source": "all_at_creation",
+            "variants_source": "user",
         }
 
     def test_a_variant_a_person_pinned_stays_theirs(self):

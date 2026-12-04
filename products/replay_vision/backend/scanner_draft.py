@@ -305,9 +305,12 @@ class UnrepresentableChosenScopeError(Exception):
     this is raised at the call site rather than inside `_drafted_scope`.
     """
 
-    def __init__(self, experiment_name: str) -> None:
+    def __init__(self, experiment_name: str, reason: str) -> None:
         super().__init__(experiment_name)
         self.experiment_name = experiment_name
+        # Which of the guard's rules refused the scope, so the error can name a cause the person
+        # can act on: picking fewer variants does not fix a key the serializer would trim.
+        self.reason = reason
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -858,6 +861,7 @@ def _build_user_content(
     chosen_query: dict[str, Any] | None = None,
     business_context: str = "",
     company: str = "",
+    scope_enabled: bool = False,
 ) -> str:
     # Everything below the goal is third-party-controllable text (visitor URLs, ingestion-derived
     # names, scanner descriptions, Max's memory), so each block goes through the shared fencing.
@@ -966,7 +970,12 @@ def _build_user_content(
                 [f'"{pinned_experiment.name}" -> variants: {", ".join(pinned_experiment.variants)}{picked}'],
                 source=(
                     "the experiment the user picked for this scanner to watch. Copy its name into "
-                    "filter_experiment and draft an experiment scanner about it"
+                    "filter_experiment and draft "
+                    + (
+                        "a scanner about it, in whichever answer format fits the goal"
+                        if scope_enabled
+                        else "an experiment scanner about it"
+                    )
                 ),
             )
         )
@@ -1442,7 +1451,8 @@ def _grounded_targeting(
     the exposure filter refuses a variant the experiment doesn't define — that would take the whole
     scan down, where all variants still answers a wider version of the goal.
     """
-    matched = {e.name: e for e in allowed}.get(experiment_name.strip())
+    # A name is stored verbatim, so an untrimmed key would never match a padded name itself.
+    matched = {e.name.strip(): e for e in allowed}.get(experiment_name.strip())
     if matched is None:
         return None
     variant_key = variant.strip()
@@ -1547,7 +1557,10 @@ def _finalize(
         # exposure out of the query for the scope to carry. Widening here would hand back a draft
         # watching everyone the remaining filters match, so the draft is refused instead.
         if pinned_experiment is not None:
-            raise UnrepresentableChosenScopeError(pinned_experiment.name)
+            chosen = list(pinned_variants or pinned_experiment.variants)
+            raise UnrepresentableChosenScopeError(
+                pinned_experiment.name, _scope_the_api_would_refuse(chosen) or "it cannot be stored as a scope"
+            )
         # The guards below read `targeting` as "an experiment still holds this scan down". A
         # refused scope leaves nothing holding it, so they must not see one.
         targeting = None
@@ -1794,8 +1807,8 @@ def _drafted_targeting(draft: ScannerDraft) -> dict[str, Any] | None:
     return parse_experiment_config(draft.scanner_config).experiment_scope()
 
 
-def _scope_the_api_would_refuse(variants: Sequence[str]) -> bool:
-    """Whether the create API would refuse a scope naming these variants.
+def _scope_the_api_would_refuse(variants: Sequence[str]) -> str | None:
+    """Why the create API would refuse a scope naming these variants, or None when it would not.
 
     Checked before the draft rather than on save, so the wizard never opens on a scanner whose
     save always fails with nothing to say which variant key caused it.
@@ -1804,9 +1817,23 @@ def _scope_the_api_would_refuse(variants: Sequence[str]) -> bool:
     and store it verbatim. The scope serializer trims it, so a key that is only whitespace saves as
     blank and a padded one saves as a key the experiment's flag does not define.
     """
-    if not variants or len(variants) > MAX_SCOPE_VARIANTS:
-        return True
-    return any(len(v) > MAX_VARIANT_KEY_LENGTH or v.strip() != v or not v.strip() for v in variants)
+    if not variants:
+        return "it names no variant to watch"
+    if len(variants) > MAX_SCOPE_VARIANTS:
+        return f"it watches more than {MAX_SCOPE_VARIANTS} variants. Pick the variants to watch and try again"
+    if any(len(v) > MAX_VARIANT_KEY_LENGTH for v in variants):
+        return (
+            f"one of its variant names is longer than {MAX_VARIANT_KEY_LENGTH} characters. "
+            "Rename that variant on the experiment, or pick other variants to watch"
+        )
+    if any(not v.strip() for v in variants):
+        return "one of its variant names is blank. Rename that variant on the experiment"
+    if any(v.strip() != v for v in variants):
+        return (
+            "one of its variant names starts or ends with a space. Rename that variant on the "
+            "experiment, or pick other variants to watch"
+        )
+    return None
 
 
 def _drafted_scope(
@@ -1819,9 +1846,10 @@ def _drafted_scope(
 
     `variants` is always explicit, because the API refuses a scope that names none.
 
-    `someone_picked` says a person chose the variants, which is the only thing `user` means: the
-    launch receiver never extends such a list. A variant the model guessed is not a person's
-    choice, so it stays `all_at_creation` and the receiver may add variants the experiment gains.
+    `variants_source` describes the list, not who chose it: `all_at_creation` means the list was the
+    experiment's full variant set, which is the only thing the launch receiver extends. A narrowed
+    list is `user` whether a person or the model narrowed it, because extending it would widen the
+    scan past what the draft was costed against.
     """
     if targeting is None:
         return None
@@ -1830,18 +1858,21 @@ def _drafted_scope(
     # The flag's JSONB does not make variant keys unique, and the API refuses a repeat, so a
     # duplicate is dropped rather than widening the scan. `picked` is already unique.
     variants = picked or list(dict.fromkeys(every_variant))
-    if _scope_the_api_would_refuse(variants):
+    refusal = _scope_the_api_would_refuse(variants)
+    if refusal is not None:
         logger.warning(
             "replay_vision.scanner_draft.scope_refused",
             experiment_id=targeting["experiment_id"],
             variant_count=len(variants),
             longest_variant_key=max((len(v) for v in variants), default=0),
+            reason=refusal,
         )
         return None
+    narrowed = someone_picked or bool(picked) and len(variants) < len(set(every_variant))
     settings = ExperimentScopeSettings(
         experiment_id=targeting["experiment_id"],
         variants=variants,
-        variants_source=(VariantsSource.USER if someone_picked else VariantsSource.ALL_AT_CREATION).value,
+        variants_source=(VariantsSource.USER if narrowed else VariantsSource.ALL_AT_CREATION).value,
     )
     return ExperimentScope(settings).as_stored()
 
@@ -2015,6 +2046,7 @@ def draft_scanner_from_goal(
     # unmeasured event, not a dead one, so it stays available.
     dead_events = {c.name for c in measured if c.sessions == 0}
     candidates = [c for c in measured if c.sessions != 0]
+    scope_enabled = scope_api_enabled(team, user)
     user_content = _build_user_content(
         goal,
         candidates,
@@ -2029,8 +2061,8 @@ def draft_scanner_from_goal(
         chosen_query=chosen_query,
         business_context=_business_context(team, user) if include_business_context else "",
         company=company,
+        scope_enabled=scope_enabled,
     )
-    scope_enabled = scope_api_enabled(team, user)
     parsed = _generate(
         user_content=user_content,
         team_id=team.id,
