@@ -94,18 +94,21 @@ class TestScannerScoutCreate(_VisionAPITestCase):
         assert second.status_code == 400, second.json()
         assert second.json()["attr"] == "variant_analysis"
 
-    def test_deleting_the_scanner_retires_its_scout(self) -> None:
-        created = self.client.post(self._scouts_url(str(self.scanner.id)), data=self._payload(), format="json")
-        assert created.status_code == 201, created.json()
+    def test_deleting_the_scanner_retires_its_scout_and_no_other(self) -> None:
+        other = self._create_scanner(name="other")
+        for scanner, name in ((self.scanner, "signals-scout-deleted"), (other, "signals-scout-kept")):
+            created = self.client.post(self._scouts_url(str(scanner.id)), data=self._payload(name=name), format="json")
+            assert created.status_code == 201, created.json()
 
         deleted = self.client.delete(f"{self.scanners_url}{self.scanner.id}/")
 
         assert deleted.status_code == 204
         with team_scope(self.team.id):
-            assert not SignalScoutConfig.objects.filter(source_id=str(self.scanner.id)).exists()
-            assert not LLMSkill.objects.filter(
-                team=self.team, name="signals-scout-daily-digest", deleted=False
-            ).exists()
+            assert list(SignalScoutConfig.objects.values_list("skill_name", flat=True)) == ["signals-scout-kept"]
+            live = set(LLMSkill.objects.filter(team=self.team, deleted=False).values_list("name", flat=True))
+            assert "signals-scout-kept" in live
+            assert "signals-scout-deleted" not in live
+            assert LLMSkill.objects.filter(team=self.team, name="signals-scout-deleted", deleted=True).exists()
 
     @parameterized.expand([("create",), ("templates",)])
     def test_an_inline_scanner_cannot_get_a_scout(self, endpoint: str) -> None:
