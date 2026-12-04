@@ -69,6 +69,9 @@ class DiscourseEndpointConfig:
     extra_params: dict[str, Any] = field(default_factory=dict)
     # Set on endpoints that are fetched once per row of a parent endpoint.
     fanout: Optional[DependentEndpointConfig] = None
+    # Save the parent page in the fan-out checkpoint, so a checkpoint holds only the parents of the
+    # last two pages instead of every finished parent.
+    resume_parent_pagination: bool = False
 
 
 # Members are addressed by group name, and Discourse restricts group names to word characters,
@@ -251,6 +254,7 @@ DISCOURSE_ENDPOINTS: dict[str, DiscourseEndpointConfig] = {
         paginated=False,
         partition_key="granted_at",
         fanout=USER_BADGES_FANOUT,
+        resume_parent_pagination=True,
     ),
     "tag_groups": DiscourseEndpointConfig(
         name="tag_groups",

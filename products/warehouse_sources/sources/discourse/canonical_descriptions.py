@@ -217,7 +217,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "user_badges": {
-        "description": "One row per badge granted to a member, with when it was granted. Join badge_id to the badges table for the badge's name and type.",
+        "description": "One row per badge grant. A badge that can be granted more than once has one row per grant. Join badge_id to the badges table for the badge's name and type. The post a badge was granted for is not synced.",
         "docs_url": "https://docs.discourse.org/#tag/Badges/operation/listUserBadges",
         "columns": {
             "id": "Unique identifier for the badge grant.",
@@ -227,9 +227,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "granted_at": "When the badge was granted.",
             "granted_by_id": "id of the user who granted the badge. The system user for automatic grants.",
             "grouping_position": "Display order of the badge's grouping on the user's badge page.",
-            "post_number": "Position within its topic of the post the badge was granted for, if any.",
-            "topic_id": "id of the topic that holds the post the badge was granted for, if any.",
-            "is_favorite": "Whether the user has marked the badge as a favourite on their profile.",
+            "is_favorite": "Whether the user has marked the badge as a favourite on their profile. Null when Discourse does not say.",
         },
     },
     "tag_groups": {
@@ -238,8 +236,8 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "columns": {
             "id": "Unique identifier for the tag group.",
             "name": "Display name of the tag group.",
-            "tags": "Tags in the group, each with its id, name and slug.",
-            "parent_tag": "The tag that must be on a topic before tags from this group can be added, if one is set.",
+            "tags": "List of the tags in the group, each with its id, name and slug. Tag synonyms are not included.",
+            "parent_tag": "List that holds the tag a topic must have before tags from this group can be added. Empty when no parent tag is set.",
             "one_per_topic": "Whether a topic can carry only one tag from this group.",
             "permissions": "Map of user group id to permission type (1 full, 3 see only). Group 0 means everyone.",
         },

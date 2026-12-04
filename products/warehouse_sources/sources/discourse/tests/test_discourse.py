@@ -305,13 +305,14 @@ class TestUserActions:
 
 
 class TestUserBadges:
-    def test_tags_grants_with_their_user_drops_topic_titles_and_skips_unreadable_users(self) -> None:
-        grant = {"id": 501, "badge_id": 3, "granted_at": "2026-01-02T00:00:00.000Z", "topic_id": 9}
+    def test_tags_grants_with_their_user_drops_the_post_and_skips_unreadable_users(self) -> None:
+        grant = {"id": 501, "badge_id": 3, "granted_at": "2026-01-02T00:00:00.000Z"}
+        post = {"topic_id": 9, "topic_title": "Private message title", "post_number": 2}
         result = _driver().run(
             "user_badges",
             [
                 ScriptedResponse(json=[{"id": 7, "username": "alice"}, {"id": 8, "username": "gone"}]),
-                ScriptedResponse(json={"user_badges": [{**grant, "topic_title": "Private message title"}]}),
+                ScriptedResponse(json={"user_badges": [{**grant, **post}]}),
                 ScriptedResponse(status=404, json={"errors": ["nope"]}),
                 ScriptedResponse(json=[]),
             ],
@@ -324,6 +325,21 @@ class TestUserBadges:
             "/user-badges/gone.json",
             "/admin/users.json",
         ]
+
+    def test_resumes_the_member_listing_at_the_saved_page(self) -> None:
+        state = {"parent": {"page": 3}, "completed": [], "current": None, "child_state": None}
+        result = _driver().run(
+            "user_badges",
+            [
+                ScriptedResponse(json=[{"id": 7, "username": "alice"}]),
+                ScriptedResponse(json={"user_badges": []}),
+                ScriptedResponse(json=[]),
+            ],
+            resume_state=DiscourseResumeConfig(fanout_state=state),
+        )
+        assert result.raised is None
+        assert result.paths[0] == "/admin/users.json"
+        assert result.requests[0].param("page") == "3"
 
 
 class TestTagGroups:
