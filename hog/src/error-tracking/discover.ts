@@ -245,12 +245,15 @@ export async function discover(
         const { path, isFile, files, bundles } = listed[index]!
         if (isFile) {
             const kind = detect(path, false, root.kind, answers)
-            // Bundler plugins pass every chunk they wrote as a path, and some chunks have no map.
-            if (!kind && (root.kind === undefined || root.kind === 'js') && hasBundleName(path, JS_EXTENSIONS)) {
-                skipped.push({ path: relative(cwd, path) || path, reason: 'hog found no sourcemap for it' })
-                continue
-            }
             if (!kind) {
+                if (
+                    (root.kind === undefined || root.kind === 'js') &&
+                    hasBundleName(path, JS_EXTENSIONS) &&
+                    answers.missingSourcemap.has(path)
+                ) {
+                    skipped.push({ path: relative(cwd, path) || path, reason: 'hog found no sourcemap for it' })
+                    continue
+                }
                 throw new HogError(
                     'unknown_artifact',
                     root.kind

@@ -298,6 +298,28 @@ describe('hog error-tracking upload', () => {
 
     const MAP = JSON.stringify({ version: 3, sources: ['a.ts'], names: [], mappings: 'AAAA' })
     const DEBUG_ID = '11111111-2222-4333-8444-555555555555'
+
+    test.each([
+        ['invalid UTF-8', Buffer.from([0xff])],
+        ['an invalid sourcemap URL', 'b();\n//# sourceMappingURL=%FF.map\n'],
+    ] as const)('upload fails when an explicit bundle contains %s', async (_name, source) => {
+        const folder = project({
+            'a.js': `a();\n//# debugId=${DEBUG_ID}\n//# sourceMappingURL=a.js.map\n`,
+            'a.js.map': MAP,
+            'b.js.map': MAP,
+        })
+        writeFileSync(join(folder, 'b.js'), source)
+
+        const result = await runHog(['et', 'upload', '-', '--kind', 'js', '--dry-run'], {
+            cwd: folder,
+            useDisk: true,
+            stdin: 'a.js\nb.js\n',
+        })
+
+        expect(result.exitCode).toBe(EXIT_FAILURE)
+        expect(result.error()).toMatchObject({ message: expect.stringContaining('b.js') })
+    })
+
     test.each([
         [
             'a reference to a JSON file that is not a sourcemap',
