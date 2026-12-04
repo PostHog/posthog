@@ -1,3 +1,4 @@
+// @hierarchy batcher-machine
 //! Packs ready key runs into requests near a target size, one request per
 //! free worker slot.
 //!

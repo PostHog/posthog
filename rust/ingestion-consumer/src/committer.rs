@@ -1,3 +1,4 @@
+// @hierarchy settlement
 //! librdkafka reports the result of a manual commit only when the commit is
 //! synchronous, and it does not retry a rejected one. So every commit here is
 //! synchronous, and a rejected offset goes out again in the next round.

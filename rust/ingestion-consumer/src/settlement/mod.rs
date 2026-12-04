@@ -1,3 +1,4 @@
+// @hierarchy settlement
 //! When accepted offsets reach the ledger and the commit pacer: per group.
 
 mod budget;

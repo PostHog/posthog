@@ -1,3 +1,4 @@
+// @hierarchy workers
 //! Deterministic aperture: weighted ring-slice candidate selection.
 //!
 //! Every consumer sorts the workers into the same ring, takes an arc

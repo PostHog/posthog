@@ -1,3 +1,4 @@
+// @hierarchy batcher-api
 //! The worker batcher: the dispatch orchestration behind one boundary.
 //!
 //! The consumer loop submits one [`Accumulator`] per poll, in poll order, and

@@ -1,3 +1,4 @@
+// @hierarchy config
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::time::{Duration, Instant};
 

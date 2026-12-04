@@ -1,3 +1,4 @@
+// @hierarchy polling
 //! How the consumer loop turns what it receives into what it does next. The
 //! consumer owns the Kafka client and the batcher outputs, hands each event to
 //! the polling strategy, and carries out the [`Step`]s the strategy returns.

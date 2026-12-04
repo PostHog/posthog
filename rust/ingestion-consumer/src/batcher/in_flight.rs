@@ -1,3 +1,4 @@
+// @hierarchy batcher-machine
 //! Remembers what each in-flight request carried, because a response names
 //! its request only by id.
 

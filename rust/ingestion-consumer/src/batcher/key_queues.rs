@@ -1,3 +1,4 @@
+// @hierarchy batcher-queues
 //! Per-key message queues that keep per-key order: a key has at most one run
 //! out, and its later messages wait until that run settles.
 

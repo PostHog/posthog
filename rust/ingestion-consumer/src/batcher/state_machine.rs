@@ -1,3 +1,4 @@
+// @hierarchy batcher-machine
 //! Decides which key runs go to which worker, and when. The batcher task
 //! feeds it polls, worker responses, retry wakeups, revokes and shutdown,
 //! and performs the [`Effects`] each action returns. The state machine does

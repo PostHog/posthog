@@ -1,3 +1,4 @@
+// @hierarchy batcher-queues
 //! A request on the wire: claimed key runs of one class.
 
 use std::time::Instant;

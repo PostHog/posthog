@@ -1,3 +1,4 @@
+// @hierarchy vocabulary
 //! In-memory event recorder powering the real-time debug API (consumed by the
 //! ingestion control plane UI).
 //!
