@@ -393,6 +393,15 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
                 throw error
             }
         })
+        // A slow release lets the replay claim first unless the batch waits for the release before it fails.
+        const redis = consumer['hogMasker']['redis']
+        const usePipeline = redis.usePipeline.bind(redis)
+        jest.spyOn(redis, 'usePipeline').mockImplementation(async (options, callback) => {
+            if (options.name === 'masker-release') {
+                await new Promise((resolve) => setTimeout(resolve, 200))
+            }
+            return await usePipeline(options, callback)
+        })
         const events = eventsOfDistinctPeople(1)
 
         const batch = await queueBatch(consumer, events)

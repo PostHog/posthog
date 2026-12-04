@@ -37,8 +37,6 @@ export async function queueRetryingRefusals(
 ): Promise<EnqueueFailure | null> {
     const deadline = performance.now() + options.budgetMs
     const chunks = chunk(invocations, options.chunkSize).map((runs) => ({ runs, mayHaveWritten: false }))
-    const wake = new AbortController()
-    const backoffEnds = AbortSignal.any([options.fence, wake.signal])
     let failure: EnqueueFailure | null = null
     let settleFailure: (failure: EnqueueFailure) => void = () => {}
     const failed = new Promise<EnqueueFailure>((resolve) => {
@@ -50,7 +48,6 @@ export async function queueRetryingRefusals(
             return
         }
         failure = { error, mayBeQueued: chunks.flatMap((c) => (c.mayHaveWritten ? c.runs : [])) }
-        wake.abort()
         options.onFailure(error)
         settleFailure(failure)
     }
@@ -75,7 +72,7 @@ export async function queueRetryingRefusals(
                 if (!mayRetryAfter(delayMs)) {
                     return fail(error)
                 }
-                await sleep(delayMs, undefined, { signal: backoffEnds }).catch(() => {})
+                await sleep(delayMs)
                 if (!mayRetryAfter(0)) {
                     return fail(error)
                 }
