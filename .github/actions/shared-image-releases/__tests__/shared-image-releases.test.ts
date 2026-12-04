@@ -72,7 +72,10 @@ describe('shared-image publication bindings and fingerprints', () => {
     const budgetInput = 'shared-image-budgets'
     const budget = publish?.with?.[budgetInput]
     if (publish === undefined || typeof budget !== 'string') throw new Error(`Missing ${budgetInput} in shared_image_channels`)
-    const {fetchMs, comparisonMs, registryMs, copySeconds, readbackSeconds, channelMs, totalMs} = JSON.parse(budget) as Record<string, number>
+    const {fetchMs, comparisonMs, registryMs, copySeconds, readbackSeconds, concurrency, channelMs, totalMs} = JSON.parse(budget) as Record<string, number>
+    if (!Number.isSafeInteger(concurrency) || concurrency <= 0) {
+      throw new Error(`In ${workflowPath} ${budgetInput} concurrency ${concurrency} must be a positive integer: set concurrency to a positive integer in shared_image_channels`)
+    }
     const channelRegistryMs = channelRegistryBudgetMs({registryMs, copySeconds, readbackSeconds})
     if (!(channelRegistryMs <= channelMs)) {
       throw new Error(`Channel registry work (assuming one inventory page, with copy attempts ${copyAttemptSeconds(copySeconds).join('/')}s) can take ${channelRegistryMs} ms, ` +
