@@ -20,6 +20,7 @@ from posthog.schema import (
     BreakdownItem,
     BreakdownType,
     CachedTrendsQueryResponse,
+    CacheMissResponse,
     ChartDisplayType,
     Compare,
     CompareFilter,
@@ -237,6 +238,19 @@ def _event_count_query_builder(runner: "TrendsQueryRunner", series: SeriesWithEx
 
 series_values_cache_variant: ContextVar[str] = ContextVar("series_values_cache_variant", default="")
 
+SERIES_VALUES_OUTCOME_PROPERTY = "series_values_outcome"
+
+
+@frozen(frozen=False)
+class SeriesValuesProvenance:
+    outcome: Callable[[], str]
+    cached_outcome: str | None = None
+
+
+series_values_provenance: ContextVar[SeriesValuesProvenance | None] = ContextVar(
+    "series_values_provenance", default=None
+)
+
 
 class TrendsQueryRunner(AnalyticsQueryRunner[TrendsQueryResponse]):
     query: TrendsQuery
@@ -314,6 +328,22 @@ class TrendsQueryRunner(AnalyticsQueryRunner[TrendsQueryResponse]):
 
     def get_cache_key_variant(self) -> str:
         return super().get_cache_key_variant() + series_values_cache_variant.get()
+
+    def _computed_run_event_properties(self) -> dict[str, Any]:
+        properties = super()._computed_run_event_properties()
+        provenance = series_values_provenance.get()
+        if provenance is None:
+            return properties
+        return {**properties, SERIES_VALUES_OUTCOME_PROPERTY: provenance.outcome()}
+
+    def handle_cache_and_async_logic(
+        self, *args: Any, **kwargs: Any
+    ) -> Optional[CachedTrendsQueryResponse | CacheMissResponse]:
+        response = super().handle_cache_and_async_logic(*args, **kwargs)
+        provenance = series_values_provenance.get()
+        if provenance is not None:
+            provenance.cached_outcome = (self._cached_computed_run or {}).get(SERIES_VALUES_OUTCOME_PROPERTY)
+        return response
 
     def single_flight_variant(self) -> str:
         # A caller can pass its own execution time, which does not reach the cache key.
