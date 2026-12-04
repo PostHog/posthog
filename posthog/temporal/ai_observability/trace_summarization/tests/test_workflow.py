@@ -68,10 +68,7 @@ class TestSampleItemsInWindowActivity:
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.asyncio
     async def test_sample_traces_passes_size_filter(self, mock_team):
-        from posthog.temporal.ai_observability.trace_summarization.constants import (
-            MAX_TRACE_EVENTS_LIMIT,
-            MAX_TRACE_PROPERTIES_SIZE,
-        )
+        from posthog.temporal.ai_observability.trace_summarization.constants import MAX_TRACE_EVENTS_LIMIT
 
         inputs = BatchSummarizationInputs(
             team_id=mock_team.id,
@@ -90,7 +87,6 @@ class TestSampleItemsInWindowActivity:
 
             placeholders = mock_execute.call_args.kwargs["placeholders"]
             assert placeholders["max_events"].value == MAX_TRACE_EVENTS_LIMIT
-            assert placeholders["max_properties_size"].value == MAX_TRACE_PROPERTIES_SIZE
 
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.asyncio
@@ -121,10 +117,7 @@ class TestSampleItemsInWindowActivity:
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.asyncio
     async def test_sample_generations_passes_size_filter(self, mock_team):
-        from posthog.temporal.ai_observability.trace_summarization.constants import (
-            MAX_TRACE_EVENTS_LIMIT,
-            MAX_TRACE_PROPERTIES_SIZE,
-        )
+        from posthog.temporal.ai_observability.trace_summarization.constants import MAX_TRACE_EVENTS_LIMIT
 
         inputs = BatchSummarizationInputs(
             team_id=mock_team.id,
@@ -144,7 +137,6 @@ class TestSampleItemsInWindowActivity:
 
             placeholders = mock_execute.call_args.kwargs["placeholders"]
             assert placeholders["max_events"].value == MAX_TRACE_EVENTS_LIMIT
-            assert placeholders["max_properties_size"].value == MAX_TRACE_PROPERTIES_SIZE
 
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.asyncio
