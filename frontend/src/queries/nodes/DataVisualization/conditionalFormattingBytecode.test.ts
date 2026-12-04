@@ -1,0 +1,403 @@
+import { execHog } from 'lib/hog'
+
+import { ConditionalFormattingRule } from '~/queries/schema/schema-general'
+
+import {
+    FORMATTING_FUNCTIONS,
+    formattingRuleBytecode,
+    rebuildFormattingBytecode,
+} from './conditionalFormattingBytecode'
+import { FORMATTING_TEMPLATES } from './types'
+
+// Compiled from the Hog in each name with posthog.hogql.compiler.bytecode.create_bytecode.
+const CUSTOM_PROGRAMS: [string, unknown[], { value: unknown; input: unknown }, unknown][] = [
+    ["value like '%ok%'", ['_H', 1, 32, '%ok%', 32, 'value', 1, 1, 17, 38], { value: 'is ok', input: '' }, true],
+    [
+        'position(value, input) > 0',
+        ['_H', 1, 33, 0, 32, 'value', 1, 1, 32, 'input', 1, 1, 2, 'position', 2, 13, 38],
+        { value: 'abc', input: 'b' },
+        true,
+    ],
+    [
+        'value >= 1.5 and value < 3',
+        ['_H', 1, 34, 1.5, 32, 'value', 1, 1, 14, 33, 3, 32, 'value', 1, 1, 15, 3, 2, 38],
+        { value: 3, input: '' },
+        false,
+    ],
+    [
+        'match(value, input)',
+        ['_H', 1, 32, 'value', 1, 1, 32, 'input', 1, 1, 2, 'match', 2, 38],
+        { value: 'a1', input: '^a\\d$' },
+        true,
+    ],
+    [
+        "toFloat(splitByString('/', value)[1]) >= toFloat(input)",
+        [
+            '_H',
+            1,
+            32,
+            'input',
+            1,
+            1,
+            2,
+            'toFloat',
+            1,
+            32,
+            '/',
+            32,
+            'value',
+            1,
+            1,
+            2,
+            'splitByString',
+            2,
+            33,
+            1,
+            45,
+            2,
+            'toFloat',
+            1,
+            14,
+            38,
+        ],
+        { value: '7/10', input: '5' },
+        true,
+    ],
+    [
+        "let s := toString(value); if (position(s, 'x') == 0) { return false }; return toFloat(replaceAll(s, ',', '')) <= toFloat(input)",
+        [
+            '_H',
+            1,
+            32,
+            'value',
+            1,
+            1,
+            2,
+            'toString',
+            1,
+            33,
+            0,
+            36,
+            0,
+            32,
+            'x',
+            2,
+            'position',
+            2,
+            11,
+            40,
+            2,
+            30,
+            38,
+            32,
+            'input',
+            1,
+            1,
+            2,
+            'toFloat',
+            1,
+            36,
+            0,
+            32,
+            ',',
+            32,
+            '',
+            2,
+            'replaceAll',
+            3,
+            2,
+            'toFloat',
+            1,
+            16,
+            38,
+            35,
+        ],
+        { value: '1,000', input: '2000' },
+        false,
+    ],
+    [
+        'if (value > 10) { return true } else { return value == input }',
+        ['_H', 1, 33, 10, 32, 'value', 1, 1, 13, 40, 4, 29, 38, 39, 10, 32, 'input', 1, 1, 32, 'value', 1, 1, 11, 38],
+        { value: 4, input: 4 },
+        true,
+    ],
+    [
+        "lower(value) in ('a', 'b')",
+        ['_H', 1, 32, 'a', 32, 'b', 44, 2, 32, 'value', 1, 1, 2, 'lower', 1, 21, 38],
+        { value: 'B', input: '' },
+        true,
+    ],
+]
+
+const REJECTED_PROGRAMS: [string, unknown][] = [
+    ['while loop', ['_H', 1, 33, 0, 33, 3, 36, 0, 15, 40, 9, 33, 1, 36, 0, 6, 37, 0, 39, -16, 29, 38, 35]],
+    ['function and closure', ['_H', 1, 52, 'f', 0, 0, 2, 29, 38, 53, 0, 36, 0, 54, 0, 38, 35]],
+    ['nullish jump', ['_H', 1, 32, 'value', 1, 1, 47, 5, 35, 32, 'input', 1, 1, 38]],
+    ['backward jump', ['_H', 1, 29, 39, -3]],
+    ['backward jump that keeps the stack balanced', ['_H', 1, 29, 35, 39, -4]],
+    ['backward jump through a huge offset', ['_H', 1, 29, 39, -Number.MAX_SAFE_INTEGER]],
+    ['jump into an operand', ['_H', 1, 39, 1, 32, 'value', 1, 1, 38]],
+    ['jump between a global name and its read', ['_H', 1, 32, 'event', 39, 2, 32, 'value', 1, 1, 38]],
+    ['jump past the end', ['_H', 1, 39, 5, 29, 38]],
+    ['fractional jump', ['_H', 1, 29, 40, 0.5, 29, 38]],
+    ['jump offset as a string', ['_H', 1, 29, 40, '1', 29, 38]],
+    ['branches that disagree on stack depth', ['_H', 1, 29, 40, 1, 29, 29, 38]],
+    ['another global', ['_H', 1, 32, 'event', 1, 1, 38]],
+    ['a global chain', ['_H', 1, 32, 'constructor', 32, 'value', 1, 2, 38]],
+    ['a property by name', ['_H', 1, 32, 'value', 1, 1, 32, 'constructor', 45, 38]],
+    ['a function not on the list', ['_H', 1, 32, 'value', 1, 1, 2, 'print', 1, 38]],
+    ['import', ['_H', 1, 32, 'x', 2, 'import', 1, 38]],
+    ['an inherited name', ['_H', 1, 32, 'value', 1, 1, 2, '__proto__', 1, 38]],
+    ['too many arguments', ['_H', 1, 29, 29, 2, 'lower', 2, 38]],
+    ['a local below the stack', ['_H', 1, 36, 0, 38]],
+    ['setting a local', ['_H', 1, 29, 29, 37, 0, 38]],
+    ['a dict', ['_H', 1, 29, 29, 42, 1, 38]],
+    ['stack underflow', ['_H', 1, 29, 11, 38]],
+    ['return on an empty stack', ['_H', 1, 38]],
+    ['and of nothing', ['_H', 1, 3, 0, 38]],
+    ['unknown opcode', ['_H', 1, 999]],
+    ['NaN', ['_H', 1, 34, NaN, 38]],
+    ['infinity', ['_H', 1, 34, Infinity, 38]],
+    ['a long string', ['_H', 1, 32, 'x'.repeat(1001), 38]],
+    ['truncated operand', ['_H', 1, 32]],
+    ['an empty program', ['_H', 1]],
+    ['version 0', ['_h', 29, 38]],
+    ['no version', ['_H', 32, 'input', 1, 1, 38]],
+    ['an oversized program', ['_H', 1, ...Array(256).fill([29, 35]).flat(), 29, 38]],
+    ['VM state', { bytecodes: { root: { bytecode: ['_H', 1, 29, 38] } }, stack: [], callStack: [], ip: 0 }],
+    ['array-like object', { 0: '_H', 1: 1, 2: 29, 3: 38, length: 4 }],
+    ['a string', '["_H", 1, 29, 38]'],
+]
+
+const ALLOWED_OPS = new Set([
+    'GET_GLOBAL',
+    'CALL_GLOBAL',
+    'AND',
+    'OR',
+    'NOT',
+    'PLUS',
+    'MINUS',
+    'MULTIPLY',
+    'DIVIDE',
+    'MOD',
+    'EQ',
+    'NOT_EQ',
+    'GT',
+    'GT_EQ',
+    'LT',
+    'LT_EQ',
+    'LIKE',
+    'ILIKE',
+    'NOT_LIKE',
+    'NOT_ILIKE',
+    'IN',
+    'NOT_IN',
+    'REGEX',
+    'NOT_REGEX',
+    'IREGEX',
+    'NOT_IREGEX',
+    'TRUE',
+    'FALSE',
+    'NULL',
+    'STRING',
+    'INTEGER',
+    'FLOAT',
+    'POP',
+    'GET_LOCAL',
+    'RETURN',
+    'JUMP',
+    'JUMP_IF_FALSE',
+    'ARRAY',
+    'TUPLE',
+    'GET_PROPERTY',
+    'GET_PROPERTY_NULLISH',
+])
+const ALLOWED_FUNCTIONS = new Set([
+    'match',
+    'like',
+    'ilike',
+    'position',
+    'replaceAll',
+    'splitByString',
+    'startsWith',
+    'length',
+    'lower',
+    'upper',
+    'trim',
+    'toString',
+    'toInt',
+    'toFloat',
+    'round',
+    'floor',
+    'empty',
+    'notEmpty',
+    'isNull',
+    'ifNull',
+])
+const FUZZ_TOKENS: unknown[] = [
+    ...Array.from({ length: 60 }, (_, op) => op),
+    -1,
+    -16,
+    0.5,
+    100,
+    2 ** 40,
+    NaN,
+    '',
+    'x',
+    'value',
+    'input',
+    'event',
+    'constructor',
+    '__proto__',
+    'import',
+    'print',
+    'f',
+    ...ALLOWED_FUNCTIONS,
+    null,
+    true,
+    [],
+    {},
+]
+
+function seededRandom(seed: number): () => number {
+    return () => {
+        seed = (seed + 0x6d2b79f5) | 0
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+}
+
+function rule(templateId: string, bytecode: unknown): ConditionalFormattingRule {
+    return {
+        id: 'rule',
+        templateId,
+        columnName: 'value',
+        input: '1',
+        color: '#FFADAD',
+        bytecode,
+    } as ConditionalFormattingRule
+}
+
+function run(bytecode: unknown[], value: unknown, input: unknown): ReturnType<typeof execHog> {
+    return execHog(bytecode, {
+        globals: { value, input },
+        functions: FORMATTING_FUNCTIONS,
+        maxAsyncSteps: 0,
+        timeout: 10_000,
+        telemetry: true,
+    })
+}
+
+describe('conditional formatting bytecode', () => {
+    it.each(
+        FORMATTING_TEMPLATES.flatMap((t) => [undefined, null, [], [...t.bytecode]].map((stored) => [t.id, stored]))
+    )('runs the %s template when the rule stores %j', (templateId, stored) => {
+        const template = FORMATTING_TEMPLATES.find((t) => t.id === templateId)
+        expect(formattingRuleBytecode(rule(templateId as string, stored))).toBe(template?.bytecode)
+    })
+
+    it.each([
+        ['equals', [false, true, false]],
+        ['not_equals', [true, false, true]],
+        ['greater_than', [false, false, true]],
+        ['greater_than_equal', [false, true, true]],
+        ['less_than', [true, false, false]],
+        ['less_than_equal', [true, true, false]],
+        ['is_null', [false, false, false]],
+        ['is_not_null', [true, true, true]],
+    ])('the %s template bytecode does what its Hog says for 0, 1 and 2 against 1', (templateId, expected) => {
+        const template = FORMATTING_TEMPLATES.find((t) => t.id === templateId)
+        expect([0, 1, 2].map((value) => run(template?.bytecode ?? [], value, 1).result)).toEqual(expected)
+        if (templateId === 'is_null' || templateId === 'is_not_null') {
+            expect(run(template?.bytecode ?? [], null, 1).result).toBe(templateId === 'is_null')
+        }
+    })
+
+    it.each(CUSTOM_PROGRAMS)('keeps the custom program %s working', (_name, bytecode, globals, expected) => {
+        const rebuilt = formattingRuleBytecode(rule('equals', bytecode))
+        expect(rebuilt).toEqual(bytecode)
+        expect(rebuilt).not.toBe(bytecode)
+        const outcome = run(rebuilt as unknown[], globals.value, globals.input)
+        expect({ result: outcome.result, error: outcome.error }).toEqual({ result: expected, error: undefined })
+    })
+
+    it('stops a rule whose replaceAll would grow the text past the limit', () => {
+        // return length(replaceAll(value, '', input)) > 0
+        const bytecode = [
+            '_H',
+            1,
+            33,
+            0,
+            32,
+            'value',
+            1,
+            1,
+            32,
+            '',
+            32,
+            'input',
+            1,
+            1,
+            2,
+            'replaceAll',
+            3,
+            2,
+            'length',
+            1,
+            13,
+            38,
+        ]
+        const rebuilt = formattingRuleBytecode(rule('equals', bytecode)) as unknown[]
+        expect(run(rebuilt, 'a'.repeat(100), 'x').result).toBe(true)
+        expect(run(rebuilt, 'a'.repeat(1000), 'x'.repeat(20)).error).toBeTruthy()
+    })
+
+    it.each(REJECTED_PROGRAMS)('refuses %s', (_name, bytecode) => {
+        expect(rebuildFormattingBytecode(bytecode)).toBeNull()
+        expect(formattingRuleBytecode(rule('equals', bytecode))).toBeNull()
+        expect(formattingRuleBytecode(rule('not_a_template', bytecode))).toBeNull()
+    })
+
+    it('never lets a random or mutated program run anything off the list', () => {
+        const random = seededRandom(20261203)
+        const pick = <T>(items: T[]): T => items[Math.floor(random() * items.length)]
+        const seeds = CUSTOM_PROGRAMS.map(([, bytecode]) => bytecode)
+        let accepted = 0
+        for (let i = 0; i < 20_000; i++) {
+            let program: unknown[]
+            if (i % 2 === 0) {
+                program = ['_H', 1, ...Array.from({ length: 1 + Math.floor(random() * 12) }, () => pick(FUZZ_TOKENS))]
+            } else {
+                program = [...pick(seeds)]
+                for (let edits = 1 + Math.floor(random() * 3); edits > 0; edits--) {
+                    const at = 2 + Math.floor(random() * (program.length - 1))
+                    const kind = random()
+                    if (kind < 0.5) {
+                        program[at] = pick(FUZZ_TOKENS)
+                    } else if (kind < 0.75) {
+                        program.splice(at, 0, pick(FUZZ_TOKENS))
+                    } else {
+                        program.splice(at, 1)
+                    }
+                }
+            }
+            const rebuilt = rebuildFormattingBytecode(program)
+            if (!rebuilt) {
+                continue
+            }
+            accepted++
+            expect(rebuilt).toEqual(program)
+            const steps = (run(rebuilt, 'a,1', 'b').state?.telemetry ?? []).slice(1)
+            expect(steps.length).toBeLessThanOrEqual(rebuilt.length)
+            for (const [, chunk, , op, detail] of steps) {
+                expect(['root', '']).toContain(chunk)
+                expect(ALLOWED_OPS).toContain(op.split('/')[1])
+                if (op.endsWith('/CALL_GLOBAL')) {
+                    expect(ALLOWED_FUNCTIONS).toContain(detail)
+                }
+            }
+        }
+        expect(accepted).toBeGreaterThan(200)
+    })
+})

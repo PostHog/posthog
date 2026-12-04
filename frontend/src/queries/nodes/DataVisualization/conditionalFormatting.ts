@@ -5,10 +5,19 @@ import { lightenDarkenColor } from 'lib/utils/colors'
 
 import { ConditionalFormattingRule } from '~/queries/schema/schema-general'
 
+import { FORMATTING_FUNCTIONS, formattingRuleBytecode } from './conditionalFormattingBytecode'
 import { convertTableValue } from './dataVisualizationLogic'
 import { ColumnScalar } from './types'
 
 const invalidFormattingRules = new WeakSet<ConditionalFormattingRule>()
+const ruleBytecode = new WeakMap<ConditionalFormattingRule, unknown[] | null>()
+
+function bytecodeFor(rule: ConditionalFormattingRule): unknown[] | null {
+    if (!ruleBytecode.has(rule)) {
+        ruleBytecode.set(rule, formattingRuleBytecode(rule))
+    }
+    return ruleBytecode.get(rule) ?? null
+}
 
 function reportInvalidFormattingRule(rule: ConditionalFormattingRule, captureExceptions: boolean): void {
     if (invalidFormattingRules.has(rule)) {
@@ -16,7 +25,7 @@ function reportInvalidFormattingRule(rule: ConditionalFormattingRule, captureExc
     }
     invalidFormattingRules.add(rule)
     if (captureExceptions) {
-        posthog.captureException(new Error('Invalid hog bytecode for conditional formatting'))
+        posthog.captureException(new Error('Invalid conditional formatting rule'))
     }
 }
 
@@ -33,26 +42,20 @@ export function conditionalFormattingColor(
         return undefined
     }
     const conditionalFormattingMatches = rules
-        .filter((n) => n.columnName === columnName)
-        .filter((n) => {
-            if (invalidFormattingRules.has(n)) {
-                return false
-            }
-            const isValidHog = !!n.bytecode && n.bytecode.length > 0 && n.bytecode[0] === '_H'
-            if (!isValidHog) {
-                reportInvalidFormattingRule(n, captureExceptions)
-            }
-
-            return isValidHog
-        })
+        .filter((n) => n.columnName === columnName && !invalidFormattingRules.has(n))
         .map((n) => {
+            const bytecode = bytecodeFor(n)
+            if (!bytecode) {
+                reportInvalidFormattingRule(n, captureExceptions)
+                return { rule: n, result: false }
+            }
             try {
-                const result = execute(n.bytecode, {
+                const result = execute(bytecode, {
                     globals: {
                         value: typeof value === 'string' ? convertTableValue(value, columnType) : value,
                         input: convertTableValue(n.input, columnType),
                     },
-                    functions: {},
+                    functions: FORMATTING_FUNCTIONS,
                     maxAsyncSteps: 0,
                     timeout: 5,
                 })

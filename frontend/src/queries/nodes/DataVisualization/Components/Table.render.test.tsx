@@ -273,25 +273,27 @@ describe('SQL table rendering', () => {
     })
 
     it.each([
-        { bytecode: ['bad'], captureTelemetry: true },
-        { bytecode: ['_H', 1, 999], captureTelemetry: true },
-        { bytecode: ['_H', 1, 39, -2], captureTelemetry: true },
-        { bytecode: ['bad'], captureTelemetry: false },
-        { bytecode: ['_H', 1, 999], captureTelemetry: false },
-        { bytecode: ['_H', 1, 39, -2], captureTelemetry: false },
+        { templateId: 'equals', bytecode: ['bad'], captureTelemetry: true },
+        { templateId: 'equals', bytecode: ['_H', 1, 999], captureTelemetry: true },
+        { templateId: 'equals', bytecode: ['_H', 1, 29, 39, -3], captureTelemetry: true },
+        { templateId: 'equals', bytecode: { 0: '_H', length: 1, stack: [] }, captureTelemetry: true },
+        { templateId: 'not_a_template', bytecode: undefined, captureTelemetry: true },
+        { templateId: 'equals', bytecode: ['bad'], captureTelemetry: false },
+        { templateId: 'equals', bytecode: ['_H', 1, 999], captureTelemetry: false },
+        { templateId: 'equals', bytecode: ['_H', 1, 29, 39, -3], captureTelemetry: false },
     ])(
-        'bounds invalid formatting reports for $bytecode, telemetry=$captureTelemetry',
-        ({ bytecode, captureTelemetry }) => {
+        'bounds invalid formatting reports for $templateId $bytecode, telemetry=$captureTelemetry',
+        ({ templateId, bytecode, captureTelemetry }) => {
             const captureException = jest.spyOn(posthog, 'captureException')
             captureException.mockClear()
-            const rule: ConditionalFormattingRule = {
+            const rule = {
                 id: 'invalid',
-                templateId: 'equals',
+                templateId,
                 columnName: 'value',
                 input: 'example-condition',
                 color: '#FFADAD',
                 bytecode,
-            }
+            } as ConditionalFormattingRule
             const node = { ...query, tableSettings: { ...query.tableSettings, conditionalFormatting: [rule] } }
             const { logic, props, sourceProps } = mountResult(node, response)
             logic.actions.setHogVm(hog)
@@ -308,8 +310,8 @@ describe('SQL table rendering', () => {
                 </BindLogic>
             )
 
-            expect(screen.getByText('USD 10')).toBeVisible()
-            expect(screen.getByText('USD 0')).toBeVisible()
+            expect(screen.getByText('USD 10').closest('td')).not.toHaveStyle({ backgroundColor: '#FFADAD' })
+            expect(screen.getByText('USD 0').closest('td')).not.toHaveStyle({ backgroundColor: '#FFADAD' })
             expect(captureException).toHaveBeenCalledTimes(captureTelemetry ? 1 : 0)
             expect(JSON.stringify(captureException.mock.calls)).not.toContain('example-condition')
             captureException.mockRestore()
