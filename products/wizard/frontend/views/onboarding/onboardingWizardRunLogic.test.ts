@@ -132,6 +132,41 @@ describe('onboardingWizardRunLogic', () => {
         }
     )
 
+    it.each([
+        ['saved-installation', 'saved-installation'],
+        ['other-account', 'newest-active'],
+        ['missing-installation', 'newest-active'],
+    ])('reuses the correct installation when %s was saved', async (savedId, expectedId) => {
+        await expectLogic(logic).toFinishAllListeners()
+        logic.unmount()
+        localStorage.setItem(
+            `1.${props.userId}.onboarding_wizard_run_id`,
+            JSON.stringify({ id: savedId, created_at: '2026-09-23T08:00:00Z' })
+        )
+        const savedInstallation = {
+            ...run,
+            id: 'saved-installation',
+            status: 'completed' as const,
+            created_at: '2026-09-23T08:00:00Z',
+        }
+        const newestActive = { ...run, id: 'newest-active', created_at: '2026-09-23T09:30:00Z' }
+        const runs = [
+            { ...run, id: 'older-active', created_at: '2026-09-23T09:00:00Z' },
+            newestActive,
+            savedInstallation,
+            { ...run, id: 'other-account', created_by_id: props.userId + 1 },
+            { ...run, id: 'other-project', team_id: 2 },
+            { ...run, id: 'audit', program: { ...run.program, id: 'analytics-audit' } },
+            { ...run, id: 'unclaimed-completed', status: 'completed' as const },
+        ]
+        jest.mocked(wizardRunsList).mockResolvedValue({ count: runs.length, results: runs, next: null })
+        logic = onboardingWizardRunLogic({ ...props, reuseActiveRun: true })
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.run?.id).toBe(expectedId)
+        expect(logic.values.savedRun?.id).toBe(expectedId)
+    })
+
     it('does not restore another project or account selection', async () => {
         await expectLogic(logic).toFinishAllListeners()
         wizardRunSyncLogic({ projectId: '1' }).actions.runsLoaded([run])

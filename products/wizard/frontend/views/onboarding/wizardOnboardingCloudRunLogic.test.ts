@@ -30,7 +30,12 @@ jest.mock('../../lib/wizardApi', () => ({
     loadWizardOnboardingStartTime: jest.fn().mockImplementation(async () => new Date().toISOString()),
 }))
 
-const props = { projectId: String(MOCK_DEFAULT_TEAM.id), userId: MOCK_DEFAULT_USER.id }
+const props = {
+    projectId: String(MOCK_DEFAULT_TEAM.id),
+    userId: MOCK_DEFAULT_USER.id,
+    returnUrl: '/onboarding?step=install&with=logs',
+    onRunCreated: jest.fn(),
+}
 const program: WizardProgramApi = {
     id: 'posthog-integration',
     name: 'PostHog integration',
@@ -49,6 +54,7 @@ describe('wizardOnboardingCloudRunLogic', () => {
 
     beforeEach(async () => {
         localStorage.clear()
+        props.onRunCreated.mockClear()
         useMocks({
             get: {
                 '/api/environments/:team_id/integrations/': {
@@ -110,6 +116,12 @@ describe('wizardOnboardingCloudRunLogic', () => {
         jest.restoreAllMocks()
     })
 
+    it('returns to the calling flow after connecting GitHub', () => {
+        const params = new URL(logic.values.connectGitHubUrl, 'http://localhost').searchParams
+        expect(params.get('kind')).toBe('github')
+        expect(params.get('next')).toBe(props.returnUrl)
+    })
+
     it('creates one run and immediately restores progress despite a browser clock ahead of the server', async () => {
         logic.actions.startCloudRun()
         logic.actions.startCloudRun()
@@ -123,6 +135,7 @@ describe('wizardOnboardingCloudRunLogic', () => {
             idempotency_key: expect.any(String),
         })
         expect(onboardingWizardRunLogic(props).values.run).toEqual(run)
+        expect(props.onRunCreated).toHaveBeenCalledTimes(1)
         logic.actions.startCloudRun()
         expect(wizardRunsCreate).toHaveBeenCalledTimes(1)
         featureFlagLogic.actions.setFeatureFlags([], {})

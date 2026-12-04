@@ -16,6 +16,7 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
+import { createNew01OnboardingProgress, writeNew01OnboardingProgress } from 'lib/utils/new01OnboardingProgress'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { Scene } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
@@ -195,6 +196,75 @@ describe('sceneLogic', () => {
 
             expect(logic.values.activeSceneId).toEqual(Scene.Settings)
         })
+    })
+
+    it.each<[string, string, boolean, boolean]>([
+        ['feature flag editor', urls.featureFlag('new'), true, false],
+        ['survey editor', '/surveys/new', true, false],
+        ['cohort editor', '/cohorts/new', true, false],
+        ['workflows', '/workflows', true, false],
+        ['flag assignment without entering the flow', urls.featureFlag('new'), false, true],
+        ['checkpoint for another project', urls.featureFlag('new'), true, true],
+    ])('guided onboarding app access: %s', async (_name, target, started, shouldRedirect) => {
+        logic.unmount()
+        initKeaTests(
+            true,
+            {
+                ...MOCK_DEFAULT_TEAM,
+                ingested_event: false,
+                completed_snippet_onboarding: false,
+                has_completed_onboarding_for: {},
+            },
+            MOCK_DEFAULT_PROJECT,
+            { ...MOCK_DEFAULT_ORGANIZATION, teams: [MOCK_DEFAULT_TEAM] } as OrganizationType
+        )
+        await expectLogic(teamLogic).toDispatchActions(['loadCurrentTeamSuccess'])
+        featureFlagLogic.mount()
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.ONBOARDING_FLOW_SELECTOR], {
+            [FEATURE_FLAGS.ONBOARDING_FLOW_SELECTOR]: 'new-01',
+        })
+        if (started) {
+            writeNew01OnboardingProgress(
+                {
+                    userId: MOCK_DEFAULT_USER.id,
+                    organizationId: MOCK_DEFAULT_ORGANIZATION.id,
+                    teamId: MOCK_DEFAULT_TEAM.id + (shouldRedirect ? 1 : 0),
+                },
+                createNew01OnboardingProgress()
+            )
+        }
+        logic = sceneLogic.build({
+            scenes: {
+                ...testScenes,
+                [Scene.Onboarding]: sceneImport,
+                [Scene.FeatureFlag]: sceneImport,
+                [Scene.Survey]: sceneImport,
+                [Scene.Cohort]: sceneImport,
+                [Scene.Workflows]: sceneImport,
+            },
+        })
+        const originalLocation = Object.getOwnPropertyDescriptor(window, 'location')!
+        const browserLocation = window.location
+        // Scene guards read window.location; keep it aligned with the memory router for redirect chains.
+        Object.defineProperty(window, 'location', {
+            configurable: true,
+            get: () => ({ ...browserLocation, ...router.values.location }),
+        })
+        try {
+            logic.mount()
+            router.actions.push(target)
+            await expectLogic(logic).delay(1)
+
+            expect(removeProjectIdIfPresent(router.values.location.pathname)).toBe(
+                shouldRedirect ? urls.onboarding() : target
+            )
+            expect(teamLogic.values.currentTeam).toMatchObject({
+                completed_snippet_onboarding: false,
+                has_completed_onboarding_for: {},
+            })
+        } finally {
+            Object.defineProperty(window, 'location', originalLocation)
+        }
     })
 
     it.each([
