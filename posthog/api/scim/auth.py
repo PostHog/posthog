@@ -1,6 +1,7 @@
 import secrets
 from dataclasses import dataclass, field
 from typing import Optional
+from uuid import UUID
 
 from django.contrib.auth.hashers import check_password, make_password
 
@@ -8,11 +9,23 @@ from rest_framework import exceptions
 from rest_framework.authentication import BaseAuthentication
 from rest_framework.request import Request
 
+from posthog.api.scim.token_verification_cache import SCIMTokenVerificationCache
 from posthog.constants import AvailableFeature
 from posthog.ip_restrictions import enforce_ip_restrictions
 from posthog.models.activity_logging.utils import ActivityCredentialMixin
 from posthog.models.identity_provider_config import IdentityProviderConfig
 from posthog.models.utils import hash_key_value
+
+
+def _verify_bearer_token(config_id: UUID, token: str, encoded_token: str) -> bool:
+    verification_cache = SCIMTokenVerificationCache(config_id, token, encoded_token)
+    if verification_cache.is_verified():
+        return True
+    if not check_password(token, encoded_token):
+        return False
+
+    verification_cache.remember_verified()
+    return True
 
 
 class SCIMAuthToken:
@@ -71,7 +84,7 @@ class SCIMBearerTokenAuthentication(ActivityCredentialMixin, BaseAuthentication)
         if not config.organization.is_feature_available(AvailableFeature.SCIM):
             raise exceptions.AuthenticationFailed("Your organization does not have the required license to use SCIM")
 
-        if not check_password(token, hashed_token):
+        if not _verify_bearer_token(config.id, token, hashed_token):
             raise exceptions.AuthenticationFailed("Invalid bearer token")
 
         # Tokens issued before `scim_token_digest` existed can only be resolved by slug (the stored

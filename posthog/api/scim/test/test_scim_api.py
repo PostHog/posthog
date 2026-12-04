@@ -1,9 +1,11 @@
 from unittest.mock import patch
 
 from django.contrib.auth.hashers import check_password
-from django.test import Client
+from django.core.cache import caches
+from django.test import Client, override_settings
 
 from parameterized import parameterized
+from redis.exceptions import ConnectionError as RedisConnectionError
 from rest_framework import status
 from social_django.models import UserSocialAuth
 
@@ -240,6 +242,72 @@ class TestSCIMAPI(APILicensedTest):
         response = self.client.get("/scim/v2/Users")
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["totalResults"] >= 1
+
+    @override_settings(SCIM_TOKEN_CACHE_SIGNING_KEYS=["test-scim-cache-key"])
+    def test_verified_token_cache_reuses_check_and_respects_token_rotation(self) -> None:
+        slugged_url = f"/scim/v2/{self.config.scim_slug}/Users"
+        self.client.credentials(**self.scim_headers)
+
+        with patch("posthog.api.scim.auth.check_password", wraps=check_password) as verify:
+            assert self.client.get(slugged_url).status_code == status.HTTP_200_OK
+            assert self.client.get("/scim/v2/Groups").status_code == status.HTTP_200_OK
+            verify.assert_called_once()
+
+        replacement = regenerate_scim_token_for_config(self.config)
+        assert self.client.get(slugged_url).status_code == status.HTTP_403_FORBIDDEN
+        assert self.client.get("/scim/v2/Groups").status_code == status.HTTP_403_FORBIDDEN
+
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {replacement}")
+        assert self.client.get(slugged_url).status_code == status.HTTP_200_OK
+
+    @override_settings(SCIM_TOKEN_CACHE_SIGNING_KEYS=["test-scim-cache-key"])
+    def test_cached_proof_cannot_verify_a_different_token(self) -> None:
+        url = f"/scim/v2/{self.config.scim_slug}/Groups"
+        token_cache = caches["scim_token_verification"]
+        self.client.credentials(**self.scim_headers)
+        with patch.object(token_cache, "set", wraps=token_cache.set) as write:
+            assert self.client.get(url).status_code == status.HTTP_200_OK
+        proof = write.call_args.args[1]
+
+        def replay_proof(keys: list[str]) -> dict[str, str]:
+            return dict.fromkeys(keys, proof)
+
+        self.client.credentials(HTTP_AUTHORIZATION="Bearer invalid_token")
+        with patch.object(token_cache, "get_many", side_effect=replay_proof):
+            assert self.client.get(url).status_code == status.HTTP_403_FORBIDDEN
+
+    @override_settings(SCIM_TOKEN_CACHE_SIGNING_KEYS=["test-scim-cache-key"])
+    def test_scim_still_verifies_tokens_when_redis_is_unavailable(self) -> None:
+        url = f"/scim/v2/{self.config.scim_slug}/Users"
+        token_cache = caches["scim_token_verification"]
+        with (
+            patch.object(token_cache, "get_many", side_effect=RedisConnectionError),
+            patch.object(token_cache, "set", side_effect=RedisConnectionError),
+        ):
+            self.client.credentials(**self.scim_headers)
+            assert self.client.get(url).status_code == status.HTTP_200_OK
+            self.client.credentials(HTTP_AUTHORIZATION="Bearer invalid_token")
+            assert self.client.get(url).status_code == status.HTTP_403_FORBIDDEN
+
+    @override_settings(SCIM_TOKEN_CACHE_SIGNING_KEYS=["test-old-scim-key"])
+    def test_scim_cache_signing_key_rotation(self) -> None:
+        url = f"/scim/v2/{self.config.scim_slug}/Users"
+        self.client.credentials(**self.scim_headers)
+        assert self.client.get(url).status_code == status.HTTP_200_OK
+
+        with (
+            self.settings(SCIM_TOKEN_CACHE_SIGNING_KEYS=["test-new-scim-key", "test-old-scim-key"]),
+            patch("posthog.api.scim.auth.check_password", wraps=check_password) as verify,
+        ):
+            assert self.client.get(url).status_code == status.HTTP_200_OK
+            verify.assert_not_called()
+
+        with (
+            self.settings(SCIM_TOKEN_CACHE_SIGNING_KEYS=["test-new-scim-key"]),
+            patch("posthog.api.scim.auth.check_password", wraps=check_password) as verify,
+        ):
+            assert self.client.get(url).status_code == status.HTTP_200_OK
+            verify.assert_called_once()
 
     @parameterized.expand(["regenerate", "disable"])
     def test_digest_backfill_does_not_overwrite_concurrent_token_change(self, action: str) -> None:

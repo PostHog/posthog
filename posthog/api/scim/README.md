@@ -176,6 +176,11 @@ deploy backfills it from the verified token — no customer has to rotate their 
 slug-free URL. A config with neither a slug nor a digest fails closed rather than scanning every
 config's salted hash.
 
+Set `SCIM_TOKEN_CACHE_SIGNING_KEYS` to enable shared verification caching.
+Generate a separate random secret for each environment and list the newest key first during rotation.
+Workers reuse a successful verification for up to five minutes while the stored credential matches.
+An empty key list or an unavailable cache leaves requests on the salted-hash verification path.
+
 ## PATCH Operations Support
 
 Both Users and Groups support standard SCIM PATCH operations via the `django-scim2` library.

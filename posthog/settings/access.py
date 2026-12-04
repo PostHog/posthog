@@ -49,6 +49,11 @@ MCP_CLIENT_IP_SIGNING_KEYS: list[str] = get_list(os.getenv("MCP_CLIENT_IP_SIGNIN
 
 LIVESTREAM_AUTHORIZATION_SIGNING_KEYS: list[str] = get_list(os.getenv("LIVESTREAM_AUTHORIZATION_SIGNING_KEYS", ""))
 
+# The first key signs SCIM verification entries. Older keys remain readable during rotation.
+SCIM_TOKEN_CACHE_SIGNING_KEYS: list[str] = [
+    key for key in get_list(os.getenv("SCIM_TOKEN_CACHE_SIGNING_KEYS", "")) if key
+]
+
 
 if IS_BEHIND_PROXY:
     USE_X_FORWARDED_HOST = True
