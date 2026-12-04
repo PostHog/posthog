@@ -270,6 +270,8 @@ def _extract_rows(
         return None
     if typename != endpoint_config.success_typename:
         message = container.get("message", "")
+        if any(substring in message for substring in endpoint_config.skip_message_substrings):
+            return None
         raise Exception(f"Dagster Cloud {endpoint_config.response_field} returned {typename}: {message}")
     return container, list(container.get(endpoint_config.results_key) or []) + extra_rows
 
