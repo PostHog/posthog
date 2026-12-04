@@ -225,6 +225,26 @@ describe('ResourceCatalog', () => {
             )
         })
 
+        it('asks the host for clipboard access for the get-started card only', async () => {
+            vi.mocked(fetchAndExtractEntries).mockResolvedValue({ entries: [], omnibusSkillsArchive: null })
+            vi.mocked(getPromptsFromManifest).mockResolvedValue([])
+
+            const catalog = new ResourceCatalog(mockEnv, redis)
+            await catalog.warmup()
+
+            const permissions = (uri: string): unknown =>
+                (
+                    catalog.getResourcesList().resources.find((r) => r.uri === uri)?._meta?.ui as {
+                        permissions?: unknown
+                    }
+                )?.permissions
+
+            expect([permissions('ui://posthog/get-started.html'), permissions('ui://posthog/debug.html')]).toEqual([
+                { clipboardWrite: {} },
+                undefined,
+            ])
+        })
+
         it('revalidates context-mill resources on demand', async () => {
             vi.mocked(fetchAndExtractEntries).mockResolvedValueOnce({
                 entries: [makeEntry('old')],

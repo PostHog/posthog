@@ -45,6 +45,16 @@ describe('redactSensitiveUrl', () => {
         ],
         ['a social login link from an invite', `/login/github/?invite_id=${INVITE}`, '/login/github/?invite_id=:id'],
         [
+            'a provisioning login link with extra slashes',
+            `https://us.posthog.com/agentic//login//?team_id=2&to%6Ben=${TOKEN}#${TOKEN}`,
+            'https://us.posthog.com/agentic//login//?:query',
+        ],
+        [
+            'a Stripe login link in an element chain',
+            `a:attr__href="/api/partners//stripe/login/?utm=it's&token=${TOKEN}"nth-child="1"`,
+            'a:attr__href="/api/partners//stripe/login/?:query"nth-child="1"',
+        ],
+        [
             'an encoded redirect to a social login link from an invite',
             `/login?next=%2Flogin%2Fsaml%2F%3Fidp%3Dposthog_custom%26invite_id%3D${INVITE}`,
             '/login?next=%2Flogin%2Fsaml%2F%3Fidp%3Dposthog_custom%26invite_id%3D:id',
