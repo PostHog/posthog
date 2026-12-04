@@ -29,6 +29,7 @@ from posthog.permissions import (
     TeamMemberAccessPermission,
     get_authenticator_scopes,
     is_service_auth,
+    request_subject,
 )
 from posthog.temporal.ai_observability.eval_reports.report_agent.schema import (
     EvalReportGenerationStatus,
@@ -45,6 +46,9 @@ from products.ai_observability.backend.models.evaluation_reports import (
     EvaluationReportRun,
 )
 from products.ai_observability.backend.models.evaluations import Evaluation, EvaluationTarget
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 from products.workflows.backend.facade.api import validate_rrule
 
 logger = structlog.get_logger(__name__)
@@ -707,8 +711,10 @@ class EvaluationReportViewSet(TeamAndOrgViewSetMixin, ForbidDestroyModel, viewse
             .order_by("-created_at", "id"),
         )
         if not is_service_auth(self.request):
-            visible_evaluation_ids = self.user_access_control.filter_queryset_by_access_level(
-                Evaluation.objects.filter(team_id=self.team_id, deleted=False)
+            visible_evaluation_ids = filter_queryset(
+                Evaluation.objects.filter(team_id=self.team_id, deleted=False),
+                resource=Resource(type=ResourceType.EVALUATION, project_id=self.team_id),
+                subject=request_subject(self.request),
             ).values("id")
             report_queryset = report_queryset.filter(evaluation_id__in=visible_evaluation_ids)
         # Generate validates eligibility explicitly so unsupported legacy rows return a useful 400.
