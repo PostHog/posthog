@@ -1098,7 +1098,7 @@ class TestMarketingRecommendations(SimpleTestCase):
                 [GENERIC_POLICY_FIX],
             ),
             (
-                "only_another_campaigns_ads",
+                "ad_table_not_read",
                 None,
                 (),
                 "Some ads or asset groups are limited or disapproved by Google policy, which cuts the campaign's reach.",
@@ -1166,9 +1166,14 @@ class TestMarketingRecommendations(SimpleTestCase):
         expected_copy: list[str] | None = None,
     ) -> None:
         campaign = _campaign(status_reasons=("HAS_ADS_DISAPPROVED",))
-        policy_ads: tuple[PolicyAds, ...] = (PolicyAds(campaign_id="other", disapproved=3, limited=0),)
-        if totals:
-            policy_ads += (PolicyAds(campaign_id="c1", disapproved=totals[0], limited=totals[1]),)
+        policy_ads = (
+            None
+            if totals is None
+            else (
+                PolicyAds(campaign_id="other", disapproved=3, limited=0),
+                PolicyAds(campaign_id="c1", disapproved=totals[0], limited=totals[1]),
+            )
+        )
         flagged_ads = (
             *(
                 FlaggedAd(
@@ -1195,6 +1200,21 @@ class TestMarketingRecommendations(SimpleTestCase):
             "Search",
             *(expected_copy if expected_copy is not None else [f"Ad {i}" for i in range(len(named))]),
         ]
+
+    @parameterized.expand(
+        [
+            ("search_with_only_paused_flagged_ads", "SEARCH", ("HAS_ADS_LIMITED_BY_POLICY",), False),
+            ("performance_max_reports_asset_groups", "PERFORMANCE_MAX", ("HAS_ASSET_GROUPS_DISAPPROVED",), True),
+            ("shopping_can_flag_products_without_ads", "SHOPPING", ("HAS_ADS_LIMITED_BY_POLICY",), True),
+        ]
+    )
+    def test_policy_limited_needs_a_flagged_ad_that_can_serve(
+        self, _name: str, channel_type: str, status_reasons: tuple[str, ...], expected: bool
+    ) -> None:
+        campaign = _campaign(channel_type=channel_type, status_reasons=status_reasons)
+        inputs = replace(_inputs((campaign,)), policy_ads=(PolicyAds(campaign_id="other", disapproved=1, limited=0),))
+
+        assert any(rec.rule == "policy_limited" for rec in recommend(inputs)) is expected
 
     @parameterized.expand(
         [

@@ -37,6 +37,9 @@ def _projects_page(ids: list[str], end_cursor: str | None = None) -> dict[str, A
     return _connection(("projects",), [{"id": project_id} for project_id in ids], end_cursor)
 
 
+_NOT_FOUND: dict[str, Any] = {"errors": [{"message": "Not Found"}], "data": None}
+
+
 def _usage_page(usage: list[dict[str, Any]], end_cursor: str | None = None) -> dict[str, Any]:
     return {
         "data": {
@@ -349,6 +352,64 @@ class TestRailway:
             ("vi3", 2, False),
             (None, None, True),
         ]
+
+    @parameterized.expand(
+        [
+            (
+                "environment",
+                "service_instances",
+                [
+                    _projects_page(["p1"]),
+                    _connection(("environments",), [{"id": "e1"}, {"id": "e2"}, {"id": "e3"}]),
+                    _connection(("environment", "serviceInstances"), [{"id": "si1"}]),
+                    _NOT_FOUND,
+                    _connection(("environment", "serviceInstances"), [{"id": "si3"}]),
+                ],
+                [["si1"], ["si3"]],
+                [("e2", False), ("e3", False), (None, True)],
+            ),
+            (
+                "last_environment",
+                "service_instances",
+                [
+                    _projects_page(["p1"]),
+                    _connection(("environments",), [{"id": "e1"}, {"id": "e2"}]),
+                    _connection(("environment", "serviceInstances"), [{"id": "si1"}]),
+                    _NOT_FOUND,
+                ],
+                [["si1"]],
+                [("e2", False), (None, True)],
+            ),
+            (
+                "volume_instance",
+                "volume_instance_backups",
+                [
+                    _projects_page(["p1"]),
+                    _connection(("environments",), [{"id": "e1"}]),
+                    _connection(("environment", "volumeInstances"), [{"id": "vi1"}, {"id": "vi2"}]),
+                    _NOT_FOUND,
+                    {"data": {"volumeInstanceBackupList": [{"id": "b2"}]}},
+                ],
+                [["b2"]],
+                [("e1", False), (None, True)],
+            ),
+        ]
+    )
+    def test_environment_walk_skips_a_parent_railway_cannot_find(
+        self, _name, endpoint, responses, expected_batches, expected_states
+    ):
+        result = _run(endpoint, responses)
+
+        assert result.raised is None
+        assert len(result.requests) == len(responses)
+        assert _batch_ids(result) == expected_batches
+        assert [(state.parent_id, state.completed) for state in result.saved_states] == expected_states
+
+    def test_not_found_on_the_project_listing_still_fails_the_sync(self):
+        result = _run("service_instances", [_NOT_FOUND])
+
+        assert result.raised is not None
+        assert "Not Found" in str(result.raised)
 
     @time_machine.travel("2024-07-03T12:00:00Z", tick=False)
     def test_usage_reads_one_day_window_per_workspace_from_the_watermark_day(self):

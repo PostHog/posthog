@@ -339,6 +339,57 @@ class TestSurveyFanout:
                     [],
                 ],
             ),
+            (
+                "mailing_list_contacts",
+                [
+                    _json(_collection([{"directoryId": "POOL_1"}, {"directoryId": "POOL_2"}])),
+                    _json(_collection([{"mailingListId": "CG_1"}, {"mailingListId": "CG/../x"}])),
+                    _json(
+                        _collection(
+                            [{"contactId": "CID_1"}],
+                            next_page=f"{BASE}/directories/POOL_1/mailinglists/CG_1/contacts?skipToken=a",
+                        )
+                    ),
+                    _json(_collection([{"contactId": "CID_2"}])),
+                    _json(_collection([])),
+                ],
+                [
+                    [{"contactId": "CID_1", "directoryId": "POOL_1", "mailingListId": "CG_1"}],
+                    [{"contactId": "CID_2", "directoryId": "POOL_1", "mailingListId": "CG_1"}],
+                ],
+                [
+                    "/API/v3/directories",
+                    "/API/v3/directories/POOL_1/mailinglists",
+                    "/API/v3/directories/POOL_1/mailinglists/CG_1/contacts",
+                    "/API/v3/directories/POOL_1/mailinglists/CG_1/contacts",
+                    "/API/v3/directories/POOL_2/mailinglists",
+                ],
+                [
+                    [
+                        QualtricsResumeConfig(
+                            parent_id="POOL_1",
+                            child_id="CG_1",
+                            child_next_page=f"{BASE}/directories/POOL_1/mailinglists/CG_1/contacts?skipToken=a",
+                        ),
+                        QualtricsResumeConfig(parent_id="POOL_1", child_id="CG_1"),
+                    ],
+                    [],
+                ],
+            ),
+            (
+                "group_members",
+                [
+                    _json(_collection([{"id": "GR_1"}, {"id": "GR_2"}])),
+                    _json(_collection([{"id": "UR_1"}])),
+                    _json(_collection([{"id": "UR_2"}])),
+                ],
+                [[{"id": "UR_1", "groupId": "GR_1"}], [{"id": "UR_2", "groupId": "GR_2"}]],
+                ["/API/v3/groups", "/API/v3/groups/GR_1/members", "/API/v3/groups/GR_2/members"],
+                [
+                    [QualtricsResumeConfig(parent_id="GR_1")],
+                    [QualtricsResumeConfig(parent_index=1, parent_id="GR_2")],
+                ],
+            ),
         ],
     )
     def test_fanout_stamps_the_parent_id(
@@ -459,6 +510,26 @@ class TestSurveyFanout:
                 ],
                 [[{"contactId": "CID_7", "surveyId": "SV_1", "distributionId": "EMD_2"}]],
                 ["/API/v3/surveys", "/API/v3/distributions", "/API/v3/distributions/EMD_2/history"],
+            ),
+            (
+                "mailing_list_contacts",
+                QualtricsResumeConfig(
+                    parent_index=0,
+                    parent_id="POOL_1",
+                    child_id="CG_2",
+                    child_next_page=f"{BASE}/directories/POOL_1/mailinglists/CG_2/contacts?skipToken=b",
+                ),
+                [
+                    _json(_collection([{"directoryId": "POOL_1"}])),
+                    _json(_collection([{"mailingListId": "CG_1"}, {"mailingListId": "CG_2"}])),
+                    _json(_collection([{"contactId": "CID_5"}])),
+                ],
+                [[{"contactId": "CID_5", "directoryId": "POOL_1", "mailingListId": "CG_2"}]],
+                [
+                    "/API/v3/directories",
+                    "/API/v3/directories/POOL_1/mailinglists",
+                    "/API/v3/directories/POOL_1/mailinglists/CG_2/contacts",
+                ],
             ),
         ],
     )
