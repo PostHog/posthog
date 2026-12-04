@@ -888,8 +888,17 @@ export interface RecordingsQueryExperimentExposureFilter {
     in_session?: boolean
 }
 
+/** Narrows a recordings list to a saved filter or a collection, read each time the query runs. */
+export interface RecordingsQueryScope {
+    /** Short id of a collection: only its pinned recordings. */
+    collection?: string
+    /** Short id of a saved filter: its filters, under this query's own order, limit and set fields. */
+    saved_filter?: string
+}
+
 export interface RecordingsQuery extends DataNode<RecordingsQueryResponse> {
     kind: NodeKind.RecordingsQuery
+    scope?: RecordingsQueryScope
     /**
      * @default "-3d"
      * */

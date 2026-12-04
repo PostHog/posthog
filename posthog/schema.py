@@ -3443,6 +3443,20 @@ class RecordingPropertyFilter(BaseModel):
     value: list[str | float | bool] | str | float | bool | None = None
 
 
+class RecordingsQueryScope(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    collection: str | None = Field(
+        default=None,
+        description="Short id of a collection: only its pinned recordings.",
+    )
+    saved_filter: str | None = Field(
+        default=None,
+        description=("Short id of a saved filter: its filters, under this query's own order, limit and set fields."),
+    )
+
+
 class ReplayInactivityPeriod(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -35549,6 +35563,7 @@ class RecordingsQuery(BaseModel):
     person_uuid: str | None = None
     properties: list[AnyPropertyFilterDiscriminated] | None = None
     response: RecordingsQueryResponse | None = None
+    scope: RecordingsQueryScope | None = None
     session_ids: list[str] | None = None
     session_recording_id: str | None = Field(
         default=None,
