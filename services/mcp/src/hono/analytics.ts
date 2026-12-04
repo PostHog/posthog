@@ -437,8 +437,14 @@ const EMAIL_RECIPIENT_TOOLS: ReadonlyMap<string, EmailRecipientExposure> = new M
     ['suppressions-add', 'arguments'],
 ])
 
-// A push send's message_data can hold a login code or a reset link too, like an email's content.
-const MESSAGE_SEND_TOOL_PREFIXES = ['workflows-send-email', 'workflows-send-push']
+// A push send's message_data, and a push template's content and its confirmation preview, can hold a login code or a
+// reset link too, like an email's content.
+const MESSAGE_SEND_TOOL_PREFIXES = [
+    'workflows-send-email',
+    'workflows-send-push',
+    'workflows-create-push-template',
+    'workflows-make-push-template-transactional',
+]
 
 // A start holds a vendor API key that can do anything in the customer's account, and results quote sender addresses and
 // template text. Key-based redaction misses both, also when the call arrives as an exec command string.

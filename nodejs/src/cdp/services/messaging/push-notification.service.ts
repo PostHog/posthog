@@ -26,7 +26,6 @@ import {
     runDistinctIdMatching,
 } from '../../utils/push-subscription-utils'
 import { TRANSACTIONAL_EMAIL_EVENT } from '../hogflows/hogflow-sensitivity'
-import { TRANSACTIONAL_PUSH_EVENT } from '../hogflows/transactional-push'
 import { IntegrationManagerService } from '../managers/integration-manager.service'
 import { PersonsManagerService } from '../managers/persons-manager.service'
 import { WorkflowsActivationReporter } from '../monitoring/workflows-activation-reporter'
@@ -355,7 +354,7 @@ export class PushNotificationService {
         const apnsAcceptedKeys = new Set(metadata.apnsAcceptedKeys ?? [])
         // A transactional push token is for the run's person, so its step never reaches anyone else, also after an edit.
         const pushesSomeoneElse =
-            invocation.state.globals.event?.event === TRANSACTIONAL_PUSH_EVENT &&
+            invocation.state.transactionalPush === true &&
             !!invocation.state.actionId &&
             invocation.hogFunction.template_id === NATIVE_PUSH_TEMPLATE_ID &&
             !!pushRecipientOtherThanRunPerson(params.distinctId, invocation.state.globals)
@@ -456,7 +455,7 @@ export class PushNotificationService {
             recipientMissing &&
             !pushesSomeoneElse &&
             !isTest &&
-            invocation.state.globals.event?.event === TRANSACTIONAL_PUSH_EVENT &&
+            invocation.state.transactionalPush === true &&
             recipientWaits < RECIPIENT_WAIT_DELAYS_MS.length
         ) {
             const nextWaits = recipientWaits + 1

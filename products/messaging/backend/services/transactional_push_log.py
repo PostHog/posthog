@@ -40,6 +40,8 @@ _MAX_MESSAGES = 10
 _ACTION_PREFIX = re.compile(r"^\[Action:[^\]]*\]\s*(?:Errored:\s*(?:Error:\s*)?)?")
 # A finished run's stored push and log lines land a few seconds after the run row, so until then its outcome is unknown.
 _OUTCOME_LAG = timedelta(minutes=1)
+# The numbers list the busiest push notifications, so a project with very many can't make one request read them all.
+MAX_STATS_ROWS = 1000
 
 # The lines the push step logs when it skips a send or stops on an error, matched in this order. They come from
 # nodejs/src/cdp/services/messaging/push-notification.service.ts and the message step's opt-out and frequency cap
@@ -396,21 +398,26 @@ def transactional_push_stats(
         SELECT
             run_workflow_id,
             countIf(send_status = 'sent'),
-            countIf(send_status = 'not_sent'),
+            -- A run that just finished may still be waiting for the proof it was sent, so it isn't counted as not sent yet.
+            countIf(send_status = 'not_sent' AND (run_finished_at IS NULL OR run_finished_at <= toDateTime64(%(settled_before)s, 6))),
             countIf(send_status = 'failed')
         FROM (
-            SELECT run_workflow_id, {_SEND_STATUS.format(search="")} AS send_status
+            SELECT run_workflow_id, run_finished_at, {_SEND_STATUS.format(search="")} AS send_status
             FROM ({_RUNS.format(search="")})
             WHERE run_is_deleted = 0
         )
         GROUP BY run_workflow_id
+        ORDER BY count() DESC
+        LIMIT %(max_rows)s
         """,
         {
+            "max_rows": MAX_STATS_ROWS,
             "workflows": list(templates),
             "start": _ch_time(period.start),
             "end": _ch_time(period.end),
             "retry_margin": int(_RETRY_MARGIN.total_seconds()),
             "accepted_line": _ACCEPTED_LINE,
+            "settled_before": _ch_time(datetime.now(UTC) - _OUTCOME_LAG),
         },
     )
     stats = [

@@ -21,7 +21,9 @@ export function BroadcastReviewTestEmail(): JSX.Element {
             <div className="flex min-w-0 flex-1 items-start gap-2">
                 {lastTestSentTo ? <IconCheckCircle className="mt-0.5 shrink-0 text-success text-lg" /> : null}
                 <div className="flex min-w-0 flex-col">
-                    <span className={clsx('font-semibold', isPush && lastTestSentTo && 'ph-replay-block')}>
+                    <span
+                        className={clsx('font-semibold', isPush && lastTestSentTo && 'ph-replay-block ph-no-capture')}
+                    >
                         {lastTestSentTo
                             ? `Test sent to ${lastTestSentTo}${isPush ? "'s devices" : ''}`
                             : 'Send yourself a test first'}
