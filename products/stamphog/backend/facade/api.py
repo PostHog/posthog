@@ -296,8 +296,11 @@ _SILENT = Q(output__contains={"review_trigger": ReviewTrigger.REVIEWHOG_CLEAN.va
 # run, stamped LABEL, and a later review_mode change must not relabel older runs either.
 _STAMPED_LABEL = Q(output__contains={"review_trigger": ReviewTrigger.LABEL.value})
 _STAMPED_ALL = Q(output__contains={"review_trigger": ReviewTrigger.ALL.value})
+_STAMPED_FOLLOW_UP = Q(output__contains={"review_trigger": ReviewTrigger.FOLLOW_UP.value})
 # Stamps that _derive_trigger reads when the run has no provenance dict.
-_STAMPED_WITHOUT_PROVENANCE = frozenset({ReviewTrigger.REVIEWHOG_CLEAN, ReviewTrigger.LABEL, ReviewTrigger.ALL})
+_STAMPED_WITHOUT_PROVENANCE = frozenset(
+    {ReviewTrigger.REVIEWHOG_CLEAN, ReviewTrigger.FOLLOW_UP, ReviewTrigger.LABEL, ReviewTrigger.ALL}
+)
 
 # Preserves the caller's queryset type, so a team-scoped queryset stays team-scoped through the filter.
 _RunQS = TypeVar("_RunQS", bound=QuerySet)
@@ -347,12 +350,14 @@ def _filter_by_trigger(qs: _RunQS, trigger: str) -> _RunQS:
     provenance = _SELF_DRIVING | _BOT_ADMISSION | _MANUAL
     if trigger == ReviewTrigger.REVIEWHOG_CLEAN:
         return qs.exclude(provenance).filter(_SILENT)
+    if trigger == ReviewTrigger.FOLLOW_UP:
+        return qs.exclude(provenance).filter(_STAMPED_FOLLOW_UP)
     if trigger == ReviewTrigger.LABEL:
         unstamped_label = ~_STAMPED_ALL & Q(pull_request__repo_config__review_mode=ReviewMode.LABEL)
-        return qs.exclude(provenance | _SILENT).filter(_STAMPED_LABEL | unstamped_label)
+        return qs.exclude(provenance | _SILENT | _STAMPED_FOLLOW_UP).filter(_STAMPED_LABEL | unstamped_label)
     if trigger == ReviewTrigger.ALL:
         unstamped_all = ~_STAMPED_LABEL & Q(pull_request__repo_config__review_mode=ReviewMode.ALL)
-        return qs.exclude(provenance | _SILENT).filter(_STAMPED_ALL | unstamped_all)
+        return qs.exclude(provenance | _SILENT | _STAMPED_FOLLOW_UP).filter(_STAMPED_ALL | unstamped_all)
     return qs.none()
 
 
