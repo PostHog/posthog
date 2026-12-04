@@ -1633,4 +1633,251 @@ describe('shared-image publication', () => {
     })
     expect(entries.get(options.alias)).toBe(options.digest)
   }, MULTI_PUBLISH_TIMEOUT_MS)
+
+  test('reuses first-parent count walks across channels sharing a frontier revision', async () => {
+    const names = ['one', 'two', 'three', 'four']
+    channelPolicy(names)
+    const frontier = commit()
+    const frontierTag = alias(frontier)
+    const frontierDigest = image(frontier)
+    for (const name of names) tags.set(`workers/${name}`, new Map([[frontierTag, frontierDigest]]))
+    put('worker/run.py', 'changed')
+    commit()
+    build()
+    options.budgets.concurrency = 1
+    external.mockClear()
+
+    const results = await publishChannels(options)
+    expect(results).toHaveLength(4)
+    for (const name of names) {
+      expect(results).toContainEqual(expect.objectContaining({channel: `posthog-cloud/${name}`, decision: 'published'}))
+    }
+    const walks = external.mock.calls
+      .filter(([executable, args]) => executable === 'git' && args[0] === 'rev-list' && args.includes('--first-parent') && args.includes('--count'))
+      .map(([, args]) => args[args.length - 1])
+    expect(walks).toEqual([options.revision, frontier])
+  })
+
+  test('concurrent alias callers for one revision share one in-flight count walk', async () => {
+    put('worker/run.py', 'changed')
+    const head = commit()
+    build()
+    const history = new SourceHistory(repo, {...options.budgets, retryDelaysMs: [0, 0]})
+    const walkStarted = latch()
+    const walkRelease = latch()
+    let walks = 0
+    external.mockImplementation(async (executable, args, configuration) => {
+      if (executable === 'git' && args[0] === 'rev-list' && args.includes('--first-parent') && args.includes('--count')) {
+        walks++
+        walkStarted.release()
+        await walkRelease.done
+      }
+      return invoke(executable, args, configuration)
+    })
+
+    const pending = [history.alias(head), history.alias(head), history.alias(head)]
+    await walkStarted.done
+    walkRelease.release()
+    expect(await Promise.all(pending)).toEqual([alias(head), alias(head), alias(head)])
+    expect(walks).toBe(1)
+  })
+
+  test('a failed alias walk is not cached for the next caller', async () => {
+    put('worker/run.py', 'changed')
+    const head = commit()
+    build()
+    const history = new SourceHistory(repo, {...options.budgets, retryDelaysMs: [0, 0]})
+    let attempts = 0
+    external.mockImplementation(async (executable, args, configuration) => {
+      if (executable === 'git' && args[0] === 'rev-list' && args.includes('--first-parent') && args.includes('--count')) {
+        attempts++
+        if (attempts === 1) throw new Error('git: timed out')
+      }
+      return invoke(executable, args, configuration)
+    })
+
+    await expect(history.alias(head)).rejects.toThrow('git: timed out')
+    await expect(history.alias(head)).resolves.toBe(alias(head))
+    await expect(history.alias(head)).resolves.toBe(alias(head))
+    expect(attempts).toBe(2)
+  })
+
+  test('shares one source identity read across publishing channels', async () => {
+    const names = ['one', 'two', 'three', 'four']
+    channelPolicy(names)
+    const frontier = commit()
+    const frontierTag = alias(frontier)
+    const frontierDigest = image(frontier)
+    for (const name of names) tags.set(`workers/${name}`, new Map([[frontierTag, frontierDigest]]))
+    put('worker/run.py', 'changed')
+    commit()
+    build()
+    options.budgets.concurrency = 2
+    const sourceTarget = `${options.registry}/${options.repository}@${options.digest}`
+    const sourceStarted = latch()
+    const secondReady = latch()
+    const sourceRelease = latch()
+    let destinationReads = 0
+    external.mockImplementation(async (executable, args, configuration) => {
+      if (executable === 'client' && args[0] === 'manifest' && args[1] === 'get') {
+        if (args[2] === sourceTarget) {
+          sourceStarted.release()
+          await sourceRelease.done
+        } else {
+          destinationReads++
+          if (destinationReads === 2) secondReady.release()
+        }
+      }
+      return invoke(executable, args, configuration)
+    })
+
+    const run = publishChannels(options)
+    await Promise.all([sourceStarted.done, secondReady.done])
+    sourceRelease.release()
+    const results = await run
+    expect(results).toHaveLength(4)
+    for (const name of names) {
+      expect(results).toContainEqual(expect.objectContaining({channel: `posthog-cloud/${name}`, decision: 'published'}))
+    }
+    const identityCalls = external.mock.calls.filter(([executable, args]) => executable === 'client' && args[0] === 'manifest' && args[1] === 'get')
+    expect(identityCalls.filter(([, args]) => args[2] === sourceTarget)).toHaveLength(1)
+    expect(identityCalls.filter(([, args]) => args[2] !== sourceTarget)).toHaveLength(4)
+  })
+
+  test('a shared source identity read outlasting one channel still serves a later channel and copies nothing for the expired channel', async () => {
+    channelPolicy(['early', 'present', 'late'])
+    const frontier = commit()
+    put('worker/run.py', 'changed')
+    commit()
+    build()
+    for (const name of ['early', 'late']) tags.set(`workers/${name}`, new Map([[alias(frontier), image(frontier)]]))
+    tags.set('workers/present', new Map([[options.alias, options.digest]]))
+    options.budgets.channelMs = 10000
+    const sourceTarget = `${options.registry}/${options.repository}@${options.digest}`
+    const sourceRead = latch()
+    const sourceStarted = latch()
+    const present = latch()
+    const lateFrontierRead = latch()
+    external.mockImplementation(async (executable, args, configuration) => {
+      const repository = args[args.indexOf('--repository-name') + 1]
+      if (executable === 'aws' && repository === 'workers/present') await hold('aws', configuration, present.done)
+      if (executable === 'client' && args[0] === 'manifest' && args[1] === 'get') {
+        if (args[2] === sourceTarget) {
+          sourceStarted.release()
+          await hold('client', configuration, sourceRead.done)
+        }
+        if (args[2].startsWith(`${options.registry}/workers/late@`)) lateFrontierRead.release()
+      }
+      return invoke(executable, args, configuration)
+    })
+    controlTime()
+    const earlyDeadline = Date.now() + options.budgets.channelMs
+    const run = publishChannels(options)
+    await Promise.race([sourceStarted.done, run])
+    jest.advanceTimersByTime(options.budgets.channelMs / 2)
+    present.release()
+    await Promise.race([lateFrontierRead.done, run])
+    await jest.advanceTimersByTimeAsync(earlyDeadline - Date.now())
+    sourceRead.release()
+    const results = await run
+    expect(results).toContainEqual({channel: 'posthog-cloud/early', decision: 'blocked', reason: 'posthog-cloud/early: Error: posthog-cloud/early: channel deadline reached'})
+    expect(results).toContainEqual(expect.objectContaining({channel: 'posthog-cloud/late', decision: 'published', tag: options.alias}))
+    expect(tags.get('workers/late')!.get(options.alias)).toBe(options.digest)
+    expect(tags.get('workers/early')!.has(options.alias)).toBe(false)
+    expect(external.mock.calls.filter(([executable, args]) => executable === 'client' && args[0] === 'manifest' && args[1] === 'get' && args[2] === sourceTarget)).toHaveLength(1)
+    expect(external.mock.calls.filter(([executable, args, configuration]) => executable === 'helper' && args[1] === 'publish' && configuration.env?.ECR_REPO === 'workers/early')).toEqual([])
+  })
+
+  test('a failed source identity read is retried by the next channel', async () => {
+    const names = ['one', 'two']
+    channelPolicy(names)
+    const frontier = commit()
+    const frontierTag = alias(frontier)
+    const frontierDigest = image(frontier)
+    for (const name of names) tags.set(`workers/${name}`, new Map([[frontierTag, frontierDigest]]))
+    put('worker/run.py', 'changed')
+    commit()
+    build()
+    options.budgets.concurrency = 1
+    const sourceTarget = `${options.registry}/${options.repository}@${options.digest}`
+    let sourceReads = 0
+    external.mockImplementation(async (executable, args, configuration) => {
+      if (executable === 'client' && args[0] === 'manifest' && args[1] === 'get' && args[2] === sourceTarget) {
+        sourceReads++
+        if (sourceReads === 1) throw new Error('client: timed out')
+      }
+      return invoke(executable, args, configuration)
+    })
+
+    const results = await publishChannels(options)
+    expect(results).toContainEqual(expect.objectContaining({
+      channel: 'posthog-cloud/one', decision: 'blocked', reason: expect.stringContaining('client: timed out')
+    }))
+    expect(results).toContainEqual(expect.objectContaining({channel: 'posthog-cloud/two', decision: 'published'}))
+    expect(sourceReads).toBe(2)
+  })
+
+  test('a source image with the wrong revision blocks every publishing channel using one source identity read', async () => {
+    const names = ['one', 'two', 'three']
+    channelPolicy(names)
+    const frontier = commit()
+    const frontierTag = alias(frontier)
+    const frontierDigest = image(frontier)
+    for (const name of names) tags.set(`workers/${name}`, new Map([[frontierTag, frontierDigest]]))
+    put('worker/run.py', 'changed')
+    commit()
+    build()
+    options.digest = image(frontier)
+    options.budgets.concurrency = 2
+    external.mockClear()
+
+    const results = await publishChannels(options)
+    expect(results).toHaveLength(3)
+    for (const name of names) {
+      expect(results).toContainEqual({
+        channel: `posthog-cloud/${name}`,
+        decision: 'blocked',
+        reason: expect.stringContaining('Image revision differs from approved source identity')
+      })
+      expect(tags.get(`workers/${name}`)!.has(options.alias)).toBe(false)
+    }
+    const sourceTarget = `${options.registry}/${options.repository}@${options.digest}`
+    expect(external.mock.calls.filter(([executable, args]) => executable === 'client' && args[0] === 'manifest' && args[1] === 'get' && args[2] === sourceTarget)).toHaveLength(1)
+  })
+
+  test('a bootstrap seed reads its own digest and destination identity instead of reusing the current build source read', async () => {
+    const names = ['current', 'older', 'present']
+    channelPolicy(names)
+    const older = commit()
+    const olderTag = alias(older)
+    const olderDigest = image(older)
+    put('worker/run.py', 'later')
+    commit()
+    build()
+    tags.set('workers/current', new Map())
+    tags.set('workers/older', new Map())
+    tags.set('workers/present', new Map([[olderTag, olderDigest]]))
+    options.budgets.concurrency = 1
+    options.bootstrap = [
+      {channel: 'posthog-cloud/current', revision: options.revision, digest: options.digest},
+      {channel: 'posthog-cloud/older', revision: older, digest: olderDigest},
+      {channel: 'posthog-cloud/present', revision: older, digest: olderDigest}
+    ]
+    external.mockClear()
+
+    const results = await publishChannels(options)
+    expect(results).toEqual([
+      expect.objectContaining({channel: 'posthog-cloud/current', decision: 'published', tag: options.alias, digest: options.digest}),
+      expect.objectContaining({channel: 'posthog-cloud/older', decision: 'published', tag: olderTag, digest: olderDigest}),
+      expect.objectContaining({channel: 'posthog-cloud/present', decision: 'present', tag: olderTag, digest: olderDigest})
+    ])
+    const identityTargets = external.mock.calls
+      .filter(([executable, args]) => executable === 'client' && args[0] === 'manifest' && args[1] === 'get')
+      .map(([, args]) => args[2])
+    expect(identityTargets).toEqual([
+      `${options.registry}/${options.repository}@${options.digest}`,
+      `${options.registry}/${options.repository}@${olderDigest}`,
+      `${options.registry}/workers/present@${olderDigest}`
+    ])
+  })
 })

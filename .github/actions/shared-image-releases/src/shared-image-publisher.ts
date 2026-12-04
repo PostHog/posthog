@@ -2,7 +2,7 @@ import {mkdirSync, writeFileSync} from 'fs'
 import * as path from 'path'
 import {SourceHistory, HistoryBudgets} from './shared-image-history'
 import {
-  copyAttemptSeconds, Outcome, Publication, publishTimeoutMs, readTimeoutMs, RegistryBudgets, ReleaseRegistry
+  copyAttemptSeconds, ImageIdentity, Outcome, Publication, publishTimeoutMs, readTimeoutMs, RegistryBudgets, ReleaseRegistry
 } from './shared-image-registry'
 import {
   bindChannels, CANONICAL_SOURCE_REPOSITORY, Channel,
@@ -118,6 +118,7 @@ interface ChannelContext {
   options: PublisherOptions
   policy: Policy
   history: SourceHistory
+  sourceIdentity: (source: ImageBinding, digest: string) => Promise<ImageIdentity>
 }
 
 interface ChannelEvaluation {
@@ -127,18 +128,27 @@ interface ChannelEvaluation {
 
 async function copyVerified(
   selected: ResolvedChannel,
+  context: ChannelContext,
   registry: ReleaseRegistry,
+  bound: ChannelBound,
   revision: string,
   digest: string,
   tag: string,
   existing?: Publication
 ): Promise<ChannelResult> {
-  await verifyImage(registry, existing ? selected.destination : selected.source, digest, revision)
+  if (Date.now() >= bound.deadline) throw new Error(`${selected.key}: ${bound.reached}`)
+  await verifyImage(
+    existing
+      ? registry.identity(selected.destination.registry, selected.destination.repository, digest)
+      : context.sourceIdentity(selected.source, digest),
+    revision
+  )
+  if (Date.now() >= bound.deadline) throw new Error(`${selected.key}: ${bound.reached}`)
   const publicationResult = existing ?? await registry.publish(selected.source, selected.destination, digest, tag)
   return publication(selected.key, publicationResult, tag, digest, Boolean(existing))
 }
 
-async function bootstrapChannel(selected: ResolvedChannel, seed: Bootstrap, context: ChannelContext, registry: ReleaseRegistry): Promise<ChannelEvaluation> {
+async function bootstrapChannel(selected: ResolvedChannel, seed: Bootstrap, context: ChannelContext, registry: ReleaseRegistry, bound: ChannelBound): Promise<ChannelEvaluation> {
   const {image, name, key, channel, destination} = selected
   const {options, policy, history} = context
   const inventory = await registry.list(destination)
@@ -154,7 +164,7 @@ async function bootstrapChannel(selected: ResolvedChannel, seed: Bootstrap, cont
       channel.bootstrapPolicyDigest !== policyDigest(policy.filters[channel.filter])) {
     throw new Error(`${key}: bootstrapPolicyDigest must match the reviewed current policy`)
   }
-  return {result: await copyVerified(selected, registry, seed.revision, seed.digest, tag, existing), seedRevision: seed.revision}
+  return {result: await copyVerified(selected, context, registry, bound, seed.revision, seed.digest, tag, existing), seedRevision: seed.revision}
 }
 
 function writeReceipt(selected: ResolvedChannel, seedRevision: string, tag: string, digest: string, context: ChannelContext): void {
@@ -170,14 +180,14 @@ function writeReceipt(selected: ResolvedChannel, seedRevision: string, tag: stri
   writeFileSync(file, JSON.stringify(receipt, null, 2) + '\n')
 }
 
-async function advanceChannel(selected: ResolvedChannel, force: string[], context: ChannelContext, registry: ReleaseRegistry): Promise<ChannelEvaluation> {
+async function advanceChannel(selected: ResolvedChannel, force: string[], context: ChannelContext, registry: ReleaseRegistry, bound: ChannelBound): Promise<ChannelEvaluation> {
   const {image, name, key, channel, destination} = selected
   const {options, policy, history} = context
   const inventory = await registry.list(destination)
   const frontier = [...inventory.tags].filter(tag => ORDERED_ALIAS.test(tag)).sort().pop()
   if (!frontier) {
     return {
-      result: await copyVerified(selected, registry, options.revision, options.digest, options.alias),
+      result: await copyVerified(selected, context, registry, bound, options.revision, options.digest, options.alias),
       seedRevision: options.revision
     }
   }
@@ -196,7 +206,7 @@ async function advanceChannel(selected: ResolvedChannel, force: string[], contex
   const changed = policyChanged(comparison.policies, image, name, channel)
   const matches = new Filter(JSON.stringify({channel: policy.filters[channel.filter]})).match(comparison.files).channel.length > 0
   if (!changed && !matches && !force.includes(key)) return {result: {channel: key, decision: 'unchanged'}}
-  return {result: await copyVerified(selected, registry, options.revision, options.digest, options.alias)}
+  return {result: await copyVerified(selected, context, registry, bound, options.revision, options.digest, options.alias)}
 }
 
 export async function publishChannels(options: PublisherOptions): Promise<ChannelResult[]> {
@@ -228,7 +238,22 @@ export async function publishChannels(options: PublisherOptions): Promise<Channe
   const seeds = new Map<string, Bootstrap>(requests.bootstrap?.map(seed => [seed.channel, seed]))
   const selected = requests.bootstrap ? channels.filter(channel => seeds.has(channel.key)) : channels
   const results: ChannelResult[] = []
-  const context = {options, policy, history}
+  let sharedRegistry: ReleaseRegistry | undefined
+  const sourceIdentities = new Map<string, Promise<ImageIdentity>>()
+  const sourceIdentity = (source: ImageBinding, digest: string): Promise<ImageIdentity> => {
+    const key = `${source.registry}/${source.repository}@${digest}`
+    let read = sourceIdentities.get(key)
+    if (!read) {
+      sharedRegistry ??= new ReleaseRegistry(options.cwd, options.regctl, options.helper, budgets, deadline)
+      read = sharedRegistry.identity(source.registry, source.repository, digest).catch(error => {
+        sourceIdentities.delete(key)
+        throw error
+      })
+      sourceIdentities.set(key, read)
+    }
+    return read
+  }
+  const context: ChannelContext = {options, policy, history, sourceIdentity}
   let next = 0
   const worker = async (): Promise<void> => {
     while (next < selected.length) {
@@ -239,8 +264,8 @@ export async function publishChannels(options: PublisherOptions): Promise<Channe
       try {
         const registry = new ReleaseRegistry(options.cwd, options.regctl, options.helper, budgets, bound.deadline)
         const evaluation = await untilDeadline(channel.key, bound, () => seed
-          ? bootstrapChannel(channel, seed, context, registry)
-          : advanceChannel(channel, requests.force, context, registry))
+          ? bootstrapChannel(channel, seed, context, registry, bound)
+          : advanceChannel(channel, requests.force, context, registry, bound))
         result = evaluation.result
         if (evaluation.seedRevision && result.outcome === 'present-at-expected-digest' && result.tag && result.digest) {
           writeReceipt(channel, evaluation.seedRevision, result.tag, result.digest, context)
@@ -298,8 +323,8 @@ async function untilDeadline<T>(key: string, bound: ChannelBound, work: () => Pr
   }
 }
 
-async function verifyImage(registry: ReleaseRegistry, coordinate: Pick<ImageBinding, 'registry' | 'repository'>, digest: string, revision: string): Promise<void> {
-  const identity = await registry.identity(coordinate.registry, coordinate.repository, digest)
+async function verifyImage(identityRead: Promise<ImageIdentity>, revision: string): Promise<void> {
+  const identity = await identityRead
   if (identity.revision !== revision) throw new Error('Image revision differs from approved source identity')
 }
 
