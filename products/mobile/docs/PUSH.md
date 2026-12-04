@@ -17,7 +17,7 @@ Code: `src/features/notifications/`, `src/api/pushTokens.ts`. The root layout in
 | A switch that fails after that step             | The account that stays active registers again at once (`addSwitchRollbackTask()`), which also settles its own owed removal.                                                                                     |
 | The next account registers                      | Its registration also settles what earlier accounts owe for the same token on the same host, because the server deleted their rows. The account's own earlier removal is settled too.                           |
 | Every sync, and a return to the app             | Retries each owed removal of an inactive account with the token in that account's own slot, on the host in that slot.                                                                                           |
-| Signing out of another account                  | Refreshes that account's token if it expired, then sends what the account owes before its refresh token is revoked and its slot is deleted. A failed removal keeps the account and offers a retry.               |
+| Signing out of another account                  | Refreshes that account's token if it expired, then sends what the account owes before its refresh token is revoked and its slot is deleted. A failed removal keeps the account and offers a retry.              |
 
 The server keeps at most 20 tokens per user and evicts the oldest. Both endpoints need `user:write`.
 A successful registration assigns the token to the current user and removes other users' registrations of that token on the same instance. Concurrent registrations of the same token are serialized, including when no row exists yet.

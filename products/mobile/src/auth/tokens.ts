@@ -1,3 +1,4 @@
+import * as Crypto from 'expo-crypto'
 import * as SecureStore from 'expo-secure-store'
 import { Platform } from 'react-native'
 
@@ -45,6 +46,7 @@ interface AccountIndex {
     version: 1
     active: string | null
     keys: string[]
+    legacyDigest?: string | null
 }
 
 // App versions before multi-account kept their one session here. Restore moves it into its account's slot.
@@ -325,7 +327,13 @@ async function readIndex(): Promise<AccountIndex | null> {
             parsed.keys.every((key) => typeof key === 'string') &&
             (parsed.active === null || typeof parsed.active === 'string')
         ) {
-            return { version: 1, active: parsed.active, keys: parsed.keys }
+            const { legacyDigest } = parsed
+            return {
+                version: 1,
+                active: parsed.active,
+                keys: parsed.keys,
+                legacyDigest: typeof legacyDigest === 'string' || legacyDigest === null ? legacyDigest : undefined,
+            }
         }
     } catch {
         // A malformed index reads as missing.
@@ -333,8 +341,8 @@ async function readIndex(): Promise<AccountIndex | null> {
     return null
 }
 
-async function writeIndex(active: string | null, keys: readonly string[]): Promise<void> {
-    await writeItem(INDEX_KEY, JSON.stringify({ version: 1, active, keys: [...new Set(keys)] } satisfies AccountIndex))
+async function writeIndex(index: AccountIndex): Promise<void> {
+    await writeItem(INDEX_KEY, JSON.stringify({ ...index, keys: [...new Set(index.keys)] }))
 }
 
 function sameIdentity(a: SessionIdentity, b: SessionIdentity): boolean {
@@ -355,23 +363,23 @@ async function migrateLegacySession(
     }
     const envelope = parseEnvelope(raw)
     if (envelope) {
-        // Only an app version before multi-account writes this item, so a valid one is the latest sign-in. The slot
-        // goes first, then the index that points to it, then the legacy item. A crash between the steps leaves the
-        // legacy item for the next launch to move again, or a slot and index that already agree.
-        const key = await accountKey(envelope.identity.host, envelope.identity.userUuid)
-        // An index that lists the slot means an earlier launch moved this item and only its deletion failed. The slot
-        // can hold a rotated pair since, so the item's refresh token, already used, must not replace it.
-        if (!index?.keys.includes(key)) {
+        const legacyDigest = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, raw)
+        if (index && index.legacyDigest === undefined) {
+            // An older index cannot tell a new sign-in from an already imported item. Keep its existing sessions.
+            index = { ...index, legacyDigest }
+            await writeIndex(index)
+        } else if (index?.legacyDigest !== legacyDigest) {
+            // Commit the digest with the index so a failed delete cannot overwrite a rotated or removed session.
+            const key = await accountKey(envelope.identity.host, envelope.identity.userUuid)
             await writeItem(slotKey(key), storedSession(envelope.tokens, envelope.identity))
-            const keys = [...(index?.keys ?? []), key]
-            await writeIndex(key, keys)
-            index = { version: 1, active: key, keys }
+            index = { version: 1, active: key, keys: [...(index?.keys ?? []), key], legacyDigest }
+            await writeIndex(index)
         }
     }
     try {
         await deleteItem(LEGACY_SESSION_KEY)
     } catch {
-        // The next launch moves it again, to the same slot.
+        // Retry deleting the legacy item on the next launch.
     }
     return { index, read: true }
 }
@@ -420,10 +428,11 @@ export async function loadAccounts(): Promise<LoadedAccounts> {
                 for (const key of foreign) {
                     await deleteItem(slotKey(key)).catch(() => undefined)
                 }
-                await writeIndex(
-                    index.active !== null && kept.includes(index.active) ? index.active : null,
-                    kept
-                ).catch(() => undefined)
+                await writeIndex({
+                    ...index,
+                    active: index.active !== null && kept.includes(index.active) ? index.active : null,
+                    keys: kept,
+                }).catch(() => undefined)
             }
             loaded = {
                 active,
@@ -518,10 +527,15 @@ export async function activateAccountSession(
             return false
         }
         const index = await readIndex()
-        await writeIndex(session.key, [...(index?.keys ?? []), session.key])
+        await writeIndex({
+            version: 1,
+            active: session.key,
+            keys: [...(index?.keys ?? []), session.key],
+            legacyDigest: index ? index.legacyDigest : null,
+        })
         if (!canPublish()) {
             // A sign out or a later sign-in started while SecureStore was writing.
-            await (index ? writeIndex(index.active, index.keys) : deleteItem(INDEX_KEY))
+            await (index ? writeIndex(index) : deleteItem(INDEX_KEY))
             return false
         }
         setSessionTokens(session.tokens, session.identity, session.key)
@@ -591,10 +605,6 @@ export async function saveRefreshedTokens({
 }
 
 /**
- * Deletes an account's slot, then its index entry, so a failure between the two leaves an entry that the next launch
- * drops instead of a slot that no index lists. Memory stays as it is. Resolves false when storage failed.
- */
-/**
  * `removed`: the slot and its index entry are gone. `unlisted`: the index no longer names the slot, so no launch reads
  * it, but deleting the slot failed. `failed`: the index still names it, and a launch would restore the account.
  */
@@ -610,10 +620,11 @@ export async function forgetAccountSlot(key: string): Promise<ForgetResult> {
         try {
             const index = await readIndex()
             if (index?.keys.includes(key)) {
-                await writeIndex(
-                    index.active === key ? null : index.active,
-                    index.keys.filter((existing) => existing !== key)
-                )
+                await writeIndex({
+                    ...index,
+                    active: index.active === key ? null : index.active,
+                    keys: index.keys.filter((existing) => existing !== key),
+                })
             }
         } catch {
             return 'failed'

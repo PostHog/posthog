@@ -2,7 +2,14 @@ import * as SecureStore from 'expo-secure-store'
 import { AppState } from 'react-native'
 import { accountKey } from './accountKey'
 import { installAuthProvider, refreshAccessToken, useAuthStore } from './authStore'
-import { getSessionIdentity, loadAccounts, loadTokens, saveRefreshedTokens, setSessionTokens } from './tokens'
+import {
+    forgetAccountSlot,
+    getSessionIdentity,
+    loadAccounts,
+    loadTokens,
+    saveRefreshedTokens,
+    setSessionTokens,
+} from './tokens'
 
 jest.mock('@react-native-async-storage/async-storage', () =>
     require('@react-native-async-storage/async-storage/jest/async-storage-mock')
@@ -68,7 +75,7 @@ describe('stored session identity', () => {
         const key = await accountKey(host, 'legacy-user')
         expect(getSessionIdentity()).toMatchObject(owner)
         expect(await SecureStore.getItemAsync('posthog_mobile_session')).toBeNull()
-        expect(JSON.parse((await SecureStore.getItemAsync('posthog_mobile_accounts')) ?? '{}')).toEqual({
+        expect(JSON.parse((await SecureStore.getItemAsync('posthog_mobile_accounts')) ?? '{}')).toMatchObject({
             version: 1,
             active: key,
             keys: [key],
@@ -91,6 +98,24 @@ describe('stored session identity', () => {
 
         expect(await loadTokens()).toMatchObject({ accessToken: 'rotated-access' })
         expect(await SecureStore.getItemAsync('posthog_mobile_session')).toBeNull()
+    })
+
+    test('a legacy session is imported once, and a new legacy sign-in can still migrate', async () => {
+        const owner = { host, userUuid: 'legacy-user' }
+        const key = await accountKey(host, owner.userUuid)
+        const legacyKey = 'posthog_mobile_session'
+        await SecureStore.setItemAsync(legacyKey, envelope(owner, 'legacy-access'))
+        const remove = jest.spyOn(SecureStore, 'deleteItemAsync').mockRejectedValueOnce(new Error('Try again'))
+        try {
+            expect(await loadTokens()).toMatchObject({ accessToken: 'legacy-access' })
+            expect(await forgetAccountSlot(key)).toBe('removed')
+            expect(await loadTokens()).toBeNull()
+
+            await SecureStore.setItemAsync(legacyKey, envelope(owner, 'new-legacy-access'))
+            expect(await loadTokens()).toMatchObject({ accessToken: 'new-legacy-access' })
+        } finally {
+            remove.mockRestore()
+        }
     })
 
     test.each([

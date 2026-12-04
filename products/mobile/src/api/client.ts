@@ -381,51 +381,72 @@ export async function apiJson<T>(path: string, init: ApiInit = {}): Promise<T> {
 
 const streamReleases = new WeakMap<Response, () => void>()
 
-/** Detaches a stream from its session and caller signals once its reader stops, so finished streams do not pile up. */
 export function releaseStream(response: Response): void {
-    streamReleases.get(response)?.()
-    streamReleases.delete(response)
+    const release = streamReleases.get(response)
+    if (release) {
+        release()
+        const body = response.body
+        if (body && !body.locked) {
+            void body.cancel().catch(() => undefined)
+        }
+    }
 }
 
 /**
- * Uses expo's fetch, which exposes `response.body` as a readable stream on native. The stream ends when its session
- * ends, because the session's signal aborts the fetch.
+ * Uses Expo's fetch so native responses have a readable body. The stream reader releases the linked signals when
+ * it finishes, and either signal can still abort the fetch after headers arrive.
  */
 export async function apiStream(path: string, init: ApiInit = {}): Promise<Response> {
     const auth = requireAuth()
-    return sessionRequest(auth, async (sessionSignal) => {
-        const { signal, release } = linkSignals(init.signal, sessionSignal)
-        // An abort ends the stream, and with it the links that let the session or the caller abort it.
-        signal.addEventListener('abort', release, { once: true })
-        const ended = new Promise<never>((_resolve, reject) => {
-            const fail = (): void => reject(abortError())
+    let releaseOnFailure: (() => void) | undefined
+    try {
+        return await sessionRequest(auth, async (sessionSignal) => {
+            const { signal, release } = linkSignals(init.signal, sessionSignal)
+            let response: Response | undefined
+            const releaseSignals = (): void => {
+                release()
+                signal.removeEventListener('abort', releaseSignals)
+                if (response) {
+                    streamReleases.delete(response)
+                }
+            }
+            releaseOnFailure = releaseSignals
             if (signal.aborted) {
-                fail()
+                throw abortError()
             }
-            signal.addEventListener('abort', fail, { once: true })
+            signal.addEventListener('abort', releaseSignals, { once: true })
+            let abortHeaders: () => void = () => undefined
+            const ended = new Promise<never>((_resolve, reject) => {
+                abortHeaders = () => reject(abortError())
+                signal.addEventListener('abort', abortHeaders, { once: true })
+            })
+            try {
+                const sent = await Promise.race([
+                    send(
+                        (url, options) =>
+                            streamingFetch(url, options as Parameters<typeof streamingFetch>[1]) as Promise<Response>,
+                        auth,
+                        path,
+                        { ...init, signal },
+                        'text/event-stream, application/json'
+                    ),
+                    ended,
+                ])
+                response = sent.response
+                if (signal.aborted) {
+                    throw abortError()
+                }
+                if (!response.ok) {
+                    throw new ApiError(response.status, await parseBody(response), response.headers)
+                }
+                streamReleases.set(response, releaseSignals)
+                return response
+            } finally {
+                signal.removeEventListener('abort', abortHeaders)
+            }
         })
-        ended.catch(() => undefined)
-        try {
-            const { response } = await Promise.race([
-                send(
-                    (url, options) =>
-                        streamingFetch(url, options as Parameters<typeof streamingFetch>[1]) as Promise<Response>,
-                    auth,
-                    path,
-                    { ...init, signal },
-                    // JSON too, so content negotiation never answers 406 when the server replies in JSON, such as with an error.
-                    'text/event-stream, application/json'
-                ),
-                ended,
-            ])
-            if (!response.ok) {
-                throw new ApiError(response.status, await parseBody(response), response.headers)
-            }
-            streamReleases.set(response, release)
-            return response
-        } catch (error) {
-            release()
-            throw error
-        }
-    })
+    } catch (error) {
+        releaseOnFailure?.()
+        throw error
+    }
 }

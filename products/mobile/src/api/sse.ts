@@ -93,6 +93,19 @@ export async function readSse(
     signal?: AbortSignal,
     inactivityTimeoutMs?: number
 ): Promise<void> {
+    try {
+        await consumeSse(response, onEvent, signal, inactivityTimeoutMs)
+    } finally {
+        releaseStream(response)
+    }
+}
+
+async function consumeSse(
+    response: Response,
+    onEvent: (event: SseEvent) => void,
+    signal?: AbortSignal,
+    inactivityTimeoutMs?: number
+): Promise<void> {
     const body = response.body
     if (!body) {
         throw new Error('Streaming is not supported by this response')
@@ -125,6 +138,5 @@ export async function readSse(
     } finally {
         signal?.removeEventListener('abort', abort)
         abort()
-        releaseStream(response)
     }
 }

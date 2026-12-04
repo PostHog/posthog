@@ -14,7 +14,7 @@ from posthog.hogql.escape_sql import escape_clickhouse_identifier
 from posthog.hogql.printer.events_json_document import json_document_sql, json_value_sql
 
 from posthog.clickhouse.client import sync_execute
-from posthog.clickhouse.client.connection import ClickHouseUser
+from posthog.clickhouse.client.connection import ClickHouseUser, Workload
 from posthog.clickhouse.events_json import DISTRIBUTED_EVENTS_JSON_TABLE
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.models.event.new_events_schema import use_new_events_schema
@@ -25,21 +25,11 @@ from products.access_control.backend.property_access_control import (
     strip_restricted_properties,
 )
 from products.event_definitions.backend.models.property_definition import PropertyDefinition
+from products.session_replay.backend.facade.contracts import DEFAULT_EVENT_FIELDS
 from products.session_replay.backend.models.metadata import ONGOING_SESSION_WINDOW_MINUTES, RecordingMetadata
 
 if TYPE_CHECKING:
     from posthog.models import User
-
-DEFAULT_EVENT_FIELDS = [
-    "event",
-    "timestamp",
-    "elements_chain_href",
-    "elements_chain_texts",
-    "elements_chain_elements",
-    "properties.$window_id",
-    "properties.$current_url",
-    "properties.$event_type",
-]
 
 _UUIDV7_SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 
@@ -931,3 +921,17 @@ def get_person_emails_for_session_ids(
             else:
                 email_mapping[session_id] = None
     return email_mapping
+
+
+def soon_to_expire_session_counts(*, team_id_start: int, team_id_end: int, ttl_threshold: int) -> dict[int, int]:
+    rows = sync_execute(
+        SessionReplayEvents.count_soon_to_expire_sessions_by_team_query(),
+        {
+            "team_id_start": team_id_start,
+            "team_id_end": team_id_end,
+            "python_now": datetime.now(pytz.UTC),
+            "ttl_threshold": ttl_threshold,
+        },
+        workload=Workload.OFFLINE,
+    )
+    return {team_id: int(count) for team_id, count in rows}

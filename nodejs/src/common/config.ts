@@ -133,8 +133,6 @@ export type CommonConfig = BaseServerConfig & {
     PERSONHOG_LEADER_ADDR: string
     PERSONHOG_GROUPS_ROLLOUT_PERCENTAGE: number
     PERSONHOG_GROUPS_ROLLOUT_TEAM_IDS: string
-    PERSONHOG_PERSONS_ROLLOUT_PERCENTAGE: number
-    PERSONHOG_PERSONS_ROLLOUT_TEAM_IDS: string
     PERSONHOG_TLS: boolean
     PERSONHOG_TIMEOUT_MS: number
     /** Per-call deadline on the identity connection; it outlasts identity's own leader attempts. */
@@ -423,8 +421,6 @@ export function getDefaultCommonConfig(): CommonConfig {
         PERSONHOG_IDENTITY_ADDR: '',
         PERSONHOG_GROUPS_ROLLOUT_PERCENTAGE: 0,
         PERSONHOG_GROUPS_ROLLOUT_TEAM_IDS: '',
-        PERSONHOG_PERSONS_ROLLOUT_PERCENTAGE: 0,
-        PERSONHOG_PERSONS_ROLLOUT_TEAM_IDS: '',
         PERSONHOG_TLS: false,
         PERSONHOG_TIMEOUT_MS: 3000,
         PERSONHOG_IDENTITY_TIMEOUT_MS: 3000,

@@ -7,6 +7,7 @@ import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.db import OperationalError
 from django.test import override_settings
 
@@ -19,6 +20,7 @@ from posthog.schema import (
     DateRange,
     EventPropertyFilter,
     EventsNode,
+    HogQLPropertyFilter,
     HogQLQueryModifiers,
     IntervalType,
     PropertyOperator,
@@ -31,6 +33,8 @@ from posthog.exceptions import QueryRanConcurrently
 from posthog.hogql_queries.query_runner import ExecutionMode
 
 from products.analytics_platform.backend.models.preaggregation_job import PreaggregationJob
+from products.event_definitions.backend.facade.enums import PropertyType
+from products.event_definitions.backend.facade.testing import create_property_definition, set_property_type
 from products.product_analytics.backend.facade.contracts import SeriesValuesBlocker as Blocker
 from products.product_analytics.backend.hogql_queries.trends.series_values_rewrite import precomputed_series_values
 from products.product_analytics.backend.hogql_queries.trends.series_values_serving import (
@@ -48,6 +52,7 @@ _COUNT = EventsNode(event="signed_up", math="total")
 _EVENT_NAME = {"kinds": ["event_name"], "settled_hours": 1}
 _BOTH_KINDS = {"kinds": ["event_name", "event_property_filters"], "settled_hours": 1}
 _FILTERS_ONLY = {"kinds": ["event_property_filters"], "settled_hours": 1}
+_SETTLED_AFTER_A_DAY = {"kinds": ["event_name"], "settled_hours": 24}
 
 
 def _query(**overrides: Any) -> TrendsQuery:
@@ -160,9 +165,10 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
                 None,
             ),
             ("no_settled_hours", {"kinds": ["event_name"]}, {}, True, True, "shadow", None),
+            ("newest_day_built_too_soon", _SETTLED_AFTER_A_DAY, {}, True, True, "served", Blocker.NOT_SETTLED),
             (
-                "built_too_soon_after_the_day_ended",
-                {"kinds": ["event_name"], "settled_hours": 24},
+                "every_day_built_too_soon",
+                {"kinds": ["event_name"], "settled_hours": 1000},
                 {},
                 True,
                 True,
@@ -196,14 +202,56 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
         assert any("series_values_preaggregated" in select for select in selects) is (mode == "served")
         assert self._jobs() == jobs
 
+    @parameterized.expand([("newest", -1), ("in_the_middle", 1)])
+    def test_the_stored_days_before_a_day_that_is_not_stored_are_served(self, _name: str, missing: int) -> None:
+        query = _query()
+        self._store(query)
+        stored = list(PreaggregationJob.objects.filter(team_id=self.team.pk).order_by("time_range_start"))
+        assert len(stored) >= 3
+        stored[missing].delete()
+        jobs = self._jobs()
+        live = self._run(query)
+
+        with self._flags(_EVENT_NAME), self.capture_select_queries() as selects:
+            result, outcome = calculate_with_series_values(self.team, query, lambda: self._run(query))
+
+        assert (outcome.mode, outcome.reason) == ("served", Blocker.NOT_READY)
+        assert json.dumps(result.results, default=str) == json.dumps(live.results, default=str)
+        assert any("series_values_preaggregated" in select for select in selects)
+        assert self._jobs() == jobs
+
     @parameterized.expand(
         [
-            ("served", _EVENT_NAME, "served", None),
-            ("left_on_events", _FILTERS_ONLY, "shadow", Blocker.NOT_TRUSTED),
+            ("read_by_a_property_filter", EventPropertyFilter(key="plan", operator=PropertyOperator.IS_SET)),
+            ("read_with_brackets_in_sql", HogQLPropertyFilter(key="isNotNull(properties['plan'])")),
+        ]
+    )
+    def test_a_stored_count_is_not_read_after_a_filtered_property_changes_type(
+        self, _name: str, property_filter: EventPropertyFilter | HogQLPropertyFilter
+    ) -> None:
+        query = _query(properties=[property_filter])
+        create_property_definition(team_id=self.team.pk, name="plan", property_type=PropertyType.String)
+        as_text = self._run(query)
+        self._store(query)
+        set_property_type(team_id=self.team.pk, name="plan", property_type=PropertyType.Numeric)
+        as_number = self._run(query)
+
+        with self._flags(_BOTH_KINDS):
+            result, outcome = calculate_with_series_values(self.team, query, lambda: self._run(query))
+
+        assert json.dumps(as_number.results, default=str) != json.dumps(as_text.results, default=str)
+        assert (outcome.mode, outcome.reason) == ("shadow", Blocker.NOT_READY)
+        assert json.dumps(result.results, default=str) == json.dumps(as_number.results, default=str)
+
+    @parameterized.expand(
+        [
+            ("served", _EVENT_NAME, "served", None, "served"),
+            ("partly_served", _SETTLED_AFTER_A_DAY, "served", Blocker.NOT_SETTLED, "served:not_settled"),
+            ("left_on_events", _FILTERS_ONLY, "shadow", Blocker.NOT_TRUSTED, "not_trusted"),
         ]
     )
     def test_a_result_from_the_serving_cache_keeps_its_outcome_and_stays_out_of_the_events_cache(
-        self, _name: str, payload: object, mode: str, reason: Blocker | None
+        self, _name: str, payload: object, mode: str, reason: Blocker | None, remembered: str
     ) -> None:
         query = _query()
         self._store(query)
@@ -216,6 +264,7 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
 
         assert (first_outcome.mode, first_outcome.reason, first.is_cached) == (mode, reason, False)
         assert (second_outcome.mode, second_outcome.reason, second.is_cached) == (mode, reason, True)
+        assert cache.get(f"series_values_outcome:{first.cache_key}")["outcome"] == remembered
         assert on_events.is_cached is False
 
     @parameterized.expand(
