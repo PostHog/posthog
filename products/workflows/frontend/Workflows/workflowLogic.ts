@@ -5804,7 +5804,11 @@ export const workflowLogic = kea<workflowLogicType>([
         },
         switchSlackRecipientMode: ({ actionId, mode }) => {
             const step = values.workflow.actions.find((action) => action.id === actionId)
-            if (!step || !isFunctionAction(step) || slackRecipientMode(step.config.template_id) === mode) {
+            if (!step || !isFunctionAction(step)) {
+                return
+            }
+            const currentMode = slackRecipientMode(step.config.template_id)
+            if (!currentMode || currentMode === mode) {
                 return
             }
             if (savesOutput(step.output_variable)) {
@@ -5824,12 +5828,13 @@ export const workflowLogic = kea<workflowLogicType>([
             }
             LemonDialog.open({
                 title: 'Switch Slack recipient?',
-                description: `Switching removes ${dropped.join(', ')} from this step. The workspace and message stay.`,
+                description: `Switching removes ${dropped.join(', ')} from this step. The workspace and plain text message stay.`,
                 primaryButton: {
                     children: 'Switch',
                     onClick: () => {
+                        // A reload from another editor's save can still replace the step, so ask again after it.
                         const current = values.workflow.actions.find((action) => action.id === actionId)
-                        if (objectsEqual(current, step)) {
+                        if (!values.isSyncingExternalEdit && objectsEqual(current, step)) {
                             actions.setWorkflowAction(actionId, switchSlackStep(step, mode))
                         } else {
                             actions.switchSlackRecipientMode(actionId, mode)

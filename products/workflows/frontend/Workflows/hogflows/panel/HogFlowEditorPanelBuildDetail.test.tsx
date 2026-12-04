@@ -447,7 +447,9 @@ describe('HogFlowEditorPanelBuildDetail', () => {
 
     async function confirmSwitch(dropped: string): Promise<void> {
         expect(
-            await screen.findByText(`Switching removes ${dropped} from this step. The workspace and message stay.`)
+            await screen.findByText(
+                `Switching removes ${dropped} from this step. The workspace and plain text message stay.`
+            )
         ).toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: 'Switch' }))
     }
@@ -549,6 +551,49 @@ describe('HogFlowEditorPanelBuildDetail', () => {
                 inputs: { recipient: { value: 'ada@example.com' }, text: { value: 'Switched elsewhere' } },
             },
         })
+    }, 20000)
+
+    it('asks again when the switch is confirmed while a reload from another editor runs', async () => {
+        useMocks(slackStepMocks())
+        await renderChannelStep()
+        await waitForSwitchEnabled()
+        jest.useFakeTimers()
+
+        fireEvent.click(sendToOption('Team member'))
+        expect(await screen.findByText(/Switching removes Channel to post to/)).toBeInTheDocument()
+        act(() => logic.actions.setSyncingExternalEdit(true))
+        fireEvent.click(screen.getByRole('button', { name: 'Switch' }))
+        await jest.advanceTimersByTimeAsync(3500)
+
+        expect(screen.getByText(/Switching removes Channel to post to/)).toBeInTheDocument()
+        expect(savedWorkflows).toEqual([])
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+        await jest.advanceTimersByTimeAsync(3500)
+        expect(screen.queryByText(/Switching removes/)).not.toBeInTheDocument()
+        expect(screen.getByText(/Channel to post to/)).toBeInTheDocument()
+    }, 20000)
+
+    it('does not switch a step that stopped being a Slack step while the switch waited for an answer', async () => {
+        useMocks(slackStepMocks())
+        await renderChannelStep()
+        await waitForSwitchEnabled()
+        jest.useFakeTimers()
+
+        fireEvent.click(sendToOption('Team member'))
+        expect(await screen.findByText(/Switching removes Channel to post to/)).toBeInTheDocument()
+        act(() =>
+            logic.actions.setWorkflowAction(
+                SLACK_NODE_ID,
+                slackStep(SLACK_NODE_ID, 'template-webhook', { url: { value: '' } }) as Parameters<
+                    typeof logic.actions.setWorkflowAction
+                >[1]
+            )
+        )
+        fireEvent.click(screen.getByRole('button', { name: 'Switch' }))
+        await jest.advanceTimersByTimeAsync(3500)
+
+        expect(screen.queryByText(/Switching removes/)).not.toBeInTheDocument()
+        expect(savedSlackSteps().at(-1)).toMatchObject({ config: { template_id: 'template-webhook' } })
     }, 20000)
 
     it('switches a Slack step with an empty channel to a team member on one click', async () => {
