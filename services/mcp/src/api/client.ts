@@ -284,6 +284,18 @@ function intentHeaderValue(intent: unknown): string | undefined {
 
 type Endpoint = Record<string, any>
 
+/** The scopes a 403 says the caller lacks, from the API's `extra.missing_scopes`. */
+function parseMissingScopes(errorData: any): string[] | undefined {
+    const fromApi: unknown = errorData?.extra?.missing_scopes
+    if (Array.isArray(fromApi)) {
+        const scopes = fromApi.filter((scope): scope is string => typeof scope === 'string')
+        return scopes.length > 0 ? scopes : undefined
+    }
+    // A self-hosted PostHog from before `extra.missing_scopes` names the scope only in this detail.
+    const legacyMatch = /required scope ['"]([a-z_]+:[a-z_]+)['"]/.exec(errorData?.detail || '')
+    return legacyMatch ? [legacyMatch[1]!] : undefined
+}
+
 export class ApiClient {
     public config: ApiConfig
     public baseUrl: string
@@ -706,16 +718,15 @@ export class ApiClient {
         }
 
         if (response.status === 403 && errorData?.code === 'permission_denied') {
-            const scopeMatch = /required scope ['"]([a-z_]+:[a-z_]+)['"]/.exec(errorData.detail || '')
-            const missingScope = scopeMatch?.[1]
+            const missingScopes = parseMissingScopes(errorData)
             // Warn, not error: PostHogPermissionError is thrown and handled by callers,
             // and a missing scope is a user-config issue rather than a service bug.
             console.warn(
-                `[API] Permission denied on ${method} ${formatSafeRequestTarget(url)}: 403${missingScope ? ` (missing scope: ${missingScope})` : ''}`
+                `[API] Permission denied on ${method} ${formatSafeRequestTarget(url)}: 403${missingScopes ? ` (missing scope: ${missingScopes.join(', ')})` : ''}`
             )
             return new PostHogPermissionError({
                 detail: errorData.detail || 'permission denied',
-                missingScope,
+                missingScopes,
                 challengeScopes: parseInsufficientScopeChallenge(response.headers.get('WWW-Authenticate')),
                 url,
                 method,

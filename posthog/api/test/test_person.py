@@ -2802,6 +2802,8 @@ class TestPersonBatchRestrictedProperties(ClickhouseTestMixin, APIBaseTest):
         )
 
         self.assertEqual(response.status_code, expected_status, response.content)
+        if expected_status == status.HTTP_403_FORBIDDEN:
+            self.assertEqual(response.json()["extra"], {"missing_scopes": ["query:read"]})
 
     def test_search_does_not_tag_a_restricted_property(self) -> None:
         email = PropertyDefinition.objects.create(
