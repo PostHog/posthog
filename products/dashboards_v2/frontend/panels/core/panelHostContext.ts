@@ -15,6 +15,8 @@ export type PanelHost = {
     refresh: number
     timing: QueryTiming | null
     timezone?: string
+    /** Time-series charts show their own tooltip at a time another chart hovers, not only a crosshair. */
+    syncTooltips?: boolean
 }
 
 /** What the host passes down to every panel. A panel rendered on its own gets the defaults and works the same way. */
