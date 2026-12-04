@@ -65,7 +65,6 @@ const ROW_UNCHANGED = `cached.row_version = ${ROW_VERSION}`
 
 // Only email steps' `email` input is touched: other inputs, such as a webhook body, can hold a customer key
 // named `design`. Workers never send the design; the editor reads it through Django, not through here.
-// An array rebuilt with to_jsonb(ARRAY(...)) costs Postgres less than one rebuilt with jsonb_agg.
 const ACTIONS_WITHOUT_EMAIL_DESIGN = `CASE WHEN jsonb_typeof(f.actions) = 'array' THEN to_jsonb(ARRAY(
     SELECT CASE WHEN (a->'config'->>'template_id' = 'template-email' OR a->>'type' = 'email_sandbox')
                      AND jsonb_typeof(a->'config'->'inputs'->'email'->'value') = 'object'
@@ -83,8 +82,6 @@ const hogFlowColumns = (withoutEmailDesign: boolean): string[] =>
         const value = field === 'actions' && withoutEmailDesign ? ACTIONS_WITHOUT_EMAIL_DESIGN : `f.${field}`
         return `CASE WHEN ${ROW_UNCHANGED} THEN NULL ELSE ${value} END AS ${field}`
     })
-
-export type HogFlowManagerOptions = { loadWithoutEmailDesign?: boolean }
 
 const FULL_READ_MAX_AGE_MS = 10 * 60 * 1000
 const PRIMARY_RESULT_TTL_MS = 60 * 1000
@@ -106,9 +103,12 @@ export class HogFlowManagerService {
         private postgres: PostgresRouter,
         private pubSub: PubSub,
         private encryptedFields: EncryptedFields,
-        options: HogFlowManagerOptions = {}
+        loadWithoutEmailDesign = false
     ) {
-        this.columns = hogFlowColumns(options.loadWithoutEmailDesign ?? false).join(', ')
+        this.columns = hogFlowColumns(loadWithoutEmailDesign).join(', ')
+        if (loadWithoutEmailDesign) {
+            logger.info('[HogFlowManager]', 'Loading workflows without the email editor design')
+        }
 
         // The reload-hog-flows pub/sub below is the primary invalidation; these ages bound how
         // stale a worker can run when it misses the publish (pod restart, Redis blip). Live edits

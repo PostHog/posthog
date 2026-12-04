@@ -505,9 +505,12 @@ export function createCdpCoreServices(
     configureValkeyReads(config.CDP_VALKEY_READ_FEATURES)
 
     const hogFunctionManager = new HogFunctionManagerService(deps.postgres, deps.pubSub, deps.encryptedFields)
-    const hogFlowManager = new HogFlowManagerService(deps.postgres, deps.pubSub, deps.encryptedFields, {
-        loadWithoutEmailDesign: config.CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN,
-    })
+    const hogFlowManager = new HogFlowManagerService(
+        deps.postgres,
+        deps.pubSub,
+        deps.encryptedFields,
+        config.CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN
+    )
 
     const hogWatcherConfig = {
         hogCostTimingLowerMs: config.CDP_WATCHER_HOG_COST_TIMING_LOWER_MS,

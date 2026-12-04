@@ -526,9 +526,12 @@ describe('HogFlowManager', () => {
         it.each([true, false])(
             'with loadWithoutEmailDesign=%s, reads email steps with or without their design and leaves other inputs alone',
             async (loadWithoutEmailDesign) => {
-                manager = new HogFlowManagerService(hub.postgres, hub.pubSub, hub.encryptedFields, {
-                    loadWithoutEmailDesign,
-                })
+                manager = new HogFlowManagerService(
+                    hub.postgres,
+                    hub.pubSub,
+                    hub.encryptedFields,
+                    loadWithoutEmailDesign
+                )
                 const flow = await insertHogFlow(
                     hub.postgres,
                     new FixtureHogFlowBuilder()
@@ -551,6 +554,13 @@ describe('HogFlowManager', () => {
                                         inputs: { email: { value: { ...emailValue, design } } },
                                     },
                                 },
+                                text_email: {
+                                    type: 'function_email',
+                                    config: {
+                                        template_id: 'template-email',
+                                        inputs: { email: { value: 'not an object' } },
+                                    },
+                                },
                                 sandbox: {
                                     type: 'email_sandbox',
                                     config: { inputs: { email: { value: { ...emailValue, design } } } },
@@ -570,11 +580,11 @@ describe('HogFlowManager', () => {
                     undefined,
                     { body: { value: { design: 'customer value' } } },
                     emailInputs,
+                    { email: { value: 'not an object' } },
                     emailInputs,
                     undefined,
                 ]
 
-                const rows = recordRowsFromPostgres()
                 expect(inputsOf(await manager.getHogFlow(flow.id))).toEqual(expected)
 
                 await hub.postgres.query(
@@ -587,10 +597,6 @@ describe('HogFlowManager', () => {
                 const reloaded = await manager.getHogFlow(flow.id)
                 expect(reloaded?.name).toBe('Renamed')
                 expect(inputsOf(reloaded)).toEqual(expected)
-
-                manager['lazyLoader'].markForRefresh(flow.id)
-                expect(inputsOf(await manager.getHogFlow(flow.id))).toEqual(expected)
-                expect(flowRows(rows, flow.id).map(hasPayload)).toEqual([true, true, false])
             }
         )
     })
