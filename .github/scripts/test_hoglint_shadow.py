@@ -1,9 +1,13 @@
+import sys
+import json
+import types
 import argparse
 import subprocess
 from pathlib import Path
 
 import pytest
 
+import hoglint_shadow
 from hoglint_shadow import ChangedLines, HookFilter, ShadowReport, StagedChange, git_diff, report_findings
 from parameterized import parameterized
 
@@ -281,6 +285,191 @@ class TestHookFilter:
         assert "  at (no line)  [team-devex]" in text.splitlines()
         assert extractor[2:] in text.splitlines()
         assert f"2 {REST}" in text.splitlines()
+
+
+def run_properties(
+    output: str, diff: str, staged: list[str], status: int = 1, added: list[str] | None = None
+) -> dict[str, object]:
+    hook_filter = HookFilter(output, "", status, StagedChange(ChangedLines.of(diff, added), staged))
+    return hook_filter.run_properties(hook_filter.verdict()[0])
+
+
+def git_in(path: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(path), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+        check=True,
+        capture_output=True,
+    )
+
+
+class TestHookTelemetry:
+    NOTHING = {
+        "blocking_rules": {},
+        "advisory_rules": {},
+        "unknown_count": 0,
+        "fingerprints": [],
+        "owners": [],
+        "ledger_lines_added": 0,
+        "exceptions_added": 0,
+    }
+
+    @parameterized.expand(
+        [
+            (
+                "a_blocking_finding_and_an_advisory_row",
+                "both.out",
+                "both.diff",
+                [CONTRACTS, PROBE],
+                1,
+                {
+                    "outcome": "blocked",
+                    "blocking_rules": {"contracts-no-django": 1},
+                    "advisory_rules": {"public-surface": 1},
+                    "fingerprints": ["910b98787de0e8940def4d89512c6b45b29f958253bbc55a640e0842a62544cd"],
+                    "owners": ["team-devex"],
+                },
+            ),
+            (
+                "new_ledger_debt",
+                "ledger.out",
+                "ledger.diff",
+                [CONTRACTS, LEDGER],
+                1,
+                {"outcome": "blocked", "ledger_lines_added": 1},
+            ),
+            (
+                "an_advisory_row_only",
+                "advisory.out",
+                "both.diff",
+                [CONTRACTS, PROBE],
+                0,
+                {"outcome": "passed_with_findings", "advisory_rules": {"public-surface": 1}},
+            ),
+            (
+                "hoglint_could_not_run",
+                "config-error.err",
+                "both.diff",
+                [CONTRACTS, PROBE],
+                3,
+                {"outcome": "could_not_run"},
+            ),
+        ]
+    )
+    def test_the_event_names_rules_owners_and_hashes_of_what_blocks(
+        self, _name: str, output: str, diff: str, staged: list[str], status: int, expected: dict[str, object]
+    ) -> None:
+        properties = run_properties(fixture(output), fixture(diff), staged, status)
+        assert properties == {**self.NOTHING, "hoglint_status": status, "staged_file_count": len(staged), **expected}
+        assert CONTRACTS not in json.dumps(properties)
+
+    def test_a_finding_keeps_its_fingerprint_when_its_line_moves(self) -> None:
+        moved_output = fixture("both.out").replace(f"{CONTRACTS}:863", f"{CONTRACTS}:900")
+        moved_diff = fixture("both.diff").replace("@@ -861,0 +862,", "@@ -898,0 +899,")
+        before = run_properties(fixture("both.out"), fixture("both.diff"), [CONTRACTS, PROBE])
+        after = run_properties(moved_output, moved_diff, [CONTRACTS, PROBE])
+        assert after["outcome"] == "blocked"
+        assert after["fingerprints"] == before["fingerprints"]
+
+    # pytest's parametrize, because parameterized does not pass pytest fixtures.
+    @pytest.mark.parametrize(
+        "grow_ledger, broken, expected",
+        [(False, "start_sender", 0), (True, "start_sender", 1), (True, "run_properties", 1)],
+        ids=["clean", "new_ledger_debt_with_a_policy_change", "the_event_cannot_be_built"],
+    )
+    def test_a_telemetry_failure_never_changes_the_hook_exit(
+        self, grow_ledger: bool, broken: str, expected: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        git_in(repo, "init", "-q")
+        (repo / LEDGER).write_text("contracts-no-django\tsome.target\tsome.source\t1\n")
+        git_in(repo, "add", LEDGER)
+        git_in(repo, "commit", "-q", "-m", "base")
+        if grow_ledger:
+            (repo / LEDGER).write_text("contracts-no-django\tsome.target\tsome.source\t2\n")
+            (repo / "hoglint.toml").write_text("")
+        (repo / "a.py").write_text("a = 1\n")
+        git_in(repo, "add", "-A")
+        output = tmp_path / "hoglint.txt"
+        output.write_text("hoglint: no new problems.\n")
+        monkeypatch.chdir(repo)
+        monkeypatch.setattr(sys, "argv", ["hoglint_shadow.py", str(output), "--status", "0", "--hook"])
+
+        def fail(*_args: object) -> None:
+            raise MemoryError
+
+        target = hoglint_shadow if broken == "start_sender" else hoglint_shadow.HookFilter
+        monkeypatch.setattr(target, broken, fail)
+        assert hoglint_shadow.main() == expected
+
+    @parameterized.expand([("developer_did_not_opt_out", "", None), ("developer_opted_out", "1", "1")])
+    def test_the_sender_keeps_the_developers_opt_out_and_drops_the_hooks(
+        self, _name: str, developer_value: str, expected: str | None
+    ) -> None:
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setenv("POSTHOG_TELEMETRY_OPT_OUT", "1")
+            assert hoglint_shadow.sender_env(developer_value).get("POSTHOG_TELEMETRY_OPT_OUT") == expected
+
+
+class TestTelemetrySender:
+    RAW_FINGERPRINT = "910b98787de0e8940def4d89512c6b45b29f958253bbc55a640e0842a62544cd"
+
+    def sent_events(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, active: bool
+    ) -> list[tuple[str, dict[str, object]]]:
+        # The script tests run without hogli installed, so a stand-in for hogli's client records
+        # what the child hands to it.
+        sent: list[tuple[str, dict[str, object]]] = []
+        telemetry = types.SimpleNamespace(
+            is_active=lambda: active,
+            track=lambda event, properties: sent.append((event, properties)),
+            flush=lambda timeout: None,
+        )
+        identity = types.SimpleNamespace(invocation_identity_properties=lambda: {"actor": "agent", "agent": "codex"})
+        monkeypatch.setitem(sys.modules, "hogli", types.SimpleNamespace(telemetry=telemetry))
+        monkeypatch.setitem(sys.modules, "hogli.telemetry", telemetry)
+        monkeypatch.setitem(sys.modules, "hogli_commands", types.SimpleNamespace(telemetry_props=identity))
+        monkeypatch.setitem(sys.modules, "hogli_commands.telemetry_props", identity)
+        if not (tmp_path / ".git").exists():
+            git_in(tmp_path, "init", "-q")
+        monkeypatch.chdir(tmp_path)
+        event = {"outcome": "blocked", "fingerprints": [self.RAW_FINGERPRINT]}
+        monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(read=lambda *_: json.dumps(event)))
+        assert hoglint_shadow.send_telemetry() == 0
+        return sent
+
+    def test_nothing_is_sent_when_hogli_telemetry_is_not_active(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        assert self.sent_events(monkeypatch, tmp_path, active=False) == []
+
+    def test_an_active_client_sends_one_run_with_who_ran_it(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        [(event, properties)] = self.sent_events(monkeypatch, tmp_path, active=True)
+        assert event == "hoglint_run"
+        assert properties["outcome"] == "blocked"
+        assert properties["actor"] == "agent"
+        assert properties["agent"] == "codex"
+        assert len(str(properties["worktree_branch_key"])) == 16
+
+    # pytest's parametrize, because parameterized does not pass pytest fixtures.
+    @pytest.mark.parametrize("left_behind", [None, b"", b"0123"], ids=["no_key_yet", "empty_key", "short_key"])
+    def test_hashes_are_keyed_with_the_clones_secret_and_stay_stable_across_runs(
+        self, left_behind: bytes | None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        git_in(tmp_path, "init", "-q")
+        key_file = tmp_path / ".git" / hoglint_shadow.TELEMETRY_KEY_FILE
+        if left_behind is not None:
+            key_file.write_bytes(left_behind)
+        [(_, first)] = self.sent_events(monkeypatch, tmp_path, active=True)
+        [(_, second)] = self.sent_events(monkeypatch, tmp_path, active=True)
+        [fingerprint] = first["fingerprints"]
+        assert len(fingerprint) == 12
+        assert not self.RAW_FINGERPRINT.startswith(fingerprint)
+        assert second["fingerprints"] == first["fingerprints"]
+        assert second["worktree_branch_key"] == first["worktree_branch_key"]
+        assert len(key_file.read_bytes()) == hoglint_shadow.TELEMETRY_KEY_LENGTH
 
 
 class TestShadowReport:
