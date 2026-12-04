@@ -5676,18 +5676,16 @@ def _insert_expression(test: "TestWarehouseRowsCache") -> None:
         )
 
 
-def _warehouse_rows(**collections: tuple[Any, ...]) -> WarehouseRows:
-    return WarehouseRows(
-        **{
-            "saved_queries": (),
-            "endpoint_saved_queries": (),
-            "joins": (),
-            "expressions": (),
-            "tables": (),
-            "backing_table_ids": frozenset(),
-            **collections,
-        }
+def _warehouse_rows(**collections: Any) -> WarehouseRows:
+    empty = WarehouseRows(
+        saved_queries=(),
+        endpoint_saved_queries=(),
+        joins=(),
+        expressions=(),
+        tables=(),
+        backing_table_ids=frozenset(),
     )
+    return dataclasses.replace(empty, **collections)
 
 
 def _table_with_schemas(table: DataWarehouseTable, schemas: list[ExternalDataSchema]) -> DataWarehouseTable:
