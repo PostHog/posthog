@@ -816,19 +816,18 @@ describe('tool response budgets', () => {
             }
         )
 
-        function columnExpressions(width: number): string[] {
-            return Array.from({ length: 50 }, (_, column) => `concat('${column}', repeat('w', ${width}))`)
-        }
-
         /** The API returns each requested custom column on every row, ahead of the fixed fields, under a hashed alias. */
         function addCustomColumns(response: Record<string, unknown>, width: number): string[] {
-            const expressions = columnExpressions(width)
+            const keys = Array.from({ length: 50 }, (_, column) => `widget_field_${column}`)
+            const expressions = keys.map((key) => `attributes.${key}`)
             const aliases = expressions.map(
                 (expression) => `col_${createHash('sha256').update(expression).digest('hex').slice(0, 12)}`
             )
-            response.results = (response.results as Record<string, unknown>[]).map((row) => ({
-                ...Object.fromEntries(aliases.map((alias, column) => [alias, `${column}${'w'.repeat(width)}`])),
+            const value = 'w'.repeat(width)
+            response.results = (response.results as Record<string, any>[]).map((row) => ({
+                ...Object.fromEntries(aliases.map((alias) => [alias, value])),
                 ...row,
+                attributes: { ...row.attributes, ...Object.fromEntries(keys.map((key) => [key, value])) },
             }))
             response.columns = aliases
             return expressions
