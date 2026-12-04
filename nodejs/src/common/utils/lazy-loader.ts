@@ -155,6 +155,7 @@ type CacheEntry<T> = {
 export class LazyLoader<T> {
     private cache: Record<string, CacheEntry<T> | undefined>
     private pendingLoads: Record<string, Promise<Record<string, T | null>> | undefined>
+    private pendingSince: Record<string, number> = Object.create(null)
 
     private refreshAgeMs: number
     private refreshNullAgeMs: number
@@ -373,7 +374,7 @@ export class LazyLoader<T> {
         const reload = await awaitDependency(settleWithin(loading, serveStaleAfterMs))
         const transient = reload.status === 'timed_out' || (reload.status === 'failed' && isTransient(reload.error))
         // The wait can outlast an expiry or a markForRefresh, so check again before serving.
-        if (transient && this.canServeCached(keys)) {
+        if (transient && this.canServeCached(keys) && !this.reloadHung(keys)) {
             lazyLoaderStaleServes.labels({ name: this.options.name, reason: reload.status }).inc(keys.size)
             logger.warn(`[LazyLoader:${this.options.name}] Serving cached values after a reload that did not finish`, {
                 outcome: reload.status,
@@ -391,6 +392,12 @@ export class LazyLoader<T> {
             results[key] = loaded[key]
         }
         return results
+    }
+
+    /** A hung reload is waited on, not hidden, so the consumer's health check can restart the process. */
+    private reloadHung(keys: Set<string>): boolean {
+        const now = Date.now()
+        return Array.from(keys).some((key) => now - (this.pendingSince[key] ?? now) >= this.refreshAgeMs)
     }
 
     private expiryOf(entry: CacheEntry<T>): number | undefined {
@@ -435,8 +442,10 @@ export class LazyLoader<T> {
             this.buffer.keys.add(key)
             pendingLoad = this.buffer.promise.finally(() => {
                 delete this.pendingLoads[key]
+                delete this.pendingSince[key]
             })
             this.pendingLoads[key] = pendingLoad
+            this.pendingSince[key] = Date.now()
             keyPromises.push(pendingLoad)
         }
 

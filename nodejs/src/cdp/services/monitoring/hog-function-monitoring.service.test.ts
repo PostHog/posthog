@@ -262,6 +262,21 @@ describe('HogFunctionMonitoringService', () => {
         expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 
+    it("sends a discarded attempt's logs to neither log_entries nor the logs product", async () => {
+        const fetchMock = jest.mocked(internalFetch).mockResolvedValue({ status: 200, dump: jest.fn() } as any)
+        service = new HogFunctionMonitoringService(outputs, internalLogsProducer(), new Set(['hog_flow']))
+        service.queueLogs([log(2)], 'hog_flow')
+        service.discardQueuedLogs()
+        service.queueLogs([log(2)], 'hog_flow')
+
+        await service.flush()
+        await service.stop()
+
+        expect(produceMock).toHaveBeenCalledTimes(1)
+        const body = parseJSON(fetchMock.mock.calls[0][1]!.body as string) as any
+        expect(body.resourceLogs[0].scopeLogs[0].logRecords).toHaveLength(1)
+    })
+
     it('keeps logs about internal logs out of the logs product, writes them to log_entries, and counts them', async () => {
         const fetchMock = jest.mocked(internalFetch).mockResolvedValue({ status: 200, dump: jest.fn() } as any)
         const loopGuarded = async (): Promise<number> =>

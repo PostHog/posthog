@@ -486,12 +486,28 @@ describe('LazyLoader', () => {
                 await expect(settle(lazyLoader.get('key1'))).rejects.toThrow('query_wait_timeout')
             })
 
-            it('waits on a reload that is still pending one refresh age past the deadline', async () => {
+            it('waits on a reload that has run for a whole refresh age, also one a cache hit started', async () => {
+                lazyLoader = new LazyLoader({
+                    name: 'test',
+                    loader,
+                    refreshAgeMs: 1000 * 120,
+                    refreshBackgroundAgeMs: 1000 * 30,
+                    refreshJitterMs: 0,
+                    serveStaleAfterMs: 5,
+                    bufferMs: 0,
+                })
+                const at = (seconds: number) => jest.spyOn(Date, 'now').mockReturnValue(start + seconds * 1000)
+                at(0)
+                loader.mockResolvedValueOnce({ key1: 'value1' })
+                await settle(lazyLoader.get('key1'))
                 let finishReload: (values: Record<string, string>) => void = () => {}
                 loader.mockImplementationOnce(() => new Promise((resolve) => (finishReload = resolve)))
+                at(31)
+                await expect(settle(lazyLoader.get('key1'))).resolves.toBe('value1')
+                at(125)
                 await expect(settle(lazyLoader.get('key1'))).resolves.toBe('value1')
 
-                jest.spyOn(Date, 'now').mockReturnValue(start + 1000 * 60 * 10.5)
+                at(152)
                 let served: string | null | undefined
                 void lazyLoader.get('key1').then((value) => (served = value))
                 await jest.advanceTimersByTimeAsync(20)
