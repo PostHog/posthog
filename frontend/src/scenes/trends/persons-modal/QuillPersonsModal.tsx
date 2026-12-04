@@ -77,9 +77,12 @@ interface FooterAction {
     description?: string
 }
 
-function linkProps(action: FooterAction): { render?: JSX.Element } {
+function linkProps(action: FooterAction): { nativeButton: false; render: JSX.Element } | Record<string, never> {
     return action.to
-        ? { render: <LinkPrimitive to={action.to} target={action.targetBlank ? '_blank' : undefined} /> }
+        ? {
+              nativeButton: false,
+              render: <LinkPrimitive to={action.to} target={action.targetBlank ? '_blank' : undefined} />,
+          }
         : {}
 }
 
@@ -312,7 +315,7 @@ export function QuillPersonsModal({
                                     disabledReason={mainAction.disabledReason}
                                     tooltip={mainAction.description}
                                     data-attr={mainAction.dataAttr}
-                                    {...(mainAction.to ? { nativeButton: false, ...linkProps(mainAction) } : {})}
+                                    {...linkProps(mainAction)}
                                 >
                                     {mainAction.label}
                                 </Button>
