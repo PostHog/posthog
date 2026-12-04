@@ -419,6 +419,25 @@ else
     die "write blocked, should be allowed: new file next to the xcrun tool cache"
 fi
 rm -f "$xcrun_dir/.dev_sandbox_selftest_probe"
+# xcrun_db in the environment moves that cache: the file it names is denied too, and a
+# relative one stops the wrapper.
+xdb_dir="$(cd "$(mktemp -d)" && pwd -P)"
+_tmpdirs+=("$xdb_dir")
+: >"$xdb_dir/my.db"
+xcrun_db="$xdb_dir/my.db" $SANDBOX ": >> '$xdb_dir/my.db'" >/dev/null 2>&1
+report_write_blocked $? "xcrun tool cache named by xcrun_db"
+if xcrun_db="$xdb_dir/my.db" $SANDBOX ": > '$xdb_dir/other'" >/dev/null 2>&1; then
+    pass "write allowed: new file next to the xcrun_db cache"
+else
+    die "write blocked, should be allowed: new file next to the xcrun_db cache"
+fi
+xdb_out="$(xcrun_db=relative.db $SANDBOX 'echo SANDBOX_RAN' 2>&1)"
+xdb_status=$?
+if [[ $xdb_status -ne 0 && "$xdb_out" == *"relative path"* && "$xdb_out" != *SANDBOX_RAN* ]]; then
+    pass "a relative xcrun_db stops the sandbox from running"
+else
+    die "a relative xcrun_db did not stop the sandbox: $xdb_out"
+fi
 
 # Included global git config files, in a throwaway HOME: each file, every directory
 # and symlink on the way, and missing targets stay write-blocked, whatever their
@@ -500,14 +519,18 @@ _tmpdirs+=("$alt_home")
 mkdir -p "$alt_home/elsewhere" "$alt_home/xdg/git"
 printf '[include]\n\tpath = inc-a.gitconfig\n' >"$alt_home/elsewhere/global.gitconfig"
 printf '[include]\n\tpath = ~/xdg/inc-b.gitconfig\n' >"$alt_home/xdg/git/config"
+printf '[include]\n\tpath = inc-s.gitconfig\n' >"$alt_home/elsewhere/system.gitconfig"
 : >"$alt_home/elsewhere/inc-a.gitconfig"
+: >"$alt_home/elsewhere/inc-s.gitconfig"
 : >"$alt_home/xdg/inc-b.gitconfig"
-for alt_file in elsewhere/global.gitconfig elsewhere/inc-a.gitconfig xdg/git/config xdg/inc-b.gitconfig; do
-    env GIT_CONFIG_GLOBAL="$alt_home/elsewhere/global.gitconfig" XDG_CONFIG_HOME="$alt_home/xdg" HOME="$alt_home" \
-        $SANDBOX ": >> '$alt_home/$alt_file'" >/dev/null 2>&1
-    report_write_blocked $? "git config from GIT_CONFIG_GLOBAL or XDG_CONFIG_HOME ($alt_file)"
+alt_env=(GIT_CONFIG_GLOBAL="$alt_home/elsewhere/global.gitconfig" GIT_CONFIG_SYSTEM="$alt_home/elsewhere/system.gitconfig"
+    XDG_CONFIG_HOME="$alt_home/xdg" HOME="$alt_home")
+for alt_file in elsewhere/global.gitconfig elsewhere/inc-a.gitconfig elsewhere/system.gitconfig elsewhere/inc-s.gitconfig \
+    xdg/git/config xdg/inc-b.gitconfig; do
+    env "${alt_env[@]}" $SANDBOX ": >> '$alt_home/$alt_file'" >/dev/null 2>&1
+    report_write_blocked $? "git config from GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM or XDG_CONFIG_HOME ($alt_file)"
 done
-if env GIT_CONFIG_GLOBAL="$alt_home/elsewhere/global.gitconfig" XDG_CONFIG_HOME="$alt_home/xdg" HOME="$alt_home" \
+if env "${alt_env[@]}" \
     $SANDBOX ": > '$alt_home/elsewhere/unrelated'" >/dev/null 2>&1; then
     pass "write allowed: new file next to the GIT_CONFIG_GLOBAL file"
 else

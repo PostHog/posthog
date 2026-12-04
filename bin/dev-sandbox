@@ -72,6 +72,23 @@ tmpdir="$(cd "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P || echo "${TMPDIR:-/tmp}")"
 # the sandbox, so the render write-denies the cache and the two folders above it.
 xcrun_dir="$(/usr/bin/getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"
 [[ -z "$xcrun_dir" ]] || xcrun_dir="$(cd "$xcrun_dir" 2>/dev/null && pwd -P || true)"
+# An xcrun_db variable moves the cache to the file it names, so that file and the two
+# folders above it are denied too. A relative one depends on each caller's folder.
+xcrun_env_deny=()
+case "${xcrun_db:-}" in
+    "") ;;
+    /*)
+        _xd="${xcrun_db%/*}"
+        _xd="$(cd "${_xd:-/}" 2>/dev/null && pwd -P || echo "${_xd:-/}")"
+        xcrun_env_deny=("${_xd%/}/${xcrun_db##*/}")
+        [[ "$_xd" == / ]] || xcrun_env_deny+=("$_xd")
+        [[ "${_xd%/*}" == "" ]] || xcrun_env_deny+=("${_xd%/*}")
+        ;;
+    *)
+        printf '❌ dev sandbox: xcrun_db=%s is a relative path, so its cache cannot be protected and it will not run.\nUse an absolute path, or set POSTHOG_DEV_SANDBOX=0 in .env.local to run without the sandbox.\n' "$xcrun_db" >&2
+        exit 1
+        ;;
+esac
 
 # Held in variables because matching a literal backslash in a `case` pattern
 # otherwise needs a shellcheck pragma (SC1003).
@@ -90,8 +107,8 @@ unrenderable_path() { # $1 = path
     return 1
 }
 
-# Global git config files: the three the base profile names, the ones GIT_CONFIG_GLOBAL
-# and XDG_CONFIG_HOME select, and every file they include. Git outside the sandbox runs
+# Global git config files: the three the base profile names, the ones GIT_CONFIG_GLOBAL,
+# GIT_CONFIG_SYSTEM and XDG_CONFIG_HOME select, and every file they include. Git outside the sandbox runs
 # what they set (core.fsmonitor, core.hooksPath), so sandboxed code must not change them.
 # Every entry on the way to each file, even a missing one, is write-denied so none can
 # be renamed or swapped.
@@ -191,12 +208,12 @@ list_gitcfg_includes() { # $1 = config file
 }
 
 # The walk starts from every file git can read as global config: the defaults, and
-# the files GIT_CONFIG_GLOBAL and XDG_CONFIG_HOME select.
+# the files GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM and XDG_CONFIG_HOME select.
 gitcfg_queue=()
 for _cfg in "$HOME/.gitconfig" "$HOME/.gitconfig.local" "$HOME/.config/git/config"; do
     protect_gitcfg "$_cfg" 1 && gitcfg_queue+=("$_cfg")
 done
-for _cfg in "${GIT_CONFIG_GLOBAL:-}" "${XDG_CONFIG_HOME:+$XDG_CONFIG_HOME/git/config}"; do
+for _cfg in "${GIT_CONFIG_GLOBAL:-}" "${GIT_CONFIG_SYSTEM:-}" "${XDG_CONFIG_HOME:+$XDG_CONFIG_HOME/git/config}"; do
     case "$_cfg" in
         "" | /dev/null) continue ;;
         /*) protect_gitcfg "$_cfg" 0 && gitcfg_queue+=("$_cfg") ;;
@@ -281,7 +298,7 @@ for _gd in "$mainrepo/.git" ${gitdir:+"$gitdir"}; do
     gitcfg_wdeny+=("$_gd/config" "$_gd/config.worktree" "$_gd/commondir")
 done
 
-cache_key="$(printf '%s\0' "$project" "$mainrepo" "$HOME" "${SSH_AUTH_SOCK:-}" "$xcrun_dir" ${gitcfg_targets[@]+"${gitcfg_targets[@]}"} "--" ${gitcfg_chain[@]+"${gitcfg_chain[@]}"} "--" ${gitcfg_wdeny[@]+"${gitcfg_wdeny[@]}"} | /usr/bin/shasum -a256 | cut -c1-16)"
+cache_key="$(printf '%s\0' "$project" "$mainrepo" "$HOME" "${SSH_AUTH_SOCK:-}" "$xcrun_dir" ${xcrun_env_deny[@]+"${xcrun_env_deny[@]}"} ${gitcfg_targets[@]+"${gitcfg_targets[@]}"} "--" ${gitcfg_chain[@]+"${gitcfg_chain[@]}"} "--" ${gitcfg_wdeny[@]+"${gitcfg_wdeny[@]}"} | /usr/bin/shasum -a256 | cut -c1-16)"
 rendered="$tmpdir/posthog-dev-sandbox-$cache_key.sb"
 stamp="$rendered.ok" # touched once the rendered profile passes the init preflight
 
@@ -317,7 +334,7 @@ render_profile() {
     # sandbox, loudly, rather than emit a profile missing part of what it grants.
     # The git config paths are not checked here: an unrenderable one stops the
     # wrapper before it renders (see gitcfg_unprotected).
-    for _a in "${ancestors[@]}" "$rendered" "$stamp" ${xcrun_dir:+"$xcrun_dir"}; do
+    for _a in "${ancestors[@]}" "$rendered" "$stamp" ${xcrun_dir:+"$xcrun_dir"} ${xcrun_env_deny[@]+"${xcrun_env_deny[@]}"}; do
         if unrenderable_path "$_a"; then
             echo "⚠️  dev sandbox: path is unrenderable, running WITHOUT sandbox: $_a" >&2
             return 1
@@ -352,6 +369,7 @@ render_profile() {
         # it is unaffected. Literals are canonical (TMPDIR resolved above).
         emit_rule 'deny file-write*' "$rendered" "$stamp"
         [[ -z "$xcrun_dir" ]] || emit_rule 'deny file-write*' "$xcrun_dir/xcrun_db" "$xcrun_dir" "${xcrun_dir%/*}"
+        emit_rule 'deny file-write*' ${xcrun_env_deny[@]+"${xcrun_env_deny[@]}"}
     } >"$tmp" 2>/dev/null && mv -f "$tmp" "$rendered"; then
         rm -f "$stamp" # new contents: force a fresh init preflight
         return 0
