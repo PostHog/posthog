@@ -1355,6 +1355,9 @@ def build_training_features_sql(
     return sql, values
 
 
+_FIXED_ANCHORS_CTE = "autoresearch_fixed_anchors"
+
+
 def build_fixed_anchors_sql(*, anchor_person_ids: list[str], cutoff_ts: int | None) -> tuple[str, dict[str, Any]]:
     """
     Anchors at ``cutoff_ts`` for the persons in ``anchor_person_ids`` that are still live.
@@ -1399,16 +1402,25 @@ def build_inference_features_sql(
     """
     if anchor_person_ids is not None:
         anchors_sql, anchors_values = build_fixed_anchors_sql(anchor_person_ids=anchor_person_ids, cutoff_ts=cutoff_ts)
-    else:
-        anchors_sql, anchors_values = build_inference_anchors_sql(
-            lookback_days=lookback_days,
-            inference_population=inference_population,
-            cutoff_ts=cutoff_ts,
-            target_event=target_event,
-            target_definition=target_definition,
-            team=team,
-            rolling=rolling,
+        # The fixed anchors print every person id. Feature SQL can reference {anchors} many times,
+        # and a copy of the ids at each reference takes a large population past the query size
+        # limit. The CTE prints the ids once, and each reference reads the CTE by name.
+        substituted_feature_sql = _substitute_anchors(
+            feature_sql, f"(SELECT person_id, cutoff_ts FROM {_FIXED_ANCHORS_CTE})"
         )
+        return (
+            f"WITH {_FIXED_ANCHORS_CTE} AS ({anchors_sql}) SELECT * FROM ({substituted_feature_sql})",
+            anchors_values,
+        )
+    anchors_sql, anchors_values = build_inference_anchors_sql(
+        lookback_days=lookback_days,
+        inference_population=inference_population,
+        cutoff_ts=cutoff_ts,
+        target_event=target_event,
+        target_definition=target_definition,
+        team=team,
+        rolling=rolling,
+    )
     # Wrap the inference anchors query as the {anchors} subquery — agent's
     # feature_sql references columns (person_id, cutoff_ts) just like training.
     anchors_subquery = f"({anchors_sql.strip()})"
