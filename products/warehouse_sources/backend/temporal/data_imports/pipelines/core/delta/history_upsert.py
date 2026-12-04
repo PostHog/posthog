@@ -106,6 +106,14 @@ class _SpillOutOfDisk(Exception):
 
 
 @frozen
+class _KeyHalf:
+    """One of the two key-disjoint local files a too-large call splits into, with its in-memory footprint."""
+
+    path: Path
+    footprint: int
+
+
+@frozen
 class HistoryFinalizeResult:
     staged_rows: int
     calls: int
@@ -284,9 +292,11 @@ async def finalize(
                         f"{table.resource_name}: the versions of one key and the history they touch are above "
                         "deltalite's source limit"
                     ) from e
-                (first, first_footprint), (second, second_footprint) = halves
-                await _apply(functools.partial(_read_chunk, first), first_footprint, chunks, last=False)
-                await _apply(functools.partial(_read_chunk, second), second_footprint, chunks, last=last)
+                for index, half in enumerate(halves):
+                    is_last_half = index == len(halves) - 1
+                    await _apply(
+                        functools.partial(_read_chunk, half.path), half.footprint, chunks, last=last and is_last_half
+                    )
             return
         staged_rows += rows
         calls += 1
@@ -469,7 +479,7 @@ def _split_by_key(
     key_columns: Sequence[str],
     narrow_columns: list[str],
     directory: Path,
-) -> tuple[tuple[Path, int], tuple[Path, int]] | None:
+) -> list[_KeyHalf] | None:
     """Write one call's rows into two local files that hold disjoint keys. None when the rows share one key bucket.
 
     Hashed after the decimal alignment, as `_spill_chunks` does, so two values that become one table key stay
@@ -487,14 +497,16 @@ def _split_by_key(
     halves = (data.filter(in_first), data.filter(pc.invert(in_first)))
     if any(half.num_rows == 0 for half in halves):
         return None
-    written: list[tuple[Path, int]] = []
+    written: list[_KeyHalf] = []
     options = pa.ipc.IpcWriteOptions(compression="zstd")
     for index, half in enumerate(halves):
         path = directory / f"half-{index}.arrow"
         with pa.ipc.new_file(str(path), half.schema, options=options) as writer:
             writer.write_table(half)
-        written.append((path, sum(_footprint(batch, narrow_columns) for batch in half.to_batches())))
-    return written[0], written[1]
+        written.append(
+            _KeyHalf(path=path, footprint=sum(_footprint(batch, narrow_columns) for batch in half.to_batches()))
+        )
+    return written
 
 
 def _read_chunk(path: Path) -> pa.Table:
