@@ -3,6 +3,8 @@ from collections.abc import Callable
 from functools import partial
 from typing import Any, Self, cast
 
+from pydantic import JsonValue
+
 from posthog.schema import (
     AlertCondition,
     AlertConditionType,
@@ -71,9 +73,9 @@ def threshold_filters_override(query: TrendsQuery, condition: AlertCondition, de
 @frozen
 class TrendsThresholdSettings:
     alert_id: str
-    config: dict[str, Any] | None
-    condition: dict[str, Any]
-    threshold: dict[str, Any] | None
+    config: dict[str, JsonValue] | None
+    condition: dict[str, JsonValue]
+    threshold: dict[str, JsonValue] | None
     evaluation_delay_intervals: int
     base_currency: str | None
     timezone: str
@@ -108,7 +110,7 @@ class TrendsExtractor:
         self,
         alert: AlertConfiguration,
         insight: Insight,
-        query: Any,
+        query: object,
         execution_mode: ExecutionMode,
         cache_age_seconds: int | None = None,
     ) -> ExtractionResult:
@@ -147,6 +149,26 @@ class TrendsExtractor:
         )
 
 
+def _anchor_is_current(
+    condition: AlertCondition, threshold: InsightThreshold, check_current_interval: bool, is_non_time_series: bool
+) -> bool:
+    match condition.type:
+        case AlertConditionType.ABSOLUTE_VALUE:
+            if threshold.type != InsightThresholdType.ABSOLUTE:
+                raise AlertExtractionError(PERCENTAGE_THRESHOLD_ON_ABSOLUTE_VALUE_MESSAGE)
+            return check_current_interval or is_non_time_series
+        case AlertConditionType.RELATIVE_INCREASE:
+            if is_non_time_series:
+                raise AlertExtractionError(RELATIVE_CONDITION_ON_NON_TIME_SERIES_MESSAGE)
+            return check_current_interval
+        case AlertConditionType.RELATIVE_DECREASE:
+            if is_non_time_series:
+                raise AlertExtractionError(RELATIVE_CONDITION_ON_NON_TIME_SERIES_MESSAGE)
+            return False
+        case _:
+            raise NotImplementedError(f"Unsupported alert condition type: {condition.type}")
+
+
 @frozen
 class _PreparedExtraction:
     alert_id: str
@@ -162,9 +184,9 @@ class _PreparedExtraction:
     ongoing_needs_upper_threshold: bool
 
     @classmethod
-    def of(cls, settings: TrendsThresholdSettings, query: Any) -> Self:
-        query = TrendsQuery.model_validate(query)
-        if not (settings.config and "type" in settings.config and settings.config["type"] == "TrendsAlertConfig"):
+    def of(cls, settings: TrendsThresholdSettings, raw_query: object) -> Self:
+        query = TrendsQuery.model_validate(raw_query)
+        if not settings.config or settings.config.get("type") != "TrendsAlertConfig":
             raise AlertExtractionError(INSIGHT_TYPE_CHANGED_MESSAGE)
         config = TrendsAlertConfig.model_validate(settings.config)
         condition = AlertCondition.model_validate(settings.condition)
@@ -185,22 +207,7 @@ class _PreparedExtraction:
             raise AlertExtractionError(ONGOING_PERIOD_EXCLUDED_MESSAGE)
         delay = settings.evaluation_delay_intervals
         filters_override = threshold_filters_override(query, condition, delay)
-
-        match condition.type:
-            case AlertConditionType.ABSOLUTE_VALUE:
-                if threshold.type != InsightThresholdType.ABSOLUTE:
-                    raise AlertExtractionError(PERCENTAGE_THRESHOLD_ON_ABSOLUTE_VALUE_MESSAGE)
-                anchor_is_current = check_current_interval or is_non_time_series
-            case AlertConditionType.RELATIVE_INCREASE:
-                if is_non_time_series:
-                    raise AlertExtractionError(RELATIVE_CONDITION_ON_NON_TIME_SERIES_MESSAGE)
-                anchor_is_current = check_current_interval
-            case AlertConditionType.RELATIVE_DECREASE:
-                if is_non_time_series:
-                    raise AlertExtractionError(RELATIVE_CONDITION_ON_NON_TIME_SERIES_MESSAGE)
-                anchor_is_current = False
-            case _:
-                raise NotImplementedError(f"Unsupported alert condition type: {condition.type}")
+        anchor_is_current = _anchor_is_current(condition, threshold, check_current_interval, is_non_time_series)
 
         return cls(
             alert_id=settings.alert_id,
