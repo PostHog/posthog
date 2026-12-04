@@ -41,6 +41,7 @@ from posthog.models.team import Team
 
 from products.access_control.backend.facade.api import team_has_property_access_rules
 from products.analytics_platform.backend.lazy_computation.lazy_computation_executor import (
+    LazyComputationResult,
     LazyComputationTable,
     ServedWindow,
     ensure_precomputed,
@@ -48,6 +49,7 @@ from products.analytics_platform.backend.lazy_computation.lazy_computation_execu
 )
 from products.product_analytics.backend.facade.contracts import (
     PrecomputedSeriesValues,
+    SeriesValuesAsServed,
     SeriesValuesBlocker as Blocker,
     SeriesValuesBuildError,
     SeriesValuesFeature as Feature,
@@ -391,6 +393,8 @@ class SeriesValuesRewrite:
     trusted: frozenset[Feature] | None = None
     settled_seconds: float | None = None
     build_on_miss: bool = True
+    as_served_settled_seconds: float | None = None
+    as_served_until: list[datetime | None] = field(default_factory=list)
     features: set[Feature] = field(default_factory=set)
     declined: list[Blocker] = field(default_factory=list)
     unstored: list[Blocker] = field(default_factory=list)
@@ -527,6 +531,11 @@ class _Rewriter(CloningVisitor):
             # The first call only looks for stored values, so a query that finds them all builds no
             # database, and a build makes one database for all of its windows.
             result = ensure(run_inserts=False)
+            if self.request.as_served_settled_seconds is not None:
+                as_served, _ = _stored_without_building(
+                    result, jobs, stored_until, self.request.as_served_settled_seconds
+                )
+                self.request.as_served_until.append(as_served.until if as_served.until > query.lower else None)
             if not result.ready and self.request.build_on_miss:
                 result = ensure(run_inserts=True, database=_insert_database(team))
         finally:
@@ -543,15 +552,11 @@ class _Rewriter(CloningVisitor):
                 return Blocker.NOT_READY
             stored = _StoredHours(job_ids=[str(job_id) for job_id in result.job_ids], until=stored_until)
         else:
-            prefix, stopped_by = _stored_prefix(
-                result.served_windows if result.ready else result.ready_windows, jobs, self.request.settled_seconds
-            )
-            until = min(stored_until, max((window.end for window in prefix), default=jobs.start))
-            if until <= query.lower:
+            stored, stopped_by = _stored_without_building(result, jobs, stored_until, self.request.settled_seconds)
+            if stored.until <= query.lower:
                 return stopped_by or Blocker.NOT_READY
-            if until < stored_until and stopped_by is not None:
+            if stored.until < stored_until and stopped_by is not None:
                 self.request.unstored.append(stopped_by)
-            stored = _StoredHours(job_ids=[str(window.job_id) for window in prefix], until=until)
         self.count_queries += 1
         self.request.features.update(query.features)
         self.request.built.append(result.freshly_built)
@@ -566,11 +571,17 @@ def rewriting_series_values(
     trusted: frozenset[Feature] | None = None,
     settled_seconds: float | None = None,
     build_on_miss: bool = True,
+    as_served_settled_seconds: float | None = None,
 ) -> Iterator[SeriesValuesRewrite]:
     # One deadline for every build the caller's queries start, so together they cannot outlast its budget.
     deadline = None if wait_timeout_seconds is None else time.monotonic() + wait_timeout_seconds
     request = SeriesValuesRewrite(
-        mode=mode, deadline=deadline, trusted=trusted, settled_seconds=settled_seconds, build_on_miss=build_on_miss
+        mode=mode,
+        deadline=deadline,
+        trusted=trusted,
+        settled_seconds=settled_seconds,
+        build_on_miss=build_on_miss,
+        as_served_settled_seconds=as_served_settled_seconds,
     )
     token = hogql_select_rewrite.set(request.rewrite)
     try:
@@ -600,12 +611,19 @@ def series_values_blocker(query: TrendsQuery) -> Blocker | None:
 
 
 def precomputed_series_values(
-    runner: TrendsQueryRunner, *, wait_timeout_seconds: float | None = None
+    runner: TrendsQueryRunner,
+    *,
+    wait_timeout_seconds: float | None = None,
+    as_served_settled_hours: float | None = None,
 ) -> PrecomputedSeriesValues | SeriesValuesUnavailable:
     blocker = series_values_blocker(runner.query)
     if blocker is not None:
         return SeriesValuesUnavailable(reason=blocker)
-    with rewriting_series_values("stored_only", wait_timeout_seconds=wait_timeout_seconds) as request:
+    with rewriting_series_values(
+        "stored_only",
+        wait_timeout_seconds=wait_timeout_seconds,
+        as_served_settled_seconds=None if as_served_settled_hours is None else as_served_settled_hours * 3600,
+    ) as request:
         try:
             finished = _finished_buckets(runner, request.settled_until)
             if not finished:
@@ -624,15 +642,34 @@ def precomputed_series_values(
         },
         freshly_built=any(request.built),
         features=frozenset(request.features),
+        as_served=None
+        if as_served_settled_hours is None
+        else _as_served(runner, request.as_served_until, as_served_settled_hours),
     )
 
 
-def _finished_buckets(runner: TrendsQueryRunner, settled_until: datetime) -> set[datetime]:
+def _bucket_spans(runner: TrendsQueryRunner) -> list[tuple[datetime, datetime]]:
     buckets = runner.query_date_range.all_values()
-    date_to = runner.query_date_range.date_to()
-    stored_until = min(settled_until, _hour_start(date_to.astimezone(UTC)))
-    ends = [*buckets[1:], date_to + timedelta(microseconds=1)]
-    return {bucket.replace(tzinfo=None) for bucket, end in zip(buckets, ends) if end <= stored_until}
+    return list(zip(buckets, [*buckets[1:], runner.query_date_range.date_to() + timedelta(microseconds=1)]))
+
+
+def _finished_buckets(runner: TrendsQueryRunner, settled_until: datetime) -> set[datetime]:
+    stored_until = min(settled_until, _hour_start(runner.query_date_range.date_to().astimezone(UTC)))
+    return {bucket.replace(tzinfo=None) for bucket, end in _bucket_spans(runner) if end <= stored_until}
+
+
+def _as_served(
+    runner: TrendsQueryRunner, as_served_until: list[datetime | None], settled_hours: float
+) -> SeriesValuesAsServed:
+    until = as_served_until[0] if as_served_until else None
+    if until is None:
+        return SeriesValuesAsServed(settled_hours=settled_hours)
+    spans = _bucket_spans(runner)
+    return SeriesValuesAsServed(
+        settled_hours=settled_hours,
+        stored_buckets=frozenset(bucket.replace(tzinfo=None) for bucket, end in spans if end <= until),
+        split_bucket=next((bucket.replace(tzinfo=None) for bucket, end in spans if bucket < until < end), None),
+    )
 
 
 def _is_field(expr: ast.Expr | None, name: str) -> bool:
@@ -685,6 +722,16 @@ def _covers(windows: tuple[ServedWindow, ...], jobs: _JobRange) -> bool:
             return False
         covered_until = max(covered_until, window.end)
     return covered_until >= jobs.end
+
+
+def _stored_without_building(
+    result: LazyComputationResult, jobs: _JobRange, stored_until: datetime, settled_seconds: float | None
+) -> tuple[_StoredHours, Blocker | None]:
+    prefix, stopped_by = _stored_prefix(
+        result.served_windows if result.ready else result.ready_windows, jobs, settled_seconds
+    )
+    until = min(stored_until, max((window.end for window in prefix), default=jobs.start))
+    return _StoredHours(job_ids=[str(window.job_id) for window in prefix], until=until), stopped_by
 
 
 def _stored_prefix(

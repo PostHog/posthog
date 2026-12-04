@@ -109,6 +109,13 @@ class SeriesValuesBlocker(StrEnum):
 
 
 @dataclass(frozen=True)
+class SeriesValuesAsServed:
+    settled_hours: float
+    stored_buckets: frozenset[datetime] = frozenset()
+    split_bucket: datetime | None = None
+
+
+@dataclass(frozen=True)
 class PrecomputedSeriesValues:
     """Stored Trends values for every finished bucket, keyed by the naive bucket start in the team timezone.
 
@@ -118,6 +125,7 @@ class PrecomputedSeriesValues:
     values: dict[datetime, float]
     freshly_built: bool = False
     features: frozenset[SeriesValuesFeature] = frozenset()
+    as_served: SeriesValuesAsServed | None = None
 
 
 @dataclass(frozen=True)

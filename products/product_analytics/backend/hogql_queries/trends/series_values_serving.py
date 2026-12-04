@@ -20,22 +20,29 @@ from posthog.hogql_queries.apply_dashboard_filters import apply_dashboard_filter
 from posthog.models.team import Team
 
 from products.product_analytics.backend.facade.contracts import (
+    PrecomputedSeriesValues,
     SeriesValuesBlocker as Blocker,
     SeriesValuesFeature as Feature,
     SeriesValuesMode,
     SeriesValuesOutcome,
+    SeriesValuesUnavailable,
 )
 from products.product_analytics.backend.hogql_queries.trends.series_values_rewrite import (
     SeriesValuesRewrite,
+    precomputed_series_values,
     rewriting_series_values,
     series_values_blocker,
 )
-from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import series_values_cache_variant
+from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import (
+    TrendsQueryRunner,
+    series_values_cache_variant,
+)
 
 logger = structlog.get_logger(__name__)
 
 SERIES_VALUES_SERVE_FLAG = "series-values-serve"
 SERIES_VALUES_SHADOW_FLAG = "alerts-series-values-precompute"
+PROPOSED_SETTLED_HOURS = 6
 
 
 class _Cacheable(Protocol):
@@ -193,6 +200,18 @@ def _serve[R: _Cacheable](
 
 def series_values_shadow_enabled(team: Team) -> bool:
     return bool(_flag(team, SERIES_VALUES_SHADOW_FLAG, posthoganalytics.feature_enabled))
+
+
+def compared_series_values(
+    runner: TrendsQueryRunner, *, wait_timeout_seconds: float | None = None
+) -> PrecomputedSeriesValues | SeriesValuesUnavailable:
+    trust = _trust(runner.team)
+    settled_hours = trust.settled_hours if trust is not None else PROPOSED_SETTLED_HOURS
+    return precomputed_series_values(
+        runner,
+        wait_timeout_seconds=wait_timeout_seconds,
+        as_served_settled_hours=None if runner.query.modifiers else settled_hours,
+    )
 
 
 def calculate_with_series_values[R: _Cacheable](
