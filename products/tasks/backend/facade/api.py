@@ -51,6 +51,7 @@ from django.utils import timezone as django_timezone
 from django.utils.dateparse import parse_datetime
 from django.utils.http import content_disposition_header
 
+import structlog
 import posthoganalytics
 from rest_framework.exceptions import (
     PermissionDenied as ApiPermissionDenied,
@@ -317,6 +318,7 @@ if TYPE_CHECKING:
     from products.signals.backend.facade.self_driving import SelfDrivingQuotaGate
 
 logger = logging.getLogger(__name__)
+structured_logger = structlog.get_logger(__name__)
 
 _TASK_LOG_READ_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="task-log-read")
 
@@ -3645,6 +3647,27 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
     }
 )
 
+_AGENT_WRITTEN_RUN_STATE_KEYS = frozenset(
+    {"agent_version", "benjamin_version", "budget_guard", "token_usage", "upstream_turn_retry"}
+)
+_LISTED_RUN_STATE_PATCH_KEYS = _TASK_RUN_PUBLIC_STATE_KEYS | _TASK_RUN_AGENT_STATE_KEYS | _AGENT_WRITTEN_RUN_STATE_KEYS
+_MAX_LOGGED_STATE_KEYS = 20
+
+
+def _note_unlisted_run_state_patch_keys(run_id: UUID, state_keys: set[str], *, caller_is_agent: bool) -> None:
+    from products.tasks.backend.metrics import observe_run_state_patch_unlisted_keys  # noqa: PLC0415
+
+    unlisted_state_keys = sorted(state_keys - _LISTED_RUN_STATE_PATCH_KEYS)
+    if not unlisted_state_keys:
+        return
+    observe_run_state_patch_unlisted_keys(caller="agent" if caller_is_agent else "client")
+    structured_logger.info(
+        "task_run_state_patch_unlisted_keys",
+        run_id=str(run_id),
+        keys=[str(key)[:64] for key in unlisted_state_keys[:_MAX_LOGGED_STATE_KEYS]],
+    )
+
+
 _TERMINAL_TASK_RUN_STATUSES = (TaskRun.Status.COMPLETED, TaskRun.Status.FAILED, TaskRun.Status.CANCELLED)
 
 TASK_RUN_FAILURE_ERROR_TYPES = (
@@ -4185,6 +4208,11 @@ def update_task_run(
         else {}
     )
     has_state_mutation = has_state_merge or bool(state_remove_keys) or bool(state_append)
+    _note_unlisted_run_state_patch_keys(
+        run.id,
+        {*(validated_data["state"] if has_state_merge else ()), *state_remove_keys, *state_append},
+        caller_is_agent=caller_is_agent,
+    )
     update_fields: set[str] = set()
 
     with transaction.atomic():

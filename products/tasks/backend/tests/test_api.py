@@ -8900,6 +8900,26 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert response.status_code == status.HTTP_200_OK
         assert run.state.get(ENDED_BY_STALE_SWEEP_STATE_KEY) == kept
 
+    @parameterized.expand(
+        [
+            ("a_listed_client_key", {"fast_mode": True}, 0),
+            ("a_key_nobody_lists", {"made_up_key": 1}, 1),
+            ("a_protected_key_dropped_before_the_count", {"sandbox_id": "sb-other"}, 0),
+        ]
+    )
+    @patch("products.tasks.backend.models.TaskRun.publish_stream_state_event")
+    def test_patch_counts_state_keys_outside_the_listed_set(self, _name, state, expected_count, _mock_publish):
+        run = TaskRun.objects.create(task=self.create_task(), team=self.team, status=TaskRun.Status.IN_PROGRESS)
+        metric, sample = "posthog_tasks_run_state_patch_unlisted_keys_total", {"caller": "client"}
+        before = REGISTRY.get_sample_value(metric, sample) or 0
+
+        response = self.client.patch(
+            f"/api/projects/@current/tasks/{run.task_id}/runs/{run.id}/", {"state": state}, format="json"
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert (REGISTRY.get_sample_value(metric, sample) or 0) - before == expected_count
+
     @patch("products.tasks.backend.models.TaskRun.publish_stream_state_event")
     def test_patch_cannot_mutate_protected_credential_state_keys(self, _mock_publish):
         trial_context = {"version": 1, "launch_id": "synthetic-launch"}
