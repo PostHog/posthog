@@ -207,13 +207,14 @@ class TestScoreTeam(_FlagEdits):
         window = self._window()
         assert (window.state, window.close_reason, window.scored_until) == (state, close_reason, EDITED_AT + 13 * HOUR)
 
-    def test_reads_the_counts_once_per_hour(self) -> None:
+    def test_reads_the_counts_once_per_hour_once_it_settles(self) -> None:
+        scored_until = []
         with _read_counts(_window_data(0)) as read:
-            score_team(self.team.pk, SCORED_AT)
-            score_team(self.team.pk, SCORED_AT + timedelta(minutes=15))
-            score_team(self.team.pk, SCORED_AT + HOUR)
+            for now in (SCORED_AT, EDITED_AT + 14 * HOUR + timedelta(minutes=5), SCORED_AT + HOUR):
+                score_team(self.team.pk, now)
+                scored_until.append(self._window().scored_until)
 
-        assert read.call_count == 2
+        assert (read.call_count, scored_until) == (2, [EDITED_AT + 13 * HOUR] * 2 + [EDITED_AT + 14 * HOUR])
 
     @parameterized.expand(
         [
