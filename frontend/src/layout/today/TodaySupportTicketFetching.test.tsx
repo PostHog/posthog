@@ -89,19 +89,19 @@ describe('support ticket fetching', () => {
         ['the Today panel', TodaySupportPanel],
         ['the classic side panel', SidePanelSupport],
     ])('offers and tracks booking for the test variant in %s', async (_case, Surface) => {
-        const bookingLink = { name: 'Book a call (opens in a new tab)' }
+        const bookingLinkLabel = 'Book a call (opens in a new tab)'
         const eventProperties = { placement: 'support_panel' }
         const capture = jest.spyOn(posthog, 'capture')
         featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.SHOW_ONBOARDING_BOOKING_LINK]: 'control' })
-        const { findByText, getByRole, queryByRole, unmount } = render(<Surface />)
+        const { findByText, getByLabelText, queryByLabelText, unmount } = render(<Surface />)
         await findByText('Chat with PostHog AI')
-        expect(queryByRole('link', bookingLink)).toBeNull()
+        expect(queryByLabelText(bookingLinkLabel)).toBeNull()
         expect(capture).not.toHaveBeenCalledWith('onboarding booking link shown', eventProperties)
 
         act(() => {
             featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.SHOW_ONBOARDING_BOOKING_LINK]: 'test' })
         })
-        const link = getByRole('link', bookingLink)
+        const link = getByLabelText(bookingLinkLabel)
         expect(link.getAttribute('href')).toBe('https://calendly.com/posthog-onboarding-team')
         expect(link.getAttribute('target')).toBe('_blank')
         expect(capture).toHaveBeenCalledWith('onboarding booking link shown', eventProperties)
@@ -118,11 +118,11 @@ describe('support ticket fetching', () => {
         ['the classic side panel', SidePanelSupport],
     ])('shows the focused teammate’s bio in %s', async (_case, Surface) => {
         featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.SHOW_ONBOARDING_BOOKING_LINK]: 'test' })
-        const { findByRole, unmount } = render(<Surface />)
+        const { findByLabelText, findByRole, unmount } = render(<Surface />)
         await act(async () => {
             await expectLogic(preflightLogic).toFinishAllListeners()
         })
-        const portrait = await findByRole('button', { name: 'Jordan Terry' })
+        const portrait = await findByLabelText('Jordan Terry')
         fireEvent.keyDown(document.body, { key: 'Tab' })
         act(() => portrait.focus())
 
