@@ -328,7 +328,6 @@ class TraceQueryRunner(AnalyticsQueryRunner[TraceQueryResponse]):
 
     def _build_totals_query(self) -> ast.SelectQuery:
         query = self._build_query()
-        # The column stays, empty, so the response keeps the same columns. `_read_events_table` fills it.
         events = next(item for item in query.select if isinstance(item, ast.Alias) and item.alias == "events")
         events.expr = ast.Array(exprs=[])
         deduped = cast(ast.SelectQuery, cast(ast.JoinExpr, query.select_from).table)
@@ -338,7 +337,6 @@ class TraceQueryRunner(AnalyticsQueryRunner[TraceQueryResponse]):
         return query
 
     def _build_events_query(self) -> ast.SelectQuery:
-        # The same events, order and deduplication as the events column of `_build_query`.
         query = cast(
             ast.SelectQuery,
             parse_select(

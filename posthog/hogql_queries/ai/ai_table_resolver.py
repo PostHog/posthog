@@ -137,17 +137,19 @@ def query_ai_events(
     call builds the team's full HogQL catalog, and on a team with thousands of warehouse tables
     that build holds the GIL for longer than the query itself takes.
     """
-    kwargs: dict[str, Any] = {"query_type": query_type, "team": team, "user": user}
-    if timings is not None:
-        kwargs["timings"] = timings
-    if modifiers is not None:
-        kwargs["modifiers"] = modifiers
-    if limit_context is not None:
-        kwargs["limit_context"] = limit_context
-    if settings is not None:
-        kwargs["settings"] = settings
-    if workload is not None:
-        kwargs["workload"] = workload
+    optional_kwargs = {
+        "timings": timings,
+        "modifiers": modifiers,
+        "limit_context": limit_context,
+        "settings": settings,
+        "workload": workload,
+    }
+    kwargs: dict[str, Any] = {
+        "query_type": query_type,
+        "team": team,
+        "user": user,
+        **{key: value for key, value in optional_kwargs.items() if value is not None},
+    }
     if posthog_tables_only or bypass_property_access_control:
         kwargs["context"] = HogQLContext(
             team_id=team.pk,
@@ -166,31 +168,15 @@ def query_ai_events(
             AI_EVENTS_QUERY_TOTAL.labels(source="dedicated_table").inc()
             return result
 
-        events_schema = use_new_events_schema(team.pk, modifiers)
-        fallback_source_placeholders = fallback_placeholders if fallback_placeholders is not None else placeholders
-        events_database = Database.create_for_posthog_tables(team, modifiers=modifiers) if posthog_tables_only else None
-
-        def read_events_table(
-            events_query: ast.SelectQuery | ast.SelectSetQuery, *, limit_top_select: bool = True
-        ) -> HogQLQueryResponse:
-            events_placeholders = {
-                key: rewrite_expr_for_events_table(value) for key, value in fallback_source_placeholders.items()
-            }
-            events_kwargs = {
-                **kwargs,
-                "context": HogQLContext(
-                    team_id=team.pk,
-                    user=user,
-                    use_new_events_schema=events_schema,
-                    property_type_overrides=EVENTS_FALLBACK_PROPERTY_TYPE_OVERRIDES,
-                    restricted_properties=set() if bypass_property_access_control else None,
-                    database=events_database,
-                    limit_top_select=limit_top_select,
-                ),
-            }
-            return execute_hogql_query(
-                query=rewrite_query_for_events_table(events_query), placeholders=events_placeholders, **events_kwargs
-            )
+        read_events_table = _events_table_reader(
+            team,
+            user,
+            modifiers,
+            fallback_placeholders if fallback_placeholders is not None else placeholders,
+            kwargs,
+            posthog_tables_only=posthog_tables_only,
+            bypass_property_access_control=bypass_property_access_control,
+        )
 
         if fall_back_to_events:
             tag_queries(ai_query_source="shared_table_fallback")
@@ -211,6 +197,38 @@ def query_ai_events(
         tag_queries(ai_query_source="not_found")
         AI_EVENTS_QUERY_TOTAL.labels(source="not_found").inc()
         raise AIEventsNotFoundError(f"AI events for {query_type} were not found")
+
+
+def _events_table_reader(
+    team: Team,
+    user: User | None,
+    modifiers: HogQLQueryModifiers | None,
+    placeholders: dict[str, ast.Expr],
+    execute_kwargs: dict[str, Any],
+    *,
+    posthog_tables_only: bool,
+    bypass_property_access_control: bool,
+) -> EventsTableRead:
+    events_schema = use_new_events_schema(team.pk, modifiers)
+    database = Database.create_for_posthog_tables(team, modifiers=modifiers) if posthog_tables_only else None
+
+    def read(query: ast.SelectQuery | ast.SelectSetQuery, /, *, limit_top_select: bool = True) -> HogQLQueryResponse:
+        context = HogQLContext(
+            team_id=team.pk,
+            user=user,
+            use_new_events_schema=events_schema,
+            property_type_overrides=EVENTS_FALLBACK_PROPERTY_TYPE_OVERRIDES,
+            restricted_properties=set() if bypass_property_access_control else None,
+            database=database,
+            limit_top_select=limit_top_select,
+        )
+        return execute_hogql_query(
+            query=rewrite_query_for_events_table(query),
+            placeholders={key: rewrite_expr_for_events_table(value) for key, value in placeholders.items()},
+            **{**execute_kwargs, "context": context},
+        )
+
+    return read
 
 
 # Query-routing list: event types whose full history lives in the dedicated ai_events table.

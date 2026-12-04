@@ -318,13 +318,11 @@ class SessionQueryRunner(AnalyticsQueryRunner[SessionQueryResponse]):
 
     def _build_totals_query(self) -> ast.SelectQuery:
         query = self._build_query()
-        # The column stays, empty, so the response keeps the same columns. `_with_events` fills it.
         events = next(item for item in query.select if isinstance(item, ast.Alias) and item.alias == "events")
         events.expr = ast.Array(exprs=[])
         return query
 
     def _build_events_query(self) -> ast.SelectQuery:
-        # The same events and order as the events column of `_build_query`, for the traces of one page.
         query = cast(
             ast.SelectQuery,
             parse_select(
