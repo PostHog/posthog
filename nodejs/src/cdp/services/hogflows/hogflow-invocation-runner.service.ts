@@ -7,11 +7,31 @@ import {
     CyclotronJobInvocationResult,
     HogFlowInvocationContext,
 } from '../../types'
-import { createCanceledInvocationResult } from '../../utils/invocation-utils'
+import { createCanceledInvocationResult, createInvocationResult } from '../../utils/invocation-utils'
 import { EmailSendFence } from '../messaging/email.service'
 import { filesOf } from '../messaging/in-flight-registry'
 import { FrequencyCapLine, RecipientPreferencesService } from '../messaging/recipient-preferences.service'
 import { HogFlowExecutorService } from './hogflow-executor.service'
+
+export function unreadableStateResult(
+    invocation: CyclotronJobInvocation,
+    hogFlow: HogFlow
+): CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow> | null {
+    if (!invocation.stateUnreadable) {
+        return null
+    }
+    logger.error('⚠️', 'Hog flow invocation has no readable state', { id: invocation.id })
+    return createInvocationResult<CyclotronJobInvocationHogFlow>(
+        // Marked sensitive so its snapshot, which lacks the sealed fields, is never re-run.
+        {
+            ...invocation,
+            state: { ...invocation.state, sensitive: true },
+            hogFlow,
+        } as CyclotronJobInvocationHogFlow,
+        {},
+        { error: 'The run state could not be decrypted' }
+    )
+}
 
 export function cancelInactiveHogFlowResult(
     invocation: CyclotronJobInvocation,
@@ -90,8 +110,11 @@ export class HogFlowInvocationRunner {
                 invocation.hogFlow
             ) as CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>
         } else {
-            const inactiveResult = cancelInactiveHogFlowResult(invocation, invocation.hogFlow)
-            if (inactiveResult) {
+            const unreadableResult = unreadableStateResult(invocation, invocation.hogFlow)
+            const inactiveResult = unreadableResult ? null : cancelInactiveHogFlowResult(invocation, invocation.hogFlow)
+            if (unreadableResult) {
+                result = unreadableResult
+            } else if (inactiveResult) {
                 result = inactiveResult as CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>
             } else if (filesOf(invocation) !== null) {
                 throw new Error('Emails with attachments must run through the email worker admission path')

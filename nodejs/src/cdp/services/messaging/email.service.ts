@@ -1825,10 +1825,21 @@ export class EmailService {
         }
 
         const withFiles = files.length > 0 ? 'true' : 'false'
+        const fenced = Boolean(sendFence && !isTest)
+        const sendDeadlineMs = this.sesConfig.attachmentSendDeadlineMs ?? ATTACHMENT_SEND_DEADLINE_MS
+        const effectiveDeadline = deadline ?? (fenced ? AbortSignal.timeout(sendDeadlineMs) : undefined)
         let sendPromise: Promise<SesSendOutcome> | undefined
+        let fenceSettled = false
         const sendToSes = (): Promise<SesSendOutcome> => {
             if (sendPromise) {
                 return sendPromise
+            }
+            if (fenceSettled) {
+                return Promise.resolve({
+                    kind: 'refused',
+                    errorName: 'FenceClosed',
+                    message: 'Send fence already settled before send started',
+                })
             }
             sendPromise = (async () => {
                 if (queueWait) {
@@ -1845,20 +1856,25 @@ export class EmailService {
                 return await sesTransport.send(
                     deadline
                         ? { email: sendEmailParams, files, deadline }
-                        : { email: sendEmailParams, oneAttempt: this.sesOneAttemptTeams(result.invocation.teamId) }
+                        : {
+                              email: sendEmailParams,
+                              oneAttempt: fenced || this.sesOneAttemptTeams(result.invocation.teamId),
+                              ...(effectiveDeadline ? { deadline: effectiveDeadline } : {}),
+                          }
                 )
             })()
             return sendPromise
         }
 
         let outcome: SesSendOutcome
-        if (sendFence && !isTest) {
+        if (fenced && sendFence) {
             const fenceMessageId = messageIdOf(result.invocation)
             try {
                 const fencedOutcome = await sendFence({
                     messageId: fenceMessageId,
                     send: sendToSes,
                 })
+                fenceSettled = true
                 if (sendPromise) {
                     const observedOutcome = await sendPromise
                     if (fencedOutcome.kind !== observedOutcome.kind) {
@@ -1874,6 +1890,7 @@ export class EmailService {
                     outcome = fencedOutcome
                 }
             } catch (error) {
+                fenceSettled = true
                 if (sendPromise) {
                     const observedOutcome = await sendPromise
                     logger.error('[EmailService] Send fence failed after SES send started', {

@@ -15,7 +15,7 @@ export type SesEmail = SendEmailCommandInput
 export type SesClientOptions = Pick<SESv2ClientConfig, 'region' | 'endpoint' | 'credentials' | 'retryStrategy'>
 
 export type SesSend =
-    | { email: SesEmail; oneAttempt: boolean }
+    | { email: SesEmail; oneAttempt: boolean; deadline?: AbortSignal }
     | { email: SesEmail; files: LoadedAttachment[]; deadline: AbortSignal }
 
 const SES_THROTTLE_ERROR_NAMES = ['TooManyRequestsException', 'ThrottlingException'] as const
@@ -281,7 +281,7 @@ export class SesTransport {
 
     async send(send: SesSend): Promise<SesSendOutcome> {
         const kind: SendKind = 'files' in send ? 'files' : 'plain'
-        const deadline = 'files' in send ? send.deadline : undefined
+        const deadline = send.deadline
         const client = 'files' in send || send.oneAttempt ? this.oneAttempt : this.pooled
         const command = new SendEmailCommand('files' in send ? withAttachments(send.email, send.files) : send.email)
         const attempts = watchTheAttempts(command)

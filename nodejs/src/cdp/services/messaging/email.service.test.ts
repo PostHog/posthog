@@ -5381,5 +5381,24 @@ describe('EmailService', () => {
                 )
             }
         )
+
+        it('bounds a fenced plain send when SES never answers and preserves the ambiguous outcome', async () => {
+            service = createService({ attachmentSendDeadlineMs: 150 })
+            ses.failOnce('no-answer')
+
+            const result = await service.executeSendEmail(invocation, false, ({ send }) => {
+                void send()
+                return Promise.resolve({
+                    kind: 'not_sent',
+                    reason: 'throttled',
+                    errorName: 'ThrottlingException',
+                    message: 'lease expired',
+                })
+            })
+
+            expect(result.finished).toBe(true)
+            expect(result.invocation.queueScheduledAt).toBeUndefined()
+            expect(String(result.error)).toContain('SES did not answer before the send deadline')
+        })
     })
 })

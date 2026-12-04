@@ -167,7 +167,6 @@ describe('HogFlowInvocationRunner', () => {
                 SES_ENDPOINT: ses.endpoint,
                 SES_ACCESS_KEY_ID: 'test-key',
                 SES_SECRET_ACCESS_KEY: 'test-secret',
-                CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS: '*',
                 EMAIL_STATUS_ENABLED: true,
                 HOG_INVOCATION_RESULTS_ENABLED: true,
                 USAGE_INGESTION_ADDR: usageIngestion.addr,
@@ -423,6 +422,43 @@ describe('HogFlowInvocationRunner', () => {
         expect(usageIngestion.accepted).toEqual([
             expect.objectContaining({ teamId: team.id, usageKey: 'workflow_emails_sent', quantity: 1 }),
         ])
+    })
+
+    it('closes the send callback after the fence settles so a late call cannot send to SES', async () => {
+        const invocation = buildInvocation(hogFlow)
+        let savedSend: (() => Promise<unknown>) | undefined
+
+        const throttled = await runner.executeInvocation(invocation, ({ send }) => {
+            savedSend = send
+            return Promise.resolve({
+                kind: 'not_sent',
+                reason: 'throttled',
+                errorName: 'ThrottlingException',
+                message: 'throttled by fence',
+            })
+        })
+
+        expect(throttled.finished).toBe(false)
+        expect(savedSend).toBeDefined()
+        const lateOutcome = await savedSend!()
+        expect(lateOutcome).toMatchObject({ kind: 'refused', errorName: 'FenceClosed' })
+        expect(ses.sent).toHaveLength(0)
+    })
+
+    it('fails an invocation with unreadable sealed state without calling SES or billing', async () => {
+        const invocation = buildInvocation(hogFlow, {
+            overrides: { stateUnreadable: true },
+        })
+
+        const result = await runner.executeInvocation(invocation, ({ send }) => send())
+        await services.invocationResultsService.queueInvocationResultsAndFlush([result])
+        await services.cdpUsageReporter.shutdown()
+
+        expect(result.finished).toBe(true)
+        expect(result.error).toBe('The run state could not be decrypted')
+        expect(ses.sent).toHaveLength(0)
+        expect(flowMetricCount('triggered')).toBe(1)
+        expect(usageIngestion.accepted).toEqual([])
     })
 
     it.each([
