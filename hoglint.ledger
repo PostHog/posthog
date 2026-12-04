@@ -6323,6 +6323,10 @@ removed:public-surface	experiments	products.session_replay.backend.facade.testin
 removed:public-surface	experiments	products.session_replay.backend.queries.session_replay_events.uuidv7_session_lower_bound	1
 removed:public-surface	product_analytics	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
 removed:public-surface	product_analytics	products.session_replay.backend.facade.testing.produce_replay_summary	1
+removed:public-surface	product_tours	products.approvals.backend.presentation.mixins.ApprovalHandlingMixin	1
+removed:public-surface	product_tours	products.feature_flags.backend.api.feature_flag.MinimalFeatureFlagSerializer	1
+removed:public-surface	product_tours	products.feature_flags.backend.models.feature_flag.FeatureFlag	1
+removed:public-surface	product_tours	products.surveys.backend.models.Survey	1
 removed:public-surface	replay_vision	posthog.session_recordings.queries.test.session_replay_sql.produce_replay_summary	1
 removed:public-surface	replay_vision	products.session_replay.backend.facade.testing.produce_replay_summary	1
 removed:public-surface	replay_vision	products.session_replay.backend.playlist_filters.convert_filters_to_recordings_query	1
