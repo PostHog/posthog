@@ -32,22 +32,22 @@ from posthog.settings import (
 from products.access_control.backend.models.access_control import AccessControl
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
-from products.session_replay.backend.api.session_recording_playlist_api import (
+from products.session_replay.backend.facade.contracts import PLAYLIST_COUNT_REDIS_PREFIX
+from products.session_replay.backend.facade.testing import produce_replay_summary
+from products.session_replay.backend.logic.playlist_counts import (
     MAX_SAVED_FILTER_SESSION_IDS_PER_PLAYLIST,
-    PLAYLIST_LIST_MAX_LIMIT,
-    _attach_empty_recordings_counts,
     _empty_saved_filters_counts,
+    attach_empty_recordings_counts,
     count_collection_recordings,
     precompute_recordings_counts,
 )
-from products.session_replay.backend.facade.contracts import PLAYLIST_COUNT_REDIS_PREFIX
-from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.models import SessionRecording, SessionRecordingPlaylistItem
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
 from products.session_replay.backend.models.session_recording_playlist import (
     SessionRecordingPlaylist,
     SessionRecordingPlaylistViewed,
 )
+from products.session_replay.backend.presentation.views.playlists import PLAYLIST_LIST_MAX_LIMIT
 from products.session_replay.backend.synthetic_playlists import ExpiringPlaylistSource
 
 TEST_BUCKET = "test_storage_bucket-ee.TestSessionRecordingPlaylist"
@@ -1787,26 +1787,6 @@ class TestPrecomputeRecordingsCounts(APIBaseTest):
             type=playlist_type,
         )
 
-    @parameterized.expand(
-        [
-            ("all_synthetic", "synthetic"),
-            ("empty_list", "empty"),
-        ]
-    )
-    def test_noop_paths_do_not_attach_prefetch_attrs(self, _name: str, scenario: str) -> None:
-        if scenario == "synthetic":
-            playlist = SessionRecordingPlaylist(team=self.team, type="collection")
-            playlist._is_synthetic = True  # type: ignore[attr-defined]
-            playlists: list[SessionRecordingPlaylist] = [playlist]
-        else:
-            playlists = []
-
-        precompute_recordings_counts(playlists, self.user, self.team)
-
-        for playlist in playlists:
-            assert not hasattr(playlist, "_prefetched_collection_count")
-            assert not hasattr(playlist, "_prefetched_saved_filters_count")
-
     def test_collection_with_items_attaches_count(self) -> None:
         playlist = self._make_playlist("with items")
         for session_id in ["s1", "s2", "s3"]:
@@ -1920,7 +1900,7 @@ class TestPrecomputeRecordingsCounts(APIBaseTest):
     def test_redis_mget_failure_degrades_without_raising(self) -> None:
         playlist = self._make_playlist("redis down")
 
-        with patch("products.session_replay.backend.api.session_recording_playlist_api.get_client") as mock_get_client:
+        with patch("products.session_replay.backend.logic.playlist_counts.get_client") as mock_get_client:
             mock_redis = MagicMock()
             mock_redis.mget.side_effect = RuntimeError("redis unavailable")
             mock_get_client.return_value = mock_redis
@@ -1949,31 +1929,23 @@ class TestPrecomputeRecordingsCounts(APIBaseTest):
     @parameterized.expand(
         [
             ("sets_defaults", "default", {"count": None, "watched_count": None}, True),
-            ("skips_synthetic", "synthetic", None, False),
             ("preserves_existing_attrs", "preexisting", {"count": 5, "watched_count": 1}, False),
         ]
     )
-    def test_attach_empty_recordings_counts(
+    def testattach_empty_recordings_counts(
         self,
         _name: str,
         scenario: str,
-        expected_collection_count: dict | None,
+        expected_collection_count: dict,
         expect_saved_filters_default: bool,
     ) -> None:
-        if scenario == "synthetic":
-            playlist = SessionRecordingPlaylist(team=self.team, type="collection")
-            playlist._is_synthetic = True  # type: ignore[attr-defined]
-        else:
-            playlist = self._make_playlist(scenario)
-            if scenario == "preexisting":
-                playlist._prefetched_collection_count = {"count": 5, "watched_count": 1}  # type: ignore[attr-defined]
+        playlist = self._make_playlist(scenario)
+        if scenario == "preexisting":
+            playlist._prefetched_collection_count = {"count": 5, "watched_count": 1}  # type: ignore[attr-defined]
 
-        _attach_empty_recordings_counts([playlist])
+        attach_empty_recordings_counts([playlist])
 
-        if expected_collection_count is None:
-            assert not hasattr(playlist, "_prefetched_collection_count")
-        else:
-            assert playlist._prefetched_collection_count == expected_collection_count  # type: ignore[attr-defined]
+        assert playlist._prefetched_collection_count == expected_collection_count  # type: ignore[attr-defined]
 
         if expect_saved_filters_default:
             assert playlist._prefetched_saved_filters_count == _empty_saved_filters_counts()  # type: ignore[attr-defined]

@@ -8,18 +8,25 @@ from posthog.schema import RecordingsQuery
 
 from posthog.models.team import Team
 from posthog.models.user import User
+from posthog.paging import Page, PageRequest
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
-from products.authorization.backend.facade.contracts import Subject
+from products.authorization.backend.facade.contracts import ObjectIds, Subject
 from products.session_replay.backend import data_retention
 from products.session_replay.backend.facade.contracts import (
     BumpStuckCounterInput,
     ExternalReference,
+    Playlist,
+    PlaylistFileSystemEntry,
+    PlaylistListFilters,
+    PlaylistRecordingsPage,
+    PlaylistWithCounts,
+    PlaylistWrite,
     RecordingBlock,
     RecordingsSystemStatus,
     SavedFilterViews,
 )
-from products.session_replay.backend.logic import external_references, recordings
+from products.session_replay.backend.logic import external_references, playlists, recordings
 from products.session_replay.backend.recording_deletion_form import (
     RECENT_RUNS,
     describe_query,
@@ -255,3 +262,79 @@ def create_external_reference(
     return external_references.create_external_reference(
         team_id=team_id, session_id=session_id, integration_id=integration_id, config=config
     )
+
+
+def list_playlists(
+    *,
+    team: Team,
+    user: User,
+    filters: PlaylistListFilters,
+    access: ObjectIds | None,
+    page: PageRequest,
+) -> Page[PlaylistWithCounts]:
+    """One page of the team's playlists merged with the built-in collections, in the requested order.
+
+    `access` lists the saved playlists the viewer may see; None lists them all.
+    """
+    return playlists.list_playlists(team=team, user=user, filters=filters, access=access, page=page)
+
+
+def get_playlist(*, team_id: int, short_id: str, include_deleted: bool = False) -> Playlist:
+    """A saved playlist or a built-in collection. Raises `PlaylistNotFoundError`."""
+    return playlists.get_playlist(team_id=team_id, short_id=short_id, include_deleted=include_deleted)
+
+
+def playlist_with_counts(*, team: Team, user: User, playlist: Playlist) -> PlaylistWithCounts:
+    """The playlist with how many recordings it holds and how many of them the user watched."""
+    return playlists.playlist_with_counts(team=team, user=user, playlist=playlist)
+
+
+def create_playlist(*, team: Team, user: User, was_impersonated: bool, write: PlaylistWrite) -> PlaylistWithCounts:
+    """Create a playlist and log the activity. Raises `PlaylistWriteRejectedError`."""
+    return playlists.create_playlist(team=team, user=user, was_impersonated=was_impersonated, write=write)
+
+
+def update_playlist(
+    *, team: Team, user: User, was_impersonated: bool, playlist: Playlist, write: PlaylistWrite
+) -> PlaylistWithCounts:
+    """Update a saved playlist, soft-deleted ones included, and log the changes. Raises `PlaylistWriteRejectedError`."""
+    return playlists.update_playlist(
+        team=team, user=user, was_impersonated=was_impersonated, playlist=playlist, write=write
+    )
+
+
+def playlist_recordings(
+    *, team: Team, user: User, playlist: Playlist, params: Mapping[str, str], limit: int, offset: int
+) -> PlaylistRecordingsPage:
+    """The recordings list response for a playlist's recordings; a saved filter view also applies `params`."""
+    # The payload stays untyped until the recordings viewset moves behind the facade and returns contracts.
+    return playlists.playlist_recordings(
+        team=team, user=user, playlist=playlist, params=params, limit=limit, offset=offset
+    )
+
+
+def add_recording_to_playlist(*, team_id: int, playlist: Playlist, session_id: str) -> None:
+    """Pin a recording to a saved playlist the caller read for this team."""
+    playlists.add_recording(team_id=team_id, playlist=playlist, session_id=session_id)
+
+
+def remove_recording_from_playlist(*, playlist: Playlist, session_id: str) -> None:
+    """Unpin a recording from a saved playlist the caller read for this team."""
+    playlists.remove_recording(playlist=playlist, session_id=session_id)
+
+
+def add_recordings_to_playlist(*, team_id: int, playlist: Playlist, session_ids: list[str]) -> int:
+    """Pin recordings to a saved playlist, skipping any that fail. Returns how many were newly pinned."""
+    return playlists.add_recordings(team_id=team_id, playlist=playlist, session_ids=session_ids)
+
+
+def remove_recordings_from_playlist(*, playlist: Playlist, session_ids: list[str]) -> int:
+    """Unpin recordings from a saved playlist. Returns how many were pinned before."""
+    return playlists.remove_recordings(playlist=playlist, session_ids=session_ids)
+
+
+def mark_playlist_viewed(
+    *, team_id: int, user_id: int, playlist: Playlist, viewed_at: datetime
+) -> PlaylistFileSystemEntry:
+    """Record that the user opened the playlist. Returns its file system entry for the recent views log."""
+    return playlists.mark_playlist_viewed(team_id=team_id, user_id=user_id, playlist=playlist, viewed_at=viewed_at)
