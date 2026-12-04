@@ -252,24 +252,17 @@ describe('CdpApi.stop()', () => {
             expect(usageIngestion.accepted).toEqual([])
 
             heldTimer.restore()
-            const stopOutcome = api.stop().then(
-                () => ({ status: 'resolved' as const }),
-                (error: unknown) => ({ status: 'rejected' as const, error })
-            )
+            let stopSettled = false
+            const stopPromise = api.stop().finally(() => {
+                stopSettled = true
+            })
 
-            const first = await Promise.race([
-                usageFlushStarted.promise.then(() => 'flush_started' as const),
-                stopOutcome.then((outcome) => ({ earlyStop: outcome })),
-            ])
-            expect(first).toBe('flush_started')
+            await usageFlushStarted.promise
             expect(events).toEqual(['sibling_rejected'])
+            expect(stopSettled).toBe(false)
 
             releaseUsageAck.resolve()
-            const settled = await stopOutcome
-            expect(settled).toEqual({
-                status: 'rejected',
-                error: expect.objectContaining({ message: 'producer stop failed' }),
-            })
+            await expect(stopPromise).rejects.toThrow('producer stop failed')
 
             expect(events).toEqual(['sibling_rejected', 'usage_acked'])
             expect(usageIngestion.accepted).toEqual([

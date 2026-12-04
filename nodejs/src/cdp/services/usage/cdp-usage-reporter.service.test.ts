@@ -58,7 +58,7 @@ describe('CdpUsageReporterService', () => {
         expect(client.ingest).not.toHaveBeenCalled()
     })
 
-    it('waits for an in-flight flush and drains records added during it on shutdown', async () => {
+    it('waits for an in-flight scheduled flush and drains records added during it on shutdown', async () => {
         jest.useRealTimers()
         const events: string[] = []
         const firstFlushStarted = Promise.withResolvers<void>()
@@ -75,19 +75,16 @@ describe('CdpUsageReporterService', () => {
         const realClient = await usageIngestion.start()
 
         try {
-            const reporter = new CdpUsageReporterService(realClient, () => true, 60_000)
+            jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+            const reporter = new CdpUsageReporterService(realClient, () => true, 1000)
             reporter.reportBillableInvocation({
                 teamId: 1,
                 usageKey: 'workflow_emails_sent',
                 recordId: 'flow:1:1:email',
             })
 
-            const inFlightFlush = reporter.flush()
-            const first = await Promise.race([
-                firstFlushStarted.promise.then(() => 'flush_started' as const),
-                inFlightFlush.then(() => 'flush_exited_early' as const),
-            ])
-            expect(first).toBe('flush_started')
+            jest.advanceTimersByTime(1000)
+            await firstFlushStarted.promise
 
             const shutdownPromise = reporter.shutdown().then(() => {
                 events.push('shutdown_resolved')
@@ -100,7 +97,7 @@ describe('CdpUsageReporterService', () => {
                 recordId: 'flow:2:1:email',
             })
             releaseFirstFlush.resolve()
-            await Promise.all([inFlightFlush, shutdownPromise])
+            await shutdownPromise
 
             expect(events).toEqual(['first_flush_resolved', 'shutdown_resolved'])
             expect(usageIngestion.accepted.map((record) => record.recordId)).toEqual([
@@ -108,7 +105,7 @@ describe('CdpUsageReporterService', () => {
                 'flow:2:1:email',
             ])
         } finally {
-            releaseFirstFlush.resolve()
+            jest.useRealTimers()
             await usageIngestion.stop()
         }
     })
