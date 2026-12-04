@@ -4,6 +4,7 @@ import { validate as isUuid, version as uuidVersion } from 'uuid'
 
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { logger } from '~/common/utils/logger'
+import { PromiseScheduler } from '~/common/utils/promise-scheduler'
 
 import { EMAIL_STATUS_OUTPUT, EmailStatusOutput } from '../../outputs/outputs'
 import { CyclotronJobInvocation, CyclotronJobInvocationHogFunction, CyclotronJobInvocationResult } from '../../types'
@@ -239,6 +240,7 @@ export class EmailStatusService {
     private queuedMessages: { rows: EmailStatusRow[]; refusedTeamId?: number }[] = []
     private refusedSendsInFlight = 0
     private refusedSendsInFlightByTeam = new Map<number, number>()
+    private readonly pendingProduces = new PromiseScheduler()
 
     constructor(
         private outputs: IngestionOutputs<EmailStatusOutput>,
@@ -379,22 +381,13 @@ export class EmailStatusService {
         })
     }
 
-    // Required by ResultSink. The rows go through the shared Kafka outputs, which the server
-    // disconnects separately on shutdown.
-    async stop(): Promise<void> {
-        return Promise.resolve()
-    }
-
-    // The caller waits at most `maxFlushWaitMs`, and rows still in flight are produced in the background.
-    // A stalled produce then cannot hold up the send API's reply, the SES webhook, or a worker batch past
-    // its timeout. The status API already documents that a status can arrive a few seconds late.
-    async flush(): Promise<void> {
+    private dispatchQueuedMessages(): Promise<void> | null {
         if (this.queuedMessages.length === 0) {
-            return
+            return null
         }
         const messages = this.queuedMessages
         this.queuedMessages = []
-        await Promise.race([
+        return this.pendingProduces.schedule(
             Promise.all(
                 messages.map(async ({ rows, refusedTeamId }) => {
                     try {
@@ -405,9 +398,28 @@ export class EmailStatusService {
                         }
                     }
                 })
-            ),
-            delay(this.maxFlushWaitMs, undefined, { ref: false }),
-        ])
+            ).then(() => undefined)
+        )
+    }
+
+    async stop(): Promise<void> {
+        while (this.queuedMessages.length > 0 || this.pendingProduces.promises.size > 0) {
+            void this.dispatchQueuedMessages()
+            if (this.pendingProduces.promises.size > 0) {
+                await this.pendingProduces.waitForAllSettled()
+            }
+        }
+    }
+
+    // The caller waits at most `maxFlushWaitMs`, and rows still in flight are produced in the background.
+    // A stalled produce then cannot hold up the send API's reply, the SES webhook, or a worker batch past
+    // its timeout. The status API already documents that a status can arrive a few seconds late.
+    async flush(): Promise<void> {
+        const pending = this.dispatchQueuedMessages()
+        if (!pending) {
+            return
+        }
+        await Promise.race([pending, delay(this.maxFlushWaitMs, undefined, { ref: false })])
     }
 
     private releaseRefusedSend(teamId: number): void {

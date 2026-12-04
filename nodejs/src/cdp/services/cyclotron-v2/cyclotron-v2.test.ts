@@ -19,6 +19,7 @@ import {
     deserializeResolverState,
     serializeResolverState,
 } from '../hogflows/batch-resolver.types'
+import { CyclotronJobQueuePostgresV2 } from '../job-queue/job-queue-postgres-v2'
 import {
     HogInvocationResultRow,
     HogInvocationResultsService,
@@ -5803,6 +5804,92 @@ describe('Cyclotron V2', () => {
                 const [deferred, enqueued] = await Promise.all([queryJob(id), queryJob(enqueuedMeanwhile)])
                 expect(deferred.dequeue_seq).not.toEqual(enqueued.dequeue_seq)
             })
+        })
+    })
+
+    describe('named transactional writer pool', () => {
+        const baseQueueConfig = (dbUrl: string) => ({
+            CYCLOTRON_NODE_DATABASE_URL: dbUrl,
+            CYCLOTRON_SHARD_DEPTH_LIMIT: 1_000_000,
+            CDP_CYCLOTRON_BATCH_DELAY_MS: 50,
+            CDP_CYCLOTRON_BATCH_DELAY_MAX_MS: 0,
+            CDP_CYCLOTRON_BOUNDED_POLLS: false,
+            CDP_CYCLOTRON_BOUNDED_FAIR_DEQUEUE: false,
+            CDP_CYCLOTRON_INSERT_MAX_BATCH_SIZE: 100,
+            CDP_CYCLOTRON_INSERT_PARALLEL_BATCHES: false,
+            CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS: '',
+            CDP_CYCLOTRON_BACKGROUND_DEPTH_CHECK: false,
+            CDP_CYCLOTRON_RELEASE_WRITE_RETRY: false,
+            CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS: '',
+            CDP_SEALED_STATE_KEYS: '',
+            ENCRYPTION_SALT_KEYS: '',
+        })
+
+        const transactionalInvocation = (id: string) => ({
+            id,
+            teamId: 1,
+            functionId: uuidv7(),
+            queue: 'email' as const,
+            queuePriority: 0,
+            state: null,
+        })
+
+        it('registers the pool under transactional_writer and cancels writes past statementTimeoutMs', async () => {
+            const queue = new CyclotronJobQueuePostgresV2(100, baseQueueConfig(DB_URL), {
+                poolName: 'transactional_writer',
+                maxConnections: 2,
+                statementTimeoutMs: 100,
+                connectionTimeoutMs: 500,
+            })
+            const locker = await assertPool.connect()
+            try {
+                await queue.startAsProducer()
+                const metrics = await register.getSingleMetric('cdp_cyclotron_v2_pg_pool_clients')!.get()
+                const transactionalTotal = metrics.values.find(
+                    (sample) => sample.labels.pool === 'transactional_writer' && sample.labels.state === 'total'
+                )
+                expect(transactionalTotal?.value).toBeGreaterThanOrEqual(1)
+
+                const id = uuidv7()
+                await queue.queueInvocations([transactionalInvocation(id)])
+
+                await locker.query('BEGIN')
+                await locker.query('SELECT id FROM cyclotron_jobs WHERE id = $1 FOR UPDATE', [id])
+
+                await expect(
+                    queue.queueInvocations([transactionalInvocation(id)], { overwriteExisting: true })
+                ).rejects.toMatchObject({ code: '57014' })
+            } finally {
+                await locker.query('ROLLBACK').catch(() => undefined)
+                locker.release()
+                await queue.stopProducer()
+            }
+        })
+
+        it('fails pool acquisition at connectionTimeoutMs when all connections are busy', async () => {
+            const proxy = await PostgresProxy.start(new URL(DB_URL))
+            const queue = new CyclotronJobQueuePostgresV2(100, baseQueueConfig(proxy.url), {
+                poolName: 'transactional_writer',
+                maxConnections: 1,
+                statementTimeoutMs: 2000,
+                connectionTimeoutMs: 100,
+            })
+            let held: { release: () => void } | undefined
+            try {
+                await queue.startAsProducer()
+                const heldWrite = proxy.hold((request) => request.includes('INSERT INTO cyclotron_jobs'))
+                const firstWrite = queue.queueInvocations([transactionalInvocation(uuidv7())])
+                held = await heldWrite
+
+                await expect(queue.queueInvocations([transactionalInvocation(uuidv7())])).rejects.toThrow(/timeout/i)
+
+                held.release()
+                await firstWrite
+            } finally {
+                held?.release()
+                await queue.stopProducer()
+                await proxy.close()
+            }
         })
     })
 })

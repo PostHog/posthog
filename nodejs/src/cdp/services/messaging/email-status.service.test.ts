@@ -418,6 +418,54 @@ describe('EmailStatusService', () => {
         expect(produce).toHaveBeenCalledTimes(1)
     })
 
+    it('drains in-flight timed-out produces and remaining queued rows in stop()', async () => {
+        jest.useFakeTimers()
+        try {
+            const firstProduce = Promise.withResolvers<void>()
+            const secondProduce = Promise.withResolvers<void>()
+            const producedMessageIds: string[] = []
+            const produce = jest.fn((_output, message: { key: Buffer }) => {
+                const id = message.key.toString()
+                producedMessageIds.push(id)
+                return producedMessageIds.length === 1 ? firstProduce.promise : secondProduce.promise
+            })
+            const service = new EmailStatusService(
+                { produce } as unknown as IngestionOutputs<EmailStatusOutput>,
+                { EMAIL_STATUS_ENABLED: true },
+                1_000
+            )
+            const secondMessageId = new UUIDT().toString()
+
+            service.queue({ teamId: 2, messageId, status: 'sent' })
+            const flushPromise = service.flush()
+            await jest.advanceTimersByTimeAsync(1_000)
+            await flushPromise
+
+            service.queue({ teamId: 2, messageId: secondMessageId, status: 'queued' })
+
+            let stopped = false
+            const stopPromise = service.stop().then(() => {
+                stopped = true
+            })
+
+            await Promise.resolve()
+            await Promise.resolve()
+            expect(stopped).toBe(false)
+            expect(producedMessageIds).toEqual([messageId, secondMessageId])
+
+            firstProduce.resolve()
+            await Promise.resolve()
+            await Promise.resolve()
+            expect(stopped).toBe(false)
+
+            secondProduce.resolve()
+            await stopPromise
+            expect(stopped).toBe(true)
+        } finally {
+            jest.useRealTimers()
+        }
+    })
+
     it.each([
         ['the produce fails', messageId, () => Promise.reject(new Error('broker down'))],
         ['the message id is not a UUID', 'not-a-uuid', () => Promise.resolve()],

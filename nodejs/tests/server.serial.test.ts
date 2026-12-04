@@ -2,6 +2,8 @@
 import Redis from 'ioredis'
 import path from 'path'
 import { Pool } from 'pg'
+import { register } from 'prom-client'
+import supertest from 'supertest'
 import { v7 as uuidv7 } from 'uuid'
 
 import { CyclotronV2Manager } from '../src/cdp/services/cyclotron-v2/manager'
@@ -198,6 +200,63 @@ describe('server', () => {
             frequencyCapValkey.stop()
         }
     }, 180_000)
+
+    it('fails startup loudly when cdp-api-transactional is missing required parity config', async () => {
+        const server = new PluginServer({
+            LOG_LEVEL: 'warn',
+            PLUGIN_SERVER_MODE: PluginServerMode.cdp_api_transactional,
+            PERSONHOG_ENABLED: true,
+            PERSONHOG_ADDR: 'localhost:50052',
+            SES_REGION: '',
+        })
+        await server.start()
+        expect(process.exit).toHaveBeenCalledWith(1)
+    })
+
+    it('starts cdp-api-transactional with narrow routes, named writer pool, and /_ready check', async () => {
+        pluginsServer = new PluginServer({
+            LOG_LEVEL: 'warn',
+            PLUGIN_SERVER_MODE: PluginServerMode.cdp_api_transactional,
+            PERSONHOG_ENABLED: true,
+            PERSONHOG_ADDR: 'localhost:50052',
+            SES_ENDPOINT: '',
+            CDP_EMAIL_CALLER_FIELDS_TEAMS: '',
+        })
+        await pluginsServer.start()
+        expect(process.exit).not.toHaveBeenCalledWith(1)
+
+        const metrics = await register.getSingleMetric('cdp_cyclotron_v2_pg_pool_clients')!.get()
+        const transactionalPool = metrics.values.find(
+            (sample) => sample.labels.pool === 'transactional_writer' && sample.labels.state === 'total'
+        )
+        expect(transactionalPool?.value).toBeGreaterThanOrEqual(1)
+
+        const app = pluginsServer.lifecycle.expressApp
+        const listening = app.listen(0, () => {})
+        try {
+            const ready = await supertest(app).get('/_ready')
+            expect(ready.status).toBe(200)
+            expect(ready.body.checks['cdp-api-transactional']).toBe('ok')
+
+            expect((await supertest(app).get('/_health')).status).toBe(200)
+            expect(
+                (
+                    await supertest(app)
+                        .get('/api/hog_function_templates')
+                        .set('X-Internal-Api-Secret', defaultConfig.INTERNAL_API_SECRET)
+                ).status
+            ).toBe(404)
+            expect((await supertest(app).post('/public/webhooks/hook-1').send({})).status).toBe(404)
+            expect(
+                (await supertest(app).post('/api/projects/1/hog_flows/flow-1/transactional_email').send({})).status
+            ).toBe(401)
+            expect(
+                (await supertest(app).post('/api/projects/1/hog_flows/flow-1/transactional_email/send').send({})).status
+            ).toBe(401)
+        } finally {
+            listening.close()
+        }
+    })
 
     // Replay modes are handled by IngestionSessionReplayServer (see ingestion-session-replay-server.test.ts)
     it('should error on startup with replay mode', async () => {
