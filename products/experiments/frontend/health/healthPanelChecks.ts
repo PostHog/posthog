@@ -87,6 +87,44 @@ export function countHealthChecks(checks: HealthPanelCheck[], status: HealthPane
     return checks.filter((check) => check.status === status).length
 }
 
+export type HealthOverviewVerdict = 'issues' | 'no_issues' | 'not_checked'
+
+// "No issues found" claims that checks ran. Without a passed check, for example on an experiment on a feature flag rule,
+// where no check can run yet, the overview says that the checks couldn't run instead.
+export function healthOverviewVerdict(
+    findings: HealthPanelFinding[],
+    checks: ListedHealthCheck[]
+): HealthOverviewVerdict {
+    if (healthIssues(findings).length > 0) {
+        return 'issues'
+    }
+    return countHealthChecks(checks, 'passed') > 0 ? 'no_issues' : 'not_checked'
+}
+
+export interface HealthCheckOutcomeCount {
+    status: ListedHealthCheck['status']
+    count: number
+    /** Reads after the count, as in "3 without issue". */
+    label: string
+}
+
+export function healthCheckOutcomeCounts(checks: ListedHealthCheck[]): HealthCheckOutcomeCount[] {
+    return (['passed', 'not_checked', 'not_applicable'] as const)
+        .map((status) => {
+            const count = countHealthChecks(checks, status)
+            const label =
+                status === 'passed'
+                    ? 'without issue'
+                    : status === 'not_checked'
+                      ? "couldn't check"
+                      : count === 1
+                        ? "doesn't apply"
+                        : "don't apply"
+            return { status, count, label }
+        })
+        .filter(({ count }) => count > 0)
+}
+
 export function healthChipState(findings: HealthPanelFinding[] | null): HealthChipState {
     const issues = healthIssues(findings)
     // A note needs no action, so the header marks only an experiment with an issue to fix.
