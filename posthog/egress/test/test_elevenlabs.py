@@ -60,7 +60,9 @@ def _label_values() -> list[str]:
 
 
 def _speak(voice_id: str = "voiceA1") -> Any:
-    return synthesize_with_timestamps("Hi", voice_id=voice_id, model_id="eleven_multilingual_v2", source="test")
+    return synthesize_with_timestamps(
+        "Hi", voice_id=voice_id, model_id="eleven_multilingual_v2", source="test", voice_settings={"stability": 0.5}
+    )
 
 
 def _reset_budget() -> None:
@@ -86,7 +88,11 @@ class TestElevenLabsEgress(SimpleTestCase):
         assert (clip.audio, clip.duration_seconds) == (_AUDIO, 0.45)
         assert sent.headers["xi-api-key"] == _FAKE_API_KEY
         assert sent.url == f"{_speech_url('voiceA1')}?output_format=mp3_44100_128"
-        assert json.loads(sent.body) == {"text": "Hi", "model_id": "eleven_multilingual_v2"}
+        assert json.loads(sent.body) == {
+            "text": "Hi",
+            "model_id": "eleven_multilingual_v2",
+            "voice_settings": {"stability": 0.5},
+        }
         assert _request_count("200") == before + 2
         assert not any(value in ("voiceA1", "voiceB2") or _FAKE_API_KEY in value for value in _label_values())
 

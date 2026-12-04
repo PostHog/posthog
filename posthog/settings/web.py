@@ -1069,9 +1069,10 @@ ELEVENLABS_API_KEY = get_from_env("ELEVENLABS_API_KEY", "")
 # Operator ceilings on character spend, because ElevenLabs limits concurrency and publishes no request rate.
 ELEVENLABS_EGRESS_PER_MINUTE_BUDGET = get_from_env("ELEVENLABS_EGRESS_PER_MINUTE_BUDGET", 120, type_cast=int)
 ELEVENLABS_EGRESS_HOURLY_BUDGET = get_from_env("ELEVENLABS_EGRESS_HOURLY_BUDGET", 1500, type_cast=int)
-# The voice and model that narrate Today Wrapped. Without a voice id the Wrapped has no voiceover.
-TODAY_WRAPPED_VOICE_ID = get_from_env("TODAY_WRAPPED_VOICE_ID", "")
-TODAY_WRAPPED_VOICE_MODEL = get_from_env("TODAY_WRAPPED_VOICE_MODEL", "eleven_multilingual_v2")
+# The voice and model that narrate Today Wrapped. The voice only exists in PostHog's own ElevenLabs workspace,
+# so another instance sets its own id, or an empty one for a Wrapped with no voiceover.
+TODAY_WRAPPED_VOICE_ID = get_from_env("TODAY_WRAPPED_VOICE_ID", "SNQH49XmxHOJ7Xc0YHNb")
+TODAY_WRAPPED_VOICE_MODEL = get_from_env("TODAY_WRAPPED_VOICE_MODEL", "eleven_flash_v2_5")
 
 ####
 # TypeSafe (System One judgments from the Jev model, see posthog/egress/typesafe/)

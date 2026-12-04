@@ -26,6 +26,8 @@ from .script import Script, script_lines
 logger = structlog.get_logger(__name__)
 
 EGRESS_SOURCE = "today_wrapped"
+# How the voice is tuned for narration: steady enough to sound the same from line to line, at its natural pace.
+VOICE_SETTINGS = {"stability": 0.5, "similarity_boost": 0.75, "style": 0.0, "use_speaker_boost": True, "speed": 1.0}
 # The player holds each line a little longer than the voice, so two lines do not run together.
 PAUSE_AFTER_CLIP_MS = 350
 
@@ -70,6 +72,7 @@ def record_clips(team_id: int, script: Script) -> dict[str, SpeechClip] | None:
                 line["text"].replace("\n", " "),
                 voice_id=settings.TODAY_WRAPPED_VOICE_ID,
                 model_id=settings.TODAY_WRAPPED_VOICE_MODEL,
+                voice_settings=VOICE_SETTINGS,
                 source=EGRESS_SOURCE,
                 priority=Priority.BATCH,
             )

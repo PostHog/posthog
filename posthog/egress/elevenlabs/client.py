@@ -68,6 +68,7 @@ def synthesize_with_timestamps(
     voice_id: str,
     model_id: str,
     source: str,
+    voice_settings: Mapping[str, float | bool] | None = None,
     priority: Priority = Priority.BATCH,
     timeout: float | tuple[float, float] = DEFAULT_SPEECH_TIMEOUT,
 ) -> SpeechClip:
@@ -90,7 +91,11 @@ def synthesize_with_timestamps(
         priority=priority,
         timeout=timeout,
         params={"output_format": MP3_OUTPUT_FORMAT},
-        json={"text": text, "model_id": model_id},
+        json={
+            "text": text,
+            "model_id": model_id,
+            **({"voice_settings": dict(voice_settings)} if voice_settings else {}),
+        },
     )
     if not response.ok:
         raise ElevenLabsSpeechFailed(
