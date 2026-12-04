@@ -24684,6 +24684,8 @@ export namespace Schemas {
          * @nullable
          */
       created_by_id: number | null;
+      /** The user who created the board, or null. */
+      readonly created_by: UserBasic | null;
       /** When the board was last saved. */
       last_modified_at: string;
       /**
@@ -24691,6 +24693,11 @@ export namespace Schemas {
          * @nullable
          */
       last_modified_by_id: number | null;
+      /**
+         * When someone last opened the board in the app, or null if never.
+         * @nullable
+         */
+      last_accessed_at: string | null;
       /** The whole board document, upgraded to the current schema version. */
       spec: BoardDetailSpec;
     }
@@ -24744,6 +24751,8 @@ export namespace Schemas {
          * @nullable
          */
       created_by_id: number | null;
+      /** The user who created the board, or null. */
+      readonly created_by: UserBasic | null;
       /** When the board was last saved. */
       last_modified_at: string;
       /**
@@ -24751,6 +24760,11 @@ export namespace Schemas {
          * @nullable
          */
       last_modified_by_id: number | null;
+      /**
+         * When someone last opened the board in the app, or null if never.
+         * @nullable
+         */
+      last_accessed_at: string | null;
     }
 
     /**

@@ -25,6 +25,7 @@ import { FEATURE_FLAGS } from 'lib/constants'
 // oxlint-disable-next-line no-restricted-imports
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
+import { AnalyticsOwner } from 'scenes/analytics/AnalyticsOwner'
 import { sceneConfigurations } from 'scenes/scenes'
 import { Scene, SceneExport } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
@@ -117,7 +118,9 @@ function BoardList(): JSX.Element {
                         <TableRow>
                             <TableHead>Name</TableHead>
                             <TableHead>Folder</TableHead>
+                            <TableHead>Owner</TableHead>
                             <TableHead>Last saved</TableHead>
+                            <TableHead>Last accessed</TableHead>
                             <TableHead />
                         </TableRow>
                     </TableHeader>
@@ -141,7 +144,7 @@ function BoardRows({
         return (
             <TableBody>
                 <TableRow>
-                    <TableCell colSpan={4}>
+                    <TableCell colSpan={6}>
                         <Skeleton className="h-4 w-full" />
                     </TableCell>
                 </TableRow>
@@ -150,7 +153,7 @@ function BoardRows({
     }
     if (boards.length === 0) {
         return (
-            <TableEmpty colSpan={4}>
+            <TableEmpty colSpan={6}>
                 <Empty>
                     <EmptyHeader>
                         <EmptyTitle>No dashboards yet</EmptyTitle>
@@ -169,8 +172,12 @@ function BoardRows({
                     </TableCell>
                     <TableCell>{board.folder || '-'}</TableCell>
                     <TableCell>
+                        <AnalyticsOwner owner={board.created_by} />
+                    </TableCell>
+                    <TableCell>
                         <TZLabel time={board.last_modified_at} />
                     </TableCell>
+                    <TableCell>{board.last_accessed_at ? <TZLabel time={board.last_accessed_at} /> : '-'}</TableCell>
                     <TableCell className="text-right">
                         <Button
                             size="sm"

@@ -5,11 +5,13 @@ can read, or is over `MAX_BOARD_SPEC_BYTES`. The scene validates each tile when 
 saves and shows as an error tile instead of blocking the whole board.
 """
 
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
 from django.db.models import Q
+from django.utils import timezone
 
 from posthog.paging import Page, PageRequest
 
@@ -54,6 +56,7 @@ def _summary_fields(board: DashboardV2Board) -> dict[str, Any]:
         "created_by_id": board.created_by_id,
         "last_modified_at": board.last_modified_at,
         "last_modified_by_id": board.last_modified_by_id,
+        "last_accessed_at": board.last_accessed_at,
     }
 
 
@@ -108,6 +111,13 @@ def get_board(team_id: int, uid: str) -> BoardDetail:
     if board is None:
         raise BoardNotFound(uid)
     return _detail(board)
+
+
+def record_board_view(team_id: int, uid: str) -> datetime | None:
+    # `update()` skips save signals and `auto_now`, so an open is neither logged as an edit nor counted as a save.
+    stamp = timezone.now()
+    updated = _live(team_id).filter(uid=uid).update(last_accessed_at=stamp)
+    return stamp if updated else None
 
 
 def _record_version(board: DashboardV2Board, user_id: int | None, message: str) -> None:

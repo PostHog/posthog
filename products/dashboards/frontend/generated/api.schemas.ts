@@ -376,6 +376,8 @@ export interface BoardSummaryApi {
      * @nullable
      */
     created_by_id: number | null
+    /** The user who created the board, or null. */
+    readonly created_by: UserBasicApi | null
     /** When the board was last saved. */
     last_modified_at: string
     /**
@@ -383,6 +385,11 @@ export interface BoardSummaryApi {
      * @nullable
      */
     last_modified_by_id: number | null
+    /**
+     * When someone last opened the board in the app, or null if never.
+     * @nullable
+     */
+    last_accessed_at: string | null
 }
 
 export interface PaginatedBoardSummaryListApi {
@@ -445,6 +452,8 @@ export interface BoardDetailApi {
      * @nullable
      */
     created_by_id: number | null
+    /** The user who created the board, or null. */
+    readonly created_by: UserBasicApi | null
     /** When the board was last saved. */
     last_modified_at: string
     /**
@@ -452,6 +461,11 @@ export interface BoardDetailApi {
      * @nullable
      */
     last_modified_by_id: number | null
+    /**
+     * When someone last opened the board in the app, or null if never.
+     * @nullable
+     */
+    last_accessed_at: string | null
     /** The whole board document, upgraded to the current schema version. */
     spec: BoardDetailApiSpec
 }

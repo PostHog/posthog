@@ -301,7 +301,7 @@ export const getDashboardV2BoardsRetrieveUrl = (projectId: string, uid: string) 
 }
 
 /**
- * Get a board with its document.
+ * Get a board with its document. Opening it in the app stamps `last_accessed_at`.
  */
 export const dashboardV2BoardsRetrieve = async (
     projectId: string,
