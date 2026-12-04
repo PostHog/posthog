@@ -1,4 +1,5 @@
 import uuid
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -150,7 +151,7 @@ def _window_data(exposed_errors: int | None, hours: int = 13) -> WindowData:
         )
         for hour in range(hours)
     )
-    return WindowData(exposure=exposure, errors=(), last_values=None)
+    return WindowData(exposure=exposure, errors=(), last_values=())
 
 
 def _no_errors(_team: Team, kinds: list[int | None], _day: date) -> dict[int | None, list[HourErrors]]:
@@ -209,17 +210,28 @@ class TestScoreTeam(_FlagEdits):
 
         assert read.call_count == 2
 
-    @parameterized.expand([("counts", "read_window_data"), ("error_hours", "errors_by_hour")])
-    def test_a_query_that_runs_out_of_time_leaves_the_window_for_the_next_tick(self, _name: str, query: str) -> None:
+    @parameterized.expand(
+        [
+            ("counts", "read_window_data", ClickHouseQueryTimeOut("timeout")),
+            ("error_hours", "errors_by_hour", ClickHouseQueryTimeOut("timeout")),
+            (
+                "last_values",
+                "read_window_data",
+                lambda _team, edits, _start, _end: {
+                    edit.id: replace(_window_data(0), last_values=None) for edit in edits
+                },
+            ),
+        ]
+    )
+    def test_a_query_that_runs_out_of_time_leaves_the_window_for_the_next_tick(
+        self, _name: str, query: str, side_effect: Any
+    ) -> None:
         with (
             patch(
                 "products.feature_flags.backend.flag_windows.scoring.read_window_data",
                 side_effect=lambda _team, edits, _start, _end: {edit.id: _window_data(0) for edit in edits},
             ),
-            patch(
-                f"products.feature_flags.backend.flag_windows.scoring.{query}",
-                side_effect=ClickHouseQueryTimeOut("timeout"),
-            ),
+            patch(f"products.feature_flags.backend.flag_windows.scoring.{query}", side_effect=side_effect),
         ):
             score = score_team(self.team.pk, SCORED_AT)
 
