@@ -4942,9 +4942,8 @@ class TestPrinter(BaseTest):
         self.assertIn("nullIf", result.clickhouse)
         if settings.CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA:
             self.assertIn("events.properties.`$survey_response`", result.clickhouse)
-            # The dynamic id-based key arm must stay in the coalesce — it reads the whole
-            # reconstructed properties blob via the legacy JSONExtractString form.
-            self.assertIn("toJSONString(events.properties)", result.clickhouse)
+            self.assertIn("events.properties.`$survey_questions`", result.clickhouse)
+            self.assertNotIn("toJSONString(events.properties)", result.clickhouse)
             self.assertIn("JSONExtractString", result.clickhouse)
         else:
             self.assertIn("concat", result.clickhouse)
@@ -4979,6 +4978,19 @@ class TestPrinter(BaseTest):
         self.assertIn("JSONExtractArrayRaw", result.clickhouse)
         self.assertIn("if(", result.clickhouse)
 
+        result = execute_hogql_query(
+            team=self.team,
+            query="SELECT getSurveyResponse(2, '', true) FROM events",
+        )
+        assert result.clickhouse is not None
+        if settings.CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA:
+            self.assertIn("events.properties.`$survey_questions`", result.clickhouse)
+            self.assertIn("events.properties.`$survey_response_2`", result.clickhouse)
+            self.assertNotIn("toJSONString(events.properties)", result.clickhouse)
+        else:
+            self.assertIn("concat", result.clickhouse)
+            self.assertIn("JSONHas", result.clickhouse)
+
     def test_get_survey_response_with_numeric_property_type(self):
         """Test that getSurveyResponse returns consistent types even when property has Numeric type.
 
@@ -5009,8 +5021,7 @@ class TestPrinter(BaseTest):
         # Both branches of coalesce should return String type (via JSONExtractString)
         if settings.CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA:
             self.assertIn("toString(accurateCastOrNull", result.clickhouse)
-            # The dynamic id-based key arm reads the whole reconstructed properties blob.
-            self.assertIn("toJSONString(events.properties)", result.clickhouse)
+            self.assertNotIn("toJSONString(events.properties)", result.clickhouse)
         else:
             self.assertIn("JSONExtractString", result.clickhouse)
             # Should NOT contain Float64 casting which would cause type mismatch
