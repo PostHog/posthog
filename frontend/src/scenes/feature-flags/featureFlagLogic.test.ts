@@ -2452,7 +2452,6 @@ describe('featureFlagLogic', () => {
                             { key: 'test', rollout_percentage: 50 },
                         ],
                     },
-                    // The save drops the 'true' key of a multivariate flag, so an invalid value there must not block it.
                     payloads: { 0: '{"ok": true}', 1: 'hello', true: '{bad' },
                 },
             })
@@ -5377,7 +5376,6 @@ describe('validatePayloadJson', () => {
         expect(validatePayloadJson(payload as any)).toBeUndefined()
     })
 
-    // Each of these is a 400 from the API, so the form has to catch it first.
     it.each([
         ['an unterminated object', '{"key": "value"'],
         ['a bare word', 'hello'],

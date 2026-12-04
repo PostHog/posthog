@@ -818,8 +818,7 @@ function validatePayloadRequired(is_remote_configuration: boolean, payload?: Jso
     return undefined
 }
 
-// JSONEditorInput passes invalid JSON through so that it does not interrupt typing, and the API rejects a
-// payload string that does not parse. JSON.parse also rejects NaN and Infinity, like the API's strict check.
+// JSONEditorInput lets invalid JSON through while typing. JSON.parse also rejects NaN and Infinity, like the API.
 export function validatePayloadJson(payload?: JsonType): string | undefined {
     if (typeof payload !== 'string' || payload === '') {
         return undefined
@@ -3001,8 +3000,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                             FeatureFlagGroupType,
                             ValidationErrorType
                         >[],
-                        // Form payloads are keyed by variant index on multivariate flags and by 'true'
-                        // otherwise. Only the keys the save sends are checked, so a hidden leftover can't block it.
+                        // Multivariate payloads are keyed by variant index, and the save drops their 'true' key.
                         payloads: (filters?.multivariate
                             ? Object.fromEntries(
                                   (filters.multivariate.variants ?? []).map(
