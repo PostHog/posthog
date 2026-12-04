@@ -11,6 +11,8 @@ plain error shapes, not the partner envelopes.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, cast
 from urllib.parse import urlencode
 
@@ -25,6 +27,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from posthog.exceptions_capture import capture_exception
 from posthog.ip_restrictions import enforce_ip_restrictions
 from posthog.middleware import organization_block_page
 from posthog.models.oauth import OAuthApplication
@@ -75,6 +78,26 @@ def _claim_or_roll_back(pending: dict[str, Any], pending_key: str, *, user_id: i
     if code is None:
         transaction.set_rollback(True)
     return code
+
+
+@contextmanager
+def _atomic_surviving_commit_hooks() -> Iterator[None]:
+    # The claim deletes the pending consent before this transaction commits, so an on_commit hook
+    # that raises afterwards must not turn a committed confirm into a 500 the user cannot retry.
+    committed = False
+
+    def mark_committed() -> None:
+        nonlocal committed
+        committed = True
+
+    try:
+        with transaction.atomic():
+            transaction.on_commit(mark_committed)
+            yield
+    except Exception as error:
+        if not committed:
+            raise
+        capture_exception(error)
 
 
 def _partner_deactivated_redirect(pending_key: str) -> HttpResponseRedirect:
@@ -332,7 +355,7 @@ class AuthorizeConfirmView(APIView):
         try:
             # The claim runs inside this transaction, so a confirm that loses the pending state to
             # another tab, an expiry or a newer consent commits no organization or project.
-            with transaction.atomic():
+            with _atomic_surviving_commit_hooks():
                 if paying_partner is not None:
                     # Resolved only once every check above has passed, so a refused confirm leaves no
                     # organization behind.

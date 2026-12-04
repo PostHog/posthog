@@ -1,11 +1,13 @@
 from collections.abc import Callable
 from typing import TYPE_CHECKING, cast
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 
+from posthog.test.base import NonAtomicAPIBaseTest
 from unittest.mock import patch
 
 from django.core.cache import cache
 
+from kombu.exceptions import OperationalError
 from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
@@ -666,3 +668,39 @@ class TestAgenticAuthorizeConfirm(AgenticAuthorizeMultiOrgBase):
         res = self._post_api("/api/agentic/authorize/confirm/", {"state": "state_without_team"})
         assert res.status_code == 400
         assert res.json()["error"] == "state and team_id are required"
+
+
+class TestAgenticAuthorizeConfirmCommit(NonAtomicAPIBaseTest):
+    def test_paying_confirm_keeps_its_code_when_a_commit_hook_fails(self) -> None:
+        partner = OAuthApplication.objects.create(
+            client_id="authorize-committing-partner",
+            name="Committing Partner",
+            client_secret="",
+            client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+            jwks_uri=TEST_PARTNER_JWKS_URI,
+            authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+            redirect_uris=PARTNER_CALLBACK,
+            algorithm="RS256",
+            scopes=TEST_PARTNER_SCOPES,
+            is_provisioning_partner=True,
+            _provisioning_config=provisioning_config(active=True, pays_for_customers=True),
+        )
+        pending = {"email": self.user.email, "scopes": ["project:read"], "partner_id": str(partner.id), "region": "US"}
+        cache.set(f"{PENDING_AUTH_CACHE_PREFIX}state_hook_fails", pending, timeout=600)
+
+        with (
+            patch("posthog.models.organization.is_cloud", return_value=True),
+            patch(
+                "posthog.tasks.sync_billing.sync_members_to_billing.delay", side_effect=OperationalError("broker down")
+            ) as billing_sync,
+        ):
+            res = self.client.post(
+                "/api/agentic/authorize/confirm/",
+                {"state": "state_hook_fails", "pays_for_customers": True, "partner_organization_id": None},
+                format="json",
+            )
+
+        assert billing_sync.called
+        assert res.status_code == 200
+        code = parse_qs(urlparse(res.json()["redirect_url"]).query)["code"][0]
+        assert cache.get(f"{AUTH_CODE_CACHE_PREFIX}{code}") is not None
