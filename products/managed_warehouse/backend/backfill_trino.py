@@ -149,7 +149,8 @@ def trino_backend_for(organization_id: str, *, use_cache: bool = False) -> Trino
     An organization without a Trino status, and a control plane that has no Trino route, count as DuckLake, because
     every warehouse that predates hoglake is a DuckLake warehouse. Any other answer that is not a success raises,
     because guessing DuckLake for a hoglake warehouse would send its backfill to the wrong statements. `use_cache`
-    serves sensors, which ask about every organization on each tick.
+    serves callers that ask about every organization often, such as sensors. For them, an answer that expired is still
+    served when the control plane is unavailable or rate limits the lookup.
     """
     from products.managed_warehouse.backend.presentation.views import cp_trino_status_for  # noqa: PLC0415
 
@@ -163,6 +164,16 @@ def trino_backend_for(organization_id: str, *, use_cache: bool = False) -> Trino
         _backend_cache[organization_id] = (time.monotonic() + BACKEND_CACHE_TTL_SECONDS, "ducklake")
         return "ducklake"
     if not 200 <= response.status_code < 300:
+        expired = _backend_cache.get(organization_id)
+        if use_cache and expired is not None and (response.status_code >= 500 or response.status_code == 429):
+            # The backend is fixed when the warehouse is created, so an expired answer still holds while the control
+            # plane cannot give a new one. Without it, a control plane outage stops every organization's caller.
+            LOGGER.warning(
+                "serving_expired_trino_backend",
+                organization_id=str(organization_id),
+                status_code=response.status_code,
+            )
+            return expired[1]
         raise CPUnavailableError(
             f"the control plane could not report the Trino backend of organization {organization_id} "
             f"(HTTP {response.status_code})"

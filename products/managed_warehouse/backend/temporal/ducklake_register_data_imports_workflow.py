@@ -481,11 +481,16 @@ async def prepare_ducklake_data_imports_registration_activity(
                 inputs, schema=schema, organization_id=organization_id, prepared_source_uri=prepared_source_uri
             )
         if destination is _Destination.SKIP:
-            raise ApplicationError(
-                f"Gigahog imports were turned off for the organization of team {inputs.team_id} after the "
-                "registration gate passed",
-                non_retryable=True,
+            # The flag went off after the gate passed. A rollback must not show as a failed import, so the run ends
+            # as the gate would have ended it.
+            timer.set_status("SKIPPED")
+            get_ducklake_register_data_imports_skipped_metric(team_id=inputs.team_id, reason="gigahog_not_enabled").add(
+                1
             )
+            await logger.ainfo(
+                "Gigahog imports were turned off for the organization after the registration gate passed"
+            )
+            return None
         ducklake_schema_name = await database_sync_to_async(duckgres_data_imports_schema)(inputs.team_id)
         ducklake_table_name = await database_sync_to_async(duckgres_data_imports_table_name)(schema)
         engine_choice = await _registration_engine_for_team(

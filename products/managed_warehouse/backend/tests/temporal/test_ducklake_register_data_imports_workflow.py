@@ -271,9 +271,7 @@ async def test_prepare_registration_pins_the_import_jobs_prepared_generation(ate
         assert unanswered.value.non_retryable is False
         return
     if engine == "gigahog_flag_off":
-        with pytest.raises(ApplicationError, match="turned off") as turned_off:
-            await prepare
-        assert turned_off.value.non_retryable is True
+        assert await prepare is None
         return
     metadata = await prepare
 
