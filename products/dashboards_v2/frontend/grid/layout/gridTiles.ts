@@ -49,7 +49,15 @@ export function inReadingOrder(tiles: Tile[]): Tile[] {
 }
 
 export function toPlacedItems(tiles: Tile[], sizeOf: SizeOf): PlacedItem[] {
-    return tiles.map((tile) => ({ i: tile.id, ...tile.place, minW: minWidthOf(tile, sizeOf) }))
+    return tiles.map((tile) => {
+        // A tile saved before its panel type's minimum size grew still opens at the minimum.
+        const minW = minWidthOf(tile, sizeOf)
+        if (isSection(tile)) {
+            return { i: tile.id, ...tile.place, minW }
+        }
+        const h = Math.max(tile.place.h, panelSize(tile.panel, sizeOf).minH)
+        return { i: tile.id, ...tile.place, w: Math.max(tile.place.w, minW), h, minW }
+    })
 }
 
 function withPlaces(tiles: Tile[], placed: PlacedItem[]): Tile[] {

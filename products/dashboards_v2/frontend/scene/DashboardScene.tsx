@@ -12,14 +12,19 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { useFileSystemLogView } from 'lib/hooks/useFileSystemLogView'
 import { dataThemeLogic } from 'lib/logic/dataThemeLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { userHasAccess } from 'lib/utils/accessControlUtils'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { sampleDataStateLogic } from 'scenes/insights/EmptyStates/sampleDataStateLogic'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { SceneExport } from 'scenes/sceneTypes'
+import { sessionPlayerModalLogic } from 'scenes/session-recordings/player/modal/sessionPlayerModalLogic'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
+import { AccessControlLevel, AccessControlResourceType } from '~/types'
+
+import { sessionReplayWidgetSavedFiltersLogic } from 'products/dashboards/frontend/widgets/session_replay/sessionReplayWidgetSavedFiltersLogic'
 
 import { DashboardActions } from '../dashboard/actions/DashboardActions'
 import { DashboardUnavailable } from '../dashboard/core/DashboardUnavailable'
@@ -39,6 +44,8 @@ import { createChartPanel } from '../panels/chart/createChartPanel'
 import { ACCENT_COLORS } from '../panels/core/accentColors'
 import { AppearanceProvider, type ColorTheme } from '../panels/core/appearance'
 import { markdownPanel } from '../panels/markdown/markdownSpec'
+import { createSessionRecordingsPanel } from '../panels/sessionRecordings/createSessionRecordingsPanel'
+import type { UseRecordingScopeOptions } from '../panels/sessionRecordings/SessionRecordingsPanel'
 import { createQueryBatchRunner } from '../query/queryBatchRunner'
 import {
     type DashboardSceneLogicProps,
@@ -163,6 +170,9 @@ const BUILT_IN_COLOR_THEMES: ColorTheme[] = [
     },
 ]
 
+const openRecording = (id: string): void => sessionPlayerModalLogic.actions.openSessionPlayer({ id })
+const useRecordingScopeOptions: UseRecordingScopeOptions = () => useValues(sessionReplayWidgetSavedFiltersLogic)
+
 function DashboardV2(): JSX.Element {
     const { board, dashboard, canUndo, canRedo, unavailable, invalidProblems } = useValues(savedDashboardLogic)
     // TODO(2026-12-04): Sync boards into the project file system (tree, search, Recents) as canvases do.
@@ -221,6 +231,13 @@ function DashboardV2(): JSX.Element {
         return [
             createChartPanel({ runQuery, sampleData, editor: true, backgroundColor: kitchenSinkBackgroundColor }),
             markdownPanel,
+            createSessionRecordingsPanel({
+                runQuery: runsRealQueries ? runQuery : undefined,
+                openRecording,
+                useScopeOptions: useRecordingScopeOptions,
+                sampleData,
+                canView: userHasAccess(AccessControlResourceType.SessionRecording, AccessControlLevel.Viewer),
+            }),
             KITCHEN_SINK_CUSTOM_PANEL,
         ]
     }, [runsRealQueries, currentTeamId, sampleData])

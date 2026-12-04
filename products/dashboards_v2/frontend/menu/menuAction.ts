@@ -56,6 +56,8 @@ export type MenuAction = MenuActionBase & ({ loading?: false } | { loading: true
 export const MENU_GROUPS = [
     { group: 'dashboard', label: 'Tile' },
     { group: 'view', label: 'View & share' },
+    // Settings only one panel type has, such as a recordings list's sort order, kept apart from the shared ones.
+    { group: 'panel', label: 'Options' },
     { group: 'display', label: 'Display' },
     { group: 'filters', label: 'Filters' },
     { group: 'import', label: 'Import' },

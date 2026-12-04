@@ -14,6 +14,23 @@ import {
 
 import { useDashboard } from '../../dashboard/core/dashboardContext'
 import type { DashboardEdit } from '../../dashboard/edits/dashboardEdits'
+import type { PanelType } from '../../panels/core/panelDefinition'
+
+const DEFAULT_GROUP = 'Add a tile'
+
+/** The panels' add options under their headings, in the order each heading first appears. */
+function addTileGroups(
+    panels: PanelType[]
+): { label: string; options: (PanelType['addTileOptions'][number] & { type: string })[] }[] {
+    const groups = new Map<string, (PanelType['addTileOptions'][number] & { type: string })[]>()
+    for (const { type, addTileOptions } of panels) {
+        for (const option of addTileOptions) {
+            const label = option.group ?? DEFAULT_GROUP
+            groups.set(label, [...(groups.get(label) ?? []), { ...option, type }])
+        }
+    }
+    return [...groups].map(([label, options]) => ({ label, options }))
+}
 
 export function AddTileMenu({
     gridId,
@@ -30,6 +47,7 @@ export function AddTileMenu({
         // pinned: analytics property name, kept from when panels were called widgets.
         posthog.capture('dashboard v2 tile added', { widget_type: panel.type })
     }
+    const groups = addTileGroups(panels)
     return (
         <DropdownMenu>
             <DropdownMenuTrigger
@@ -47,20 +65,25 @@ export function AddTileMenu({
                 {label}
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-                <DropdownMenuGroup>
-                    <DropdownMenuLabel>Add a tile</DropdownMenuLabel>
-                    {panels.flatMap(({ type, addTileOptions }) =>
-                        addTileOptions.map(({ label: itemLabel, create }) => (
+                {groups.map(({ label: groupLabel, options }) => (
+                    <DropdownMenuGroup key={groupLabel}>
+                        <DropdownMenuLabel>{groupLabel}</DropdownMenuLabel>
+                        {options.map(({ type, label: itemLabel, create }) => (
                             <DropdownMenuItem key={`${type}-${itemLabel}`} onClick={() => addTile(create())}>
                                 {itemLabel}
                             </DropdownMenuItem>
-                        ))
-                    )}
+                        ))}
+                        <DropdownMenuSeparator />
+                    </DropdownMenuGroup>
+                ))}
+                <DropdownMenuGroup>
+                    <DropdownMenuLabel>Layout</DropdownMenuLabel>
+                    <DropdownMenuItem
+                        onClick={() => addTile({ type: 'section', title: 'Untitled section', tiles: [] })}
+                    >
+                        Section
+                    </DropdownMenuItem>
                 </DropdownMenuGroup>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={() => addTile({ type: 'section', title: 'Untitled section', tiles: [] })}>
-                    Section
-                </DropdownMenuItem>
             </DropdownMenuContent>
         </DropdownMenu>
     )

@@ -7,6 +7,8 @@ import { type PanelSpec, type PanelTypeSpec, definePanelSpec } from './panelSpec
 
 export type AddTileOption<Config> = {
     label: string
+    /** The heading the Add menu lists it under, such as "PostHog products". Left out, it goes under "Add a tile". */
+    group?: string
     create: () => ContentPanel<Config>
 }
 
@@ -55,7 +57,7 @@ type SavedComponent = ComponentType<{ panel: SavedPanel; setConfig?: (config: un
  * the type's own code only ever gets the config it declares.
  */
 export type PanelType<Type extends string = string> = PanelTypeSpec<Type> & {
-    addTileOptions: { label: string; create: () => SavedPanel }[]
+    addTileOptions: { label: string; group?: string; create: () => SavedPanel }[]
     Component: SavedComponent
     Loading?: SavedPart
     HeaderExtra?: SavedPart
