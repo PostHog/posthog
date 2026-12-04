@@ -945,6 +945,9 @@ class QueryBatch:
                 continue
             self._shapes[index] = _line_shape(item, resolved[index], self._result_format, self._team.timezone)
         user_access_control = UserAccessControl(user=self._user, team=self._team)
+        # TODO(2026-12-04): Gate session replay in HogQL through PRODUCT_RESOURCE_TABLES, as logs and tracing are,
+        # and drop this check. This check sees only the top-level query kind, so a HogQL target that selects from
+        # session_replay_events still reads replay data, and `/query` runs a RecordingsQuery with no replay check.
         for index, query in list(resolved.items()):
             resource = QUERY_KIND_PRODUCT_ACCESS.get(query.query["kind"])
             if resource and not authorization.check(
