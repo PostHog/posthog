@@ -33,11 +33,11 @@ rules:
           - '/csp_middleware.py'
           - '/test/test_csp_middleware.py'
       owners: team-security
-    - match: '/test/test_migration_1468_delete_user_interview_sharing_configurations.py'
+    - match: '/test/test_migration_1470_delete_user_interview_sharing_configurations.py'
       owners: team-security
     - match: '/data_freshness.py'
       owners: team-platform-features
-    - match: '/egress/'
+    - match: ['/egress/', '/rate_budgets/']
       owners: team-devex
     - match: '/email.py'
       owners: team-workflows
@@ -50,6 +50,8 @@ rules:
       owners: team-analytics
     - match: ['/helpers/ai_signup_attribution.py', '/helpers/tests/test_ai_signup_attribution.py']
       owners: team-growth
+    - match: ['/helpers/url_scrubbing.py', '/helpers/tests/test_url_scrubbing.py']
+      owners: team-security
     - match: '/hogql/'
       owners: team-data-tools
     - match: ['/hogql_client/', '/hogql_service/']
@@ -75,6 +77,12 @@ rules:
           - '/management/commands/backfill_code_review_scopes.py'
           - '/management/commands/test/test_backfill_code_review_scopes.py'
       owners: team-devex
+    - match:
+          - '/management/commands/null_out_legacy_secret_tokens.py'
+          - '/management/commands/test/test_null_out_legacy_secret_tokens.py'
+      owners: team-security
+    - match: '/organization_admission/'
+      owners: team-platform-features
     - match: '/queries/'
       owners: team-analytics-platform
     - match: '/rbac/'
@@ -131,6 +139,9 @@ rules:
           - '/slo/test/test_*.py'
           - '/test/repo_invariants/test_*.py'
           - '/test/test_cascade_delete.py'
+          - '/test/test_persons_sqlx_migrations.py'
+          - '/test/test_temporal_test_servers.py'
+          - '/test/test_vendor_credential_gate.py'
       owners: team-devex
     - match: '/test/repo_invariants/test_legacy_alert_configuration_reads.py'
       owners: team-apm

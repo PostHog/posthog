@@ -1434,6 +1434,16 @@ tools:
             Enabling records who flipped it on and is activity-logged, since running a scout drives spend.
         exclude_params:
             - max_messages_per_day
+        param_overrides:
+            spend_limit_usd:
+                description: Most this scout may spend per window, in USD. Null means no limit. One run can go over it.
+            spend_limit_window:
+                description: Rolling window for `spend_limit_usd`. Set both fields, or set both to null.
+            lifecycle_locked:
+                description:
+                    Opt-in guard, off by default. On, only the scout's acting user or a project admin may pause, resume,
+                    delete, switch to dry run, change the spend limit, or change this flag. It never stops an automatic
+                    pause.
     scout-create:
         operation: signals_scout_create
         enabled: true
@@ -2395,6 +2405,16 @@ tools:
             Call scout-config-update directly with the same arguments.'
         exclude_params:
             - max_messages_per_day
+        param_overrides:
+            spend_limit_usd:
+                description: Most this scout may spend per window, in USD. Null means no limit. One run can go over it.
+            spend_limit_window:
+                description: Rolling window for `spend_limit_usd`. Set both fields, or set both to null.
+            lifecycle_locked:
+                description:
+                    Opt-in guard, off by default. On, only the scout's acting user or a project admin may pause, resume,
+                    delete, switch to dry run, change the spend limit, or change this flag. It never stops an automatic
+                    pause.
     signals-scout-edit-report:
         operation: signals_scout_edit_report
         enabled: true

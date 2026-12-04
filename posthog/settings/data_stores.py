@@ -928,6 +928,34 @@ CACHES["aeo_prompt_suggestions"] = {
     "LOCATION": REDIS_URL,
 }
 
+
+# Anonymous requests read the provisioning caches one small key at a time, so a stalled Redis must fail them in
+# about a second instead of holding a worker for the central client's blocking-read deadline.
+PROVISIONING_REDIS_SOCKET_TIMEOUT_SECONDS = 1.0
+
+
+def provisioning_caches(default: dict[str, Any], primary_location: str) -> dict[str, dict[str, Any]]:
+    # Provisioning reads these caches before authentication, so the serializer refuses classes. Other aliases on
+    # the same URL set other socket deadlines, so the factory keeps these on pools with their own deadlines.
+    options = {
+        **default.get("OPTIONS", {}),
+        "SERIALIZER": "posthog.caching.plain_data_pickle_serializer.PlainDataPickleSerializer",
+        "CONNECTION_FACTORY": "posthog.caching.deadline_keyed_connection_factory.DeadlineKeyedConnectionFactory",
+        "SOCKET_CONNECT_TIMEOUT": PROVISIONING_REDIS_SOCKET_TIMEOUT_SECONDS,
+        "SOCKET_TIMEOUT": PROVISIONING_REDIS_SOCKET_TIMEOUT_SECONDS,
+    }
+    return {
+        # A partner redeems an auth code, a consent state or a deep link within seconds of the mint. A lagging
+        # replica reports it as missing, which fails the request or forwards it to the other region, so read from
+        # the writer.
+        "provisioning": {**default, "LOCATION": primary_location, "OPTIONS": options},
+        # A replica miss on the bearer memo only costs a database lookup, so it keeps default's replica reads.
+        "provisioning_memo": {**default, "OPTIONS": options},
+    }
+
+
+CACHES.update(provisioning_caches(CACHES["default"], REDIS_URL))
+
 # Batch reservations and the transactional email throttles read and write throttle history here. A read from
 # a lagging replica would miss the units that an earlier send charged and let a batch past its limit.
 # Keep default's key prefix and primary: other throttles count single requests through default and must see
@@ -941,6 +969,13 @@ CACHES["throttle_history"] = {
 CACHES["current_alias_usage"] = {
     **CACHES["default"],
     "OPTIONS": {**CACHES["default"]["OPTIONS"], "SOCKET_CONNECT_TIMEOUT": 0.1, "SOCKET_TIMEOUT": 0.1},
+}
+
+# A Slack frustration GIF is optional, so a stalled Redis must not hold the thread reply.
+CACHES["slack_app_frustration_gif"] = {
+    **CACHES["default"],
+    "LOCATION": REDIS_URL,
+    "OPTIONS": {**CACHES["default"]["OPTIONS"], "SOCKET_CONNECT_TIMEOUT": 0.2, "SOCKET_TIMEOUT": 0.2},
 }
 
 # A pending WorkOS Radar login attempt is read when the session signs in, seconds after the password step wrote it.
@@ -1038,10 +1073,13 @@ if TEST:
     CACHES["aeo_prompt_suggestions"] = CACHES["default"]
     CACHES["signup_throttle"] = CACHES["default"]
     CACHES["throttle_history"] = CACHES["default"]
+    CACHES["provisioning"] = CACHES["default"]
+    CACHES["provisioning_memo"] = CACHES["default"]
     CACHES["admin_console_results"] = CACHES["default"]
     CACHES["distinct_id_usage_report"] = CACHES["default"]
     CACHES["data_deletion_stats"] = CACHES["default"]
     CACHES["current_alias_usage"] = CACHES["default"]
+    CACHES["slack_app_frustration_gif"] = CACHES["default"]
     CACHES["vercel_installation_tokens"] = CACHES["default"]
     CACHES["radar_login_attempt"] = CACHES["default"]
 

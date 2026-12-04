@@ -20,6 +20,7 @@ const meta: Meta<typeof TopTopicsSection> = {
         clusterHref: (id) => `/ai-observability/clusters/run-2026-11-30/${id}`,
         viewAllHref: '/ai-observability/clusters/run-2026-11-30',
         setupHref: '/ai-observability/clusters',
+        docsUrl: 'https://posthog.com/docs/ai-observability/clusters',
     },
     decorators: [
         (StoryComponent) => (

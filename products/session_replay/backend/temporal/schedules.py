@@ -18,7 +18,6 @@ from temporalio.client import (
 from posthog.temporal.common.schedule import a_create_schedule, a_schedule_exists, a_update_schedule
 
 from products.session_replay.backend.temporal.enforce_max_replay_retention.types import EnforceMaxReplayRetentionInput
-from products.session_replay.backend.temporal.replay_count_metrics.types import ReplayCountMetricsInput
 
 
 async def create_enforce_max_replay_retention_schedule(client: Client) -> None:
@@ -53,39 +52,6 @@ async def create_enforce_max_replay_retention_schedule(client: Client) -> None:
             client,
             "enforce-max-replay-retention-schedule",
             enforce_max_replay_retention_schedule,
-            trigger_immediately=False,
-        )
-
-
-async def create_replay_count_metrics_schedule(client: Client) -> None:
-    """Create or update the schedule for the replay count metrics workflow.
-
-    This schedule runs hourly at minute zero to preserve adjacent one-hour metric windows.
-    """
-    replay_count_metrics_schedule = Schedule(
-        action=ScheduleActionStartWorkflow(
-            "replay-count-metrics",
-            ReplayCountMetricsInput(),
-            id="replay-count-metrics-schedule",
-            task_queue=settings.SESSION_REPLAY_TASK_QUEUE,
-            retry_policy=common.RetryPolicy(
-                maximum_attempts=3,
-            ),
-        ),
-        spec=ScheduleSpec(
-            # nosemgrep: schedule-must-avoid-minute-zero -- the metric query reads a rolling hour with no cursor, so shifting the schedule skips data
-            intervals=[ScheduleIntervalSpec(every=timedelta(hours=1))],
-            jitter=timedelta(minutes=5),
-        ),
-    )
-
-    if await a_schedule_exists(client, "replay-count-metrics-schedule"):
-        await a_update_schedule(client, "replay-count-metrics-schedule", replay_count_metrics_schedule)
-    else:
-        await a_create_schedule(
-            client,
-            "replay-count-metrics-schedule",
-            replay_count_metrics_schedule,
             trigger_immediately=False,
         )
 

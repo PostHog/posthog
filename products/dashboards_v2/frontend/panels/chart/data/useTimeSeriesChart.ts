@@ -8,8 +8,10 @@ import { dayjs } from 'lib/dayjs'
 import { useTimeFilter } from '../../../filters/time/timeFilterSpec'
 import type { TimeRange } from '../../../filters/time/timeRangeSchema'
 import type { DataFrame } from '../../../query/queryTypes'
+import { useAppearance } from '../../core/appearance'
 import { PanelHostContext } from '../../core/panelHostContext'
-import { type TimeSeriesData, timeSeriesFromFrames, yAxisFor } from './timeSeriesFrames'
+import { ChartPreviewContext, usePreviewFrames } from '../chartPreviewContext'
+import { type TimeSeriesData, stableSeriesColors, timeSeriesFromFrames, yAxisFor } from './timeSeriesFrames'
 
 type BaseConfig = Pick<TimeSeriesLineChartConfig, 'xAxis' | 'yAxis' | 'legend' | 'tooltip'>
 
@@ -90,20 +92,23 @@ export function useTimeSeriesChart(frames: DataFrame[]): TimeSeriesData & {
     zoomClassName: string
 } {
     const theme = useResolvedChartTheme()
-    const timezone = useContext(PanelHostContext).timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
-    const assignedColors = useRef(new Map<string, string>())
-    const data = useMemo(
-        () => timeSeriesFromFrames(frames, theme.colors, assignedColors.current),
-        [frames, theme.colors]
-    )
+    const host = useContext(PanelHostContext)
+    const timezone = host.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
+    const syncTooltips = !!host.syncTooltips
+    // A chart outside a dashboard keeps its own slots, so its colors hold across refreshes.
+    const ownSlots = useRef(new Map<string, number>())
+    const slots = useAppearance().slots ?? ownSlots.current
+    const drawn = usePreviewFrames(frames)
+    const data = useMemo(() => timeSeriesFromFrames(drawn, theme.colors, slots), [drawn, theme.colors, slots])
+    const isPreview = useContext(ChartPreviewContext)
     const baseConfig = useMemo(
         (): BaseConfig => ({
             xAxis: { allDays: data.labels, timezone },
             yAxis: yAxisFor(data.axes, data.series),
-            legend: { show: data.series.length > 1, position: 'top' },
-            tooltip: { placement: 'cursor', sortedByValue: true },
+            legend: { show: !isPreview && data.series.length > 1, position: 'bottom' },
+            tooltip: { placement: 'cursor', sortedByValue: true, showWhenSynced: syncTooltips },
         }),
-        [data, timezone]
+        [data, timezone, isPreview, syncTooltips]
     )
     const onDateRangeZoom = useZoomToTimeRange(data.labels, frames[0]?.meta?.interval)
     return {
@@ -112,4 +117,23 @@ export function useTimeSeriesChart(frames: DataFrame[]): TimeSeriesData & {
         onDateRangeZoom,
         zoomClassName: clsx('ChartPanel__zoom-wrapper', onDateRangeZoom && 'TileGrid__zoomable'),
     }
+}
+
+/**
+ * Colors categories from the dashboard's shared series slots, so a breakdown value such as `Chrome` matches its color in
+ * the time-series charts. A row category's key carries its frame and row, which the slot key leaves out.
+ */
+export function useSharedCategoryColors<T extends { key: string; color?: string }>(categories: T[]): T[] {
+    const theme = useResolvedChartTheme()
+    const ownSlots = useRef(new Map<string, number>())
+    const slots = useAppearance().slots ?? ownSlots.current
+    return useMemo(() => {
+        const slotKey = (key: string): string => key.replace(/^\d+:/, '').replace(/#\d+$/, '')
+        const colors = stableSeriesColors(
+            categories.map((category) => slotKey(category.key)),
+            theme.colors,
+            slots
+        )
+        return categories.map((category) => ({ ...category, color: colors.get(slotKey(category.key)) }))
+    }, [categories, theme.colors, slots])
 }

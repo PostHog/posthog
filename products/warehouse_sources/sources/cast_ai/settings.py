@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Literal
 
 from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField, IncrementalFieldType
@@ -19,6 +20,13 @@ COST_REPORT_STEP_SECONDS = 3600
 # daily step keeps each row's nested array to ~30 entries over the default window.
 WORKLOAD_REPORT_STEP_SECONDS = 86400
 
+# CAST AI keeps audit events for 90 days, so this window reads every event the API still serves.
+AUDIT_EVENTS_RETENTION_DAYS = 90
+
+# An event can be recorded after it occurred, so an incremental read starts this far before the
+# watermark. The merge on eventId drops the events read twice.
+AUDIT_EVENTS_INCREMENTAL_LOOKBACK = timedelta(hours=1)
+
 TIMESTAMP_INCREMENTAL: IncrementalField = {
     "label": "timestamp",
     "type": IncrementalFieldType.DateTime,
@@ -37,6 +45,13 @@ CREATED_AT_INCREMENTAL: IncrementalField = {
     "label": "createdAt",
     "type": IncrementalFieldType.DateTime,
     "field": "createdAt",
+    "field_type": IncrementalFieldType.DateTime,
+}
+
+OCCURRED_AT_INCREMENTAL: IncrementalField = {
+    "label": "occurredAt",
+    "type": IncrementalFieldType.DateTime,
+    "field": "occurredAt",
     "field_type": IncrementalFieldType.DateTime,
 }
 
@@ -63,6 +78,9 @@ class CastAiEndpointConfig:
     data_selector: str = "items"
     # Billing endpoints take whole days (YYYY-MM-DD) for the window; cost reports take RFC 3339.
     window_format: Literal["datetime", "date"] = "datetime"
+    default_lookback_days: int = DEFAULT_LOOKBACK_DAYS
+    # Only for top-level windowed endpoints; the fan-out reports take the watermark as it is.
+    incremental_lookback: timedelta | None = None
 
 
 def _cluster_fanout() -> DependentEndpointConfig:
@@ -204,6 +222,21 @@ CASTAI_ENDPOINTS: dict[str, CastAiEndpointConfig] = {
         window_params=("period.from", "period.to"),
         window_format="date",
         data_selector="detail",
+    ),
+    # Organization-wide audit trail. The API has no documented sort field, so the rows have no
+    # known order.
+    "audit_events": CastAiEndpointConfig(
+        name="audit_events",
+        path="/v2/audit/events",
+        incremental_fields=[OCCURRED_AT_INCREMENTAL],
+        default_incremental_field="occurredAt",
+        partition_key="occurredAt",
+        primary_key="eventId",
+        window_params=("fromDate", "toDate"),
+        cursor_paginated=True,
+        data_selector="events",
+        default_lookback_days=AUDIT_EVENTS_RETENTION_DAYS,
+        incremental_lookback=AUDIT_EVENTS_INCREMENTAL_LOOKBACK,
     ),
 }
 

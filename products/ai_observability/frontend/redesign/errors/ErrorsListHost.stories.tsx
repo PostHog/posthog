@@ -95,7 +95,7 @@ export const FirstSeenAndNewCountFailed: Story = {
 export const NothingCaptured: Story = {
     parameters: {
         msw: { mocks: { get: { [ERRORS_URL]: makeErrorListPage([], { nothingCaptured: true }) } } },
-        testOptions: { snapshotBrowsers: [], waitForSelector: 'text=No errors captured yet' },
+        testOptions: { snapshotBrowsers: [], waitForSelector: 'text=See which AI calls fail' },
     },
 }
 

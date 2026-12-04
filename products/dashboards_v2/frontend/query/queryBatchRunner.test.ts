@@ -129,6 +129,23 @@ describe('createQueryBatchRunner', () => {
         await expect(first).rejects.toThrow('Query timed out')
     })
 
+    it("sends the compare filter as the target's compareFilter", async () => {
+        const runQuery = createQueryBatchRunner(7)
+        void runQuery(TRENDS).catch(() => {})
+        void runQuery({ ...TRENDS, filters: [{ id: 'compare', type: 'compare', config: {}, value: '-1w' }] }).catch(
+            () => {}
+        )
+        await flush()
+
+        expect(streams[0].body.queries.map((query: any) => JSON.parse(query.target.query))).toEqual([
+            { kind: 'TrendsQuery', series: [] },
+            {
+                query: { kind: 'TrendsQuery', series: [] },
+                filters: { compareFilter: { compare: true, compare_to: '-1w' } },
+            },
+        ])
+    })
+
     it("sends a query that names another project to that project's endpoint, in its own stream", async () => {
         const runQuery = createQueryBatchRunner(7, { allowsProject: (project) => project === 9 })
         const own = runQuery(SQL)

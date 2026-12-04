@@ -16,6 +16,7 @@ from posthog.clickhouse.client import sync_execute
 from posthog.models import data_deletion_request as ddr
 from posthog.models.data_deletion_request import (
     DataDeletionRequest,
+    PendingUuidDeletions,
     RequestStatus,
     RequestType,
     auto_approve_blocker,
@@ -854,23 +855,37 @@ def test_query_backed_deletion_stats_count_what_the_query_selects(team, has_crea
     }
 
 
+OTHER_TEAM_ID = TEAM_ID + 1
+
+
+def _other_teams_at_the_limit(last_team_uuids: int) -> dict[int, int]:
+    return {**{OTHER_TEAM_ID + i: 250_000 for i in range(39)}, OTHER_TEAM_ID + 39: last_team_uuids}
+
+
 @time_machine.travel("2026-06-17T12:00:00Z", tick=False)
 @pytest.mark.parametrize(
-    "overrides,expected_fragment",
+    "overrides,pending,expected_fragment",
     [
-        ({}, None),
-        ({"request_type": RequestType.PROPERTY_REMOVAL}, "event removal"),
-        ({"request_type": RequestType.PERSON_REMOVAL}, "event removal"),
-        ({"end_time": None}, "has not closed"),
+        ({}, {}, None),
+        ({"request_type": RequestType.PROPERTY_REMOVAL}, {}, "event removal"),
+        ({"request_type": RequestType.PERSON_REMOVAL}, {}, "event removal"),
+        ({"end_time": None}, {}, "has not closed"),
         # An open range keeps matching newly ingested events, so a count taken now can't bound what
         # the deferred drain deletes when it runs later.
-        ({"end_time": datetime(2026, 6, 18, tzinfo=UTC)}, "has not closed"),
-        ({"count": None}, "no matching event count"),
-        ({"count": 100_000}, "at or above"),
-        ({"count": 200_000}, "at or above"),
+        ({"end_time": datetime(2026, 6, 18, tzinfo=UTC)}, {}, "has not closed"),
+        ({"count": None}, {}, "no matching event count"),
+        ({"count": 249_999}, {}, None),
+        ({"count": 250_000}, {}, "limit per team"),
+        ({}, {TEAM_ID: 248_999}, None),
+        ({}, {TEAM_ID: 249_000}, "limit per team"),
+        ({}, {OTHER_TEAM_ID: 249_000}, None),
+        # Each other team counts toward the total only up to the limit per team.
+        ({}, {OTHER_TEAM_ID: 20_000_000}, None),
+        ({}, _other_teams_at_the_limit(248_999), None),
+        ({}, _other_teams_at_the_limit(249_000), "across all teams"),
     ],
 )
-def test_auto_approve_blocker(overrides, expected_fragment):
+def test_auto_approve_blocker(overrides, pending, expected_fragment):
     fields = {
         "team_id": TEAM_ID,
         "request_type": RequestType.EVENT_REMOVAL,
@@ -881,7 +896,8 @@ def test_auto_approve_blocker(overrides, expected_fragment):
         "count": 1_000,
         **overrides,
     }
-    blocker = auto_approve_blocker(DataDeletionRequest(**fields))
+    pending_deletions = PendingUuidDeletions(by_team=pending)
+    blocker = auto_approve_blocker(DataDeletionRequest(**fields), pending_deletions)
     if expected_fragment is None:
         assert blocker is None
     else:
