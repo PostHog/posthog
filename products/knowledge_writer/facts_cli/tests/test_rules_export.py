@@ -263,6 +263,22 @@ def test_export_accepts_a_run_with_no_docs_change(tmp_path: Path) -> None:
 
     form = _export_json(ws)
     assert form["staged"]["bindings"] == []
+    assert form["branch_outcome"] == "facts_only"
+
+
+def test_export_sets_branch_outcome_from_bindings_removals_and_docs_diff(tmp_path: Path) -> None:
+    ws_clean = given_new_code(given_workspace(tmp_path / "clean"))
+    ws_clean.run_json(propose_args(), role="writer", run_id="run-1")
+    assert _export_json(ws_clean)["branch_outcome"] == "facts_only"
+
+    ws_bound = given_new_code(given_workspace(tmp_path / "bound"))
+    code = ws_bound.run_json(propose_args(), role="writer", run_id="run-1")["code"]
+    _bind_json(ws_bound, "--claim", "CLM-001", "--codes", f"PROD-API-F-0001,{code}", "--why", "Cites trace links.")
+    assert _export_json(ws_bound)["branch_outcome"] == "facts_and_docs"
+
+    ws_heading = given_workspace(tmp_path / "heading")
+    replace_docs_text(ws_heading, "## Events and limits\n\n", "")
+    assert _export_json(ws_heading)["branch_outcome"] == "facts_and_docs"
 
 
 # --- Claim state on merge ---

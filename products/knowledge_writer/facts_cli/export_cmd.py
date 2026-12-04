@@ -18,6 +18,7 @@ from .cmd_paths import (
 )
 from .codes import register_lock, save_register
 from .docsmap import resolve_claim_id
+from .git_io import collect_changed_doc_paths, resolve_git_commit_sha
 from .rules import CONTESTABLE_RULES, format_refusal
 from .schema import (
     ContestInput,
@@ -83,6 +84,19 @@ def _validate_prepopulated_files(staged: StagedFactsChange) -> None:
             )
 
 
+def _has_modified_docs(workspace: FactsWorkspace, docs_base: str | None) -> bool:
+    if not docs_base or not workspace.docs_dir.is_dir():
+        return False
+    resolved_sha = resolve_git_commit_sha(workspace.docs_dir, docs_base, label="docs-base-present")
+    return bool(collect_changed_doc_paths(workspace.docs_dir, resolved_sha))
+
+
+def _resolve_branch_outcome(workspace: FactsWorkspace, cur: StagedFactsChange, docs_base: str | None) -> str:
+    if not cur.bindings and not cur.removed_claims and not _has_modified_docs(workspace, docs_base):
+        return "facts_only"
+    return "facts_and_docs"
+
+
 def cmd_export(workspace: FactsWorkspace, payload: ExportInput) -> ExportOutput:
     repo_root = repo_root_for_workspace(workspace)
     target_out = resolve_cli_file_path(payload.out_path, repo_root=Path.cwd(), label="export output")
@@ -105,6 +119,7 @@ def cmd_export(workspace: FactsWorkspace, payload: ExportInput) -> ExportOutput:
         docs_base=payload.docs_base,
     )
     raise_if_staged_invalid(val_res, register, final_staged)
+    final_staged = replace(final_staged, branch_outcome=_resolve_branch_outcome(workspace, cur, payload.docs_base))
     if final_staged.files:
         _validate_prepopulated_files(final_staged)
     else:
