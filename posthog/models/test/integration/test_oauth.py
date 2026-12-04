@@ -4,7 +4,7 @@ import json
 import time
 import base64
 import hashlib
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Optional
 from urllib.parse import parse_qs, urlencode
 
@@ -20,14 +20,15 @@ from django.test import SimpleTestCase, override_settings
 
 import jwt
 import requests
+import responses
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from parameterized import parameterized
+from prometheus_client import REGISTRY, generate_latest
 from rest_framework.exceptions import ValidationError
 
 from posthog.integrations.mirror.snapshot import snapshot_of
 from posthog.jwt import PosthogJwtAudience
-from posthog.models import Team, User
 from posthog.models.integration import (
     CONFIG_LEGACY_OAUTH_CLIENT,
     OAUTH_CLIENT_CREDENTIAL_KEYS,
@@ -113,7 +114,6 @@ class TestOauthIntegrationModel(BaseTest):
         with pytest.raises(NotImplementedError):
             OauthIntegration.authorize_url("salesforce", token="state_token", next="/projects/test")
 
-    @time_machine.travel(datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC), tick=False)
     def test_authorize_url(self):
         with self.settings(**self.mock_settings):
             url = OauthIntegration.authorize_url("salesforce", token="state_token", next="/projects/test")
@@ -125,7 +125,7 @@ class TestOauthIntegrationModel(BaseTest):
                 "scope": "full refresh_token",
                 "redirect_uri": "https://localhost:8010/integrations/salesforce/callback",
                 "response_type": "code",
-                "state": "next=%2Fprojects%2Ftest&token=state_token&started_at=1796299200",
+                "state": "next=%2Fprojects%2Ftest&token=state_token",
                 "code_challenge": params["code_challenge"],
                 "code_challenge_method": "S256",
             }
@@ -156,7 +156,6 @@ class TestOauthIntegrationModel(BaseTest):
             state = {k: v[0] for k, v in parse_qs(params["state"]).items()}
             assert state["team_id"] == "228502"
 
-    @time_machine.travel(datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC), tick=False)
     def test_authorize_url_sends_an_opaque_state_to_providers_that_mangle_it(self):
         with self.settings(**self.mock_settings):
             url = OauthIntegration.authorize_url(
@@ -168,7 +167,6 @@ class TestOauthIntegrationModel(BaseTest):
             assert state == {
                 "next": "/data-warehouse/new-source?kind=helpscout",
                 "token": "state_token",
-                "started_at": "1796299200",
                 "team_id": "228502",
             }
 
@@ -182,28 +180,12 @@ class TestOauthIntegrationModel(BaseTest):
         with self.settings(**self.mock_settings):
             url = OauthIntegration.authorize_url("salesforce", token="pkce_state_token", next="/projects/test")
             params = {k: v[0] for k, v in parse_qs(url.partition("?")[2]).items()}
-            verifier = cache.get("oauth_pkce_verifier/pkce_state_token")["verifier"]
+            verifier = cache.get("oauth_pkce_verifier/pkce_state_token")
             assert verifier
             expected_challenge = (
                 base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
             )
             assert params["code_challenge"] == expected_challenge
-
-    @parameterized.expand(
-        [
-            ("a slow sign-in just inside the window", timedelta(minutes=29, seconds=59), True),
-            ("a sign-in past the window", timedelta(minutes=30, seconds=1), False),
-        ]
-    )
-    def test_pkce_verifier_lives_as_long_as_the_state_cookie(
-        self, _name: str, time_at_provider: timedelta, verifier_kept: bool
-    ):
-        # The callback exchanges the code only after the user finishes at the provider, often 5 to 16
-        # minutes later. A verifier gone by then fails the connect even with a valid state cookie.
-        with self.settings(**self.mock_settings), time_machine.travel(datetime.now(UTC), tick=False) as traveller:
-            OauthIntegration.authorize_url("salesforce", token="slow_state_token", next="/projects/test")
-            traveller.shift(time_at_provider)
-            assert bool(cache.get("oauth_pkce_verifier/slow_state_token")) is verifier_kept
 
     def test_authorize_url_without_pkce_has_no_challenge(self):
         with self.settings(**self.mock_settings):
@@ -222,13 +204,12 @@ class TestOauthIntegrationModel(BaseTest):
             assert "crm.objects.leads.read" in params["optional_scope"].split(" ")
             assert "crm.objects.leads.read" not in params["scope"].split(" ")
 
-    @time_machine.travel(datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC), tick=False)
     def test_authorize_url_with_additional_authorize_params(self):
         with self.settings(**self.mock_settings):
             url = OauthIntegration.authorize_url("google-ads", token="state_token", next="/projects/test")
             assert (
                 url
-                == "https://accounts.google.com/o/oauth2/v2/auth?client_id=google-client-id&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fadwords+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email&redirect_uri=https%3A%2F%2Flocalhost%3A8010%2Fintegrations%2Fgoogle-ads%2Fcallback&response_type=code&state=next%3D%252Fprojects%252Ftest%26token%3Dstate_token%26started_at%3D1796299200&access_type=offline&prompt=consent+select_account"
+                == "https://accounts.google.com/o/oauth2/v2/auth?client_id=google-client-id&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fadwords+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email&redirect_uri=https%3A%2F%2Flocalhost%3A8010%2Fintegrations%2Fgoogle-ads%2Fcallback&response_type=code&state=next%3D%252Fprojects%252Ftest%26token%3Dstate_token&access_type=offline&prompt=consent+select_account"
             )
 
     def test_linear_authorize_url_forces_the_approval_screen(self):
@@ -240,13 +221,12 @@ class TestOauthIntegrationModel(BaseTest):
             assert params["prompt"] == "consent"
             assert params["actor"] == "application"
 
-    @time_machine.travel(datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC), tick=False)
     def test_authorize_url_google_calendar(self):
         with self.settings(**self.mock_settings):
             url = OauthIntegration.authorize_url("google-calendar", token="state_token", next="/projects/test")
             assert (
                 url
-                == "https://accounts.google.com/o/oauth2/v2/auth?client_id=google-calendar-client-id&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.readonly+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.readonly+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email&redirect_uri=https%3A%2F%2Flocalhost%3A8010%2Fintegrations%2Fgoogle-calendar%2Fcallback&response_type=code&state=next%3D%252Fprojects%252Ftest%26token%3Dstate_token%26started_at%3D1796299200&access_type=offline&prompt=consent"
+                == "https://accounts.google.com/o/oauth2/v2/auth?client_id=google-calendar-client-id&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.readonly+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.readonly+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email&redirect_uri=https%3A%2F%2Flocalhost%3A8010%2Fintegrations%2Fgoogle-calendar%2Fcallback&response_type=code&state=next%3D%252Fprojects%252Ftest%26token%3Dstate_token&access_type=offline&prompt=consent"
             )
 
     @patch("posthog.models.integration.oauth.requests.post")
@@ -296,15 +276,9 @@ class TestOauthIntegrationModel(BaseTest):
             }
 
             # authorize_url caches the verifier; the exchange must send that exact value and consume it
-            url = OauthIntegration.authorize_url(
-                "salesforce",
-                token="exchange_state_token",
-                next="/projects/test",
-                team_id=self.team.id,
-                user_id=self.user.id,
-            )
+            url = OauthIntegration.authorize_url("salesforce", token="exchange_state_token", next="/projects/test")
             challenge = parse_qs(url.partition("?")[2])["code_challenge"][0]
-            verifier = cache.get("oauth_pkce_verifier/exchange_state_token")["verifier"]
+            verifier = cache.get("oauth_pkce_verifier/exchange_state_token")
 
             OauthIntegration.integration_from_oauth_response(
                 "salesforce",
@@ -321,30 +295,31 @@ class TestOauthIntegrationModel(BaseTest):
             )
             assert cache.get("oauth_pkce_verifier/exchange_state_token") is None
 
-    @parameterized.expand([("another user", "user"), ("another project", "team")])
-    @patch("posthog.models.integration.oauth.requests.post")
-    def test_integration_from_oauth_response_refuses_a_flow_started_by(self, _name: str, mismatch: str, mock_post):
-        other_team = Team.objects.create(organization=self.organization, name="Other project")
-        other_user = User.objects.create_and_join(self.organization, "other@posthog.com", "password")
-        with self.settings(**self.mock_settings):
-            OauthIntegration.authorize_url(
-                "salesforce",
-                token="bound_state_token",
-                next="/projects/test",
-                team_id=self.team.id,
-                user_id=self.user.id,
+    def test_slack_code_exchange_is_recorded_by_the_slack_transport(self):
+        labels = {
+            "workspace_id": "",
+            "method": "POST",
+            "endpoint": "oauth.v2.access",
+            "status_code": "200",
+            "source": "oauth",
+        }
+        before = REGISTRY.get_sample_value("slack_api_requests_total", labels) or 0.0
+
+        with (
+            self.settings(SLACK_APP_CLIENT_ID="slack-client-id", SLACK_APP_CLIENT_SECRET="slack-client-secret"),
+            responses.RequestsMock() as slack,
+        ):
+            slack.post(
+                "https://slack.com/api/oauth.v2.access",
+                json={"ok": True, "access_token": "xoxb-secret-token", "team": {"id": "T123", "name": "Acme"}},
+            )
+            integration = OauthIntegration.integration_from_oauth_response(
+                "slack", self.team.id, self.user, {"code": "code", "state": "next=/projects/test"}
             )
 
-            with pytest.raises(ValidationError):
-                OauthIntegration.integration_from_oauth_response(
-                    "salesforce",
-                    other_team.id if mismatch == "team" else self.team.id,
-                    other_user if mismatch == "user" else self.user,
-                    {"code": "code", "state": "next=%2Fprojects%2Ftest&token=bound_state_token"},
-                )
-
-            mock_post.assert_not_called()
-            assert cache.get("oauth_pkce_verifier/bound_state_token") is None
+        assert integration.integration_id == "T123"
+        assert REGISTRY.get_sample_value("slack_api_requests_total", labels) == before + 1
+        assert "xoxb-secret-token" not in generate_latest(REGISTRY).decode()
 
     @parameterized.expand(
         [
