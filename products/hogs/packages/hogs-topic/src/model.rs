@@ -307,7 +307,8 @@ pub enum Column {
 }
 
 impl Column {
-    pub(crate) fn label(self) -> &'static str {
+    /// Display name shared by activity logs and script view rows.
+    pub fn label(self) -> &'static str {
         match self {
             Self::Todo => "To do",
             Self::InProgress => "In progress",

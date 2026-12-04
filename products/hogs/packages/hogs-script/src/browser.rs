@@ -59,7 +59,7 @@ impl Engine {
                                 &b,
                                 c.parse().map_err(|_| "Invalid dataset arguments")?,
                             )?;
-                            if matches!(a.as_str(), "set" | "patch" | "remove" | "clear") {
+                            if crate::datasets::Datasets::is_mutation(&a) {
                                 q.borrow_mut().dirty = true;
                             }
                             return Ok(result.to_string());

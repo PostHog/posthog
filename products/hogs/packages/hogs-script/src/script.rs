@@ -171,7 +171,7 @@ impl Engine {
                             .borrow_mut()
                             .request_owned(&op, &name, args)
                             .map_err(|e| rquickjs::Exception::throw_type(&ctx, &e))?;
-                        if matches!(op.as_str(), "set" | "patch" | "remove" | "clear") {
+                        if crate::datasets::Datasets::is_mutation(&op) {
                             data_queue.borrow_mut().dirty = true;
                         }
                         Ok(value.to_string())

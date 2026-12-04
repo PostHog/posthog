@@ -620,15 +620,19 @@ impl Datasets {
     pub fn dirty(&self) -> bool {
         self.version != self.saved_version
     }
+    pub(crate) fn is_mutation(op: &str) -> bool {
+        matches!(op, "set" | "patch" | "remove" | "clear")
+    }
+
     pub fn request(&mut self, op: &str, name: &str, args: &Value) -> Result<Value, String> {
-        if matches!(op, "set" | "patch" | "remove" | "clear") {
+        if Self::is_mutation(op) {
             return self.mutate(op, name, args.clone());
         }
         self.read(op, name, args)
     }
     /// `request` for an operation whose arguments the caller no longer needs.
     pub fn request_owned(&mut self, op: &str, name: &str, args: Value) -> Result<Value, String> {
-        if matches!(op, "set" | "patch" | "remove" | "clear") {
+        if Self::is_mutation(op) {
             return self.mutate(op, name, args);
         }
         self.read(op, name, &args)

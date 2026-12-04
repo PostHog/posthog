@@ -285,12 +285,7 @@ pub fn topic_rows(state: &hogs_topic::TopicState, tool: &str) -> Result<serde_js
                 let mut row = serde_json::to_value(task)?;
                 // Existing generated views commonly render `status`; retain `column`
                 // for board logic and give display code a human-readable value.
-                row["status"] = serde_json::json!(match task.column {
-                    hogs_topic::Column::Todo => "To do",
-                    hogs_topic::Column::InProgress => "In progress",
-                    hogs_topic::Column::NeedsYou => "Needs you",
-                    hogs_topic::Column::Done => "Done",
-                });
+                row["status"] = task.column.label().into();
                 Ok(row)
             })
             .collect::<Result<Vec<_>>>()?
