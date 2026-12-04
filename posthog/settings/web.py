@@ -717,6 +717,7 @@ SPECTACULAR_SETTINGS = {
             "AnnouncementDeliveryStatusEnum": "products.customer_analytics.backend.models.announcement_delivery.AnnouncementDelivery.Status",
             # The playlist model's PlaylistType and its facade contract mirror share this set. Keeps the published name.
             "SessionRecordingPlaylistPlaylistTypeEnum": "products.session_replay.backend.facade.contracts.PlaylistType.choices",
+            "SessionRecordingPlaylistCreationMethodEnum": "products.session_replay.backend.presentation.views.playlists.PlaylistCreationMethod.choices",
             # Workflow steps and workflow template steps both take a field named `type` with this set.
             "HogFlowActionTypeEnum": "products.workflows.backend.models.hog_flow.hog_flow.SUPPORTED_ACTION_TYPES",
             #

@@ -21,6 +21,7 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.utils import action
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
+from posthog.enums import LabeledStrEnum
 from posthog.event_usage import report_user_action
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models import User
@@ -50,6 +51,12 @@ SYNTHETIC_PLAYLIST_ADD_ERROR = (
 )
 
 _WRITE_FIELDS = frozenset({"name", "derived_name", "description", "pinned", "deleted", "filters", "type"})
+
+
+class PlaylistCreationMethod(LabeledStrEnum):
+    NEW = "new", "new"
+    PIN = "pin", "pin"
+    DUPLICATE = "duplicate", "duplicate"
 
 
 class SessionRecordingPlaylistPagination(FacadeLimitOffsetPagination):
@@ -100,7 +107,7 @@ class SessionRecordingPlaylistSerializer(serializers.Serializer):
     _create_in_folder = serializers.CharField(required=False, allow_blank=True, write_only=True)
     # Not a model column.
     creation_method = serializers.ChoiceField(
-        choices=["new", "pin", "duplicate"],
+        choices=PlaylistCreationMethod.choices,
         required=False,
         write_only=True,
         help_text="How the PostHog app created the playlist, for product analytics. Not stored.",
