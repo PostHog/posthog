@@ -68,6 +68,7 @@ def metric_compile_values(ctx: HealthContext) -> CheckValues:
         ctx.archived
         or compiles is None
         or compiles.exposure_query_fails
+        or compiles.rule_unreadable
         or compiles.metric_count in (0, compiles.warehouse_native_count)
     ):
         return {}
@@ -88,6 +89,8 @@ def metric_cannot_compile(ctx: HealthContext) -> CheckOutcome:
         return no_calculated_metric(ctx)
     if compiles.warehouse_native_count == compiles.metric_count:
         return not_applicable("Doesn't run on metrics from a warehouse-native query")
+    if compiles.rule_unreadable:
+        return not_checked("Couldn't check because the experiment's feature flag rule can't be read")
     if compiles.exposure_query_fails:
         return not_checked("Couldn't check because the exposure criteria can't be built into a query")
     if not compiles.failures:

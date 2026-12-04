@@ -285,9 +285,16 @@ class TestRuleLinkedExperiment(ExperimentQueryRunnerBaseTest):
         assert runner._multivariate_data() == {
             "variants": [{"key": "control", "rollout_percentage": 30}, {"key": "test", "rollout_percentage": 70}]
         }
-        assert {(check.status, check.reason) for check in response.health_checks or []} == {
-            (ExperimentExposureHealthCheckStatus.NOT_CHECKED, NOT_ON_FLAG_RULE)
+        not_checked = ExperimentExposureHealthCheckStatus.NOT_CHECKED
+        statuses = {check.key.value: (check.status, check.reason) for check in response.health_checks or []}
+        assert {key for key, (status, _) in statuses.items() if status != not_checked} == {
+            "events_billing_limit",
+            "feature_flags_billing_limit",
+            "test_account_filter_removes_exposures",
+            "multiple_variants_share",
+            "exposure_rows_left_out",
         }
+        assert {reason for status, reason in statuses.values() if status == not_checked} == {NOT_ON_FLAG_RULE}
         assert response.health_findings == []
 
     @parameterized.expand(

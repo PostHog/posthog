@@ -106,7 +106,7 @@ def _skip(ctx: HealthContext, exposures: ExposureTotals) -> CheckSkip | None:
     if exposures.hours_since_launch < ZERO_EXPOSURES_GRACE_HOURS:
         return not_applicable(f"Runs {ZERO_EXPOSURES_GRACE_HOURS} hours after launch")
     if exposures.total == 0:
-        return not_applicable("The zero exposures check reports an experiment without exposures")
+        return not_applicable(f"Runs once {exposures.unit}s are exposed")
     if exposures.total >= FEW_EXPOSURES_LIMIT:
         return not_applicable(f"Runs while fewer than {FEW_EXPOSURES_LIMIT:,} {exposures.unit}s are exposed")
     return None
