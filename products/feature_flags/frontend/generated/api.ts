@@ -1588,8 +1588,8 @@ export const flagWindowsList = async (
     projectId: string,
     params?: FlagWindowsListParams,
     options?: RequestInit
-): Promise<FlagWindowListApi[]> => {
-    return apiMutator<FlagWindowListApi[]>(getFlagWindowsListUrl(projectId, params), {
+): Promise<FlagWindowListApi> => {
+    return apiMutator<FlagWindowListApi>(getFlagWindowsListUrl(projectId, params), {
         ...options,
         method: 'GET',
     })
