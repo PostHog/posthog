@@ -23,6 +23,9 @@
         "analyzing-survey-responses": {
             "audience": "customer"
         },
+        "answering-privacy-questions": {
+            "audience": "customer"
+        },
         "assessing-heatmaps": {
             "audience": "customer"
         },
