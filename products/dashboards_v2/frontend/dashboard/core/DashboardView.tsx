@@ -16,6 +16,7 @@ import { useContainerWidth } from 'react-grid-layout'
 
 import * as ideaPng from '@posthog/brand/hoggies/png/idea'
 import { Button, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@posthog/quill'
+import { ChartHoverSync } from '@posthog/quill-charts'
 
 import { pngHoggie } from 'lib/brand/hoggies'
 import { getJSHeapMemory } from 'lib/utils/dom'
@@ -365,7 +366,11 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
         )
         return { ...rawFilters, values: validFilterValues(picked, savedFilters ?? [], rawFilters.kinds) }
     }, [rawFilters, savedFilters, canLockFilters])
-    const panelHost = useMemo(() => ({ refresh: refresh.count, timing, timezone }), [refresh.count, timing, timezone])
+    const syncTooltips = props.dashboard.hoverTooltips === 'all'
+    const panelHost = useMemo(
+        () => ({ refresh: refresh.count, timing, timezone, syncTooltips }),
+        [refresh.count, timing, timezone, syncTooltips]
+    )
 
     const { activeTab, isAbleTo, history } = state
     const filterValues = filters?.values
@@ -510,14 +515,16 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                                 fallback={<DashboardFailed history={history} />}
                                             >
                                                 {mounted && width > 0 && (
-                                                    <DashboardTileGrid
-                                                        key={`${activeTab.id}-${stacked ? 'stacked' : 'grid'}`}
-                                                        gridId={activeTab.id}
-                                                        tiles={tiles}
-                                                        cols={GRID.columns}
-                                                        width={width}
-                                                        editable={isAbleTo('placeTiles')}
-                                                    />
+                                                    <ChartHoverSync enabled={syncTooltips}>
+                                                        <DashboardTileGrid
+                                                            key={`${activeTab.id}-${stacked ? 'stacked' : 'grid'}`}
+                                                            gridId={activeTab.id}
+                                                            tiles={tiles}
+                                                            cols={GRID.columns}
+                                                            width={width}
+                                                            editable={isAbleTo('placeTiles')}
+                                                        />
+                                                    </ChartHoverSync>
                                                 )}
                                                 {activeTab.tiles.length === 0 && (
                                                     <EmptyTab gridId={activeTab.id} canAdd={isAbleTo('addTile')} />
