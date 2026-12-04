@@ -114,7 +114,8 @@ if [ ! -f "$COPY_TOOL" ]; then
 fi
 
 # With nothing running, compose prints one empty line, which must not count as a service.
-if "${COMPOSE[@]}" ps --services --status running | grep -vxqF -e objectstorage -e ''; then
+RUNNING=$("${COMPOSE[@]}" ps --services --status running)
+if grep -vxqF -e objectstorage -e '' <<<"$RUNNING"; then
     echo "Stopping PostHog while the copy runs..."
     RESTART=true
     "${COMPOSE[@]}" stop
@@ -175,7 +176,8 @@ docker run -d \
 
 ready=false
 for _ in $(seq 1 60); do
-    if docker exec "$SOURCE_CONTAINER" sh -c "echo 's3.bucket.list' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null" | grep -q posthog; then
+    BUCKETS=$(docker exec "$SOURCE_CONTAINER" sh -c "echo 's3.bucket.list' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null" || true)
+    if grep -q posthog <<<"$BUCKETS"; then
         ready=true
         break
     fi
@@ -193,7 +195,8 @@ export OBJECT_STORAGE_ACCESS_KEY_ID="$KEY"
 export OBJECT_STORAGE_SECRET_ACCESS_KEY="$SECRET"
 docker exec -e OBJECT_STORAGE_ACCESS_KEY_ID -e OBJECT_STORAGE_SECRET_ACCESS_KEY "$SOURCE_CONTAINER" sh -c \
     'printf "s3.configure -access_key=%s -secret_key=%s -user=posthog -actions=Admin -apply\n" "$OBJECT_STORAGE_ACCESS_KEY_ID" "$OBJECT_STORAGE_SECRET_ACCESS_KEY" | /usr/bin/weed shell -master=localhost:19001' >/dev/null
-if ! docker exec "$SOURCE_CONTAINER" sh -c "echo 's3.configure -user=posthog' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null" | grep -qF -- "\"$KEY\""; then
+IDENTITY=$(docker exec "$SOURCE_CONTAINER" sh -c "echo 's3.configure -user=posthog' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null" || true)
+if ! grep -qF -- "\"$KEY\"" <<<"$IDENTITY"; then
     echo "❌ Could not register the install key on the old objectstorage volume. Nothing was copied." >&2
     exit 1
 fi
@@ -205,16 +208,11 @@ sleep 5
 # of the docker compose arguments, which every account on the host can read. NODE_ENV=development
 # clears the tool's guard against running outside development; both endpoints are on the
 # stack's own network. general-storage is the whole posthog bucket apart from recordings and the
-# query cache, which PostHog rebuilds. The open-access seaweedfs server let any client create a
-# bucket and set its policy, and a policy can grant anonymous reads that keys do not override. So
-# --clear-bucket-policy removes the policy from every bucket on the recordings volume that PostHog
-# uses.
+# query cache, which PostHog rebuilds.
 export SESSION_RECORDING_V2_S3_ACCESS_KEY_ID="$KEY"
 export SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY="$SECRET"
 
-for copy in \
-    "general-storage --dest-bucket posthog-files --clear-bucket-policy posthog --clear-bucket-policy posthog-files" \
-    "ai-blobs --clear-bucket-policy ai-blobs"; do
+for copy in "general-storage --dest-bucket posthog-files" "ai-blobs"; do
     read -r -a args <<<"$copy"
     "${COMPOSE[@]}" run --rm --no-deps -T \
         -e NODE_ENV=development \
