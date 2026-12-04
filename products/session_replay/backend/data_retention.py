@@ -2,7 +2,7 @@ from posthog.models.organization import ProductFeature
 
 from products.session_replay.backend.facade.contracts import VALID_RETENTION_PERIODS
 
-RETENTION_PERIOD_DAYS = {"30d": 30, "90d": 90, "1y": 365, "5y": 365 * 5}
+RETENTION_PERIOD_DAYS = {"30d": 30, "90d": 90, "6m": 180, "1y": 365, "5y": 365 * 5}
 
 
 def retention_period_in_days(retention_period: str | None) -> int:
@@ -28,7 +28,9 @@ def parse_feature_to_entitlement(retention_feature: ProductFeature | None) -> st
         case "day" | "days":
             highest_retention_entitlement = f"{retention_limit}d"
         case "month" | "months":
-            if retention_limit < 12:
+            if retention_limit == 6:
+                highest_retention_entitlement = "6m"
+            elif retention_limit < 12:
                 highest_retention_entitlement = f"{retention_limit * 30}d"
             else:
                 highest_retention_entitlement = f"{retention_limit // 12}y"

@@ -19,7 +19,7 @@ from unittest.mock import ANY, MagicMock, patch
 from django.conf import settings
 from django.core.cache import cache
 from django.db import connection
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 from django.test.client import Client as HttpClient
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -7588,6 +7588,57 @@ class TestSlackPostHogCodeKindDeprecated:
 
         assert not serializer.is_valid()
         assert "kind" in serializer.errors
+
+
+class TestIntegrationSerializerConfigValidation(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("list", []),
+            ("string", "not-an-object"),
+            ("number", 123),
+        ]
+    )
+    def test_rejects_non_object_config(self, _name: str, invalid_config: Any) -> None:
+        serializer = IntegrationSerializer(data={"kind": "slack", "config": invalid_config})
+
+        assert not serializer.is_valid()
+        assert "config" in serializer.errors
+
+
+class TestOauthIntegrationCreateConfigValidation(APIBaseTest):
+    @parameterized.expand(
+        [
+            ("slack_missing_config", {"kind": "slack"}, "Config must be provided."),
+            ("slack_empty_config", {"kind": "slack", "config": {}}, "Config must be provided."),
+            (
+                "slack_missing_code",
+                {"kind": "slack", "config": {"state": "state"}},
+                "OAuth authorization code must be provided.",
+            ),
+            ("stripe_missing_config", {"kind": "stripe"}, "Config must be provided."),
+            ("stripe_empty_config", {"kind": "stripe", "config": {}}, "Config must be provided."),
+            (
+                "stripe_missing_code",
+                {"kind": "stripe", "config": {"stripe_user_id": "acct_123"}},
+                "OAuth authorization code must be provided.",
+            ),
+            ("salesforce_missing_config", {"kind": "salesforce"}, "Config must be provided."),
+            ("slack_non_object_config", {"kind": "slack", "config": ["bad"]}, "Config must be a JSON object."),
+        ]
+    )
+    def test_create_oauth_integration_rejects_invalid_config(
+        self, _name: str, payload: dict[str, Any], expected_detail: str
+    ) -> None:
+        response = self.client.post(
+            f"/api/environments/{self.team.pk}/integrations/",
+            payload,
+            content_type="application/json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == "config"
+        assert expected_detail in response.json()["detail"]
+        assert not Integration.objects.filter(team=self.team, kind=payload["kind"]).exists()
 
 
 class TestLinearWebhookReconnectField:

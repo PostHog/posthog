@@ -124,6 +124,7 @@ rules:
           - '/project/*.test.*'
           - '/settings/organization/Approvals/*.test.*'
           - '/settings/user/passkeys/*.test.*'
+          - '/settings/user/PersonalAPIKeys.test.tsx'
       owners: team-platform-features
     - match:
           - '/analytics/*.test.*'

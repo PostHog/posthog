@@ -15,7 +15,7 @@ from .records import HEAD_BRANCH_STATE_KEY, PULL_REQUEST_FAILURE_STATE_KEY, PULL
 logger = structlog.get_logger(__name__)
 
 DAILY_RUN_CAP = 120
-OPEN_PULL_REQUEST_CAP = 10
+OPEN_PULL_REQUEST_CAP = 100
 
 
 class WriterCapReached(Exception):

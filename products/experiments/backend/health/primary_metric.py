@@ -66,6 +66,7 @@ def _load_primary_metric(experiment: Experiment, team_config: TeamExperimentsCon
         window_seconds=window_seconds_of(calculation_config.definition) or 0,
         exposures=_exposures(response),
         significance=store.significance_history(calculation_config) if response is not None else None,
+        sequential_testing=calculation_config.settings.sequential_testing,
         result_from_earlier_settings=stored is not None
         and stored.configuration_status == ExperimentResultConfigurationStatus.PREVIOUS,
         pre_exposure=_pre_exposure(calculation_config, response) if response is not None else None,
