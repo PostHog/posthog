@@ -30,7 +30,7 @@ import { getTodayHighlightsRetrieveUrl, getTodayPulsePinsRetrieveUrl } from 'pro
 import type { HighlightsApi } from 'products/today/frontend/generated/api.schemas'
 
 import { SupportBookingCallout } from './SupportBookingCallout'
-import { LemonSupportBookingCard } from './SupportBookingCard'
+import { QuillSupportBookingCard } from './SupportBookingCard'
 
 const bookingLinkSelector = '[data-attr="onboarding-booking-link"]'
 const popupSelector = '[data-attr="onboarding-booking-popup"]'
@@ -117,7 +117,7 @@ export const SidebarCard: Story = {
     },
     render: () => (
         <div className="w-72">
-            <LemonSupportBookingCard />
+            <QuillSupportBookingCard />
         </div>
     ),
 }

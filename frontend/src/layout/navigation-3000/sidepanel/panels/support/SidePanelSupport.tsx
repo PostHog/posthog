@@ -14,7 +14,7 @@ import { preflightLogic } from 'lib/logic/preflightLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
-import { LemonSupportBookingCard } from '~/layout/support/SupportBookingCard'
+import { QuillSupportBookingCard } from '~/layout/support/SupportBookingCard'
 import { ProductKey } from '~/queries/schema/schema-general'
 import { BillingPlan, BillingType, SidePanelTab } from '~/types'
 
@@ -275,7 +275,7 @@ export function SidePanelSupport(): JSX.Element {
                     )}
 
                     {isCloudOrDev && isBillingLoaded && (!showTickets || view === 'list') && (
-                        <LemonSupportBookingCard className="mb-6" />
+                        <QuillSupportBookingCard className="mb-6" />
                     )}
 
                     {/* Community forum */}

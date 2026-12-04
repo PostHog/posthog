@@ -3,10 +3,12 @@ import { useValues } from 'kea'
 import posthog from 'posthog-js'
 import { type ReactElement, type ReactNode, useEffect, useId } from 'react'
 
-import { LemonButton, Tooltip } from '@posthog/lemon-ui'
+import { IconExternal } from '@posthog/icons'
+import { Button, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@posthog/quill'
 import { Text } from '@posthog/quill'
 
 import { FEATURE_FLAGS } from 'lib/constants'
+import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
 import daniel from './onboarding-team/daniel.png'
@@ -46,30 +48,32 @@ const bookingDescription = 'Get advice on what to track and how to get more out 
 
 type BookingPlacement = 'support_panel' | 'popup'
 
-export function LemonSupportBookingCard({ className }: { className?: string }): JSX.Element {
+export function QuillSupportBookingCard({ className }: { className?: string }): JSX.Element {
     return (
-        <SupportBookingCard
-            className={className}
-            renderProfile={(trigger, content) => (
-                <Tooltip title={content} openOnClick interactive>
-                    {trigger}
-                </Tooltip>
-            )}
-            renderAction={(href, onClick) => (
-                <LemonButton
-                    type="secondary"
-                    fullWidth
-                    center
-                    to={href}
-                    targetBlank
-                    aria-label="Book a call (opens in a new tab)"
-                    data-attr="onboarding-booking-link"
-                    onClick={onClick}
-                >
-                    Book a call
-                </LemonButton>
-            )}
-        />
+        <TooltipProvider>
+            <SupportBookingCard
+                className={className}
+                renderProfile={(trigger, content) => (
+                    <Tooltip>
+                        <TooltipTrigger render={trigger} closeOnClick={false} />
+                        <TooltipContent>{content}</TooltipContent>
+                    </Tooltip>
+                )}
+                renderAction={(href, onClick) => (
+                    <Button
+                        variant="outline"
+                        nativeButton={false}
+                        render={<LinkPrimitive to={href} target="_blank" />}
+                        aria-label="Book a call (opens in a new tab)"
+                        data-attr="onboarding-booking-link"
+                        onClick={onClick}
+                    >
+                        Book a call
+                        <IconExternal />
+                    </Button>
+                )}
+            />
+        </TooltipProvider>
     )
 }
 
@@ -151,7 +155,9 @@ export function SupportBookingCard({
                 </div>
             )}
             {renderAction('https://calendly.com/posthog-onboarding-team', () =>
-                posthog.capture('onboarding-book-call-clicked', { placement })
+                posthog.capture('onboarding-book-call-clicked', {
+                    location: isPopup ? 'popup' : 'support_sidebar',
+                })
             )}
         </section>
     )

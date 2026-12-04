@@ -109,9 +109,9 @@ describe('support ticket fetching', () => {
         expect(link.getAttribute('href')).toBe('https://calendly.com/posthog-onboarding-team')
         expect(link.getAttribute('target')).toBe('_blank')
         expect(capture).toHaveBeenCalledWith('onboarding booking link shown', eventProperties)
-        expect(capture).not.toHaveBeenCalledWith('onboarding-book-call-clicked', eventProperties)
+        expect(capture).not.toHaveBeenCalledWith('onboarding-book-call-clicked', { location: 'support_sidebar' })
         fireEvent.click(link)
-        expect(capture).toHaveBeenCalledWith('onboarding-book-call-clicked', eventProperties)
+        expect(capture).toHaveBeenCalledWith('onboarding-book-call-clicked', { location: 'support_sidebar' })
 
         unmount()
         capture.mockRestore()
