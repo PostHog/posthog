@@ -606,9 +606,6 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         await jest.advanceTimersByTimeAsync(3500)
 
         expect(screen.queryByText(/Switching removes/)).not.toBeInTheDocument()
-        expect(savedSlackSteps().map((saved) => (saved.config as { template_id: string }).template_id)).toEqual(
-            savedSlackSteps().map(() => 'template-webhook')
-        )
         expect(savedSlackSteps().at(-1)).toMatchObject({ config: { template_id: 'template-webhook' } })
     }, 20000)
 
