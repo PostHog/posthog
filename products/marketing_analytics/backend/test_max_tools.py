@@ -58,6 +58,7 @@ from products.marketing_analytics.backend.services.mapping_suggester import (
 from products.marketing_analytics.backend.services.marketing_diagnostic import (
     IntegrationDiagnostic,
     MarketingDiagnosticResponse,
+    OverallStatus,
     RecommendedAction,
 )
 from products.marketing_analytics.backend.services.types import (
@@ -301,8 +302,13 @@ class TestResolveLookbackDays(BaseTest):
 @time_machine.travel("2025-06-15", tick=False)
 class TestFormatDiagnosticForLlm(SimpleTestCase):
     def _make_minimal_response(
-        self, *, overall_status="healthy", summary="All good", conversion_goals=None, recommended_actions=None
-    ):
+        self,
+        *,
+        overall_status: OverallStatus = "healthy",
+        summary: str = "All good",
+        conversion_goals: ConversionGoalsListResponse | None = None,
+        recommended_actions: list[RecommendedAction] | None = None,
+    ) -> MarketingDiagnosticResponse:
         return MarketingDiagnosticResponse(
             integrations=[],
             overall_status=overall_status,

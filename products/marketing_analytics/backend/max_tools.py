@@ -31,7 +31,10 @@ from products.marketing_analytics.backend.services.conversion_goals_inspector im
 from products.marketing_analytics.backend.services.data_source_health import get_data_source_health
 from products.marketing_analytics.backend.services.event_suggestions import suggest_conversion_goals
 from products.marketing_analytics.backend.services.mapping_suggester import suggest_utm_mappings
-from products.marketing_analytics.backend.services.marketing_diagnostic import get_marketing_diagnostic
+from products.marketing_analytics.backend.services.marketing_diagnostic import (
+    MarketingDiagnosticResponse,
+    get_marketing_diagnostic,
+)
 from products.marketing_analytics.backend.services.utm_audit import run_utm_audit
 
 from ee.hogai.tool import MaxTool
@@ -406,7 +409,7 @@ def _format_timestamp_for_llm(dt: datetime | None) -> str:
     return f"{dt:%Y-%m-%d %H:%M} UTC ({rel})"
 
 
-def _format_diagnostic_for_llm(response) -> str:
+def _format_diagnostic_for_llm(response: MarketingDiagnosticResponse) -> str:
     lines: list[str] = [
         "# Marketing analytics diagnostic",
         f"Overall status: **{response.overall_status}** — {response.summary}",
