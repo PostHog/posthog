@@ -165,7 +165,7 @@ export interface platformAlertsLogicActions {
         param: PlatformAlertFilterParam,
         value: string
     ) => {
-        param: 'source_kind'
+        param: PlatformAlertFilterParam
         value: string
     }
     unsnoozeAlert: (configuration: PlatformAlertConfigurationApi) => {
