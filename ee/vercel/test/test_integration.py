@@ -211,7 +211,8 @@ class TestVercelIntegration(TestCase):
         result = VercelIntegration.delete_installation(self.installation_id)
 
         assert result == {"finalized": False}
-        assert OrganizationIntegration.objects.filter(integration_id=self.installation_id).exists()
+        installation = OrganizationIntegration.objects.get(integration_id=self.installation_id)
+        assert installation.config["pending_finalization"] is True
 
     @patch("ee.vercel.integration.get_cached_instance_license")
     def test_delete_installation_aborts_without_license(self, mock_license):

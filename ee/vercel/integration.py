@@ -49,6 +49,9 @@ from ee.vercel.client import InstallationTokenError, SSOTokenResponse, VercelAPI
 
 logger = structlog.get_logger(__name__)
 
+# Set while an uninstall waits for billing's final invoice. Only then may billing finalize the installation.
+PENDING_FINALIZATION_CONFIG_KEY = "pending_finalization"
+
 VercelItemType = Literal["flag", "experiment"]
 
 # Frameworks only expose an env var to client-side bundles if it carries their own prefix, so the
@@ -497,6 +500,8 @@ class VercelIntegration:
 
         if isinstance(billing_response, dict) and billing_response.get("finalization") == "pending":
             # Vercel waits up to 24 hours for the final invoice, and billing finalizes through the proxy once it's sent.
+            installation.config = {**installation.config, PENDING_FINALIZATION_CONFIG_KEY: True}
+            installation.save(update_fields=["config"])
             logger.info(
                 "Vercel installation pending final invoice",
                 installation_id=installation_id,
