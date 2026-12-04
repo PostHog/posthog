@@ -61,17 +61,16 @@ export function ReplayScannerSceneComponent(): JSX.Element {
     const { scanner, scannerLoading } = useValues(scannerLogic)
     const experimentScanners = useFeatureFlag('VISION_EXPERIMENT_SCANNER')
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
-    // The experiment it watches, not the type it is: the readout gates on the same thing, so any
-    // answer format carrying a scope has a readout to show.
-    const watchesAnExperiment = experimentScanners && !!scannerExperimentScope(scanner, scannerScopeEnabled())
+    // Not the exported `watchesAnExperiment`: the tab also needs the flag and the scope-aware read.
+    const showsVariantsTab = experimentScanners && !!scannerExperimentScope(scanner, scannerScopeEnabled())
     const loadedScannerId = scanner?.id ?? null
 
     // The scene logic can't see the scanner's type, so the page tells it which tab this scanner lands on.
     useEffect(() => {
         if (loadedScannerId) {
-            setDefaultTab(watchesAnExperiment ? ReplayScannerTab.Variants : ReplayScannerTab.Overview)
+            setDefaultTab(showsVariantsTab ? ReplayScannerTab.Variants : ReplayScannerTab.Overview)
         }
-    }, [loadedScannerId, watchesAnExperiment, setDefaultTab])
+    }, [loadedScannerId, showsVariantsTab, setDefaultTab])
 
     if (scannerLoading || !scanner) {
         return (
@@ -129,9 +128,7 @@ export function ReplayScannerSceneComponent(): JSX.Element {
             <LemonTabs
                 // Only an experiment scanner has a Variants tab, so a stale ?tab=variants falls back.
                 activeKey={
-                    activeTab === ReplayScannerTab.Variants && !watchesAnExperiment
-                        ? ReplayScannerTab.Overview
-                        : activeTab
+                    activeTab === ReplayScannerTab.Variants && !showsVariantsTab ? ReplayScannerTab.Overview : activeTab
                 }
                 onChange={setActiveTab}
                 data-attr="vision-scanner-tabs"
@@ -141,7 +138,7 @@ export function ReplayScannerSceneComponent(): JSX.Element {
                         label: 'Overview',
                         content: <ScannerOverview scannerId={scannerId} />,
                     },
-                    ...(watchesAnExperiment
+                    ...(showsVariantsTab
                         ? [
                               {
                                   key: ReplayScannerTab.Variants,

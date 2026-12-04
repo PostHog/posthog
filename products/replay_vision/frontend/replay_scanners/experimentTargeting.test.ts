@@ -352,6 +352,19 @@ describe('experimentTargeting', () => {
     })
 })
 
+describe('scannerExperimentScope', () => {
+    it('finds the experiment of a scoped scanner whose config was cleared', () => {
+        const migrated = {
+            scanner_type: 'experiment',
+            scanner_config: {},
+            scope: { kind: 'experiment', experiment_id: 7, variants: ['control', 'test'] },
+        } as unknown as ReplayScanner
+
+        expect(scannerExperimentScope(migrated, true)).toEqual({ experimentId: 7, variants: ['control', 'test'] })
+        expect(watchesAnExperiment(migrated)).toBe(true)
+    })
+})
+
 describe('scannerBalancesVariants', () => {
     const scoped = (balance?: boolean): ReplayScanner =>
         ({
@@ -382,5 +395,24 @@ describe('scannerBalancesVariants', () => {
         } as unknown as ReplayScanner
 
         expect(scannerBalancesVariants(legacy)).toBe(false)
+    })
+
+    it('reports no balancing for a single watched variant, as the sampler does', () => {
+        const oneArm = {
+            scanner_type: 'monitor',
+            scope: { kind: 'experiment', experiment_id: 7, variants: ['test'] },
+        } as unknown as ReplayScanner
+
+        expect(scannerBalancesVariants(oneArm)).toBe(false)
+    })
+
+    it('reads a scope written against the retired type, whose config no longer holds the setting', () => {
+        const migrated = {
+            scanner_type: 'experiment',
+            scanner_config: {},
+            scope: { kind: 'experiment', experiment_id: 7, variants: ['control', 'test'], balance: false },
+        } as unknown as ReplayScanner
+
+        expect(scannerBalancesVariants(migrated)).toBe(false)
     })
 })
