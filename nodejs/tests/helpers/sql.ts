@@ -5,7 +5,7 @@ import { defaultConfig } from '~/common/config/config'
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { UUIDT } from '~/common/utils/utils'
 
-import { CookielessServerHashMode, InternalPerson, ProjectId, RawOrganization, RawPerson, Team } from '../../src/types'
+import { CookielessServerHashMode, InternalPerson, ProjectId, RawOrganization, Team } from '../../src/types'
 import { assertRouterTargetsTestDatabase } from './database-guard'
 
 export const PERSON_COLUMNS = [
@@ -551,6 +551,13 @@ export const createOrganizationMembership = async (pg: PostgresRouter, organizat
         updated_at: new Date().toISOString(),
     })
     return membership.id
+}
+
+/** A person row as the persons tables return it. */
+export type RawPerson = Omit<InternalPerson, 'created_at' | 'version' | 'last_seen_at'> & {
+    created_at: string
+    version: string | null
+    last_seen_at: string | null
 }
 
 const toInternalPerson = (rawPerson: RawPerson): InternalPerson =>
