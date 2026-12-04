@@ -264,3 +264,17 @@ def test_lists_detected_warehouse_sources(team: Team) -> None:
     assert sorted(s.warehouse_source_type for s in all_sources) == ["Postgres", "Stripe"]
     assert len(recent_sources) == 2
     assert {s.warehouse_source_type: s.last_seen_at for s in recent_sources}["Stripe"] == START + timedelta(hours=2)
+
+
+@pytest.mark.django_db
+def test_detected_warehouse_sources_skip_a_source_another_in_the_same_workspace_supersedes(team: Team) -> None:
+    _scan(team, "s1", 0, ["Supabase", "Postgres"])
+
+    assert [s.warehouse_source_type for s in wizard_facade.list_detected_warehouse_sources(team.id)] == ["Supabase"]
+
+    _scan(team, "s2", 1, ["Postgres"], workspace=OTHER_WORKSPACE)
+
+    assert sorted(s.warehouse_source_type for s in wizard_facade.list_detected_warehouse_sources(team.id)) == [
+        "Postgres",
+        "Supabase",
+    ]

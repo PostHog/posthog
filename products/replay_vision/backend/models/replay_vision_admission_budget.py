@@ -2,9 +2,7 @@ from datetime import datetime
 from uuid import UUID
 
 from django.db import models
-from django.db.models import OuterRef, Subquery
-
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner
+from django.db.models import QuerySet
 
 
 class ReplayVisionAdmissionBudget(models.Model):
@@ -30,7 +28,7 @@ class ReplayVisionAdmissionBudget(models.Model):
         null=True,
         help_text="The scanner's or the organization's credit limit at the last refresh, null when none is set.",
     )
-    # Signed like the scanner column it copies, so a copy can never fail on a value that column accepts.
+    # Signed like the retired scanner column that migration 0168 copied from, so that backfill could not fail on a value the column held.
     credits_used = models.IntegerField(
         help_text="Credits counted against the limit at the last refresh: settled receipts plus in-flight reservations.",
     )
@@ -51,17 +49,6 @@ class ReplayVisionAdmissionBudget(models.Model):
                 name="rv_admission_budget_unique_org_row",
             ),
         ]
-
-
-def copy_scanner_admission_budget(scanner_id: UUID) -> None:
-    """Copy every column rather than the increment, so a row left stale by an older release is corrected by the next admission."""
-    scanner = ReplayScanner.all_origins.filter(pk=OuterRef("scanner_id"))
-    ReplayVisionAdmissionBudget.objects.filter(scanner_id=scanner_id).update(
-        period_start=Subquery(scanner.values("admission_budget_period_start")[:1]),
-        credits_used=Subquery(scanner.values("admission_budget_used")[:1]),
-        credits_since_refresh=Subquery(scanner.values("admission_credits_since_refresh")[:1]),
-        refreshed_at=Subquery(scanner.values("admission_budget_refreshed_at")[:1]),
-    )
 
 
 def write_scanner_admission_budget(
@@ -86,3 +73,11 @@ def write_scanner_admission_budget(
     # The caller's scanner row lock means no other refresh can create the row between this update and the insert.
     if not ReplayVisionAdmissionBudget.objects.filter(scanner_id=scanner_id).update(**values):
         ReplayVisionAdmissionBudget.objects.create(scanner_id=scanner_id, **values)
+
+
+def org_admission_budget_row(organization_id: UUID) -> QuerySet[ReplayVisionAdmissionBudget]:
+    """The organization's own budget row, which shares the table with its scanners' rows.
+
+    Filter on `organization_id` through this, because a bare filter also matches and overwrites the scanner rows.
+    """
+    return ReplayVisionAdmissionBudget.objects.filter(organization_id=organization_id, scanner__isnull=True)

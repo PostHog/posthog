@@ -32,7 +32,7 @@ export function ChartSampleData<Options>({
             </Tooltip>
             <div className="ChartSampleData__faded" aria-hidden="true">
                 <Suspense fallback={<Loading options={options} />}>
-                    <viz.Component frames={SAMPLE_FRAMES} options={options} />
+                    <viz.Component frames={viz.sampleFrames ?? SAMPLE_FRAMES} options={options} />
                 </Suspense>
             </div>
         </div>

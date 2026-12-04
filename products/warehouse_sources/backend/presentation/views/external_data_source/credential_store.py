@@ -33,6 +33,9 @@ from products.warehouse_sources.backend.presentation.views.external_data_source.
 from . import base
 from .setup_errors import SourceSetupErrorCode, setup_error_response
 
+# pinned: the connect page reads this value of its return_to query parameter.
+CONNECT_RETURN_TO_INDEX = "index"
+
 
 class SourceConnectLinkSerializer(serializers.Serializer):
     source_type = serializers.CharField(help_text="The source type the link is for.")
@@ -48,6 +51,13 @@ class SourceConnectLinkSerializer(serializers.Serializer):
         help_text=(
             "Full URL to share with the user. It opens the source's connection form in PostHog — "
             "credentials never pass through the agent or the chat."
+        )
+    )
+    index_url = serializers.CharField(
+        help_text=(
+            "URL of the project's connect page without a source picked. It lists the sources PostHog found in "
+            "the project's code and lets the user connect several in a row. Share it instead of one connect_url "
+            "per source when the user has several to connect."
         )
     )
     instructions = serializers.CharField(help_text="Next steps for the agent to relay to the user.")
@@ -381,6 +391,17 @@ class ExternalDataSourceCredentialStoreMixin(base.ExternalDataSourceViewSetBase)
                     "from the vendor, so the user only enters the secret."
                 ),
             ),
+            OpenApiParameter(
+                name="return_to",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                enum=[CONNECT_RETURN_TO_INDEX],
+                description=(
+                    "Optional. 'index' makes the connect page create the source when the user saves, then return "
+                    "them to index_url. Can't be combined with migration_item_id."
+                ),
+            ),
         ],
         responses=SourceConnectLinkSerializer,
     )
@@ -416,10 +437,9 @@ class ExternalDataSourceCredentialStoreMixin(base.ExternalDataSourceViewSetBase)
         )
 
         # utm_source names the surface that made the link, so the connect page can attribute its funnel to it.
-        connect_url = (
-            f"{settings.SITE_URL}/project/{self.team_id}/data-warehouse/connect?kind={quote(str(source_type))}"
-            f"&utm_source={get_event_source(request).value}"
-        )
+        connect_page = f"{settings.SITE_URL}/project/{self.team_id}/data-warehouse/connect"
+        link_source = f"utm_source={get_event_source(request).value}"
+        connect_url = f"{connect_page}/{quote(str(source_type), safe='')}?{link_source}"
         create_step = 'call data-warehouse-source-setup with {"credential_id": <id>} in the payload'
         reconnect_step = (
             " To reconnect or rotate the credentials of an existing source instead, call "
@@ -432,6 +452,12 @@ class ExternalDataSourceCredentialStoreMixin(base.ExternalDataSourceViewSetBase)
             return Response(
                 status=status.HTTP_400_BAD_REQUEST,
                 data={"message": "Importing from Fivetran is not available to this project."},
+            )
+        return_to_index = request.query_params.get("return_to") == CONNECT_RETURN_TO_INDEX
+        if return_to_index and migration_item_id:
+            return Response(
+                status=status.HTTP_400_BAD_REQUEST,
+                data={"message": "return_to can't be combined with migration_item_id."},
             )
         if migration_item_id:
             try:
@@ -452,6 +478,7 @@ class ExternalDataSourceCredentialStoreMixin(base.ExternalDataSourceViewSetBase)
             "source_type": source_type,
             "auth_method": "oauth" if oauth_field else "credentials",
             "connect_url": connect_url,
+            "index_url": f"{connect_page}?{link_source}",
             "instructions": (
                 f"Share this link with the user. They {action_phrase} directly in PostHog — never ask them to "
                 "paste credentials or tokens into the chat. The page only stores the connection details; it does "
@@ -462,4 +489,11 @@ class ExternalDataSourceCredentialStoreMixin(base.ExternalDataSourceViewSetBase)
                 "who entered them — so the page must be filled by the same user this session authenticates as."
             ),
         }
+        if return_to_index:
+            data["connect_url"] += f"&return_to={CONNECT_RETURN_TO_INDEX}"
+            data["instructions"] = (
+                f"Share this link with the user. They {action_phrase} directly in PostHog, and never paste "
+                "credentials or tokens into the chat. The page creates the source when they save, then returns "
+                "them to index_url."
+            )
         return Response(status=status.HTTP_200_OK, data=SourceConnectLinkSerializer(data).data)

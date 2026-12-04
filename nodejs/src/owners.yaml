@@ -55,6 +55,7 @@ rules:
           - '/common/utils/geoip.test.*'
           - '/common/utils/posthog.test.*'
           - '/common/utils/event-ingestion-restrictions/*.test.*'
+          - '/servers/analytics-ingestion.*'
       owners: team-ingestion
     - match:
           - '/schema-check/*.test.*'
@@ -65,6 +66,7 @@ rules:
     - match:
           - '/common/services/internal-capture*.test.*'
           - '/common/utils/connection-rate-limiter.test.*'
+          - '/common/utils/scrub-url-for-logs.test.*'
           - '/common/utils/seal-intrinsics.test.*'
           - '/messaging/push-subscriptions/*.test.*'
       owners: team-workflows

@@ -61,6 +61,23 @@ describe('describeChanges', () => {
             ]),
             expected: ['Moved "Failures" to another tab or section'],
         },
+        {
+            name: 'a tile given its own color theme',
+            after: board([
+                {
+                    ...(BASE.tabs[0] as Dashboard['tabs'][number]),
+                    tiles: [
+                        {
+                            ...note('a', 'Signups'),
+                            panel: { ...note('a', 'Signups').panel, appearance: { colorTheme: 'ocean' } },
+                        },
+                        section('s', [note('b', 'Failures')]),
+                    ],
+                },
+                BASE.tabs[1],
+            ]),
+            expected: ['Changed the color theme of "Signups"'],
+        },
     ])('describes $name', ({ after, expected }) => {
         expect(describeChanges(BASE, after)).toEqual(expected)
     })

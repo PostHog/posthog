@@ -34,6 +34,8 @@ from products.error_tracking.backend.logic.issue_tags.enabled import (
     enabled_issue_tag_definitions,
     readable_issue_tag_keys,
 )
+from products.error_tracking.backend.logic.issue_tags.flag import ISSUE_TAGS_FLAG
+from products.error_tracking.backend.logic.issue_tags.registry import IssueTagDefinition, JevTaggerConfig
 from products.error_tracking.backend.logic.issue_tags.runner import IssueTaggingSkipReason, TaggerRun, run_issue_taggers
 from products.error_tracking.backend.logic.issue_tags.sync import sync_issue_tag_to_clickhouse
 from products.error_tracking.backend.logic.issue_tags.taggers.rule import RuleTagger
@@ -77,6 +79,15 @@ BIG_UNHANDLED_ORDER_WITH_TRACE: dict[str, object] = {
         }
     ],
 }
+
+JEV_TAG = IssueTagDefinition(
+    key="cause_in_trace",
+    label="Cause in trace",
+    description="",
+    question_version=1,
+    enabled_flag=ISSUE_TAGS_FLAG,
+    taggers=(JevTaggerConfig(instructions="Is the cause in the trace?", yes_at=0.7, no_at=0.3),),
+)
 
 
 def _program(source: str) -> list[Any]:
@@ -136,6 +147,7 @@ class _IssueTagRuleTest(BaseTest):
         )
 
 
+@patch.object(registry, "ISSUE_TAG_DEFINITIONS", (JEV_TAG,))
 @patch.object(team_flags, "feature_enabled_or_false", new=lambda *args, **kwargs: True)
 class TestIssueTagRules(_IssueTagRuleTest):
     @parameterized.expand(
@@ -379,16 +391,28 @@ class TestIssueTagRules(_IssueTagRuleTest):
 class TestIssueTagRowsInHogQL(ClickhouseTestMixin, _IssueTagRuleTest):
     @parameterized.expand(
         [
-            ("restricted_member", True, True, {"code_tag", "unhandled"}),
-            ("member_without_restrictions", False, True, {"code_tag", "big_order", "unhandled", "deleted_rule"}),
-            ("issue_tags_off", True, False, {"code_tag"}),
+            ("restricted_member", (JEV_TAG,), True, True, {"code_tag", "unhandled"}),
+            (
+                "member_without_restrictions",
+                (JEV_TAG,),
+                False,
+                True,
+                {"code_tag", "big_order", "unhandled", "deleted_rule"},
+            ),
+            ("issue_tags_off", (JEV_TAG,), True, False, {"code_tag"}),
+            ("issue_tags_off_without_a_code_tag", (), True, False, set()),
         ]
     )
     def test_hides_the_rows_of_a_rule_from_a_member_who_may_not_read_its_property(
-        self, _name: str, restricted: bool, issue_tags_on: bool, expected: set[str]
+        self,
+        _name: str,
+        code_tags: tuple[IssueTagDefinition, ...],
+        restricted: bool,
+        issue_tags_on: bool,
+        expected: set[str],
     ) -> None:
         keys = {
-            "code_tag": registry.ISSUE_TAG_DEFINITIONS[0].key,
+            "code_tag": JEV_TAG.key,
             "big_order": self.big_order.key,
             "unhandled": self.unhandled.key,
             "deleted_rule": f"rule_{uuid4().hex}",
@@ -405,7 +429,10 @@ class TestIssueTagRowsInHogQL(ClickhouseTestMixin, _IssueTagRuleTest):
             else User.objects.create_and_join(self.organization, "other@example.com", "password")
         )
 
-        with patch.object(team_flags, "feature_enabled_or_false", return_value=issue_tags_on):
+        with (
+            patch.object(registry, "ISSUE_TAG_DEFINITIONS", code_tags),
+            patch.object(team_flags, "feature_enabled_or_false", return_value=issue_tags_on),
+        ):
             response = execute_hogql_query(
                 "SELECT key FROM posthog.raw_error_tracking_issue_tags", self.team, user=member
             )

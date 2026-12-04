@@ -9,8 +9,10 @@ import type { SavedFilter } from '../../dashboard/document/dashboardTypes'
 import type { FilterDefinition } from '../filterDefinition'
 import { activeFirst, clearedValue, filterValue } from '../filtersContext'
 import { findFilterKind } from '../filterSpec'
+import { type FilterPreset, isPresetFilter } from '../presets/filterPresets'
 import { AddFilterMenu } from './AddFilterMenu'
 import { FilterPill } from './FilterPill'
+import { FilterPresetMenu } from './FilterPresetMenu'
 
 export type FilterBarProps = {
     filters: SavedFilter[]
@@ -26,6 +28,8 @@ export type FilterBarProps = {
     canChangeLocked?: boolean
     /** Opens where locks are changed. Left out, the bar has no lock button. */
     onLockClick?: () => void
+    /** Named sets of values a viewer applies in one pick. Left out, the bar has no presets menu. */
+    presets?: FilterPreset[]
 }
 
 /**
@@ -43,6 +47,7 @@ export function FilterBar({
     onPlace,
     canChangeLocked,
     onLockClick,
+    presets,
 }: FilterBarProps): JSX.Element | null {
     const [open, setOpen] = useState(false)
     const [variablesOpen, setVariablesOpen] = useState(false)
@@ -107,13 +112,17 @@ export function FilterBar({
             value={filterValue(values, filter.id)}
             onChange={(value) => onValueChange(filter.id, value)}
             // A pinned filter, such as the time range, always shows, so it has nothing to remove.
-            onRemove={onRemove && (isSplit(filter) || !isRowed(filter)) ? () => onRemove(filter.id) : undefined}
+            onRemove={
+                onRemove && !isPresetFilter(filter.id) && (isSplit(filter) || !isRowed(filter))
+                    ? () => onRemove(filter.id)
+                    : undefined
+            }
             placement={
-                onPlace && !isRowed(filter)
+                onPlace && !isRowed(filter) && !isPresetFilter(filter.id)
                     ? { pinned: isOnBar(filter), onChange: (next) => onPlace(filter.id, next ? 'bar' : 'menu') }
                     : undefined
             }
-            onUpdate={onUpdate && ((change) => onUpdate(filter.id, change))}
+            onUpdate={onUpdate && !isPresetFilter(filter.id) ? (change) => onUpdate(filter.id, change) : undefined}
             others={filters.filter((other) => other.id !== filter.id)}
             canChangeLocked={canChangeLocked}
             defaultOpen={filter.id === pendingId && !pendingHasValue}
@@ -133,7 +142,8 @@ export function FilterBar({
     )
     const addMenu = (
         <AddFilterMenu
-            filters={filters}
+            // A preset's filter isn't on the board, so an editor can still add one on its field.
+            filters={filters.filter((filter) => !isPresetFilter(filter.id))}
             kinds={kinds}
             onAdd={
                 onAdd &&
@@ -153,6 +163,16 @@ export function FilterBar({
         />
     )
 
+    const presetMenu = presets && presets.length > 0 && (
+        <FilterPresetMenu
+            presets={presets}
+            filters={filters}
+            kinds={kinds}
+            values={values}
+            onValueChange={onValueChange}
+            canChangeLocked={canChangeLocked}
+        />
+    )
     const splitButtons = splitOptions.map((option) => (
         <Button
             key={option.label}
@@ -197,6 +217,7 @@ export function FilterBar({
                 {variablePills}
                 {pending && pill(pending)}
                 {addMenu}
+                {presetMenu}
             </div>
         )
     }
@@ -243,6 +264,7 @@ export function FilterBar({
                 </PopoverContent>
             </Popover>
             {pending && pill(pending)}
+            {presetMenu}
         </div>
     )
 }

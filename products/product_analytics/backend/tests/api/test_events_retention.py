@@ -114,6 +114,7 @@ class TestEventsRetentionAPI(APIBaseTest):
                 date(2026, 10, 3),
             ),
             ("overdue_pass", 24, 24, None, ("2026-10-03", "2024-10-01", "2026-09-03"), date(2026, 9, 3)),
+            ("set_period_on_an_exempt_team", None, 24, 12, (None, None, None), date(2026, 11, 3), True),
         ]
     )
     @time_machine.travel("2026-09-22T20:00:00Z", tick=False)
@@ -125,6 +126,7 @@ class TestEventsRetentionAPI(APIBaseTest):
         setting_months: int | None,
         expected: tuple[str | None, str | None, str | None],
         pass_on: date = date(2026, 11, 3),
+        exempt: bool = False,
     ) -> None:
         self.team.event_retention_months = plan_months
         self.team.save()
@@ -133,7 +135,8 @@ class TestEventsRetentionAPI(APIBaseTest):
         if stored_months is not None:
             TeamEventsPlanDeletion.objects.create(team=self.team, months=stored_months, next_deletion_on=pass_on)
 
-        response = self.client.get(self.url())
+        with override_settings(EVENTS_DELETION_EXEMPT_TEAM_IDS=[self.team.id] if exempt else []):
+            response = self.client.get(self.url())
 
         assert response.status_code == status.HTTP_200_OK
         body = response.json()

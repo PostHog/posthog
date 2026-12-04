@@ -25,14 +25,9 @@ from products.session_replay.backend.temporal.rasterize_recording import (
     RASTERIZE_RECORDING_ACTIVITIES,
     RASTERIZE_RECORDING_WORKFLOWS,
 )
-from products.session_replay.backend.temporal.replay_count_metrics import (
-    REPLAY_COUNT_METRICS_ACTIVITIES,
-    REPLAY_COUNT_METRICS_WORKFLOWS,
-)
 from products.session_replay.backend.temporal.schedules import (
     create_count_all_playlists_schedule,
     create_enforce_max_replay_retention_schedule,
-    create_replay_count_metrics_schedule,
 )
 
 TEMPORAL = TemporalRegistration(
@@ -62,11 +57,6 @@ TEMPORAL = TemporalRegistration(
             workflows=tuple(RASTERIZE_RECORDING_WORKFLOWS),
             activities=tuple(RASTERIZE_RECORDING_ACTIVITIES),
         ),
-        QueueBinding(
-            queue_setting="SESSION_REPLAY_TASK_QUEUE",
-            workflows=tuple(REPLAY_COUNT_METRICS_WORKFLOWS),
-            activities=tuple(REPLAY_COUNT_METRICS_ACTIVITIES),
-        ),
     ),
     interceptors=(DeleteRecordingsMetricsInterceptor,),
     histograms=(
@@ -77,6 +67,5 @@ TEMPORAL = TemporalRegistration(
     schedules=(
         create_count_all_playlists_schedule,
         create_enforce_max_replay_retention_schedule,
-        create_replay_count_metrics_schedule,
     ),
 )

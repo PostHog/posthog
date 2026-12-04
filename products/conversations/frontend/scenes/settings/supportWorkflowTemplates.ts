@@ -1,3 +1,6 @@
+import { FEATURE_FLAGS, type FeatureFlagKey } from 'lib/constants'
+import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
+
 export interface WorkflowTemplate {
     title: string
     description: string
@@ -5,6 +8,8 @@ export interface WorkflowTemplate {
     triggers: string[]
     // Id of the global workflow template in products/workflows/backend/templates
     templateId: string
+    // The flag that gates a step this template uses. The workflows API hides the template without it.
+    featureFlag?: FeatureFlagKey
 }
 
 export interface WorkflowTemplateGroup {
@@ -37,6 +42,14 @@ export const SUPPORT_WORKFLOW_TEMPLATE_GROUPS: WorkflowTemplateGroup[] = [
                     'An AI agent investigates each new ticket, tags and prioritizes it, and saves its findings and a suggested reply as a private note.',
                 triggers: ['$conversation_ticket_created'],
                 templateId: '01a12fb6-3cfe-0000-5d45-25a5b3a944e0',
+            },
+            {
+                title: 'New ticket → tag spam',
+                description:
+                    "An AI model reads each new ticket's first message and adds a 'spam' tag when it looks like spam, so you can filter those tickets out.",
+                triggers: ['$conversation_ticket_created'],
+                templateId: 'c00570d3-8f98-422f-89ea-430dcd2a499e',
+                featureFlag: FEATURE_FLAGS.WORKFLOW_CLASSIFY_ACTION,
             },
             {
                 title: 'New ticket → acknowledge',
@@ -176,3 +189,10 @@ export const SUPPORT_WORKFLOW_TEMPLATE_GROUPS: WorkflowTemplateGroup[] = [
         ],
     },
 ]
+
+export function visibleSupportWorkflowTemplateGroups(featureFlags: FeatureFlagsSet): WorkflowTemplateGroup[] {
+    return SUPPORT_WORKFLOW_TEMPLATE_GROUPS.map((group) => ({
+        ...group,
+        templates: group.templates.filter((template) => !template.featureFlag || !!featureFlags[template.featureFlag]),
+    })).filter((group) => group.templates.length > 0)
+}

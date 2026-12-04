@@ -4,7 +4,7 @@ import { BarChart, TimeSeriesBarChart, type TimeSeriesBarChartConfig } from '@po
 
 import type { DataFrame } from '../../../../query/queryTypes'
 import { categoriesFromFrames, largestFirst } from '../../data/frameShapes'
-import { useTimeSeriesChart } from '../../data/useTimeSeriesChart'
+import { useSharedCategoryColors, useTimeSeriesChart } from '../../data/useTimeSeriesChart'
 import type { BarOptions } from './barSpec'
 
 export function BarViz({ frames, options }: { frames: DataFrame[]; options: BarOptions }): JSX.Element {
@@ -48,5 +48,6 @@ function HorizontalBars({ frames }: { frames: DataFrame[] }): JSX.Element {
             })),
         }
     }, [frames])
-    return <BarChart series={series} labels={labels} config={HORIZONTAL_CONFIG} />
+    const colored = useSharedCategoryColors(series)
+    return <BarChart series={colored} labels={labels} config={HORIZONTAL_CONFIG} />
 }

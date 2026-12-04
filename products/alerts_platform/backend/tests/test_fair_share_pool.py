@@ -7,6 +7,7 @@ from unittest.mock import patch
 from django.test import SimpleTestCase
 
 from parameterized import parameterized
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from posthog import redis
 from posthog.test.waiting import wait_until
@@ -34,7 +35,11 @@ def _pool(limit: int, lease_seconds: float = 60) -> FairSharePool:
 def _clear_pool() -> None:
     pool = _pool(limit=1)
     redis.get_client().delete(
-        pool.inflight_key, pool.teams_key, pool.wanting_key, *(pool.wake_key(team) for team in (TEAM_A, TEAM_B, TEAM_C))
+        pool.inflight_key,
+        pool.teams_key,
+        pool.wanting_key,
+        pool.dropped_key,
+        *(pool.wake_key(team) for team in (TEAM_A, TEAM_B, TEAM_C)),
     )
 
 
@@ -90,6 +95,37 @@ class TestFairSharePool(SimpleTestCase):
         assert take_token(_pool(limit=1, lease_seconds=-1), TEAM_A) is not None
 
         assert take_token(_pool(limit=1), TEAM_B) is not None
+
+    @parameterized.expand([("reply_after_the_timeout", True), ("take_after_the_drop", False)])
+    def test_a_take_that_times_out_never_holds_a_token(self, _name: str, take_runs_before_the_drop: bool) -> None:
+        pool = _pool(limit=1)
+        real = redis.get_client()
+        abandoned: list[tuple[object, ...]] = []
+
+        class TimesOut:
+            def eval(self, script: str, *args: object) -> object:
+                if script != fair_share_pool._TAKE_SCRIPT:
+                    return real.eval(script, *args)
+                if take_runs_before_the_drop:
+                    real.eval(script, *args)
+                else:
+                    abandoned.append(args)
+                raise RedisTimeoutError("the client gave up on the take")
+
+        with patch.object(fair_share_pool, "_client", TimesOut):
+            with self.assertRaises(RedisTimeoutError):
+                take_token(pool, TEAM_A)
+            # The drop runs on its own thread, and it leaves Redis with no token and no record of one.
+            wait_until(
+                lambda: (
+                    real.zcard(pool.inflight_key) + real.zcard(pool.dropped_key)
+                    == (0 if take_runs_before_the_drop else 1)
+                )
+            )
+        for args in abandoned:
+            assert real.eval(fair_share_pool._TAKE_SCRIPT, *args) == 0
+
+        assert take_token(pool, TEAM_B) is not None
 
     def test_releasing_a_lapsed_token_leaves_its_team_count_alone(self) -> None:
         pool = _pool(limit=2)

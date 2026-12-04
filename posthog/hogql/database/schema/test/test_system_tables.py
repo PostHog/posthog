@@ -3,6 +3,7 @@ import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import time_machine
 from posthog.test.base import BaseTest, NonAtomicBaseTest
@@ -94,6 +95,7 @@ from products.customer_analytics.backend.facade.testing import (
     create_feature_request_product_area_link,
     create_meeting,
 )
+from products.dashboards.backend.facade import api as dashboards_api
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery
@@ -200,6 +202,9 @@ TEAM_ID_FILTER_PATTERNS: dict[str, str | tuple[str, ...]] = {
         "system___platform_insight_alerts.team_id",
     ),
     "ingestion_warnings": "ingestion_warnings.team_id",  # ClickHouse-native table, no system__ prefix
+    # Usage rows read from ClickHouse's app_metrics2, which carries the guard
+    "event_definition_usage": "app_metrics2.team_id",
+    "property_definition_usage": "app_metrics2.team_id",
     "teams": "system__teams.id",  # team_id is aliased to id column
     # Junction tables without team_id; isolation is enforced via an account_id IN system.accounts predicate
     "_account_resource_notebooks": "system__accounts.team_id",
@@ -293,6 +298,9 @@ class TestSystemTablesTeamScoping(BaseTest):
             # ClickHouse-backed check history of the platform's insight alerts; covered by TestSystemAlertTablesReadPlatform.
             "alert_checks",
             "_platform_insight_alert_events",
+            # ClickHouse-backed usage rows of the definitions; covered by test_definition_usage.py.
+            "event_definition_usage",
+            "property_definition_usage",
         }
 
         untested = all_tables - tested_tables - excluded_tables
@@ -552,6 +560,17 @@ def _create_cohort_calculation_history(team: Team, label: str) -> CohortCalculat
 
 def _create_dashboard(team: Team, label: str) -> Dashboard:
     return Dashboard.objects.create(team=team, name=f"dashboard_{label}")
+
+
+def _create_dashboard_v2_board(team: Team, label: str) -> str:
+    user = User.objects.create(email=f"board_{label}@example.com")
+    spec: dict[str, Any] = {
+        "version": 2,
+        "title": f"board_{label}",
+        "tabs": [{"id": "main", "title": "Main", "tiles": []}],
+    }
+    with team_scope(team.pk):
+        return str(dashboards_api.create_board(team.pk, user.pk, spec).id)
 
 
 def _create_dashboard_tile(team: Team, label: str) -> DashboardTile:
@@ -934,13 +953,13 @@ def _create_notebook(team: Team, label: str) -> Notebook:
 
 
 def _create_session_recording(team: Team, label: str):
-    from posthog.models import SessionRecording
+    from products.session_replay.backend.models import SessionRecording
 
     return SessionRecording.objects.create(team=team, session_id=f"session_{label}")
 
 
 def _create_session_recording_playlist(team: Team, label: str):
-    from posthog.models import SessionRecordingPlaylist
+    from products.session_replay.backend.models import SessionRecordingPlaylist
 
     return SessionRecordingPlaylist.objects.create(team=team, name=f"playlist_{label}", type="collection")
 
@@ -1368,6 +1387,7 @@ SYSTEM_TABLE_FACTORIES = [
     ("survey_response_archives", _create_survey_response_archive),
     ("surveys", _create_survey),
     ("_task_public_channels", _create_public_task_channel),
+    ("_dashboard_v2_boards", _create_dashboard_v2_board),
     ("_task_public_slack_tasks", _create_public_slack_task),
     ("tags", _create_tag),
     ("task_artifacts", _create_task_artifact),

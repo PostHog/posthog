@@ -28,6 +28,12 @@ class UsageSnapshot(TeamScopedRootMixin, UUIDModel):
         max_length=64, blank=True, default="", help_text="Model that judged adjusted runs in this scan."
     )
     payload = models.JSONField(default=dict, blank=True, help_text="The scan result, one key per section.")
+    # Outside the payload, so a read of the list does not load and decode the whole scan result.
+    suggested_metrics = models.JSONField(
+        null=True,
+        blank=True,
+        help_text="The top rows of the Suggested list, ranked, as a list of SuggestedMetric. Null until the scan writes them.",
+    )
     computed_at = models.DateTimeField(null=True, blank=True, help_text="When the scan finished.")
     created_at = models.DateTimeField(auto_now_add=True)
 

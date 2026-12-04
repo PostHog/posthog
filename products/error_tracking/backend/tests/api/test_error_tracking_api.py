@@ -906,6 +906,8 @@ class TestErrorTracking(APIBaseTest):
     def test_issue_merge(self):
         issue_one = self.create_issue(fingerprints=["fingerprint_one"])
         issue_two = self.create_issue(fingerprints=["fingerprint_two"])
+        ErrorTrackingIssue.objects.filter(pk=issue_one.pk).update(last_received_at=EARLIER)
+        ErrorTrackingIssue.objects.filter(pk=issue_two.pk).update(last_received_at=NOW)
 
         assert ErrorTrackingIssue.objects.count() == 2
 
@@ -918,11 +920,14 @@ class TestErrorTracking(APIBaseTest):
         assert ErrorTrackingIssueFingerprintV2.objects.filter(fingerprint="fingerprint_one", version=0).exists()
         assert ErrorTrackingIssueFingerprintV2.objects.filter(fingerprint="fingerprint_two", version=1).exists()
         assert ErrorTrackingIssue.objects.count() == 1
+        issue_one.refresh_from_db()
+        assert issue_one.last_received_at == NOW
 
     def test_issue_merge_drops_stale_source_and_merges_the_rest(self):
         target = self.create_issue(fingerprints=["fingerprint_target"])
         live_source = self.create_issue(fingerprints=["fingerprint_live"])
         stale_source = self.create_issue(fingerprints=["fingerprint_stale"])
+        ErrorTrackingIssue.objects.filter(pk=target.pk).update(last_received_at=NOW)
         ErrorTrackingIssue.objects.filter(id=stale_source.id).delete()
 
         response = self.client.post(
@@ -934,6 +939,8 @@ class TestErrorTracking(APIBaseTest):
         assert response.status_code == 200
         assert not ErrorTrackingIssue.objects.filter(id=live_source.id).exists()
         assert ErrorTrackingIssueFingerprintV2.objects.get(fingerprint="fingerprint_live").issue_id == target.id
+        target.refresh_from_db()
+        assert target.last_received_at == NOW
 
     def test_issue_merge_returns_not_found_when_target_issue_is_stale(self):
         target = self.create_issue(fingerprints=["fingerprint_target"])

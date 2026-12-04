@@ -80,6 +80,35 @@ describe('PersonhogIdentityOperations', () => {
         expect(result.survivor?.id).toBe('7')
     })
 
+    it.each([
+        ["identity's own record, which has no property bytes, as a person without properties", '', undefined],
+        ['a document with no properties as a person with none', '{}', {}],
+    ])('decodes %s', async (_case, propertyBytes, expected) => {
+        const ops = makeOps({
+            mergePersons: jest.fn((req: MergePersonsRequest) => ({
+                opId: req.opId,
+                survivor: { id: 7n, uuid: 'survivor-uuid', properties: new TextEncoder().encode(propertyBytes) },
+                results: [],
+            })),
+        })
+
+        const { survivor } = await ops.mergePersons({
+            teamId: 1,
+            targetDistinctId: 'd1',
+            sources: [{ distinctId: 'anon-1', eventUuid: 'source-event-uuid' }],
+            eventSet: {},
+            eventSetOnce: {},
+            opId: 'op-id',
+            allowIdentifiedSources: false,
+            moveLimit: 0,
+            createdAtMs: 3_600_000,
+            creatorEventUuid: 'event-uuid',
+        })
+
+        expect(survivor).toMatchObject({ id: '7' })
+        expect((survivor as { properties?: unknown }).properties).toEqual(expected)
+    })
+
     it('a merge call carries its own deadline instead of the transport default', async () => {
         // The saga is a multi-step drive bounded server-side at
         // lifecycle_execute_timeout_secs; the transport default is sized

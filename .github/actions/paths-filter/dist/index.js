@@ -43950,11 +43950,17 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.isEcrRepositoryPath = isEcrRepositoryPath;
 exports.loadPolicy = loadPolicy;
 exports.projectLegacyFilters = projectLegacyFilters;
 const yaml = __importStar(__nccwpck_require__(4281));
 const filter_1 = __nccwpck_require__(9037);
 const file_1 = __nccwpck_require__(3765);
+function isEcrRepositoryPath(value) {
+    return (typeof value === 'string' &&
+        value.length >= 2 && value.length <= 256 &&
+        /^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*\/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$/.test(value));
+}
 function object(value, location) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
         throw new Error(`${location}: expected a mapping`);
@@ -44033,6 +44039,8 @@ function loadPolicy(text) {
     validatedMatcherYaml(filters);
     const images = Object.create(null);
     for (const [image, value] of Object.entries(object(root.images, 'images'))) {
+        if (!isEcrRepositoryPath(image))
+            throw new Error(`images.${image}: invalid ECR repository path`);
         const definition = object(value, `images.${image}`);
         shape(definition, ['channels'], [], `images.${image}`);
         const channels = Object.create(null);
@@ -44042,9 +44050,7 @@ function loadPolicy(text) {
                 throw new Error(`${location}: invalid channel key`);
             const channel = object(channelValue, location);
             shape(channel, ['repository', 'filter'], ['bootstrapPolicyDigest'], location);
-            if (typeof channel.repository !== 'string' ||
-                channel.repository.length < 2 || channel.repository.length > 256 ||
-                !/^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*\/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$/.test(channel.repository))
+            if (!isEcrRepositoryPath(channel.repository))
                 throw new Error(`${location}.repository: invalid ECR repository path`);
             if (typeof channel.filter !== 'string' || !Object.prototype.hasOwnProperty.call(filters, channel.filter)) {
                 throw new Error(`${location}.filter: unknown filter`);
@@ -44063,10 +44069,15 @@ function loadPolicy(text) {
 function projectLegacyFilters(policy, inlineYaml) {
     const inline = object(yaml.load(inlineYaml), 'legacy filters');
     const merged = Object.assign(Object.create(null), inline);
+    const seen = new Set(Object.entries(inline)
+        .filter(([, value]) => value !== null)
+        .map(([name]) => name.toLowerCase()));
     for (const name of Object.keys(policy.filters)) {
-        if (Object.prototype.hasOwnProperty.call(inline, name) && inline[name] !== null) {
+        const key = name.toLowerCase();
+        if (seen.has(key)) {
             throw new Error(`legacy filters.${name}: duplicate policy`);
         }
+        seen.add(key);
         merged[name] = policy.filters[name];
     }
     if (Object.values(merged).some(value => value === null))
