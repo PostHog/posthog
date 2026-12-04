@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any, Optional
 
 import pytest
@@ -6,12 +8,24 @@ from unittest import mock
 from parameterized import parameterized
 from requests import Request
 
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.testing import (
+    DriveResult,
+    ScriptedResponse,
+    SourceDriver,
+    route,
+)
+from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.salesforce import (
+    SalesforceSourceConfig,
+)
+from products.warehouse_sources.backend.temporal.data_imports.sources.salesforce import auth
 from products.warehouse_sources.backend.temporal.data_imports.sources.salesforce.salesforce import (
     SalesforceEndpointPaginator,
     SalesforceResumeConfig,
     get_resource,
     salesforce_source,
 )
+from products.warehouse_sources.backend.temporal.data_imports.sources.salesforce.source import SalesforceSource
+from products.warehouse_sources.backend.types import IncrementalFieldType
 
 INSTANCE_URL = "https://example.my.salesforce.com"
 QUERY_PATH = "/services/data/v61.0/query"
@@ -287,3 +301,94 @@ class TestSalesforceApiVersionDispatch:
 
         config = mock_rest.call_args[0][0]
         assert config["resources"][0]["endpoint"]["path"] == f"/services/data/{api_version}/query"
+
+
+class TestDiscoveredSalesforceSync:
+    @parameterized.expand(
+        [
+            ("standard_full_refresh", "BusinessHours", None),
+            ("custom_last_modified", "FieldNote__c", "LastModifiedDate"),
+        ]
+    )
+    def test_walks_pages_and_resumes_with_the_same_query(
+        self, _case: str, object_name: str, incremental_field: str | None
+    ) -> None:
+        source = SalesforceSource()
+        driver = SourceDriver(source, SalesforceSourceConfig(salesforce_integration_id=27))
+        integration = SimpleNamespace(
+            kind="salesforce",
+            access_token="stale-token",
+            refresh_token="fake-refresh-token",
+            config={"instance_url": INSTANCE_URL},
+        )
+        watermark = datetime(2024, 1, 1, tzinfo=UTC)
+        fields = [{"name": "Id", "type": "id", "filterable": True, "sortable": True}]
+        if incremental_field:
+            fields.append({"name": incremental_field, "type": "datetime", "filterable": True, "sortable": True})
+        describe_path = f"/services/data/v61.0/sobjects/{object_name}/describe"
+        describe = ScriptedResponse(json={"name": object_name, "queryable": True, "fields": fields})
+        token = ScriptedResponse(json={"access_token": "fresh-token"})
+        rows = [{"Id": f"a00{index:015d}", "attributes": {"type": object_name}} for index in range(400)]
+        if incremental_field:
+            for row in rows:
+                row[incremental_field] = "2024-01-02T00:00:00.000+0000"
+
+        first = ScriptedResponse(json={"done": True, "records": rows[:200]})
+        second = ScriptedResponse(json={"done": True, "records": rows[200:]})
+        terminal = ScriptedResponse(json={"done": True, "records": []})
+
+        def run(pages: list[ScriptedResponse], checkpoint: SalesforceResumeConfig | None = None) -> DriveResult:
+            return driver.run(
+                object_name,
+                route(
+                    {
+                        "/services/oauth2/token": [token] * 3,
+                        describe_path: [describe],
+                        QUERY_PATH: pages,
+                    }
+                ),
+                api_version="v61.0",
+                incremental_field=incremental_field,
+                incremental_field_type=IncrementalFieldType.DateTime if incremental_field else None,
+                db_incremental_field_last_value=watermark if incremental_field else None,
+                resume_state=checkpoint,
+            )
+
+        with (
+            mock.patch.object(source, "get_oauth_integration", return_value=integration),
+            mock.patch.object(
+                auth,
+                "_salesforce_app_credentials",
+                return_value={"client_id": "fake-id", "client_secret": "fake-secret"},
+            ),
+        ):
+            result = run([first, second, terminal])
+            assert result.raised is None
+            assert [row["Id"] for row in result.rows] == [row["Id"] for row in rows]
+            checkpoint = result.committed_states[0]
+            assert checkpoint.last_record_id == rows[199]["Id"]
+            resumed = run([second, terminal], checkpoint)
+
+        assert resumed.raised is None
+        assert [row["Id"] for row in resumed.rows] == [row["Id"] for row in rows[200:]]
+        assert result.response is not None
+        assert result.response.primary_keys == (["id"] if incremental_field else None)
+
+        for extraction, previous_ids in (
+            (result, [None, rows[199]["Id"], rows[399]["Id"]]),
+            (resumed, [rows[199]["Id"], rows[399]["Id"]]),
+        ):
+            data_requests = [request for request in extraction.requests if request.path != "/services/oauth2/token"]
+            assert [request.path for request in data_requests] == [describe_path] + [QUERY_PATH] * len(previous_ids)
+            assert {request.headers.get("authorization") for request in data_requests} == {"Bearer fresh-token"}
+            for request, previous_id in zip(data_requests[1:], previous_ids, strict=True):
+                query = request.param("q")
+                assert query is not None
+                where = [f"Id > '{previous_id}'"] if previous_id else []
+                if incremental_field:
+                    assert f"{incremental_field} >= " in query
+                    date_value = query.split(f"{incremental_field} >= ", 1)[1].split()[0]
+                    assert datetime.fromisoformat(date_value) == watermark
+                    where.append(f"{incremental_field} >= {date_value}")
+                condition = f" WHERE {' AND '.join(where)}" if where else ""
+                assert query == f"SELECT FIELDS(ALL) FROM {object_name}{condition} ORDER BY Id ASC LIMIT 200"
