@@ -5,6 +5,7 @@ import {
     ReadableSpan,
     SimpleSpanProcessor,
 } from '@opentelemetry/sdk-trace-node'
+import { register } from 'prom-client'
 
 import { DependencyWaits } from './dependency-wait'
 import { LazyLoader } from './lazy-loader'
@@ -295,6 +296,7 @@ describe('LazyLoader', () => {
         describe('dropping expired entries', () => {
             beforeEach(() => {
                 jest.useFakeTimers()
+                jest.spyOn(Date, 'now').mockReturnValue(start)
             })
 
             afterEach(() => {
@@ -308,7 +310,7 @@ describe('LazyLoader', () => {
             ])(
                 'drops them from memory on the next lookup, $at min in with serveStaleAfterMs $serveStaleAfterMs',
                 async ({ serveStaleAfterMs, at, kept }) => {
-                    lazyLoader = new LazyLoader({ name: 'test', loader, serveStaleAfterMs })
+                    lazyLoader = new LazyLoader({ name: 'test', loader, refreshJitterMs: 0, serveStaleAfterMs })
                     loader
                         .mockResolvedValueOnce({ key1: 'value1', key2: 'value2' })
                         .mockResolvedValueOnce({ key3: 'value3' })
@@ -447,15 +449,18 @@ describe('LazyLoader', () => {
                 await expect(settle(lazyLoader.get('key1'))).resolves.toBe('value1')
             })
 
-            it('serves the cached value once the reload outlasts the refresh wait', async () => {
+            it('serves the cached value once the reload outlasts the refresh wait, and settles its dependency wait', async () => {
                 loader.mockImplementationOnce(() => new Promise(() => {}))
+                const waits = new DependencyWaits()
                 let served: string | null | undefined
-                void lazyLoader.get('key1').then((value) => (served = value))
+                void waits.run(() => lazyLoader.get('key1')).then((value) => (served = value))
 
                 await jest.advanceTimersByTimeAsync(4)
                 expect(served).toBeUndefined()
+                expect(waits.isWaiting()).toBe(true)
                 await jest.advanceTimersByTimeAsync(1)
                 expect(served).toBe('value1')
+                await expect(waits.settled()).resolves.toBeUndefined()
             })
 
             it('fails a lookup whose cache hit is marked for refresh while another key reloads', async () => {
@@ -599,10 +604,10 @@ describe('LazyLoader', () => {
                 }
             )
 
-            it('serves the value another reload stored during the wait', async () => {
+            it('serves the value another reload stored during the wait, and counts only the stale key', async () => {
                 jest.spyOn(Date, 'now').mockReturnValue(start)
                 lazyLoader = new LazyLoader({
-                    name: 'test',
+                    name: 'overlapping-reloads',
                     loader,
                     refreshJitterMs: 0,
                     serveStaleAfterMs: 1000,
@@ -611,20 +616,32 @@ describe('LazyLoader', () => {
                 loader.mockResolvedValueOnce({ key1: 'value1', key2: 'value2' })
                 await settle(lazyLoader.getMany(['key1', 'key2']))
                 pastRefreshAge()
-                let finishKey1: (values: Record<string, string>) => void = () => {}
-                let failKey2: (error: Error) => void = () => {}
-                loader.mockImplementationOnce(() => new Promise((resolve) => (finishKey1 = resolve)))
-                loader.mockImplementationOnce(() => new Promise((_resolve, reject) => (failKey2 = reject)))
+                const reloads: Record<
+                    string,
+                    { resolve: (values: Record<string, string>) => void; reject: (error: Error) => void }
+                > = {}
+                loader.mockImplementation(
+                    (keys: string[]) =>
+                        new Promise((resolve, reject) => {
+                            for (const key of keys) {
+                                reloads[key] = { resolve, reject }
+                            }
+                        })
+                )
 
                 const key1Lookup = lazyLoader.get('key1')
                 await jest.advanceTimersByTimeAsync(1)
                 const bothLookup = lazyLoader.getMany(['key1', 'key2'])
                 await jest.advanceTimersByTimeAsync(1)
-                finishKey1({ key1: 'value1-new' })
+                reloads.key1.resolve({ key1: 'value1-new' })
                 await key1Lookup
-                failKey2(outage())
+                reloads.key2.reject(outage())
 
                 await expect(bothLookup).resolves.toEqual({ key1: 'value1-new', key2: 'value2' })
+                const staleServes = (await register.getSingleMetric('lazy_loader_stale_serves')!.get()).values
+                expect(staleServes.filter((sample) => sample.labels.name === 'overlapping-reloads')).toEqual([
+                    expect.objectContaining({ value: 1, labels: { name: 'overlapping-reloads', reason: 'failed' } }),
+                ])
             })
 
             it('still fails a lookup that also needs a key it never loaded', async () => {

@@ -91,7 +91,7 @@ export class CdpPersonUpdatesConsumer extends CdpConsumerBase {
             loadTeam: async (teamId) => {
                 const [teamHogFunctions, team] = await Promise.all([
                     this.hogFunctionManager.getHogFunctionsForTeam(teamId, this.hogTypes),
-                    this.deps.teamManager.getTeam(teamId),
+                    this.batchTeamManager.getTeam(teamId),
                 ])
                 return teamHogFunctions.some((fn) => fn.filters?.source === 'person-updates') ? team : null
             },

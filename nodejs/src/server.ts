@@ -16,7 +16,7 @@ import { ServerCommands } from '~/common/utils/commands'
 import { PostgresRouter } from '~/common/utils/db/postgres'
 import { createRedisPoolFromConfig } from '~/common/utils/db/redis'
 import { GeoIPService, GeoIPServiceComponent, MmdbMode, resolveCdpMmdbMode } from '~/common/utils/geoip'
-import { DEFAULT_LOADER_RETRY, SERVE_STALE_AFTER_MS } from '~/common/utils/lazy-loader'
+import { DEFAULT_LOADER_RETRY } from '~/common/utils/lazy-loader'
 import { logger } from '~/common/utils/logger'
 import { PubSub } from '~/common/utils/pubsub'
 import { TeamManager } from '~/common/utils/team-manager'
@@ -612,7 +612,6 @@ export class PluginServer implements NodeServer {
 
         const teamManager = new TeamManager(this.postgres, {
             loaderRetry: DEFAULT_LOADER_RETRY,
-            serveStaleAfterMs: SERVE_STALE_AFTER_MS,
         })
 
         return { teamManager }

@@ -170,7 +170,7 @@ describe('CdpDatawarehouseEventsConsumer', () => {
             it.each([
                 {
                     lookup: 'the team lookup',
-                    spy: () => jest.spyOn(processor['deps'].teamManager, 'getTeam'),
+                    spy: () => jest.spyOn(processor['batchTeamManager'], 'getTeam'),
                 },
                 {
                     lookup: 'the hog function lookup',

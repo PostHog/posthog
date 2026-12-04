@@ -2,9 +2,10 @@ import { GroupReadRepository } from '~/common/groups/repositories/group-reposito
 import { RedisV2 } from '~/common/redis/redis-v2'
 import { QuotaLimiting } from '~/common/services/quota-limiting.service'
 import { GeoIPService } from '~/common/utils/geoip'
-import { SERVE_STALE_AFTER_MS } from '~/common/utils/lazy-loader'
+import { DEFAULT_LOADER_RETRY, SERVE_STALE_AFTER_MS } from '~/common/utils/lazy-loader'
 import { logger } from '~/common/utils/logger'
 import { failureToThrow, settleAll } from '~/common/utils/settle-all'
+import { TeamManager } from '~/common/utils/team-manager'
 
 import type { CommonConfig } from '../../common/config'
 import { HealthCheckResult, PluginServerService, Team, TeamId } from '../../types'
@@ -103,6 +104,7 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
     segmentDestinationExecutorService: SegmentDestinationExecutorService
 
     protected outputs: CdpOutputs
+    protected batchTeamManager: TeamManager
     protected abstract name: string
 
     constructor(
@@ -110,7 +112,11 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
         protected deps: CdpConsumerBaseDeps,
         { serveStale }: { serveStale: boolean } = { serveStale: true }
     ) {
-        const services = createCdpCoreServices(config, deps, 'cdp-redis', serveStale ? SERVE_STALE_AFTER_MS : undefined)
+        const serveStaleAfterMs = serveStale ? SERVE_STALE_AFTER_MS : undefined
+        const services = createCdpCoreServices(config, deps, 'cdp-redis', serveStaleAfterMs)
+        this.batchTeamManager = serveStale
+            ? new TeamManager(deps.postgres, { loaderRetry: DEFAULT_LOADER_RETRY, serveStaleAfterMs })
+            : deps.teamManager
 
         this.redis = services.redis
         this.valkeyShadow = services.valkeyShadow
@@ -237,7 +243,7 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
         const [hogFunctions, hogFlowIds, team] = await settleAll([
             this.hogFunctionManager.getHogFunctionsForTeam(teamId, hogTypes),
             this.hogFlowManager.getHogFlowIdsForTeams([teamId]),
-            this.deps.teamManager.getTeam(teamId),
+            this.batchTeamManager.getTeam(teamId),
         ])
         const hasHogFlows = (hogFlowIds[teamId]?.length ?? 0) > 0
         return team && (hogFunctions.length || hasHogFlows) ? { team, hogFunctions, hasHogFlows } : null

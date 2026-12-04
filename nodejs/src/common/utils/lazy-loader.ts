@@ -327,7 +327,7 @@ export class LazyLoader<T> {
 
                     const loading = this.load(Array.from(keysToLoad), options)
                     const serveStaleAfterMs = this.options.serveStaleAfterMs
-                    if (serveStaleAfterMs !== undefined && this.canServeCached(keysToLoad)) {
+                    if (serveStaleAfterMs !== undefined && this.servableEntries(keysToLoad)) {
                         return await this.reloadOrServeCached(loading, keys, keysToLoad, results, serveStaleAfterMs)
                     }
 
@@ -344,12 +344,17 @@ export class LazyLoader<T> {
         )
     }
 
-    private canServeCached(keys: Iterable<string>): boolean {
+    private servableEntries(keys: Iterable<string>): Record<string, CacheEntry<T>> | undefined {
         const now = Date.now()
-        return Array.from(keys).every((key) => {
+        const entries: Record<string, CacheEntry<T>> = Object.create(null)
+        for (const key of keys) {
             const entry = this.cache[key]
-            return entry !== undefined && now < entry.serveStaleUntil
-        })
+            if (entry === undefined || now >= entry.serveStaleUntil) {
+                return undefined
+            }
+            entries[key] = entry
+        }
+        return entries
     }
 
     private async reloadOrServeCached(
@@ -361,11 +366,16 @@ export class LazyLoader<T> {
     ): Promise<Record<string, T | null>> {
         const reload = await awaitDependency(settleWithin(loading, serveStaleAfterMs))
         const transient = reload.status === 'timed_out' || (reload.status === 'failed' && isTransient(reload.error))
-        if (transient && this.canServeCached(keys) && !this.reloadHung(keysToLoad)) {
-            lazyLoaderStaleServes.labels({ name: this.options.name, reason: reload.status }).inc(keysToLoad.size)
-            this.warnStaleServe(reload, keysToLoad.size)
+        const entries = transient && !this.reloadHung(keysToLoad) ? this.servableEntries(keys) : undefined
+        if (entries) {
+            const now = Date.now()
+            const staleKeys = Array.from(keysToLoad).filter((key) => entries[key].cacheUntil <= now).length
+            if (staleKeys > 0) {
+                lazyLoaderStaleServes.labels({ name: this.options.name, reason: reload.status }).inc(staleKeys)
+                this.warnStaleServe(reload, staleKeys)
+            }
             for (const key of keys) {
-                results[key] = this.cache[key]!.value
+                results[key] = entries[key].value
             }
             return results
         }
@@ -522,7 +532,7 @@ export class LazyLoader<T> {
                 return await this.options.loader(keys)
             } catch (error) {
                 attempt++
-                if (error?.isRetriable !== true) {
+                if (!isTransient(error)) {
                     // Surface non-transient errors instead of masking them with retries.
                     throw error
                 }

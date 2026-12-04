@@ -68,7 +68,7 @@ describe('CdpEventsConsumer', () => {
     }
 
     const lookupSpies = [
-        { lookup: 'team', spy: () => jest.spyOn(processor['deps'].teamManager, 'getTeam') },
+        { lookup: 'team', spy: () => jest.spyOn(processor['batchTeamManager'], 'getTeam') },
         { lookup: 'hog function', spy: () => jest.spyOn(processor['hogFunctionManager'], 'getHogFunctionsForTeam') },
         { lookup: 'hog flow', spy: () => jest.spyOn(processor['hogFlowManager'], 'getHogFlowsForTeam') },
     ]
@@ -184,7 +184,7 @@ describe('CdpEventsConsumer', () => {
 
         it('fails the batch only once a hog flow lookup that hangs while the team lookup fails has settled', async () => {
             const teamError = new DependencyUnavailableError('query_wait_timeout', 'Postgres', new Error('timeout'))
-            jest.spyOn(processor['deps'].teamManager, 'getTeam').mockRejectedValueOnce(teamError)
+            jest.spyOn(processor['batchTeamManager'], 'getTeam').mockRejectedValueOnce(teamError)
             let releaseHogFlows: () => void = () => {}
             const hogFlowLookup = jest
                 .spyOn(processor['hogFlowManager'], 'getHogFlowsForTeam')
