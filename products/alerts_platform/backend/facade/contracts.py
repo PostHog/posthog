@@ -127,8 +127,6 @@ def source_condition(source_config: dict[str, Any]) -> dict[str, Any]:
 class GroupingMode(LabeledStrEnum):
     SINGLE = "single", "Single"
     BY_RESULT_LABELS = "by_result_labels", "By result labels"
-    # One instance per distinct label set, as vmalert keeps one alert per series. Only a source whose
-    # results carry their own labels can key on all of them, so a kind opts in through `SourceConfigSpec`.
     BY_ALL_RESULT_LABELS = "by_all_result_labels", "By all result labels"
 
 

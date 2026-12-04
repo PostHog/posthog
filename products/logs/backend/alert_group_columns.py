@@ -29,7 +29,6 @@ GROUP_COLUMNS: Final[dict[str, GroupColumn]] = {
 
 def grouping_problem(keys: Sequence[str], threshold_operator: object) -> str | None:
     """Why a logs alert grouped by `keys` cannot be evaluated, or None when it can."""
-    # Every grouped mode but `by_result_labels` has no keys, and a logs row has no labels of its own to key on.
     if not keys:
         return f"A grouped logs alert must group by {' or '.join(sorted(GROUP_COLUMNS))}."
     if unknown := set(keys) - GROUP_COLUMNS.keys():

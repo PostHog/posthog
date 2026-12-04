@@ -74,8 +74,6 @@ MAX_LABEL_BYTES: Final = 256
 # The quotes, colon and comma around one name and value in JSON, with the space `json.dumps` puts after
 # each separator. Counted per label, so many short labels cannot outgrow four long ones.
 _LABEL_ENCODING_OVERHEAD: Final = 8
-# The most a group's label names and values take together, which is the most `MAX_GROUP_LABELS` cut
-# labels take. A group that keeps every label stays inside the payload that four would.
 MAX_GROUP_LABEL_BYTES: Final = MAX_GROUP_LABELS * (2 * MAX_LABEL_BYTES + _LABEL_ENCODING_OVERHEAD)
 _TRUNCATED: Final = "…"
 
@@ -120,7 +118,6 @@ def bounded_labels(
         if max_labels is not None and len(kept) == max_labels:
             break
         bounded_name, bounded_value = _bounded_label(name), _bounded_label(labels[name])
-        # Two long names cut to the same prefix keep the first, so the second costs nothing it does not hold.
         if bounded_name in kept:
             continue
         size = encoded_length(bounded_name) + encoded_length(bounded_value) + _LABEL_ENCODING_OVERHEAD

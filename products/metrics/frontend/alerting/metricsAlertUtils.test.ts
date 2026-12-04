@@ -49,7 +49,6 @@ describe('metricsAlertUtils', () => {
         expect(payload.source_config.condition).toEqual(expected.condition)
     })
 
-    // The form has no control for this mode, so an edit that dropped it would reset every instance.
     it('an edit keeps a grouping keyed on all labels', () => {
         const saved = {
             name: 'Unit failed',
