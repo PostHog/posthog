@@ -1,0 +1,41 @@
+import { PlatformAlertConfigurationApi } from 'products/alerts_platform/frontend/generated/api.schemas'
+
+const ALERT_METADATA = { alert_kind: 'threshold' as const, send_resolved: false }
+
+export const ISSUE_ALERT: PlatformAlertConfigurationApi = {
+    id: '0192a5b0-0000-7000-8000-000000000001',
+    name: 'Checkout issue changes',
+    enabled: true,
+    ...ALERT_METADATA,
+    source_kind: 'error_tracking',
+    source_config: {
+        condition: { triggers: ['issue_created', 'issue_reopened'] },
+        filters: { properties: [{ type: 'event', key: 'service', operator: 'exact', value: ['checkout'] }] },
+    },
+    grouping: { mode: 'by_result_labels', keys: ['issue_id'], max_instances: 100, on_overflow: 'degrade_visible' },
+    cooldown_minutes: 10,
+    evaluation_periods: 1,
+    datapoints_to_alarm: 1,
+    check_interval_minutes: 1,
+    recurrence_unit: null,
+    anchor_time: null,
+    schedule_restriction: null,
+    created_at: '2026-10-05T09:00:00Z',
+    updated_at: '2026-10-05T09:00:00Z',
+    created_by: null,
+    last_checked_at: null,
+    last_error_message: null,
+    next_check_at: null,
+    consecutive_failures: 0,
+    legacy_configuration_id: null,
+    state_timeline: [],
+    overflowed_groups: 0,
+    overflow_is_lower_bound: false,
+    labels: {},
+    annotations: {},
+    owner: 'platform',
+    snooze_until: null,
+    check_status: 'ok',
+    alerts: [],
+    destination_types: [],
+}
