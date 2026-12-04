@@ -2,7 +2,7 @@
 // `resolve` takes no body (see auth/jwt.ts). It is a POST so no intermediary treats a
 // secret response as cacheable. The integration routes are in ./integrations.ts.
 
-import { Hono } from 'hono'
+import { type Context, Hono } from 'hono'
 
 import type { IntegrationVerifier } from '../auth/integrations'
 import { bearerToken, type JwtVerifier } from '../auth/jwt'
@@ -13,7 +13,12 @@ import { logger } from '../lib/logging'
 import { authFailuresTotal, httpRequestDurationSeconds, httpRequestsTotal } from '../metrics'
 import { resolveKeys } from '../resolve'
 import type { Lifecycle, MountedSecrets } from '../types'
-import { createIntegrationRoutes } from './integrations'
+import { createIntegrationRoutes, type IntegrationBindings } from './integrations'
+
+const INTEGRATIONS_PREFIX = '/v1/integrations'
+
+// The route that answered a mounted integration request. The mount alone labels every one `/v1/integrations/*`.
+const integrationRoutes = new WeakMap<Context, string>()
 
 export interface AppOptions {
     verifier: JwtVerifier
@@ -42,7 +47,8 @@ export function createApp(opts: AppOptions): Hono {
         } finally {
             // The registered route pattern, not the raw path: an unmatched request labels
             // as the router's catch-all, so nobody can grow the series set with URLs.
-            const labels = { method: c.req.method, route: c.req.routePath, status: String(c.res.status) }
+            const route = integrationRoutes.get(c) ?? c.req.routePath
+            const labels = { method: c.req.method, route, status: String(c.res.status) }
             httpRequestsTotal.labels(labels).inc()
             httpRequestDurationSeconds.labels(labels).observe((performance.now() - start) / 1000)
         }
@@ -98,7 +104,7 @@ export function createApp(opts: AppOptions): Hono {
         // copy passes the Node server request as `RequestInit`, which Node 26 rejects.
         const stripPrefix = (request: Request): Request => {
             const url = new URL(request.url)
-            url.pathname = url.pathname.slice('/v1/integrations'.length) || '/'
+            url.pathname = url.pathname.slice(INTEGRATIONS_PREFIX.length) || '/'
             const hasBody = request.method !== 'GET' && request.method !== 'HEAD'
             return new Request(url, {
                 method: request.method,
@@ -108,16 +114,27 @@ export function createApp(opts: AppOptions): Hono {
             } as RequestInit)
         }
         app.mount(
-            '/v1/integrations',
-            async (request) => {
+            INTEGRATIONS_PREFIX,
+            async (request, bindings: IntegrationBindings) => {
                 const deps = typeof integrations === 'function' ? integrations() : integrations
                 if (!deps) {
                     return new Response('404 Not Found', { status: 404 })
                 }
                 const current = routes?.deps === deps ? routes : (routes = { deps, app: createIntegrationRoutes(deps) })
-                return current.app.fetch(request)
+                return current.app.fetch(request, bindings)
             },
-            { replaceRequest: stripPrefix }
+            {
+                replaceRequest: stripPrefix,
+                optionHandler: (c): [IntegrationBindings] => [
+                    {
+                        recordRoute: (routePath) =>
+                            integrationRoutes.set(
+                                c,
+                                `${INTEGRATIONS_PREFIX}${routePath.startsWith('/') ? '' : '/'}${routePath}`
+                            ),
+                    },
+                ],
+            }
         )
     }
 
