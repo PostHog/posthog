@@ -1,8 +1,7 @@
 import '@testing-library/jest-dom'
 
-import { render } from '@testing-library/react'
+import { render, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { expectLogic } from 'kea-test-utils'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -50,8 +49,10 @@ describe('workflow failure email preferences', () => {
 
         const checkbox = container.querySelector('[data-attr="workflow_failures_5"] input') as HTMLInputElement
         expect(checkbox).toBeChecked()
-        await expectLogic(userLogic, () => userEvent.click(checkbox)).toDispatchActions(['updateUserSuccess'])
+        await userEvent.click(checkbox)
 
-        expect(patched).toEqual([{ notification_settings: { messaging_failures_disabled: { '5': true } } }])
+        await waitFor(() =>
+            expect(patched).toEqual([{ notification_settings: { messaging_failures_disabled: { '5': true } } }])
+        )
     })
 })

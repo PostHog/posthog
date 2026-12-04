@@ -239,13 +239,18 @@ class TestMessagingFailureDigest(BaseTest):
             ("its own project before the report", "own", True, False),
             ("its own project after the report", "own", False, False),
             ("the parent's project", "parent", True, True),
+            ("the project of a secondary environment", "secondary", True, False),
         ]
     )
     def test_muting_a_child_environments_own_project_in_the_settings_stops_its_email(
         self, _name: str, muted: str, before_report: bool, emailed: bool
     ) -> None:
-        environment = Team.objects.create(organization=self.organization, parent_team=self.team)
-        project_id = environment.project_id if muted == "own" else self.team.project_id
+        if muted == "secondary":
+            environment = Team.objects.create(organization=self.organization, project=self.project)
+            assert environment.id != environment.project_id
+        else:
+            environment = Team.objects.create(organization=self.organization, parent_team=self.team)
+        project_id = environment.project_id if muted in ("own", "secondary") else self.team.project_id
         self.client.force_login(self.admin)
 
         def mute() -> None:
