@@ -12,6 +12,7 @@ from products.warehouse_sources.sources.filemaker.filemaker import (
     validate_credentials,
 )
 from products.warehouse_sources.sources.filemaker.source import FileMakerSource
+from products.warehouse_sources.sources.sdk import IntegrationAccountListingError
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, scripted_network
 
 HOST = "https://fms.example.com"
@@ -51,11 +52,11 @@ METADATA: dict[str, Any] = {
 
 def _config(*, otto: bool = True) -> FileMakerSourceConfig:
     auth = (
-        FileMakerAuthMethodConfig(selection="otto_api_key", api_key="dk_secret")
+        FileMakerAuthMethodConfig(selection="otto_api_key", api_key="dk_secret", database="Sales")
         if otto
-        else FileMakerAuthMethodConfig(selection="basic", username="sync", password="hunter2")
+        else FileMakerAuthMethodConfig(selection="basic", username="sync", password="hunter2", database="Sales")
     )
-    return FileMakerSourceConfig(host=HOST, database="Sales", auth_method=auth)
+    return FileMakerSourceConfig(host=HOST, auth_method=auth)
 
 
 def _driver(*, otto: bool = True) -> SourceDriver:
@@ -304,3 +305,57 @@ class TestNormalizeHost:
     def test_rejects_anything_but_an_https_origin(self, value: str) -> None:
         with pytest.raises(ValueError, match="Invalid FileMaker Server URL"):
             normalize_host(value)
+
+
+class TestDatabasePicker:
+    @pytest.mark.parametrize(
+        ("credentials", "expected_path", "expected_authorization"),
+        [
+            # The picker sends only its own option's credentials, so the API key alone picks OttoFMS.
+            ({"host": HOST, "api_key": "dk_secret"}, "/otto/fmi/odata/v4/$metadata", "Bearer dk_secret"),
+            ({"host": HOST, "username": "sync", "password": "hunter2"}, "/fmi/odata/v4/$metadata", "Basic "),
+        ],
+    )
+    def test_lists_the_databases_the_credentials_can_open(
+        self, credentials: dict[str, str], expected_path: str, expected_authorization: str
+    ) -> None:
+        source = FileMakerSource()
+        body = {"value": [{"name": "Sales", "kind": "EntityContainer"}, {"name": "Archive", "kind": "EntityContainer"}]}
+        with scripted_network([ScriptedResponse(json=body)]) as network:
+            accounts = source.get_credential_accounts(source.parse_config(credentials), team_id=1)
+
+        assert [account.value for account in accounts] == ["Archive", "Sales"]
+        assert network.requests_log[0].path == expected_path
+        assert network.requests_log[0].headers["authorization"].startswith(expected_authorization)
+
+    @pytest.mark.parametrize(
+        ("credentials", "response"),
+        [
+            (
+                {"host": HOST, "api_key": "dk_bad"},
+                ScriptedResponse(status=401, json={"error": "Api Key is invalid. #ref1"}),
+            ),
+            # FileMaker Server answers a wrong password here with error 9 and status 501, not 401.
+            (
+                {"host": HOST, "username": "sync", "password": "wrong"},
+                ScriptedResponse(status=501, json={"error": {"code": "9", "message": "(9): Access denied"}}),
+            ),
+        ],
+    )
+    def test_rejected_credentials_explain_the_fallback(
+        self, credentials: dict[str, str], response: ScriptedResponse
+    ) -> None:
+        source = FileMakerSource()
+        with scripted_network([response]):
+            with pytest.raises(IntegrationAccountListingError, match="You can still type the database name"):
+                source.get_credential_accounts(source.parse_config(credentials), team_id=1)
+
+    def test_a_missing_database_fails_validation_before_any_request(self) -> None:
+        config = FileMakerSourceConfig(
+            host=HOST, auth_method=FileMakerAuthMethodConfig(selection="otto_api_key", api_key="dk_secret")
+        )
+        with scripted_network([]):
+            assert FileMakerSource().validate_credentials(config, team_id=1) == (
+                False,
+                "Pick or enter the FileMaker database",
+            )

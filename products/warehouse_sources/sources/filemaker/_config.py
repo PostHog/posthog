@@ -11,11 +11,11 @@ class FileMakerAuthMethodConfig(config.Config):
     selection: Literal["basic", "otto_api_key"] = "basic"
     username: str | None = None
     password: str | None = None
+    database: str | None = None
     api_key: str | None = None
 
 
 @config.config
 class FileMakerSourceConfig(config.Config):
     host: str
-    database: str
     auth_method: FileMakerAuthMethodConfig

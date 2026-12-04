@@ -289,7 +289,9 @@ def _error_from_response(response: Response) -> FileMakerODataError:
     status = response.status_code
     if status == 401 and "not for the given database" in message:
         return FileMakerODataError(f"{API_KEY_WRONG_DATABASE_ERROR}: {message}", status)
-    if status == 401:
+    # FileMaker answers a bad password on the service-level `$metadata` with error 9 ("Access
+    # denied") and status 501, not 401.
+    if status == 401 or code == "9":
         return FileMakerODataError(f"{AUTH_FAILED_ERROR}: {message}", status)
     if code == "802":
         return FileMakerODataError(f"{DATABASE_NOT_OPEN_ERROR}: {message}", status)
@@ -386,6 +388,20 @@ def list_tables(host: Optional[str], auth: FileMakerAuth, database: str) -> dict
     # Plain JSON: `odata.metadata=none` also strips the annotations discovery reads, such as
     # `@VersionID` and `@FMComment`.
     return parse_metadata(_get_json(make_session(auth), f"{root}/$metadata", headers={"Accept": _METADATA_ACCEPT}))
+
+
+def list_databases(host: Optional[str], auth: FileMakerAuth) -> list[str]:
+    """The databases the credentials can open over OData, from the service's `$metadata`.
+
+    FileMaker lists each hosted file once, without the `.fmp12` extension. An OttoFMS API key
+    belongs to one database, so OttoFMS can list fewer files than the server hosts.
+    """
+    path = OTTO_ODATA_PATH if auth.uses_otto else ODATA_PATH
+    data = _get_json(make_session(auth), f"{normalize_host(host)}{path}/$metadata")
+    entries = data.get("value") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        raise FileMakerODataError(f"{NON_JSON_RESPONSE_ERROR}: the database list has no `value` list")
+    return sorted({str(entry["name"]) for entry in entries if isinstance(entry, dict) and entry.get("name")})
 
 
 def count_rows(host: Optional[str], auth: FileMakerAuth, database: str, table: str) -> int | None:
