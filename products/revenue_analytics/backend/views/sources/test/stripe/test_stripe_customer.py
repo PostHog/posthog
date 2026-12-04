@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 import time_machine
 
@@ -14,6 +15,7 @@ from posthog.hogql.query import execute_hogql_query
 from products.revenue_analytics.backend.views.schemas.customer import SCHEMA as CUSTOMER_SCHEMA
 from products.revenue_analytics.backend.views.sources.stripe.customer import build
 from products.revenue_analytics.backend.views.sources.test.stripe.base import StripeSourceBaseTest
+from products.warehouse_sources.backend.facade.contracts import RevenueSource, RevenueSourceSchema, RevenueSourceTable
 from products.warehouse_sources.backend.facade.sources import (
     CHARGE_RESOURCE_NAME,
     CUSTOMER_RESOURCE_NAME,
@@ -171,6 +173,90 @@ class TestCustomerStripeBuilder(StripeSourceBaseTest):
             select.order_by,
             [ast.OrderExpr(expr=ast.Field(chain=["timestamp"]), order="DESC")],
         )
+
+    def test_customer_query_falls_back_to_null_when_pii_and_metadata_columns_dropped(self) -> None:
+        self.setup_stripe_external_data_source(schemas=[CUSTOMER_RESOURCE_NAME, CHARGE_RESOURCE_NAME])
+        customer_table = self.get_stripe_table_by_schema_name(CUSTOMER_RESOURCE_NAME)
+        charge_table = self.get_stripe_table_by_schema_name(CHARGE_RESOURCE_NAME)
+        assert self.stripe_handle.source is not None
+        restricted_source = RevenueSource(
+            id=self.stripe_handle.source.id,
+            source_type=self.stripe_handle.source.source_type,
+            prefix=self.stripe_handle.source.prefix,
+            enabled=True,
+            include_invoiceless_charges=True,
+            schemas=(
+                RevenueSourceSchema(
+                    name=CUSTOMER_RESOURCE_NAME,
+                    table=RevenueSourceTable(
+                        id=customer_table.id,
+                        name=customer_table.name,
+                        columns=frozenset({"id", "created"}),
+                    ),
+                ),
+                RevenueSourceSchema(
+                    name=CHARGE_RESOURCE_NAME,
+                    table=RevenueSourceTable(
+                        id=charge_table.id,
+                        name=charge_table.name,
+                        columns=frozenset(
+                            {"id", "created", "customer", "invoice", "currency", "amount_captured", "status"}
+                        ),
+                    ),
+                ),
+            ),
+        )
+        handle = replace(self.stripe_handle, source=restricted_source)
+
+        query = build(handle)
+        self.assertQueryContainsFields(query.query, CUSTOMER_SCHEMA)
+        query_sql = query.query.to_hogql()
+        for dropped in ("name", "email", "phone", "address", "metadata"):
+            self.assertIn(f"NULL AS {dropped}", query_sql)
+        self.assertIn("NULL AS country", query_sql)
+        self.assertNotIn("JSONExtractString", query_sql)
+
+    def test_customer_query_skips_json_extraction_when_address_or_metadata_masked(self) -> None:
+        self.setup_stripe_external_data_source(schemas=[CUSTOMER_RESOURCE_NAME, CHARGE_RESOURCE_NAME])
+        customer_table = self.get_stripe_table_by_schema_name(CUSTOMER_RESOURCE_NAME)
+        charge_table = self.get_stripe_table_by_schema_name(CHARGE_RESOURCE_NAME)
+        assert self.stripe_handle.source is not None
+        masked_source = RevenueSource(
+            id=self.stripe_handle.source.id,
+            source_type=self.stripe_handle.source.source_type,
+            prefix=self.stripe_handle.source.prefix,
+            enabled=True,
+            include_invoiceless_charges=True,
+            schemas=(
+                RevenueSourceSchema(
+                    name=CUSTOMER_RESOURCE_NAME,
+                    table=RevenueSourceTable(
+                        id=customer_table.id,
+                        name=customer_table.name,
+                        columns=frozenset({"id", "created", "name", "email", "phone", "address", "metadata"}),
+                        masked_columns=frozenset({"address", "metadata"}),
+                    ),
+                ),
+                RevenueSourceSchema(
+                    name=CHARGE_RESOURCE_NAME,
+                    table=RevenueSourceTable(
+                        id=charge_table.id,
+                        name=charge_table.name,
+                        columns=frozenset({"id", "created", "customer", "metadata"}),
+                        masked_columns=frozenset({"metadata"}),
+                    ),
+                ),
+            ),
+        )
+        handle = replace(self.stripe_handle, source=masked_source)
+
+        query = build(handle)
+        self.assertQueryContainsFields(query.query, CUSTOMER_SCHEMA)
+        query_sql = query.query.to_hogql()
+        self.assertIn("address AS address", query_sql)
+        self.assertIn("metadata AS metadata", query_sql)
+        self.assertIn("NULL AS country", query_sql)
+        self.assertNotIn("JSONExtractString", query_sql)
 
 
 class TestCustomerStripeMetadataResolution(RevenueAnalyticsTestBase):

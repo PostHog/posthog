@@ -73,6 +73,7 @@ from products.warehouse_sources.backend.models.util import (
     reconstruct_ordered_columns,
     remove_named_tuples,
 )
+from products.warehouse_sources.backend.temporal.data_imports.naming_convention import fold_column_name
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.consts import PARTITION_KEY
 from products.warehouse_sources.backend.types import (
     DataWarehouseTableCreatedVia,
@@ -683,7 +684,7 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             return HIDDEN_COLUMNS | HISTORY_HIDDEN_COLUMNS
         return HIDDEN_COLUMNS
 
-    def get_user_facing_columns(self) -> list[dict[str, Any]]:
+    def get_user_facing_columns(self, *, raw_names: bool = False) -> list[dict[str, Any]]:
         """Synced columns as `[{name, data_type, is_nullable}]`, skipping internal plumbing columns.
 
         Reads the universal `columns` store (populated after every sync for every source type), so it
@@ -693,11 +694,12 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
 
         Curated sources (Stripe, etc.) rename or wrap some raw columns when exposing them via HogQL
         (`created` -> `created_at`, `customer` -> `customer_id`), so `name` is the HogQL-visible name
-        callers surface to users and the AI agent — not the raw synced column. To recover the raw ->
-        visible mapping (e.g. to match canonical descriptions keyed by raw name), call
-        `get_hogql_column_name_mapping(self.table_name_without_prefix())` directly.
+        callers surface to users and the AI agent — not the raw synced column. Pass `raw_names=True`
+        when the caller configures sync-side projection or masking, which match raw physical names.
+        To recover the raw -> visible mapping (e.g. to match canonical descriptions keyed by raw name),
+        call `get_hogql_column_name_mapping(self.table_name_without_prefix())` directly.
         """
-        hogql_by_raw = get_hogql_column_name_mapping(self.table_name_without_prefix())
+        hogql_by_raw = {} if raw_names else get_hogql_column_name_mapping(self.table_name_without_prefix())
         hidden = self.hidden_columns()
         result: list[dict[str, Any]] = []
         for name, definition in (self.columns or {}).items():
@@ -1112,6 +1114,32 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             raise
         return s3_table_func, placeholder_context
 
+    def _masked_column_names(self) -> set[str]:
+        """Folded raw column names masked on this table's active schema(s)."""
+        schema_rows = self.__dict__.get("_active_external_data_schemas")
+        if schema_rows is None:
+            if self.external_data_source_id is None:
+                return set()
+            masked_lists = (
+                ExternalDataSchema.objects.filter(team_id=self.team_id, table_id=self.id)
+                .exclude(deleted=True)
+                .values_list("masked_columns", flat=True)
+            )
+            return {
+                fold_column_name(column)
+                for masked in masked_lists
+                if isinstance(masked, list)
+                for column in masked
+                if isinstance(column, str)
+            }
+        return {
+            fold_column_name(column)
+            for row in schema_rows
+            if isinstance(row.masked_columns, list)
+            for column in row.masked_columns
+            if isinstance(column, str)
+        }
+
     def _direct_columns_are_complete(self) -> bool:
         """Whether this direct table's stored columns are the complete physical schema — i.e. no
         column-picker restriction (`ExternalDataSchema.enabled_columns`) is in effect. Only then may
@@ -1402,7 +1430,22 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             )
 
         # Replace fields with any redefined fields if they exist
-        external_table_fields = resolve_external_table_fields(self.table_name_without_prefix(), columns.keys())
+        table_name_without_prefix = self.table_name_without_prefix()
+        if table_name_without_prefix in external_tables:
+            string_columns = {
+                column_name
+                for column_name in columns
+                if (ch_type := self.get_clickhouse_column_type(column_name)) is not None
+                and clean_type(ch_type) == "String"
+            }
+            external_table_fields = resolve_external_table_fields(
+                table_name_without_prefix,
+                columns.keys(),
+                masked_columns=self._masked_column_names(),
+                string_columns=string_columns,
+            )
+        else:
+            external_table_fields = None
         default_fields = external_tables.get("*", {})
         if external_table_fields is not None:
             fields = {**external_table_fields, **default_fields}

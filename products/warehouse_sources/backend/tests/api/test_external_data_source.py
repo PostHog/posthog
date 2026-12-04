@@ -10566,6 +10566,51 @@ class TestExternalDataSource(APIBaseTest):
         assert not DataWarehouseJoin.objects.filter(team=self.team, source_table_name=view_name, deleted=False).exists()
         assert DataWarehouseJoin.objects.filter(team=self.team, source_table_name=view_name, deleted=True).exists()
 
+    def test_enabling_revenue_analytics_rejected_when_required_columns_excluded_or_masked(self):
+        source = self._create_external_data_source()
+        source.revenue_analytics_config_safe.enabled = False
+        source.revenue_analytics_config_safe.save()
+
+        charge = ExternalDataSchema.objects.create(
+            team=self.team,
+            source=source,
+            name="Charge",
+            enabled_columns=["id", "created", "customer", "invoice", "currency", "status"],
+            masked_columns=["currency"],
+            sync_type_config={
+                "schema_metadata": {
+                    "columns": [
+                        {"name": col, "data_type": "string", "is_nullable": True}
+                        for col in ("id", "created", "customer", "invoice", "currency", "amount_captured", "status")
+                    ]
+                }
+            },
+        )
+
+        blocked = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/revenue_analytics_config/",
+            data={"enabled": True},
+        )
+        assert blocked.status_code == 400
+        body = str(blocked.json())
+        assert "Charge" in body
+        assert "amount_captured" in body
+        assert "currency" in body
+        source.revenue_analytics_config.refresh_from_db()
+        assert source.revenue_analytics_config.enabled is False
+
+        charge.enabled_columns = None
+        charge.masked_columns = []
+        charge.save(update_fields=["enabled_columns", "masked_columns"])
+
+        allowed = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/revenue_analytics_config/",
+            data={"enabled": True},
+        )
+        assert allowed.status_code == 200, allowed.json()
+        source.revenue_analytics_config.refresh_from_db()
+        assert source.revenue_analytics_config.enabled is True
+
     def test_create_external_data_source_rejects_invalid_prefix(self):
         invalid_prefixes = [
             ("email@domain.com", "@"),

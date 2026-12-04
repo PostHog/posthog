@@ -10,6 +10,7 @@ from django.db.models import Q
 from drf_spectacular.utils import extend_schema, extend_schema_field
 from opentelemetry import trace
 from rest_framework import serializers, status
+from rest_framework.exceptions import ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -28,8 +29,10 @@ from products.warehouse_sources.backend.facade.models import (
     ExternalDataSchema,
     ExternalDataSource,
     ExternalDataSourceDestination,
+    revenue_analytics_required_columns,
 )
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore, UnreadableSourceInputsError
+from products.warehouse_sources.backend.facade.source_management import fold_column_name
 from products.warehouse_sources.backend.facade.types import DataWarehouseManagedViewSetKind
 from products.warehouse_sources.backend.presentation.views.destination_links import (
     DestinationLinkSerializer,
@@ -42,6 +45,58 @@ from products.warehouse_sources.backend.presentation.views.public_source_configs
 from . import base, helpers
 
 tracer = trace.get_tracer(__name__)
+
+
+def _revenue_analytics_enable_error(source: ExternalDataSource, schemas: list[ExternalDataSchema]) -> str | None:
+    """Return an actionable error when any schema excludes or masks a column Revenue Analytics requires."""
+    conflicts: list[str] = []
+    for schema in schemas:
+        required = revenue_analytics_required_columns(
+            source.source_type,
+            schema.name,
+            revenue_analytics_enabled=True,
+        )
+        if not required:
+            continue
+
+        metadata = schema.schema_metadata or {}
+        metadata_columns = metadata.get("columns") if isinstance(metadata, dict) else None
+        known: set[str] = (
+            {
+                column["name"]
+                for column in metadata_columns
+                if isinstance(column, dict) and isinstance(column.get("name"), str)
+            }
+            if isinstance(metadata_columns, list)
+            else set()
+        )
+        if not known and schema.table is not None:
+            known = {column["name"] for column in schema.table.get_user_facing_columns(raw_names=True)}
+        known_folded = {fold_column_name(column) for column in known}
+        applicable = [col for col in required if not known_folded or fold_column_name(col) in known_folded]
+
+        parts: list[str] = []
+        if schema.enabled_columns is not None:
+            enabled_folded = {fold_column_name(column) for column in schema.enabled_columns if isinstance(column, str)}
+            excluded = sorted(col for col in applicable if fold_column_name(col) not in enabled_folded)
+            if excluded:
+                parts.append(f"excluded: {', '.join(excluded)}")
+
+        if schema.masked_columns:
+            masked_folded = {fold_column_name(column) for column in schema.masked_columns if isinstance(column, str)}
+            masked = sorted(col for col in required if fold_column_name(col) in masked_folded)
+            if masked:
+                parts.append(f"masked: {', '.join(masked)}")
+
+        if parts:
+            conflicts.append(f"{schema.name} ({'; '.join(parts)})")
+
+    if not conflicts:
+        return None
+    return (
+        "Can't enable Revenue analytics because required columns are excluded or masked: "
+        f"{', '.join(conflicts)}. Sync and unmask these columns first, then enable Revenue analytics."
+    )
 
 
 class ExternalDataSourceRevenueAnalyticsConfigSerializer(serializers.ModelSerializer):
@@ -365,6 +420,17 @@ class ExternalDataSourceConnectionOptionsMixin(base.ExternalDataSourceViewSetBas
 
         config_serializer = ExternalDataSourceRevenueAnalyticsConfigSerializer(config, data=request.data, partial=True)
         config_serializer.is_valid(raise_exception=True)
+
+        if config_serializer.validated_data.get("enabled") is True and not config.enabled:
+            schemas = list(
+                ExternalDataSchema.objects.filter(team_id=self.team_id, source=external_data_source)
+                .exclude(deleted=True)
+                .select_related("table")
+                .order_by("name")
+            )
+            if error := _revenue_analytics_enable_error(external_data_source, schemas):
+                raise ValidationError({"enabled": error})
+
         config_serializer.save()
 
         table_prefix = external_data_source.prefix or ""

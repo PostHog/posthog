@@ -14,7 +14,9 @@ from posthog.hogql.database.models import (
 )
 from posthog.hogql.visitor import TraversingVisitor
 
+from products.warehouse_sources.backend.temporal.data_imports.naming_convention import fold_column_name
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.consts import PARTITION_KEY
+from products.warehouse_sources.backend.types import ExternalDataSourceType
 
 external_tables: dict[str, dict[str, DatabaseField]] = {
     "*": {
@@ -1658,45 +1660,106 @@ _MOVED_COLUMN_FIELDS: dict[str, dict[str, ast.ExpressionField]] = {
 }
 
 
+_STRING_BACKED_FIELD_TYPES = (
+    StringDatabaseField,
+    StringJSONDatabaseField,
+    StringArrayDatabaseField,
+)
+
+STRIPE_REVENUE_ANALYTICS_REQUIRED_COLUMNS: dict[str, tuple[str, ...]] = {
+    "charge": ("id", "created", "customer", "invoice", "currency", "amount_captured", "status"),
+    "customer": ("id", "created"),
+    "invoice": ("id", "created", "customer", "subscription", "parent", "lines", "paid", "status", "discount"),
+    "product": ("id", "name"),
+    "subscription": ("id", "created", "customer", "status", "plan", "ended_at"),
+}
+
+
+def revenue_analytics_required_columns(
+    source_type: str,
+    schema_name: str,
+    *,
+    revenue_analytics_enabled: bool,
+) -> tuple[str, ...]:
+    """Raw column names that must stay synced and unmasked while Revenue Analytics is enabled."""
+    if not revenue_analytics_enabled or source_type != ExternalDataSourceType.STRIPE.value:
+        return ()
+    return STRIPE_REVENUE_ANALYTICS_REQUIRED_COLUMNS.get(schema_name.lower(), ())
+
+
 def _referenced_keys(field: ast.ExpressionField) -> set[str]:
     collector = _SingleFieldChainCollector()
     collector.visit(field.expr)
     return collector.names
 
 
+def _classify_physical_fields(
+    fields: dict[str, DatabaseField],
+    available: set[str],
+    masked_folded: set[str],
+    string_physical: set[str],
+) -> tuple[set[str], dict[str, StringDatabaseField]]:
+    dropped: set[str] = set()
+    degraded: dict[str, StringDatabaseField] = {}
+    for key, field in fields.items():
+        if isinstance(field, ast.ExpressionField):
+            continue
+        if field.name not in available:
+            dropped.add(key)
+            continue
+        is_masked = bool(masked_folded) and fold_column_name(field.name) in masked_folded
+        is_string_mismatch = field.name in string_physical and not isinstance(field, _STRING_BACKED_FIELD_TYPES)
+        if is_masked or is_string_mismatch:
+            degraded[key] = StringDatabaseField(name=field.name, nullable=field.nullable, hidden=field.hidden)
+    return dropped, degraded
+
+
 def resolve_external_table_fields(
-    table_name_without_prefix: str, present_columns: Collection[str]
+    table_name_without_prefix: str,
+    present_columns: Collection[str],
+    *,
+    masked_columns: Collection[str] = (),
+    string_columns: Collection[str] = (),
 ) -> dict[str, DatabaseField] | None:
     """Curated HogQL fields for a table, adapted to the columns it actually synced.
 
     Returns `None` for tables with no curated definition. A curated field is dropped when its raw
     column is absent, because the generated s3() structure is built from the synced columns and a
     field pointing outside it fails the whole query rather than just that column.
+
+    A field whose raw column is masked (or stored physically as String while curated as a
+    non-String type) degrades to `StringDatabaseField`, and any `ExpressionField` that depends on
+    a missing or degraded field is omitted so ClickHouse does not evaluate typed/JSON functions
+    over a digest string.
     """
     fields = external_tables.get(table_name_without_prefix)
     if fields is None:
         return None
 
-    available = set(present_columns)
-    dropped = {
-        key
-        for key, field in fields.items()
-        if not isinstance(field, ast.ExpressionField) and field.name not in available
-    }
+    dropped, degraded = _classify_physical_fields(
+        fields,
+        set(present_columns),
+        {fold_column_name(column) for column in masked_columns},
+        set(string_columns),
+    )
     overrides = _MOVED_COLUMN_FIELDS.get(table_name_without_prefix, {})
 
-    if not dropped:
+    if not dropped and not degraded:
         return {**fields, **overrides}
 
+    broken_for_expressions = dropped | set(degraded)
     resolved: dict[str, DatabaseField] = {}
     for key, field in fields.items():
         override = overrides.get(key)
-        if override is not None and not _referenced_keys(override) & dropped:
+        if override is not None and not _referenced_keys(override) & broken_for_expressions:
             resolved[key] = override
             continue
         if key in dropped:
             continue
-        if isinstance(field, ast.ExpressionField) and _referenced_keys(field) & dropped:
+        if key in degraded:
+            resolved[key] = degraded[key]
+            continue
+        if isinstance(field, ast.ExpressionField) and _referenced_keys(field) & broken_for_expressions:
             continue
         resolved[key] = field
     return resolved

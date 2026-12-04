@@ -6562,6 +6562,8 @@ export interface ExternalDataSourceSchema extends SimpleExternalDataSourceSchema
     /** Source columns whose values are replaced with a one-way hash at sync time. */
     masked_columns?: string[] | null
     available_columns?: SchemaAvailableColumn[]
+    /** Raw column names that must stay synced and unmasked while Revenue analytics is enabled on this source. */
+    revenue_analytics_protected_columns?: string[]
     /** Exact source identifiers are available for sources that project columns upstream. */
     source_column_metadata_available?: boolean
     /**

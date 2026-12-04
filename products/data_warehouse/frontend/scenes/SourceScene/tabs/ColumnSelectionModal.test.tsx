@@ -132,4 +132,33 @@ describe('ColumnSelectionPicker', () => {
             expect(screen.queryByText('Mask suggested columns')).not.toBeInTheDocument()
         }
     )
+
+    test('locks Revenue analytics protected columns from deselection, masking, and sensitivity suggestions', () => {
+        const onChange = jest.fn()
+        render(
+            <ColumnSelectionPicker
+                hideActions
+                enableMasking
+                schema={{
+                    id: 'stripe-charge',
+                    primary_key_columns: ['id'],
+                    available_columns: [
+                        { name: 'id', data_type: 'text', sensitivity: null },
+                        { name: 'amount_captured', data_type: 'bigint', sensitivity: null },
+                        { name: 'receipt_email', data_type: 'text', sensitivity: 'email' },
+                    ],
+                    revenue_analytics_protected_columns: ['id', 'amount_captured'],
+                }}
+                onChange={onChange}
+            />
+        )
+
+        const protectedRow = rowFor('amount_captured')
+        expect(within(protectedRow).getByText('Revenue analytics')).toBeInTheDocument()
+        expect(within(protectedRow).getByRole('checkbox')).toBeDisabled()
+        expect(within(protectedRow).getByText('Mask').closest('button')).toHaveAttribute('aria-disabled', 'true')
+
+        fireEvent.click(within(rowFor('receipt_email')).getByRole('checkbox'))
+        expect(onChange).toHaveBeenLastCalledWith(['id', 'amount_captured'])
+    })
 })

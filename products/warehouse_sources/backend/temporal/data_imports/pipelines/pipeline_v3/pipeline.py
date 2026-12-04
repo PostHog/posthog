@@ -30,6 +30,7 @@ from products.warehouse_sources.backend.models.external_data_schema import (
     update_sync_type_config_keys,
 )
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+from products.warehouse_sources.backend.models.external_table_definitions import revenue_analytics_required_columns
 from products.warehouse_sources.backend.temporal.data_imports.cdc.load_resolution import SCD2_APPEND_MODE
 from products.warehouse_sources.backend.temporal.data_imports.import_attempt import (
     current_import_attempt,
@@ -232,6 +233,7 @@ class PipelineV3(Generic[ResumableData]):
     _kept_rows_synced: int | None = None
     # Set once the run handed its replace scope to the loader.
     _replace_scope_ref: ReplaceScopeRef | None = None
+    _revenue_analytics_protected_columns: tuple[str, ...] = ()
     _clock: Callable[[], float] = staticmethod(time.monotonic)
 
     def __init__(
@@ -318,9 +320,14 @@ class PipelineV3(Generic[ResumableData]):
         is_first_ever_sync = self._schema.table is None and not self._continues_incremental_handoff
 
         # SQL sources project enabled_columns in their SELECT and own schema_metadata via
-        # introspection; managed-schema sources don't allow selection. Everything else gets the
-        # write-side drop plus observed-columns capture so the column picker has a catalog.
+        # introspection. Every other source gets the write-side drop plus observed-columns capture
+        # so the column picker has a catalog.
         self._uses_delta_write_column_selection = source_uses_delta_write_column_selection(models.source.source_type)
+        self._revenue_analytics_protected_columns = revenue_analytics_required_columns(
+            models.source.source_type,
+            models.schema.name,
+            revenue_analytics_enabled=bool(getattr(models.source, "is_revenue_analytics_enabled", False)),
+        )
         self._observed_columns: dict[str, dict[str, Any]] = {}
 
         self._source_resume_manager = resumable_source_manager
@@ -943,7 +950,11 @@ class PipelineV3(Generic[ResumableData]):
             # Before the reset below deletes the table: a full-refresh table stores no key, so the API
             # can accept a mask on the key that only this run resolves.
             if self._resource.cdc_write_mode is None:
-                raise_if_masked_key_columns(self._schema, self._resource)
+                raise_if_masked_key_columns(
+                    self._schema,
+                    self._resource,
+                    extra_protected_columns=self._revenue_analytics_protected_columns,
+                )
 
             await persist_primary_keys(self._schema, self._resource, self._is_incremental, self._logger)
 
@@ -1255,6 +1266,10 @@ class PipelineV3(Generic[ResumableData]):
         if not self._resource.preserve_column_names:
             pa_table = normalize_table_column_names(pa_table)
 
+        # Backfill hinted columns before observing and projecting so hints appear in the column
+        # picker and deselected hinted columns are dropped rather than re-added as nulls.
+        pa_table = _handle_null_columns_with_definitions(pa_table, self._resource)
+
         if self._uses_delta_write_column_selection:
             # The loader deletes rows by the replace scope's column, so a column selection must keep it.
             replace_scope = self._resource.replace_scope
@@ -1273,14 +1288,19 @@ class PipelineV3(Generic[ResumableData]):
                 self._observed_columns,
                 self._logger,
                 "V3 Pipeline: Dropped non-enabled columns before write",
+                protected_columns=self._revenue_analytics_protected_columns,
             )
 
         pa_table = evolve_pyarrow_schema(pa_table, None)
-        pa_table = _handle_null_columns_with_definitions(pa_table, self._resource)
-        # After the null-column backfill, so a masked column the batch lacked is typed as text too.
         # Capture masks a change before it writes the change buffer, so a buffered batch is masked already.
         if self._resource.cdc_write_mode is None:
-            pa_table = await mask_table_if_configured(pa_table, self._schema, self._resource, source_column_names)
+            pa_table = await mask_table_if_configured(
+                pa_table,
+                self._schema,
+                self._resource,
+                source_column_names,
+                extra_protected_columns=self._revenue_analytics_protected_columns,
+            )
 
         # Converge this batch onto the column types earlier batches in this run already used,
         # and backfill columns they had that this one doesn't. The cursor column is named both

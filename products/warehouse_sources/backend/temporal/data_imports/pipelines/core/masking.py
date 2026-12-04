@@ -151,8 +151,13 @@ def mask_table_columns(table: pa.Table, masked_columns: list[str] | None, *, tea
     return table
 
 
-def raise_if_masked_key_columns(schema: ExternalDataSchema, resource: SourceResponse) -> None:
-    """Fail the sync when a masked column is a key, partition or incremental column.
+def raise_if_masked_key_columns(
+    schema: ExternalDataSchema,
+    resource: SourceResponse,
+    *,
+    extra_protected_columns: Iterable[str] = (),
+) -> None:
+    """Fail the sync when a masked column is a key, partition, incremental, or protected column.
 
     The API rejects a mask on a key it knows, but some sources resolve their merge, partition or
     row-replacement key only at sync time. The loader reads those columns as source values, and
@@ -166,19 +171,25 @@ def raise_if_masked_key_columns(schema: ExternalDataSchema, resource: SourceResp
         *(schema.partitioning_keys or []),
         *(schema.partitioning_keys_override or []),
         *([resource.replace_scope.column] if resource.replace_scope else []),
+        *extra_protected_columns,
     ]
     # A full-refresh table keeps the cursor of an earlier sync method in its settings, but reads no cursor.
     cursor = schema.incremental_field if schema.should_use_incremental_field or schema.is_cdc else None
     protected = protected_masked_columns(schema.masked_columns, [*key_columns, cursor])
     if protected:
         raise NonRetryableException(
-            f"Cannot mask key, partition or incremental columns {protected}. "
+            f"Cannot mask key, partition, incremental, or protected columns {protected}. "
             "Remove them from masked_columns to sync this table."
         )
 
 
 async def mask_table_if_configured(
-    table: pa.Table, schema: ExternalDataSchema, resource: SourceResponse, source_column_names: Iterable[str]
+    table: pa.Table,
+    schema: ExternalDataSchema,
+    resource: SourceResponse,
+    source_column_names: Iterable[str],
+    *,
+    extra_protected_columns: Iterable[str] = (),
 ) -> pa.Table:
     """Mask a batch. `source_column_names` are the batch's names before any normalization."""
     if not schema.masked_columns:
@@ -191,5 +202,5 @@ async def mask_table_if_configured(
             f"Cannot mask {sorted(ambiguous)}: two source columns have this name after normalization. "
             "Rename one of the source columns to sync this table."
         )
-    raise_if_masked_key_columns(schema, resource)
+    raise_if_masked_key_columns(schema, resource, extra_protected_columns=extra_protected_columns)
     return await asyncio.to_thread(mask_table_columns, table, schema.masked_columns, team_id=schema.team_id)
