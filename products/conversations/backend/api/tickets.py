@@ -104,6 +104,7 @@ from products.conversations.backend.ai.handoff import (
 from products.conversations.backend.ai.human_outcome import AiDraftHumanOutcome, record_human_outcome
 from products.conversations.backend.ai.rerun import ManualRerunRefused, start_manual_rerun
 from products.conversations.backend.api.serializers import TicketAssignmentSerializer
+from products.conversations.backend.api.ticket_external_references import TicketExternalReferenceActionsMixin
 from products.conversations.backend.api.ticket_filters import (
     AI_TRIAGE_FILTER_VALUES,
     apply_ticket_filters,
@@ -850,6 +851,8 @@ class TicketUnreadCountResponseSerializer(serializers.Serializer):
 
 
 _AI_HANDOFF_COUNT_KEYS = ("total", *AiHandoffReason.values, "in_progress")
+# The handoffs tab filters, other than the reason. The reason is what the counts break down by.
+_AI_HANDOFF_COUNT_FILTER_KEYS = frozenset({"assignee", "channel", "priority", "search"})
 
 
 class TicketAiHandoffCountsResponseSerializer(serializers.Serializer):
@@ -871,6 +874,47 @@ class TicketAiHandoffCountsResponseSerializer(serializers.Serializer):
 class TicketTagSerializer(serializers.Serializer):
     name = serializers.CharField(help_text="Tag name, as it appears on tickets.")
 
+
+PRIORITY_FILTER_PARAM = OpenApiParameter(
+    "priority",
+    OpenApiTypes.STR,
+    location=OpenApiParameter.QUERY,
+    description=(
+        "Filter by priority. Accepts a single value or a comma-separated list "
+        "(e.g. `medium,high`). Valid values: `low`, `medium`, `high`, `critical`."
+    ),
+)
+
+CHANNEL_SOURCE_FILTER_PARAM = OpenApiParameter(
+    "channel_source",
+    OpenApiTypes.STR,
+    location=OpenApiParameter.QUERY,
+    enum=[c.value for c in Channel],
+    description="Filter by the channel the ticket originated from.",
+)
+
+ASSIGNEE_FILTER_PARAM = OpenApiParameter(
+    "assignee",
+    OpenApiTypes.STR,
+    location=OpenApiParameter.QUERY,
+    description=(
+        "Filter by assignee. Accepts a single value or a comma-separated list "
+        "(matches any, max 100 entries). Each entry is `unassigned` (no assignee), "
+        "`me` (the requesting user), `user:<user_id>`, or `role:<role_uuid>`, "
+        "e.g. `assignee=unassigned,user:123`."
+    ),
+)
+
+SEARCH_FILTER_PARAM = OpenApiParameter(
+    "search",
+    OpenApiTypes.STR,
+    location=OpenApiParameter.QUERY,
+    description=(
+        "Free-text search. A numeric value (optionally prefixed with `#`) matches a ticket number "
+        "exactly; otherwise matches against the customer's name or email, the email subject, or "
+        "message content (case-insensitive, partial match)."
+    ),
+)
 
 TICKET_ID_PARAM = OpenApiParameter(
     name="id",
@@ -1004,7 +1048,14 @@ class _TicketUpdateDiff:
         responses={200: BulkUpdateTagsUUIDResponseSerializer},
     ),
 )
-class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.ModelViewSet):
+class TicketViewSet(
+    TaggedItemViewSetMixin,
+    TeamAndOrgViewSetMixin,
+    # Before AccessControlViewSetMixin, whose required-scopes hook it extends.
+    TicketExternalReferenceActionsMixin,
+    AccessControlViewSetMixin,
+    viewsets.ModelViewSet,
+):
     scope_object = "ticket"
     scope_object_read_actions = [
         "list",
@@ -1014,6 +1065,8 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         "tags",
         "messages",
         "full_email",
+        "external_references",
+        "external_issue_search",
     ]
     # "create" stays listed so a ticket:write token reaches the create() override below and
     # gets a clear 405 (pointing to the SDK), rather than a misleading "not supported" 403.
@@ -1033,6 +1086,8 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         "delete_note",
         "create_note",
         "destroy",
+        "create_external_reference",
+        "delete_external_reference",
     ]
     queryset = Ticket.objects.all()
     serializer_class = TicketSerializer
@@ -1056,6 +1111,8 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
                 raise PermissionDenied("Scouts cannot start Support AI runs.")
             if self.action == "send_test":
                 raise PermissionDenied("Scouts cannot create test tickets.")
+            if self.action in {"create_external_reference", "delete_external_reference"}:
+                raise PermissionDenied("Scouts cannot create, link or unlink tracker issues.")
             if self.action in {"update", "partial_update"} and "anonymous_traits" in request.data:
                 raise PermissionDenied("Scouts cannot change customer identity fields.")
 
@@ -1363,22 +1420,8 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
                     "(e.g. `new,open,pending`). Valid values: `new`, `open`, `pending`, `on_hold`, `resolved`."
                 ),
             ),
-            OpenApiParameter(
-                "priority",
-                OpenApiTypes.STR,
-                location=OpenApiParameter.QUERY,
-                description=(
-                    "Filter by priority. Accepts a single value or a comma-separated list "
-                    "(e.g. `medium,high`). Valid values: `low`, `medium`, `high`, `critical`."
-                ),
-            ),
-            OpenApiParameter(
-                "channel_source",
-                OpenApiTypes.STR,
-                location=OpenApiParameter.QUERY,
-                enum=[c.value for c in Channel],
-                description="Filter by the channel the ticket originated from.",
-            ),
+            PRIORITY_FILTER_PARAM,
+            CHANNEL_SOURCE_FILTER_PARAM,
             OpenApiParameter(
                 "channel_detail",
                 OpenApiTypes.STR,
@@ -1386,17 +1429,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
                 enum=[d.value for d in ChannelDetail],
                 description="Filter by the channel sub-type (e.g. `widget_embedded`, `slack_bot_mention`).",
             ),
-            OpenApiParameter(
-                "assignee",
-                OpenApiTypes.STR,
-                location=OpenApiParameter.QUERY,
-                description=(
-                    "Filter by assignee. Accepts a single value or a comma-separated list "
-                    "(matches any, max 100 entries). Each entry is `unassigned` (no assignee), "
-                    "`me` (the requesting user), `user:<user_id>`, or `role:<role_uuid>`, "
-                    "e.g. `assignee=unassigned,user:123`."
-                ),
-            ),
+            ASSIGNEE_FILTER_PARAM,
             OpenApiParameter(
                 "date_from",
                 OpenApiTypes.STR,
@@ -1428,16 +1461,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
                     "either the distinct_ids or the emails are returned (OR)."
                 ),
             ),
-            OpenApiParameter(
-                "search",
-                OpenApiTypes.STR,
-                location=OpenApiParameter.QUERY,
-                description=(
-                    "Free-text search. A numeric value (optionally prefixed with `#`) matches a ticket number "
-                    "exactly; otherwise matches against the customer's name or email, the email subject, or "
-                    "message content (case-insensitive, partial match)."
-                ),
-            ),
+            SEARCH_FILTER_PARAM,
             OpenApiParameter(
                 "sla",
                 OpenApiTypes.STR,
@@ -1804,6 +1828,12 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
 
     @extend_schema(
         summary="Count AI handoffs",
+        parameters=[
+            ASSIGNEE_FILTER_PARAM,
+            CHANNEL_SOURCE_FILTER_PARAM,
+            PRIORITY_FILTER_PARAM,
+            SEARCH_FILTER_PARAM,
+        ],
         responses={200: TicketAiHandoffCountsResponseSerializer},
     )
     @action(detail=False, methods=["get"], pagination_class=None)
@@ -1811,14 +1841,24 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         """
         Count the tickets the AI agent has handed to a teammate, by what each one needs.
 
-        Counts only tickets the caller can see. Returns zeros when support is turned off.
+        Counts only tickets the caller can see. The filter params narrow every count, so the
+        counts match a list request that passes the same params. Returns zeros when support is
+        turned off.
         """
         if not self.team.conversations_enabled:
             return Response(TicketAiHandoffCountsResponseSerializer(dict.fromkeys(_AI_HANDOFF_COUNT_KEYS, 0)).data)
 
+        filters = {
+            key: value
+            for key, value in query_params_to_view_filters(request.query_params).items()
+            if key in _AI_HANDOFF_COUNT_FILTER_KEYS
+        }
+
         # The tab polls this action, and each call scans the project's open tickets. A short cache
         # per user absorbs repeated calls from several tabs. Service credentials have no user id.
-        user_id = request.user.pk if request.user.is_authenticated else None
+        # Only the unfiltered counts are cached, because the cache key does not carry the filters.
+        user = cast("User", request.user) if request.user.is_authenticated else None
+        user_id = user.pk if user is not None and not filters else None
         if user_id is not None:
             cached = get_cached_ai_handoff_counts(self.team_id, user_id)
             if cached is not None:
@@ -1830,7 +1870,9 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
             Ticket.objects.filter(team_id=self.team_id),
             resource=Resource(type=ResourceType.TICKET, project_id=self.team_id),
         )
-        counts = filter_ai_handoffs(visible).aggregate(
+        if filters:
+            visible = apply_ticket_filters(visible, filters, team=self.team, user=user)
+        counts = filter_ai_handoffs(visible, team=self.team).aggregate(
             total=Count("id"),
             **{reason.value: Count("id", filter=reason_q(reason)) for reason in AiHandoffReason},
         )

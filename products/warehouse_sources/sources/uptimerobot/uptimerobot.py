@@ -278,7 +278,7 @@ def _get_v3_rows(
         logger.debug(f"UptimeRobot: resuming {config.name} from cursor {cursor}")
 
     while True:
-        params: dict[str, Any] = {"limit": V3_PAGE_LIMIT} if config.v3_accepts_limit else {}
+        params: dict[str, Any] = {"limit": config.v3_page_limit} if config.v3_accepts_limit else {}
         if cursor:
             params["cursor"] = cursor
         payload = _get_v3(session, config.method, params, logger)
@@ -316,7 +316,7 @@ def _child_list_pages(
 ) -> Iterator[tuple[list[dict[str, Any]], str | None]]:
     cursor = start_cursor
     while True:
-        params: dict[str, Any] = {"limit": V3_PAGE_LIMIT} if config.v3_accepts_limit else {}
+        params: dict[str, Any] = {"limit": config.v3_page_limit} if config.v3_accepts_limit else {}
         if cursor:
             params["cursor"] = cursor
         payload = _get_v3(session, path, params, logger)

@@ -2496,6 +2496,21 @@ class TicketNoteSustainedThrottle(UserRateThrottle):
     rate = "60/hour"
 
 
+class TicketIssueTrackerBurstThrottle(UserRateThrottle):
+    """
+    Searching and creating tracker issues spend the integration's quota with the provider, which other
+    PostHog features share. The default throttles skip session users, so this bucket counts every caller.
+    """
+
+    scope = "ticket_issue_tracker_burst"
+    rate = "60/minute"
+
+
+class TicketIssueTrackerSustainedThrottle(UserRateThrottle):
+    scope = "ticket_issue_tracker_sustained"
+    rate = "600/hour"
+
+
 class TicketTagsBurstThrottle(UserRateThrottle):
     """
     The ticket tag list counts every caller per user. The default throttles only count personal API

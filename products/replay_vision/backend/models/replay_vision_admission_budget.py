@@ -2,6 +2,7 @@ from datetime import datetime
 from uuid import UUID
 
 from django.db import models
+from django.db.models import QuerySet
 
 
 class ReplayVisionAdmissionBudget(models.Model):
@@ -27,7 +28,7 @@ class ReplayVisionAdmissionBudget(models.Model):
         null=True,
         help_text="The scanner's or the organization's credit limit at the last refresh, null when none is set.",
     )
-    # Signed like the scanner column it copies, so a copy can never fail on a value that column accepts.
+    # Signed like the retired scanner column that migration 0168 copied from, so that backfill could not fail on a value the column held.
     credits_used = models.IntegerField(
         help_text="Credits counted against the limit at the last refresh: settled receipts plus in-flight reservations.",
     )
@@ -72,3 +73,11 @@ def write_scanner_admission_budget(
     # The caller's scanner row lock means no other refresh can create the row between this update and the insert.
     if not ReplayVisionAdmissionBudget.objects.filter(scanner_id=scanner_id).update(**values):
         ReplayVisionAdmissionBudget.objects.create(scanner_id=scanner_id, **values)
+
+
+def org_admission_budget_row(organization_id: UUID) -> QuerySet[ReplayVisionAdmissionBudget]:
+    """The organization's own budget row, which shares the table with its scanners' rows.
+
+    Filter on `organization_id` through this, because a bare filter also matches and overwrites the scanner rows.
+    """
+    return ReplayVisionAdmissionBudget.objects.filter(organization_id=organization_id, scanner__isnull=True)

@@ -45,7 +45,6 @@ export function createPersonhogTestStores(config: StoreConfig): PersonhogTestSto
                 new UUIDT().toString(),
                 { distinctId },
                 extraDistinctIds?.map((extraDistinctId) => ({ distinctId: extraDistinctId })),
-                undefined,
                 0
             )
             if (!result.success) {
