@@ -10,11 +10,15 @@ export type IngestedUsage = { teamId: number; usageKey: string; quantity: number
 
 export class FakeUsageIngestion {
     readonly accepted: IngestedUsage[] = []
-    addr = ''
+    private _addr = ''
     private server: http2.Http2Server | null = null
     private readonly sessions = new Set<http2.ServerHttp2Session>()
 
     constructor(private readonly options: { beforeRespond?: (recordIds: string[]) => Promise<void> } = {}) {}
+
+    get addr(): string {
+        return this._addr
+    }
 
     async start(): Promise<UsageIngestionClient> {
         this.server = http2.createServer(
@@ -46,8 +50,8 @@ export class FakeUsageIngestion {
         })
         await new Promise<void>((resolve) => this.server!.listen(0, '127.0.0.1', resolve))
         const { port } = this.server.address() as AddressInfo
-        this.addr = `127.0.0.1:${port}`
-        return new UsageIngestionClient({ addr: this.addr, producerId: 'cdp-test' })
+        this._addr = `127.0.0.1:${port}`
+        return new UsageIngestionClient({ addr: this._addr, producerId: 'cdp-test' })
     }
 
     async stop(): Promise<void> {

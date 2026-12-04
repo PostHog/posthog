@@ -25,7 +25,7 @@ export class CdpCyclotronWorkerEmailSandbox extends CdpCyclotronWorkerHogFlow {
         const { loadedInvocations, canceledResults } = await this.loadHogFlows(invocations)
         const results = await Promise.all(loadedInvocations.map((invocation) => this.runSandboxEmailStep(invocation)))
         const allResults = [...canceledResults, ...results]
-        await this.releaseLeftFrequencyCapHolds(heldLines, allResults)
+        await this.hogFlowInvocationRunner.releaseLeftFrequencyCapHolds(heldLines, allResults)
         return allResults
     }
 

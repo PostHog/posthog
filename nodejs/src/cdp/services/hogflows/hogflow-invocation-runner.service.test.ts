@@ -15,10 +15,9 @@ import {
 import { RecipientPreferencesService } from '~/cdp/services/messaging/recipient-preferences.service'
 import { CyclotronJobInvocationHogFlow } from '~/cdp/types'
 import { createInvocationResult } from '~/cdp/utils/invocation-utils'
-import { RedisClient, RedisClientPipeline, RedisV2 } from '~/common/redis/redis-v2'
+import { RedisV2, createRedisV2PoolFromConfig } from '~/common/redis/redis-v2'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
-import { createRedisFromConfig } from '~/common/utils/db/redis'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
 import { Hub, Team } from '~/types'
 
@@ -27,17 +26,20 @@ jest.setTimeout(30_000)
 describe('HogFlowInvocationRunner', () => {
     let hub: Hub
     let team: Team
-    let redisClient: Awaited<ReturnType<typeof createRedisFromConfig>>
+    let valkey: RedisV2
     let recipientPreferencesService: RecipientPreferencesService
     let runner: HogFlowInvocationRunner
 
     beforeAll(async () => {
         hub = await createHub()
-        redisClient = await createRedisFromConfig({ url: hub.REDIS_URL, name: 'test-runner-frequency-cap' })
+        valkey = createRedisV2PoolFromConfig({
+            connection: { url: hub.REDIS_URL, name: 'test-runner-frequency-cap' },
+            poolMinSize: hub.REDIS_POOL_MIN_SIZE,
+            poolMaxSize: hub.REDIS_POOL_MAX_SIZE,
+        })
     })
 
     afterAll(async () => {
-        await redisClient?.quit()
         await closeHub(hub)
     })
 
@@ -54,14 +56,6 @@ describe('HogFlowInvocationRunner', () => {
             [team.id],
             'test-seed-runner-workflows-config'
         )
-        const valkey: RedisV2 = {
-            useClient: (_options, callback) => callback(redisClient as RedisClient),
-            usePipeline: async (_options, callback) => {
-                const pipeline = redisClient.pipeline()
-                callback(pipeline as unknown as RedisClientPipeline)
-                return await pipeline.exec()
-            },
-        }
         recipientPreferencesService = new RecipientPreferencesService(
             new RecipientsManagerService(hub.postgres),
             new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv()),

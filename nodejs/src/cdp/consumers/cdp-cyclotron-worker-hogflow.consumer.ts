@@ -1,6 +1,5 @@
 import { HogFlow } from '~/cdp/schema/hogflow'
 import {
-    HeldFrequencyCapLines,
     cancelInactiveHogFlowResult,
     frequencyCapHoldLines,
     unreadableStateResult,
@@ -45,13 +44,6 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
         const results = [...canceledResults, ...executed]
         await this.hogFlowInvocationRunner.finalizeResults(heldLines, results)
         return results
-    }
-
-    protected async releaseLeftFrequencyCapHolds(
-        heldLines: HeldFrequencyCapLines,
-        results: CyclotronJobInvocationResult[]
-    ): Promise<void> {
-        await this.hogFlowInvocationRunner.releaseLeftFrequencyCapHolds(heldLines, results)
     }
 
     protected async hogFlowsFor(invocations: CyclotronJobInvocation[]): Promise<Record<HogFlow['id'], HogFlow | null>> {
