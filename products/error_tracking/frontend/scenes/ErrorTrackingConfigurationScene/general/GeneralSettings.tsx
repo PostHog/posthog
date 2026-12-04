@@ -15,7 +15,7 @@ import { ExceptionIngestionSettings } from './ExceptionIngestionSettings'
 
 const AUTO_RESOLVE_TITLE = 'Auto-resolve inactive issues'
 const AUTO_RESOLVE_DESCRIPTION =
-    'PostHog checks daily for quiet issues to resolve. Issues without a tracked exception stay open. Exceptions tracked before opt-in count. New exceptions reopen resolved issues.'
+    'PostHog checks daily. The quiet period can start before you enable auto-resolve. Issues with no exceptions since PostHog started recording arrival times stay open. New exceptions reopen resolved issues.'
 
 export function GeneralSettings(): JSX.Element {
     const showAdaptiveIngestion = useFeatureFlag('ERROR_TRACKING_ADAPTIVE_INGESTION')

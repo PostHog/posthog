@@ -70,7 +70,7 @@ export function QuillAutoResolveSettings({
                                 onChange(currentTarget.value === '' ? null : currentTarget.valueAsNumber)
                             }
                             className="max-w-32"
-                            disabled={!!fieldDisabledReason}
+                            disabledReason={fieldDisabledReason}
                             aria-invalid={invalid || undefined}
                             data-attr="error-tracking-auto-resolve-days"
                         />
