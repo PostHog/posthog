@@ -2709,7 +2709,6 @@ function generateQueryWrapperDefinitionsJson(
     return definitions
 }
 
-/** A query wrapper with a `schema_ref`, and the query kind it runs. */
 interface ResolvedQueryWrapper {
     config: EnabledQueryWrapperToolConfig
     kind: string
@@ -2727,10 +2726,8 @@ function flagGate(config: EnabledWrapperGates): string | undefined {
 }
 
 /**
- * Check a combined query wrapper against the wrappers it combines, and give it the union of their scopes.
- * A call through the combined tool skips the combined wrappers' own gates, so the combined tool must
- * carry their scopes, feature flag and entitlement. `hidden_when_flag_on` is exempt: hiding the
- * combined wrappers behind the combined tool's flag is how a team compares the two layouts.
+ * A call through a combined tool skips its wrappers' own gates, so it must carry their scopes, flag and entitlement.
+ * `hidden_when_flag_on` is exempt, because hiding the old tools behind the combined tool's flag is how a team compares layouts.
  */
 function resolveCombinedWrapper(
     name: string,
@@ -2770,10 +2767,7 @@ function resolveCombinedWrapper(
     return { ...config, scopes: [...scopes].sort() }
 }
 
-/**
- * The barrel that merges every generated module into `GENERATED_TOOL_MAP`. A combined query wrapper
- * is built here rather than in its own module, because the wrappers it combines can live in any module.
- */
+/** Combined query wrappers are built in the barrel, because the wrappers they combine can live in any module. */
 function generateBarrelCode(
     modules: string[],
     combinedWrappers: [string, EnabledCombinedQueryWrapperConfig][]

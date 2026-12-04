@@ -947,12 +947,11 @@ describe('createCombinedQueryWrapper', () => {
     })
 
     it('accepts query params in either casing, like the tool that owns the kind', async () => {
-        const runQuery = vi.fn().mockResolvedValue({ results: [] })
-
-        await tool.handler(createMockContext(runQuery), {
+        const result = (await tool.handler(createMockContext(vi.fn().mockResolvedValue({ results: [] })), {
             query: { ...trendsQuery, date_range: { date_from: '-7d' } },
-        })
+        })) as { _posthogUrl: string }
 
-        expect(runQuery.mock.calls[0]![0].query.dateRange).toEqual({ date_from: '-7d' })
+        const insight = JSON.parse(decodeURIComponent(result._posthogUrl.split('#q=')[1]!))
+        expect(insight.source.dateRange).toEqual({ date_from: '-7d' })
     })
 })

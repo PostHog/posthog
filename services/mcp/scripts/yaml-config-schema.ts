@@ -581,10 +581,7 @@ export const QueryWrapperToolConfigSchema = z
     .object({
         /** Name of the definition in schema.json (e.g. "AssistantTrendsQuery"). Set this or `combines`. */
         schema_ref: z.string().optional(),
-        /**
-         * Names of other enabled query wrappers, from any product, to run as one tool. The tool takes
-         * `query`, keyed on `kind`, and runs it the way the wrapper for that kind does. Set this or `schema_ref`.
-         */
+        /** Enabled query wrappers, from any product, to run as one tool. Set this or `schema_ref`. */
         combines: z.array(z.string()).min(2).optional(),
         enabled: z.boolean(),
         scopes: z.array(z.string()).optional(),

@@ -335,7 +335,6 @@ const OUTPUT_FORMAT_FIELD = 'output_format'
 
 interface CombinedQueryWrapperConfig {
     name: string
-    /** The query wrappers whose kinds this tool runs. Each kind keeps its own wrapper's handling. */
     combines: (() => ToolBase<ZodObjectAny>)[]
     uiResourceUri?: string
 }
@@ -352,10 +351,8 @@ function literalKind(tool: ToolBase<ZodObjectAny>): string {
 }
 
 /**
- * One tool that runs several query kinds. The tool takes `query` (a union keyed on `kind`) and
- * hands it to the wrapper that owns that kind, so the output format, URL and test-account
- * handling stay the same as calling that wrapper directly. `output_format` sits at the top
- * level, where the tool result builder reads it.
+ * One tool that hands each `query` to the wrapper that owns its `kind`. `output_format` stays at the
+ * top level, where the tool result builder reads it.
  */
 export function createCombinedQueryWrapper(config: CombinedQueryWrapperConfig): () => ToolBase<ZodObjectAny> {
     const toolsByKind = new Map<string, ToolBase<ZodObjectAny>>()

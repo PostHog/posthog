@@ -206,7 +206,6 @@ export function capResponseToBudget(
     return capped
 }
 
-/** The tool's own output format for this call, before the caller's `output_format` overrides it. */
 export function defaultOutputFormat(
     toolMeta: ToolResultMeta | undefined,
     params: unknown
