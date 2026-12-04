@@ -9,11 +9,8 @@ from contextlib import contextmanager
 import pytest
 from unittest.mock import MagicMock, patch
 
-from django.db import ProgrammingError
-from django.db.backends.utils import CursorWrapper
 from django.utils import timezone
 
-import psycopg.errors
 from asgiref.sync import sync_to_async
 from temporalio.testing import ActivityEnvironment
 
@@ -30,11 +27,12 @@ from products.aeo.backend.facade.contracts import BrandKind, BrandSource, BrandS
 from products.aeo.backend.models import AEOBrand, AEOCheckBrand, AEOCitationCheck, AEOPrompt
 from products.aeo.backend.runner import run_citation_checks
 from products.aeo.backend.seeding import PromptCandidate, upsert_prompts
-from products.aeo.backend.sentiment import UNSCORABLE, brand_sentences
+from products.aeo.backend.sentiment import SENTIMENT_LABELER, UNSCORABLE, brand_sentences
 from products.aeo.backend.sentiment_shadow import ShadowMention, _jev_labels
 from products.aeo.backend.temporal.brand_sentiment import (
     AEOBrandSentimentInputs,
     _shadow_brand,
+    backlog_continues,
     classify_aeo_brand_sentiment,
 )
 from products.aeo.backend.test.factories import create_own_brand, store_what_the_runner_stores
@@ -86,6 +84,7 @@ def _seed_run(team: Team) -> tuple[uuid.UUID, dict[str, AEOCitationCheck]]:
             brand_sentiment="neutral",
             brand_sentiment_score=0.5,
             brand_sentiment_sentences=[{"start": 0, "end": 14, "label": "neutral", "score": 0.5}],
+            brand_sentiment_labeler=SENTIMENT_LABELER,
         ),
         "other_run": _check(team, prompt, uuid.uuid4(), "Example elsewhere."),
         "no_brand_backlog": _check(team, prompt, uuid.uuid4(), "Rival elsewhere."),
@@ -246,54 +245,71 @@ async def test_activity_scores_each_other_brand_on_the_sentences_that_name_it(se
     }
 
 
-def _brand_rows_raise(cause: Exception):
-    execute = CursorWrapper.execute
-
-    def deny(cursor: CursorWrapper, sql: str, params=None):
-        if "posthog_aeo_check_brand" in sql:
-            # Django re-raises the driver's error as its own class with the original as the cause.
-            raise ProgrammingError(str(cause)) from cause
-        return execute(cursor, sql, params)
-
-    return patch.object(CursorWrapper, "execute", deny)
+def _seed_another_brand_after_the_competitor(team: Team) -> AEOCitationCheck:
+    _, recent, _ = _seed_competitor_answers(team)
+    _age(recent, 2)
+    with team_scope(team.pk):
+        AEOBrand.objects.create(
+            team=team,
+            name="Gadget",
+            domain="gadget.com",
+            kind=BrandKind.UNKNOWN,
+            status=BrandStatus.SUGGESTED,
+            source=BrandSource.MANUAL,
+        )
+        prompt = AEOPrompt.objects.get(team=team)
+    newer = _check(team, prompt, uuid.uuid4(), "Gadget is fine.")
+    store_what_the_runner_stores(newer.id)
+    # Labeled by an older labeler, so the run scores it again.
+    with team_scope(team.pk):
+        AEOCheckBrand.objects.filter(team=team, citation_check=recent, brand__domain="rival.io").update(
+            sentiment="positive", sentiment_score=0.8, sentiment_labeler="older"
+        )
+    return newer
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-async def test_activity_scores_the_own_brand_when_the_worker_cannot_read_the_brand_rows(settings) -> None:
+async def test_competitor_rows_are_rescored_before_newer_rows_of_other_brands(settings) -> None:
     team = await sync_to_async(_team)()
-    run_id, recent, _ = await sync_to_async(_seed_competitor_answers)(team)
-    classify = MagicMock(return_value=[_result(positive=0.9, neutral=0.08, negative=0.02)])
+    await sync_to_async(_seed_another_brand_after_the_competitor)(team)
+    classify = MagicMock(
+        side_effect=lambda texts, aspect: [_result(positive=0.01, neutral=0.02, negative=0.97) for _ in texts]
+    )
 
     with (
         _aspect_model(classify),
-        _brand_rows_raise(psycopg.errors.InsufficientPrivilege("permission denied for table posthog_aeo_check_brand")),
+        patch(f"{_MODULE}.MAX_ROWS_PER_RUN", 1),
     ):
-        result = await ActivityEnvironment().run(
-            classify_aeo_brand_sentiment, AEOBrandSentimentInputs(team_id=team.id, run_id=str(run_id))
-        )
+        await ActivityEnvironment().run(classify_aeo_brand_sentiment, AEOBrandSentimentInputs(team_id=team.id))
 
-    assert result == {"scored": 1, "answers": 1, "brands_scored": 0}
-    sentiment = await sync_to_async(
-        lambda: AEOCitationCheck.objects.for_team(team.id).values_list("brand_sentiment", flat=True).get(id=recent.id)
-    )()
-    assert sentiment == "positive"
+    def labels() -> set[tuple[str, str | None, str | None]]:
+        with team_scope(team.pk):
+            rows = AEOCheckBrand.objects.filter(team=team, brand__domain__in=["rival.io", "gadget.com"]).values_list(
+                "brand__domain", "sentiment", "sentiment_labeler"
+            )
+            return set(rows)
+
+    # The old answer's competitor row is past the window, and the newer brand waits for the next pass.
+    assert await sync_to_async(labels)() == {
+        ("rival.io", "negative", SENTIMENT_LABELER),
+        ("rival.io", None, None),
+        ("gadget.com", None, None),
+    }
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.asyncio
-async def test_activity_raises_other_database_errors_on_the_brand_rows(settings) -> None:
-    team = await sync_to_async(_team)()
-    run_id, _, _ = await sync_to_async(_seed_competitor_answers)(team)
-
-    with (
-        _aspect_model(MagicMock()),
-        _brand_rows_raise(psycopg.errors.UndefinedColumn('column "sentiment" does not exist')),
-        pytest.raises(ProgrammingError),
-    ):
-        await ActivityEnvironment().run(
-            classify_aeo_brand_sentiment, AEOBrandSentimentInputs(team_id=team.id, run_id=str(run_id))
-        )
+@pytest.mark.parametrize(
+    "run_id, result, expected",
+    [
+        (None, {"scored": 3, "answers": 3, "brands_scored": 0}, True),
+        (None, {"scored": 0, "answers": 0, "brands_scored": 5}, True),
+        (None, {"scored": 0, "answers": 0, "brands_scored": 0}, False),
+        (None, {"scored": 0, "answers": 4, "error": "model_unavailable"}, False),
+        ("run", {"scored": 3, "answers": 3, "brands_scored": 2}, False),
+    ],
+)
+def test_a_backlog_pass_goes_on_only_while_it_writes_scores(run_id, result, expected) -> None:
+    assert backlog_continues(AEOBrandSentimentInputs(team_id=1, run_id=run_id), result) is expected
 
 
 _SHADOW = "products.aeo.backend.sentiment_shadow"
@@ -537,7 +553,7 @@ def _seed_an_unscorable_row_before_a_scorable_one(team: Team) -> tuple[AEOCitati
     with team_scope(team.pk):
         prompt = AEOPrompt.objects.get(team=team)
     blocked = _check(team, prompt, uuid.uuid4(), "Rival is fine.")
-    _age(blocked, 2)
+    _age(recent, 2)
     store_what_the_runner_stores(blocked.id)
     # A stored mention whose offset no longer reads as its surface has no sentence to score.
     with team_scope(team.pk):
@@ -564,7 +580,7 @@ async def test_unscorable_brand_rows_are_marked_so_the_backlog_moves_past_them(s
                 for row in rows.only("citation_check_id", "sentiment")
             }
 
-    # With one row per pass, the oldest row is the unscorable one. The first pass marks it, the second scores the next.
+    # With one row per pass, the newest row is the unscorable one. The first pass marks it, the second scores the next.
     with (
         _aspect_model(classify),
         patch(f"{_MODULE}.MAX_ROWS_PER_RUN", 1),
@@ -593,6 +609,17 @@ async def test_a_pass_without_a_run_scores_the_whole_recent_backlog(settings) ->
         brand_sentiment_score=0.7,
     )
     await sync_to_async(_age)(label_only, 20)
+    old_labeler = await sync_to_async(_check)(
+        team,
+        checks["praise"].prompt,
+        uuid.uuid4(),
+        "Example by an older labeler.",
+        brand_sentiment="negative",
+        brand_sentiment_score=0.7,
+        brand_sentiment_sentences=[{"start": 0, "end": 28, "label": "negative", "score": 0.7}],
+        brand_sentiment_labeler="older",
+    )
+    await sync_to_async(_age)(old_labeler, 25)
     classify = MagicMock(
         side_effect=lambda texts, aspect: [_result(positive=0.6, neutral=0.3, negative=0.1) for _ in texts]
     )
@@ -602,22 +629,34 @@ async def test_a_pass_without_a_run_scores_the_whole_recent_backlog(settings) ->
             classify_aeo_brand_sentiment, AEOBrandSentimentInputs(team_id=team.id, run_id=None)
         )
 
-    assert result == {"scored": 4, "answers": 4, "brands_scored": 0}
+    assert result == {"scored": 5, "answers": 5, "brands_scored": 0}
+    # Newest first: the run's answers, then the older backlog.
     assert [sentence for call in classify.call_args_list for sentence in call.args[0]] == [
-        "Example before sentences.",
-        "Example elsewhere.",
-        "Example is fast.",
         "Example is slow.",
         "Still, Example is cheap.",
+        "Example is fast.",
+        "Example elsewhere.",
+        "Example before sentences.",
+        "Example by an older labeler.",
     ]
-    rescored = await sync_to_async(
-        lambda: (
+
+    def rescored(check: AEOCitationCheck) -> tuple:
+        return (
             AEOCitationCheck.objects.for_team(team.id)
-            .values_list("brand_sentiment", "brand_sentiment_sentences")
-            .get(id=label_only.id)
+            .values_list("brand_sentiment", "brand_sentiment_sentences", "brand_sentiment_labeler")
+            .get(id=check.id)
         )
-    )()
-    assert rescored == ("positive", [{"start": 0, "end": 25, "label": "positive", "score": 0.6}])
+
+    assert await sync_to_async(rescored)(label_only) == (
+        "positive",
+        [{"start": 0, "end": 25, "label": "positive", "score": 0.6}],
+        SENTIMENT_LABELER,
+    )
+    assert await sync_to_async(rescored)(old_labeler) == (
+        "positive",
+        [{"start": 0, "end": 28, "label": "positive", "score": 0.6}],
+        SENTIMENT_LABELER,
+    )
 
 
 @pytest.mark.django_db(transaction=True)
@@ -627,6 +666,7 @@ async def test_a_pass_that_runs_out_of_time_keeps_the_scores_it_finished(setting
     await sync_to_async(create_own_brand)(team, "example.com")
     _, checks = await sync_to_async(_seed_run)(team)
     await sync_to_async(_age)(checks["other_run"], 10)
+    await sync_to_async(_age)(checks["too_old"], 31)
     classify = MagicMock(
         side_effect=lambda texts, aspect: [_result(positive=0.6, neutral=0.3, negative=0.1) for _ in texts]
     )
@@ -643,10 +683,11 @@ async def test_a_pass_that_runs_out_of_time_keeps_the_scores_it_finished(setting
 
     def labels() -> dict[str, str | None]:
         with team_scope(team.pk):
-            rows = AEOCitationCheck.objects.in_bulk([checks[name].id for name in ("other_run", "praise")])
-        return {name: rows[checks[name].id].brand_sentiment for name in ("other_run", "praise")}
+            rows = AEOCitationCheck.objects.in_bulk([checks[name].id for name in ("other_run", "two_sentences")])
+        return {name: rows[checks[name].id].brand_sentiment for name in ("other_run", "two_sentences")}
 
-    assert await sync_to_async(labels)() == {"other_run": "positive", "praise": None}
+    # Newest first: the run's newest answer is scored, and the older one waits for the next pass.
+    assert await sync_to_async(labels)() == {"other_run": None, "two_sentences": "positive"}
 
 
 @pytest.mark.django_db(transaction=True)

@@ -276,6 +276,12 @@ class AEOCitationCheck(TeamScopedRootMixin, CreatedMetaFields, UUIDTModel):
         blank=True,
         help_text="The scored sentences behind `brand_sentiment`: a list of {start, end, label, score}, where start and end are offsets into `answer_text` in Unicode code points. Null until scored, and on checks scored before the sentences were stored.",
     )
+    brand_sentiment_labeler = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+        help_text="The labeler version that wrote `brand_sentiment`. The sentiment run scores a check again when it differs from the current one. Null on checks scored before versions were stored.",
+    )
 
     cost_usd = models.FloatField(null=True, blank=True, help_text="Engine-reported cost, where the engine reports one.")
     billed_searches = models.IntegerField(
@@ -642,6 +648,12 @@ class AEOCheckBrand(TeamScopedRootMixin, UUIDModel):
         null=True,
         blank=True,
         help_text="Model confidence (0-1) behind `sentiment`: the strongest positive or negative sentence, or the mean neutral probability.",
+    )
+    sentiment_labeler = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+        help_text="The labeler version that wrote `sentiment`. The sentiment run scores a row again when it differs from the current one. Null on rows scored before versions were stored.",
     )
 
     class Meta:

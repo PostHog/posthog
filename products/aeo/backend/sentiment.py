@@ -26,6 +26,9 @@ ASPECT_NEGATIVE = 0.95
 MIXED = "mixed"
 # Stored on a brand row whose mentions no sentence of the answer holds, so the backlog moves past it.
 UNSCORABLE = "unscorable"
+# Stored with each label. Change it when the model, its thresholds or the sentence picking change: the sentiment run
+# then scores the rows labeled by the old version again, newest first, with no command to run.
+SENTIMENT_LABELER = "aspect-deberta-v1"
 # Bounds the classifier input per answer: an answer that names the brand in more sentences than
 # this is scored on the first ones, and the model truncates a sentence longer than this anyway.
 MAX_BRAND_SENTENCES = 20

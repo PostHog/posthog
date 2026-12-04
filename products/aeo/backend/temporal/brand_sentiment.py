@@ -19,12 +19,11 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
-from django.db import DatabaseError, transaction
-from django.db.models import Q
+from django.db import transaction
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 import structlog
-from psycopg import errors as psycopg_errors
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy, WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
@@ -43,6 +42,7 @@ from products.aeo.backend.engines import own_domains_key
 from products.aeo.backend.facade.contracts import BrandKind
 from products.aeo.backend.models import AEOCheckBrand, AEOCitationCheck
 from products.aeo.backend.sentiment import (
+    SENTIMENT_LABELER,
     UNSCORABLE,
     AnswerSentiment,
     BrandSentence,
@@ -118,8 +118,12 @@ class _PendingBatch:
 
 
 def _load_pending(inputs: AEOBrandSentimentInputs) -> _PendingBatch:
-    """The run's unscored answers, then the team's other unscored answers from the backlog window,
-    oldest first, capped so one activity never scans an unbounded history.
+    """The run's answers to score, then the team's other answers to score from the backlog window, newest first,
+    capped so one activity never scans an unbounded history. An answer waits to be scored when it has no label, no
+    stored sentences, or a label from an older labeler, so a new labeler rescores the window on its own.
+
+    Newest first keeps the recent days complete when there is more to score than a pass can do: the oldest rows
+    leave the window before anyone reads them.
 
     Only answers that name the brand count toward the cap: an answer without a mention stays NULL
     forever, so letting it fill the slice would starve newer answers that can be scored.
@@ -133,10 +137,10 @@ def _load_pending(inputs: AEOBrandSentimentInputs) -> _PendingBatch:
     if regex is None:
         return _PendingBatch(answers=[], own_domains_key=key)
     # A check with another key waits for the own-citation reconcile, which clears what it scored before.
-    # A check that has a label but no sentences was scored before the sentences were stored, so it
-    # is scored again to fill them in.
     unscored = AEOCitationCheck.objects.for_team(inputs.team_id).filter(
-        Q(brand_sentiment__isnull=True) | Q(brand_sentiment_sentences__isnull=True),
+        Q(brand_sentiment__isnull=True)
+        | Q(brand_sentiment_sentences__isnull=True)
+        | ~Q(brand_sentiment_labeler=SENTIMENT_LABELER),
         check_failed=False,
         own_domains_key=key,
         answer_text__iregex=regex,
@@ -148,7 +152,7 @@ def _load_pending(inputs: AEOBrandSentimentInputs) -> _PendingBatch:
         backlog = unscored.exclude(run_id=inputs.run_id)
     backlog_rows = list(
         backlog.filter(created_at__gte=timezone.now() - BACKLOG_WINDOW)
-        .order_by("created_at")
+        .order_by("-created_at")
         .values_list("id", "answer_text")[: max(0, MAX_ROWS_PER_RUN - len(own_rows))]
     )
     pattern = brand_pattern(target_domains)
@@ -207,11 +211,15 @@ def _write_scores(team_id: int, own_domains_key: str, scored: Sequence[_ScoredAn
                 brand_sentiment=answer.sentiment.label,
                 brand_sentiment_score=answer.sentiment.score,
                 brand_sentiment_sentences=[dataclasses.asdict(sentence) for sentence in answer.sentences],
+                brand_sentiment_labeler=SENTIMENT_LABELER,
             )
             for answer in scored
             if answer.check_id in current
         ]
-        checks.bulk_update(rows, ["brand_sentiment", "brand_sentiment_score", "brand_sentiment_sentences"])
+        checks.bulk_update(
+            rows,
+            ["brand_sentiment", "brand_sentiment_score", "brand_sentiment_sentences", "brand_sentiment_labeler"],
+        )
         bump_data_version_on_commit(team_id)
     return len(rows)
 
@@ -223,19 +231,31 @@ class _PendingBrands:
     unscorable: list[str]
 
 
-def _load_pending_brands(team_id: int) -> _PendingBrands:
-    """The recent brand rows that name a brand other than the own one and have no score yet, oldest first,
-    capped like the answers. The own brand's sentiment is on the check, so its rows are skipped. The sentences
-    are the ones that hold the mentions the row stored, by their offsets, so a name with punctuation such as
-    `Dr. Martens` stays whole."""
-    rows = list(
+def _brand_rows_to_score(team_id: int) -> QuerySet[AEOCheckBrand]:
+    """The window's brand rows of other brands that have no label, or a label from an older labeler."""
+    return (
         AEOCheckBrand.objects.for_team(team_id)
-        .filter(created_at__gte=timezone.now() - BACKLOG_WINDOW, mentioned=True, sentiment__isnull=True)
+        .filter(
+            Q(sentiment__isnull=True) | ~Q(sentiment_labeler=SENTIMENT_LABELER),
+            created_at__gte=timezone.now() - BACKLOG_WINDOW,
+            mentioned=True,
+        )
         .exclude(mentions=[])
         .exclude(brand__kind=BrandKind.OWN)
-        .order_by("created_at", "id")
-        .values_list("id", "citation_check_id", "mentions", "brand__name")[:MAX_ROWS_PER_RUN]
     )
+
+
+def _load_pending_brands(team_id: int) -> _PendingBrands:
+    """The brand rows to score, competitors first, then the other catalog brands, each newest first, capped like
+    the answers. Rankings reads only the competitors, and they are a small share of the rows, so they never wait
+    behind the other brands an answer happens to name. The own brand's sentiment is on the check, so its rows are
+    skipped. The sentences are the ones that hold the mentions the row stored, by their offsets, so a name with
+    punctuation such as `Dr. Martens` stays whole."""
+    to_score = _brand_rows_to_score(team_id).order_by("-created_at", "id")
+    fields = ("id", "citation_check_id", "mentions", "brand__name")
+    rows = list(to_score.filter(brand__kind=BrandKind.COMPETITOR).values_list(*fields)[:MAX_ROWS_PER_RUN])
+    if len(rows) < MAX_ROWS_PER_RUN:
+        rows += to_score.exclude(brand__kind=BrandKind.COMPETITOR).values_list(*fields)[: MAX_ROWS_PER_RUN - len(rows)]
     texts = dict(
         AEOCitationCheck.objects.for_team(team_id)
         .filter(id__in={check_id for _, check_id, _, _ in rows}, check_failed=False)
@@ -257,9 +277,9 @@ def _load_pending_brands(team_id: int) -> _PendingBrands:
 
 def _mark_unscorable(team_id: int, row_ids: list[str]) -> int:
     return (
-        AEOCheckBrand.objects.for_team(team_id)
-        .filter(id__in=row_ids, sentiment__isnull=True)
-        .update(sentiment=UNSCORABLE)
+        _brand_rows_to_score(team_id)
+        .filter(id__in=row_ids)
+        .update(sentiment=UNSCORABLE, sentiment_score=None, sentiment_labeler=SENTIMENT_LABELER)
     )
 
 
@@ -267,11 +287,15 @@ def _write_brand_scores(team_id: int, scored: Mapping[str, AnswerSentiment]) -> 
     """Write the scores of brand rows. A row that a re-resolve replaced while the model ran is gone, so
     its score lands nowhere and the new row waits for the next pass."""
     rows = [
-        AEOCheckBrand(id=row_id, sentiment=sentiment.label, sentiment_score=sentiment.score)
+        AEOCheckBrand(
+            id=row_id, sentiment=sentiment.label, sentiment_score=sentiment.score, sentiment_labeler=SENTIMENT_LABELER
+        )
         for row_id, sentiment in scored.items()
     ]
     with transaction.atomic():
-        written = AEOCheckBrand.objects.for_team(team_id).bulk_update(rows, ["sentiment", "sentiment_score"])
+        written = AEOCheckBrand.objects.for_team(team_id).bulk_update(
+            rows, ["sentiment", "sentiment_score", "sentiment_labeler"]
+        )
         bump_data_version_on_commit(team_id)
     return written
 
@@ -292,21 +316,12 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
     started = time.monotonic()
     batch = await database_sync_to_async(_load_pending, thread_sensitive=False)(inputs)
     pending = batch.answers
-    brands: list[_PendingBrand] = []
-    try:
-        pending_brands = await database_sync_to_async(_load_pending_brands, thread_sensitive=False)(inputs.team_id)
-        brands = pending_brands.brands
-        if pending_brands.unscorable:
-            await database_sync_to_async(_mark_unscorable, thread_sensitive=False)(
-                inputs.team_id, pending_brands.unscorable
-            )
-    except DatabaseError as error:
-        if not _is_permission_denied(error):
-            raise
-        # Stopgap until the worker's role can read and write the brand rows: skip the other brands, so the
-        # own brand's answers below are still scored.
-        _warn_brand_rows_denied(inputs, error)
-        brands = []
+    pending_brands = await database_sync_to_async(_load_pending_brands, thread_sensitive=False)(inputs.team_id)
+    brands = pending_brands.brands
+    if pending_brands.unscorable:
+        await database_sync_to_async(_mark_unscorable, thread_sensitive=False)(
+            inputs.team_id, pending_brands.unscorable
+        )
     if not pending and not brands:
         return {"scored": 0, "answers": 0, "brands_scored": 0}
 
@@ -364,15 +379,9 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
                 return _model_unavailable(inputs, pending, error)
             if sentiment is not None:
                 brand_scores[brand.check_brand_id] = sentiment
-        try:
-            brands_written += await database_sync_to_async(_write_brand_scores, thread_sensitive=False)(
-                inputs.team_id, brand_scores
-            )
-        except DatabaseError as error:
-            if not _is_permission_denied(error):
-                raise
-            _warn_brand_rows_denied(inputs, error)
-            break
+        brands_written += await database_sync_to_async(_write_brand_scores, thread_sensitive=False)(
+            inputs.team_id, brand_scores
+        )
         shadow_mentions.extend(
             _brand_shadow_mention(brand, brand_scores[brand.check_brand_id])
             for brand in group_brands
@@ -437,21 +446,6 @@ def _brand_shadow_mention(brand: _PendingBrand, sentiment: AnswerSentiment) -> s
     )
 
 
-def _is_permission_denied(error: DatabaseError) -> bool:
-    # Django wraps the driver's error, so the SQLSTATE 42501 class is on the cause.
-    return isinstance(error.__cause__, psycopg_errors.InsufficientPrivilege)
-
-
-def _warn_brand_rows_denied(inputs: AEOBrandSentimentInputs, error: DatabaseError) -> None:
-    logger.warning(
-        "aeo_brand_sentiment_brand_rows_denied",
-        team_id=inputs.team_id,
-        run_id=inputs.run_id,
-        error=str(error),
-        message="The worker's database role cannot use posthog_aeo_check_brand, so only the own brand was scored",
-    )
-
-
 def _model_unavailable(
     inputs: AEOBrandSentimentInputs, pending: Sequence[_PendingAnswer], error: Exception
 ) -> dict[str, Any]:
@@ -470,12 +464,22 @@ class AEOBrandSentimentWorkflow(PostHogWorkflow):
 
     @workflow.run
     async def run(self, inputs: AEOBrandSentimentInputs) -> dict[str, Any]:
-        return await workflow.execute_activity(
+        result = await workflow.execute_activity(
             classify_aeo_brand_sentiment,
             inputs,
             start_to_close_timeout=CLASSIFY_TIMEOUT,
             retry_policy=RetryPolicy(maximum_attempts=3, initial_interval=dt.timedelta(seconds=30)),
         )
+        if backlog_continues(inputs, result):
+            workflow.continue_as_new(inputs)
+        return result
+
+
+def backlog_continues(inputs: AEOBrandSentimentInputs, result: Mapping[str, Any]) -> bool:
+    """Whether a backlog pass starts the next one at once. A pass stops at its time budget, and waiting for the
+    next beat would leave the worker idle half the time while rows wait. It goes on while a pass writes scores, and
+    stops once one finds nothing left or fails, so the beat picks it up again."""
+    return inputs.run_id is None and "error" not in result and (result["scored"] + result["brands_scored"]) > 0
 
 
 def _start(
