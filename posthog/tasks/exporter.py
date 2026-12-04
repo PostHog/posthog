@@ -14,8 +14,9 @@ from posthog.query_creator_access import CreatorLeftOrganizationError, assert_cr
 from posthog.settings import HOGQL_INCREASED_MAX_EXECUTION_TIME
 from posthog.tasks.utils import CeleryQueue
 
+from products.exports.backend.facade.contracts import CREDENTIAL_DENIED_SCOPES_KEY
 from products.exports.backend.facade.exporters import get_export_format_handler
-from products.exports.backend.models.exported_asset import CREDENTIAL_DENIED_SCOPES_KEY, ExportedAsset
+from products.exports.backend.models.exported_asset import ExportedAsset
 from products.exports.backend.source_authentication import assert_export_authorization
 from products.exports.backend.tasks.failure_handler import (
     FAILURE_TYPE_USER,
