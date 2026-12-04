@@ -309,17 +309,6 @@ def slack_channel_page_path(team_id: int, slack_channel_id: str) -> str:
     return f"projects/{team_id}/{repo_lint.SLACK_CHANNELS_DIRECTORY}/{slack_channel_id}.md"
 
 
-def slack_channel_page_text(
-    organization_id: uuid.UUID | str, *, team_id: int, slack_channel_id: str, max_chars: int
-) -> str | None:
-    """The body of a Slack channel's wiki page, cut to `max_chars`, or None when it has no page or no wiki."""
-    try:
-        page = get_page(organization_id, slack_channel_page_path(team_id, slack_channel_id))
-    except store.ContextLayerStoreError:
-        return None
-    return _without_frontmatter(page.content).strip()[:max_chars] or None
-
-
 def _channel_details(organization_id: uuid.UUID | str, channel_id: uuid.UUID | str) -> tuple[int, str] | None:
     """The project id and name of an organization's public channel, or None.
 

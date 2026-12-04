@@ -510,8 +510,9 @@ def _build_posthog_code_task_description(
         else None
     )
 
-    # Channel members write this text, so a context tag inside it must not close the block early.
-    channel_context = _strip_context_tag(_strip_context_update_tag(channel_context or "")).strip() or None
+    # Channel members write this text. Escaping its angle brackets means no tag in it, whatever its shape,
+    # can close the block early.
+    channel_context = (channel_context or "").replace("<", "&lt;").replace(">", "&gt;").strip() or None
     channel_lines = [line for line in (channel_line, channel_context) if line]
 
     if not context_entries:

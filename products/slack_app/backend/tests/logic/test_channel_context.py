@@ -16,7 +16,7 @@ def described_channel(workspace_integration):
     return SlackChannel.objects.create(
         slack_workspace_id=workspace_integration.integration_id,
         slack_channel_id="C01",
-        purpose="Session replay work",
+        purpose="Session replay\nwork",
         topic="Owned by <!subteam^S01|@team-replay>",
         owner_groups=[{"id": "S01", "handle": "team-replay"}, {"id": "S02", "handle": ""}],
     )
