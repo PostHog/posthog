@@ -112,7 +112,7 @@ describe('compareResolved', () => {
         ['only Postgres is unreadable', { unreadable: true }, serviceRecord(), {}, 'mismatch', ['unreadable']],
         ['other service error code', {}, null, { errors: { '7': { code: 'unknown' } } }, 'error', []],
         ['team differs', { teamId: 2 }, serviceRecord(), {}, 'mismatch', ['team_id']],
-        ['kind differs', { kind: 'email' }, serviceRecord(), {}, 'mismatch', ['kind']],
+        ['kind differs', { kind: 'email' }, serviceRecord({ auth_type: 'credentials' }), {}, 'mismatch', ['kind']],
         ['created_by_id differs', { createdById: 6 }, serviceRecord(), {}, 'mismatch', ['created_by_id']],
         ['display_name differs', { displayName: 'Other' }, serviceRecord(), {}, 'mismatch', ['display_name']],
         ['auth_type differs', { authType: 'api_key' }, serviceRecord(), {}, 'mismatch', ['auth_type']],
@@ -199,24 +199,40 @@ describe('compareResolved', () => {
         ],
         [
             'non-oauth client_secret must not be hidden',
-            { secrets: { access_token: 'xoxb-postgres-token', client_secret: 'c' } },
-            serviceRecord({ auth_type: 'api_key' }),
+            { authType: 'token', secrets: { access_token: 'xoxb-postgres-token', client_secret: 'c' } },
+            serviceRecord({ auth_type: 'token' }),
             {},
             'hidden_keys',
             ['sensitive_config.client_secret'],
         ],
         [
-            'Postgres auth type wins for the hidden rule',
-            { authType: 'api_key', secrets: { access_token: 'xoxb-postgres-token', client_secret: 'c' } },
-            serviceRecord({ auth_type: 'api_key' }),
+            'a stored Postgres override determines the auth type',
+            { config: { auth_type: 'token' }, secrets: { access_token: 'xoxb-postgres-token', client_secret: 'c' } },
+            serviceRecord({ config: { auth_type: 'token' }, auth_type: 'oauth' }),
+            {},
+            'mismatch',
+            ['auth_type'],
+        ],
+        [
+            'the default auth type comes from the Postgres kind',
+            { kind: 'firebase', secrets: { access_token: 'xoxb-postgres-token', client_secret: 'c' } },
+            serviceRecord({ kind: 'firebase', auth_type: 'oauth' }),
+            {},
+            'mismatch',
+            ['auth_type'],
+        ],
+        [
+            'an unknown Postgres auth type does not allow the service to omit client_secret',
+            { kind: 'example-integration', secrets: { access_token: 'xoxb-postgres-token', client_secret: 'c' } },
+            serviceRecord({ kind: 'example-integration', auth_type: 'oauth' }),
             {},
             'hidden_keys',
             ['sensitive_config.client_secret'],
         ],
         [
             'non-oauth client_secret returned and equal',
-            { secrets: { access_token: 'xoxb-postgres-token', client_secret: 'c' } },
-            serviceRecord({ auth_type: 'api_key' }, { access_token: 'xoxb-postgres-token', client_secret: 'c' }),
+            { authType: 'token', secrets: { access_token: 'xoxb-postgres-token', client_secret: 'c' } },
+            serviceRecord({ auth_type: 'token' }, { access_token: 'xoxb-postgres-token', client_secret: 'c' }),
             {},
             'match',
             [],
@@ -241,6 +257,21 @@ describe('compareResolved', () => {
             outcome,
             differingFields,
         })
+    })
+
+    it.each(['refresh_token', 'client_secret'])('flags a returned OAuth %s even when its value matches', (key) => {
+        const secrets = { access_token: 'example-token', [key]: 'example-value' }
+        const result = okResult({ '7': serviceRecord({}, secrets) })
+
+        expect(compareResolved([postgresRow({ secrets })], result, SALT)).toEqual([
+            {
+                reference: '7',
+                legacyId: 7,
+                kind: 'slack',
+                outcome: 'mismatch',
+                differingFields: [`sensitive_config.${key}`],
+            },
+        ])
     })
 
     it('reports a service record that Postgres did not load as extra_in_service', () => {

@@ -40,6 +40,15 @@ const UNREADABLE_SECRET_CODE = 'unreadable_secret'
 const ALWAYS_HIDDEN_KEYS: ReadonlySet<string> = new Set(['refresh_token'])
 const OAUTH_HIDDEN_KEYS: ReadonlySet<string> = new Set(['refresh_token', 'client_secret'])
 const OAUTH_AUTH_TYPE = 'oauth'
+// These defaults follow posthog/integrations/catalogue.py because Postgres stores only overrides.
+const CDP_AUTH_DEFAULTS: ReadonlyMap<string, string> = new Map([
+    ['slack', OAUTH_AUTH_TYPE],
+    ['posthog', OAUTH_AUTH_TYPE],
+    ['apns', 'credentials'],
+    ['email', 'credentials'],
+    ['email_sandbox', 'credentials'],
+    ['firebase', 'credentials'],
+])
 
 /** The data of one Postgres row that the compare reads. Optional fields are compared only when set. */
 export type PostgresShadowRow = {
@@ -149,7 +158,19 @@ function sameInstant(postgres: string | Date, service: string): boolean {
     return Number.isFinite(left) && Number.isFinite(right) && left === right
 }
 
-function metadataDifferences(row: PostgresShadowRow, service: ServiceRecord['record']): string[] {
+function postgresAuthType(row: PostgresShadowRow): string | null | undefined {
+    if (row.authType !== undefined) {
+        return row.authType
+    }
+    const stored = row.config.auth_type
+    return stored == null ? CDP_AUTH_DEFAULTS.get(row.kind) : typeof stored === 'string' ? stored : undefined
+}
+
+function metadataDifferences(
+    row: PostgresShadowRow,
+    service: ServiceRecord['record'],
+    authType: string | null | undefined
+): string[] {
     const fields: string[] = []
     if (service.team_id !== row.teamId) {
         fields.push('team_id')
@@ -163,7 +184,7 @@ function metadataDifferences(row: PostgresShadowRow, service: ServiceRecord['rec
     if (row.displayName !== undefined && service.display_name !== row.displayName) {
         fields.push('display_name')
     }
-    if (row.authType !== undefined && service.auth_type !== row.authType) {
+    if (authType !== undefined && service.auth_type !== authType) {
         fields.push('auth_type')
     }
     if (row.createdAt !== undefined) {
@@ -190,17 +211,24 @@ function changedKeys(salt: Buffer, left: Record<string, unknown>, right: Record<
 
 type ContentResult = { mismatched: string[]; hidden: string[] }
 
-function contentDifferences(salt: Buffer, row: PostgresShadowRow, service: ServiceRecord): ContentResult {
+function contentDifferences(
+    salt: Buffer,
+    row: PostgresShadowRow,
+    service: ServiceRecord,
+    authType: string | null | undefined
+): ContentResult {
     const mismatched = changedKeys(salt, row.config, service.record.config ?? {}).map((key) => `config.${key}`)
 
-    const authType = row.authType ?? service.record.auth_type
     const expectedHidden = authType === OAUTH_AUTH_TYPE ? OAUTH_HIDDEN_KEYS : ALWAYS_HIDDEN_KEYS
+    const forbidden = service.record.auth_type === OAUTH_AUTH_TYPE ? OAUTH_HIDDEN_KEYS : ALWAYS_HIDDEN_KEYS
     const credentials = service.credentials ?? {}
     const hidden: string[] = []
     for (const key of Object.keys(credentials).sort()) {
-        if (!hasOwn(row.secrets, key)) {
-            mismatched.push(`sensitive_config.${key}`)
-        } else if (!digest(salt, row.secrets[key]).equals(digest(salt, credentials[key]))) {
+        if (
+            forbidden.has(key) ||
+            !hasOwn(row.secrets, key) ||
+            !digest(salt, row.secrets[key]).equals(digest(salt, credentials[key]))
+        ) {
             mismatched.push(`sensitive_config.${key}`)
         }
     }
@@ -230,7 +258,11 @@ function compareOne(salt: Buffer, row: PostgresShadowRow, result: ResolveSuccess
     }
 
     const sourceVersion = service.record.source_version
-    if (typeof sourceVersion === 'number' && typeof row.rowVersion === 'number') {
+    if (
+        typeof sourceVersion === 'number' &&
+        Number.isSafeInteger(sourceVersion) &&
+        typeof row.rowVersion === 'number'
+    ) {
         if (sourceVersion < row.rowVersion) {
             return { ...base, outcome: 'service_behind', differingFields: [] }
         }
@@ -243,12 +275,13 @@ function compareOne(salt: Buffer, row: PostgresShadowRow, result: ResolveSuccess
         return { ...base, outcome: 'mismatch', differingFields: ['unreadable'] }
     }
 
-    const metadata = metadataDifferences(row, service.record)
+    const authType = postgresAuthType(row)
+    const metadata = metadataDifferences(row, service.record, authType)
     if (metadata.length > 0) {
         return { ...base, outcome: 'mismatch', differingFields: metadata }
     }
 
-    const { mismatched, hidden } = contentDifferences(salt, row, service)
+    const { mismatched, hidden } = contentDifferences(salt, row, service, authType)
     if (mismatched.length > 0) {
         return { ...base, outcome: 'mismatch', differingFields: mismatched }
     }
