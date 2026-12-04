@@ -173,7 +173,8 @@ class _Tick:
         None when it superseded no window."""
         superseded = None
         for window in [window for window in self.open.values() if window.flag_id == flag_id]:
-            # A version that an earlier tick read again comes before the windows that it or a later version opened.
+            # Skip a window whose edit is at or after this version. Only a version that the overlap reads again meets
+            # one, because that version or a later one opened the window.
             if window.window.edit.edited_at >= at:
                 continue
             expires_at = window.window.edit.edited_at + self.max_duration
