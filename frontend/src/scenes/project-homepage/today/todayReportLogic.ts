@@ -185,8 +185,8 @@ export interface todayReportLogicActions {
         suggestions?: ReportAskSuggestions
     ) => {
         question: string
-        surface: InboxReportActionSurface
         suggestions: ReportAskSuggestions
+        surface: InboxReportActionSurface
     }
     codeQuoteCleared: (signalId: string) => {
         signalId: string
