@@ -408,8 +408,9 @@ class TestPlaywrightSpecSelection(unittest.TestCase):
         area_map = selection.load_map(selection.MAP_PATH)
         all_specs = selection.discover_specs(selection.REPO_ROOT)
         result = selection.select(["products/messaging/frontend/generated/api.ts"], area_map, all_specs)
-        self.assertEqual(result["mode"], "selected")
-        self.assertIn("playwright/e2e/workflows-property-filter-category-dropdown.spec.ts", result["spec_files"])
+        self.assertEqual(result["mode"], "full")
+        self.assertEqual(result["full_run_reason_category"], "unmapped_product")
+        self.assertEqual(result["full_run_reason_detail"], "messaging")
 
     def test_smoke_only_scenes_are_consistent(self) -> None:
         # A scene in both `scenes` and `scenes_smoke_only` is a contradiction — the

@@ -370,14 +370,12 @@
         ],
         "products/session_replay/frontend/**": ["products/session_replay/frontend/e2e/"],
         "products/experiments/frontend/**": ["playwright/e2e/experiments/"],
-        "products/persons/frontend/**": ["playwright/e2e/product-analytics/retention.spec.ts"],
         "products/cohorts/frontend/**": [
             "playwright/e2e/product-analytics/retention.spec.ts",
             "products/surveys/frontend/e2e/quickcreate.spec.ts"
         ],
         "products/notebooks/frontend/**": ["playwright/e2e/shared-notebook-unauthenticated.spec.ts"],
         "products/event_definitions/frontend/**": ["playwright/e2e/event-definitions.spec.ts"],
-        "products/annotations/frontend/**": ["playwright/e2e/product-analytics/insights/trends.spec.ts"],
         "products/data_warehouse/frontend/**": ["playwright/e2e/sql-editor*.spec.ts"],
         "products/workflows/frontend/**": ["playwright/e2e/workflows-property-filter-category-dropdown.spec.ts"],
         "frontend/src/toolbar/**": ["playwright/e2e/toolbar.spec.ts"],
@@ -385,7 +383,6 @@
         "products/messaging/backend/templates/message_preferences/**": ["products/messaging/frontend/e2e/"],
         "frontend/public/message-preferences.css": ["products/messaging/frontend/e2e/"],
         "frontend/src/mocks/fixtures/_billing*.tsx": ["products/billing/frontend/e2e/"],
-        "products/messaging/frontend/**": ["playwright/e2e/workflows-property-filter-category-dropdown.spec.ts"],
         "products/ai_gateway/frontend/**": [
             "playwright/e2e/before-onboarding.spec.ts",
             "playwright/e2e/invite-signup.spec.ts"
