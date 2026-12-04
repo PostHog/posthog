@@ -22,7 +22,7 @@ from products.feature_flags.backend.facade.temporal import TEMPORAL
 from products.feature_flags.backend.flag_windows.baseline import BaselineHour, HourErrors
 from products.feature_flags.backend.flag_windows.exposure import ExposureBucket
 from products.feature_flags.backend.flag_windows.query import ConditionMatch
-from products.feature_flags.backend.flag_windows.scoring import SETTLE, score_team
+from products.feature_flags.backend.flag_windows.scoring import SCORE_BUDGET, SETTLE, score_team
 from products.feature_flags.backend.flag_windows.tick import parse_watched_team_ids, tick_team, watched_team_ids
 from products.feature_flags.backend.flag_windows.window import WEB_WINDOW_PARAMETERS
 from products.feature_flags.backend.flag_windows.window_data import WindowData
@@ -225,6 +225,23 @@ class TestScoreTeam(_FlagEdits):
 
         window = self._window()
         assert (score.failed, window.state, window.scored_until) == (1, "open", None)
+
+    def test_starts_no_query_after_its_budget(self) -> None:
+        clock = [0.0]
+
+        def slow_errors(team: Team, kinds: list[int | None], day: date) -> dict[int | None, list[HourErrors]]:
+            clock[0] += SCORE_BUDGET.total_seconds()
+            return _no_errors(team, kinds, day)
+
+        self.errors_by_hour.side_effect = slow_errors
+        with (
+            patch("products.feature_flags.backend.flag_windows.scoring.monotonic", side_effect=lambda: clock[0]),
+            patch("products.feature_flags.backend.flag_windows.scoring.read_window_data") as read,
+        ):
+            score = score_team(self.team.pk, SCORED_AT)
+
+        window = self._window()
+        assert (self.errors_by_hour.call_count, read.call_count, score.failed, window.scored_until) == (1, 0, 1, None)
 
     def test_keeps_a_close_that_the_life_cycle_stores_while_the_score_runs(self) -> None:
         def close_then_read(_team: Team, edits: list[Any], _start: datetime, _end: datetime) -> dict[str, WindowData]:

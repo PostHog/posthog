@@ -11,6 +11,7 @@ from temporalio import workflow
 from temporalio.common import RetryPolicy
 from temporalio.exceptions import ActivityError
 
+from products.feature_flags.backend.flag_windows.scoring import SCORE_BUDGET, SCORE_LIMITS
 from products.feature_flags.backend.temporal.flag_windows.activities import (
     list_flag_window_teams_activity,
     score_team_flag_windows_activity,
@@ -25,9 +26,9 @@ from products.feature_flags.backend.temporal.flag_windows.types import (
 
 _TIMEOUT = timedelta(minutes=5)
 _RETRY = RetryPolicy(maximum_attempts=2)
-# The score runs several ClickHouse queries of up to 5 minutes each. A failed score runs again on the next run, so a
-# retry would only repeat the queries.
-_SCORE_TIMEOUT = timedelta(minutes=30)
+# The score starts no query after its budget, so it ends at most one query timeout after the budget. A failed score
+# runs again on the next run, so a retry would only repeat the queries.
+_SCORE_TIMEOUT = SCORE_BUDGET + timedelta(seconds=SCORE_LIMITS.timeout_seconds) + timedelta(minutes=5)
 _SCORE_RETRY = RetryPolicy(maximum_attempts=1)
 
 

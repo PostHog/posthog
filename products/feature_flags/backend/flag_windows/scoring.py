@@ -12,12 +12,15 @@ reached nobody or brought no regression.
   keeps them, and each tick reads only the days that it lacks and the current day.
 - A query that runs out of time or memory leaves its windows without a score for the hour. They try again on the next
   tick, and expire like any other window when they never fit.
+- The score starts no query after its budget, and the windows that it didn't read wait for the next tick. A thread
+  keeps running after its activity times out, so without a budget a slow score would overlap the next one.
 - The life cycle closes the windows by the config of the flag, because it opens the successor of a superseded window.
   The score leaves those closes to it.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
+from time import monotonic
 from typing import Any
 
 from django.db import transaction
@@ -76,6 +79,8 @@ CONDITION_MATCH: ConditionMatch | None = ConditionMatch.REASON
 SCORE_LIMITS = QueryLimits(timeout_seconds=300, max_threads=2)
 # Events arrive minutes after they happen, so an hour counts as complete only this long after it ends.
 SETTLE = timedelta(minutes=15)
+# The activity of the score times out one query timeout after this, so a query started before it can still end.
+SCORE_BUDGET = timedelta(minutes=20)
 
 _QUERY_FAILURES = (
     ClickHouseQueryTimeOut,
@@ -110,9 +115,12 @@ def score_team(team_id: int, now: datetime) -> TeamScore:
     cursor = FlagWindowsCursor.objects.for_team(team_id).get()
     windows = {str(row.activity_log_id): stored_window(row) for row in rows}
     edits = [window.edit for window in windows.values()]
+    deadline = monotonic() + SCORE_BUDGET.total_seconds()
     with query_limits(SCORE_LIMITS):
-        data = _read_data(team, edits, until)
-        actors, failed_kinds = _read_error_hours(team, edits, _load_hours(cursor.error_hours), until)
+        # The complete days of the error hours stay in the cursor, so reading them first makes progress on every tick
+        # even when the counts don't fit in the budget.
+        actors, failed_kinds = _read_error_hours(team, edits, _load_hours(cursor.error_hours), until, deadline)
+        data = _read_data(team, edits, until, deadline)
 
     flags = current_configs(team_id, {row.feature_flag_id for row in rows})
     outcomes: dict[str, TickOutcome] = {}
@@ -178,13 +186,15 @@ def _store(row: FlagObservationWindow, outcome: TickOutcome, until: datetime, no
     FlagObservationWindow.objects.for_team(row.team_id).filter(pk=row.pk, state=FlagWindowState.OPEN).update(**fields)
 
 
-def _read_data(team: Team, edits: Sequence[WatchedEdit], until: datetime) -> dict[str, WindowData]:
+def _read_data(team: Team, edits: Sequence[WatchedEdit], until: datetime, deadline: float) -> dict[str, WindowData]:
     by_day: dict[datetime, list[WatchedEdit]] = {}
     for edit in edits:
         by_day.setdefault(start_of_day(edit.edited_at), []).append(edit)
     data: dict[str, WindowData] = {}
     for day, day_edits in sorted(by_day.items()):
         for chunk in chunks(day_edits, EDITS_PER_QUERY):
+            if monotonic() >= deadline:
+                return data
             try:
                 data |= read_window_data(team, chunk, day, until)
             except _QUERY_FAILURES as error:
@@ -198,7 +208,11 @@ def _read_data(team: Team, edits: Sequence[WatchedEdit], until: datetime) -> dic
 
 
 def _read_error_hours(
-    team: Team, edits: Sequence[WatchedEdit], stored: Mapping[int | None, ActorHours], until: datetime
+    team: Team,
+    edits: Sequence[WatchedEdit],
+    stored: Mapping[int | None, ActorHours],
+    until: datetime,
+    deadline: float,
 ) -> tuple[dict[int | None, ActorHours], set[int | None]]:
     """The errors of each kind of actor of `edits` by hour, with the days that `stored` lacks read from ClickHouse, and
     the kinds whose read failed."""
@@ -211,6 +225,9 @@ def _read_error_hours(
     for day, day_kinds in sorted(_missing_days(edits, known, until).items()):
         ordered = sorted(day_kinds - failed, key=_kind_order)
         if not ordered:
+            continue
+        if monotonic() >= deadline:
+            failed |= set(ordered)
             continue
         try:
             _read_day(team, day, ordered, until, hours=hours, baseline=baseline)
