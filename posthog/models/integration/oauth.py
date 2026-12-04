@@ -41,6 +41,16 @@ logger = structlog.get_logger(__name__)
 OAUTH_STATE_MAX_AGE_SECONDS = 60 * 30
 
 
+def _pending_pkce_verifier(pending: Any, *, team_id: int, user_id: int) -> str | None:
+    # Flows started before the binding shipped cached the bare verifier string.
+    if not isinstance(pending, dict):
+        return pending
+    for key, expected in (("user_id", user_id), ("team_id", team_id)):
+        if pending.get(key) is not None and pending[key] != expected:
+            raise ValidationError("This connection was started by another user or project. Please start it again.")
+    return pending.get("verifier")
+
+
 def _extract_oauth_error_message(res: requests.Response) -> str | None:
     """Pull a human-readable error from a failed OAuth token-exchange response.
 
@@ -1116,6 +1126,7 @@ class OauthIntegration:
         region: str | None = None,
         scopes: list[str] | None = None,
         team_id: int | None = None,
+        user_id: int | None = None,
     ) -> str:
         oauth_config = cls.oauth_config_for_kind(kind, region)
         # Only the id goes into the URL, but resolving the pair keeps the "not configured" check on
@@ -1174,7 +1185,13 @@ class OauthIntegration:
                 )
                 query_params["code_challenge"] = code_challenge
                 query_params["code_challenge_method"] = "S256"
-                cache.set(f"oauth_pkce_verifier/{token}", code_verifier, timeout=OAUTH_STATE_MAX_AGE_SECONDS)
+                # The user and team that started the flow are stored with the verifier, so a callback
+                # someone else obtains cannot be redeemed under their account or project.
+                cache.set(
+                    f"oauth_pkce_verifier/{token}",
+                    {"verifier": code_verifier, "user_id": user_id, "team_id": team_id},
+                    timeout=OAUTH_STATE_MAX_AGE_SECONDS,
+                )
 
         return f"{oauth_config.authorize_url}?{urlencode(query_params)}"
 
@@ -1196,8 +1213,9 @@ class OauthIntegration:
             state_token = parse_qs(params.get("state", "")).get("token", [""])[0]
             if state_token:
                 verifier_cache_key = f"oauth_pkce_verifier/{state_token}"
-                code_verifier = cache.get(verifier_cache_key)
+                pending = cache.get(verifier_cache_key)
                 cache.delete(verifier_cache_key)  # single-use, per RFC 7636
+                code_verifier = _pending_pkce_verifier(pending, team_id=team_id, user_id=created_by.id)
             # Missing verifier still exchanges without PKCE (Salesforce accepts that until it
             # requires PKCE). Log it so the gap is visible before we enforce PKCE provider-side.
             if not code_verifier:

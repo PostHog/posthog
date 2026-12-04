@@ -2088,7 +2088,13 @@ class IntegrationViewSet(
                         raise ValidationError(f"Unsupported connection scopes: {', '.join(invalid)}")
             try:
                 auth_url = OauthIntegration.authorize_url(
-                    kind, next=next, token=token, region=region, scopes=scopes, team_id=self.team_id
+                    kind,
+                    next=next,
+                    token=token,
+                    region=region,
+                    scopes=scopes,
+                    team_id=self.team_id,
+                    user_id=cast(User, request.user).id,
                 )
                 # Capture the hand-off to the provider's authorize page. A rejection there (e.g.
                 # TikTok's "app has been blocked") never returns to us, so this is the only leg we

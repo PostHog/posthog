@@ -1365,9 +1365,12 @@ class TestLogoutRedirect(APIBaseTest):
     def test_logout_clears_pending_oauth_state_cookies(self):
         self.client.cookies["ph_oauth_state_0123456789abcdef"] = "pending-token"
         self.client.cookies["unrelated"] = "keep"
+        cookie_header = "; ".join(f"{name}={morsel.value}" for name, morsel in self.client.cookies.items())
 
-        response = self.client.post("/logout", format="multipart")
+        # A name SimpleCookie rejects, as another app on a parent domain could plant, must not break logout.
+        response = self.client.post("/logout", HTTP_COOKIE=f"{cookie_header}; ph_oauth_state_x(y=1")
 
+        assert response.status_code == status.HTTP_302_FOUND
         assert response.cookies["ph_oauth_state_0123456789abcdef"]["max-age"] == 0
         assert "unrelated" not in response.cookies
 

@@ -27,6 +27,7 @@ from rest_framework.exceptions import ValidationError
 
 from posthog.integrations.mirror.snapshot import snapshot_of
 from posthog.jwt import PosthogJwtAudience
+from posthog.models import Team, User
 from posthog.models.integration import (
     CONFIG_LEGACY_OAUTH_CLIENT,
     OAUTH_CLIENT_CREDENTIAL_KEYS,
@@ -181,7 +182,7 @@ class TestOauthIntegrationModel(BaseTest):
         with self.settings(**self.mock_settings):
             url = OauthIntegration.authorize_url("salesforce", token="pkce_state_token", next="/projects/test")
             params = {k: v[0] for k, v in parse_qs(url.partition("?")[2]).items()}
-            verifier = cache.get("oauth_pkce_verifier/pkce_state_token")
+            verifier = cache.get("oauth_pkce_verifier/pkce_state_token")["verifier"]
             assert verifier
             expected_challenge = (
                 base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
@@ -295,9 +296,15 @@ class TestOauthIntegrationModel(BaseTest):
             }
 
             # authorize_url caches the verifier; the exchange must send that exact value and consume it
-            url = OauthIntegration.authorize_url("salesforce", token="exchange_state_token", next="/projects/test")
+            url = OauthIntegration.authorize_url(
+                "salesforce",
+                token="exchange_state_token",
+                next="/projects/test",
+                team_id=self.team.id,
+                user_id=self.user.id,
+            )
             challenge = parse_qs(url.partition("?")[2])["code_challenge"][0]
-            verifier = cache.get("oauth_pkce_verifier/exchange_state_token")
+            verifier = cache.get("oauth_pkce_verifier/exchange_state_token")["verifier"]
 
             OauthIntegration.integration_from_oauth_response(
                 "salesforce",
@@ -313,6 +320,31 @@ class TestOauthIntegrationModel(BaseTest):
                 == challenge
             )
             assert cache.get("oauth_pkce_verifier/exchange_state_token") is None
+
+    @parameterized.expand([("another user", "user"), ("another project", "team")])
+    @patch("posthog.models.integration.oauth.requests.post")
+    def test_integration_from_oauth_response_refuses_a_flow_started_by(self, _name: str, mismatch: str, mock_post):
+        other_team = Team.objects.create(organization=self.organization, name="Other project")
+        other_user = User.objects.create_and_join(self.organization, "other@posthog.com", "password")
+        with self.settings(**self.mock_settings):
+            OauthIntegration.authorize_url(
+                "salesforce",
+                token="bound_state_token",
+                next="/projects/test",
+                team_id=self.team.id,
+                user_id=self.user.id,
+            )
+
+            with pytest.raises(ValidationError):
+                OauthIntegration.integration_from_oauth_response(
+                    "salesforce",
+                    other_team.id if mismatch == "team" else self.team.id,
+                    other_user if mismatch == "user" else self.user,
+                    {"code": "code", "state": "next=%2Fprojects%2Ftest&token=bound_state_token"},
+                )
+
+            mock_post.assert_not_called()
+            assert cache.get("oauth_pkce_verifier/bound_state_token") is None
 
     @parameterized.expand(
         [
