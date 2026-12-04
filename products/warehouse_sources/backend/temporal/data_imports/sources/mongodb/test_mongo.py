@@ -43,6 +43,9 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.mix
     HostNotAllowedError,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.resumable import ResumableSourceManager
+from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.mongodb import (
+    MongoDBSourceConfig,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.mongodb.mongo import (
     CONNECT_TIMEOUT_MS,
     MONGO_DOCUMENT_MISSING_ID_ERROR,
@@ -455,9 +458,9 @@ class TestProcessDocWithFieldLogging(SimpleTestCase):
 
 
 class TestGetIndexKeys(SimpleTestCase):
-    """A field is offered as an incremental cursor when any index covers it, and the MongoDB
-    warning hinges on whether it is the *leading* key of one — non-leading positions in compound
-    indexes don't speed up `WHERE field >= last_max` queries.
+    """Every timestamp, integer and double field is offered as an incremental cursor. Indexes only
+    decide `is_indexed`, which hinges on whether the field is the *leading* key of one, because
+    non-leading positions in compound indexes don't speed up `WHERE field >= last_max` queries.
     """
 
     @staticmethod
@@ -489,6 +492,55 @@ class TestGetIndexKeys(SimpleTestCase):
 
         assert get_index_keys_by_collection(db, []) == {}
         db.__getitem__.assert_not_called()
+
+    @parameterized.expand(
+        [
+            (
+                "unindexed_timestamp_is_offered_with_warning",
+                [{"key": {"_id": 1}}],
+                {"_id": True, "createdAt": False, "updatedAt": False, "count": False},
+            ),
+            (
+                "only_leading_key_counts_as_indexed",
+                [{"key": {"_id": 1}}, {"key": {"updatedAt": 1}}, {"key": {"tenant": 1, "createdAt": 1}}],
+                {"_id": True, "createdAt": False, "updatedAt": True, "count": False},
+            ),
+            # Discovery failed, so the index state is unknown: keep every field and don't warn.
+            (
+                "index_discovery_failure_keeps_fields",
+                RuntimeError("not authorized on db to execute command listIndexes"),
+                {"_id": True, "createdAt": True, "updatedAt": True, "count": True},
+            ),
+        ]
+    )
+    def test_get_schemas_offers_cursor_fields(self, _name: str, indexes, expected_is_indexed: dict[str, bool]):
+        coll = MagicMock()
+        if isinstance(indexes, Exception):
+            coll.list_indexes.side_effect = indexes
+        else:
+            coll.list_indexes.return_value = iter(indexes)
+        client = MagicMock()
+        client.__getitem__.return_value.__getitem__.return_value = coll
+        columns = [
+            ("_id", "string"),
+            ("createdAt", "timestamp"),
+            ("updatedAt", "timestamp"),
+            ("count", "integer"),
+            ("name", "string"),
+        ]
+        source_module = "products.warehouse_sources.backend.temporal.data_imports.sources.mongodb.source"
+
+        with (
+            patch(f"{source_module}.get_mongo_schemas", return_value={"orders": columns}),
+            patch(f"{source_module}.mongo_client", return_value=contextlib.nullcontext(client)),
+        ):
+            schemas = MongoDBSource().get_schemas(
+                MongoDBSourceConfig(connection_string="mongodb://localhost:27017/app"), team_id=1
+            )
+
+        [schema] = schemas
+        assert schema.supports_incremental
+        assert {f["field"]: f["is_indexed"] for f in schema.incremental_fields} == expected_is_indexed
 
 
 class TestBuildQuery(SimpleTestCase):

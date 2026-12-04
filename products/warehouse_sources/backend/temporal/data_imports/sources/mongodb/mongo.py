@@ -215,13 +215,12 @@ def _process_nested_value(value: Any) -> Any:
 
 @frozen
 class CollectionIndexKeys:
-    """A collection's index keys, split by whether the key leads its index.
+    """The keys that lead one of a collection's indexes.
 
     `WHERE field >= last_max` queries are only accelerated by an index whose leading key is
     `field`; a non-leading position in a compound index doesn't support that access pattern.
     """
 
-    covered: frozenset[str]
     leading: frozenset[str]
 
 
@@ -232,17 +231,15 @@ def get_index_keys(collection: Collection) -> CollectionIndexKeys | None:
     matching index" apart from "we don't know what this collection is indexed on".
     """
     try:
-        covered: set[str] = set()
         leading: set[str] = set()
         for index in collection.list_indexes():
             keys = index.get("key")
             if not keys:
                 continue
-            covered.update(keys.keys())
             first_key = next(iter(keys.keys()), None)
             if first_key is not None:
                 leading.add(first_key)
-        return CollectionIndexKeys(covered=frozenset(covered), leading=frozenset(leading))
+        return CollectionIndexKeys(leading=frozenset(leading))
     except Exception as e:
         structlog.get_logger().warning("Failed to read index keys for MongoDB collection", exc_info=e)
         return None
@@ -263,16 +260,12 @@ def get_index_keys_by_collection(db: Database, collection_names: list[str]) -> d
         return dict(zip(collection_names, results))
 
 
-def filter_mongo_incremental_fields(
-    columns: list[tuple[str, str]], indexed_fields: frozenset[str]
-) -> list[tuple[str, IncrementalFieldType]]:
+def filter_mongo_incremental_fields(columns: list[tuple[str, str]]) -> list[tuple[str, IncrementalFieldType]]:
+    # A field with no index is still offered. The caller marks it `is_indexed: False`, so the user
+    # sees the full-scan warning instead of losing the field as a cursor.
     results: list[tuple[str, IncrementalFieldType]] = []
 
     for column_name, type in columns:
-        # Only include fields that have indexes
-        if column_name not in indexed_fields:
-            continue
-
         type = type.lower()
         if type == "timestamp":
             results.append((column_name, IncrementalFieldType.Timestamp))
