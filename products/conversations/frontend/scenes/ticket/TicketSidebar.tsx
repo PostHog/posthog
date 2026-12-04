@@ -99,14 +99,15 @@ export function TicketSidebar({ ticketId, sendDisabledReason, className }: Ticke
                     </div>
                     <LemonButton
                         size="xsmall"
+                        type="secondary"
                         status="danger"
                         icon={<IconTrash />}
-                        tooltip="Delete ticket"
-                        aria-label="Delete ticket"
                         onClick={() => deleteTicket()}
                         disabledReason={deleteDisabledReason}
                         data-attr="ticket-delete"
-                    />
+                    >
+                        Delete ticket
+                    </LemonButton>
                 </div>
                 <div className="space-y-2 text-xs">
                     {ticket?.created_at && (

@@ -171,15 +171,14 @@ export function QuillTicketSidebar({ ticketId, sendDisabledReason, className }: 
                             </CardTitle>
                             <CardAction>
                                 <Button
-                                    size="icon-sm"
+                                    size="sm"
                                     variant="destructive"
-                                    aria-label="Delete ticket"
-                                    tooltip="Delete ticket"
                                     disabledReason={sidebar.deleteDisabledReason}
                                     onClick={() => sidebar.deleteTicket()}
                                     data-attr="ticket-delete"
                                 >
                                     <IconTrash />
+                                    Delete ticket
                                 </Button>
                             </CardAction>
                         </CardHeader>
