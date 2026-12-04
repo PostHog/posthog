@@ -10,6 +10,7 @@ from pydantic import JsonValue
 from posthog.egress.limiter.policies import Priority
 from posthog.event_usage import groups
 from posthog.integrations import IntegrationKind, IntegrationManager, IntegrationNotFound, IntegrationRecord
+from posthog.models.github_integration_base import _is_safe_github_repo_path
 from posthog.models.integration import GitHubIntegration, GitLabIntegration, JiraIntegration, LinearIntegration
 from posthog.models.team import Team
 
@@ -94,10 +95,48 @@ def list_external_references(*, team_id: int, session_id: str) -> list[ExternalR
     return result
 
 
+# The fields each tracker needs before PostHog spends the integration's credential on a request.
+_REQUIRED_CONFIG_FIELDS: dict[str, tuple[str, ...]] = {
+    IntegrationKind.GITHUB: ("repository", "title"),
+    IntegrationKind.GITLAB: ("title",),
+    IntegrationKind.LINEAR: ("team_id", "title"),
+    IntegrationKind.JIRA: ("project_key", "title"),
+}
+
+
+def _validate_config(integration: IntegrationRecord, config: Mapping[str, JsonValue]) -> None:
+    required = _REQUIRED_CONFIG_FIELDS.get(integration.kind)
+    if required is None:
+        raise ExternalReferenceRejectedError(f"Integration kind '{integration.kind}' not supported")
+    blank = [field for field in required if not isinstance(config.get(field), str) or not str(config[field]).strip()]
+    if blank:
+        raise ExternalReferenceRejectedError(f"Config needs text in: {', '.join(blank)}.")
+    not_text = [field for field in ("description", "body") if field in config and not isinstance(config[field], str)]
+    if not_text:
+        raise ExternalReferenceRejectedError(f"Config fields must be text: {', '.join(not_text)}.")
+    timestamp = config.get("timestamp")
+    if timestamp is not None and (
+        isinstance(timestamp, bool) or not isinstance(timestamp, int | float) or timestamp < 0
+    ):
+        raise ExternalReferenceRejectedError("Config timestamp must be a number of seconds.")
+    if integration.kind == IntegrationKind.GITHUB:
+        _validate_github_repository(integration, str(config["repository"]).strip())
+
+
+def _validate_github_repository(integration: IntegrationRecord, repository: str) -> None:
+    # The repository becomes a path on the GitHub API, called with the integration's own token.
+    organization = GitHubIntegration(integration, source=_EGRESS_SOURCE, priority=Priority.NORMAL).organization()
+    owner, _, name = repository.rpartition("/")
+    if owner and owner.lower() != organization.lower():
+        raise ExternalReferenceRejectedError(f"The repository must belong to {organization}.")
+    if not _is_safe_github_repo_path(f"{organization}/{name}"):
+        raise ExternalReferenceRejectedError("The repository name is not valid.")
+
+
 def _recording_url(team_id: int, session_id: str, config: Mapping[str, Any]) -> str:
     recording_url = f"{settings.SITE_URL}/project/{team_id}/replay/{session_id}"
     if "timestamp" in config:
-        timestamp_seconds = int(config.get("timestamp", 0))
+        timestamp_seconds = int(config["timestamp"])
         recording_url += f"?t={timestamp_seconds // 60}m{timestamp_seconds % 60}s"
     return recording_url
 
@@ -109,6 +148,7 @@ def create_external_reference(
         integration = _EXTERNAL_ISSUE_INTEGRATIONS.get(team_id, integration_id)
     except IntegrationNotFound:
         raise ExternalReferenceRejectedError("Integration does not belong to this team.")
+    _validate_config(integration, config)
 
     team = Team.objects.select_related("organization").get(pk=team_id)
     # Recordings are created lazily, so the first linked issue may be what creates the row.

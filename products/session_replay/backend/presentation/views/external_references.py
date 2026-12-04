@@ -10,6 +10,7 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.integrations import IntegrationKind, IntegrationRecord
 from posthog.integrations.fields import IntegrationReferenceField
 from posthog.permissions import is_service_auth, request_subject
+from posthog.rate_limit import TicketIssueTrackerBurstThrottle, TicketIssueTrackerSustainedThrottle
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
@@ -64,6 +65,8 @@ class SessionRecordingExternalReferenceViewSet(TeamAndOrgViewSetMixin, viewsets.
     scope_object = "INTERNAL"
     queryset = None
     serializer_class = SessionRecordingExternalReferenceCreateSerializer
+    # Creating an issue spends the integration's provider quota, and the default throttles skip session users.
+    throttle_classes = [TicketIssueTrackerBurstThrottle, TicketIssueTrackerSustainedThrottle]
 
     @extend_schema(
         request=SessionRecordingExternalReferenceCreateSerializer,

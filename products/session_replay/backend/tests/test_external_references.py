@@ -77,14 +77,18 @@ class TestSessionRecordingExternalReferences(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("integration_of_another_team", status.HTTP_400_BAD_REQUEST),
-            ("session_this_project_never_recorded", status.HTTP_404_NOT_FOUND),
-            ("recording_the_member_is_denied", status.HTTP_403_FORBIDDEN),
-            ("integration_the_member_is_denied", status.HTTP_403_FORBIDDEN),
+            ("integration_of_another_team", status.HTTP_400_BAD_REQUEST, {}),
+            ("session_this_project_never_recorded", status.HTTP_404_NOT_FOUND, {}),
+            ("recording_the_member_is_denied", status.HTTP_403_FORBIDDEN, {}),
+            ("integration_the_member_is_denied", status.HTTP_403_FORBIDDEN, {}),
+            ("repository_of_another_owner", status.HTTP_400_BAD_REQUEST, {"repository": "other-org/shop"}),
+            ("repository_escaping_its_path", status.HTTP_400_BAD_REQUEST, {"repository": "../../user"}),
+            ("missing_title", status.HTTP_400_BAD_REQUEST, {"title": ""}),
+            ("timestamp_that_is_not_a_number", status.HTTP_400_BAD_REQUEST, {"timestamp": "abc"}),
         ]
     )
     @patch.object(GitHubIntegration, "api_request")
-    def test_refuses_to_link(self, case: str, expected_status: int, api_request: MagicMock) -> None:
+    def test_refuses_to_link(self, case: str, expected_status: int, config: dict, api_request: MagicMock) -> None:
         member = User.objects.create_and_join(self.organization, "member@example.com", "password")
         integration = self._github_integration(self.team)
         if case != "session_this_project_never_recorded":
@@ -98,7 +102,7 @@ class TestSessionRecordingExternalReferences(ClickhouseTestMixin, APIBaseTest):
             self._deny(member, "integration", str(integration.id))
         self.client.force_login(member)
 
-        response = self._create(integration.id, repository="shop")
+        response = self._create(integration.id, **{"repository": "shop", **config})
 
         assert response.status_code == expected_status, response.json()
         api_request.assert_not_called()
