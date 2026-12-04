@@ -379,10 +379,48 @@ class TestPrepareCaptureInternalBatch(SimpleTestCase):
         assert explicit["session_id"] == "explicit"
         assert explicit["properties"]["$session_id"] == value
 
-    def test_distinct_id_fallback_from_properties(self) -> None:
-        events = [{"event": "e", "properties": {"distinct_id": "from_props"}}]
+    @parameterized.expand(
+        [
+            ("number", 123),
+            ("object", {"id": "s1"}),
+            ("array", ["s1"]),
+            ("boolean", True),
+        ]
+    )
+    def test_non_string_explicit_session_and_window_ids_go_to_properties(self, _name: str, value: Any) -> None:
+        events = [
+            _make_event(session_id=value, window_id=value),
+            _make_event(session_id=value, properties={"$session_id": "from-props"}),
+        ]
         payload, _ = prepare_capture_internal_batch(events, token="tok", event_source="test")
-        assert payload["batch"][0]["distinct_id"] == "from_props"
+        explicit_only, both = payload["batch"]
+        assert "session_id" not in explicit_only
+        assert "window_id" not in explicit_only
+        assert explicit_only["properties"]["$session_id"] == value
+        assert explicit_only["properties"]["$window_id"] == value
+        assert "session_id" not in both
+        assert both["properties"]["$session_id"] == value
+
+    @parameterized.expand(
+        [
+            ("string_in_properties", None, "from_props", "from_props"),
+            ("number", 42, None, "42"),
+            ("zero", 0, None, "0"),
+            ("boolean", False, None, "false"),
+            ("object_with_sorted_keys", {"b": 1, "a": [1.5, "é"]}, None, '{"a":[1.5,"é"],"b":1}'),
+            ("number_in_properties", None, 42, "42"),
+        ]
+    )
+    def test_distinct_id_is_sent_as_a_string(
+        self, _name: str, top_level: Any, in_properties: Any, expected: str
+    ) -> None:
+        event: dict[str, Any] = {"event": "e", "properties": {}}
+        if top_level is not None:
+            event["distinct_id"] = top_level
+        if in_properties is not None:
+            event["properties"]["distinct_id"] = in_properties
+        payload, _ = prepare_capture_internal_batch([event], token="tok", event_source="test")
+        assert payload["batch"][0]["distinct_id"] == expected
 
     def test_timestamp_defaults_to_now(self) -> None:
         events = [_make_event()]
@@ -429,8 +467,17 @@ class TestPrepareCaptureInternalBatch(SimpleTestCase):
             prepare_capture_internal_batch(events, token="tok", event_source="src")
         assert "event name" in str(ctx.exception).lower()
 
-    def test_missing_distinct_id_raises(self) -> None:
-        events = [{"event": "e", "properties": {}}]
+    @parameterized.expand(
+        [
+            ("missing", {}),
+            ("null", {"distinct_id": None}),
+            ("empty", {"distinct_id": ""}),
+            ("not_json", {"distinct_id": object()}),
+            ("nan", {"distinct_id": float("nan")}),
+        ]
+    )
+    def test_missing_or_invalid_distinct_id_raises(self, _name: str, distinct_id_field: dict[str, Any]) -> None:
+        events = [{"event": "e", "properties": {}, **distinct_id_field}]
         with self.assertRaises(CaptureInternalError) as ctx:
             prepare_capture_internal_batch(events, token="tok", event_source="src")
         assert "distinct_id" in str(ctx.exception).lower()
