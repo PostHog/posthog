@@ -128,11 +128,25 @@ function nextLines(out: Output, next: NextAction): [string, ...string[]] {
     }
 }
 
+function installLines(out: Output, next: NextAction): [string, ...string[]] {
+    const setupNext = out.style('hog setup', 'bold')
+    const guides = next.kind === 'read' ? next.read : []
+    return [
+        `Add PostHog to this app with the project token and host above, then run ${setupNext}.`,
+        `To have your coding agent do it, ask it to run ${setupNext} in this folder.`,
+        ...(guides.length > 0
+            ? ['To do it yourself, read these guides:', ...guides.map((command) => `  ${out.style(command, 'bold')}`)]
+            : []),
+    ]
+}
+
 function nextBlock(out: Output, result: SetupResult): string[] {
     const [first, ...rest] =
         result.step === 'purpose'
             ? [`Run ${out.style('hog setup', 'bold')} to say what you want to use PostHog for.`]
-            : nextLines(out, result.next)
+            : result.step === 'install'
+              ? installLines(out, result.next)
+              : nextLines(out, result.next)
     return [`${out.style('Next:', 'bold')} ${first}`, ...rest]
 }
 

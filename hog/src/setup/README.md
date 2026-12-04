@@ -9,7 +9,9 @@ Before any step, `commands/setup.ts` checks that this is the latest hog with `re
 The sources step is the one place hog looks at the code for what a project uses. It matches PostHog's tool catalog, the same one the Wizard downloads, and only for data warehouse sources. It reads package names, `.env*` key names and the hosts `<script>` tags load from, and never a `.env` value. With telemetry on, it records what it found with `POST /api/projects/:id/wizard/discovery/`, as the Wizard does, and `sources/fingerprint.ts` gives the folder the same workspace hash the Wizard gives it. A failed record changes nothing about setup.
 
 The rule for every step: an option counts as an answer as soon as it is given, and a prompt at a terminal asks only for the answers the options left out.
-The install step has no option, so it ends only on a `hog setup` that started on it, which means the agent always reads its instructions first.
+The install step has no option.
+For an agent, it ends only on a `hog setup` that started on it, after the agent read both skill files, so the agent always reads its instructions first.
+At a terminal, it asks the person whether PostHog is installed in the app.
 
 | File                   | Holds                                                                                         |
 | ---------------------- | --------------------------------------------------------------------------------------------- |
@@ -53,10 +55,13 @@ sequenceDiagram
     hog->>hog: Write posthog.json and the PostHog section in AGENTS.md
 
     Note over You,PH: 5. install
-    hog->>You: Read the install skill with two hog skills read commands
-    You->>hog: hog skills read posthog:instrument-integration (and its COMMANDMENTS.md)
+    hog->>You: Is PostHog installed in this app?
+    You->>hog: No
+    hog->>You: The project token and host, and the install guides
     You->>You: Install PostHog in the app
     You->>hog: hog setup
+    hog->>You: Is PostHog installed in this app?
+    You->>hog: Yes
 
     Note over You,PH: 6. review
     hog->>You: Do your changes follow every install rule?

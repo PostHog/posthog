@@ -554,7 +554,7 @@ describe('hog setup', () => {
         machine.token = 'phc_custom\u001b]52;c;aGk=\u0007'
 
         const result = await machine.run(['setup', '--products', 'product-analytics'], {
-            person: ['Track signups', 'us'],
+            person: ['Track signups', 'us', 'no'],
         })
 
         expect(result.exitCode).toBe(EXIT_SUCCESS)
@@ -562,11 +562,12 @@ describe('hog setup', () => {
         expect(result.stdout).toContain('Done  Logged in to https://us.posthog.com, project 42')
         expect(result.stdout).toContain(`Project token: ${escapeControls(machine.token)}`)
         expect(result.stdout).not.toContain('\u001b')
-        expect(result.stdout).toContain('Next: Run both commands')
+        expect(result.stdout).toContain(
+            'Next: Add PostHog to this app with the project token and host above, then run hog setup.'
+        )
+        expect(result.stdout).not.toContain('end your turn')
 
-        await machine.run(['skills', 'read', 'instrument-integration'])
-        await machine.run(['skills', 'read', 'instrument-integration', '--file', 'references/COMMANDMENTS.md'])
-        const notReviewed = await machine.run(['setup'], { person: ['no'] })
+        const notReviewed = await machine.run(['setup'], { person: ['yes', 'no'] })
         expect(notReviewed.stdout).toContain('Next: Read the rules again')
 
         machine.events.push(START + 60_000)

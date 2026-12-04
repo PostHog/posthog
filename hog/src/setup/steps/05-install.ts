@@ -47,16 +47,22 @@ function productNote(picked: readonly Product[]): string {
     return ` The user picked more products. Once PostHog is installed, read the skill for each one in full, or the skill its search finds, and set the product up in the app and in PostHog as it describes: ${skills}.`
 }
 
+const INSTALLED_QUESTION = 'Is PostHog installed in this app?'
+
 // `hog skills read` records the reads. Both files count only when read whole.
 export const install: Step = {
-    summary: () => 'Installed PostHog with the install skill',
+    summary: () => 'Installed PostHog',
 
     async advance(run) {
         await fillInstallContext(run)
 
         const { state } = run
         const read = state !== undefined && hasRead(state, SKILL_READ) && hasRead(state, RULES_READ)
-        if (read && run.startedOn('install')) {
+        const prompts = run.input.next ? run.ctx.prompts : undefined
+        const installed = prompts
+            ? await prompts.confirm(INSTALLED_QUESTION, { initialValue: false })
+            : read && run.startedOn('install')
+        if (installed) {
             await run.complete('install')
             return undefined
         }
