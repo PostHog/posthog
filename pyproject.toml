@@ -116,7 +116,7 @@ dependencies = [
     "pyjwt~=2.15.1",
     "pymssql==2.4.6",
     "pymysql==1.1.1",
-    "pymongo==4.17.0",
+    "pymongo==4.20.2",
     "pyroscope-io~=1.2.5",
     "croniter~=6.0.0",
     "python-dateutil~=2.9.0",

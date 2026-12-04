@@ -126,7 +126,7 @@ _MONGO_SRV_RECORD_MISSING_MESSAGE = (
 
 _MONGO_SERVER_TOO_OLD_MESSAGE = (
     "This MongoDB server runs a version PostHog no longer supports. Upgrade the cluster to "
-    "MongoDB 4.2 or newer, then try again."
+    "MongoDB 4.4 or newer, then try again."
 )
 
 # pymongo drops a server from the topology when its replica set name differs from the one the

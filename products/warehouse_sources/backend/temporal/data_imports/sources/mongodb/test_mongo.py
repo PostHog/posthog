@@ -26,6 +26,7 @@ from pymongo.errors import (
     ConfigurationError,
     CursorNotFound,
     ExecutionTimeout,
+    InvalidURI,
     OperationFailure,
     ServerSelectionTimeoutError,
 )
@@ -244,19 +245,20 @@ class TestSafeServerSelector(SimpleTestCase):
 
         getaddrinfo.assert_not_called()
 
+    # pymongo refuses a percent-encoded host name with InvalidURI, before the out-of-band check runs.
     @parameterized.expand(
         [
-            ("plain", "mongodb+srv://user:pw@cluster.oast.fun/db"),
-            ("percent_encoded", "mongodb+srv://user:pw@cluster.oast%2efun/db"),
-            ("fragment_delimiter_in_the_password", "mongodb+srv://user:p#x@cluster.oast.fun/db"),
-            ("percent_encoded_slash", "mongodb+srv://user:pw@x%2Fy.cluster.oast.fun/db"),
-            ("percent_encoded_at_sign", "mongodb+srv://user:pw@x%40y.cluster.oast.fun/db"),
+            ("plain", "mongodb+srv://user:pw@cluster.oast.fun/db", HostNotAllowedError),
+            ("percent_encoded", "mongodb+srv://user:pw@cluster.oast%2efun/db", InvalidURI),
+            ("fragment_delimiter_in_the_password", "mongodb+srv://user:p#x@cluster.oast.fun/db", HostNotAllowedError),
+            ("percent_encoded_slash", "mongodb+srv://user:pw@x%2Fy.cluster.oast.fun/db", InvalidURI),
+            ("percent_encoded_at_sign", "mongodb+srv://user:pw@x%40y.cluster.oast.fun/db", InvalidURI),
         ]
     )
     @override_settings(CLOUD_DEPLOYMENT="US")
-    def test_client_refuses_an_out_of_band_srv_name_without_looking_it_up(self, _name, connection_string):
+    def test_client_refuses_an_out_of_band_srv_name_without_looking_it_up(self, _name, connection_string, error):
         resolver = MagicMock()
-        with patch("pymongo.synchronous.uri_parser._SrvResolver", resolver), pytest.raises(HostNotAllowedError):
+        with patch("pymongo.synchronous.uri_parser._SrvResolver", resolver), pytest.raises(error):
             with mongo_client(connection_string, team_id=999):
                 pass
 
@@ -1880,7 +1882,7 @@ class TestClientOptions(SimpleTestCase):
                 pass
 
         # The resolver compares the limit with a host count, so the string "1" would fail there.
-        assert resolver.call_args.args[2:] == ("analytics", 1)
+        assert resolver.call_args.args[2:4] == ("analytics", 1)
 
     def test_a_srv_string_cannot_ask_for_a_direct_connection(self):
         with patch(f"{_MONGO_MODULE}.MongoClient") as client_class:
