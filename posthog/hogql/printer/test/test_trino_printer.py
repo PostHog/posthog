@@ -2537,10 +2537,10 @@ def test_lowers_right_join_by_reversing_inputs(join: str) -> None:
 @pytest.mark.parametrize(
     ("join", "comparison", "expected"),
     [
-        ("LEFT ASOF JOIN", "lhs.ts >= rhs.ts", [(5, 40), (5, 40), (7, 0)]),
-        ("LEFT ASOF JOIN", "rhs.ts <= lhs.ts", [(5, 40), (5, 40), (7, 0)]),
-        ("LEFT ASOF JOIN", "lhs.ts <= rhs.ts", [(5, 60), (5, 60), (7, 0)]),
-        ("LEFT ASOF JOIN", "rhs.ts >= lhs.ts", [(5, 60), (5, 60), (7, 0)]),
+        ("LEFT ASOF JOIN", "lhs.ts >= rhs.ts", [(1, 0), (5, 40), (5, 40), (7, 0)]),
+        ("LEFT ASOF JOIN", "rhs.ts <= lhs.ts", [(1, 0), (5, 40), (5, 40), (7, 0)]),
+        ("LEFT ASOF JOIN", "lhs.ts <= rhs.ts", [(1, 20), (5, 60), (5, 60), (7, 0)]),
+        ("LEFT ASOF JOIN", "rhs.ts >= lhs.ts", [(1, 20), (5, 60), (5, 60), (7, 0)]),
         ("ASOF INNER JOIN", "lhs.ts >= rhs.ts", [(5, 40), (5, 40)]),
     ],
 )
@@ -2548,15 +2548,17 @@ def test_asof_rewrite_preserves_duplicate_left_rows(
     join: str, comparison: str, expected: list[tuple[int, int | None]]
 ) -> None:
     query = (
-        "WITH left_rows AS (SELECT 1 AS key, 5 AS ts UNION ALL SELECT 1, 5 UNION ALL SELECT 3, 7), "
-        "right_rows AS (SELECT 1 AS key, 2 AS ts, 20 AS amount UNION ALL SELECT 1, 4, 40 UNION ALL SELECT 1, 6, 60) "
+        "WITH left_rows AS (SELECT 1 AS key, 5 AS ts UNION ALL SELECT 1, 5 UNION ALL SELECT 3, 7 UNION ALL SELECT 1, 1), "
+        "right_rows AS (SELECT 1 AS key, 2 AS ts, 20 AS amount UNION ALL SELECT 1, 4, 40 UNION ALL SELECT 1, 4, 40 "
+        "UNION ALL SELECT 1, 6, 60 UNION ALL SELECT 1, 6, 60) "
         f"SELECT lhs.ts, rhs.amount FROM left_rows lhs {join} right_rows rhs "
         f"ON lhs.key = rhs.key AND {comparison} ORDER BY lhs.ts"
     )
     context = _context_with_trino_table()
     sql, node = prepare_and_print_ast(parse_select(query), context, "trino")
     assert "ASOF" not in sql
-    assert "row_number() OVER" in sql
+    assert "row_number() OVER (PARTITION BY" in sql
+    assert "row_number() OVER ()" not in sql
     assert isinstance(node, ast.SelectQuery)
     assert node.type is not None
     assert list(node.type.columns) == ["ts", "amount"]
