@@ -107,11 +107,15 @@ class ScannerScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     required_scopes = ["replay_scanner:write", "session_recording:read", "llm_skill:write", "signal_scout:write"]
     serializer_class = ScannerScoutCreateSerializer
 
-    def _scanner_for_writing(self) -> Any:
+    def _configured_scanner(self) -> Any:
         scanner = scanner_for_recording_derived_read(self)
         # An inline scanner is never swept, listed or edited, so a scout on it would spend credits on a frozen result nobody can manage.
         if scanner.origin != ScannerOrigin.CONFIGURED:
             raise NotFound()
+        return scanner
+
+    def _scanner_for_writing(self) -> Any:
+        scanner = self._configured_scanner()
         # Creating a scout points an agent at this scanner's observations on a schedule and spends
         # credits doing it, so it takes the same editor access as changing the scanner itself.
         access = UserAccessControl(user=cast(User, self.request.user), team=self.team)
@@ -125,7 +129,7 @@ class ScannerScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     )
     @action(detail=False, methods=["get"], required_scopes=["replay_scanner:read", "session_recording:read"])
     def templates(self, request: Any, **kwargs: Any) -> Response:
-        scanner = scanner_for_recording_derived_read(self)
+        scanner = self._configured_scanner()
         templates = scout_templates_for(str(scanner.id), scanner.scanner_type, scanner.name or "")
         return Response(ScannerScoutTemplateSerializer(templates, many=True).data)
 

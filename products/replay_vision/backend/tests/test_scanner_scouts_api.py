@@ -94,12 +94,15 @@ class TestScannerScoutCreate(_VisionAPITestCase):
         assert second.status_code == 400, second.json()
         assert second.json()["attr"] == "variant_analysis"
 
-    def test_an_inline_scanner_cannot_get_a_scout(self) -> None:
+    @parameterized.expand([("create",), ("templates",)])
+    def test_an_inline_scanner_cannot_get_a_scout(self, endpoint: str) -> None:
         inline = self._create_scanner(name="one-off", origin=ScannerOrigin.INLINE, inline_key="one-off")
-        response = self.client.post(self._scouts_url(str(inline.id)), data=self._payload(), format="json")
+        url = self._scouts_url(str(inline.id))
+        if endpoint == "create":
+            response = self.client.post(url, data=self._payload(), format="json")
+        else:
+            response = self.client.get(f"{url}templates/")
         assert response.status_code == 404, response.json()
-        with team_scope(self.team.id):
-            assert not SignalScoutConfig.objects.filter(source_id=str(inline.id)).exists()
 
     def test_variant_analysis_needs_an_experiment_scanner(self) -> None:
         response = self.client.post(

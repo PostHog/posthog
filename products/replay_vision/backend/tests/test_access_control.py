@@ -27,6 +27,7 @@ from products.replay_vision.backend.models.replay_scanner_sweep_state import Rep
 from products.replay_vision.backend.tests.helpers import (
     _VisionAPITestCase,
     create_experiment,
+    make_observation,
     mark_edited_and_swept,
     snapshot_for,
     update_experiment,
@@ -674,12 +675,12 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
 
     @parameterized.expand(
         [
-            ("visible row among the newest", ["hidden-old", "hidden-new", "visible"], "no_matches_since_change"),
-            ("visible row only past the lookback", ["visible", "hidden-old", "hidden-new"], "never_matched"),
+            ("visible row is the newest", ["visible", "hidden"], "no_matches_since_change"),
+            ("visible row is past the lookback", ["hidden", "visible"], "never_matched"),
         ]
     )
     def test_ever_matched_looks_only_at_the_newest_observations(
-        self, _name: str, oldest_first: list[str], reason: str
+        self, _name: str, newest_first: list[str], reason: str
     ) -> None:
         restricted = create_experiment(self.team, "restricted-flag")
         self._set_resource_default("replay_scanner", "viewer")
@@ -693,9 +694,9 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         scanner.experiment_targeting = None
         scanner.save()
         edited = mark_edited_and_swept(scanner)
-        for hours_before_edit, session_id in zip(range(len(oldest_first), 0, -1), oldest_first):
-            observation = ReplayObservation.objects.create(
-                scanner=scanner,
+        for hours_before_edit, session_id in enumerate(newest_first, start=1):
+            observation = make_observation(
+                scanner,
                 session_id=session_id,
                 scanner_snapshot=snapshot_for(scanner) if session_id == "visible" else hidden_snapshot,
             )
@@ -705,7 +706,7 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
 
         self.client.force_login(self.other_user)
         with (
-            patch("products.replay_vision.backend.api.scanners.scanner_serializer._EVER_OBSERVED_LOOKBACK_ROWS", 2),
+            patch("products.replay_vision.backend.api.scanners.scanner_serializer._EVER_OBSERVED_LOOKBACK_ROWS", 1),
             patch(
                 "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings",
                 return_value=True,
