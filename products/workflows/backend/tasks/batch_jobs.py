@@ -141,7 +141,6 @@ class BroadcastStillSending(Exception):
     autoretry_for=(Exception,),
     retry_backoff=60,
     retry_backoff_max=BROADCAST_ARCHIVE_MAX_INTERVAL_SECONDS,
-    # Spreads the retries of broadcasts that settled together, so they don't ask for the job queue count at once.
     retry_jitter=True,
     max_retries=BROADCAST_ARCHIVE_MAX_RETRIES,
 )

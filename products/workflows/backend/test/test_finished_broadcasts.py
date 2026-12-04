@@ -349,7 +349,6 @@ class TestRetryRestoresArchivedBroadcast(APIBaseTest):
         assert response.status_code == 200, response.json()
         flow.refresh_from_db()
         assert (flow.status, flow.archived_as_sent, flow.disabled_from_active) == (HogFlow.State.ACTIVE, False, False)
-        # The check archives it again once the retried sends leave the job queue.
         enqueue.assert_called_once_with(
             args=(self.team.id, str(flow.id), str(job.id)), countdown=BROADCAST_ARCHIVE_FIRST_CHECK_SECONDS
         )

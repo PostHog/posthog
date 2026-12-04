@@ -917,7 +917,6 @@ class WorkflowRef:
     variables: list[dict[str, Any]] | None
     # Read from the published steps, not the draft.
     has_email_step: bool
-    # The system archived it after its send finished, so a retry or a new run brings it back to active.
     archived_as_sent: bool
 
 
