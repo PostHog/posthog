@@ -1,3 +1,5 @@
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -104,11 +106,14 @@ def _disk_filled_by_chunk_files(*, times: int | None) -> Any:
 class _RowCappedHandle:
     """A deltalite handle that refuses a call above `max_rows`, as its source limit refuses a call too large."""
 
-    def __init__(self, handle: Any, max_rows: int) -> None:
+    def __init__(self, handle: Any, max_rows: int, on_split: Callable[[], None] | None) -> None:
         self._handle = handle
         self._max_rows = max_rows
+        self._on_split = on_split
 
     def key_buckets(self, *args: Any, **kwargs: Any) -> Any:
+        if self._on_split is not None:
+            self._on_split()
         return self._handle.key_buckets(*args, **kwargs)
 
     def scd2_upsert(self, data: pa.Table, *args: Any, **kwargs: Any) -> Any:
@@ -119,11 +124,28 @@ class _RowCappedHandle:
         return self._handle.scd2_upsert(data, *args, **kwargs)
 
 
-def _row_capped(max_rows: int) -> Any:
+def _row_capped(max_rows: int, on_split: Callable[[], None] | None = None) -> Any:
     open_deltalite = history_upsert._open_deltalite
     return patch.object(
-        history_upsert, "_open_deltalite", lambda *args: _RowCappedHandle(open_deltalite(*args), max_rows)
+        history_upsert, "_open_deltalite", lambda *args: _RowCappedHandle(open_deltalite(*args), max_rows, on_split)
     )
+
+
+class _AdmissionCounter:
+    """The process governor, counting the admissions open at a time."""
+
+    def __init__(self, governor: Any) -> None:
+        self._governor = governor
+        self.open = 0
+
+    @asynccontextmanager
+    async def admit(self, **kwargs: Any) -> AsyncIterator[Any]:
+        async with self._governor.admit(**kwargs) as admission:
+            self.open += 1
+            try:
+                yield admission
+            finally:
+                self.open -= 1
 
 
 class TestHistoryUpsert:
@@ -193,11 +215,18 @@ class TestHistoryUpsert:
         # The rows a call reads from the table count against the limit, so a chunk sized from staged rows can fail.
         tables = _Tables(tmp_path)
         rows = [(key, f"v{key}", _at(1, key)) for key in range(1, 9)]
-        with _row_capped(max_rows=2):
+        admissions = _AdmissionCounter(history_upsert.get_governor())
+        open_at_split: list[int] = []
+        with (
+            _row_capped(max_rows=2, on_split=lambda: open_at_split.append(admissions.open)),
+            patch.object(history_upsert, "get_governor", return_value=admissions),
+        ):
             result = await tables.run("run-1", _batch(rows))
 
         assert [(r[0], r[1], r[3]) for r in tables.rows()] == [(key, f"v{key}", None) for key in range(1, 9)]
         assert result is not None and result.staged_rows == 8
+        # Splitting reloads the call and builds both halves, so it holds a memory reservation too.
+        assert open_at_split and all(count == 1 for count in open_at_split)
 
     @pytest.mark.asyncio
     async def test_one_key_over_the_source_limit_fails_and_stays_staged(self, tmp_path: Path) -> None:

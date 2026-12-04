@@ -278,15 +278,17 @@ async def finalize(
             # The table rows a call reads for its keys count against the limit too, which the staged size can't
             # see. Retrying the same rows fails the same way, so the call splits by key.
             with tempfile.TemporaryDirectory(prefix="history-split-") as split_directory:
-                halves = await asyncio.to_thread(
-                    _split_by_key,
-                    handle,
-                    history_table.schema(),
-                    load,
-                    key_columns,
-                    narrow_columns,
-                    Path(split_directory),
-                )
+                # The split holds the call's rows and both halves, so it takes the call's own reservation.
+                async with get_governor().admit(source_bytes=2 * footprint, n_partitions=1):
+                    halves = await asyncio.to_thread(
+                        _split_by_key,
+                        handle,
+                        history_table.schema(),
+                        load,
+                        key_columns,
+                        narrow_columns,
+                        Path(split_directory),
+                    )
                 if halves is None:
                     raise HistoryChunkTooLargeError(
                         f"{table.resource_name}: the versions of one key and the history they touch are above "
