@@ -5,17 +5,13 @@ can read, or is over `MAX_BOARD_SPEC_BYTES`. The scene validates each tile when 
 saves and shows as an error tile instead of blocking the whole board.
 """
 
-import json
-from collections.abc import Callable
 from typing import Any
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 
-from posthog.dataclasses import frozen
 from posthog.paging import Page, PageRequest
-from posthog.scopes.catalog import APIScopeObject
 
 from products.board_specs.backend.facade.api import folder_of, prepare, tags_of, title_of, upgrade
 from products.board_specs.backend.facade.contracts import BoardSpecInvalid
@@ -23,7 +19,6 @@ from products.dashboards.backend.facade.contracts import (
     BoardDetail,
     BoardListAccess,
     BoardNotFound,
-    BoardPanelAccessDenied,
     BoardReadOnly,
     BoardSummary,
     BoardUidTaken,
@@ -33,93 +28,11 @@ from products.dashboards.backend.facade.contracts import (
 )
 from products.dashboards.backend.facade.enums import BoardManagedBy
 from products.dashboards.backend.models.dashboard_v2_board import DashboardV2Board, DashboardV2BoardVersion
+from products.dashboards.backend.v2.panel_access import CanAccess, check_panel_access
 
 # Each version holds a whole document of up to `MAX_BOARD_SPEC_BYTES`, so history is capped per board to keep its
 # storage bounded however often the board is saved or restored.
 MAX_BOARD_VERSIONS = 50
-
-# Panel types that show one product's data, and the access resource that gates them, as v1 widgets' registry does.
-PANEL_PRODUCT_ACCESS = {"session_recordings": "session_recording"}
-# Query kinds that read one product's data. The save gate also checks these, because the server doesn't validate a
-# panel's `type`, so a recordings query under any other type would otherwise skip the gate.
-QUERY_KIND_PRODUCT_ACCESS: dict[str, APIScopeObject] = {"RecordingsQuery": "session_recording"}
-
-CanAccess = Callable[[str], bool]
-
-
-@frozen
-class _GatedTile:
-    product: str
-    # The tile's id and panel as canonical JSON, so comparing two documents is a set lookup.
-    key: str
-
-
-def _gated_panels(spec: Any) -> set[_GatedTile]:
-    shared = spec.get("panels") if isinstance(spec, dict) else None
-    shared = shared if isinstance(shared, dict) else {}
-    found: set[_GatedTile] = set()
-    # Shared panels are checked on their own too, so a tile can't hide one behind its own `type` or a chain of refs.
-    for key, content in shared.items():
-        product = _panel_product(content) if isinstance(content, dict) else None
-        if product:
-            found.add(
-                _GatedTile(product=product, key=json.dumps(["panels", key, content], sort_keys=True, default=str))
-            )
-    # Tiles nest inside sections, so the whole document is walked.
-    stack: list[Any] = [spec]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, list):
-            stack.extend(node)
-            continue
-        if not isinstance(node, dict):
-            continue
-        stack.extend(node.values())
-        panel = node.get("panel")
-        if not isinstance(panel, dict):
-            continue
-        # A saved tile can point at a panel in the document's `panels` instead of carrying it.
-        ref = panel.get("ref")
-        if isinstance(ref, str) and isinstance(shared.get(ref), dict):
-            panel = {**shared[ref], **panel}
-        product = _panel_product(panel)
-        if product:
-            found.add(_GatedTile(product=product, key=json.dumps([node.get("id"), panel], sort_keys=True, default=str)))
-    return found
-
-
-def _panel_product(panel: dict[str, Any]) -> str | None:
-    panel_type = panel.get("type")
-    if isinstance(panel_type, str) and panel_type in PANEL_PRODUCT_ACCESS:
-        return PANEL_PRODUCT_ACCESS[panel_type]
-    stack: list[Any] = [panel]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, list):
-            stack.extend(node)
-        elif isinstance(node, dict):
-            kind = node.get("kind")
-            if isinstance(kind, str) and kind in QUERY_KIND_PRODUCT_ACCESS:
-                return QUERY_KIND_PRODUCT_ACCESS[kind]
-            stack.extend(node.values())
-    return None
-
-
-def _check_panel_access(old_spec: Any, new_spec: Any, can_access: CanAccess) -> None:
-    """Refuse a save that adds or changes a gated tile the user can't access. Tiles they leave alone keep saving."""
-    # Rows saved before a schema upgrade are compared upgraded, or every untouched gated tile would read as changed.
-    try:
-        old = _gated_panels(upgrade(old_spec)) if old_spec is not None else set()
-    except BoardSpecInvalid:
-        old = _gated_panels(old_spec)
-    for product in sorted({tile.product for tile in _gated_panels(new_spec) - old}):
-        if not can_access(product):
-            # Deferred: the widget catalog imports the dashboards facade, which imports this module.
-            from products.dashboards.backend.widget_catalog import (  # noqa: PLC0415
-                get_widget_product_access_denied_message,
-            )
-
-            raise BoardPanelAccessDenied(product, get_widget_product_access_denied_message(product))
 
 
 def _live(team_id: int):
@@ -214,7 +127,7 @@ def _record_version(board: DashboardV2Board, user_id: int | None, message: str) 
 
 def create_board(team_id: int, user_id: int, spec: dict[str, Any], *, can_access: CanAccess) -> BoardDetail:
     spec = prepare(spec)
-    _check_panel_access(None, spec, can_access)
+    check_panel_access(None, spec, can_access)
     with transaction.atomic():
         board = DashboardV2Board.objects.for_team(team_id).create(
             team_id=team_id,
@@ -242,7 +155,7 @@ def update_board(
     spec = prepare(spec)
     with transaction.atomic():
         board = _locked_native(team_id, uid)
-        _check_panel_access(board.spec, spec, can_access)
+        check_panel_access(board.spec, spec, can_access)
         _save(board, user_id, spec, base_version, message)
     return _detail(board)
 
@@ -256,7 +169,7 @@ def restore_board(
         if old is None:
             raise BoardVersionNotFound(version)
         restored = prepare(old.spec)
-        _check_panel_access(board.spec, restored, can_access)
+        check_panel_access(board.spec, restored, can_access)
         _save(board, user_id, restored, base_version, f"Restored version {version}")
     return _detail(board)
 

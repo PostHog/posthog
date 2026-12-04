@@ -655,7 +655,7 @@ class TestQueryBatchRuns(_QueryBatchMixin, NonAtomicAPIBaseTest):
             )
 
     @parameterized.expand([("none",), ("viewer",)])
-    def test_a_recordings_tile_runs_only_with_replay_access(self, access_level: str) -> None:
+    def test_a_gated_query_runs_only_with_product_access(self, access_level: str) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]

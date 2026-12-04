@@ -260,7 +260,7 @@ class TestDashboardV2Boards(APIBaseTest):
         assert [row["title"] for row in self.client.get(self._url()).json()["results"]] == ["Granted"]
         assert self.client.get(self._url(granted["uid"])).status_code == status.HTTP_200_OK
 
-    def test_without_replay_access_a_member_cannot_add_a_recordings_tile_but_can_edit_around_one(self) -> None:
+    def test_recordings_tile_saves_need_replay_access(self) -> None:
         recordings = {"type": "session_recordings", "config": {"query": {"kind": "RecordingsQuery"}}}
         tile = {"id": "rec", "place": {"x": 0, "y": 0, "w": 6, "h": 10}, "panel": recordings}
         board = self._create(_board(tabs=[{"id": "main", "title": "Main", "tiles": [tile]}])).json()

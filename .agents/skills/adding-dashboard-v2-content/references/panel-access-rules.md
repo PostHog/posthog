@@ -1,8 +1,11 @@
-# Panels that show one product's data
+# Panel access rules
 
-A panel that shows data from a product with its own access level, such as session replay, must refuse that data to a member whose level for the product is "none".
-The v1 widget registry does this through `required_product_access`.
-Treat every such panel as an authorization change: check it against the threat model below before calling it done, and ask for a security review on the PR.
+A panel access rule says which panels show data from a product with its own access level, such as session replay, and so must refuse that data to a member whose level for the product is "none".
+The rules live in `PANEL_ACCESS_RULES` in `products/dashboards/backend/v2/panel_access.py`. Each rule names the access resource, the panel types that show the product, and the query kinds that read it.
+The v1 widget registry does the same through `required_product_access`.
+
+To gate a new panel, add a rule, give the panel a `canView` placeholder in the frontend, and extend the tests below.
+Treat it as an authorization change: check it against the routes below before calling it done, and ask for a security review on the PR.
 
 ## Two permissions, checked separately
 
@@ -13,17 +16,17 @@ A member can be an editor of a board and have no access to a product one of its 
 
 ## Where the gate lives
 
-| Layer      | What it refuses                                               | Where                                                                                                                                                                                      |
-| ---------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Board save | A create, update or restore that adds or changes a gated tile | `_check_panel_access` in `products/dashboards/backend/v2/boards.py`, keyed by panel `type` (`PANEL_PRODUCT_ACCESS`) and by any query `kind` inside the panel (`QUERY_KIND_PRODUCT_ACCESS`) |
-| Tile query | A query of a gated kind in the board query batch              | `query_batch.py`, through `QUERY_KIND_PRODUCT_ACCESS`                                                                                                                                      |
-| Frontend   | Showing or adding the tile                                    | The panel's `canView` option: a no-access message in the tile, and no entry in the add menu                                                                                                |
+| Layer      | What it refuses                                                | Where                                                                                           |
+| ---------- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Board save | A create, update or restore that adds or changes a gated panel | `check_panel_access`, matching a rule's panel types and any of its query kinds inside the panel |
+| Tile query | A query of a gated kind in the board query batch               | `resource_for_query_kind`, called from `query_batch.py`                                         |
+| Frontend   | Showing or adding the tile                                     | The panel's `canView` option: a no-access message in the tile, and no entry in the add menu     |
 
 The frontend is for the person, not a control. The API takes any document and any query from anyone who can call it.
 
 ## Ways around a gate
 
-Check each route for a new gated panel. Every one of these was a real finding on the first gated panel.
+Check each route for a new rule. Every one of these was a real finding on the first rule, session replay.
 
 - **The API directly.** Anything the UI hides can be sent by hand. Test the gate through the endpoint, not the UI.
 - **Another `type`.** The server doesn't validate a panel's shape, so a client can put a gated query under any panel `type`. Gate on the query kind as well as the type.
@@ -54,7 +57,7 @@ The board checks refuse the board's own routes only. Adding replay tables to `PR
 
 Extend the existing cases rather than adding files:
 
-- `test_without_replay_access_a_member_cannot_add_a_recordings_tile_but_can_edit_around_one` in `products/dashboards/backend/tests/api/test_dashboard_v2_boards.py`: add, change, untouched, shared `ref`, a masked or chained `ref`, another `type`, malformed `type` and `ref`.
-- `test_a_recordings_tile_runs_only_with_replay_access` in `products/dashboards/backend/tests/api/test_dashboard_v2_query_batch.py`: denied and allowed.
+- `test_recordings_tile_saves_need_replay_access` in `products/dashboards/backend/tests/api/test_dashboard_v2_boards.py`: add, change, untouched, shared `ref`, a masked or chained `ref`, another `type`, malformed `type` and `ref`.
+- `test_a_gated_query_runs_only_with_product_access` in `products/dashboards/backend/tests/api/test_dashboard_v2_query_batch.py`: denied and allowed.
 
 Run each new case against the code without the gate and watch it fail.
