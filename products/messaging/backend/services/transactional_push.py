@@ -10,10 +10,12 @@ from contextlib import contextmanager
 from typing import Any
 from uuid import UUID
 
+import requests
 import structlog
 
 from posthog.models.team import Team
 from posthog.plugins.plugin_server_api import send_transactional_push as run_transactional_push_workflow
+from posthog.redis import get_client
 
 from products.messaging.backend.facade.contracts import (
     BatchTooLarge,
@@ -53,9 +55,16 @@ TRANSACTIONAL_PUSH_RUN_SCOPE = "transactional-push"
 PUSH_BATCH_PARALLEL_REQUESTS = 10
 # A recipient not reached by then is answered as unconfirmed, so a stalled CDP service can't hold the request.
 PUSH_BATCH_TIMEOUT_SECONDS = 30
-# A web process serves 8 requests at once, email sends included. Push waits on the CDP service in at most this many of
-# them, so a CDP service that hangs on pushes leaves the rest to email.
+# The CDP service only checks the request and queues it, so a single send that takes longer means it's stalling.
+PUSH_SEND_TIMEOUT_SECONDS = 5
+# A web process that serves requests from a thread pool waits on the CDP service in at most this many of them.
 PUSH_REQUESTS_PER_PROCESS = 3
+# A worker that serves one request at a time is held by a push for its whole wait. After this many failed calls in
+# PUSH_PAUSE_SECONDS, every web process refuses pushes at once for the rest of that time, so pushes to a stalled CDP
+# service can't take the workers that email sends need.
+PUSH_FAILURES_BEFORE_PAUSE = 3
+PUSH_PAUSE_SECONDS = 30
+PUSH_FAILURES_KEY = "transactional_push:cdp_failures"
 # The same as BATCH_COPIED_BYTES_MAX, which the CDP service applies to an email batch.
 PUSH_BATCH_COPIED_MAX_BYTES = 16 * 1024 * 1024
 # These hold for every recipient, so a batch refused for all of them answers once instead of per recipient.
@@ -64,8 +73,27 @@ WHOLE_BATCH_REFUSALS = (QuotaLimited, TransactionalPushPaused, DeliveryUnavailab
 _push_requests = threading.BoundedSemaphore(PUSH_REQUESTS_PER_PROCESS)
 
 
+def _cdp_paused() -> bool:
+    try:
+        return int(get_client().get(PUSH_FAILURES_KEY) or 0) >= PUSH_FAILURES_BEFORE_PAUSE
+    except Exception:
+        logger.exception("transactional_push_pause_check_failed")
+        return False
+
+
+def _count_cdp_failure() -> None:
+    try:
+        client = get_client()
+        if client.incr(PUSH_FAILURES_KEY) == 1:
+            client.expire(PUSH_FAILURES_KEY, PUSH_PAUSE_SECONDS)
+    except Exception:
+        logger.exception("transactional_push_failure_count_failed")
+
+
 @contextmanager
 def _push_request() -> Iterator[None]:
+    if _cdp_paused():
+        raise DeliveryUnavailable()
     # Refuses instead of waiting, because a waiting request holds its thread too.
     if not _push_requests.acquire(blocking=False):
         raise PushBusy()
@@ -105,7 +133,6 @@ def send_transactional_push(
     distinct_id: str,
     message_data: dict[str, Any],
     idempotency_key: str | None = None,
-    timeout: float = 10,
 ) -> QueuedEmail:
     """Queue one push notification from a transactional push template to every device of one person."""
     if idempotency_key is not None and not IDEMPOTENCY_KEY_PATTERN.fullmatch(idempotency_key):
@@ -120,7 +147,7 @@ def send_transactional_push(
             distinct_id=distinct_id,
             message_data=message_data,
             idempotency_key=idempotency_key,
-            timeout=timeout,
+            deadline=time.monotonic() + PUSH_SEND_TIMEOUT_SECONDS,
         )
 
 
@@ -145,8 +172,6 @@ def send_transactional_push_batch(
     team: Team,
     template: TransactionalTemplate,
     recipients: Sequence[PushBatchRecipient],
-    *,
-    timeout: float = 10,
 ) -> tuple[QueuedEmail | EmailNotQueued, ...]:
     """Queue one push notification per recipient, in the order of `recipients`. A recipient the push pipeline refuses
     fails only its own result, unless every recipient was refused for the same reason that holds for the whole batch."""
@@ -155,8 +180,8 @@ def send_transactional_push_batch(
 
     def queue(recipient: PushBatchRecipient) -> QueuedEmail | EmailNotQueued:
         try:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            now = time.monotonic()
+            if now >= deadline:
                 raise DeliveryUnavailable()
             return _queue_push(
                 team.id,
@@ -164,7 +189,7 @@ def send_transactional_push_batch(
                 distinct_id=recipient.distinct_id,
                 message_data=recipient.message_data,
                 idempotency_key=recipient.idempotency_key,
-                timeout=min(timeout, remaining),
+                deadline=min(deadline, now + PUSH_SEND_TIMEOUT_SECONDS),
             )
         except (TransactionalEmailError, DeliveryUnavailable) as e:
             message_id = keyed_run_id(team.id, TRANSACTIONAL_PUSH_RUN_SCOPE, recipient.idempotency_key)
@@ -186,16 +211,18 @@ def _queue_push(
     distinct_id: str,
     message_data: dict[str, Any],
     idempotency_key: str | None,
-    timeout: float,
+    deadline: float,
 ) -> QueuedEmail:
     payload: dict[str, Any] = {"distinct_id": distinct_id, "variables": message_data}
     if idempotency_key is not None:
         # The CDP service holds the key, because only it knows whether the push was queued.
         payload["idempotency_key"] = idempotency_key
     try:
-        response = run_transactional_push_workflow(team_id, str(hog_flow_id), payload, timeout=timeout)
+        response = run_transactional_push_workflow(team_id, str(hog_flow_id), payload, deadline=deadline)
     except Exception as e:
         logger.exception("transactional_push_queue_failed", team_id=team_id, hog_flow_id=str(hog_flow_id))
+        if isinstance(e, requests.RequestException):
+            _count_cdp_failure()
         raise DeliveryUnavailable() from e
     if response.status_code == 413:
         raise ContentTooLarge("The push notification is larger than PostHog can send. Make its message data smaller.")

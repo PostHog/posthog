@@ -413,12 +413,8 @@ export const DeletedModel: Story = {
 }
 
 const QUILL_PARAMETERS = {
-    featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
+    featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
     testOptions: { snapshotBrowsers: [] },
-}
-
-export const QuillView: Story = {
-    parameters: QUILL_PARAMETERS,
 }
 
 export const QuillAiWrittenDescription: Story = {
@@ -442,24 +438,6 @@ export const QuillAiWrittenDescription: Story = {
     },
 }
 
-export const QuillMaterializedView: Story = {
-    parameters: { ...MaterializedView.parameters, ...QUILL_PARAMETERS },
-}
-
-export const QuillSuspendedWithRunHistory: Story = {
-    parameters: { ...SuspendedWithRunHistory.parameters, ...QUILL_PARAMETERS },
-}
-
-export const QuillNarrowSuspendedWithRunHistory: Story = {
-    ...QuillSuspendedWithRunHistory,
-    decorators: NarrowView.decorators,
-}
-
-export const QuillWarehouseTable: Story = {
-    args: WarehouseTable.args,
-    parameters: { ...WarehouseTable.parameters, ...QUILL_PARAMETERS },
-}
-
 export const QuillPostHogTableDataQuality: Story = {
     args: PostHogTable.args,
     parameters: {
@@ -467,10 +445,6 @@ export const QuillPostHogTableDataQuality: Story = {
         ...QUILL_PARAMETERS,
         pageUrl: urls.nodeDetail('events-table-node', 'data-quality'),
     },
-}
-
-export const QuillDeletedModel: Story = {
-    parameters: { ...DeletedModel.parameters, ...QUILL_PARAMETERS },
 }
 
 export const QuillMaterializationRefreshMode: Story = {

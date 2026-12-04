@@ -29,6 +29,11 @@ export const expiresBeforeItsUseRecord = (claims: Record<string, unknown>, nowMs
 export const isTokenForPerson = (claims: Record<string, unknown>, distinctId: string): boolean =>
     claims.distinct_id_sha256 === createHash('sha256').update(distinctId).digest('hex')
 
+// Django signs the hash of the exact body it sends, so someone holding a token can't change the message before Django
+// uses it.
+export const isTokenForBody = (claims: Record<string, unknown>, rawBody: string | undefined): boolean =>
+    typeof rawBody === 'string' && claims.body_sha256 === createHash('sha256').update(rawBody).digest('hex')
+
 // Django mints a new token for every request, a retry included, so a token used twice was copied.
 export const useTransactionalPushToken = async (redis: RedisV2, jti: string): Promise<'first_use' | 'used'> => {
     const result = await redis.useClient(
@@ -36,6 +41,26 @@ export const useTransactionalPushToken = async (redis: RedisV2, jti: string): Pr
         (client) => client.set(`@posthog/cdp/transactional-push-token/${jti}`, '1', 'EX', TOKEN_USE_TTL_SECONDS, 'NX')
     )
     return result === 'OK' ? 'first_use' : 'used'
+}
+
+// Twice the rate Django lets a project send at, so it binds only on requests that didn't come through Django's limits.
+export const TRANSACTIONAL_PUSH_TEAM_REQUESTS_PER_MINUTE = 1200
+
+export const withinTeamPushRate = async (
+    redis: RedisV2,
+    teamId: number,
+    nowMs = Date.now()
+): Promise<'within' | 'over'> => {
+    const key = `@posthog/cdp/transactional-push-rate/${teamId}/${Math.floor(nowMs / 60_000)}`
+    const results = await redis.usePipeline(
+        { name: 'transactional-push-team-rate', deadlineMs: TOKEN_USE_DEADLINE_MS },
+        (pipeline) => pipeline.incr(key).expire(key, 120)
+    )
+    const [error, count] = results?.[0] ?? [new Error('No answer from Redis'), undefined]
+    if (error || typeof count !== 'number') {
+        throw error ?? new Error('Unexpected answer from Redis')
+    }
+    return count > TRANSACTIONAL_PUSH_TEAM_REQUESTS_PER_MINUTE ? 'over' : 'within'
 }
 
 export const TransactionalPushRequestSchema = z.object({
@@ -55,6 +80,7 @@ export type TransactionalPushOutcome =
     | 'unauthorized'
     | 'token_reused'
     | 'token_check_unavailable'
+    | 'rate_limited'
     | 'invalid_request'
     | 'not_found'
     | 'not_sendable'
@@ -93,10 +119,15 @@ const REQUEST_PERSON: Record<string, string[]> = {
 }
 
 // The token is for one person, so a transactional push runs only a workflow whose one push step sends to the person
-// the request names.
+// the request names. The step must come right after the trigger, or the run would end without sending.
 export const sendsOnePushToRequestPerson = (hogFlow: HogFlow): boolean => {
     const steps = hogFlow.actions.filter((action) => action.type !== 'trigger' && action.type !== 'exit')
     if (steps.length !== 1 || steps[0].type !== 'function_push') {
+        return false
+    }
+    const trigger = hogFlow.actions.find((action) => action.type === 'trigger')
+    const next = hogFlow.edges.find((edge) => edge.from === trigger?.id && edge.type === 'continue')
+    if (next?.to !== steps[0].id) {
         return false
     }
     const recipient = steps[0].config.inputs?.distinctId

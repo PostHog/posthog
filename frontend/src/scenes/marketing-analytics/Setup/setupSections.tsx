@@ -52,8 +52,6 @@ export const SETUP_SECTIONS: SetupSectionDef[] = [
     {
         key: SetupSection.UTM_MAPPING,
         label: SECTION_LABEL[SetupSection.UTM_MAPPING],
-        // Reachable until now only through a modal behind the
-        // `advance-marketing-analytics-settings` flag.
         description: 'Map UTM values that do not match what the ad platform reports.',
         content: (
             <div className="deprecated-space-y-6">
