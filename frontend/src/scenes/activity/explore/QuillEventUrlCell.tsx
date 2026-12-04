@@ -3,7 +3,6 @@ import { Button } from '@posthog/quill'
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
-/** A URL value in the events table: one line, cut off at the column's cap, with the full URL in a tooltip. */
 export function QuillEventUrlCell({ url }: { url: string }): JSX.Element {
     return (
         // max-w-80 caps the column, so a long URL does not push the other columns off screen.

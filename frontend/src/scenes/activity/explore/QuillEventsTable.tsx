@@ -111,7 +111,6 @@ export function QuillEventsTable({
                     const { result, label } = row.original
                     if (Array.isArray(result)) {
                         const value = result[index]
-                        // A column with its own renderer keeps it, even when its value is a URL.
                         if (!key.startsWith('context.columns.') && typeof value === 'string' && isURL(value)) {
                             return <QuillEventUrlCell url={value} />
                         }
