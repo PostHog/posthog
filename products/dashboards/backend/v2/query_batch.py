@@ -62,6 +62,9 @@ from posthog.renderers import SafeJSONRenderer
 from posthog.scopes.catalog import APIScopeObject
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl, UserAccessControlError
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.dashboards.backend.facade.contracts import QueryBatchBusy, QueryBatchInput
 from products.dashboards.backend.facade.enums import (
     QueryBatchEngine,
@@ -948,7 +951,11 @@ class QueryBatch:
         user_access_control = UserAccessControl(user=self._user, team=self._team)
         for index, query in list(resolved.items()):
             resource = _PRODUCT_QUERY_ACCESS.get(query.query["kind"])
-            if resource and not user_access_control.check_access_level_for_resource(resource, "viewer"):
+            if resource and not authorization.check(
+                resource=Resource(type=ResourceType(resource), project_id=self._team.pk),
+                action=Action.VIEW,
+                subject=Subject(user_id=self._user.pk),
+            ):
                 self._add_ready(_error_line(index, UserAccessControlError(resource, "viewer"), team=self._team))
                 del resolved[index]
         if logql:

@@ -13,10 +13,11 @@ from posthog.api.utils import action
 from posthog.exceptions import Conflict
 from posthog.models.user import User
 from posthog.permissions import dashboard_v2_enabled, is_service_auth
-from posthog.scopes.catalog import APIScopeObject
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.board_specs.backend.facade.contracts import MAX_BOARD_SPEC_BYTES, BoardSpecInvalid
 from products.dashboards.backend.facade import api
 from products.dashboards.backend.facade.contracts import (
@@ -133,8 +134,12 @@ _NO_PRODUCT_ACCESS = OpenApiResponse(
 _READ_ONLY = OpenApiResponse(description="The board is built in or managed from code, so it cannot change here.")
 
 
-def _can_access(access: UserAccessControl) -> Callable[[str], bool]:
-    return lambda resource: access.check_access_level_for_resource(cast(APIScopeObject, resource), "viewer")
+def _can_access(team_id: int, user_id: int) -> Callable[[str], bool]:
+    return lambda resource: authorization.check(
+        resource=Resource(type=ResourceType(resource), project_id=team_id),
+        action=Action.VIEW,
+        subject=Subject(user_id=user_id),
+    )
 
 
 def _panel_denied(error: BoardPanelAccessDenied) -> exceptions.PermissionDenied:
@@ -224,7 +229,7 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 self.team_id,
                 cast(User, request.user).id,
                 request.validated_data["spec"],
-                can_access=_can_access(self.user_access_control),
+                can_access=_can_access(self.team_id, cast(User, request.user).id),
             )
         except BoardSpecInvalid as error:
             raise exceptions.ValidationError({"spec": str(error)}, code="invalid_spec")
@@ -258,7 +263,7 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 request.validated_data["spec"],
                 request.validated_data.get("base_version"),
                 request.validated_data.get("message", ""),
-                can_access=_can_access(self.user_access_control),
+                can_access=_can_access(self.team_id, cast(User, request.user).id),
             )
         except BoardSpecInvalid as error:
             raise exceptions.ValidationError({"spec": str(error)}, code="invalid_spec")
@@ -306,7 +311,7 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 cast(User, request.user).id,
                 request.validated_data["version"],
                 request.validated_data.get("base_version"),
-                can_access=_can_access(self.user_access_control),
+                can_access=_can_access(self.team_id, cast(User, request.user).id),
             )
         except (BoardNotFound, BoardVersionNotFound):
             raise exceptions.NotFound()
