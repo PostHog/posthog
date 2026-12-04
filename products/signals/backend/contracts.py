@@ -96,8 +96,8 @@ def alert_patterns_problem(value: object) -> str | None:
 
 # The sources that emit straight through `emit_signal` and still honor steering, via the gate in
 # `emission/direct_gate.py`. Every other direct source skips the gate, so writing steering onto its
-# row would store text nothing reads. The roster's `steerable` flags in `agentRosterMeta.ts` mirror
-# this set, and only these pairs may be offered the steering form.
+# row would store text nothing reads. The roster's `steerable` flags in `agentRosterMeta.ts` mark
+# sources from this set, and only these pairs may be offered the steering form.
 DIRECT_STEERABLE_SOURCES: frozenset[tuple[str, str]] = frozenset(
     {
         (SignalSourceProduct.ERROR_TRACKING, SignalSourceType.ISSUE_CREATED),
@@ -106,6 +106,9 @@ DIRECT_STEERABLE_SOURCES: frozenset[tuple[str, str]] = frozenset(
         (SignalSourceProduct.HEALTH_CHECKS, SignalSourceType.HEALTH_ISSUE),
         (SignalSourceProduct.ANALYTICS, SignalSourceType.ANOMALY_INVESTIGATION),
         (SignalSourceProduct.ANALYTICS, SignalSourceType.ALERT_FIRING),
+        (SignalSourceProduct.REPLAY_VISION, SignalSourceType.SCANNER_FINDING),
+        (SignalSourceProduct.LLM_ANALYTICS, SignalSourceType.EVALUATION_REPORT),
+        (SignalSourceProduct.LOGS, SignalSourceType.ALERT_STATE_CHANGE),
     }
 )
 

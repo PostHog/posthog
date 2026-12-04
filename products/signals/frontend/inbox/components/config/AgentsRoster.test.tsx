@@ -138,6 +138,28 @@ describe('AgentsRoster', () => {
         }
     })
 
+    it('offers guidance on AI observability once its source config is saved', async () => {
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/source_configs/': {
+                    results: [
+                        {
+                            id: 'eval-reports',
+                            source_product: 'llm_analytics',
+                            source_type: 'evaluation_report',
+                            enabled: true,
+                            config: {},
+                        },
+                    ],
+                },
+            },
+        })
+        render(<AgentsRoster />)
+        const aiObservability = document.querySelector('[data-source="llm_analytics"]') as HTMLElement
+        await userEvent.click(within(aiObservability).getAllByLabelText('Expand AI observability')[0])
+        expect(await within(aiObservability).findByText('Add guidance')).toBeInTheDocument()
+    })
+
     it('keeps connected sources in the roster and connects from the inline catalog without losing the search', async () => {
         useMocks({
             get: {

@@ -116,6 +116,7 @@ export const AGENT_ROSTER_GROUPS: AgentRosterGroup[] = [
                 label: 'AI observability',
                 watches: 'Changes in the quality and behavior of your AI features',
                 detail: 'Completed eval reports can become signals for agent investigation. Configure which reports run and when in AI observability.',
+                steerable: true,
                 docsUrl: 'https://posthog.com/docs/ai-observability/self-driving',
                 docsLabel: 'AI observability Self-driving',
             },
