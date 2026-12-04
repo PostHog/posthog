@@ -1,6 +1,6 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -9,11 +9,13 @@ from unittest.mock import MagicMock, patch
 
 from django.test import override_settings
 
+from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
 from rest_framework.exceptions import ValidationError
 
 from posthog.schema import EventsNode, ExperimentMeanMetric
 
+from posthog.errors import ExposedCHQueryError, wrap_clickhouse_query_error
 from posthog.models.team.extensions import get_or_create_team_extension
 
 from products.experiments.backend.facade.enums import ExperimentResultConfigurationStatus
@@ -37,6 +39,7 @@ from products.experiments.backend.temporal.timeseries.models import TIMESERIES_M
 
 _ACTIVITIES_MODULE = "products.experiments.backend.temporal.timeseries.activities"
 _UTILS_MODULE = "products.experiments.backend.temporal.timeseries.utils"
+_RUNNER_MODULE = "products.experiments.backend.hogql_queries.experiment_query_runner"
 
 # A recalculation of the experiment can hold the daily window under its own fingerprint. The daily write must take
 # that row over instead of failing on the (experiment, metric_uuid, query_to) unique constraint.
@@ -61,6 +64,7 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
         # The activity compares the key of the runner's settings with the queued key before it runs the query.
         with patch(f"{_ACTIVITIES_MODULE}.ExperimentQueryRunner") as mock_runner_class:
             mock_runner_class.return_value.calculation_config = get_metric_calculation_config(experiment, metric_uuid)
+            mock_runner_class.return_value.direct_scan = None
             yield mock_runner_class
 
     def _hold_window(self, experiment_id: int, metric_uuid: str, query_to: datetime, fingerprint: str | None) -> None:
@@ -421,3 +425,42 @@ class TestDailyMetricActivities(ExperimentQueryRunnerBaseTest):
                     attempt=TIMESERIES_METRIC_MAX_ATTEMPTS,
                 )
             mock_event.assert_called_once()
+
+    @parameterized.expand([("regular",), ("saved",)])
+    def test_next_daily_run_after_a_direct_scan_reached_the_byte_limit_sends_no_query(self, kind: str) -> None:
+        experiment = self.create_experiment(
+            feature_flag=self.create_feature_flag(), start_date=datetime(2020, 1, 1, 0, 0, 0)
+        )
+        metric_dict = ExperimentMeanMetric(uuid=str(uuid4()), source=EventsNode(event="purchase")).model_dump(
+            mode="json"
+        )
+        if kind == "regular":
+            experiment.metrics = [metric_dict]
+            experiment.save()
+        else:
+            ExperimentToSavedMetric.objects.create(
+                experiment=experiment,
+                saved_metric=ExperimentSavedMetric.objects.create(
+                    name="saved", team=self.team, query=metric_dict, created_by=self.user
+                ),
+                metadata={"type": "primary"},
+            )
+        queued_key = self._queued_key(experiment, metric_dict["uuid"])
+        read_error = wrap_clickhouse_query_error(ServerException("Limit for bytes to read exceeded", code=307))
+
+        with (
+            patch(f"{_ACTIVITIES_MODULE}.close_old_connections"),
+            patch(f"{_RUNNER_MODULE}.execute_hogql_query", side_effect=read_error) as query,
+        ):
+            for day in (10, 11):
+                with (
+                    time_machine.travel(datetime(2020, 1, day, 12, tzinfo=UTC), tick=False),
+                    self.assertRaises(ExposedCHQueryError),
+                ):
+                    _ACTIVITY_FOR_KIND[kind].func(experiment.id, metric_dict["uuid"], queued_key)  # type: ignore[attr-defined]
+
+        assert query.call_count == 1
+        daily_points = ExperimentMetricResult.objects.filter(experiment=experiment, metric_uuid=metric_dict["uuid"])
+        assert [(point.status, point.error_message) for point in daily_points] == [
+            (ExperimentMetricResult.Status.FAILED, str(read_error))
+        ] * 2

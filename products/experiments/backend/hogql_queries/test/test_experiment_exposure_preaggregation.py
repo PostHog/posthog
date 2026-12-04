@@ -48,6 +48,7 @@ from products.analytics_platform.backend.lazy_computation.lazy_computation_execu
 from products.analytics_platform.backend.models import PreaggregationJob
 from products.experiments.backend.facade.enums import ExposuresPath
 from products.experiments.backend.hogql_queries.base_query_utils import experiment_window
+from products.experiments.backend.hogql_queries.error_handling import classify_experiment_query_error
 from products.experiments.backend.hogql_queries.experiment_exposures_query_runner import ExperimentExposuresQueryRunner
 from products.experiments.backend.hogql_queries.experiment_query_builder import (
     ExperimentQueryBuilder,
@@ -57,6 +58,17 @@ from products.experiments.backend.hogql_queries.experiment_query_runner import E
 from products.experiments.backend.hogql_queries.exposure_query_logic import get_entity_key
 from products.experiments.backend.hogql_queries.precompute_policy import PRECOMPUTE_MAX_WINDOW_DAYS
 from products.experiments.backend.hogql_queries.test.experiment_query_runner.base import ExperimentQueryRunnerBaseTest
+from products.experiments.backend.metric_calculation.byte_limited_scans import DirectScan
+
+NOT_READY = LazyComputationResult(ready=False, job_ids=[])
+READY = LazyComputationResult(ready=True, job_ids=[uuid4()])
+BOTH_SIDES = DirectScan(exposures=True, metric_events=True)
+METRIC_EVENTS_ONLY = DirectScan(exposures=False, metric_events=True)
+NO_SIDES = DirectScan(exposures=False, metric_events=False)
+
+
+class _QuerySent(Exception):
+    pass
 
 
 @override_settings(IN_UNIT_TESTING=True)
@@ -1041,6 +1053,65 @@ class TestExperimentExposurePreaggregation(ExperimentQueryRunnerBaseTest):
 
         # A full pool is a retry signal, not a broken precompute path.
         mock_capture.assert_not_called()
+
+    @parameterized.expand(
+        [
+            ("both_sides_read_precomputed_data", BOTH_SIDES, READY, READY, NO_SIDES),
+            ("exposures_read_precomputed_data", BOTH_SIDES, READY, NOT_READY, METRIC_EVENTS_ONLY),
+            ("same_side_reads_the_events", METRIC_EVENTS_ONLY, READY, NOT_READY, None),
+            ("more_sides_read_the_events", METRIC_EVENTS_ONLY, NOT_READY, NOT_READY, None),
+        ]
+    )
+    def test_a_known_byte_limited_scan_stops_only_a_query_that_covers_it(
+        self,
+        _name: str,
+        known: DirectScan,
+        exposures_build: LazyComputationResult,
+        metric_events_build: LazyComputationResult,
+        expected_scan: DirectScan | None,
+    ) -> None:
+        feature_flag = self.create_feature_flag()
+        experiment = self.create_experiment(
+            feature_flag=feature_flag,
+            start_date=datetime(2024, 1, 1),
+            end_date=datetime(2024, 1, 5),
+        )
+        self._enable_precomputation()
+        metric = ExperimentFunnelMetric(series=[EventsNode(event="purchase")])
+        experiment.metrics = [metric.model_dump(mode="json")]
+        experiment.save()
+        self.enterContext(
+            patch.object(ExperimentQueryRunner, "_ensure_exposures_precomputed", return_value=exposures_build)
+        )
+        self.enterContext(
+            patch.object(ExperimentQueryRunner, "_ensure_metric_events_precomputed", return_value=metric_events_build)
+        )
+        query = self.enterContext(
+            patch(
+                "products.experiments.backend.hogql_queries.experiment_query_runner.execute_hogql_query",
+                side_effect=_QuerySent(),
+            )
+        )
+        runner = ExperimentQueryRunner(
+            query=ExperimentQuery(experiment_id=experiment.id, kind="ExperimentQuery", metric=metric),
+            team=self.team,
+            user_facing=False,
+            error_event_context=None,
+            byte_limited_scans=frozenset({known}),
+        )
+
+        with self.assertRaises(Exception) as raised:
+            runner.calculate()
+
+        assert runner.direct_scan == expected_scan
+        assert runner.exposures_path == (
+            ExposuresPath.PRECOMPUTED if exposures_build.ready else ExposuresPath.DIRECT_SCAN
+        )
+        if expected_scan is None:
+            query.assert_not_called()
+            assert classify_experiment_query_error(raised.exception) == "byte_limit"
+        else:
+            assert isinstance(raised.exception, _QuerySent)
 
     @parameterized.expand(
         [

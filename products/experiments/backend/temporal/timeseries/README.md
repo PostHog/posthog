@@ -45,6 +45,11 @@ Before the query runs, the activity checks that the runner's settings still give
 When they do not, the activity skips the metric: it stores no result or failure, sends no notification, and returns `skipped=True` without a retry.
 The workflow counts such metrics as skipped, not as failed, and the next scheduled run computes them under the new settings.
 
+A direct scan that reached the ClickHouse byte limit reaches it again for every window that contains its window.
+The activity passes the runner the byte-limited scans of the queued key from `ByteLimitedScanMemo`, which the recalculation shares.
+A query that would repeat one of them fails with the same `byte_limit` error and sends no query, so the activity's retries and the next days cost no scan until the entry expires.
+See "Direct scans past the byte limit" in [`../ARCHITECTURE.md`](../ARCHITECTURE.md).
+
 The significance notification compares a new daily result with the metric's newest earlier completed point that is compatible with it: a point under either key version of the metric's config, or whose display key is the version 1 key.
 So neither a key version change nor a settings change that version 1 does not cover sends a repeated notification.
 Without any earlier point, every significant variant counts as newly significant, as on the first point of a new experiment.

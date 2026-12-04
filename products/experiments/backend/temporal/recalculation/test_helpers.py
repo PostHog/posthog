@@ -61,6 +61,8 @@ def _patched_runner() -> Iterator[MagicMock]:
     with patch("products.experiments.backend.temporal.recalculation.calculation.ExperimentQueryRunner") as mock_runner:
         # A MagicMock in this attribute can't be stored in `metric_errors`.
         mock_runner.return_value.exposures_path = None
+        # A mocked runner sends no query, so it scans nothing.
+        mock_runner.return_value.direct_scan = None
         yield mock_runner
 
 

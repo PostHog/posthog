@@ -25,6 +25,7 @@ from posthog.temporal.common.errors import NonReportableApplicationError
 from products.experiments.backend.hogql_queries.error_handling import classify_experiment_query_error
 from products.experiments.backend.hogql_queries.experiment_query_runner import ExperimentQueryRunner
 from products.experiments.backend.hogql_queries.utils import sanitize_non_finite
+from products.experiments.backend.metric_calculation.byte_limited_scans import ByteLimitedScanMemo
 from products.experiments.backend.metric_calculation.config import (
     get_metric_calculation_config,
     team_experiments_configs,
@@ -196,6 +197,14 @@ def _calculate_experiment_metric_for_recalculation_sync(
         calc_started_at = time.perf_counter()
         query_from = experiment.start_date
 
+        scan_memo = ByteLimitedScanMemo(team_id=state.team_id, experiment_id=experiment_id)
+        # The retry button scans again, so a person can recover a metric whose read got cheaper.
+        byte_limited_scans = (
+            frozenset()
+            if state.trigger == ExperimentMetricsRecalculation.Trigger.MANUAL_RETRY
+            else scan_memo.known_scans(calculation_key, window=query_to_dt)
+        )
+
         runner: ExperimentQueryRunner | None = None
 
         def record_terminal_error(message: str, error_type: str, *, retriable: bool) -> None:
@@ -253,6 +262,7 @@ def _calculate_experiment_metric_for_recalculation_sync(
                 max_execution_time=METRIC_CALC_MAX_EXECUTION_TIME_SECONDS,
                 experiment=experiment,
                 team_experiments_config=team_config,
+                byte_limited_scans=byte_limited_scans,
             )
 
             # Attribute CH load back to this team + product so query_log analysis can tell whose recalc is
@@ -267,6 +277,7 @@ def _calculate_experiment_metric_for_recalculation_sync(
                 ch_user=recalculation_clickhouse_user(task_queue),
             ):
                 result = runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+            scan_memo.forget(calculation_key, window=query_to_dt, scan=runner.direct_scan)
             result_dict = sanitize_non_finite(result.model_dump(mode="json"))
 
             with transaction.atomic():
@@ -387,6 +398,9 @@ def _calculate_experiment_metric_for_recalculation_sync(
             ) from e
 
         except Exception as e:
+            scan_memo.record_failure(
+                calculation_key, window=query_to_dt, scan=runner.direct_scan if runner is not None else None, error=e
+            )
             message = str(e)[: attempt_records._MAX_ERROR_MESSAGE_LENGTH]
             error_type = classify_experiment_query_error(e)
             is_permanent = error_type in NON_RETRYABLE_ERROR_TYPES or isinstance(e, ValueError)

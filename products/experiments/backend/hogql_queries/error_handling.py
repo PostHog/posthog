@@ -17,9 +17,11 @@ from posthog.hogql.errors import ExposedHogQLError, InternalHogQLError
 from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
 from posthog.errors import (
     CHQueryErrorNotAnAggregate,
+    CHQueryErrorTooManyBytes,
     ExposedCHQueryError,
     QueryErrorCategory,
     look_up_clickhouse_error_code_meta,
+    wrap_clickhouse_query_error,
 )
 from posthog.event_usage import groups
 from posthog.exceptions import (
@@ -42,6 +44,8 @@ ERROR_TYPE_TO_CODE: dict[type, str] = {
 }
 
 _MAX_ERROR_EVENT_MESSAGE_LENGTH = 500
+
+_TOO_MANY_BYTES_CODE = 307
 
 logger = structlog.get_logger(__name__)
 
@@ -88,6 +92,27 @@ def get_user_friendly_message(error: Exception) -> str | None:
             return message
 
     return None
+
+
+def byte_limit_error() -> ExposedCHQueryError:
+    """The error of a ClickHouse read at its `max_bytes_to_read` limit, for a caller that stops the read before it
+    runs. It has the code and message of the error that the read raises, so `classify_experiment_query_error` returns
+    `byte_limit` for it.
+
+    It is not a `CHQueryErrorTooManyBytes`, because the query runner's failure breaker counts that class as one more
+    failure of the query. A stopped read is no new evidence, and each count lengthens the time that the breaker turns
+    away a retry."""
+    read_error = wrap_clickhouse_query_error(
+        ServerException("Limit for bytes to read exceeded", code=_TOO_MANY_BYTES_CODE)
+    )
+    assert isinstance(read_error, CHQueryErrorTooManyBytes)
+    return ExposedCHQueryError(read_error.message, code=read_error.code, code_name=read_error.code_name)
+
+
+def is_byte_limit_error(error: Exception) -> bool:
+    """Whether a read stopped at its `max_bytes_to_read` limit. `classify_experiment_query_error` also puts the row and
+    result-size limits in `byte_limit`, but `byte_limit_error` reproduces only this one."""
+    return isinstance(error, ServerException) and look_up_clickhouse_error_code_meta(error).name == "TOO_MANY_BYTES"
 
 
 def classify_experiment_query_error(error: Exception) -> str:

@@ -226,7 +226,7 @@ Red nodes advance the window; blue nodes reuse it.
 
 #### Retriable failures
 
-A metric's terminal failure lands in `metric_errors` as `{step, message, error_type, retriable, timestamp}`, plus `exposures_path` (`precomputed` or `direct_scan`) once the runner has built the query.
+A metric's terminal failure lands in `metric_errors` as `{step, message, error_type, retriable, timestamp}`, plus `exposures_path` (`precomputed` or `direct_scan`) once the runner knows where its query reads the exposures: after it built the query, or when it stopped the query at a known byte-limited scan (see "Direct scans past the byte limit").
 `error_type` is the same taxonomy as the `experiment metric error` event (`classify_experiment_query_error`).
 `retriable` is the backend's own decision, not a frontend mapping of `error_type`: it is true when a transient error (`timeout`, `rate_limited`, `server_error`) used its final attempt, and false when the calc activity failed permanently (`validation_error`, `out_of_memory`, `byte_limit`, `insufficient_data`, a `ValueError`, or a discovery failure) or the request was rejected (`recalculation_window_too_long`).
 A retriable failure reads as a gap, so the page load heals it; a non-retriable one waits for the user, because a new run with the same inputs fails the same way.
@@ -237,6 +237,30 @@ An entry without the flag predates it and counts as non-retriable, so an old run
 `TIMESERIES_SYNC` is the one trigger no user or lifecycle event emits. The daily timeseries workflows write it as soon as each experiment's own metric activities finish: one completed row per experiment per daily run, with the run's timeseries points copied under the recalc fingerprint at a shared `query_to`, so the `latest` read serves fresh daily data without a recompute. The inline and saved metric workflows share that row: the first to finish creates it, the second adds the copies it lacks. See "Handing fresh points to the recalculation reader" in `products/experiments/backend/temporal/timeseries/README.md`.
 
 `GET /metrics_recalculation/latest` returns a synthetic "completed" payload built from each metric's latest timeseries point (`build_timeseries_cold_start_payload`) when no real recalc run exists yet. This is the cold-start placeholder: the user sees the freshest cached timeseries values instead of a bare 404 on first open. Only points younger than `TIMESERIES_FALLBACK_MAX_AGE` (24 hours) count, so an older point reads as a gap and the frontend starts a `cold_run` for it; a fallback that covers every metric is accepted as is. The GET path never triggers a recompute itself; it only reads.
+
+### Direct scans past the byte limit
+
+A metric query reads the exposures and the metric events from precomputed tables or directly from the events table.
+A direct scan reads more as its window grows, under the same ClickHouse `max_bytes_to_read` limit.
+So after it reached the limit, it reaches the limit again on every later run, but only after a read of the whole window.
+`ByteLimitedScanMemo` (`metric_calculation/byte_limited_scans.py`) keeps such failures in Redis, by experiment, calculation key, and the sides that the query read from the events table.
+The calc activity and the daily timeseries activities read the entries before they build the runner, and pass them as `byte_limited_scans`.
+
+The runner still runs its precompute builds.
+Before it builds the query, it fails with the `byte_limit` error and message of the scan when two conditions hold: the sides that it would read from the events table include every side of an entry, and its window contains the window of the entry.
+So a metric whose precomputed data becomes ready reads that data, and a failure that read only precomputed data makes no entry.
+The failure keeps its `exposures_path` in `metric_errors`.
+The runner logs `experiment_byte_limited_scan_skipped` and counts `experiment_byte_limited_scans_skipped`.
+
+A read can get cheaper without a change to the key: a property gets materialized, the limit goes up, or data is deleted.
+So an entry counts for `BYTE_LIMITED_SCAN_MAX_AGE` (7 days), and a skipped run does not renew it.
+A completed scan removes the entries that it covers, and a failure under the ClickHouse kill switch makes no entry.
+The retry button (`manual_retry`) reads no entries. The refresh button and API clients send `manual` by default, which does read them.
+
+The query runner has its own failure breaker (`QueryFailureCache` in `posthog/query_cache/failures.py`).
+It turns the same query away for 2 minutes after a `TOO_MANY_BYTES` failure, and the time doubles with each consecutive failure, up to 4 hours.
+Its cache key leaves out the window, so it acts as a short-term version of this memo, and it also turns away the retry button.
+A skipped scan raises its error as the base `ExposedCHQueryError`, not as `CHQueryErrorTooManyBytes`, so the breaker does not count it as one more failure.
 
 ### Live query progress on the GET path
 

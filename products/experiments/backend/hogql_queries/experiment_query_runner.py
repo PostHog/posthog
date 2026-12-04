@@ -2,10 +2,11 @@ import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
-from typing import Optional
+from typing import NoReturn, Optional
 
 import structlog
 import posthoganalytics
+from prometheus_client import Counter
 from rest_framework.exceptions import ValidationError
 
 from posthog.schema import (
@@ -53,7 +54,7 @@ from products.experiments.backend.hogql_queries.base_query_utils import (
     rule_for_query,
 )
 from products.experiments.backend.hogql_queries.cuped_config import get_cuped_config
-from products.experiments.backend.hogql_queries.error_handling import experiment_error_handler
+from products.experiments.backend.hogql_queries.error_handling import byte_limit_error, experiment_error_handler
 from products.experiments.backend.hogql_queries.experiment_actors_query import build_experiment_actors_query
 from products.experiments.backend.hogql_queries.experiment_query_builder import (
     ExperimentQueryBuilder,
@@ -81,6 +82,7 @@ from products.experiments.backend.hogql_queries.utils import (
     get_variant_results,
     split_baseline_and_test_variants,
 )
+from products.experiments.backend.metric_calculation.byte_limited_scans import DirectScan
 from products.experiments.backend.metric_calculation.config import (
     CALCULATION_KEY_VERSION,
     ExperimentCalculationSettings,
@@ -108,6 +110,12 @@ logger = structlog.get_logger(__name__)
 
 MAX_EXECUTION_TIME = 600
 MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY = 37 * 1024 * 1024 * 1024  # 37 GB
+
+BYTE_LIMITED_SCANS_SKIPPED = Counter(
+    "experiment_byte_limited_scans_skipped",
+    "Metric queries that failed without their direct scan, because the same scan already reached the byte limit.",
+    ["direct_scan"],
+)
 
 
 class ExperimentResultsCacheMixin:
@@ -139,10 +147,14 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
         error_event_context: Optional[str] = "ui",
         experiment: Optional[Experiment] = None,
         team_experiments_config: Optional[TeamExperimentsConfig] = None,
+        byte_limited_scans: frozenset[DirectScan] = frozenset(),
         **kwargs,
     ) -> None:
         super().__init__(*args, **kwargs)
         self.user_facing = user_facing
+        # Direct scans of this window that are known to reach the byte limit, from `ByteLimitedScanMemo`. A query that
+        # covers one of them fails without its scan.
+        self.byte_limited_scans = byte_limited_scans
         self.max_execution_time = max_execution_time if max_execution_time is not None else MAX_EXECUTION_TIME
         self.bypass_warehouse_access_control = bypass_warehouse_access_control
         self._requested_as_of = as_of
@@ -231,6 +243,9 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
         self._is_precomputed: bool = False  # exposures precompute
         self.exposures_path: ExposuresPath | None = None
         self._metric_events_precomputed: bool = False
+        # The sides that the built query reads from the events table. None until the runner builds the query, so a
+        # query that a known byte-limited scan stopped leaves it None.
+        self.direct_scan: DirectScan | None = None
 
     def _get_breakdowns_for_builder(self) -> list | None:
         breakdown_filter = getattr(self.metric, "breakdownFilter", None)
@@ -350,6 +365,20 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             feature_flag_rule_id=self.feature_flag_rule_id,
         )
 
+    def _fail_on_byte_limited_scan(self, scan: DirectScan) -> NoReturn:
+        """Raise the byte-limit error of the direct scan without the scan, because the same scan of a window that this
+        window contains already reached the limit."""
+        # metric_errors and the metric calculation health check read where the failed query read the exposures.
+        self.exposures_path = ExposuresPath.DIRECT_SCAN if scan.exposures else ExposuresPath.PRECOMPUTED
+        BYTE_LIMITED_SCANS_SKIPPED.labels(direct_scan=scan.label).inc()
+        logger.warning(
+            "experiment_byte_limited_scan_skipped",
+            experiment_id=self.experiment.id,
+            metric_uuid=self.metric.uuid,
+            direct_scan=scan.label,
+        )
+        raise byte_limit_error()
+
     def _get_experiment_query(self) -> ast.SelectQuery:
         builder = self._query_builder()
 
@@ -423,6 +452,11 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
                             "metric_type": self.metric.metric_type,
                         },
                     )
+
+        scan = DirectScan(exposures=not self._is_precomputed, metric_events=not self._metric_events_precomputed)
+        if any(scan.covers(known) for known in self.byte_limited_scans):
+            self._fail_on_byte_limited_scan(scan)
+        self.direct_scan = scan
 
         return builder.build_query(
             precomputation_context=ExperimentPrecomputationContext(
