@@ -209,8 +209,9 @@ class TestRecordingsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         assert [recording.id for recording in runner.calculate().results] == ["grace-session"]
 
     def test_a_scoped_query_is_cached_by_what_its_scope_resolves_to(self):
-        query = RecordingsQuery(scope=self._scope("collection"))
-        playlist = SessionRecordingPlaylist.objects.get(short_id=query.scope.collection)
+        scope = self._scope("collection")
+        query = RecordingsQuery(scope=scope)
+        playlist = SessionRecordingPlaylist.objects.get(short_id=scope.collection)
 
         def cache_key() -> str:
             return RecordingsQueryRunner(query=query, team=self.team, user=self.user).get_cache_key()
