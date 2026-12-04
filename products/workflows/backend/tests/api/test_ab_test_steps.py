@@ -15,6 +15,7 @@ from rest_framework.exceptions import ValidationError
 
 from posthog.constants import AvailableFeature
 from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
 from products.access_control.backend.facade.testing import create_access_control
@@ -722,11 +723,18 @@ class TestABTestSteps(APIBaseTest):
             assert response.status_code == 201, response.json()
             assert HogFlow.objects.get(id=response.json()["id"]).actions[1]["config"]["goal"]["window"] == window
 
-    @parameterized.expand([("a key without experiment:read", "key"), ("no view access to experiments", "access")])
+    @parameterized.expand(
+        [
+            ("a key without experiment:read", "key"),
+            ("no view access to experiments", "access"),
+            ("no view access, copied in another environment of the project", "environment"),
+        ]
+    )
     def test_copying_refuses_a_caller_who_cannot_see_the_experiment(self, _name: str, missing: str):
         flow_id, _ = self._publish(_graph())
         published = HogFlow.objects.get(id=flow_id)
         headers = {}
+        team_id = self.team.id
         if missing == "key":
             key = generate_random_token_personal()
             PersonalAPIKey.objects.create(
@@ -741,10 +749,14 @@ class TestABTestSteps(APIBaseTest):
             create_access_control(team_id=self.team.id, resource="experiment", access_level="none")
             # A creator always sees their own experiment.
             Experiment.objects.filter(team=self.team).update(created_by=None)
+            if missing == "environment":
+                team_id = Team.objects.create(
+                    organization=self.organization, project=self.team.project, parent_team=self.team, name="Staging"
+                ).id
 
         with _flag(True):
             response = self.client.post(
-                f"/api/projects/{self.team.id}/hog_flows",
+                f"/api/environments/{team_id}/hog_flows",
                 {"name": "Copy", "status": "draft", "actions": published.actions, "edges": published.edges},
                 format="json",
                 headers=headers,

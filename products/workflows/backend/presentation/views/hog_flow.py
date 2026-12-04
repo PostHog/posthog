@@ -4255,9 +4255,10 @@ def _refuse_copy_without_experiment_access(
     user = getattr(request, "user", None)
     if user is None or not user.is_authenticated or isinstance(user, SyntheticUser):
         return
+    # Experiments live on the project's main team, so its access rules apply in every environment.
     if not authorization.check(
         resource=Resource(
-            type=ResourceType.EXPERIMENT, id=str(experiment_id), project_id=team.pk, created_by_id=created_by_id
+            type=ResourceType.EXPERIMENT, id=str(experiment_id), project_id=team.project_id, created_by_id=created_by_id
         ),
         action=Action.VIEW,
         subject=Subject(user_id=user.pk),
