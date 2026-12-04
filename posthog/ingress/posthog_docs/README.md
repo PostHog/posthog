@@ -22,8 +22,9 @@ The body also carries the scout's `run_id`.
 ## Apps and secrets
 
 One app, `default`.
-The secret is the Django setting `DOCS_REPORT_WEBHOOK_SECRET`, a base64 key that the CDP destination signs with.
-A setting that is not base64 reads as unset.
+The secret is the Django setting `DOCS_REPORT_WEBHOOK_SECRET`: base64 keys, newest first and comma-separated (`<new>,<old>`).
+A ping signed with any of the keys verifies, so the CDP destination can move to a new key while Django still accepts the old one.
+An entry that is not base64 is skipped, and a setting with no valid entry reads as unset.
 
 ## Quirks
 

@@ -36,13 +36,20 @@ class DocsFeedbackRecordInvalid(Exception):
     pass
 
 
-FINDING_ERRORS = (
+class DocsFeedbackFlagUnavailable(Exception):
+    pass
+
+
+class DocsFeedbackFindingsDeferred(Exception):
+    pass
+
+
+RETRYABLE_FINDING_ERRORS = (
     *GITHUB_READ_ERRORS,
     httpx.HTTPError,
-    UnexpectedGitHubResponse,
     intake.WriterLaunchDeferred,
-    ValueError,
 )
+FINDING_ERRORS = (UnexpectedGitHubResponse, ValueError)
 
 
 def run_docs_feedback_intake(*, team_id: int, run_id: str) -> list[str]:
@@ -50,7 +57,10 @@ def run_docs_feedback_intake(*, team_id: int, run_id: str) -> list[str]:
     if writer is None or writer.team_id != team_id:
         logger.info("knowledge_writer_docs_feedback_skipped", reason="writer_unavailable", run_id=run_id)
         return []
-    if not docs_feedback_flag_state(Team.objects.get(id=team_id)):
+    is_docs_feedback_on = docs_feedback_flag_state(Team.objects.get(id=team_id))
+    if is_docs_feedback_on is None:
+        raise DocsFeedbackFlagUnavailable(run_id)
+    if not is_docs_feedback_on:
         logger.info("knowledge_writer_docs_feedback_skipped", reason="docs_feedback_off", run_id=run_id)
         return []
     record = signals_facade.latest_structured_output_for_source(
@@ -69,10 +79,13 @@ def run_docs_feedback_intake(*, team_id: int, run_id: str) -> list[str]:
         return []
     tree_paths, _ = read_docs_tree(github, writer.docs_repository, "HEAD")
     source_path_by_suffix = docs_source_path_by_suffix(tree_paths)
-    return [
+    outcomes = [
         take_finding(finding, writer, github, source_path_by_suffix, team_id=team_id, check_id=record.run_id)
         for finding in findings
     ]
+    if "deferred" in outcomes:
+        raise DocsFeedbackFindingsDeferred(run_id)
+    return outcomes
 
 
 def take_finding(
@@ -95,9 +108,9 @@ def take_finding(
             intake.capture_verdict(verdict, team_id=team_id)
             return "no_docs"
         return intake.submit(verdict, team_id=team_id).status
-    except FINDING_ERRORS as error:
+    except (*RETRYABLE_FINDING_ERRORS, *FINDING_ERRORS) as error:
         capture_exception(error, {"team_id": team_id, "page_url": page_url})
-        return "failed"
+        return "deferred" if isinstance(error, RETRYABLE_FINDING_ERRORS) else "failed"
 
 
 def read_page(

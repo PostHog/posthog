@@ -23,7 +23,7 @@ from products.knowledge_writer.backend.adapters.docs_feedback import (
     SCOUT_TAG,
     findings_schema,
 )
-from products.knowledge_writer.backend.logic import docs_feedback_intake
+from products.knowledge_writer.backend.logic import docs_feedback_intake, intake
 from products.knowledge_writer.backend.logic.docs_feedback_intake import run_docs_feedback_intake
 from products.signals.backend.facade import api as signals_facade
 from products.signals.backend.facade.api import ScoutStructuredRecord
@@ -81,13 +81,16 @@ def writer_env(team, user):
         yield
 
 
-def _post_ping(payload: dict[str, object], *, signing_key: bytes) -> int:
+def _post_ping(
+    payload: dict[str, object], *, signing_key: bytes, configured_keys: tuple[bytes, ...] = (SIGNING_KEY,)
+) -> int:
     body = json.dumps(payload).encode()
     timestamp = str(int(time.time()))
     signature = base64.b64encode(
         hmac.digest(signing_key, f"delivery-1.{timestamp}.".encode() + body, "sha256")
     ).decode()
-    with override_settings(DOCS_REPORT_WEBHOOK_SECRET=base64.b64encode(SIGNING_KEY).decode()):
+    configured_secret = ",".join(base64.b64encode(key).decode() for key in configured_keys)
+    with override_settings(DOCS_REPORT_WEBHOOK_SECRET=configured_secret):
         return (
             Client()
             .post(
@@ -106,21 +109,23 @@ def _post_ping(payload: dict[str, object], *, signing_key: bytes) -> int:
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "run_id, signing_key, expected_status, starts_intake",
+    "run_id, signing_key, configured_keys, expected_status, starts_intake",
     [
-        (RUN_ID, SIGNING_KEY, 202, True),
-        (RUN_ID, b"another-key", 403, False),
-        ("not-a-run-id", SIGNING_KEY, 202, False),
+        (RUN_ID, SIGNING_KEY, (SIGNING_KEY,), 202, True),
+        (RUN_ID, SIGNING_KEY, (b"rotated-in-key", SIGNING_KEY), 202, True),
+        (RUN_ID, b"another-key", (SIGNING_KEY,), 403, False),
+        ("not-a-run-id", SIGNING_KEY, (SIGNING_KEY,), 202, False),
     ],
-    ids=["signed", "wrong_key", "invalid_run_id"],
+    ids=["signed", "signed_with_old_key_while_rotating", "wrong_key", "invalid_run_id"],
 )
 def test_only_a_correctly_signed_ping_with_a_run_id_starts_the_intake(
-    team, writer_env, run_id, signing_key, expected_status, starts_intake
+    team, writer_env, run_id, signing_key, configured_keys, expected_status, starts_intake
 ) -> None:
     reset_consumer_registry()
     caches[INGRESS_DEDUP_CACHE_ALIAS].clear()
     with patch(START_INTAKE) as start_intake:
-        assert _post_ping({"type": "docs_feedback_ready", "run_id": run_id}, signing_key=signing_key) == expected_status
+        ping = {"type": "docs_feedback_ready", "run_id": run_id}
+        assert _post_ping(ping, signing_key=signing_key, configured_keys=configured_keys) == expected_status
     assert start_intake.called is starts_intake
 
 
@@ -165,6 +170,40 @@ def test_a_finding_starts_a_run_only_when_the_page_is_wrong_and_quoted(
         statuses = run_docs_feedback_intake(team_id=team.id, run_id=RUN_ID)
     assert statuses == expected_statuses
     assert launch.called is ("started" in expected_statuses)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "flag_state, launch_error, expected_error",
+    [
+        (None, None, docs_feedback_intake.DocsFeedbackFlagUnavailable),
+        (
+            True,
+            intake.WriterLaunchDeferred("docs repository unreadable"),
+            docs_feedback_intake.DocsFeedbackFindingsDeferred,
+        ),
+    ],
+    ids=["flag_unreadable", "launch_deferred"],
+)
+def test_a_transient_failure_raises_so_temporal_retries_the_run(
+    team, writer_env, flag_state, launch_error, expected_error
+) -> None:
+    Integration.objects.create(
+        team=team, kind="github", integration_id="31337", config={"account": {"name": "PostHog"}}
+    )
+    with (
+        patch(KNOWLEDGE_WRITER_ENABLED, return_value=True),
+        patch.object(docs_feedback_intake, "docs_feedback_flag_state", return_value=flag_state),
+        patch.object(docs_feedback_intake, "docs_github", return_value=_docs_github(PAGE_TEXT)),
+        patch.object(
+            docs_feedback_intake.signals_facade,
+            "latest_structured_output_for_source",
+            return_value=_record({"findings": [_finding()]}),
+        ),
+        patch("products.knowledge_writer.backend.logic.intake.launch_request", side_effect=launch_error),
+        pytest.raises(expected_error),
+    ):
+        run_docs_feedback_intake(team_id=team.id, run_id=RUN_ID)
 
 
 @pytest.mark.django_db
