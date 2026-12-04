@@ -806,6 +806,30 @@ describe('SesWebhookHandler', () => {
                 95,
                 'transactional_api',
             ],
+            [
+                'primary delivery with a long display name on To',
+                {
+                    ...confirmedMail,
+                    destination: ['to@example.com'],
+                    commonHeaders: { to: [`"${'A'.repeat(520)}" <to@example.com>`] },
+                    tags: { ...confirmedMail.tags, ph_email_status: ['true'] },
+                },
+                confirmedDelivery(110),
+                110,
+                'transactional_api',
+            ],
+            [
+                'primary delivery to a bare quoted local part with trailing whitespace',
+                {
+                    ...confirmedMail,
+                    destination: ['"jo "@example.com'],
+                    commonHeaders: { to: ['"jo "@example.com'] },
+                    tags: { ...confirmedMail.tags, ph_email_status: ['true'] },
+                },
+                { timestamp: '2025-10-03T12:03:00Z', recipients: ['"jo "@example.com'], processingTimeMillis: 130 },
+                130,
+                'transactional_api',
+            ],
         ] as const)(
             'observes cdp_email_ses_processing_time_ms for a %s',
             async (_desc, mail, delivery, processingTimeMillis, source) => {

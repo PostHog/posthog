@@ -200,16 +200,13 @@ const sesDeliveryProcessingTimeMs = new Histogram({
 
 const foldMailboxDomain = (mailbox: string): string | null => {
     const at = mailbox.lastIndexOf('@')
-    if (at <= 0 || at === mailbox.length - 1) {
+    if (mailbox.length > MAX_REPORTED_RECIPIENT_LENGTH || at <= 0 || at === mailbox.length - 1) {
         return null
     }
     return `${mailbox.slice(0, at)}@${mailbox.slice(at + 1).toLowerCase()}`
 }
 
 const primaryDeliveryMailbox = (entry: string): string | null => {
-    if (entry.length > MAX_REPORTED_RECIPIENT_LENGTH) {
-        return null
-    }
     const trimmed = entry.trimEnd()
     if (!trimmed.endsWith('>')) {
         return foldMailboxDomain(unquoteMailbox(entry))
@@ -727,6 +724,20 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
                 continue
             }
 
+            if (
+                rec.eventType === 'Delivery' &&
+                !isTest &&
+                fromTrustedTopic &&
+                parsedCode?.format === 'signed' &&
+                matchesPrimaryDeliveryRecipient(rec) &&
+                rec.delivery.processingTimeMillis !== undefined &&
+                rec.delivery.processingTimeMillis >= 0
+            ) {
+                sesDeliveryProcessingTimeMs
+                    .labels({ source: isTransactionalMail(rec.mail) ? 'transactional_api' : 'workflow' })
+                    .observe(rec.delivery.processingTimeMillis)
+            }
+
             const metricName = EVENT_TYPE_TO_METRIC_NAME[rec.eventType]
             // Test sends (from the editor's "Run test") are not production activity, so we skip
             // their delivery/open/click metrics — otherwise a draft/never-enabled workflow shows
@@ -763,18 +774,6 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
                     }
                 } else if ('delivery' in rec && rec.delivery) {
                     timestamp = rec.delivery.timestamp
-                    const processingTimeMillis = rec.delivery.processingTimeMillis
-                    if (
-                        fromTrustedTopic &&
-                        parsedCode?.format === 'signed' &&
-                        matchesPrimaryDeliveryRecipient(rec) &&
-                        processingTimeMillis !== undefined &&
-                        processingTimeMillis >= 0
-                    ) {
-                        sesDeliveryProcessingTimeMs
-                            .labels({ source: isTransactionalMail(rec.mail) ? 'transactional_api' : 'workflow' })
-                            .observe(processingTimeMillis)
-                    }
                 } else if ('bounce' in rec && rec.bounce) {
                     timestamp = rec.bounce.timestamp
                     // Whether the address will ever accept mail again. A hard bounce is also written
