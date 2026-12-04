@@ -407,7 +407,7 @@ pub struct Config {
     pub http1_header_read_timeout_ms: Option<u64>,
 
     /// Seconds to keep serving after the pre-stop file appears. 0 shuts down at once.
-    /// Set it equal to the chart's preStop sleep.
+    /// Set it equal to the chart's preStop sleep. terminationGracePeriodSeconds must cover this plus 60 s for shutdown.
     #[envconfig(default = "0")]
     pub prestop_drain_secs: u64,
 
