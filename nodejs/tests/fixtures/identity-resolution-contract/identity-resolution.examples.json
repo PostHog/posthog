@@ -4,6 +4,7 @@
   "format": {
     "case": "Process the `given` events in order, then the `when` events in order, in one project that starts with no persons. Then compare the project with `then`.",
     "event": "A wire event: `event`, `distinct_id`, optional `properties`, optional ISO 8601 `timestamp`. An event with no `timestamp` takes the time it is processed.",
+    "mirrors": "Optional. The SDK acceptance scenario whose event stream this case replays. The `when` events are the events that scenario expects the SDK to send; the `given` events are a starting state chosen for the case.",
     "config": "Optional deployment settings the case needs. `merge_distinct_id_limit` is the merge limit.",
     "then.persons": "Every person that owns a distinct ID named in the case. `distinct_ids` is the full set the person owns, in any order. A distinct ID named in the case and listed for no person has no person. `properties`, when present, lists values the person must have; the person may have others. `created_at`, when present, is the exact value.",
     "then.warnings": "The ingestion warning types that the `when` events emit, in any order. An empty list means none.",
@@ -1295,6 +1296,334 @@
           "merge_move_limit_exceeded"
         ],
         "when_events": "dead_lettered"
+      }
+    },
+    {
+      "id": "sdk-server-identify-explicit-id",
+      "requirement": "Events with person processing create a person on first sight",
+      "scenario": "An identify event with no anonymous ID sets properties and links nothing",
+      "mirrors": {
+        "feature": "acceptance/public/identify.feature",
+        "scenario": "Server identify sends a profile update for explicit distinct id"
+      },
+      "given": [],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user-123",
+          "properties": {
+            "$set": {
+              "email": "user@test.test"
+            }
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user-123"
+            ],
+            "is_identified": false,
+            "properties": {
+              "email": "user@test.test"
+            }
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "sdk-server-identify-personless-uuid",
+      "requirement": "Link events are dropped when person processing is off",
+      "scenario": "An identify event that links nothing is also dropped when person processing is off",
+      "mirrors": {
+        "feature": "acceptance/public/identify.feature",
+        "scenario": "Server identify without explicit or contextual identity generates a personless UUID"
+      },
+      "given": [],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "0193c5e2-7a10-7000-8000-000000000001",
+          "properties": {
+            "$set": {
+              "source": "server"
+            },
+            "$process_person_profile": false
+          }
+        }
+      ],
+      "then": {
+        "persons": [],
+        "warnings": [
+          "invalid_event_when_process_person_profile_is_false"
+        ],
+        "when_events": "dropped"
+      }
+    },
+    {
+      "id": "sdk-client-identify-new-user",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link attaches an unseen target to the source's unidentified person",
+      "mirrors": {
+        "feature": "acceptance/public/identify.feature",
+        "scenario": "Client identify changes the current distinct id and sends identity properties"
+      },
+      "given": [
+        {
+          "event": "$pageview",
+          "distinct_id": "anon-123"
+        }
+      ],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user-123",
+          "properties": {
+            "$anon_distinct_id": "anon-123",
+            "$set": {
+              "email": "user@test.test"
+            }
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user-123",
+              "anon-123"
+            ],
+            "is_identified": true,
+            "properties": {
+              "email": "user@test.test"
+            }
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "sdk-client-identify-returning-user",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link merges the source's unidentified person into the target's person",
+      "mirrors": {
+        "feature": "acceptance/public/identify.feature",
+        "scenario": "Client identify changes the current distinct id and sends identity properties"
+      },
+      "given": [
+        {
+          "event": "$identify",
+          "distinct_id": "user-123",
+          "properties": {
+            "$anon_distinct_id": "anon-000"
+          }
+        },
+        {
+          "event": "$pageview",
+          "distinct_id": "anon-123"
+        }
+      ],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user-123",
+          "properties": {
+            "$anon_distinct_id": "anon-123",
+            "$set": {
+              "email": "user@test.test"
+            }
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user-123",
+              "anon-000",
+              "anon-123"
+            ],
+            "is_identified": true,
+            "properties": {
+              "email": "user@test.test"
+            }
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "sdk-client-alias",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link attaches an unseen source to the target's person",
+      "mirrors": {
+        "feature": "acceptance/public/alias.feature",
+        "scenario": "Client alias links the current anonymous identity to a known identity"
+      },
+      "given": [
+        {
+          "event": "$pageview",
+          "distinct_id": "anon-123"
+        }
+      ],
+      "when": [
+        {
+          "event": "$create_alias",
+          "distinct_id": "anon-123",
+          "properties": {
+            "alias": "user-123",
+            "distinct_id": "anon-123"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "anon-123",
+              "user-123"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "sdk-server-alias-user-not-identified",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link merges the source's unidentified person into the target's person",
+      "mirrors": {
+        "feature": "acceptance/public/alias.feature",
+        "scenario": "Server alias links explicit previous and new identities"
+      },
+      "given": [
+        {
+          "event": "$set",
+          "distinct_id": "anon-123",
+          "properties": {
+            "$set": {
+              "name": "anonymous visitor"
+            }
+          }
+        },
+        {
+          "event": "$set",
+          "distinct_id": "user-123",
+          "properties": {
+            "$set": {
+              "name": "known user"
+            }
+          }
+        }
+      ],
+      "when": [
+        {
+          "event": "$create_alias",
+          "distinct_id": "anon-123",
+          "properties": {
+            "alias": "user-123"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "anon-123",
+              "user-123"
+            ],
+            "is_identified": true,
+            "properties": {
+              "name": "anonymous visitor"
+            }
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "sdk-server-alias-user-identified",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link between two persons is refused when the source is restricted",
+      "mirrors": {
+        "feature": "acceptance/public/alias.feature",
+        "scenario": "Server alias links explicit previous and new identities"
+      },
+      "given": [
+        {
+          "event": "$identify",
+          "distinct_id": "user-123",
+          "properties": {
+            "$anon_distinct_id": "anon-000"
+          }
+        },
+        {
+          "event": "$pageview",
+          "distinct_id": "anon-123"
+        }
+      ],
+      "when": [
+        {
+          "event": "$create_alias",
+          "distinct_id": "anon-123",
+          "properties": {
+            "alias": "user-123"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user-123",
+              "anon-000"
+            ],
+            "is_identified": true
+          },
+          {
+            "distinct_ids": [
+              "anon-123"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": [
+          "cannot_merge_already_identified"
+        ]
+      }
+    },
+    {
+      "id": "sdk-create-person-profile",
+      "requirement": "Events with person processing create a person on first sight",
+      "scenario": "The first event for a distinct ID creates an unidentified person",
+      "mirrors": {
+        "feature": "acceptance/public/create-person-profile.feature",
+        "scenario": "Create person profile emits an empty set event for the current identity"
+      },
+      "given": [],
+      "when": [
+        {
+          "event": "$set",
+          "distinct_id": "anon-123",
+          "properties": {
+            "$set": {},
+            "$set_once": {}
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "anon-123"
+            ],
+            "is_identified": false
+          }
+        ],
+        "warnings": []
       }
     }
   ],
