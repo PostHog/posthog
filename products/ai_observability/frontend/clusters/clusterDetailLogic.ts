@@ -626,7 +626,13 @@ export const clusterDetailLogic = kea<clusterDetailLogicType>([
                         )
                     )
                 } else {
-                    const itemMetrics = await loadClusterItemMetrics([cluster], windowStart, windowEnd, clusteringLevel)
+                    const itemMetrics = await loadClusterItemMetrics(
+                        [cluster],
+                        windowStart,
+                        windowEnd,
+                        clusteringLevel,
+                        values.clusterData?.summaryCutoff
+                    )
                     breakpoint()
                     actions.setItemMetrics(itemMetrics)
                     actions.setClusterMetrics(

@@ -17,6 +17,7 @@ describe('daily cluster comparisons', () => {
         analysis_level: 'generation',
         sampled,
         clustered: true,
+        baseline_only: false,
         unassigned: sampled - groups.reduce((n, g) => n + g.count, 0),
         groups,
     })
@@ -64,6 +65,14 @@ describe('daily cluster comparisons', () => {
             oldLink
         )
         expect(selection.previous).toBe(later)
+    })
+
+    it('compares the oldest selectable date without offering its baseline as another run', () => {
+        const baseline = { ...earlier, baseline_only: true }
+        const selected = clusterSelection('generation', [], [], [later, baseline], later.run_id, null, {})
+        expect(selected.options.map((option) => option.value)).toEqual([later.run_id])
+        expect(selected.days).toEqual([later])
+        expect(compareClusterDays(later, selected.previous)[0].change).toBe(10)
     })
 
     it('compares stable IDs and all sampled generations, including groups missing from either day', () => {

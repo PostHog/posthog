@@ -127,6 +127,7 @@ class GenerationTrendDaySerializer(serializers.Serializer):
     day = serializers.DateField()
     sampled = serializers.IntegerField()
     clustered = serializers.BooleanField()
+    baseline_only = serializers.BooleanField(read_only=True)
     unassigned = serializers.IntegerField()
     groups = GenerationTrendGroupSerializer(many=True)
 
@@ -152,14 +153,20 @@ class ClusteringJobViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
         history = []
         for job in self.get_queryset().filter(pk__in=job_ids, enabled=True):
             scope = history_scope(scope_key(job.analysis_level, job.event_filters))
-            snapshots = GenerationTrendDay.objects.filter(
+            snapshots = GenerationTrendDay.objects.for_team(self.team_id).filter(
                 job=job,
                 scope=scope,
                 pending_membership__isnull=True,
             )
-            days = list(snapshots.order_by("-day").values("job_id", "day", "sampled", "unassigned", "groups")[:30])
+            rows = snapshots.order_by("-day").values("job_id", "day", "sampled", "unassigned", "groups")
+            days = list(rows[:30])
+            baseline = None
+            if len(days) == 30:
+                baseline = rows.filter(day__lt=days[-1]["day"], sampled__gte=MIN_CLUSTERING_ITEMS).first()
+                if baseline:
+                    days.append(baseline)
             first_seen = {group["id"]: day["day"] for day in days for group in day["groups"]}
-            if len(days) == 30 and first_seen:
+            if baseline and first_seen:
                 older = (
                     snapshots.filter(day__lt=days[-1]["day"])
                     .annotate(
@@ -177,6 +184,7 @@ class ClusteringJobViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
                 history.append(
                     {
                         **day,
+                        "baseline_only": day is baseline,
                         "job_name": job.name,
                         "analysis_level": job.analysis_level,
                         "run_id": snapshot_run_id(job.team_id, job.analysis_level, str(job.id), scope, day["day"]),

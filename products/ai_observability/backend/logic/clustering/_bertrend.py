@@ -56,7 +56,7 @@ def _merge_models(
     threshold are added as new topics.
     """
     merged_df = df1.copy()
-    merge_history = []
+    merge_history: list[dict[str, object]] = []
 
     embeddings1 = np.stack(df1["Embedding"].values)
     embeddings2 = np.stack(df2["Embedding"].values)

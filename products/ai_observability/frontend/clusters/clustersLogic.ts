@@ -854,7 +854,13 @@ export const clustersLogic = kea<clustersLogicType>([
             actions.setClusterMetricsLoading(true)
 
             try {
-                const metrics = await loadClusterItemMetrics(run.clusters, run.windowStart, run.windowEnd, level)
+                const metrics = await loadClusterItemMetrics(
+                    run.clusters,
+                    run.windowStart,
+                    run.windowEnd,
+                    level,
+                    run.summaryCutoff
+                )
                 breakpoint()
                 if (values.currentRun?.runId !== run.runId) {
                     return

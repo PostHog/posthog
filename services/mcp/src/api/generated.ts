@@ -61357,6 +61357,7 @@ export namespace Schemas {
       day: string;
       sampled: number;
       clustered: boolean;
+      readonly baseline_only: boolean;
       unassigned: number;
       groups: GenerationTrendGroup[];
     }

@@ -112,7 +112,7 @@ function ClusterResults({ history }: { history: GenerationTrendDayApi[] }): JSX.
         currentRun.runId === effectiveRunId &&
         (today ? effectiveRunId === today.run_id : jobRuns.some((r) => r.runId === effectiveRunId))
     const isLoading = clusteringRunsLoading || currentRunLoading || (!!today && effectiveRunId !== today.run_id)
-    const historyOnly = !!today && !isLoading && !currentRun
+    const historyOnly = !!today && !isLoading && !showRun
     const filtered = propertyFilters.length > 0 || shouldFilterTestAccounts
     const focus = [today, previous, ...days]
         .flatMap((d) => d?.groups ?? [])
@@ -146,7 +146,9 @@ function ClusterResults({ history }: { history: GenerationTrendDayApi[] }): JSX.
                         onChange={(id) => {
                             posthog.capture('llma clusters job selected', { level: clusteringLevel })
                             const targetDays = history
-                                .filter((d) => d.job_id === id && d.analysis_level === clusteringLevel)
+                                .filter(
+                                    (d) => !d.baseline_only && d.job_id === id && d.analysis_level === clusteringLevel
+                                )
                                 .sort((a, b) => b.day.localeCompare(a.day))
                             const date = today?.day ?? currentRun?.timestamp.slice(0, 10)
                             const target = targetDays.find((d) => d.day === date) ?? targetDays[0]
@@ -254,7 +256,7 @@ function ClusterResults({ history }: { history: GenerationTrendDayApi[] }): JSX.
                 <div className="rounded border p-6 text-center text-muted">
                     Too few {CLUSTERED_ITEM_LABELS[clusteringLevel]} to cluster on this date. Select an earlier date.
                 </div>
-            ) : (showRun || historyOnly) && (filteredSortedClusters.length > 0 || (today?.clustered && !filtered)) ? (
+            ) : historyOnly || (showRun && (filteredSortedClusters.length > 0 || (today?.clustered && !filtered))) ? (
                 <div
                     className={
                         isScatterPlotExpanded && !historyOnly
@@ -268,15 +270,17 @@ function ClusterResults({ history }: { history: GenerationTrendDayApi[] }): JSX.
                                 Only group totals are available for this date.
                             </div>
                         )}
-                        <ClustersTable
-                            historyOnly={historyOnly}
-                            today={filtered ? undefined : today}
-                            previous={previous}
-                            onHistory={(id) => {
-                                posthog.capture('llma clusters daily comparison selected', { group_selected: true })
-                                update({ clusterGroup: id })
-                            }}
-                        />
+                        {(!historyOnly || !filtered) && (
+                            <ClustersTable
+                                historyOnly={historyOnly}
+                                today={filtered ? undefined : today}
+                                previous={previous}
+                                onHistory={(id) => {
+                                    posthog.capture('llma clusters daily comparison selected', { group_selected: true })
+                                    update({ clusterGroup: id })
+                                }}
+                            />
+                        )}
                     </div>
                     {isScatterPlotExpanded && !historyOnly && (
                         <div className="min-w-0 border rounded bg-surface-primary p-3 sticky top-4">

@@ -79,7 +79,7 @@ export function clusterSelection(
 ): ClusterSelection {
     const levelDays = history.filter((day) => day.analysis_level === level).sort((a, b) => b.day.localeCompare(a.day))
     const linkedRun = runs.find((r) => r.runId === runId)
-    const linkedDay = levelDays.find((d) => d.run_id === runId)
+    const linkedDay = levelDays.find((d) => !d.baseline_only && d.run_id === runId)
     const runJobId = linkedDay?.job_id ?? (runId ? runJob(linkedRun ?? { runId }) : null)
     const jobNames = new Map(jobs.filter((j) => j.analysis_level === level).map((j) => [j.id, j.name]))
     for (const run of runs) {
@@ -106,10 +106,11 @@ export function clusterSelection(
             timestamp: loadedRun.timestamp,
         })
     }
-    const days = levelDays.filter((day) => day.job_id === jobId)
+    const jobHistory = levelDays.filter((day) => day.job_id === jobId)
+    const days = jobHistory.filter((day) => !day.baseline_only)
     const defaultDay = params.clusterDate ? days.find((day) => day.day === params.clusterDate) : days[0]
     const today = runId ? linkedDay : defaultDay
-    const previous = today && days.find((day) => day.clustered && day.day < today.day)
+    const previous = today && jobHistory.find((day) => day.clustered && day.day < today.day)
     const dailyRunIds = new Set(days.map((day) => day.run_id))
     const options = [
         ...days.map((day) => ({ value: day.run_id, date: day.day, daily: true })),

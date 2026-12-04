@@ -29,7 +29,7 @@ def snapshot_clusters(
         if len(sample) > 1
         else np.zeros((1, 2))
     )
-    clusters = []
+    clusters: list[dict[str, Any]] = []
     for local_id, group in enumerate([*groups, {"id": "unassigned"}]):
         members = membership[group["id"]]
         if not members:
