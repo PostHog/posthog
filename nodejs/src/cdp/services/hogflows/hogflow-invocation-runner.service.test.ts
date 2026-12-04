@@ -14,7 +14,6 @@ import { createHogFlowInvocation } from '~/cdp/services/hogflows/hogflow-executo
 import { HogFlowInvocationRunner } from '~/cdp/services/hogflows/hogflow-invocation-runner.service'
 import { TRANSACTIONAL_EMAIL_EVENT } from '~/cdp/services/hogflows/hogflow-sensitivity'
 import { EMAIL_QUEUE_PRIORITY } from '~/cdp/services/messaging/email-priority'
-import { EmailSendFence } from '~/cdp/services/messaging/email.service'
 import { CyclotronJobInvocationHogFlow, CyclotronPerson, HogFunctionInvocationGlobals } from '~/cdp/types'
 import { convertToHogFunctionFilterGlobal } from '~/cdp/utils/hog-function-filtering'
 import { KAFKA_APP_METRICS_2, KAFKA_EMAIL_STATUS } from '~/common/config/kafka-topics'
@@ -243,21 +242,15 @@ describe('HogFlowInvocationRunner', () => {
             .reduce((sum, row) => sum + row.count, 0)
     }
 
-    it('runs a claimed transactional invocation through the SES fence and records status and deduplicated usage', async () => {
+    it('runs a claimed transactional invocation and records status, trigger metric, and deduplicated usage', async () => {
         const invocation = buildInvocation(hogFlow)
-        const fencedMessageIds: string[] = []
-        const emailSendFence: EmailSendFence = async ({ messageId, send }) => {
-            fencedMessageIds.push(messageId)
-            return await send()
-        }
 
-        const result = await runner.executeInvocation(invocation, emailSendFence)
+        const result = await runner.executeInvocation(invocation)
         await services.invocationResultsService.queueInvocationResultsAndFlush([result])
         await services.cdpUsageReporter.shutdown()
 
         expect(result.finished).toBe(true)
         expect(result.error).toBeUndefined()
-        expect(fencedMessageIds).toEqual([invocation.id])
         expect(ses.sent).toHaveLength(1)
         expect(ses.sent[0].to[0]).toContain(recipient)
         expect(flowMetricCount('triggered')).toBe(1)
@@ -278,10 +271,7 @@ describe('HogFlowInvocationRunner', () => {
             }),
         ])
 
-        const replay = await runner.executeInvocation(
-            buildInvocation(hogFlow, { overrides: { id: invocation.id } }),
-            emailSendFence
-        )
+        const replay = await runner.executeInvocation(buildInvocation(hogFlow, { overrides: { id: invocation.id } }))
         expect(replay.finished).toBe(true)
         expect(replay.error).toBeUndefined()
         expect(ses.sent).toHaveLength(2)
@@ -291,117 +281,11 @@ describe('HogFlowInvocationRunner', () => {
         expect(usageIngestion.accepted).toHaveLength(1)
     })
 
-    it.each([
-        {
-            name: 'throws during post-send settlement',
-            fence: (async ({ send }) => {
-                await send()
-                throw new Error('delivery state write failed')
-            }) as EmailSendFence,
-        },
-        {
-            name: 'returns not_sent after SES accepted',
-            fence: (async ({ send }) => {
-                await send()
-                return {
-                    kind: 'not_sent' as const,
-                    reason: 'throttled' as const,
-                    errorName: 'ThrottlingException' as const,
-                    message: 'settlement write failed',
-                }
-            }) as EmailSendFence,
-        },
-        {
-            name: 'returns not_sent while SES is still in flight and calls send twice',
-            fence: (({ send }) => {
-                void send()
-                void send()
-                return Promise.resolve({
-                    kind: 'not_sent' as const,
-                    reason: 'throttled' as const,
-                    errorName: 'ThrottlingException' as const,
-                    message: 'lease expired mid-send',
-                })
-            }) as EmailSendFence,
-        },
-    ])('preserves an accepted SES send and usage when the fence $name', async ({ fence }) => {
+    it('counts triggered once across a SES-throttled retry without billing the throttled attempt', async () => {
+        ses.failWith({ status: 429, type: 'ThrottlingException', message: 'rate exceeded' })
         const invocation = buildInvocation(hogFlow)
 
-        const result = await runner.executeInvocation(invocation, fence)
-        await services.invocationResultsService.queueInvocationResultsAndFlush([result])
-        await services.cdpUsageReporter.shutdown()
-
-        expect(result.finished).toBe(true)
-        expect(result.error).toBeUndefined()
-        expect(result.invocation.queueScheduledAt).toBeUndefined()
-        expect(ses.sent).toHaveLength(1)
-        expect(producedRows(KAFKA_EMAIL_STATUS).filter((row) => row.message_id === invocation.id)).toEqual([
-            expect.objectContaining({
-                message_id: invocation.id,
-                status: 'sent',
-                provider_message_id: ses.sent[0].messageId,
-            }),
-        ])
-        expect(usageIngestion.accepted).toEqual([
-            expect.objectContaining({ teamId: team.id, usageKey: 'workflow_emails_sent', quantity: 1 }),
-        ])
-    })
-
-    it('preserves an ambiguous SES outcome instead of letting a fence reschedule a duplicate send', async () => {
-        ses.failOnce('accept-then-drop-connection')
-        const invocation = buildInvocation(hogFlow)
-        let observedKind: string | undefined
-
-        const result = await runner.executeInvocation(invocation, async ({ send }) => {
-            observedKind = (await send()).kind
-            return {
-                kind: 'not_sent',
-                reason: 'throttled',
-                errorName: 'ThrottlingException',
-                message: 'conflicting fence outcome',
-            }
-        })
-
-        await services.invocationResultsService.queueInvocationResultsAndFlush([result])
-
-        expect(observedKind).toBe('unknown')
-        expect(ses.sent).toHaveLength(1)
-        expect(result.finished).toBe(true)
-        expect(result.invocation.queueScheduledAt).toBeUndefined()
-        expect(producedRows(KAFKA_EMAIL_STATUS).filter((row) => row.message_id === invocation.id)).toEqual([
-            expect.objectContaining({ status: 'failed' }),
-        ])
-    })
-
-    it('refused by fence skips SES, records failed status, and bills nothing', async () => {
-        const invocation = buildInvocation(hogFlow)
-
-        const result = await runner.executeInvocation(invocation, () =>
-            Promise.resolve({ kind: 'refused', errorName: 'FenceRefused', message: 'send refused by fence' })
-        )
-        await services.invocationResultsService.queueInvocationResultsAndFlush([result])
-        await services.cdpUsageReporter.shutdown()
-
-        expect(ses.sent).toHaveLength(0)
-        expect(result.finished).toBe(true)
-        expect(result.invocation.queueScheduledAt).toBeUndefined()
-        expect(usageIngestion.accepted).toEqual([])
-        expect(producedRows(KAFKA_EMAIL_STATUS).filter((row) => row.message_id === invocation.id)).toEqual([
-            expect.objectContaining({ status: 'failed' }),
-        ])
-    })
-
-    it('throttled by fence reschedules without billing and counts triggered once across retry', async () => {
-        const invocation = buildInvocation(hogFlow)
-
-        const throttled = await runner.executeInvocation(invocation, () =>
-            Promise.resolve({
-                kind: 'not_sent',
-                reason: 'throttled',
-                errorName: 'ThrottlingException',
-                message: 'throttled by fence',
-            })
-        )
+        const throttled = await runner.executeInvocation(invocation)
         await services.invocationResultsService.queueInvocationResultsAndFlush([throttled])
         await services.cdpUsageReporter.shutdown()
 
@@ -411,7 +295,8 @@ describe('HogFlowInvocationRunner', () => {
         expect(usageIngestion.accepted).toEqual([])
         expect(producedRows(KAFKA_EMAIL_STATUS).filter((row) => row.message_id === invocation.id)).toEqual([])
 
-        const resumed = await runner.executeInvocation(throttled.invocation, ({ send }) => send())
+        ses.failWith(null)
+        const resumed = await runner.executeInvocation(throttled.invocation)
         await services.invocationResultsService.queueInvocationResultsAndFlush([resumed])
         await services.cdpUsageReporter.shutdown()
 
@@ -424,33 +309,12 @@ describe('HogFlowInvocationRunner', () => {
         ])
     })
 
-    it('closes the send callback after the fence settles so a late call cannot send to SES', async () => {
-        const invocation = buildInvocation(hogFlow)
-        let savedSend: (() => Promise<unknown>) | undefined
-
-        const throttled = await runner.executeInvocation(invocation, ({ send }) => {
-            savedSend = send
-            return Promise.resolve({
-                kind: 'not_sent',
-                reason: 'throttled',
-                errorName: 'ThrottlingException',
-                message: 'throttled by fence',
-            })
-        })
-
-        expect(throttled.finished).toBe(false)
-        expect(savedSend).toBeDefined()
-        const lateOutcome = await savedSend!()
-        expect(lateOutcome).toMatchObject({ kind: 'refused', errorName: 'FenceClosed' })
-        expect(ses.sent).toHaveLength(0)
-    })
-
     it('fails an invocation with unreadable sealed state without calling SES or billing', async () => {
         const invocation = buildInvocation(hogFlow, {
             overrides: { stateUnreadable: true },
         })
 
-        const result = await runner.executeInvocation(invocation, ({ send }) => send())
+        const result = await runner.executeInvocation(invocation)
         await services.invocationResultsService.queueInvocationResultsAndFlush([result])
         await services.cdpUsageReporter.shutdown()
 
@@ -473,7 +337,7 @@ describe('HogFlowInvocationRunner', () => {
     ])('cancels a $name without sending or billing while still counting triggered', async ({ build }) => {
         const invocation = build()
 
-        const result = await runner.executeInvocation(invocation, ({ send }) => send())
+        const result = await runner.executeInvocation(invocation)
         await services.invocationResultsService.queueInvocationResultsAndFlush([result])
         await services.cdpUsageReporter.shutdown()
 
@@ -502,7 +366,7 @@ describe('HogFlowInvocationRunner', () => {
                 invocation = routed.invocation
             }
 
-            await expect(runner.executeInvocation(invocation, ({ send }) => send())).rejects.toThrow(
+            await expect(runner.executeInvocation(invocation)).rejects.toThrow(
                 'Emails with attachments must run through the email worker admission path'
             )
             expect(ses.sent).toHaveLength(0)

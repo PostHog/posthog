@@ -8,7 +8,6 @@ import {
     HogFlowInvocationContext,
 } from '../../types'
 import { createCanceledInvocationResult, createInvocationResult } from '../../utils/invocation-utils'
-import { EmailSendFence } from '../messaging/email.service'
 import { filesOf } from '../messaging/in-flight-registry'
 import { FrequencyCapLine, RecipientPreferencesService } from '../messaging/recipient-preferences.service'
 import { HogFlowExecutorService } from './hogflow-executor.service'
@@ -98,8 +97,7 @@ export class HogFlowInvocationRunner {
     ) {}
 
     async executeInvocation(
-        invocation: CyclotronJobInvocationHogFlow,
-        emailSendFence?: EmailSendFence
+        invocation: CyclotronJobInvocationHogFlow
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> {
         const heldLines = frequencyCapHoldLines([invocation])
         let result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>
@@ -119,7 +117,7 @@ export class HogFlowInvocationRunner {
             } else if (filesOf(invocation) !== null) {
                 throw new Error('Emails with attachments must run through the email worker admission path')
             } else {
-                result = await this.hogFlowExecutor.execute(invocation, emailSendFence)
+                result = await this.hogFlowExecutor.execute(invocation)
             }
         }
         await this.finalizeResults(heldLines, [result])

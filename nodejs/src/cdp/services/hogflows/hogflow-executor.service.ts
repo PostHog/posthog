@@ -33,7 +33,6 @@ import {
 import { HogExecutorExecuteAsyncOptions } from '../hog-executor-async.service'
 import { EmailStatusService } from '../messaging/email-status.service'
 import { EmailValidationService } from '../messaging/email-validation.service'
-import { EmailSendFence } from '../messaging/email.service'
 import { RecipientPreferencesService } from '../messaging/recipient-preferences.service'
 import { CdpUsageReporterService } from '../usage/cdp-usage-reporter.service'
 import { ActionHandler } from './actions/action.interface'
@@ -343,8 +342,7 @@ export class HogFlowExecutorService {
     }
 
     async execute(
-        invocation: CyclotronJobInvocationHogFlow,
-        emailSendFence?: EmailSendFence
+        invocation: CyclotronJobInvocationHogFlow
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> {
         let result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow> | null = null
         const metrics: MinimalAppMetric[] = []
@@ -397,10 +395,7 @@ export class HogFlowExecutorService {
             const nextInvocation: CyclotronJobInvocationHogFlow = result?.invocation ?? invocation
 
             // Here we could be continuing the hog function side of things?
-            result = await this.executeCurrentAction(nextInvocation, {
-                hogExecutorOptions: emailSendFence ? { emailSendFence } : undefined,
-                emailSentEarlierInDequeue,
-            })
+            result = await this.executeCurrentAction(nextInvocation, { emailSentEarlierInDequeue })
             emailSentEarlierInDequeue ||= !!result.emailSendResult && result.emailSendResult.status !== 'skipped'
 
             if (result.finished) {
