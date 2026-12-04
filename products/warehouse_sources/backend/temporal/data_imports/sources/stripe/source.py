@@ -340,6 +340,25 @@ class StripeSource(
 
     lists_tables_without_credentials = True  # static endpoint catalog — safe for public docs
     has_managed_hogql_schema = True  # canonical Stripe schema in external_table_definitions
+    supports_revenue_analytics = True
+
+    REVENUE_ANALYTICS_REQUIRED_COLUMNS: dict[str, tuple[str, ...]] = {
+        CHARGE_RESOURCE_NAME: ("id", "created", "customer", "invoice", "currency", "amount_captured", "status"),
+        CUSTOMER_RESOURCE_NAME: ("id", "created"),
+        INVOICE_RESOURCE_NAME: (
+            "id",
+            "created",
+            "customer",
+            "subscription",
+            "parent",
+            "lines",
+            "paid",
+            "status",
+            "discount",
+        ),
+        PRODUCT_RESOURCE_NAME: ("id", "name"),
+        SUBSCRIPTION_RESOURCE_NAME: ("id", "created", "customer", "status", "plan", "ended_at"),
+    }
 
     supported_versions = (STRIPE_API_VERSION_ACACIA, STRIPE_API_VERSION_ENDIVE)
     default_version = STRIPE_API_VERSION_ENDIVE
@@ -348,6 +367,13 @@ class StripeSource(
     @property
     def source_type(self) -> ExternalDataSourceType:
         return ExternalDataSourceType.STRIPE
+
+    def revenue_analytics_required_columns(self, schema_name: str) -> tuple[str, ...]:
+        lowered = schema_name.lower()
+        for resource_name, columns in self.REVENUE_ANALYTICS_REQUIRED_COLUMNS.items():
+            if resource_name.lower() == lowered:
+                return columns
+        return ()
 
     def get_canonical_descriptions(self) -> CanonicalDescriptions:
         from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.canonical_descriptions import (

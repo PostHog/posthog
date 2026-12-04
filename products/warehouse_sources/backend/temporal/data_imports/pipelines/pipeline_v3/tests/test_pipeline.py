@@ -114,7 +114,9 @@ def _make_pipeline() -> PipelineV3:
     with patch.object(PipelineV3, "__init__", return_value=None):
         pipeline = PipelineV3.__new__(PipelineV3)
 
-    pipeline._resource = MagicMock(name="test_table", primary_keys=["id"], lanes=None, replace_scope=None)
+    pipeline._resource = MagicMock(
+        name="test_table", primary_keys=["id"], lanes=None, replace_scope=None, column_hints=None
+    )
     pipeline._resource_name = "test_table"
     pipeline._job = MagicMock(team_id=1, workflow_run_id="run-abc", billable=False)
     pipeline._source = MagicMock(source_type="Postgres")
@@ -149,6 +151,7 @@ def _make_pipeline() -> PipelineV3:
     pipeline._shutdown_monitor = MagicMock()
     pipeline._attempt = 1
     pipeline._uses_delta_write_column_selection = False
+    pipeline._protected_columns = ()
     pipeline._observed_columns = {}
     pipeline._continues_incremental_handoff = False
     pipeline._resumed_incremental_run_uuid = None
@@ -490,8 +493,8 @@ class TestReplaceScopeHandOff:
 
         projected: list[pa.Table] = []
 
-        async def project(*args: Any) -> pa.Table:
-            projected.append(await _real_observe_and_project_table(*args))
+        async def project(*args: Any, **kwargs: Any) -> pa.Table:
+            projected.append(await _real_observe_and_project_table(*args, **kwargs))
             raise _Stop
 
         with patch(f"{_PIPELINE}.observe_and_project_table", side_effect=project), pytest.raises(_Stop):
@@ -500,6 +503,45 @@ class TestReplaceScopeHandOff:
         [result] = projected
         assert "_file_name" in result.column_names
         assert "other" not in result.column_names
+
+    @pytest.mark.asyncio
+    async def test_column_selection_drops_deselected_column_hints_and_keeps_protected_columns(self) -> None:
+        pipeline = _make_pipeline()
+        pipeline._uses_delta_write_column_selection = True
+        pipeline._protected_columns = ("amount_captured",)
+        schema = cast(Any, pipeline._schema)
+        schema.enabled_columns = ["id"]
+        schema.incremental_field = None
+        schema.partitioning_keys_override = None
+        schema.partitioning_keys = None
+        pipeline._resource.primary_keys = ["id"]
+        pipeline._resource.partition_keys = None
+        pipeline._resource.replace_scope = None
+        pipeline._resource.column_hints = {
+            "id": "text",
+            "amount_captured": "bigint",
+            "email": "text",
+            "absent_hinted_col": "text",
+        }
+        table = pa.table({"id": ["ch_1"], "amount_captured": [100], "email": ["a@example.com"]})
+
+        class _Stop(Exception):
+            pass
+
+        projected: list[pa.Table] = []
+
+        async def project(*args: Any, **kwargs: Any) -> pa.Table:
+            projected.append(await _real_observe_and_project_table(*args, **kwargs))
+            raise _Stop
+
+        with patch(f"{_PIPELINE}.observe_and_project_table", side_effect=project), pytest.raises(_Stop):
+            await pipeline._process_batch(pa_table=table, batch_index=0, row_count=1)
+
+        [result] = projected
+        assert set(result.column_names) == {"id", "amount_captured", "_ph_debug"}
+        assert "email" not in result.column_names
+        assert "absent_hinted_col" not in result.column_names
+        assert set(pipeline._observed_columns) == {"id", "amount_captured", "email", "absent_hinted_col"}
 
 
 class TestPreWriteMaintenanceBeforeAnAppendRestore:

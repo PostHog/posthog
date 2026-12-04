@@ -207,6 +207,10 @@ def _to_source(source: _ExternalDataSource) -> contracts.ExternalDataSource:
 
 
 def _to_revenue_source(source: _ExternalDataSource) -> contracts.RevenueSource:
+    from products.warehouse_sources.backend.temporal.data_imports.naming_convention import (  # noqa: PLC0415
+        fold_column_name,
+    )
+
     settings = getattr(source, "revenue_analytics_config", None)
     return contracts.RevenueSource(
         id=source.id,
@@ -218,7 +222,16 @@ def _to_revenue_source(source: _ExternalDataSource) -> contracts.RevenueSource:
             contracts.RevenueSourceSchema(
                 name=schema.name,
                 table=(
-                    contracts.RevenueSourceTable(id=schema.table.id, name=schema.table.name)
+                    contracts.RevenueSourceTable(
+                        id=schema.table.id,
+                        name=schema.table.name,
+                        columns=(
+                            frozenset(schema.table.columns.keys())
+                            if isinstance(schema.table.columns, dict) and schema.table.columns
+                            else None
+                        ),
+                        masked_columns=frozenset(fold_column_name(col) for col in (schema.masked_columns or ())),
+                    )
                     if schema.table is not None and schema.table.team_id == schema.team_id
                     else None
                 ),

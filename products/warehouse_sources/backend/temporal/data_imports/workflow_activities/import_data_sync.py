@@ -1033,6 +1033,7 @@ class ImportJobModels:
     # run's one async-safe ORM fetch: the pipeline is built inside an async activity, where
     # the same query raises `SynchronousOnlyOperation`.
     external_destination_ids: list[str] = dataclasses.field(default_factory=list)
+    revenue_analytics_enabled: bool = False
 
 
 @database_sync_to_async_pool
@@ -1043,13 +1044,22 @@ def _get_models(
     # repeatedly through the run by `DeltaTableRef._get_delta_table_uri`) never triggers a lazy
     # relation load later on a pooled connection the transaction pooler may have dropped mid-sync,
     # which raises a transient `OperationalError`/DNS failure.
-    job = ExternalDataJob.objects.select_related("schema", "schema__table", "schema__source").get(id=job_id)
+    job = ExternalDataJob.objects.select_related(
+        "schema",
+        "schema__table",
+        "schema__source",
+        "pipeline__revenue_analytics_config",
+    ).get(id=job_id)
     schema: ExternalDataSchema | None = job.schema
     source: ExternalDataSource | None = job.pipeline
     if schema is None:
         raise Exception("No schema attached to job")
     if source is None:
         raise Exception("No source attached to job")
+
+    from products.warehouse_sources.backend.logic.revenue_analytics_columns import (  # noqa: PLC0415
+        is_revenue_analytics_enabled,
+    )
 
     # The pipeline reads `schema.table` to decide if this run is a first sync, so an orphan is linked first.
     table: DataWarehouseTable | None = relink_orphan_table(schema, source, LOGGER.bind(team_id=job.team_id))
@@ -1059,6 +1069,7 @@ def _get_models(
         source=source,
         table=table,
         external_destination_ids=external_destination_ids_for(job.team_id, list(job.destination_ids or [])),
+        revenue_analytics_enabled=is_revenue_analytics_enabled(source),
     )
 
 

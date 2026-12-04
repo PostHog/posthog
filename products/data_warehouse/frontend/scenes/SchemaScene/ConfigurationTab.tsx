@@ -937,9 +937,11 @@ function ColumnsAndRowFiltersSection({
         JSON.stringify(schema.masked_columns ?? []),
     ])
 
+    const availableNames = new Set(available.map((column) => column.name))
     const alwaysRetained = new Set<string>([
         ...(schema.primary_key_columns ?? []),
         ...(schema.incremental_field ? [schema.incremental_field] : []),
+        ...(schema.protected_columns ?? []).map((column) => column.name).filter((name) => availableNames.has(name)),
     ])
     const syncedCount = draftColumns ? new Set([...draftColumns, ...alwaysRetained]).size : available.length
     const columnsSummary = !draftColumns

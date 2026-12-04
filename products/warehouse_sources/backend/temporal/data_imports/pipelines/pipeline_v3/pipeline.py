@@ -20,6 +20,9 @@ from posthog.temporal.common.activity_context import current_workflow_id, curren
 from posthog.temporal.common.shutdown import ShutdownMonitor, WorkerShuttingDownError
 from posthog.utils import get_machine_id
 
+from products.warehouse_sources.backend.logic.revenue_analytics_columns import (
+    revenue_analytics_required_columns_for_schema,
+)
 from products.warehouse_sources.backend.models import DataWarehouseTable
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import (
@@ -318,9 +321,14 @@ class PipelineV3(Generic[ResumableData]):
         is_first_ever_sync = self._schema.table is None and not self._continues_incremental_handoff
 
         # SQL sources project enabled_columns in their SELECT and own schema_metadata via
-        # introspection; managed-schema sources don't allow selection. Everything else gets the
-        # write-side drop plus observed-columns capture so the column picker has a catalog.
+        # introspection. Every other source gets the write-side drop plus observed-columns capture
+        # so the column picker has a catalog.
         self._uses_delta_write_column_selection = source_uses_delta_write_column_selection(models.source.source_type)
+        self._protected_columns = revenue_analytics_required_columns_for_schema(
+            models.source.source_type,
+            models.schema.name,
+            revenue_analytics_enabled=models.revenue_analytics_enabled,
+        )
         self._observed_columns: dict[str, dict[str, Any]] = {}
 
         self._source_resume_manager = resumable_source_manager
@@ -943,7 +951,7 @@ class PipelineV3(Generic[ResumableData]):
             # Before the reset below deletes the table: a full-refresh table stores no key, so the API
             # can accept a mask on the key that only this run resolves.
             if self._resource.cdc_write_mode is None:
-                raise_if_masked_key_columns(self._schema, self._resource)
+                raise_if_masked_key_columns(self._schema, self._resource, protected_columns=self._protected_columns)
 
             await persist_primary_keys(self._schema, self._resource, self._is_incremental, self._logger)
 
@@ -1255,6 +1263,9 @@ class PipelineV3(Generic[ResumableData]):
         if not self._resource.preserve_column_names:
             pa_table = normalize_table_column_names(pa_table)
 
+        # Backfill hinted columns before projection so deselected hints are observed and dropped.
+        pa_table = _handle_null_columns_with_definitions(pa_table, self._resource)
+
         if self._uses_delta_write_column_selection:
             # The loader deletes rows by the replace scope's column, so a column selection must keep it.
             replace_scope = self._resource.replace_scope
@@ -1273,14 +1284,20 @@ class PipelineV3(Generic[ResumableData]):
                 self._observed_columns,
                 self._logger,
                 "V3 Pipeline: Dropped non-enabled columns before write",
+                protected_columns=self._protected_columns,
             )
 
         pa_table = evolve_pyarrow_schema(pa_table, None)
-        pa_table = _handle_null_columns_with_definitions(pa_table, self._resource)
         # After the null-column backfill, so a masked column the batch lacked is typed as text too.
         # Capture masks a change before it writes the change buffer, so a buffered batch is masked already.
         if self._resource.cdc_write_mode is None:
-            pa_table = await mask_table_if_configured(pa_table, self._schema, self._resource, source_column_names)
+            pa_table = await mask_table_if_configured(
+                pa_table,
+                self._schema,
+                self._resource,
+                source_column_names,
+                protected_columns=self._protected_columns,
+            )
 
         # Converge this batch onto the column types earlier batches in this run already used,
         # and backfill columns they had that this one doesn't. The cursor column is named both

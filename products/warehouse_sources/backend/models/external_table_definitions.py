@@ -14,6 +14,7 @@ from posthog.hogql.database.models import (
 )
 from posthog.hogql.visitor import TraversingVisitor
 
+from products.warehouse_sources.backend.temporal.data_imports.naming_convention import fold_column_name
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.consts import PARTITION_KEY
 
 external_tables: dict[str, dict[str, DatabaseField]] = {
@@ -1665,38 +1666,65 @@ def _referenced_keys(field: ast.ExpressionField) -> set[str]:
 
 
 def resolve_external_table_fields(
-    table_name_without_prefix: str, present_columns: Collection[str]
+    table_name_without_prefix: str,
+    present_columns: Collection[str],
+    *,
+    masked_columns: Collection[str] = (),
+    string_columns: Collection[str] = (),
 ) -> dict[str, DatabaseField] | None:
     """Curated HogQL fields for a table, adapted to the columns it actually synced.
 
     Returns `None` for tables with no curated definition. A curated field is dropped when its raw
     column is absent, because the generated s3() structure is built from the synced columns and a
     field pointing outside it fails the whole query rather than just that column.
+
+    When a raw column is masked (or physically stored as ClickHouse String while the curated field
+    expects a non-string type), non-string and JSON curated fields degrade to `StringDatabaseField`
+    and any `ExpressionField` referencing that key is dropped so `s3()` queries never hit type
+    mismatches or parse errors on hash digests.
     """
     fields = external_tables.get(table_name_without_prefix)
     if fields is None:
         return None
 
     available = set(present_columns)
-    dropped = {
-        key
-        for key, field in fields.items()
-        if not isinstance(field, ast.ExpressionField) and field.name not in available
-    }
-    overrides = _MOVED_COLUMN_FIELDS.get(table_name_without_prefix, {})
+    masked = {fold_column_name(col) for col in masked_columns}
+    physical_strings = set(string_columns)
 
-    if not dropped:
+    dropped: set[str] = set()
+    degraded: dict[str, DatabaseField] = {}
+    masked_keys: set[str] = set()
+
+    for key, field in fields.items():
+        if isinstance(field, ast.ExpressionField):
+            continue
+        if field.name not in available:
+            dropped.add(key)
+            continue
+        is_masked = fold_column_name(field.name) in masked
+        is_string_mismatch = field.name in physical_strings and not isinstance(
+            field, (StringDatabaseField, StringJSONDatabaseField)
+        )
+        if is_masked or is_string_mismatch:
+            masked_keys.add(key)
+            if type(field) is not StringDatabaseField:
+                degraded[key] = StringDatabaseField(name=field.name, hidden=field.hidden)
+
+    overrides = _MOVED_COLUMN_FIELDS.get(table_name_without_prefix, {})
+    blocked_for_expressions = dropped | masked_keys
+
+    if not dropped and not masked_keys:
         return {**fields, **overrides}
 
     resolved: dict[str, DatabaseField] = {}
     for key, field in fields.items():
         override = overrides.get(key)
-        if override is not None and not _referenced_keys(override) & dropped:
+        if override is not None and not _referenced_keys(override) & blocked_for_expressions:
             resolved[key] = override
             continue
         if key in dropped:
             continue
-        if isinstance(field, ast.ExpressionField) and _referenced_keys(field) & dropped:
+        if isinstance(field, ast.ExpressionField) and _referenced_keys(field) & blocked_for_expressions:
             continue
-        resolved[key] = field
+        resolved[key] = degraded.get(key, field)
     return resolved

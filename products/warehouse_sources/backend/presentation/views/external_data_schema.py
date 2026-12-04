@@ -46,6 +46,7 @@ from products.data_warehouse.backend.facade.api import (
     unpause_external_data_schedule,
     update_external_job_status,
 )
+from products.data_warehouse.backend.facade.models import ExternalDataSourceRevenueAnalyticsConfig
 from products.warehouse_sources.backend.facade.api import route_table_on_enabled_webhook, webhook_issues
 from products.warehouse_sources.backend.facade.column_sensitivity import classify_column_sensitivity
 from products.warehouse_sources.backend.facade.contracts import (
@@ -82,6 +83,13 @@ from products.warehouse_sources.backend.facade.models import (
     update_sync_type_config_keys,
 )
 from products.warehouse_sources.backend.facade.pipelines import finish_row_tracking
+from products.warehouse_sources.backend.facade.revenue_analytics_columns import (
+    REVENUE_ANALYTICS_LOCK_REASON,
+    is_revenue_analytics_enabled_for_source,
+    masked_required_columns,
+    missing_required_columns_for_selection,
+    revenue_analytics_required_columns_for_schema,
+)
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore, UnreadableSourceInputsError
 from products.warehouse_sources.backend.facade.source_management import (
     BUFFER_LANE,
@@ -162,16 +170,13 @@ logger = structlog.get_logger(__name__)
 def source_supports_column_selection(source_type: str) -> bool:
     """Column selection is available for every registered source: SQL sources project the
     selection into their SELECT, everything else is projected generically just before the
-    Delta write. Unknown source types stay False so the UI fails closed.
-
-    Excludes managed-schema sources (Stripe, Paddle, Zendesk): their HogQL tables expose a
-    fixed canonical schema, so dropping a referenced column breaks the query."""
+    Delta write. Unknown source types stay False so the UI fails closed."""
     try:
-        source = SourceRegistry.get_source(source_type)
+        SourceRegistry.get_source(source_type)
     except Exception as e:
         capture_exception(e)
         return False
-    return not source.has_managed_hogql_schema
+    return True
 
 
 def source_supports_row_filters(source_type: str) -> bool:
@@ -842,12 +847,12 @@ def masked_columns_error(
     primary_key_columns: Iterable[str] | None,
     incremental_fields: Iterable[str | None],
     partition_keys: Iterable[str] = (),
+    protected_columns: Iterable[str] = (),
 ) -> str | None:
     """Why this mask cannot be saved, or None. `source_columns` is empty when no columns are known yet."""
     # A direct query source never syncs, so a saved mask would protect nothing.
     if is_direct_query:
         return "Column masking is not supported for direct query sources."
-    # A managed-schema source declares fixed column types, which a string digest breaks.
     if not source_supports_column_selection(source_type):
         return "Column masking is not supported for this source type."
     if masking_key_unavailable():
@@ -869,7 +874,16 @@ def masked_columns_error(
             f"Can't mask columns whose names collide after normalization: {sorted(ambiguous)}. "
             "Rename the source columns so they differ by more than case."
         )
-    return masked_key_conflict_error(masked_columns, primary_key_columns, incremental_fields, partition_keys)
+    key_conflict = masked_key_conflict_error(masked_columns, primary_key_columns, incremental_fields, partition_keys)
+    if key_conflict:
+        return key_conflict
+    conflicting_protected = masked_required_columns(protected_columns, masked_columns)
+    if conflicting_protected:
+        return (
+            f"Columns required by Revenue analytics can't be masked: {', '.join(conflicting_protected)}. "
+            "Disable Revenue analytics on this source first to mask them."
+        )
+    return None
 
 
 def canonical_masked_columns(masked_columns: list[str], source_columns: Iterable[str]) -> list[str]:
@@ -891,6 +905,14 @@ def _stage_disabled_cdc_mask_snapshot(config: dict[str, Any]) -> None:
     config.pop(CDC_RESET_PENDING_KEY, None)
 
 
+def _is_revenue_analytics_enabled(source: ExternalDataSource) -> bool:
+    try:
+        config_enabled: bool | None = bool(source.revenue_analytics_config.enabled)
+    except ExternalDataSourceRevenueAnalyticsConfig.DoesNotExist:
+        config_enabled = None
+    return is_revenue_analytics_enabled_for_source(source.source_type, config_enabled)
+
+
 def _validate_masked_columns(
     instance: ExternalDataSchema, validated_data: dict[str, Any], data: dict[str, Any]
 ) -> bool:
@@ -907,11 +929,9 @@ def _validate_masked_columns(
             if isinstance(column, dict) and isinstance(name := column.get("name"), str)
         ]
         synced_columns = (
-            [column["name"] for column in instance.table.get_user_facing_columns()]
-            if instance.table is not None
-            else []
+            [column["name"] for column in instance.table.get_synced_columns()] if instance.table is not None else []
         )
-        # Non-SQL sources record no column metadata, so their synced columns are the known ones.
+        # Non-SQL sources record no column metadata before their first observed sync, so synced columns fill in.
         if not source_columns:
             source_columns = synced_columns
         # Some sources record their columns after normalization, so the metadata can list an alias too.
@@ -932,6 +952,11 @@ def _validate_masked_columns(
         stored_cursor = instance.incremental_field if sync_type != ExternalDataSchema.SyncType.FULL_REFRESH else None
         incremental_fields = [data.get("incremental_field"), stored_cursor]
         partition_keys = [*(instance.partitioning_keys or []), *(instance.partitioning_keys_override or [])]
+        ra_required = revenue_analytics_required_columns_for_schema(
+            instance.source.source_type,
+            instance.name,
+            revenue_analytics_enabled=_is_revenue_analytics_enabled(instance.source),
+        )
         # A stored mask whose column left the source must not block unrelated edits, so only new masks
         # are checked against the known columns. Every mask is still checked against the keys.
         stored = {fold_column_name(column) for column in instance.masked_columns or []}
@@ -945,6 +970,7 @@ def _validate_masked_columns(
                 primary_key_columns=primary_key_columns,
                 incremental_fields=incremental_fields,
                 partition_keys=partition_keys,
+                protected_columns=ra_required,
             )
             if new_masks
             else None
@@ -1076,6 +1102,11 @@ class RowFilterColumnSerializer(serializers.Serializer):
     operators = serializers.ListField(
         child=serializers.CharField(), help_text="Operators a row filter on this column may use."
     )
+
+
+class ProtectedColumnSerializer(serializers.Serializer):
+    name = serializers.CharField(help_text="Source column name that must remain synced and unmasked.")
+    reason = serializers.CharField(help_text="Why this column cannot be excluded or masked.")
 
 
 LAST_CHECKED_AT_HELP_TEXT = (
@@ -1285,6 +1316,13 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         "source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back "
         "to the synced table's columns. Empty only before the first successful sync/refresh.",
     )
+    protected_columns = serializers.SerializerMethodField(
+        read_only=True,
+        help_text=(
+            "Source columns that must stay synced and unmasked because an enabled feature on this source "
+            "(for example, Revenue analytics) depends on them, along with the reason each column is locked."
+        ),
+    )
     source_column_metadata_available = serializers.SerializerMethodField(
         read_only=True,
         help_text="Whether exact source-side column metadata is available for safe source-query projection.",
@@ -1364,6 +1402,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "row_filters",
             "row_filter_columns",
             "available_columns",
+            "protected_columns",
             "source_column_metadata_available",
             "history_table_name",
             "drop_history_table",
@@ -1393,6 +1432,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "description",
             "row_filter_columns",
             "available_columns",
+            "protected_columns",
             "source_column_metadata_available",
             "history_table_name",
             "registered_history_table_name",
@@ -1451,8 +1491,17 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         table = schema.table
         return [
             {**column, "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type"))}
-            for column in (table.get_user_facing_columns() if table is not None else [])
+            for column in (table.get_synced_columns() if table is not None else [])
         ]
+
+    @extend_schema_field(ProtectedColumnSerializer(many=True))
+    def get_protected_columns(self, schema: ExternalDataSchema) -> list[dict[str, str]]:
+        required = revenue_analytics_required_columns_for_schema(
+            schema.source.source_type,
+            schema.name,
+            revenue_analytics_enabled=_is_revenue_analytics_enabled(schema.source),
+        )
+        return [{"name": column, "reason": REVENUE_ANALYTICS_LOCK_REASON} for column in required]
 
     def get_source_column_metadata_available(self, schema: ExternalDataSchema) -> bool:
         metadata = schema.schema_metadata or {}
@@ -1815,8 +1864,6 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         if "enabled_columns" in validated_data:
             enabled_columns = validated_data["enabled_columns"]
             if enabled_columns is not None:
-                # Managed-schema sources expose a fixed canonical HogQL schema; dropping a
-                # referenced column breaks the query, so column selection isn't offered for them.
                 if not source_supports_column_selection(instance.source.source_type):
                     raise ValidationError("Column selection is not supported for this source type.")
                 if not isinstance(enabled_columns, list) or not all(isinstance(c, str) for c in enabled_columns):
@@ -1857,6 +1904,33 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                     raise ValidationError(
                         "Column metadata is unavailable. Run `Pull new schemas` before selecting source columns."
                     )
+
+                if enabled_columns_changed:
+                    ra_required = revenue_analytics_required_columns_for_schema(
+                        instance.source.source_type,
+                        instance.name,
+                        revenue_analytics_enabled=_is_revenue_analytics_enabled(instance.source),
+                    )
+                    if ra_required:
+                        known_for_ra: set[str] | None = (
+                            {name for name in known if isinstance(name, str)}
+                            if known
+                            else (
+                                {
+                                    c["name"]
+                                    for c in instance.table.get_synced_columns()
+                                    if isinstance(c.get("name"), str)
+                                }
+                                if instance.table is not None
+                                else None
+                            )
+                        )
+                        missing_ra = missing_required_columns_for_selection(ra_required, enabled_columns, known_for_ra)
+                        if missing_ra:
+                            raise ValidationError(
+                                f"Cannot exclude columns required by Revenue analytics: {', '.join(missing_ra)}. "
+                                "Disable Revenue analytics on this source first to exclude them."
+                            )
 
         masked_columns_changed = _validate_masked_columns(instance, validated_data, data)
         # A masking rebuild leaves the history table's past values readable. Only a CDC table that keeps history
@@ -2390,6 +2464,17 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             if direct_engine_adapter is not None and should_sync is False and instance.should_sync is True:
                 direct_engine_adapter.hide_table(instance.table)
         elif enabled_columns_changed and instance.table is not None and instance.should_sync:
+            # Snapshot columns before hiding deselected ones from table.columns so they stay re-selectable.
+            if not (instance.schema_metadata or {}).get("columns"):
+                synced_snapshot = instance.table.get_synced_columns()
+                if synced_snapshot:
+                    instance.sync_type_config = {
+                        **(instance.sync_type_config or {}),
+                        "schema_metadata": {
+                            **(instance.schema_metadata or {}),
+                            "columns": synced_snapshot,
+                        },
+                    }
             # Warehouse mode: hide newly-disabled columns from HogQL immediately. Restoration
             # (reset to None or re-enabling a column) is deferred to the next sync — Delta may
             # not contain the column yet, so exposing it now would surface all-NULL queries.
@@ -3427,7 +3512,7 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         queryset = (
             queryset.exclude(deleted=True)
             .prefetch_related("created_by")
-            .select_related("source", "table__external_data_source")
+            .select_related("source", "source__revenue_analytics_config", "table__external_data_source")
         )
         if self.action == "retrieve":
             # retrieve additionally embeds the table credential.

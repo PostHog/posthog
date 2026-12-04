@@ -124,6 +124,7 @@ import type {
     ExternalDataSchemaApiAvailableColumnsItem,
     ExternalDataSchemaApiAvailableColumnsItemSensitivity,
     IncrementalSyncBlockedReasonEnumApi,
+    ProtectedColumnApi,
     RowFilterColumnApi,
 } from 'products/warehouse_sources/frontend/generated/api.schemas'
 import { CyclotronInputType } from 'products/workflows/frontend/Workflows/hogflows/steps/types'
@@ -6406,6 +6407,8 @@ export type ColumnSensitivity = NonNullable<ExternalDataSchemaApiAvailableColumn
 /** A column offered by the column picker. */
 export type SchemaAvailableColumn = ExternalDataSchemaApiAvailableColumnsItem
 
+export type SchemaProtectedColumn = ProtectedColumnApi
+
 export interface AvailableColumn {
     label: string
     field: string
@@ -6562,6 +6565,7 @@ export interface ExternalDataSourceSchema extends SimpleExternalDataSourceSchema
     /** Source columns whose values are replaced with a one-way hash at sync time. */
     masked_columns?: string[] | null
     available_columns?: SchemaAvailableColumn[]
+    protected_columns?: SchemaProtectedColumn[]
     /** Exact source identifiers are available for sources that project columns upstream. */
     source_column_metadata_available?: boolean
     /**

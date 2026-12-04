@@ -4462,6 +4462,7 @@ class TestExternalDataSource(APIBaseTest):
                     "row_filters": None,
                     "row_filter_columns": None,
                     "available_columns": [],
+                    "protected_columns": [],
                     "source_column_metadata_available": False,
                     "history_table_name": None,
                     "registered_history_table_name": None,
@@ -10546,6 +10547,64 @@ class TestExternalDataSource(APIBaseTest):
             field_name="persons",
             deleted=False,
         ).exists()
+
+    def test_enabling_revenue_analytics_blocked_when_required_columns_excluded_or_masked(self):
+        source = self._create_external_data_source()
+        config = source.revenue_analytics_config_safe
+        config.enabled = False
+        config.save()
+
+        ExternalDataSchema.objects.create(
+            name="Charge",
+            team=self.team,
+            source=source,
+            enabled_columns=["id", "created", "customer", "invoice", "currency", "status"],
+            masked_columns=["currency"],
+        )
+        ExternalDataSchema.objects.create(
+            name="Product",
+            team=self.team,
+            source=source,
+            masked_columns=["name"],
+        )
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/revenue_analytics_config/",
+            data={"enabled": True},
+        )
+
+        assert response.status_code == 400
+        body = str(response.json())
+        assert "Charge" in body
+        assert "amount_captured" in body
+        assert "currency" in body
+        assert "Product" in body
+        assert "name" in body
+        config.refresh_from_db()
+        assert config.enabled is False
+
+    def test_enabling_revenue_analytics_allowed_when_only_optional_pii_columns_excluded_or_masked(self):
+        source = self._create_external_data_source()
+        config = source.revenue_analytics_config_safe
+        config.enabled = False
+        config.save()
+
+        ExternalDataSchema.objects.create(
+            name="Customer",
+            team=self.team,
+            source=source,
+            enabled_columns=["id", "created"],
+            masked_columns=["email", "address", "metadata"],
+        )
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/revenue_analytics_config/",
+            data={"enabled": True},
+        )
+
+        assert response.status_code == 200, response.json()
+        config.refresh_from_db()
+        assert config.enabled is True
 
     def test_disabling_revenue_analytics_removes_person_join(self):
         source = self._create_external_data_source()

@@ -1,6 +1,12 @@
+from uuid import uuid4
+
+from parameterized import parameterized
+
+from products.revenue_analytics.backend.views.core import SourceHandle
 from products.revenue_analytics.backend.views.schemas.subscription import SCHEMA as SUBSCRIPTION_SCHEMA
 from products.revenue_analytics.backend.views.sources.stripe.subscription import build
 from products.revenue_analytics.backend.views.sources.test.stripe.base import StripeSourceBaseTest
+from products.warehouse_sources.backend.facade.contracts import RevenueSource, RevenueSourceSchema, RevenueSourceTable
 from products.warehouse_sources.backend.facade.sources import SUBSCRIPTION_RESOURCE_NAME
 
 
@@ -74,3 +80,40 @@ class TestSubscriptionStripeBuilder(StripeSourceBaseTest):
 
         expected_prefix = f"stripe.{self.external_data_source.prefix}"
         self.assertIn(f"'{expected_prefix}'", query_sql)
+
+    @parameterized.expand(
+        [
+            ("dropped_metadata", frozenset({"id", "created", "customer", "status", "plan", "ended_at"}), frozenset()),
+            (
+                "masked_metadata",
+                frozenset({"id", "created", "customer", "status", "plan", "ended_at", "metadata"}),
+                frozenset({"metadata"}),
+            ),
+        ]
+    )
+    def test_subscription_query_tolerates_dropped_or_masked_metadata(
+        self, _name: str, columns: frozenset[str], masked_columns: frozenset[str]
+    ):
+        source = RevenueSource(
+            id=uuid4(),
+            source_type="stripe",
+            prefix="stripe_test",
+            enabled=True,
+            include_invoiceless_charges=True,
+            schemas=(
+                RevenueSourceSchema(
+                    name=SUBSCRIPTION_RESOURCE_NAME,
+                    table=RevenueSourceTable(
+                        id=uuid4(),
+                        name="stripe_test_subscription",
+                        columns=columns,
+                        masked_columns=masked_columns,
+                    ),
+                ),
+            ),
+        )
+        handle = SourceHandle(type="stripe", team=self.team, source=source)
+
+        query = build(handle)
+        self.assertQueryContainsFields(query.query, SUBSCRIPTION_SCHEMA)
+        self.assertIn("NULL AS metadata", query.query.to_hogql())

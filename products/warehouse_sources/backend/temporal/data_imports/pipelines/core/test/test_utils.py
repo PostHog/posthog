@@ -1805,31 +1805,36 @@ def _projection_input_table() -> pa.Table:
 
 
 @pytest.mark.parametrize(
-    "enabled_columns,primary_keys,incremental_field,partition_keys,expected_columns",
+    "enabled_columns,primary_keys,incremental_field,partition_keys,protected_columns,expected_columns",
     [
         # None syncs everything untouched
-        (None, ["id"], "updated_at", None, ["id", "name", "amount", "updated_at", "_ph_debug"]),
+        (None, ["id"], "updated_at", None, None, ["id", "name", "amount", "updated_at", "_ph_debug"]),
         # plain selection drops the rest, internals survive
-        (["name"], None, None, None, ["name", "_ph_debug"]),
+        (["name"], None, None, None, None, ["name", "_ph_debug"]),
         # PK + incremental field retained even when not selected
-        (["name"], ["id"], "updated_at", None, ["id", "name", "updated_at", "_ph_debug"]),
+        (["name"], ["id"], "updated_at", None, None, ["id", "name", "updated_at", "_ph_debug"]),
         # source-namespace names (e.g. Snowflake uppercase) fold onto normalized table columns
-        (["NAME"], ["ID"], None, None, ["id", "name", "_ph_debug"]),
+        (["NAME"], ["ID"], None, None, None, ["id", "name", "_ph_debug"]),
         # stale enabled names are ignored, not fatal
-        (["name", "dropped_upstream"], None, None, None, ["name", "_ph_debug"]),
+        (["name", "dropped_upstream"], None, None, None, None, ["name", "_ph_debug"]),
         # a projection that would empty the table falls back to all columns
-        (["dropped_upstream"], None, None, None, ["id", "name", "amount", "updated_at", "_ph_debug"]),
+        (["dropped_upstream"], None, None, None, None, ["id", "name", "amount", "updated_at", "_ph_debug"]),
         # [] keeps only the always-retained set
-        ([], ["id"], "updated_at", None, ["id", "updated_at", "_ph_debug"]),
-        # partition-key source columns retained
-        (["name"], None, None, ["amount"], ["name", "amount", "_ph_debug"]),
+        ([], ["id"], "updated_at", None, None, ["id", "updated_at", "_ph_debug"]),
+        (["name"], None, None, ["amount"], None, ["name", "amount", "_ph_debug"]),
+        (["name"], None, None, None, ["amount"], ["name", "amount", "_ph_debug"]),
     ],
 )
 def test_apply_enabled_columns_projection(
-    enabled_columns, primary_keys, incremental_field, partition_keys, expected_columns
+    enabled_columns, primary_keys, incremental_field, partition_keys, protected_columns, expected_columns
 ):
     table, dropped = apply_enabled_columns_projection(
-        _projection_input_table(), enabled_columns, primary_keys, incremental_field, partition_keys
+        _projection_input_table(),
+        enabled_columns,
+        primary_keys,
+        incremental_field,
+        partition_keys,
+        protected_columns=protected_columns,
     )
 
     assert table.column_names == expected_columns
@@ -1934,15 +1939,11 @@ def test_merge_observed_columns_unions_and_refreshes():
 @pytest.mark.parametrize(
     "source_type,expected",
     [
-        # SQL sources project enabled_columns in their SELECT — no Delta-write drop.
         ("Postgres", False),
-        # Managed-schema sources must never drop columns (canonical HogQL schema needs them all),
-        # even if a stale enabled_columns is still persisted.
-        ("Stripe", False),
-        ("Zendesk", False),
-        # Generic API sources get the generic Delta-write drop.
+        ("Stripe", True),
+        ("Paddle", True),
+        ("Zendesk", True),
         ("Hubspot", True),
-        # Unknown source types fail closed.
         ("NotARealSource", False),
     ],
 )

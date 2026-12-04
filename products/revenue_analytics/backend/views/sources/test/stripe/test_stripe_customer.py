@@ -11,9 +11,11 @@ from posthog.hogql.database.schema.test.base import RevenueAnalyticsTestBase
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query import execute_hogql_query
 
+from products.revenue_analytics.backend.views.core import SourceHandle
 from products.revenue_analytics.backend.views.schemas.customer import SCHEMA as CUSTOMER_SCHEMA
 from products.revenue_analytics.backend.views.sources.stripe.customer import build
 from products.revenue_analytics.backend.views.sources.test.stripe.base import StripeSourceBaseTest
+from products.warehouse_sources.backend.facade.contracts import RevenueSource, RevenueSourceSchema, RevenueSourceTable
 from products.warehouse_sources.backend.facade.sources import (
     CHARGE_RESOURCE_NAME,
     CUSTOMER_RESOURCE_NAME,
@@ -171,6 +173,98 @@ class TestCustomerStripeBuilder(StripeSourceBaseTest):
             select.order_by,
             [ast.OrderExpr(expr=ast.Field(chain=["timestamp"]), order="DESC")],
         )
+
+    def test_customer_query_tolerates_dropped_and_masked_optional_pii_columns(self):
+        from uuid import uuid4
+
+        source = RevenueSource(
+            id=uuid4(),
+            source_type="stripe",
+            prefix="stripe_test",
+            enabled=True,
+            include_invoiceless_charges=True,
+            schemas=(
+                RevenueSourceSchema(
+                    name=CUSTOMER_RESOURCE_NAME,
+                    table=RevenueSourceTable(
+                        id=uuid4(),
+                        name="stripe_test_customer",
+                        columns=frozenset({"id", "created", "address", "metadata"}),
+                        masked_columns=frozenset({"address", "metadata"}),
+                    ),
+                ),
+                RevenueSourceSchema(
+                    name=SUBSCRIPTION_RESOURCE_NAME,
+                    table=RevenueSourceTable(
+                        id=uuid4(),
+                        name="stripe_test_subscription",
+                        columns=frozenset({"id", "created", "customer", "status", "plan", "ended_at"}),
+                    ),
+                ),
+                RevenueSourceSchema(
+                    name=CHARGE_RESOURCE_NAME,
+                    table=RevenueSourceTable(
+                        id=uuid4(),
+                        name="stripe_test_charge",
+                        columns=frozenset({"id", "created", "customer", "metadata"}),
+                        masked_columns=frozenset({"metadata"}),
+                    ),
+                ),
+            ),
+        )
+        handle = SourceHandle(type="stripe", team=self.team, source=source)
+
+        query = build(handle)
+        self.assertQueryContainsFields(query.query, CUSTOMER_SCHEMA)
+        sql = query.query.to_hogql()
+        self.assertIn("NULL AS name", sql)
+        self.assertIn("NULL AS email", sql)
+        self.assertIn("NULL AS phone", sql)
+        self.assertIn("NULL AS address", sql)
+        self.assertIn("NULL AS country", sql)
+        self.assertIn("NULL AS metadata", sql)
+        self.assertNotIn("stripe_test_subscription", sql)
+        self.assertNotIn("stripe_test_charge", sql)
+        self.assertNotIn("JSONExtractString", sql)
+
+    def test_customer_query_resolves_child_metadata_when_customer_metadata_is_masked(self):
+        from uuid import uuid4
+
+        source = RevenueSource(
+            id=uuid4(),
+            source_type="stripe",
+            prefix="stripe_test",
+            enabled=True,
+            include_invoiceless_charges=True,
+            schemas=(
+                RevenueSourceSchema(
+                    name=CUSTOMER_RESOURCE_NAME,
+                    table=RevenueSourceTable(
+                        id=uuid4(),
+                        name="stripe_test_customer",
+                        columns=frozenset({"id", "created", "metadata"}),
+                        masked_columns=frozenset({"metadata"}),
+                    ),
+                ),
+                RevenueSourceSchema(
+                    name=INVOICE_RESOURCE_NAME,
+                    table=RevenueSourceTable(
+                        id=uuid4(),
+                        name="stripe_test_invoice",
+                        columns=frozenset({"id", "created", "customer", "metadata"}),
+                    ),
+                ),
+            ),
+        )
+        handle = SourceHandle(type="stripe", team=self.team, source=source)
+
+        query = build(handle)
+        self.assertQueryContainsFields(query.query, CUSTOMER_SCHEMA)
+        sql = query.query.to_hogql()
+        self.assertIn("stripe_test_invoice", sql)
+        self.assertIn("NULL AS metadata", sql)
+        self.assertIn("toJSONString(map('posthog_person_distinct_id', resolved_distinct_id", sql)
+        self.assertNotIn("JSONExtractKeysAndValues", sql)
 
 
 class TestCustomerStripeMetadataResolution(RevenueAnalyticsTestBase):

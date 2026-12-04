@@ -36,6 +36,9 @@ def build(handle: SourceHandle) -> BuiltQuery:
         )
 
     table = subscription_schema.table
+    has_unmasked_metadata = (
+        table.columns is None or "metadata" in table.columns
+    ) and "metadata" not in table.masked_columns
 
     query = ast.SelectQuery(
         select=[
@@ -47,7 +50,10 @@ def build(handle: SourceHandle) -> BuiltQuery:
             ast.Alias(alias="status", expr=ast.Field(chain=["status"])),
             ast.Alias(alias="started_at", expr=ast.Field(chain=["created_at"])),
             ast.Alias(alias="ended_at", expr=ast.Field(chain=["ended_at"])),
-            ast.Alias(alias="metadata", expr=ast.Field(chain=["metadata"])),
+            ast.Alias(
+                alias="metadata",
+                expr=ast.Field(chain=["metadata"]) if has_unmasked_metadata else ast.Constant(value=None),
+            ),
         ],
         select_from=ast.JoinExpr(table=ast.Field(chain=[table.name])),
     )

@@ -683,6 +683,31 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             return HIDDEN_COLUMNS | HISTORY_HIDDEN_COLUMNS
         return HIDDEN_COLUMNS
 
+    def get_synced_columns(self) -> list[dict[str, Any]]:
+        """Raw synced columns as `[{name, data_type, is_nullable}]`, skipping internal plumbing columns.
+
+        Unlike `get_user_facing_columns`, keeps the raw column names stored in Parquet/Delta rather
+        than mapping curated sources to HogQL-visible aliases, so column selection and masking
+        match the column names the pipeline projects and hashes.
+        """
+        hidden = self.hidden_columns()
+        result: list[dict[str, Any]] = []
+        for name, definition in (self.columns or {}).items():
+            if name in hidden:
+                continue
+            if isinstance(definition, dict):
+                clickhouse_type = definition.get("clickhouse") or definition.get("hogql") or ""
+            else:
+                clickhouse_type = definition or ""
+            result.append(
+                {
+                    "name": name,
+                    "data_type": clean_type(clickhouse_type) if clickhouse_type else "unknown",
+                    "is_nullable": "Nullable(" in clickhouse_type,
+                }
+            )
+        return result
+
     def get_user_facing_columns(self) -> list[dict[str, Any]]:
         """Synced columns as `[{name, data_type, is_nullable}]`, skipping internal plumbing columns.
 
@@ -698,23 +723,9 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
         `get_hogql_column_name_mapping(self.table_name_without_prefix())` directly.
         """
         hogql_by_raw = get_hogql_column_name_mapping(self.table_name_without_prefix())
-        hidden = self.hidden_columns()
-        result: list[dict[str, Any]] = []
-        for name, definition in (self.columns or {}).items():
-            if name in hidden:
-                continue
-            if isinstance(definition, dict):
-                clickhouse_type = definition.get("clickhouse") or definition.get("hogql") or ""
-            else:
-                clickhouse_type = definition or ""
-            result.append(
-                {
-                    "name": hogql_by_raw.get(name, name),
-                    "data_type": clean_type(clickhouse_type) if clickhouse_type else "unknown",
-                    "is_nullable": "Nullable(" in clickhouse_type,
-                }
-            )
-        return result
+        return [
+            {**column, "name": hogql_by_raw.get(column["name"], column["name"])} for column in self.get_synced_columns()
+        ]
 
     def validate_column_type(
         self,
@@ -1134,6 +1145,36 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             return True
         return any(row.enabled_columns is not None for row in schema_rows)
 
+    def _masked_columns(self) -> set[str]:
+        """Masked raw column names from preloaded owning schemas, without querying the database."""
+        schema_rows = self.__dict__.get("_active_external_data_schemas")
+        if schema_rows is None:
+            prefetched = getattr(self, "_prefetched_objects_cache", None)
+            if isinstance(prefetched, dict):
+                schema_rows = prefetched.get("externaldataschema_set")
+        if not schema_rows:
+            return set()
+        return {
+            column
+            for row in schema_rows
+            if not getattr(row, "deleted", False)
+            for column in (getattr(row, "masked_columns", None) or ())
+        }
+
+    def _string_columns(self) -> set[str]:
+        """Synced column names whose physical ClickHouse type is String (nullable or non-nullable)."""
+        result: set[str] = set()
+        for name, definition in (self.columns or {}).items():
+            if isinstance(definition, dict):
+                clickhouse_type = definition.get("clickhouse")
+            elif isinstance(definition, str):
+                clickhouse_type = definition
+            else:
+                clickhouse_type = None
+            if isinstance(clickhouse_type, str) and clean_type(clickhouse_type) == "String":
+                result.add(name)
+        return result
+
     def hogql_definition(
         self, modifiers: Optional["HogQLQueryModifiers"] = None
     ) -> (
@@ -1402,7 +1443,12 @@ class DataWarehouseTable(CreatedMetaFields, UpdatedMetaFields, UUIDTModel, Delet
             )
 
         # Replace fields with any redefined fields if they exist
-        external_table_fields = resolve_external_table_fields(self.table_name_without_prefix(), columns.keys())
+        external_table_fields = resolve_external_table_fields(
+            self.table_name_without_prefix(),
+            columns.keys(),
+            masked_columns=self._masked_columns(),
+            string_columns=self._string_columns(),
+        )
         default_fields = external_tables.get("*", {})
         if external_table_fields is not None:
             fields = {**external_table_fields, **default_fields}

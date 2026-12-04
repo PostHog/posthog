@@ -302,12 +302,9 @@ class _BaseSource(ABC, Generic[ConfigType]):
     # the key in code at sync time, and are never asked for one.
     detects_primary_keys: bool = False
 
-    # `True` for sources whose HogQL tables use a PostHog-managed canonical schema
-    # (`external_table_definitions`) — Stripe, Paddle, Zendesk. Their query exposes a fixed
-    # field set (and powers revenue analytics), so the physical column set must stay complete.
-    # Column selection is disabled for these: dropping a canonically-referenced column makes the
-    # generated s3() structure miss it and the query fails to resolve the field.
     has_managed_hogql_schema: bool = False
+
+    supports_revenue_analytics: bool = False
 
     # Opt-in: set `True` only on sources whose `get_schemas` iterates a static endpoint
     # catalog with NO I/O — no network, no DB, no credentials. Those sources surface their
@@ -475,6 +472,10 @@ class _BaseSource(ABC, Generic[ConfigType]):
         """
 
         return []
+
+    def revenue_analytics_required_columns(self, schema_name: str) -> tuple[str, ...]:
+        """Raw column names that Revenue analytics requires on `schema_name` when enabled."""
+        return ()
 
     def get_canonical_descriptions(self) -> CanonicalDescriptions:
         """Curated, documentation-sourced descriptions for this source's well-known tables/endpoints.

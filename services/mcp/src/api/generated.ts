@@ -57774,6 +57774,13 @@ export namespace Schemas {
       operators: string[];
     }
 
+    export interface ProtectedColumn {
+      /** Source column name that must remain synced and unmasked. */
+      name: string;
+      /** Why this column cannot be excluded or masked. */
+      reason: string;
+    }
+
     export interface ExternalDataSourceApiVersionDeprecation {
       /** The deprecated vendor API version this source is pinned to. */
       version: string;
@@ -57937,6 +57944,8 @@ export namespace Schemas {
       readonly row_filter_columns: readonly RowFilterColumn[] | null;
       /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh. */
       readonly available_columns: readonly ExternalDataSchemaAvailableColumnsItem[];
+      /** Source columns that must stay synced and unmasked because an enabled feature on this source (for example, Revenue analytics) depends on them, along with the reason each column is locked. */
+      readonly protected_columns: readonly ProtectedColumn[];
       /** Whether exact source-side column metadata is available for safe source-query projection. */
       readonly source_column_metadata_available: boolean;
       /**
@@ -98373,6 +98382,8 @@ export namespace Schemas {
       readonly row_filter_columns?: readonly RowFilterColumn[] | null;
       /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh. */
       readonly available_columns?: readonly PatchedExternalDataSchemaAvailableColumnsItem[];
+      /** Source columns that must stay synced and unmasked because an enabled feature on this source (for example, Revenue analytics) depends on them, along with the reason each column is locked. */
+      readonly protected_columns?: readonly ProtectedColumn[];
       /** Whether exact source-side column metadata is available for safe source-query projection. */
       readonly source_column_metadata_available?: boolean;
       /**

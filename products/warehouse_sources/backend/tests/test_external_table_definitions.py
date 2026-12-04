@@ -5,11 +5,13 @@ from posthog.test.base import BaseTest, ClickhouseTestMixin
 from parameterized import parameterized
 
 from posthog.hogql import ast
-from posthog.hogql.database.models import DatabaseField
+from posthog.hogql.database.models import DatabaseField, StringDatabaseField, StringJSONDatabaseField
 from posthog.hogql.functions.mapping import find_hogql_function
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.visitor import CloningVisitor, TraversingVisitor
 
+from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
+from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.models.external_table_definitions import (
     _MOVED_COLUMN_FIELDS,
     _referenced_keys,
@@ -17,6 +19,8 @@ from products.warehouse_sources.backend.models.external_table_definitions import
     get_hogql_column_name_mapping,
     resolve_external_table_fields,
 )
+from products.warehouse_sources.backend.models.table import DataWarehouseTable
+from products.warehouse_sources.backend.types import ExternalDataSourceType
 
 
 def _plain_columns(table: str) -> set[str]:
@@ -100,6 +104,107 @@ class TestResolveExternalTableFields:
 
     def test_unknown_table_has_no_curated_fields(self) -> None:
         assert resolve_external_table_fields("some_postgres_table", []) is None
+
+    def test_masked_columns_degrade_non_string_and_drop_dependent_expressions(self) -> None:
+        resolved = resolve_external_table_fields(
+            "stripe_charge",
+            _plain_columns("stripe_charge"),
+            masked_columns={"amount", "paid", "metadata", "created"},
+        )
+        assert resolved is not None
+        assert type(resolved["amount"]) is StringDatabaseField
+        assert resolved["amount"].name == "amount"
+        assert type(resolved["paid"]) is StringDatabaseField
+        assert type(resolved["metadata"]) is StringDatabaseField
+        assert type(resolved["__created"]) is StringDatabaseField
+        assert "created_at" not in resolved
+
+    def test_masked_string_backing_column_drops_dependent_expression(self) -> None:
+        resolved = resolve_external_table_fields(
+            "zendesk_brands",
+            _plain_columns("zendesk_brands"),
+            masked_columns={"created_at", "ticket_form_ids"},
+        )
+        assert resolved is not None
+        assert "created_at" not in resolved
+        assert type(resolved["ticket_form_ids"]) is StringDatabaseField
+        assert "updated_at" in resolved
+
+    def test_masked_relocated_column_falls_back_to_legacy_expression(self) -> None:
+        resolved = resolve_external_table_fields(
+            "stripe_invoice",
+            _plain_columns("stripe_invoice"),
+            masked_columns={"parent"},
+        )
+        assert resolved is not None
+        assert type(resolved["parent"]) is StringDatabaseField
+        assert "parent" not in _reads(resolved["subscription_id"])
+
+    def test_physical_string_column_degrades_non_string_without_degrading_json(self) -> None:
+        resolved = resolve_external_table_fields(
+            "stripe_charge",
+            _plain_columns("stripe_charge"),
+            string_columns={"amount", "metadata", "created"},
+        )
+        assert resolved is not None
+        assert type(resolved["amount"]) is StringDatabaseField
+        # Unmasked JSON columns are physically String in ClickHouse and must keep JSON typing.
+        assert type(resolved["metadata"]) is StringJSONDatabaseField
+        assert "created_at" not in resolved
+
+
+class TestDataWarehouseTableSyncedColumnsAndMasking(BaseTest):
+    def test_get_synced_columns_keeps_raw_names_for_managed_tables(self) -> None:
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
+        table = DataWarehouseTable.objects.create(
+            team=self.team,
+            name="stripe_charge",
+            format="DeltaS3Wrapper",
+            url_pattern="https://example.com/stripe_charge",
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String", "hogql": "StringDatabaseField"},
+                "created": {"clickhouse": "Int64", "hogql": "IntegerDatabaseField"},
+                "customer": {"clickhouse": "String", "hogql": "StringDatabaseField"},
+                "_dlt_load_id": {"clickhouse": "String", "hogql": "StringDatabaseField"},
+            },
+        )
+
+        assert {c["name"] for c in table.get_synced_columns()} == {"id", "created", "customer"}
+        assert {c["name"] for c in table.get_user_facing_columns()} == {"id", "created_at", "customer_id"}
+
+    def test_hogql_definition_degrades_masked_columns_without_extra_queries(self) -> None:
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
+        table = DataWarehouseTable.objects.create(
+            team=self.team,
+            name="stripe_customer",
+            format="DeltaS3Wrapper",
+            url_pattern="https://example.com/stripe_customer",
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String", "hogql": "StringDatabaseField"},
+                "created": {"clickhouse": "Int64", "hogql": "IntegerDatabaseField"},
+                "address": {"clickhouse": "Nullable(String)", "hogql": "StringDatabaseField"},
+                "delinquent": {"clickhouse": "Nullable(String)", "hogql": "StringDatabaseField"},
+                "metadata": {"clickhouse": "Nullable(String)", "hogql": "StringDatabaseField"},
+            },
+        )
+        schema = ExternalDataSchema.objects.create(
+            name="Customer",
+            team=self.team,
+            source=source,
+            table=table,
+            masked_columns=["address"],
+        )
+        table._active_external_data_schemas = [schema]  # type: ignore[attr-defined]
+
+        with self.assertNumQueries(0):
+            hogql_table = table.hogql_definition()
+
+        assert hogql_table is not None
+        assert type(hogql_table.fields["address"]) is StringDatabaseField
+        assert type(hogql_table.fields["delinquent"]) is StringDatabaseField
+        assert type(hogql_table.fields["metadata"]) is StringJSONDatabaseField
 
 
 class _CallNameCollector(TraversingVisitor):

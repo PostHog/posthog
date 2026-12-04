@@ -10,6 +10,7 @@ from django.db.models import Q
 from drf_spectacular.utils import extend_schema, extend_schema_field
 from opentelemetry import trace
 from rest_framework import serializers, status
+from rest_framework.exceptions import ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -28,6 +29,10 @@ from products.warehouse_sources.backend.facade.models import (
     ExternalDataSchema,
     ExternalDataSource,
     ExternalDataSourceDestination,
+)
+from products.warehouse_sources.backend.facade.revenue_analytics_columns import (
+    RevenueAnalyticsSchemaColumnConfig,
+    revenue_analytics_enable_error,
 )
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore, UnreadableSourceInputsError
 from products.warehouse_sources.backend.facade.types import DataWarehouseManagedViewSetKind
@@ -365,6 +370,35 @@ class ExternalDataSourceConnectionOptionsMixin(base.ExternalDataSourceViewSetBas
 
         config_serializer = ExternalDataSourceRevenueAnalyticsConfigSerializer(config, data=request.data, partial=True)
         config_serializer.is_valid(raise_exception=True)
+
+        if config_serializer.validated_data.get("enabled") is True and not config.enabled:
+            schemas = (
+                ExternalDataSchema.objects.exclude(deleted=True)
+                .filter(team_id=self.team_id, source_id=external_data_source.id)
+                .select_related("table")
+            )
+            schema_configs = [
+                RevenueAnalyticsSchemaColumnConfig(
+                    name=schema.name,
+                    enabled_columns=tuple(schema.enabled_columns) if schema.enabled_columns is not None else None,
+                    masked_columns=tuple(schema.masked_columns or ()),
+                    known_columns=tuple(
+                        name
+                        for column in ((schema.schema_metadata or {}).get("columns") or [])
+                        if isinstance(column, dict) and isinstance(name := column.get("name"), str)
+                    )
+                    or (
+                        tuple(col["name"] for col in schema.table.get_synced_columns())
+                        if schema.table is not None
+                        else ()
+                    ),
+                )
+                for schema in schemas
+            ]
+            error = revenue_analytics_enable_error(external_data_source.source_type, schema_configs)
+            if error:
+                raise ValidationError({"enabled": error})
+
         config_serializer.save()
 
         table_prefix = external_data_source.prefix or ""

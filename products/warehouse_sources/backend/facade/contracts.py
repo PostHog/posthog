@@ -224,6 +224,10 @@ class PersonPropertySyncProgress:
 class RevenueSourceTable:
     id: UUID
     name: str
+    # Raw synced column names when known, or None when table columns were not populated.
+    columns: frozenset[str] | None = None
+    # Folded raw column names configured as masked on the owning schema.
+    masked_columns: frozenset[str] = field(default_factory=frozenset)
 
 
 @dataclass(frozen=True)

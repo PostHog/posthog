@@ -132,4 +132,39 @@ describe('ColumnSelectionPicker', () => {
             expect(screen.queryByText('Mask suggested columns')).not.toBeInTheDocument()
         }
     )
+
+    test('locks protected columns from deselection, masking, and suggested masking', () => {
+        const onChange = jest.fn()
+        const onMaskedChange = jest.fn()
+        render(
+            <ColumnSelectionPicker
+                hideActions
+                enableMasking
+                schema={{
+                    id: 'stripe-customer',
+                    available_columns: SENSITIVE_COLUMNS,
+                    primary_key_columns: ['email'],
+                    protected_columns: [
+                        { name: 'first_name', reason: 'Required by Revenue analytics' },
+                        { name: 'absent_from_table', reason: 'Required by Revenue analytics' },
+                    ],
+                }}
+                onChange={onChange}
+                onMaskedChange={onMaskedChange}
+            />
+        )
+
+        const protectedRow = rowFor('first_name')
+        expect(within(protectedRow).getByRole('checkbox')).toBeChecked()
+        expect(within(protectedRow).getByRole('checkbox')).toBeDisabled()
+        expect(within(protectedRow).getByText('Required by Revenue analytics')).toBeInTheDocument()
+        expect(within(protectedRow).getByText('Mask').closest('button')).toHaveAttribute('aria-disabled', 'true')
+
+        fireEvent.click(within(rowFor('plan')).getByRole('checkbox'))
+        expect(onChange).toHaveBeenLastCalledWith(expect.arrayContaining(['email', 'first_name']))
+        expect(onChange).toHaveBeenLastCalledWith(expect.not.arrayContaining(['plan', 'absent_from_table']))
+
+        fireEvent.click(screen.getByText('Mask suggested columns'))
+        expect(onMaskedChange).toHaveBeenLastCalledWith(['last_login_ip', 'phone', 'billing_address'])
+    })
 })

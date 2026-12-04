@@ -6,7 +6,7 @@ import { LemonButton, LemonCheckbox, LemonInput, LemonModal, LemonTag, Tooltip }
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 
-import { ColumnSensitivity, ExternalDataSourceSchema, SchemaAvailableColumn } from '~/types'
+import { ColumnSensitivity, ExternalDataSourceSchema, SchemaAvailableColumn, SchemaProtectedColumn } from '~/types'
 
 const SENSITIVITY_LABELS: Record<ColumnSensitivity, string> = {
     email: 'Email',
@@ -32,6 +32,7 @@ export interface ColumnSelectionTarget {
     detected_primary_keys?: string[] | null
     incremental_field?: string | null
     available_columns?: SchemaAvailableColumn[]
+    protected_columns?: SchemaProtectedColumn[]
 }
 
 interface ColumnSelectionPickerProps {
@@ -74,6 +75,7 @@ interface UseColumnSelectionResult {
     available: SchemaAvailableColumn[]
     primaryKeys: Set<string>
     incrementalField: string | null | undefined
+    protectedReasons: Map<string, string>
     filteredColumns: SchemaAvailableColumn[]
 }
 
@@ -85,6 +87,10 @@ function useColumnSelection(
     const available = schema?.available_columns ?? []
     const primaryKeys = useMemo(() => new Set(schema?.primary_key_columns ?? []), [schema?.primary_key_columns])
     const incrementalField = schema?.incremental_field
+    const protectedReasons = useMemo(
+        () => new Map((schema?.protected_columns ?? []).map((column) => [column.name, column.reason])),
+        [schema?.protected_columns]
+    )
 
     const [selected, setSelected] = useState<Set<string> | null>(null)
     const [masked, setMasked] = useState<Set<string>>(new Set())
@@ -102,7 +108,8 @@ function useColumnSelection(
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [schema?.id, schema?.enabled_columns?.join('\0') ?? null, schema?.masked_columns?.join('\0') ?? null])
 
-    const isAlwaysRetained = (name: string): boolean => primaryKeys.has(name) || name === incrementalField
+    const isAlwaysRetained = (name: string): boolean =>
+        primaryKeys.has(name) || name === incrementalField || protectedReasons.has(name)
 
     const isChecked = (name: string): boolean => {
         if (isAlwaysRetained(name)) {
@@ -114,17 +121,23 @@ function useColumnSelection(
         return selected.has(name)
     }
 
-    // PKs + incremental are always synced — including them explicitly keeps the persisted
-    // list legible (e.g. ["id"] reads as "PK only" rather than the ambiguous []).
+    // PKs, incremental, and feature-protected columns are always synced. Including them explicitly
+    // keeps the persisted list legible (e.g. ["id"] reads as "PK only" rather than the ambiguous []).
     const computePersisted = (sel: Set<string> | null): string[] | null => {
         if (sel === null) {
             return null
         }
         const result = new Set(sel)
+        const availableNames = new Set(available.map((column) => column.name))
         primaryKeys.forEach((pk) => result.add(pk))
         if (incrementalField) {
             result.add(incrementalField)
         }
+        protectedReasons.forEach((_reason, columnName) => {
+            if (availableNames.has(columnName)) {
+                result.add(columnName)
+            }
+        })
         return Array.from(result)
     }
 
@@ -232,6 +245,7 @@ function useColumnSelection(
         available,
         primaryKeys,
         incrementalField,
+        protectedReasons,
         filteredColumns,
     }
 }
@@ -300,6 +314,8 @@ export function ColumnSelectionPicker({
         persistedSelection,
         available,
         primaryKeys,
+        incrementalField,
+        protectedReasons,
         filteredColumns,
     } = useColumnSelection(schema, onChange, onMaskedChange)
     const suggestSensitive = useFeatureFlag('WAREHOUSE_COLUMN_SENSITIVITY') && !!enableMasking
@@ -333,6 +349,16 @@ export function ColumnSelectionPicker({
                 )}
                 {filteredColumns.map((column) => {
                     const retained = isAlwaysRetained(column.name)
+                    const isKeyOrIncremental = primaryKeys.has(column.name) || column.name === incrementalField
+                    const protectedReason = protectedReasons.get(column.name)
+                    const retainedLabel = primaryKeys.has(column.name)
+                        ? 'primary key'
+                        : column.name === incrementalField
+                          ? 'incremental field'
+                          : protectedReason
+                    const retainedTooltip = isKeyOrIncremental
+                        ? 'Always synced — required for merges or incremental tracking.'
+                        : `Always synced. ${protectedReason}.`
                     const checkbox = (
                         <LemonCheckbox
                             checked={isChecked(column.name)}
@@ -344,10 +370,8 @@ export function ColumnSelectionPicker({
                                     {column.data_type && (
                                         <span className="text-xs text-muted-alt">{column.data_type}</span>
                                     )}
-                                    {retained && (
-                                        <span className="text-xs text-muted">
-                                            {primaryKeys.has(column.name) ? 'primary key' : 'incremental field'}
-                                        </span>
+                                    {retained && retainedLabel && (
+                                        <span className="text-xs text-muted">{retainedLabel}</span>
                                     )}
                                 </div>
                             }
@@ -356,7 +380,7 @@ export function ColumnSelectionPicker({
                     return (
                         <div key={column.name} className="flex items-center justify-between gap-2 px-3 py-1">
                             {retained ? (
-                                <Tooltip title="Always synced — required for merges or incremental tracking.">
+                                <Tooltip title={retainedTooltip}>
                                     <div>{checkbox}</div>
                                 </Tooltip>
                             ) : (
@@ -385,9 +409,11 @@ export function ColumnSelectionPicker({
                                             disabledReason={
                                                 isMaskable(column.name)
                                                     ? undefined
-                                                    : retained || isSyncKey(column.name)
+                                                    : isKeyOrIncremental || isSyncKey(column.name)
                                                       ? "Primary key and incremental columns can't be masked"
-                                                      : 'Only synced columns can be masked'
+                                                      : protectedReason
+                                                        ? `${protectedReason} and can't be masked`
+                                                        : 'Only synced columns can be masked'
                                             }
                                             data-attr="schema-column-mask"
                                         >

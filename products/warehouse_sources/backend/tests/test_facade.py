@@ -254,6 +254,20 @@ class TestWarehouseSourcesFacade(BaseTest):
 
         assert api.list_revenue_sources(other_team.pk) == []
 
+    def test_list_revenue_sources_populates_table_columns_and_masked_columns(self) -> None:
+        self.table.columns = {"id": {"clickhouse": "String"}, "email": {"clickhouse": "Nullable(String)"}}
+        self.table.save(update_fields=["columns"])
+        self.schema.masked_columns = ["Email"]
+        self.schema.save(update_fields=["masked_columns"])
+
+        results = api.list_revenue_sources(self.team.pk, source_types=["Postgres"])
+
+        assert len(results) == 1
+        table = results[0].schemas[0].table
+        assert table is not None
+        assert table.columns == frozenset({"id", "email"})
+        assert table.masked_columns == frozenset({"email"})
+
     def test_list_revenue_sources_does_not_create_missing_settings(self) -> None:
         ExternalDataSourceRevenueAnalyticsConfig.objects.filter(external_data_source=self.source).delete()
 

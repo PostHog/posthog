@@ -151,6 +151,16 @@ class TestMaskTableIfConfigured:
                 pa.table({"id": [1]}), _schema(masked, **schema_fields), _RESOURCE, source_column_names
             )
 
+    async def test_fails_the_sync_when_a_protected_column_is_masked(self) -> None:
+        with pytest.raises(NonRetryableException):
+            await mask_table_if_configured(
+                pa.table({"id": [1], "amount_captured": [100]}),
+                _schema(["amount_captured"]),
+                _RESOURCE,
+                ["id", "amount_captured"],
+                protected_columns=["amount_captured"],
+            )
+
     async def test_a_full_refresh_table_masks_the_cursor_of_its_earlier_sync_method(self) -> None:
         schema = _schema(["updated_at"], incremental_field="updated_at")
 
