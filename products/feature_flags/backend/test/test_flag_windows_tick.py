@@ -58,11 +58,13 @@ class TestTickTeam(BaseTest):
             for window in FlagObservationWindow.objects.for_team(self.team.pk).order_by("edited_at")
         ]
 
-    def test_the_ticks_store_the_windows_that_the_edits_open_and_close(self) -> None:
+    @parameterized.expand([("a_tick_between_the_edits", True), ("both_edits_in_one_tick", False)])
+    def test_the_ticks_store_the_windows_that_the_edits_open_and_close(self, _name: str, tick_between: bool) -> None:
         flag = self._flag(10)
         tick_team(self.team.pk, STARTED_AT)
         self._edit(flag, 10, 25, STARTED_AT + HOUR)
-        tick_team(self.team.pk, STARTED_AT + 2 * HOUR)
+        if tick_between:
+            tick_team(self.team.pk, STARTED_AT + 2 * HOUR)
         self._edit(flag, 25, 50, STARTED_AT + 4 * HOUR - timedelta(minutes=5))
         tick_team(self.team.pk, STARTED_AT + 4 * HOUR)
         tick_team(self.team.pk, STARTED_AT + 4 * HOUR + timedelta(minutes=5))
