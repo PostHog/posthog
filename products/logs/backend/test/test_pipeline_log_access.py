@@ -22,7 +22,7 @@ from products.alerts_platform.backend.facade import testing as platform_testing
 from products.logs.backend import native_alerts
 from products.logs.backend.alert_check_query import AlertCheckQuery, BatchedAlertCheckQuery
 from products.logs.backend.anomaly_scan import TimeRange, fetch_bucket_counts
-from products.logs.backend.has_logs_query_runner import HasLogsQueryRunner
+from products.logs.backend.has_logs_query_runner import team_has_logs
 from products.logs.backend.natural_language_query import gather_filter_context
 from products.logs.backend.pattern_diff import _first_seen_ever
 from products.logs.backend.platform_hooks import logs_counts_withheld
@@ -108,4 +108,6 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
         assert team_has_logs(pipeline_only) is True
         set_member_property_access(team=pipeline_only, membership=self.organization_membership, access=access)
 
-        assert HasLogsQueryRunner(pipeline_only).run() is True
+        response = self.client.get(f"/api/projects/{pipeline_only.id}/logs/has_logs/")
+
+        assert response.json() == {"hasLogs": expected}
