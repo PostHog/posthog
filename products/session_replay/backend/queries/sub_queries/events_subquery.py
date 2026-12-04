@@ -90,7 +90,14 @@ EVENTS_SUBQUERY_ROW_LIMIT = 1_000_000
 MATCHING_EVENTS_LIMIT = 10_000
 
 
-class _NondeterministicCallFinder(TraversingVisitor):
+class _CandidateUnsafeFinder(TraversingVisitor):
+    """Finds a part of a filter the candidate scan should not evaluate.
+
+    That is a part that is random or row-unstable, so a second evaluation could disagree with the
+    events scan, or one that reads a team-wide person or cohort table, which the events scan
+    already reads once.
+    """
+
     found = False
 
     def visit_call(self, node: ast.Call) -> None:
@@ -103,11 +110,22 @@ class _NondeterministicCallFinder(TraversingVisitor):
         # A subquery can pick rows unstably, for example LIMIT without ORDER BY.
         self.found = True
 
+    def visit_field(self, node: ast.Field) -> None:
+        if node.chain and node.chain[0] == "person":
+            self.found = True
+        super().visit_field(node)
+
+    def visit_compare_operation(self, node: ast.CompareOperation) -> None:
+        if node.op in (ast.CompareOperationOp.InCohort, ast.CompareOperationOp.NotInCohort):
+            self.found = True
+        super().visit_compare_operation(node)
+
 
 def _stable_superset(expr: ast.Expr) -> ast.Expr:
-    """A filter that keeps every row `expr` can keep, with its random or row-unstable parts made true.
+    """A filter that keeps every row `expr` can keep, with the parts the candidate scan should skip made true.
 
-    Only the unstable parts widen, so an action's event name still bounds the scan.
+    Only those parts widen, so an action's event name still bounds the scan. The events scan
+    applies the whole filter, so a wider candidate set does not change which events match.
     """
     if isinstance(expr, ast.And | ast.Or):
         parts = [_stable_superset(part) for part in expr.exprs]
@@ -118,9 +136,9 @@ def _stable_superset(expr: ast.Expr) -> ast.Expr:
         if not kept:
             return ast.Constant(value=True)
         return kept[0] if len(kept) == 1 else ast.And(exprs=kept)
-    unstable = _NondeterministicCallFinder()
-    unstable.visit(expr)
-    return ast.Constant(value=True) if unstable.found else expr
+    unsafe = _CandidateUnsafeFinder()
+    unsafe.visit(expr)
+    return ast.Constant(value=True) if unsafe.found else expr
 
 
 # Modes where events.person_id is resolved through person_distinct_id_overrides, so it follows
@@ -391,7 +409,8 @@ class ReplayFiltersEventsSubQuery(SessionRecordingsListingBaseQuery):
         reads the team's whole mapping.
         """
         # Evaluated twice, a random or block-dependent filter could drop an id here that matches
-        # in the events scan, so those parts of the filter are widened to true.
+        # in the events scan, and a person or cohort filter would read its team-wide table twice.
+        # Those parts of the filter are widened to true.
         candidate_filter = _stable_superset(filter_expr)
         return ast.SelectQuery(
             select=[ast.Field(chain=["distinct_id"])],

@@ -434,6 +434,8 @@ class TestSessionRecordingsListByUnsessionedEvents(ClickhouseTestMixin, APIBaseT
         ),
         ("unstable step widens the whole or", "rand() < 0.5 or event = 'b'", "true"),
         ("unstable under not widens the not", "event = 'a' and not (rand() < 0.5)", "event = 'a'"),
+        ("person property keeps the event name", "event = 'a' and person.properties.email = 'x'", "event = 'a'"),
+        ("cohort keeps the event name", "event = 'a' and person_id in cohort 1", "event = 'a'"),
     ]
 )
 def test_stable_superset_widens_only_unstable_parts(_name: str, expr: str, expected: str) -> None:
