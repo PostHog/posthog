@@ -61,6 +61,7 @@ from posthog.hogql.type_system import ComparisonCompatibility
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.events_json import EVENTS_JSON_DATA_TABLE, TEMPORARY_PROPERTIES_JSON_TYPE
+from posthog.clickhouse.query_tagging import AccessMethod, Feature, Product, tags_context
 from posthog.models import Team
 from posthog.models.event.sql import EVENTS_DATA_TABLE, EVENTS_PROPERTIES_JSON_TYPE, PERSON_PROPERTIES_JSON_TYPE
 from posthog.models.group.util import create_group
@@ -87,6 +88,9 @@ class FakeMaterializedColumn:
 
 def _normalize_snapshot_sql(sql: str) -> str:
     return "\n".join(line.rstrip() for line in sql.splitlines())
+
+
+_QUERY_ROUTE = "api/environments/<team_id>/query/"
 
 
 class _NewEventsSchemaArraySubcolumnsHelpers:
@@ -678,6 +682,32 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
 
         legacy = self._print_select(select, use_new_events_schema=False)
         assert "properties" in legacy, legacy
+
+    @parameterized.expand(
+        [
+            ("person_in_the_app", {"route_id": _QUERY_ROUTE}, True),
+            ("shared_link", {"route_id": _QUERY_ROUTE, "access_method": AccessMethod.SHARING_TOKEN}, True),
+            ("alert_check", {"feature": Feature.ALERTING}, True),
+            ("dashboard_cache_refresh", {"feature": Feature.CACHE_WARMUP}, True),
+            ("view_build", {"feature": Feature.DATA_MODELING}, True),
+            ("subscription_image", {"export_format": "image/png"}, True),
+            ("data_export", {"export_format": "text/csv"}, False),
+            ("personal_api_key", {"route_id": _QUERY_ROUTE, "access_method": AccessMethod.PERSONAL_API_KEY}, False),
+            ("endpoint_call", {"route_id": _QUERY_ROUTE, "access_method": AccessMethod.PROJECT_SECRET_API_KEY}, False),
+            ("oauth_token", {"route_id": _QUERY_ROUTE, "access_method": AccessMethod.OAUTH}, False),
+            ("posthog_ai_in_the_app", {"route_id": _QUERY_ROUTE, "product": Product.MAX_AI}, False),
+        ]
+    )
+    def test_native_events_table_exempts_whole_document_calculations_by_origin(
+        self, _name: str, tags: dict[str, Any], exempt: bool
+    ) -> None:
+        select = "SELECT toString(properties) FROM events"
+        with tags_context(**tags):
+            if exempt:
+                assert "events.properties" in self._print_select(select, use_new_events_schema=True)
+            else:
+                with pytest.raises(QueryError, match="Can't filter, sort or calculate on the whole properties column"):
+                    self._print_select(select, use_new_events_schema=True)
 
     @parameterized.expand(
         [

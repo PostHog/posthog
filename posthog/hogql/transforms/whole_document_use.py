@@ -9,6 +9,8 @@ from posthog.hogql.functions.clickhouse.json import JSON_KEY_PATH_FUNCTIONS, JSO
 from posthog.hogql.transforms.grouped_clauses import reads_events_json_document
 from posthog.hogql.visitor import TraversingVisitor
 
+from posthog.clickhouse.query_tagging import AccessMethod, Feature, Product, get_query_tags
+
 if TYPE_CHECKING:
     from posthog.hogql.context import HogQLContext
 
@@ -16,6 +18,32 @@ WHOLE_DOCUMENT_USE_ERROR = (
     "Can't filter, sort or calculate on the whole properties column. "
     "Select it as a column, or use the properties you need, like properties.$current_url."
 )
+
+_UNATTENDED_FEATURES = frozenset({Feature.ALERTING, Feature.CACHE_WARMUP, Feature.DATA_MODELING})
+# A subscription delivers a rendered export. A data export stays rejected, because a script can request one.
+_RENDERED_EXPORT_FORMATS = frozenset({"image/png", "application/pdf"})
+
+
+def may_calculate_on_whole_document() -> bool:
+    """Says whether the query being compiled may calculate on a whole JSON document of the events table.
+
+    The rejection is the default, so a new way to send a query is rejected until it is listed here. A query is
+    exempt when a person runs it in the app or through a shared link, or when it belongs to a saved item that runs
+    unattended. A person runs a query a few times and sees its result, and an unattended saved item would stop
+    working with nobody there to read the error. A query signed in with an API key or an OAuth token, or sent by
+    PostHog AI, gets the error back and can be rewritten, so it stays rejected.
+    """
+    tags = get_query_tags()
+    if tags.access_method not in (None, AccessMethod.SHARING_TOKEN) or tags.product == Product.MAX_AI:
+        return False
+    # The request middleware sets route_id, and the task that runs a request's query on a worker inherits the
+    # request's tags, so a query of a web request carries it in both places.
+    return (
+        tags.route_id is not None
+        or tags.feature in _UNATTENDED_FEATURES
+        or tags.export_format in _RENDERED_EXPORT_FORMATS
+    )
+
 
 # The nodes that hand the value of a child on unchanged, so a document below one is still only being returned.
 _PASSES_VALUE_ON = (ast.Alias, ast.Tuple, ast.Field, ast.SelectQuery, ast.SelectSetQuery, ast.CTE, ast.JoinExpr)

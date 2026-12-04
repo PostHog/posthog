@@ -53,7 +53,7 @@ from posthog.hogql.transforms.type_aware_simplification import (
     simplify_argmax_over_non_nullable,
     simplify_redundant_type_operations,
 )
-from posthog.hogql.transforms.whole_document_use import raise_on_whole_document_use
+from posthog.hogql.transforms.whole_document_use import may_calculate_on_whole_document, raise_on_whole_document_use
 from posthog.hogql.visitor import clone_expr
 from posthog.hogql.workload import WorkloadCollector
 
@@ -292,7 +292,7 @@ def prepare_ast_for_printing(
         else:
             node = resolve(node)
 
-    if dialect == "clickhouse" and context.uses_new_events_schema():
+    if dialect == "clickhouse" and context.uses_new_events_schema() and not may_calculate_on_whole_document():
         raise_on_whole_document_use(node, context)
 
     # Project constant-key JSONExtractString on argMax lazy tables (groups/persons) into the

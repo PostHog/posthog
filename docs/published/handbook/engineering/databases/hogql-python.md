@@ -362,6 +362,10 @@ On the native table a query can only return the whole document: as a column, und
 HogQL rejects every calculation on it there, because the document would be rebuilt for every row that the calculation reads: a filter, a sort key, DISTINCT, an aggregate, or a function such as `toString(properties)`, a JSON function with no key and a JSON function with a key computed per row.
 The check follows the document through aliases, tuples and subqueries.
 A calculation in the select around a subquery that returns the document is rejected as well, and so is a column number in ORDER BY that points at the document.
+The rejection is the default, and `may_calculate_on_whole_document` lists the queries that are exempt.
+A query that a person runs in the app or through a shared link is exempt, because a person runs it a few times and sees the result.
+A saved item that runs unattended is exempt, because it would stop working with nobody there to read the error: an alert check, a dashboard cache refresh, a view build and a rendered export for a subscription.
+A query signed in with an API key or an OAuth token, an endpoint call and a PostHog AI query are rejected, and so is a query that a test compiles directly, which keeps PostHog's own queries checked in CI.
 Grouping keys and expressions evaluated after grouping use the general property reader so conversions reference the same expression as GROUP BY.
 This includes window inputs, HAVING, ORDER BY and LIMIT BY; ordinary aggregate inputs and row-level predicates retain direct-path optimizations.
 A JSON function with a constant first key reads the stored value after grouping, as it does before grouping, when its result depends on the stored type or on the content of an object or array.

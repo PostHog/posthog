@@ -62,6 +62,7 @@ from posthog.event_usage import EventSource
 from posthog.exceptions import APIQueriesBudgetExceeded, ClickHouseQueryTimeOut, ClickHouseUDFTimeOut
 from posthog.llm.completions import OpenAICompletion
 from posthog.models import OrganizationMembership, PersonalAPIKey
+from posthog.models.instance_setting import override_instance_config
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.utils import UUIDT, generate_random_token_personal, hash_key_value
 from posthog.query_scan.findings import FindingCause, build_warning
@@ -1183,6 +1184,25 @@ class TestQuery(ClickhouseTestMixin, APIBaseTest):
                     ["sign out", "4", "test_val3"],
                 ],
             )
+
+    @parameterized.expand([("session", False), ("personal_api_key", True)])
+    def test_new_events_table_rejects_a_whole_properties_calculation_from_an_api_key_only(self, _name, api_key):
+        headers = (
+            {"Authorization": f"Bearer {self.create_personal_api_key_with_scopes(['query:read'])}"} if api_key else {}
+        )
+        with override_instance_config("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA", True):
+            response = self.client.post(
+                f"/api/environments/{self.team.id}/query/",
+                {"query": {"kind": "HogQLQuery", "query": "SELECT toString(properties) FROM events LIMIT 1"}},
+                format="json",
+                headers=headers,
+            )
+
+        if api_key:
+            assert response.status_code == 400, response.content
+            assert "whole properties column" in response.json()["detail"]
+        else:
+            assert response.status_code == 200, response.content
 
     @snapshot_clickhouse_queries
     def test_full_hogql_query_async(self):
