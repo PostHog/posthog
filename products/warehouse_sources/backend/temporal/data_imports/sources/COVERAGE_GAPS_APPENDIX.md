@@ -7296,10 +7296,10 @@ Note: PostHog exposes only employees (POST /v1/people/search) and tasks (GET /v1
 
 Re-audited 2026-11-19 against: <https://apidocs.hibob.com/reference/llms.txt>
 
-- [ ] `Job openings (POST /hiring/job-openings/search)` — Open and closed roles that the applications we sync point to, for recruiting funnel analysis by role (high)
-- [ ] `Work history (GET /bulk/people/work)` — Title, department, site and manager history per employee, next to the lifecycle and employment history already synced (high)
-- [ ] `Interviews (POST /hiring/interviews/search)` — Interview stages and outcomes per application, for time-in-stage and interviewer load (medium)
-- [ ] `Offers (POST /hiring/offers/search)` — Offers made per application, for offer and acceptance rates (medium)
+- [x] `Job openings (POST /hiring/job-openings/search)` — Open and closed roles that the applications we sync point to, for recruiting funnel analysis by role (high). Added as `job_openings`, archived openings included, full refresh.
+- [x] `Work history (GET /bulk/people/work)` — Title, department, site and manager history per employee, next to the lifecycle and employment history already synced (high). Added as `employee_work`, full refresh like the other bulk history tables.
+- [x] `Interviews (POST /hiring/interviews/search)` — Interview stages and outcomes per application, for time-in-stage and interviewer load (medium). Added as `interviews`, full refresh.
+- [x] `Offers (POST /hiring/offers/search)` — Offers made per application, for offer and acceptance rates (medium). Added as `offers`, full refresh.
 - [ ] `Evaluations (POST /hiring/evaluations/search)` — Candidate scorecard evaluations tied to applications and interviews (medium)
 - [ ] `Goal cycles and goal types (POST /goals/goal-cycles/search; POST /goals/goal-types/search)` — Lookups that resolve the cycle and type ids on the goals we sync (medium)
 - [ ] `Employee field metadata (GET /company/people/fields)` — Field ids, names and types, to read the raw field ids returned on employee rows (medium)
