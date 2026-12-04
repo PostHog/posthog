@@ -4,27 +4,13 @@ import { urls } from 'scenes/urls'
 
 import { InsightShortId } from '~/types'
 
-import type { ProposedMetricApi } from '../generated/api.schemas'
-
-const SURFACE_LABELS: Record<string, string> = {
-    product_analytics: 'product analytics',
-    sql_editor: 'the SQL editor',
-    notebooks: 'notebooks',
-    canvas: 'canvases',
-    warehouse: 'the data warehouse',
-    today: 'the Today page',
-}
-
-const WRITTEN_SURFACES = new Set(['sql_editor', 'warehouse'])
-
-function usage(people: number, runs: number): string {
-    return `${pluralize(people, 'person', 'people')}, ${pluralize(runs, 'run')}`
-}
+import type { SuggestedMetricApi } from '../generated/api.schemas'
+import { surfaceSourceLabel, surfaceSourceUsage } from '../proposedSources'
 
 export function ProposedMetricSources({
     metric,
 }: {
-    metric: Pick<ProposedMetricApi, 'charts' | 'other_charts' | 'surfaces' | 'agents'>
+    metric: Pick<SuggestedMetricApi, 'charts' | 'other_charts' | 'surfaces' | 'agents'>
 }): JSX.Element {
     return (
         <ul className="m-0 flex list-none flex-col gap-1 py-1 pl-0 text-xs">
@@ -46,9 +32,8 @@ export function ProposedMetricSources({
             )}
             {metric.surfaces.map((surface) => (
                 <li key={surface.product}>
-                    {WRITTEN_SURFACES.has(surface.product) ? 'Written in ' : 'Viewed in '}
-                    {SURFACE_LABELS[surface.product] ?? 'the web app'}
-                    <span className="text-secondary"> ({usage(surface.people, surface.runs)})</span>
+                    {surfaceSourceLabel(surface)}
+                    <span className="text-secondary"> ({surfaceSourceUsage(surface)})</span>
                 </li>
             ))}
             {metric.agents && (

@@ -12,6 +12,7 @@ from google.oauth2.credentials import Credentials as OAuthCredentials
 
 from posthog.integrations import IntegrationNotFound
 
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import error_message_matches
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.testing import (
     RecordedRequest,
     ScriptedResponse,
@@ -26,6 +27,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.google_sea
 from products.warehouse_sources.backend.temporal.data_imports.sources.google_search_console.google_search_console import (
     FRESHNESS_LAG_DAYS,
     QUOTA_MAX_RETRIES,
+    GoogleSearchConsoleNetworkError,
     GoogleSearchConsoleQuotaExceededError,
     GoogleSearchConsoleResumeConfig,
     GoogleSearchConsoleServerError,
@@ -537,66 +539,69 @@ def test_query_permission_error_is_not_retried(monkeypatch):
     assert session.post.call_count == 1
 
 
-def test_query_server_error_bubbles_http_error_after_max_retries(monkeypatch):
+def test_query_server_error_marks_retryable_after_max_retries(monkeypatch):
     monkeypatch.setattr(gsc.time, "sleep", lambda _s: None)
     monkeypatch.setattr(gsc, "_throttle", lambda _site: None)
 
     session = mock.MagicMock()
     session.post.return_value = _fake_response(500)
 
-    # A persistent 5xx exhausts the inline budget and surfaces the real HTTPError (retryable
-    # at the activity level), not the quota error.
-    with pytest.raises(requests.HTTPError):
+    # A persistent 5xx exhausts the inline budget. A bare HTTPError here used to reach
+    # get_non_retryable_errors/error tracking unmarked and get reported as a bug even though
+    # Temporal retries it anyway — raising the same marked error list_sites/list_sitemaps use
+    # keeps it classified as a self-recovering retry instead of noise.
+    with pytest.raises(GoogleSearchConsoleServerError, match=r"\(retryable\)"):
         _query_search_analytics(session, "sc-domain:example.com", "2026-04-15", "2026-04-15", ["date"], 0)
 
     assert session.post.call_count == QUOTA_MAX_RETRIES + 1
 
 
-def test_query_connection_error_bubbles_after_max_retries(monkeypatch):
-    monkeypatch.setattr(gsc.time, "sleep", lambda _s: None)
-    monkeypatch.setattr(gsc, "_throttle", lambda _site: None)
-
-    session = mock.MagicMock()
-    session.post.side_effect = requests.ConnectionError("Connection aborted.")
-
-    # A persistent connection reset exhausts the inline budget and surfaces the real
-    # ConnectionError (retryable at the activity level).
-    with pytest.raises(requests.ConnectionError):
-        _query_search_analytics(session, "sc-domain:example.com", "2026-04-15", "2026-04-15", ["date"], 0)
-
-    assert session.post.call_count == QUOTA_MAX_RETRIES + 1
-
-
-def test_query_read_timeout_bubbles_after_max_retries(monkeypatch):
-    monkeypatch.setattr(gsc.time, "sleep", lambda _s: None)
-    monkeypatch.setattr(gsc, "_throttle", lambda _site: None)
-
-    session = mock.MagicMock()
-    session.post.side_effect = requests.ReadTimeout("Read timed out.")
-
-    # A persistent read timeout exhausts the inline budget and surfaces the real
-    # ReadTimeout (retryable at the activity level).
-    with pytest.raises(requests.ReadTimeout):
-        _query_search_analytics(session, "sc-domain:example.com", "2026-04-15", "2026-04-15", ["date"], 0)
-
-    assert session.post.call_count == QUOTA_MAX_RETRIES + 1
-
-
-def test_query_truncated_body_bubbles_after_max_retries(monkeypatch):
-    monkeypatch.setattr(gsc.time, "sleep", lambda _s: None)
-    monkeypatch.setattr(gsc, "_throttle", lambda _site: None)
-
+def _truncated_body_session() -> mock.MagicMock:
     truncated = _fake_response(200)
     truncated.json.side_effect = requests.exceptions.ChunkedEncodingError("Connection broken: IncompleteRead(...)")
     session = mock.MagicMock()
     session.post.return_value = truncated
+    return session
 
-    # A persistently truncated response body (chunked transfer cut off mid-read) exhausts the
-    # inline budget and surfaces the real ChunkedEncodingError (retryable at the activity level).
-    with pytest.raises(requests.exceptions.ChunkedEncodingError):
+
+def _raising_session(error: Exception) -> mock.MagicMock:
+    session = mock.MagicMock()
+    session.post.side_effect = error
+    return session
+
+
+@pytest.mark.parametrize(
+    "make_session, cause_type",
+    [
+        (lambda: _raising_session(requests.ConnectionError("Connection aborted.")), requests.ConnectionError),
+        (lambda: _raising_session(requests.ReadTimeout("Read timed out.")), requests.ReadTimeout),
+        (_truncated_body_session, requests.exceptions.ChunkedEncodingError),
+        (lambda: _raising_session(TransportError("Cannot connect to proxy.")), TransportError),
+        (lambda: _raising_session(RefreshError(_HTML_502_BODY)), RefreshError),
+    ],
+)
+def test_query_network_error_marks_retryable_after_max_retries(monkeypatch, make_session, cause_type):
+    monkeypatch.setattr(gsc.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(gsc, "_throttle", lambda _site: None)
+    session = make_session()
+
+    with pytest.raises(GoogleSearchConsoleNetworkError) as exc_info:
         _query_search_analytics(session, "sc-domain:example.com", "2026-04-15", "2026-04-15", ["date"], 0)
 
     assert session.post.call_count == QUOTA_MAX_RETRIES + 1
+    assert isinstance(exc_info.value.__cause__, cause_type)
+
+    source = GoogleSearchConsoleSource()
+    error_message = str(exc_info.value)
+    assert error_message_matches(error_message, source.get_retryable_errors())
+    assert not error_message_matches(error_message, source.get_non_retryable_errors().keys())
+    exhausted_messages = [
+        message
+        for pattern, message in source.get_retry_exhausted_errors().items()
+        if error_message_matches(error_message, [pattern])
+    ]
+    assert exhausted_messages and "timing out" in exhausted_messages[0]
+    assert "example.com" not in exhausted_messages[0]
 
 
 def test_query_retries_transient_token_refresh_error_then_succeeds(monkeypatch):
@@ -629,21 +634,6 @@ def test_query_permanent_token_refresh_error_bubbles_without_retry(monkeypatch):
         _query_search_analytics(session, "sc-domain:example.com", "2026-04-15", "2026-04-15", ["date"], 0)
 
     assert session.post.call_count == 1
-
-
-def test_query_token_refresh_transport_error_bubbles_after_max_retries(monkeypatch):
-    monkeypatch.setattr(gsc.time, "sleep", lambda _s: None)
-    monkeypatch.setattr(gsc, "_throttle", lambda _site: None)
-
-    session = mock.MagicMock()
-    session.post.side_effect = TransportError("Cannot connect to proxy.")
-
-    # A persistent token-refresh transport failure exhausts the inline budget and surfaces the
-    # real TransportError (retryable at the activity level).
-    with pytest.raises(TransportError):
-        _query_search_analytics(session, "sc-domain:example.com", "2026-04-15", "2026-04-15", ["date"], 0)
-
-    assert session.post.call_count == QUOTA_MAX_RETRIES + 1
 
 
 def test_throttle_spaces_requests_per_site(monkeypatch):
@@ -691,6 +681,10 @@ def test_throttle_spaces_requests_per_site(monkeypatch):
         ("'sc-domain:example.com", "sc-domain:example.com"),
         ('"https://example.com"', "https://example.com/"),
         ("\u2018sc-domain:example.com\u2019", "sc-domain:example.com"),
+        # Only the closing quote copied, or quotes after the prefix: a domain can't hold one.
+        ("sc-domain:example.com'", "sc-domain:example.com"),
+        ("sc-domain:example.com/\u2019", "sc-domain:example.com"),
+        ("sc-domain:'example.com'", "sc-domain:example.com"),
         # A quote inside a URL path is part of the property, not a wrapper.
         ("https://example.com/blog'", "https://example.com/blog'/"),
         # The full Search Console UI URL — the property lives in resource_id.
@@ -804,16 +798,26 @@ def test_property_listing_separates_quota_from_permission_denial(
 
 
 @pytest.mark.parametrize("resource_name", ["sites", "sitemaps"])
-def test_property_listing_marks_server_error_retryable(monkeypatch, resource_name):
-    # `list_sites`/`list_sitemaps` have no inline retry budget, so a bare Google-side 5xx used to
-    # reach `get_non_retryable_errors` as an unmarked HTTPError and get reported as an exception
-    # even though Temporal retries it anyway.
+@pytest.mark.parametrize(
+    "configure_session",
+    [
+        # A bare Google-side 5xx response used to reach `get_non_retryable_errors` as an
+        # unmarked HTTPError and get reported as an exception even though Temporal retries it anyway.
+        lambda session: setattr(session.get, "return_value", _fake_response(500)),
+        # `AuthorizedSession` refreshes the token before `session.get` returns anything, so a
+        # 502 from the token endpoint raised `RefreshError` here with no inline retry budget,
+        # same as the 5xx response case.
+        lambda session: setattr(session.get, "side_effect", RefreshError(_HTML_502_BODY)),
+    ],
+    ids=["5xx_response", "refresh_error_502"],
+)
+def test_property_listing_marks_server_error_retryable(monkeypatch, resource_name, configure_session):
     config = GoogleSearchConsoleSourceConfig(
         site_url="https://example.com/",
         google_search_console_integration_id=1,
     )
     session = mock.MagicMock()
-    session.get.return_value = _fake_response(500)
+    configure_session(session)
     monkeypatch.setattr(gsc, "google_search_console_session", lambda *a, **kw: session)
 
     response = google_search_console_source(

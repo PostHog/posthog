@@ -36,11 +36,24 @@ CODA_ENDPOINTS: dict[str, CodaEndpointConfig] = {
         name="page_analytics",
         primary_keys=["_doc_id", "page_id"],
     ),
+    # Pack analytics returns one item per pack; the pack id is nested under `pack`, lifted to `pack_id`.
+    "pack_analytics": CodaEndpointConfig(
+        name="pack_analytics",
+        primary_keys=["pack_id"],
+    ),
     "folders": CodaEndpointConfig(
         name="folders",
     ),
     "pages": CodaEndpointConfig(
         name="pages",
+        primary_keys=["_doc_id", "id"],
+    ),
+    "controls": CodaEndpointConfig(
+        name="controls",
+        primary_keys=["_doc_id", "id"],
+    ),
+    "formulas": CodaEndpointConfig(
+        name="formulas",
         primary_keys=["_doc_id", "id"],
     ),
     "permissions": CodaEndpointConfig(
@@ -56,6 +69,24 @@ CODA_ENDPOINTS: dict[str, CodaEndpointConfig] = {
     "workspace_role_activity": CodaEndpointConfig(
         name="workspace_role_activity",
         primary_keys=["_workspace_id", "month"],
+    ),
+    # Page content fans out docs → pages → content; content item ids are only unique within a page.
+    "page_content": CodaEndpointConfig(
+        name="page_content",
+        primary_keys=["_doc_id", "_page_id", "id"],
+    ),
+    # One row per formula of each Pack with analytics; formulas carry no id, only a name and a type.
+    "pack_formula_analytics": CodaEndpointConfig(
+        name="pack_formula_analytics",
+        primary_keys=["_pack_id", "formula_name", "formula_type"],
+    ),
+    # Categories carry no id; the name is the only field.
+    "categories": CodaEndpointConfig(
+        name="categories",
+        primary_keys=["name"],
+    ),
+    "packs": CodaEndpointConfig(
+        name="packs",
     ),
 }
 

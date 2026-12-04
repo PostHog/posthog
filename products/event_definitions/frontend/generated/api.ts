@@ -13,14 +13,19 @@ import type {
     BulkUpdateTagsUUIDResponseApi,
     EnterpriseEventDefinitionApi,
     EnterpriseEventDefinitionRequestApi,
+    EventDefinitionBulkUpdateHiddenRequestApi,
+    EventDefinitionBulkUpdateHiddenResponseApi,
     EventDefinitionBulkUpdateVerifiedRequestApi,
     EventDefinitionBulkUpdateVerifiedResponseApi,
     EventDefinitionRecordApi,
     EventDefinitionsByNameRetrieveParams,
+    EventDefinitionsGolangRetrieveParams,
     EventDefinitionsListParams,
     EventDefinitionsPrimaryPropertiesRetrieveParams,
+    EventDefinitionsRetrieveParams,
     EventDefinitionsTypescriptRetrieveParams,
     GeneratedDefinitionsApi,
+    GeneratedGolangDefinitionsApi,
     PaginatedEnterpriseEventDefinitionListApi,
     PatchedEnterpriseEventDefinitionApi,
     PrimaryPropertiesResponseApi,
@@ -90,16 +95,33 @@ export const eventDefinitionsCreate = async (
     })
 }
 
-export const getEventDefinitionsRetrieveUrl = (projectId: string, id: string) => {
-    return `/api/projects/${projectId}/event_definitions/${id}/`
+export const getEventDefinitionsRetrieveUrl = (
+    projectId: string,
+    id: string,
+    params?: EventDefinitionsRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/event_definitions/${id}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/event_definitions/${id}/`
 }
 
 export const eventDefinitionsRetrieve = async (
     projectId: string,
     id: string,
+    params?: EventDefinitionsRetrieveParams,
     options?: RequestInit
 ): Promise<EnterpriseEventDefinitionApi> => {
-    return apiMutator<EnterpriseEventDefinitionApi>(getEventDefinitionsRetrieveUrl(projectId, id), {
+    return apiMutator<EnterpriseEventDefinitionApi>(getEventDefinitionsRetrieveUrl(projectId, id, params), {
         ...options,
         method: 'GET',
     })
@@ -190,6 +212,35 @@ export const eventDefinitionsStopIngestingCreate = async (
     })
 }
 
+export const getEventDefinitionsBulkUpdateHiddenCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/event_definitions/bulk_update_hidden/`
+}
+
+/**
+ * Hide or unhide multiple event definitions in one request.
+ *
+ * Mirrors ``bulk_update_verified``: ``hidden`` lives in the definition's metadata, so this
+ * requires an enterprise license, scopes by project, skips events already in the target state,
+ * and logs a "changed" activity per event.
+ * Mirrors the single-object semantics: hiding unverifies the event (an event cannot be both
+ * hidden and verified); unhiding cancels a scheduled delete.
+ */
+export const eventDefinitionsBulkUpdateHiddenCreate = async (
+    projectId: string,
+    eventDefinitionBulkUpdateHiddenRequestApi: EventDefinitionBulkUpdateHiddenRequestApi,
+    options?: RequestInit
+): Promise<EventDefinitionBulkUpdateHiddenResponseApi> => {
+    return apiMutator<EventDefinitionBulkUpdateHiddenResponseApi>(
+        getEventDefinitionsBulkUpdateHiddenCreateUrl(projectId),
+        {
+            ...options,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...options?.headers },
+            body: JSON.stringify(eventDefinitionBulkUpdateHiddenRequestApi),
+        }
+    )
+}
+
 export const getEventDefinitionsBulkUpdateTagsCreateUrl = (projectId: string) => {
     return `/api/projects/${projectId}/event_definitions/bulk_update_tags/`
 }
@@ -224,13 +275,11 @@ export const getEventDefinitionsBulkUpdateVerifiedCreateUrl = (projectId: string
 /**
  * Mark multiple event definitions as verified or unverified in one request.
  *
- * In the same vein as ``bulk_update_tags``, but ``verified`` lives on the enterprise
- * ``EnterpriseEventDefinition`` extension rather than the base row, so this action:
+ * In the same vein as ``bulk_update_tags``, but ``verified`` lives in the definition's metadata
+ * rather than on the base row, so this action:
  * - requires an enterprise license;
  * - scopes by project (``team__project_id``) and relies on project membership — the same
  *   boundary the single-object update path uses — rather than object-level RBAC;
- * - lazily promotes ingestion-created base rows to ``EnterpriseEventDefinition`` (mirroring
- *   ``_get_event_definition``) before setting ``verified``;
  * - mirrors the single-object semantics: verifying stamps ``verified_by``/``verified_at`` and
  *   unhides the event (an event cannot be both hidden and verified); unverifying clears them;
  * - logs a "changed" activity per event so the History tab matches the single-object path.
@@ -286,15 +335,31 @@ export const eventDefinitionsByNameRetrieve = async (
     })
 }
 
-export const getEventDefinitionsGolangRetrieveUrl = (projectId: string) => {
-    return `/api/projects/${projectId}/event_definitions/golang/`
+export const getEventDefinitionsGolangRetrieveUrl = (
+    projectId: string,
+    params?: EventDefinitionsGolangRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/event_definitions/golang/?${stringifiedParams}`
+        : `/api/projects/${projectId}/event_definitions/golang/`
 }
 
 export const eventDefinitionsGolangRetrieve = async (
     projectId: string,
+    params?: EventDefinitionsGolangRetrieveParams,
     options?: RequestInit
-): Promise<GeneratedDefinitionsApi> => {
-    return apiMutator<GeneratedDefinitionsApi>(getEventDefinitionsGolangRetrieveUrl(projectId), {
+): Promise<GeneratedGolangDefinitionsApi> => {
+    return apiMutator<GeneratedGolangDefinitionsApi>(getEventDefinitionsGolangRetrieveUrl(projectId, params), {
         ...options,
         method: 'GET',
     })

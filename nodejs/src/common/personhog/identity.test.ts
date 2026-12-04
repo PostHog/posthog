@@ -1,11 +1,13 @@
-import { createClient, createRouterTransport } from '@connectrpc/connect'
+import { Code, ConnectError, createClient, createRouterTransport } from '@connectrpc/connect'
 
 import {
     GetDistinctIdsForPersonsRequest,
+    GetOrCreatePersonsByDistinctIdsRequest,
     GetPersonsByDistinctIdsRequest,
     MergePersonsRequest,
     PersonHogIdentity,
 } from '~/common/generated/personhog/personhog/identity/v1/identity_pb'
+import { PersonPropertiesSizeViolationError } from '~/common/persons/repositories/person-repository'
 
 import { DistinctIdKey, PersonhogIdentityOperations } from './identity'
 import { createIdentityClients } from './identity-clients'
@@ -22,6 +24,7 @@ describe('PersonhogIdentityOperations', () => {
     )
 
     function makeOps(handlers: {
+        getOrCreatePersonsByDistinctIds?: jest.Mock
         getPersonsByDistinctIds?: jest.Mock
         getDistinctIdsForPersons?: jest.Mock
         mergePersons?: jest.Mock
@@ -29,7 +32,8 @@ describe('PersonhogIdentityOperations', () => {
         const transport = createRouterTransport(({ service }) => {
             service(PersonHogIdentity, {
                 getOrCreatePersonByDistinctId: jest.fn(() => ({ person: undefined, created: false })),
-                getOrCreatePersonsByDistinctIds: jest.fn(() => ({ results: [] })),
+                getOrCreatePersonsByDistinctIds:
+                    handlers.getOrCreatePersonsByDistinctIds ?? jest.fn(() => ({ results: [] })),
                 getPersonsByDistinctIds: handlers.getPersonsByDistinctIds ?? jest.fn(() => ({ results: [] })),
                 getDistinctIdsForPersons:
                     handlers.getDistinctIdsForPersons ?? jest.fn(() => ({ personDistinctIds: [] })),
@@ -74,6 +78,35 @@ describe('PersonhogIdentityOperations', () => {
         expect(handler.mock.calls[0][0].creatorEventUuid).toBe('event-uuid')
         expect(result.results[0].settled).toBe(true)
         expect(result.survivor?.id).toBe('7')
+    })
+
+    it.each([
+        ["identity's own record, which has no property bytes, as a person without properties", '', undefined],
+        ['a document with no properties as a person with none', '{}', {}],
+    ])('decodes %s', async (_case, propertyBytes, expected) => {
+        const ops = makeOps({
+            mergePersons: jest.fn((req: MergePersonsRequest) => ({
+                opId: req.opId,
+                survivor: { id: 7n, uuid: 'survivor-uuid', properties: new TextEncoder().encode(propertyBytes) },
+                results: [],
+            })),
+        })
+
+        const { survivor } = await ops.mergePersons({
+            teamId: 1,
+            targetDistinctId: 'd1',
+            sources: [{ distinctId: 'anon-1', eventUuid: 'source-event-uuid' }],
+            eventSet: {},
+            eventSetOnce: {},
+            opId: 'op-id',
+            allowIdentifiedSources: false,
+            moveLimit: 0,
+            createdAtMs: 3_600_000,
+            creatorEventUuid: 'event-uuid',
+        })
+
+        expect(survivor).toMatchObject({ id: '7' })
+        expect((survivor as { properties?: unknown }).properties).toEqual(expected)
     })
 
     it('a merge call carries its own deadline instead of the transport default', async () => {
@@ -185,5 +218,48 @@ describe('PersonhogIdentityOperations', () => {
 
         expect(handler).toHaveBeenCalledTimes(2)
         expect(Object.keys(byPerson)).toHaveLength(251)
+    })
+
+    it('decodes each batch get-or-create entry: created, found, refused, oversized, uncoded, empty', async () => {
+        const person = {
+            id: 7n,
+            uuid: 'uuid-7',
+            teamId: 1n,
+            properties: new TextEncoder().encode('{"k":1}'),
+            createdAt: 3_600_000n,
+            version: 1n,
+            isIdentified: false,
+        }
+        const handler = jest.fn((_req: GetOrCreatePersonsByDistinctIdsRequest) => ({
+            results: [
+                { teamId: 1n, distinctId: 'created', person, created: true },
+                { teamId: 1n, distinctId: 'found', person, created: false },
+                { teamId: 1n, distinctId: 'refused', created: false, error: 'Aborted: concurrent identity operation' },
+                { teamId: 1n, distinctId: 'oversized', created: false, error: 'InvalidArgument: over the size limit' },
+                { teamId: 1n, distinctId: 'uncoded', created: false, error: 'connection reset' },
+                { teamId: 1n, distinctId: 'empty', created: false },
+            ],
+        }))
+        const ops = makeOps({ getOrCreatePersonsByDistinctIds: handler })
+
+        const entries = ['created', 'found', 'refused', 'oversized', 'uncoded', 'empty'].map((distinctId) => ({
+            teamId: 1,
+            distinctId,
+            eventName: '$pageview',
+            createdAtMs: 0,
+        }))
+        const results = await ops.getOrCreatePersonsByDistinctIds(entries, 'tag')
+
+        expect(handler.mock.calls[0][0].entries.map((e) => e.distinctId)).toEqual(entries.map((e) => e.distinctId))
+        expect(results[0]).toMatchObject({
+            distinctId: 'created',
+            outcome: { created: true, person: { properties: { k: 1 } } },
+        })
+        expect(results[1]).toMatchObject({ distinctId: 'found', outcome: { created: false, person: { id: '7' } } })
+        expect(results[2].error).toBeInstanceOf(ConnectError)
+        expect((results[2].error as ConnectError).code).toBe(Code.Aborted)
+        expect(results[3].error).toBeInstanceOf(PersonPropertiesSizeViolationError)
+        expect(results[4].error).toMatchObject({ code: Code.Unknown, rawMessage: 'connection reset' })
+        expect(results[5].error?.message).toContain('returned no person for team 1 distinct_id empty')
     })
 })

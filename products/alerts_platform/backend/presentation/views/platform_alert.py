@@ -56,6 +56,7 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformAlertConfigurationView,
     PlatformAlertCreateRefused,
     PlatformAlertNotEditable,
+    PlatformAlertReader,
     SourceConfigSpec,
     SourceKind,
     UnknownPlatformAlertGroup,
@@ -64,6 +65,7 @@ from products.alerts_platform.backend.facade.enums import (
     PlatformAlertCheckStatus,
     PlatformAlertConfigurationRecurrenceUnit,
     PlatformAlertConfigurationSourceKind,
+    PlatformAlertKind,
     PlatformAlertOwner,
     PlatformAlertState,
 )
@@ -182,6 +184,12 @@ class PlatformAlertConfigurationSerializer(serializers.Serializer):
         read_only=True,
         help_text="Product whose data the alert evaluates.",
     )
+    alert_kind = serializers.ChoiceField(
+        choices=PlatformAlertKind.choices,
+        read_only=True,
+        help_text="How the alert's checks decide. threshold compares a value with a bound. appearance announces "
+        "each new, or returning, identity once, such as a new log pattern.",
+    )
     source_config = serializers.DictField(
         child=serializers.JSONField(),
         read_only=True,
@@ -214,6 +222,12 @@ class PlatformAlertConfigurationSerializer(serializers.Serializer):
     )
     cooldown_minutes = serializers.IntegerField(
         read_only=True, help_text="Minimum minutes between notifications for the same alert."
+    )
+    send_resolved = serializers.BooleanField(
+        read_only=True,
+        help_text="False stops the message destinations get when a firing ends. True sends the resolve messages "
+        "the source sends, and insight alerts send none. Incident destinations always get the resolve, so their "
+        "incidents close.",
     )
     schedule_restriction = ScheduleRestrictionField(
         read_only=True,
@@ -349,6 +363,19 @@ class PlatformAlertConfigurationListQuerySerializer(serializers.Serializer):
     )
 
 
+class PlatformAlertSourceKindFacetValueSerializer(serializers.Serializer):
+    value = serializers.ChoiceField(
+        choices=PlatformAlertConfigurationSourceKind.choices, help_text="The source kind, as `source_kind` takes it."
+    )
+    count = serializers.IntegerField(help_text="How many alerts are of this source kind.")
+
+
+class PlatformAlertFacetsSerializer(serializers.Serializer):
+    source_kinds = PlatformAlertSourceKindFacetValueSerializer(
+        many=True, help_text="Each source kind with at least one alert."
+    )
+
+
 # A configuration shows the source product's data (its filters and firing state), so a reader
 # also needs read access to that product. `alert:read` alone must not reveal it.
 SOURCE_KIND_RESOURCE: dict[str, APIScopeObject] = {
@@ -357,12 +384,9 @@ SOURCE_KIND_RESOURCE: dict[str, APIScopeObject] = {
     PlatformAlertConfigurationSourceKind.WAREHOUSE_DESTINATION.value: "external_data_source",
     PlatformAlertConfigurationSourceKind.METRICS.value: "metrics",
     PlatformAlertConfigurationSourceKind.TRACES.value: "tracing",
+    PlatformAlertConfigurationSourceKind.ERROR_TRACKING.value: "error_tracking",
+    PlatformAlertConfigurationSourceKind.INSIGHT.value: "insight",
 }
-
-# Kinds the read API does not serve. An insight copy shows its insight's bound and firing state,
-# and a reader can hold access to insights in general but not to that insight. This product
-# cannot check access to one insight, so the copies stay out of the API until it can.
-UNSERVED_SOURCE_KINDS: frozenset[str] = frozenset({PlatformAlertConfigurationSourceKind.INSIGHT.value})
 
 
 class PlatformAlertConfigurationEditSerializer(serializers.Serializer):
@@ -385,7 +409,7 @@ class PlatformAlertConfigurationEditSerializer(serializers.Serializer):
         min_value=1,
         max_value=MAX_SOURCE_EVALUATION_PERIODS,
         help_text="Number of recent checks considered when deciding to fire. Most source kinds allow up to 10; "
-        "metrics alerts allow up to 60.",
+        "metrics alerts allow up to 1441.",
     )
     datapoints_to_alarm = serializers.IntegerField(
         min_value=1,
@@ -399,6 +423,12 @@ class PlatformAlertConfigurationEditSerializer(serializers.Serializer):
         help_text="Minimum minutes between notifications for the same alert.",
     )
     # Optional, so a full update that leaves them out keeps what is stored.
+    send_resolved = serializers.BooleanField(
+        required=False,
+        help_text="False stops the message destinations get when a firing ends. True sends the resolve messages "
+        "the source sends, and insight alerts send none. Incident destinations always get the resolve, so their "
+        "incidents close.",
+    )
     labels = serializers.DictField(
         child=serializers.CharField(),
         required=False,
@@ -427,7 +457,7 @@ def _typed_edit_serializer(
         )
     }
     native = spec.native
-    if native is not None and native.check_intervals and source.value not in UNSERVED_SOURCE_KINDS:
+    if native is not None and native.check_intervals and not spec.read_only:
         allowed = ", ".join(str(minutes) for minutes in sorted(native.check_intervals))
         fields["check_interval_minutes"] = serializers.IntegerField(
             min_value=1,
@@ -462,6 +492,7 @@ CREATE_DEFAULTS: dict[str, tuple[Any, str]] = {
     "evaluation_periods": (1, "Defaults to 1."),
     "datapoints_to_alarm": (1, "Defaults to 1."),
     "cooldown_minutes": (0, "Defaults to 0."),
+    "send_resolved": (True, "Defaults to true."),
 }
 
 
@@ -495,12 +526,13 @@ def _typed_create_serializer(
 @cache
 def create_serializers() -> dict[str, type[PlatformAlertConfigurationEditSerializer]]:
     """One create serializer per kind the API can create."""
-    creatable = {source.value for source, spec in editable_source_configs().items() if spec.creatable}
+    creatable = {
+        source.value for source, spec in editable_source_configs().items() if spec.creatable and not spec.read_only
+    }
     return {
         source_kind: _typed_create_serializer(serializer)
         for source_kind, serializer in edit_serializers().items()
-        # An unserved kind's alerts are created through its source's own API, which checks access to them.
-        if source_kind in creatable and source_kind not in UNSERVED_SOURCE_KINDS
+        if source_kind in creatable
     }
 
 
@@ -558,13 +590,15 @@ class PlatformAlertEventKind(models.TextChoices):
     UNSNOOZE = "unsnooze", "Unsnooze"
     RESET = "reset", "Reset"
     CONFIG_CHANGE = "config_change", "Config change"
+    HANDBACK = "handback", "Handback"
 
 
 class PlatformAlertEventSerializer(serializers.Serializer):
     occurred_at = serializers.DateTimeField(help_text="When it happened.")
     kind = serializers.ChoiceField(
         choices=PlatformAlertEventKind.choices,
-        help_text="check for a check that moved the alert's state or failed, else the change a person made.",
+        help_text="check for a check that moved the alert's state or failed, handback for a logs alert an operator "
+        "handed back to the logs stack, else the change a person made.",
     )
     previous_state = serializers.ChoiceField(
         choices=PlatformAlertState.choices, help_text="The alert's state before it."
@@ -636,7 +670,8 @@ class PlatformAlertsFlagPermission(BasePermission):
     """Lets a caller in when the flag of at least one source kind is on. Each action then serves only
     the kinds whose flag is on."""
 
-    message = f"This action requires feature flag {PLATFORM_ALERTS_FLAG!r} to be enabled for your organization."
+    # Each source kind has its own flag, so the message names none of them.
+    message = "Alerts are not available for this project yet."
     code = FEATURE_FLAG_REQUIRED_ERROR_CODE
 
     def has_permission(self, request: Request, view: APIView) -> bool:
@@ -646,7 +681,7 @@ class PlatformAlertsFlagPermission(BasePermission):
 
 class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     scope_object = "alert"
-    scope_object_read_actions = ["list", "retrieve", "destinations", "events"]
+    scope_object_read_actions = ["list", "retrieve", "destinations", "events", "facets"]
     scope_object_write_actions = [
         "create",
         "update",
@@ -720,11 +755,17 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
     def _source_kinds_with(
         self, access_level: Literal["viewer", "editor"], scope_action: Literal["read", "write"]
     ) -> list[str]:
+        # The `object_access` hook of a kind gates each read of its alerts. The source's own alert API needs no
+        # access to the whole resource and no scope beyond `alert:read`, which this viewset already requires.
+        gated_per_object = {kind.value for kind, spec in editable_source_configs().items() if spec.object_access}
         return [
             source_kind
             for source_kind, resource in SOURCE_KIND_RESOURCE.items()
             if source_kind in self.open_source_kinds
-            and resource_permitted(self.request, self.user_access_control, resource, access_level, scope_action)
+            and (
+                (scope_action == "read" and source_kind in gated_per_object)
+                or resource_permitted(self.request, self.user_access_control, resource, access_level, scope_action)
+            )
         ]
 
     def _readable_source_kinds(self) -> list[str]:
@@ -734,9 +775,19 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
     def _writable_source_kinds(self) -> list[str]:
         return self._source_kinds_with("editor", "write")
 
+    @cached_property
+    def _reader(self) -> PlatformAlertReader:
+        scopes = get_authenticator_scopes(getattr(self.request, "successful_authenticator", None))
+        return PlatformAlertReader(
+            user_id=cast(User, self.request.user).id, key_scopes=None if scopes is None else frozenset(scopes)
+        )
+
     def _readable_configuration(self, team_id: int, configuration_id: UUID) -> PlatformAlertConfigurationView:
         current = platform_api.get_configuration(
-            team_id=team_id, source_kinds=self._readable_source_kinds(), configuration_id=configuration_id
+            team_id=team_id,
+            source_kinds=self._readable_source_kinds(),
+            configuration_id=configuration_id,
+            reader=self._reader,
         )
         if current is None:
             raise NotFound()
@@ -746,6 +797,9 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         self, team_id: int, configuration_id: UUID, verb: str
     ) -> PlatformAlertConfigurationView:
         current = self._readable_configuration(team_id, configuration_id)
+        spec = editable_source_configs().get(SourceKind(current.source_kind))
+        if spec is not None and spec.read_only:
+            raise Conflict(f"This alert is managed by the {current.source_kind} product. Change it there.")
         if current.source_kind not in self._writable_source_kinds:
             raise PermissionDenied(f"You cannot {verb} {current.source_kind} alerts.")
         return current
@@ -758,6 +812,9 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         # never fixes a body for an alert it can never write.
         if current.owner != PlatformAlertOwner.PLATFORM:
             raise Conflict(f"This alert is managed by the {current.source_kind} product. Edit it there.")
+        # The edit schemas are a source's threshold settings, which an appearance alert does not have.
+        if current.alert_kind != PlatformAlertKind.THRESHOLD:
+            raise Conflict(f"{current.alert_kind} alerts cannot be edited through this API.")
         edit_serializer = edit_serializers().get(current.source_kind)
         if edit_serializer is None:
             raise Conflict(f"{current.source_kind} alerts cannot be edited through this API.")
@@ -1306,6 +1363,7 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
             offset=paginator.get_offset(request),
             legacy_configuration_id=query.validated_data.get("legacy_configuration_id"),
             created_by_uuid=query.validated_data.get("created_by"),
+            reader=self._reader,
         )
         paginator.set_count(page.total)
         configurations = self.paginate_queryset(page.configurations) or []
@@ -1313,6 +1371,19 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         return self.get_paginated_response(
             PlatformAlertConfigurationSerializer(configurations, many=True, context={"extras": extras}).data
         )
+
+    @extend_schema(
+        summary="Count alerts for each filter value",
+        description="How many alerts are of each source kind, as `source_kind` filters on it. "
+        "The counts cover every alert the caller can read, and no filter narrows them.",
+        responses={200: PlatformAlertFacetsSerializer},
+    )
+    @action(detail=False, methods=["get"], url_path="facets", pagination_class=None)
+    def facets(self, request: Request, **kwargs) -> Response:
+        facets = platform_api.configuration_facets(
+            team_id=self._canonical_team_id(), source_kinds=self._readable_source_kinds(), reader=self._reader
+        )
+        return Response(PlatformAlertFacetsSerializer(facets).data)
 
     @extend_schema(
         summary="Get an alert",
@@ -1325,11 +1396,7 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
     def retrieve(self, request: Request, pk: str, **kwargs) -> Response:
         # The route accepts any non-slash value, and an unparseable one reaching the UUID filter
         # raises rather than missing, which would answer a bad id with a 500.
-        configuration = platform_api.get_configuration(
-            team_id=self._canonical_team_id(),
-            source_kinds=self._readable_source_kinds(),
-            configuration_id=serializers.UUIDField().run_validation(pk),
+        configuration = self._readable_configuration(
+            self._canonical_team_id(), serializers.UUIDField().run_validation(pk)
         )
-        if configuration is None:
-            raise NotFound()
         return Response(self._serialized(configuration))

@@ -75,7 +75,7 @@ Replay vision runs only on PostHog Cloud and in local development. A scan needs 
 - `backend/embeddings.py` — the embedding identity shared by the write and search sides.
 - `backend/search.py` + `backend/search_rerank.py` — observation search: embedding rank, access-scoped hydration, and the decision-model rerank of the head.
 - `backend/impact.py` — affected sessions and users per scanner, exportable as a static cohort.
-- `backend/watch_themes.py`: example searches for the Search tab's empty state.
+- `backend/highlight_themes.py`: example searches for the Search tab's empty state.
   The embedding consumer clusters each scanner's issue observations into themes.
   A small model names a theme when it reaches 5 members and again each time it doubles, and the Search tab shows the largest active themes.
 - `backend/tags.py` — tag slug normalization for classifiers.
@@ -84,6 +84,19 @@ Replay vision runs only on PostHog Cloud and in local development. A scan needs 
 - `backend/facade/` — the cross-product entry point (session observations, formatted for Max reports).
 - `backend/admin.py` — Django admin registrations.
 - `frontend/` — kea-first scenes and logics for the scanner management UI; `frontend/generated/` carries the generated API types.
+
+## Credit limit and free credits
+
+Billing is the only source of an organization's credit limit and free credits.
+It syncs both into `organization.usage["replay_vision_credits"]` as `limit` and `free_tier_units`, and Replay Vision reads them from there.
+
+Until billing has synced both, the organization has no credits:
+nothing scans, sweeps skip their tick without turning scanners off or skipping sessions, and the API answers 503 `billing_sync_pending`.
+The first read for such an organization asks billing to sync it, at most once every ten minutes, so it usually unblocks within seconds.
+
+Instances with no billing service (local dev, self-hosted) set `REPLAY_VISION_MONTHLY_CREDIT_QUOTA` instead.
+An organization billing never synced then gets that many credits per period, all of them free.
+`.env.development` sets it for local dev; cloud leaves it unset.
 
 ## Per-org credit limit override
 

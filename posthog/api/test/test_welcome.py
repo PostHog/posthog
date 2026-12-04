@@ -1,4 +1,5 @@
 from posthog.test.base import APIBaseTest
+from unittest.mock import patch
 
 from django.core.cache import cache
 from django.utils import timezone
@@ -6,11 +7,13 @@ from django.utils import timezone
 from parameterized import parameterized
 from rest_framework import status
 
-from posthog.models import Organization, User
+from posthog.constants import AvailableFeature
+from posthog.models import Organization, Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import OrganizationMembership
 from posthog.models.organization_invite import OrganizationInvite
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.dashboards.backend.models.dashboard import Dashboard
 
 
@@ -88,10 +91,6 @@ class TestWelcomeEndpoint(APIBaseTest):
         self.assertNotIn(self.user.email, emails)
 
     def test_team_members_respect_member_list_visibility(self):
-        from posthog.constants import AvailableFeature
-
-        from products.access_control.backend.models.access_control import AccessControl
-
         project_mate = User.objects.create_and_join(self.organization, "mate@example.com", None, "Mate")
         User.objects.create_and_join(self.organization, "hidden@example.com", None, "Hidden")
         # Private project: default "none" with explicit grants for the requester and one project mate
@@ -155,7 +154,42 @@ class TestWelcomeEndpoint(APIBaseTest):
         self.assertEqual(len(data["recent_activity"]), 1)
         self.assertEqual(data["recent_activity"][0]["entity_name"], "My insight")
 
+    def test_recent_activity_keeps_only_dashboards_the_viewer_can_open(self):
+        visible = Dashboard.objects.create(team=self.team, name="Visible")
+        blocked = Dashboard.objects.create(team=self.team, name="Blocked")
+        AccessControl.objects.create(
+            team=self.team, resource="dashboard", resource_id=str(blocked.id), access_level="none"
+        )
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        rows = [
+            (str(visible.id), {"name": "Visible"}),
+            (str(blocked.id), {"name": "Blocked"}),
+            ("b-1", {"name": "Board", "type": "dashboard_v2"}),
+        ]
+        for item_id, detail in rows:
+            ActivityLog.objects.create(
+                team_id=self.team.id,
+                organization_id=self.organization.id,
+                scope="Dashboard",
+                activity="updated",
+                item_id=item_id,
+                detail=detail,
+                user=self.user,
+                is_system=False,
+                was_impersonated=False,
+            )
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        response = self.client.get("/api/organizations/@current/welcome/current/")
+        activity = response.json()["recent_activity"]
+        self.assertEqual([a["entity_name"] for a in activity], ["Visible"])
+        self.assertNotIn("_dashboard", activity[0])
+
     def test_recent_activity_insight_url_uses_short_id(self):
+        dashboard = Dashboard.objects.create(team=self.team, name="My dashboard")
         ActivityLog.objects.create(
             team_id=self.team.id,
             organization_id=self.organization.id,
@@ -183,7 +217,7 @@ class TestWelcomeEndpoint(APIBaseTest):
             organization_id=self.organization.id,
             scope="Dashboard",
             activity="created",
-            item_id="42",
+            item_id=str(dashboard.id),
             detail={"name": "My dashboard"},
             user=self.user,
             is_system=False,
@@ -194,7 +228,7 @@ class TestWelcomeEndpoint(APIBaseTest):
         urls_by_name = {item["entity_name"]: item["entity_url"] for item in data["recent_activity"]}
         self.assertEqual(urls_by_name["My insight"], f"/project/{self.team.id}/insights/AaVQ8Ijw")
         self.assertIsNone(urls_by_name["Legacy insight"])
-        self.assertEqual(urls_by_name["My dashboard"], f"/project/{self.team.id}/dashboard/42")
+        self.assertEqual(urls_by_name["My dashboard"], f"/project/{self.team.id}/dashboard/{dashboard.id}")
 
     def test_recent_activity_truncates_long_entity_names(self):
         ActivityLog.objects.create(
@@ -212,13 +246,25 @@ class TestWelcomeEndpoint(APIBaseTest):
         data = response.json()
         self.assertEqual(len(data["recent_activity"][0]["entity_name"]), 200)
 
-    def test_recent_activity_excludes_foreign_team_rows(self):
+    @parameterized.expand([("foreign_team",), ("private_project",)])
+    def test_recent_activity_excludes_foreign_team_rows(self, source: str):
         """Rows from teams the user can't access (or teams outside this org) must not leak."""
-        # Use a team id that doesn't belong to this org — we don't need a real Team row, the endpoint
-        # only filters by team_id membership in the current org's team set.
-        foreign_team_id = 9_999_999
+        if source == "private_project":
+            private_team = Team.objects.create(organization=self.organization, name="Private")
+            AccessControl.objects.create(
+                team=private_team, resource="project", resource_id=str(private_team.id), access_level="none"
+            )
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save()
+            team_id = private_team.id
+        else:
+            # Use a team id that doesn't belong to this org — we don't need a real Team row, the endpoint
+            # only filters by team_id membership in the current org's team set.
+            team_id = 9_999_999
         ActivityLog.objects.create(
-            team_id=foreign_team_id,
+            team_id=team_id,
             scope="Insight",
             activity="created",
             item_id="42",
@@ -240,6 +286,48 @@ class TestWelcomeEndpoint(APIBaseTest):
         data = response.json()
         self.assertEqual(len(data["popular_dashboards"]), 1)
         self.assertEqual(data["popular_dashboards"][0]["name"], "Top dashboard")
+
+    def test_popular_dashboards_hide_a_blocked_dashboard_after_an_admin_fills_the_cache(self):
+        dashboard = Dashboard.objects.create(team=self.team, name="Restricted", last_accessed_at=timezone.now())
+        AccessControl.objects.create(
+            team=self.team, resource="dashboard", resource_id=str(dashboard.id), access_level="none"
+        )
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        admin_view = self.client.get("/api/organizations/@current/welcome/current/").json()
+        self.assertEqual([d["name"] for d in admin_view["popular_dashboards"]], ["Restricted"])
+
+        member = User.objects.create_and_join(self.organization, "member@example.com", None, "Member")
+        self.client.force_login(member)
+        member_view = self.client.get("/api/organizations/@current/welcome/current/").json()
+        self.assertEqual(member_view["popular_dashboards"], [])
+
+    def test_recent_activity_drops_a_cached_dashboard_entry_without_its_reference(self):
+        with patch(
+            "posthog.api.welcome._get_recent_activity",
+            return_value=[
+                {
+                    "type": "Dashboard.updated",
+                    "actor_name": "A",
+                    "entity_name": "Old",
+                    "entity_url": None,
+                    "timestamp": "2026-12-01T00:00:00+00:00",
+                },
+                {
+                    "type": "Insight.updated",
+                    "actor_name": "A",
+                    "entity_name": "Kept",
+                    "entity_url": None,
+                    "timestamp": "2026-12-01T00:00:00+00:00",
+                },
+            ],
+        ):
+            response = self.client.get("/api/organizations/@current/welcome/current/")
+        self.assertEqual([a["entity_name"] for a in response.json()["recent_activity"]], ["Kept"])
 
     def test_products_in_use_from_ingested_events(self):
         self.team.ingested_event = True

@@ -7,6 +7,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from posthog.dataclasses import frozen
+
 from products.warehouse_sources.backend.facade.sources import github_split_schema_name
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
@@ -48,6 +50,16 @@ def redacted_record(record: dict[str, Any], unloggable_fields: tuple[str, ...]) 
     return {k: v for k, v in record.items() if k not in unloggable_fields}
 
 
+@frozen
+class PreviewRecordDisplay:
+    """HogQL expressions that identify a record to a person in the source filter preview."""
+
+    id: str
+    identifier: str
+    title: str
+    url: str
+
+
 class SignalSourceTableConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -68,6 +80,11 @@ class SignalSourceTableConfig(BaseModel):
     fields: tuple[str, ...]
     # Optional filter clause (interpreted by the fetcher — HogQL for data warehouse, ORM for Postgres sources)
     where_clause: str | None = None
+    # HogQL matching only the records the emitter turns into signals. Must agree with the emitter's skip
+    # rule. Only the filter preview reads it; emission relies on the emitter dropping those records.
+    emittable_where: str | None = None
+    # A source has a filter preview only when every table that emits its signals sets this.
+    preview_record: PreviewRecordDisplay | None = None
     # Optional ORDER BY expression (HogQL) for the fetcher's query, so the `max_records` limit keeps the
     # most important records instead of an arbitrary subset
     order_by: str | None = None
@@ -161,6 +178,23 @@ def is_signal_emission_registered(source_type: str, schema_name: str) -> bool:
     return _registry_key(source_type, schema_name) in _SIGNAL_TABLE_CONFIGS
 
 
+def signal_configs_for(source_product: str, source_type: str) -> list[SignalSourceTableConfig]:
+    return [
+        config
+        for config in _SIGNAL_TABLE_CONFIGS.values()
+        if (config.source_product, config.source_type) == (source_product, source_type)
+    ]
+
+
+def warehouse_source_types_for(source_product: str, source_type: str) -> set[str]:
+    """The warehouse source types whose schemas emit records for this signal source."""
+    return {
+        warehouse_source_type
+        for (warehouse_source_type, _), config in _SIGNAL_TABLE_CONFIGS.items()
+        if (config.source_product, config.source_type) == (source_product, source_type)
+    }
+
+
 def get_signal_source_identity(source_type: str, schema_name: str) -> tuple[str, str] | None:
     config = get_signal_config(source_type, schema_name)
     return (config.source_product, config.source_type) if config else None
@@ -172,6 +206,7 @@ def _register_all_emitters() -> None:
     from products.signals.backend.emission.ahrefs_site_audit_issues import AHREFS_SITE_AUDIT_ISSUES_CONFIG
     from products.signals.backend.emission.airbrake_groups import AIRBRAKE_CONFIG
     from products.signals.backend.emission.amazon_cloudwatch_alarm_history import AMAZON_CLOUDWATCH_ALARM_HISTORY_CONFIG
+    from products.signals.backend.emission.app_store_connect_customer_reviews import APP_STORE_CONNECT_CONFIG
     from products.signals.backend.emission.appfigures_reviews import APPFIGURES_CONFIG
     from products.signals.backend.emission.appfollow_reviews import APPFOLLOW_CONFIG
     from products.signals.backend.emission.appsignal_anomaly_incidents import APPSIGNAL_ANOMALY_CONFIG
@@ -296,6 +331,7 @@ def _register_all_emitters() -> None:
     )
     from products.signals.backend.emission.sentinelone_threats import SENTINELONE_CONFIG
     from products.signals.backend.emission.sentry_issues import SENTRY_CONFIG
+    from products.signals.backend.emission.sentry_user_feedback import SENTRY_FEEDBACK_CONFIG
     from products.signals.backend.emission.servicenow_incidents import SERVICENOW_CONFIG
     from products.signals.backend.emission.shortcut_stories import SHORTCUT_CONFIG
     from products.signals.backend.emission.sleekplan_posts import SLEEKPLAN_CONFIG
@@ -531,6 +567,10 @@ def _register_all_emitters() -> None:
     register_signal_source(ExternalDataSourceType.SENTINELONE, "threats", SENTINELONE_CONFIG)
     register_signal_source(ExternalDataSourceType.JFROGARTIFACTORY, "xray_violations", JFROG_XRAY_CONFIG)
     register_signal_source(ExternalDataSourceType.DYNATRACE, "security_problems", DYNATRACE_SECURITY_CONFIG)
+    # App reviews and error-report feedback. Sentry feedback is its own product so the Sentry
+    # issues toggle stays independent.
+    register_signal_source(ExternalDataSourceType.APPSTORECONNECT, "customer_reviews", APP_STORE_CONNECT_CONFIG)
+    register_signal_source(ExternalDataSourceType.SENTRY, "project_user_feedback", SENTRY_FEEDBACK_CONFIG)
 
 
 _register_all_emitters()

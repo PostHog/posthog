@@ -115,6 +115,7 @@ import {
 import { metricsLogic } from 'products/data_catalog/frontend/metricsLogic'
 import { openOverwriteMetricDialog } from 'products/data_catalog/frontend/openOverwriteMetricDialog'
 import { warehouseSavedQueriesRetrieve } from 'products/data_warehouse/frontend/generated/api'
+import type { DataWarehouseSavedQueryApi } from 'products/data_warehouse/frontend/generated/api.schemas'
 import { claimConnectionScope, releaseConnectionScope } from 'products/data_warehouse/frontend/shared/connectionScope'
 import { saveAsViewDisabledReason, viewEngine } from 'products/data_warehouse/frontend/shared/viewEngine'
 import { sqlEditorDraftStorage } from 'products/data_warehouse/frontend/sqlEditorDraftStorage'
@@ -124,6 +125,8 @@ import type { ExternalDataSourceConnectionOptionApi } from '../../../../../produ
 
 // Mirrors MANAGED_WAREHOUSE_SOURCE_PREFIX in products/warehouse_sources/backend/models/external_data_source.py.
 export const MANAGED_WAREHOUSE_SOURCE_PREFIX = 'managed_warehouse'
+import type { DataModelingSyncInterval } from '~/types'
+
 import {
     captureBIEditorQueryRun,
     captureBIEditorQuerySaved,
@@ -142,6 +145,7 @@ import type { DatabaseSchemaQueryResponse, Node } from '../../../queries/schema/
 import type { DataWarehouseSavedQueryFolder, UserType } from '../../../types'
 import { dataWarehouseViewsLogic } from '../saved_queries/dataWarehouseViewsLogic'
 import type { DataWarehouseSavedQuerySummary } from '../saved_queries/dataWarehouseViewsLogic'
+import type { DataWarehouseSavedQueryUpdate } from '../saved_queries/dataWarehouseViewsLogic'
 import { validateSavedQueryName } from '../saved_queries/savedQueryNameValidation'
 import { BreakingColumnChangeDeclinedError } from './BreakingColumnChangeDialog'
 import { draftsLogic } from './draftsLogic'
@@ -157,7 +161,7 @@ import {
     SaveTargetCycler,
 } from './SaveTargetCycler'
 import { SQLEditorMode, isEmbeddedSQLEditorMode } from './sqlEditorModes'
-import { SQLEditorPlaceholder, placeholderPreviewValues } from './sqlEditorPlaceholders'
+import { SQLEditorPlaceholder, SQLEditorPlaceholderValue, placeholderPreviewValues } from './sqlEditorPlaceholders'
 import {
     aiSuggestionOnAccept,
     aiSuggestionOnAcceptText,
@@ -176,6 +180,8 @@ export interface SqlEditorLogicProps {
     mode?: SQLEditorMode
     singleStatement?: boolean
     hideAgentHints?: boolean
+    captureQueryTelemetry?: boolean
+    allowRawSql?: boolean
     monaco?: Monaco | null
     editor?: editor.IStandaloneCodeEditor | null
 }
@@ -349,6 +355,8 @@ export interface DataWarehouseAccessControlModalProps {
     name: string
 }
 
+export type UnsavedChangesDiffEntryPoint = 'edited_tag' | 'discard_button'
+
 export interface SuggestionPayload {
     suggestedValue?: string
     originalValue?: string
@@ -356,7 +364,7 @@ export interface SuggestionPayload {
     rejectText?: string
     diffShowRunButton?: boolean
     readOnly?: boolean
-    source?: 'max_ai' | 'hogql_fixer' | 'query_history'
+    source?: 'max_ai' | 'hogql_fixer' | 'query_history' | 'unsaved_changes' | 'outdated_draft'
     onAccept: (
         shouldRunQuery: boolean,
         actions: sqlEditorLogicType['actions'],
@@ -382,6 +390,16 @@ export type UpdateViewPayload = Partial<DatabaseSchemaViewTable> & {
 
 type LegacyDataVisualizationNode = DataVisualizationNode & {
     connectionId?: string
+}
+
+function isDraftOutdated(
+    draft: { baseline_query?: string; edited_history_id?: string },
+    view: DataWarehouseSavedQuery
+): boolean {
+    if (draft.edited_history_id && view.latest_history_id) {
+        return draft.edited_history_id !== view.latest_history_id
+    }
+    return draft.baseline_query !== undefined && draft.baseline_query !== (view.query?.query ?? '')
 }
 
 function hasOwnProperty(object: Record<string, any>, key: string): boolean {
@@ -424,6 +442,12 @@ export function normalizeRawQuerySource(source: HogQLQuery): HogQLQuery {
     }
 }
 
+// Only editor state is dropped. Connection and engine fields stay, so a non-ClickHouse query fails to save.
+function metricDefinitionFromSource(source: HogQLQuery, query: string): Record<string, unknown> {
+    const { variables: _variables, filters: _filters, ...definition } = normalizeRawQuerySource({ ...source, query })
+    return definition
+}
+
 export function viewHasLineage(view: DataWarehouseSavedQuery): boolean {
     return viewEngine(view).capabilities.lineage.available
 }
@@ -450,12 +474,14 @@ function metricEditorSourceQuery(definition: Record<string, unknown> | null | un
     return hogQLEditorSourceQuery(definition as Partial<HogQLQuery>)
 }
 
-function sanitizeSourceQuery(sourceQuery: DataVisualizationNode): DataVisualizationNode {
+function sanitizeSourceQuery(sourceQuery: DataVisualizationNode, allowRawSql = true): DataVisualizationNode {
     const { connectionId: _ignoredConnectionId, ...sanitizedSourceQuery } = sourceQuery as LegacyDataVisualizationNode
 
     return {
         ...sanitizedSourceQuery,
-        source: normalizeRawQuerySource(sourceQuery.source),
+        source: normalizeRawQuerySource(
+            allowRawSql ? sourceQuery.source : { ...sourceQuery.source, sendRawQuery: undefined }
+        ),
     }
 }
 
@@ -717,13 +743,15 @@ export interface sqlEditorLogicValues {
     metricPrefill: MetricFormPrefill | null
     metricUpdating: boolean
     originalQueryInput: string | null | undefined
-    placeholderValues: Record<string, string> | null
+    placeholderValues: Record<string, SQLEditorPlaceholderValue> | null
     placeholders: SQLEditorPlaceholder[]
     queryInput: string | null
     queryModifiers: HogQLQueryModifiers | null
+    rawSqlAllowed: boolean
     rejectText: string
     saveAsMetricModal: SaveAsMetricModalState | null
     saveAsViewDisabledReason: string | null
+    savedQueryInput: string
     savingMetricAs: MetricSaveAction | null
     selectedConnectionId: string | undefined
     selectedConnectionSupportsHogQL: boolean
@@ -738,7 +766,7 @@ export interface sqlEditorLogicValues {
     sourceQuery: DataVisualizationNode
     splitQueryRanges: QueryRange[]
     suggestedQueryInput: string
-    suggestedSource: 'hogql_fixer' | 'max_ai' | 'query_history' | null
+    suggestedSource: 'hogql_fixer' | 'max_ai' | 'outdated_draft' | 'query_history' | 'unsaved_changes' | null
     suggestionPayload: SuggestionPayload | null
     upstream: {
         edges: DataModelingEdge[]
@@ -750,15 +778,16 @@ export interface sqlEditorLogicValues {
     upstreamViewMode: 'graph' | 'table'
     viewLoading: boolean
     viewQueryLoading: boolean
+    viewUpdateInProgress: boolean
 }
 
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface sqlEditorLogicActions {
     loadConnectionOptionsSuccess: (
-        connectionOptions: ExternalDataSourceConnectionOptionApi[],
+        connectionOptions: ExternalDataSourceConnectionOptionApi[] | null,
         payload?: any
     ) => {
-        connectionOptions: ExternalDataSourceConnectionOptionApi[]
+        connectionOptions: ExternalDataSourceConnectionOptionApi[] | null
         payload?: any
     } // connectionSelectorLogic
     maybeLoadConnectionOptions: () => {
@@ -805,13 +834,13 @@ export interface sqlEditorLogicActions {
     loadDataWarehouseSavedQueryFolders: () => any // dataWarehouseViewsLogic
     materializeDataWarehouseSavedQuery: (
         viewId: string,
-        syncFrequency?: import('~/types').DataModelingSyncInterval | undefined,
+        syncFrequency?: DataModelingSyncInterval | undefined,
         incremental?: DataWarehouseSavedQueryIncremental | null | undefined,
         createdViewName?: string | undefined
     ) => {
         createdViewName: string | undefined
         incremental: DataWarehouseSavedQueryIncremental | null | undefined
-        syncFrequency: import('~/types').DataModelingSyncInterval | undefined
+        syncFrequency: DataModelingSyncInterval | undefined
         viewId: string
     } // dataWarehouseViewsLogic
     runDataWarehouseSavedQuery: (
@@ -821,9 +850,7 @@ export interface sqlEditorLogicActions {
         fullRefresh: boolean | undefined
         viewId: string
     } // dataWarehouseViewsLogic
-    updateDataWarehouseSavedQuery: (
-        view: import('../saved_queries/dataWarehouseViewsLogic').DataWarehouseSavedQueryUpdate
-    ) => import('../saved_queries/dataWarehouseViewsLogic').DataWarehouseSavedQueryUpdate // dataWarehouseViewsLogic
+    updateDataWarehouseSavedQuery: (view: DataWarehouseSavedQueryUpdate) => DataWarehouseSavedQueryUpdate // dataWarehouseViewsLogic
     updateDataWarehouseSavedQueryFailure: (
         error: string,
         errorObject?: any
@@ -833,10 +860,10 @@ export interface sqlEditorLogicActions {
     } // dataWarehouseViewsLogic
     updateDataWarehouseSavedQuerySuccess: (
         dataWarehouseSavedQueries: DataWarehouseSavedQuerySummary[],
-        payload?: import('../saved_queries/dataWarehouseViewsLogic').DataWarehouseSavedQueryUpdate | undefined
+        payload?: DataWarehouseSavedQueryUpdate | undefined
     ) => {
         dataWarehouseSavedQueries: DataWarehouseSavedQuerySummary[]
-        payload?: import('../saved_queries/dataWarehouseViewsLogic').DataWarehouseSavedQueryUpdate
+        payload?: DataWarehouseSavedQueryUpdate
     } // dataWarehouseViewsLogic
     loadDatabase: (
         args_0?:
@@ -937,6 +964,9 @@ export interface sqlEditorLogicActions {
         value: true
     }
     closeSaveAsMetricModal: () => {
+        value: true
+    }
+    confirmDiscardChanges: () => {
         value: true
     }
     createTab: (
@@ -1059,8 +1089,11 @@ export interface sqlEditorLogicActions {
     reviewEditingViewUpdate: () => {
         value: true
     }
+    reviewEditorChanges: (entryPoint: UnsavedChangesDiffEntryPoint) => {
+        entryPoint: UnsavedChangesDiffEntryPoint
+    }
     reviewQuerySave: (save: (candidates?: SaveCandidates) => void) => {
-        save: (candidates?: SaveCandidates | undefined) => void
+        save: (candidates?: SaveCandidates) => void
     }
     reviewViewUpdate: (
         view: UpdateViewPayload,
@@ -1072,10 +1105,12 @@ export interface sqlEditorLogicActions {
     runQuery: (
         queryOverride?: string,
         switchTab?: boolean,
-        reuseResults?: boolean
+        reuseResults?: boolean,
+        suppressAgentHint?: boolean
     ) => {
         queryOverride: string | undefined
         reuseResults: boolean
+        suppressAgentHint: boolean
         switchTab: boolean | undefined
     }
     runSubquery: () => {
@@ -1164,6 +1199,9 @@ export interface sqlEditorLogicActions {
     ) => {
         activeQueryOffset: number
         activeQueryText: string | null
+    }
+    setAllowRawSql: (allowRawSql: boolean) => {
+        allowRawSql: boolean
     }
     setDashboardId: (dashboardId: number | null) => {
         dashboardId: number | null
@@ -1270,7 +1308,7 @@ export interface sqlEditorLogicActions {
         suggestedQueryInput: string,
         source?: SuggestionPayload['source']
     ) => {
-        source: 'hogql_fixer' | 'max_ai' | 'query_history' | undefined
+        source: 'hogql_fixer' | 'max_ai' | 'outdated_draft' | 'query_history' | 'unsaved_changes' | undefined
         suggestedQueryInput: string
     }
     setUpstreamViewMode: (mode: 'graph' | 'table') => {
@@ -1281,6 +1319,9 @@ export interface sqlEditorLogicActions {
     }
     setViewQueryLoading: (loading: boolean) => {
         loading: boolean
+    }
+    setViewUpdateInProgress: (inProgress: boolean) => {
+        inProgress: boolean
     }
     syncUrlWithQuery: () => {
         value: true
@@ -1320,10 +1361,10 @@ export interface sqlEditorLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
         editorUrl: (arg: SQLEditorMode | undefined) => string
-        placeholderValues: (placeholders: SQLEditorPlaceholder[]) => Record<string, string> | null
+        placeholderValues: (placeholders: SQLEditorPlaceholder[]) => Record<string, SQLEditorPlaceholderValue> | null
         suggestedSource: (
             suggestionPayload: SuggestionPayload | null
-        ) => 'hogql_fixer' | 'max_ai' | 'query_history' | null
+        ) => 'hogql_fixer' | 'max_ai' | 'outdated_draft' | 'query_history' | 'unsaved_changes' | null
         diffShowRunButton: (suggestionPayload: SuggestionPayload | null) => boolean | undefined
         acceptText: (suggestionPayload: SuggestionPayload | null) => string
         rejectText: (suggestionPayload: SuggestionPayload | null) => string
@@ -1335,6 +1376,11 @@ export interface sqlEditorLogicMeta {
         editingView: (activeTab: QueryTab | null) => DataWarehouseSavedQuery | undefined
         editingMetricName: (activeTab: QueryTab | null) => string | null
         changesToSave: (editingView: DataWarehouseSavedQuery | undefined, queryInput: string | null) => boolean
+        savedQueryInput: (
+            editingView: DataWarehouseSavedQuery | undefined,
+            editingInsight: InsightModel<Node<Record<string, any>>> | null,
+            lastRunQuery: DataVisualizationNode | null
+        ) => string
         hasEditorChanges: (
             activeTab: QueryTab | null,
             queryInput: string | null,
@@ -1351,7 +1397,11 @@ export interface sqlEditorLogicMeta {
             connectionOptions: ExternalDataSourceConnectionOptionApi[] | null,
             selectedConnectionId: string | undefined
         ) => ExternalDataSourceConnectionOptionApi | undefined
-        sendRawQueryEnabled: (sourceQuery: DataVisualizationNode, selectedConnectionId: string | undefined) => boolean
+        sendRawQueryEnabled: (
+            sourceQuery: DataVisualizationNode,
+            selectedConnectionId: string | undefined,
+            rawSqlAllowed: boolean
+        ) => boolean
         selectedConnectionSupportsHogQL: (
             connectionOptions: ExternalDataSourceConnectionOptionApi[] | null,
             selectedConnectionId: string | undefined
@@ -1450,7 +1500,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
             ['loadConnectionOptionsSuccess', 'maybeLoadConnectionOptions'],
         ],
     })),
-    actions(() => ({
+    actions(({ values }) => ({
         setSelectedQueryTablesAndColumns: (tablesAndColumns: Record<string, Record<string, boolean>>) => ({
             tablesAndColumns,
         }),
@@ -1460,10 +1510,17 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
             activeQueryText,
             activeQueryOffset,
         }),
-        runQuery: (queryOverride?: string, switchTab?: boolean, reuseResults: boolean = false) => ({
+        runQuery: (
+            queryOverride?: string,
+            switchTab?: boolean,
+            reuseResults: boolean = false,
+            /** Set for runs the user did not start (e.g. loading a saved query), so no "ask your agent" hint shows. */
+            suppressAgentHint: boolean = false
+        ) => ({
             queryOverride,
             switchTab,
             reuseResults,
+            suppressAgentHint,
         }),
         createTab: (
             query?: string,
@@ -1547,16 +1604,19 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
         setEditingInsightName: (name: string) => ({ name }),
         setEditingInsightDescription: (description: string) => ({ description }),
         closeEditingObject: true,
+        confirmDiscardChanges: true,
         setFinishedLoading: (loading: boolean) => ({ loading }),
         setError: (error: string | null) => ({ error }),
         setDataError: (error: string | null) => ({ error }),
         setSourceQuery: (sourceQuery: DataVisualizationNode) => ({
-            sourceQuery,
+            sourceQuery: sanitizeSourceQuery(sourceQuery, values.rawSqlAllowed),
         }),
+        setAllowRawSql: (allowRawSql: boolean) => ({ allowRawSql }),
         setMetadata: (metadata: HogQLMetadataResponse | null) => ({ metadata }),
         setMetadataLoading: (loading: boolean) => ({ loading }),
         setInsightLoading: (loading: boolean) => ({ loading }),
         setViewLoading: (loading: boolean) => ({ loading }),
+        setViewUpdateInProgress: (inProgress: boolean) => ({ inProgress }),
         setViewQueryLoading: (loading: boolean) => ({ loading }),
         setMaterializationModalOpen: (open: boolean) => ({ open }),
         setMaterializationModalView: (view: DataWarehouseSavedQuery | null) => ({ view }),
@@ -1606,6 +1666,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
         deleteInProgressDraftEdit: (draftId: string) => ({ draftId }),
         updateEditingView: (review: boolean = false) => ({ review }),
         reviewEditingViewUpdate: true,
+        reviewEditorChanges: (entryPoint: UnsavedChangesDiffEntryPoint) => ({ entryPoint }),
         reviewViewUpdate: (view: UpdateViewPayload, draftId?: string) => ({ view, draftId }),
         reviewQuerySave: (save: (candidates?: SaveCandidates) => void) => ({ save }),
         updateView: (view: UpdateViewPayload, draftId?: string) => ({
@@ -1646,7 +1707,10 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
         }),
         closeAccessControlModal: true,
     })),
-    propsChanged(({ actions, props, cache }, oldProps) => {
+    propsChanged(({ actions, props, cache, values }, oldProps) => {
+        if (props.allowRawSql !== undefined && props.allowRawSql !== values.rawSqlAllowed) {
+            actions.setAllowRawSql(props.allowRawSql)
+        }
         if (oldProps.editor && oldProps.editor !== props.editor) {
             clearQueryOutlineOverlay(cache, oldProps.editor)
         }
@@ -1745,6 +1809,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
         ],
     })),
     reducers(({ props }) => ({
+        rawSqlAllowed: [props.allowRawSql ?? true, { setAllowRawSql: (_, { allowRawSql }) => allowRawSql }],
         upstream: {
             // The value is shared across views, so a new load must not leave the previous graph on screen.
             loadUpstream: () => null,
@@ -1780,6 +1845,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
             } as DataVisualizationNode,
             {
                 setSourceQuery: (_, { sourceQuery }) => sanitizeSourceQuery(sourceQuery),
+                setAllowRawSql: (state, { allowRawSql }) => sanitizeSourceQuery(state, allowRawSql),
             },
         ],
         placeholders: [
@@ -1904,6 +1970,13 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                 setViewQueryLoading: (_, { loading }) => loading,
             },
         ],
+        viewUpdateInProgress: [
+            false,
+            {
+                updateView: () => true,
+                setViewUpdateInProgress: (_, { inProgress }) => inProgress,
+            },
+        ],
         insightLoading: [
             false,
             {
@@ -2004,7 +2077,8 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                 values.isEmbeddedMode ||
                 values.queryInput === null ||
                 !values.activeTab ||
-                values.activeTab.metricName
+                values.activeTab.metricName ||
+                values.suggestedSource === 'outdated_draft'
             ) {
                 return
             }
@@ -2213,6 +2287,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                 }
             },
             onAcceptSuggestedQueryInput: ({ shouldRunQuery }) => {
+                const source = values.suggestedSource
                 values.suggestionPayload?.onAccept(!!shouldRunQuery, actions, values, props)
 
                 // Write the accepted query onto the tab's persistent model as one undoable
@@ -2221,10 +2296,9 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                 // query to the pre-AI query and the rest of the edit history.
                 applyUndoableModelEdit(props.monaco, values.activeTab?.uri, values.queryInput ?? '')
 
-                posthog.capture('sql-editor-accepted-suggestion', {
-                    source: values.suggestedSource,
-                })
+                posthog.capture('sql-editor-accepted-suggestion', { source })
                 actions._setSuggestionPayload(null)
+                persistEditorDraft()
             },
             onRejectSuggestedQueryInput: () => {
                 values.suggestionPayload?.onReject(actions, values, props)
@@ -2238,6 +2312,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                     source: values.suggestedSource,
                 })
                 actions._setSuggestionPayload(null)
+                persistEditorDraft()
             },
             editView: ({ query, view, biEditorState }) => {
                 actions.createTab(query, view, undefined, undefined, undefined, biEditorState)
@@ -2333,7 +2408,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                     return
                 }
 
-                const nextSourceQuery = sanitizeSourceQuery(sourceQuery)
+                const nextSourceQuery = sanitizeSourceQuery(sourceQuery, values.rawSqlAllowed)
                 const currentTab = values.activeTab
                 if (currentTab) {
                     actions.updateTab({
@@ -2344,6 +2419,9 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                 persistEditorDraft()
             },
             setExecutionTarget: ({ executionTarget }) => {
+                if (!values.rawSqlAllowed && executionTarget === 'managed_trino') {
+                    return
+                }
                 posthog.capture('sql-editor-execution-target-selected', {
                     execution_target: executionTarget ?? 'default',
                 })
@@ -2360,6 +2438,9 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                 actions.syncUrlWithQuery()
             },
             setSendRawQuery: ({ sendRawQuery }) => {
+                if (!values.rawSqlAllowed && sendRawQuery) {
+                    return
+                }
                 posthog.capture('sql-editor-query-mode-selected', {
                     mode: sendRawQuery ? 'raw' : 'hogql',
                     execution_target: values.sourceQuery.source.executionTarget ?? 'default',
@@ -2376,6 +2457,9 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                 actions.syncUrlWithQuery()
             },
             enforceConnectionRawQueryMode: () => {
+                if (!values.rawSqlAllowed) {
+                    return
+                }
                 // Raw-only connections cannot compile HogQL, so force raw SQL mode.
                 // Trino and the managed warehouse default to raw so native SQL reaches the engine unchanged.
                 // They still advertise HogQL support, which keeps the mode toggle available.
@@ -2397,6 +2481,9 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
             // Options can load after a connection was restored from the URL.
             loadConnectionOptionsSuccess: () => {
                 actions.enforceConnectionRawQueryMode()
+            },
+            setAllowRawSql: () => {
+                actions.setSourceQuery(values.sourceQuery)
             },
             runSubquery: async () => {
                 if (!props.editor) {
@@ -2495,7 +2582,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                     draft: draft,
                 })
             },
-            runQuery: ({ queryOverride, switchTab, reuseResults }) => {
+            runQuery: ({ queryOverride, switchTab, reuseResults, suppressAgentHint }) => {
                 // Cmd+Enter reaches this listener even while the run button is disabled
                 if (values.singleStatementDisabledReason) {
                     return
@@ -2584,6 +2671,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                 actions.setSourceQuery(nextSourceQuery)
                 actions.setLastRunQuery(nextSourceQuery)
                 const dataProps: DataNodeLogicProps = {
+                    captureQueryTelemetry: props.captureQueryTelemetry,
                     key: values.dataLogicKey,
                     query: executedSource,
                     autoLoad: false,
@@ -2603,7 +2691,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                 globalSetupLogic.findMounted()?.actions.markTaskAsCompleted(SetupTaskId.RunFirstQuery)
                 const compactQuery = query.replace(/\s+/g, ' ').trim()
                 const truncated = compactQuery.length > 80 ? compactQuery.slice(0, 77) + '…' : compactQuery
-                if (values.showAgentHints) {
+                if (values.showAgentHints && !suppressAgentHint) {
                     tryShowMCPHint(
                         'sql.execute',
                         truncated ? { derivedPrompt: `Run this SQL: ${truncated}` } : undefined
@@ -3200,10 +3288,10 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                     const created = await createMetricAsUser(
                         {
                             ...fields,
-                            definition: normalizeRawQuerySource({
-                                ...(values.sourceQuery.source as HogQLQuery),
-                                query: queryOverride ?? values.queryInput ?? '',
-                            }) as unknown as Record<string, unknown>,
+                            definition: metricDefinitionFromSource(
+                                values.sourceQuery.source,
+                                queryOverride ?? values.queryInput ?? ''
+                            ),
                             overwrite,
                         },
                         approve
@@ -3276,10 +3364,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                         String(ApiConfig.getCurrentTeamId()),
                         values.editingMetricName,
                         {
-                            definition: normalizeRawQuerySource({
-                                ...(values.sourceQuery.source as HogQLQuery),
-                                query: values.queryInput ?? '',
-                            }) as unknown as Record<string, unknown>,
+                            definition: metricDefinitionFromSource(values.sourceQuery.source, values.queryInput ?? ''),
                         }
                     )
                     captureBIEditorQuerySaved(biEditorState, 'metric', 'update')
@@ -3600,14 +3685,9 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
             },
             reviewQuerySave: ({ save }) => {
                 const candidates = resolveSaveCandidates()
-                const savedQuery =
-                    values.editingView?.query?.query ??
-                    toDataVisualizationNode(values.editingInsight?.query)?.source.query ??
-                    values.lastRunQuery?.source.query ??
-                    ''
                 actions._setSuggestionPayload({
                     suggestedValue: values.queryInput ?? '',
-                    originalValue: savedQuery,
+                    originalValue: values.savedQueryInput,
                     acceptText: values.editingView
                         ? values.editingView.is_materialized
                             ? 'Update and re-materialize view'
@@ -3622,9 +3702,39 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                     readOnly: true,
                 })
             },
+            confirmDiscardChanges: () => {
+                if (values.suggestionPayload || values.queryInput === values.savedQueryInput) {
+                    actions.discardChanges()
+                    return
+                }
+                actions.reviewEditorChanges('discard_button')
+            },
+            reviewEditorChanges: ({ entryPoint }) => {
+                if (values.suggestionPayload) {
+                    return
+                }
+                posthog.capture('sql-editor-unsaved-changes-diff-opened', { entry_point: entryPoint })
+                actions._setSuggestionPayload({
+                    suggestedValue: values.queryInput ?? '',
+                    originalValue: values.savedQueryInput,
+                    acceptText: 'Discard changes',
+                    rejectText: 'Keep editing',
+                    diffShowRunButton: false,
+                    onAccept: (_, actions) => actions.discardChanges(),
+                    onReject: () => {},
+                    readOnly: true,
+                    source: 'unsaved_changes',
+                })
+            },
             updateView: async ({ view, draftId }) => {
                 const biEditorState = getActiveBIEditorState()
-                const latestView = await api.dataWarehouseSavedQueries.get(view.id)
+                let latestView: DataWarehouseSavedQueryApi
+                try {
+                    latestView = await warehouseSavedQueriesRetrieve(String(teamLogic.values.currentTeamId), view.id)
+                } catch (error) {
+                    actions.setViewUpdateInProgress(false)
+                    throw error
+                }
                 // The views logic asks the user to confirm a breaking column change; a decline leaves the view unsaved.
                 const saveViewUnlessDeclined = async (payload: UpdateViewPayload): Promise<boolean> => {
                     try {
@@ -3657,29 +3767,39 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                         rejectText: 'Cancel',
                         diffShowRunButton: false,
                         onAccept: async () => {
-                            actions.setQueryInput(view.query?.query ?? '')
-                            if (
-                                await saveViewUnlessDeclined({
-                                    ...view,
-                                    edited_history_id: latestView?.latest_history_id,
-                                })
-                            ) {
-                                actions.updateViewSuccess(view, draftId, biEditorState)
+                            actions.setViewUpdateInProgress(true)
+                            try {
+                                actions.setQueryInput(view.query?.query ?? '')
+                                if (
+                                    await saveViewUnlessDeclined({
+                                        ...view,
+                                        edited_history_id: latestView.latest_history_id ?? undefined,
+                                    })
+                                ) {
+                                    actions.updateViewSuccess(view, draftId, biEditorState)
+                                }
+                            } finally {
+                                actions.setViewUpdateInProgress(false)
                             }
                         },
                         onReject: () => {},
                     })
                     lemonToast.error('View has been edited by another user. Review changes to update.')
+                    actions.setViewUpdateInProgress(false)
                 } else {
                     // No foreign edit — send the server's current head so the backend's own
                     // edited_history_id check accepts the save even if the editor's cached head drifted.
-                    if (
-                        await saveViewUnlessDeclined({
-                            ...view,
-                            edited_history_id: latestView?.latest_history_id ?? view.edited_history_id,
-                        })
-                    ) {
-                        actions.updateViewSuccess(view, draftId, biEditorState)
+                    try {
+                        if (
+                            await saveViewUnlessDeclined({
+                                ...view,
+                                edited_history_id: latestView.latest_history_id ?? view.edited_history_id,
+                            })
+                        ) {
+                            actions.updateViewSuccess(view, draftId, biEditorState)
+                        }
+                    } finally {
+                        actions.setViewUpdateInProgress(false)
                     }
                 }
             },
@@ -3700,7 +3820,10 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                     // check — both the frontend guard and the backend's edited_history_id check — keys off
                     // this head; without re-basing, reverting the query and saving again is misread as a
                     // foreign edit and wrongly raises "View has been edited by another user".
-                    const refreshedView = await api.dataWarehouseSavedQueries.get(view.id)
+                    const refreshedView = await warehouseSavedQueriesRetrieve(
+                        String(teamLogic.values.currentTeamId),
+                        view.id
+                    )
                     if (refreshedView?.latest_history_id && values.activeTab?.view?.id === view.id) {
                         actions.updateTab({
                             ...values.activeTab,
@@ -3829,7 +3952,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
         ],
         placeholderValues: [
             (s) => [s.placeholders],
-            (placeholders: SQLEditorPlaceholder[]): Record<string, string> | null =>
+            (placeholders: SQLEditorPlaceholder[]): Record<string, SQLEditorPlaceholderValue> | null =>
                 placeholderPreviewValues(placeholders),
         ],
         suggestedSource: [
@@ -3860,8 +3983,11 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
         suggestedQueryInput: [
             (s) => [s.suggestionPayload, s.queryInput],
             (suggestionPayload: SuggestionPayload | null, queryInput: string | null) => {
-                if (suggestionPayload?.suggestedValue && suggestionPayload?.suggestedValue !== queryInput) {
-                    return suggestionPayload?.suggestedValue ?? ''
+                if (
+                    suggestionPayload?.suggestedValue !== undefined &&
+                    suggestionPayload.suggestedValue !== queryInput
+                ) {
+                    return suggestionPayload.suggestedValue
                 }
 
                 return queryInput ?? ''
@@ -3871,7 +3997,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
             (s) => [s.suggestionPayload, s.queryInput],
             (suggestionPayload: SuggestionPayload | null, queryInput: string | null) => {
                 // If we have a suggestion payload, always show diff mode
-                if (suggestionPayload?.suggestedValue) {
+                if (suggestionPayload?.suggestedValue !== undefined) {
                     // Prefer the stored originalValue if available, otherwise use current queryInput
                     return suggestionPayload.originalValue ?? queryInput
                 }
@@ -3897,6 +4023,18 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                 return editingView?.query?.query !== queryInput
             },
         ],
+        savedQueryInput: [
+            (s) => [s.editingView, s.editingInsight, s.lastRunQuery],
+            (
+                editingView: DataWarehouseSavedQuery | undefined,
+                editingInsight: InsightModel | null,
+                lastRunQuery: DataVisualizationNode | null
+            ): string =>
+                editingView?.query?.query ??
+                toDataVisualizationNode(editingInsight?.query)?.source.query ??
+                lastRunQuery?.source.query ??
+                '',
+        ],
         hasEditorChanges: [
             (s) => [s.activeTab, s.queryInput, s.sourceQuery],
             (activeTab: QueryTab | null, queryInput: string | null, sourceQuery: DataVisualizationNode): boolean => {
@@ -3916,6 +4054,7 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                         source: {
                             ...normalizeRawQuerySource(query.source),
                             filters: normalizeFiltersForUrl(query.source.filters),
+                            variables: query.source.variables ?? {},
                         },
                     })
                 const currentQuery = { ...sourceQuery, source: { ...sourceQuery.source, query: queryInput } }
@@ -3971,8 +4110,9 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
             },
         ],
         sendRawQueryEnabled: [
-            (s) => [s.sourceQuery, s.selectedConnectionId],
-            (sourceQuery: DataVisualizationNode, selectedConnectionId: string | undefined) =>
+            (s) => [s.sourceQuery, s.selectedConnectionId, s.rawSqlAllowed],
+            (sourceQuery: DataVisualizationNode, selectedConnectionId: string | undefined, rawSqlAllowed: boolean) =>
+                rawSqlAllowed &&
                 (!!selectedConnectionId || sourceQuery.source.executionTarget === 'managed_trino') &&
                 (sourceQuery.source.sendRawQuery ?? false),
         ],
@@ -4369,17 +4509,25 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                         return
                     }
 
+                    const savedViewQuery = view.query?.query ?? ''
+                    const outdatedDraft =
+                        localDraft && localDraft.q !== undefined && isDraftOutdated(localDraft, view)
+                            ? localDraft
+                            : null
+                    const outdatedDraftQuery = outdatedDraft ? String(outdatedDraft.q) : null
                     const queryToOpen =
-                        searchParams.open_query ??
-                        (hasOwnProperty(hashParams, 'q') ? String(hashParams.q) : (view.query?.query ?? ''))
+                        outdatedDraftQuery !== null
+                            ? savedViewQuery
+                            : (searchParams.open_query ??
+                              (hasOwnProperty(hashParams, 'q') ? String(hashParams.q) : savedViewQuery))
 
-                    if (localDraft?.baseline_query !== undefined) {
+                    if (outdatedDraftQuery === null && localDraft?.baseline_query !== undefined) {
                         view = {
                             ...view,
                             query: { ...view.query, kind: NodeKind.HogQLQuery, query: localDraft.baseline_query },
                         }
                     }
-                    if (localDraft?.edited_history_id) {
+                    if (outdatedDraftQuery === null && localDraft?.edited_history_id) {
                         actions.setInProgressViewEdit(view.id, localDraft.edited_history_id)
                     }
                     if (outputTabFromUrl) {
@@ -4396,6 +4544,20 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                     }
                     if (hasFiltersHashParam) {
                         actions.setSourceQuery(applyFiltersFromUrl(values.sourceQuery))
+                    }
+                    if (outdatedDraftQuery !== null && outdatedDraftQuery !== savedViewQuery) {
+                        lemonToast.info('This view changed after your last edit.')
+                        actions._setSuggestionPayload({
+                            suggestedValue: outdatedDraftQuery,
+                            originalValue: savedViewQuery,
+                            acceptText: 'Keep my edits',
+                            rejectText: 'Use saved version',
+                            diffShowRunButton: false,
+                            onAccept: queryHistorySuggestionOnAccept,
+                            onReject: queryHistorySuggestionOnReject,
+                            source: 'outdated_draft',
+                        })
+                        draftStorage?.set(outdatedDraft)
                     }
                     actions.setViewLoading(false)
                     actions.setViewQueryLoading(false)
@@ -4537,10 +4699,10 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                             const responseLoading = mountedDataLogic?.values.responseLoading ?? false
 
                             if (!responseLoading && !response) {
-                                actions.runQuery()
+                                actions.runQuery(undefined, undefined, false, true)
                             }
                         } else {
-                            actions.runQuery()
+                            actions.runQuery(undefined, undefined, false, true)
                         }
                     }
                     tabAdded = true
@@ -4732,11 +4894,15 @@ export const sqlEditorLogic = kea<sqlEditorLogicType>([
                     return cached
                 }
                 try {
-                    const response = await performQuery<HogQLMetadata>({
-                        kind: NodeKind.HogQLMetadata,
-                        language: HogLanguage.hogQL,
-                        query: subqueryText,
-                    })
+                    const response = await performQuery<HogQLMetadata>(
+                        {
+                            kind: NodeKind.HogQLMetadata,
+                            language: HogLanguage.hogQL,
+                            query: subqueryText,
+                            globals: values.placeholderValues ?? undefined,
+                        },
+                        { captureQueryTelemetry: props.captureQueryTelemetry }
+                    )
                     const errors = response?.errors ?? []
                     const result =
                         errors.length > 0

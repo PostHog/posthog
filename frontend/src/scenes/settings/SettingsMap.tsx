@@ -1,14 +1,19 @@
-import { LemonBanner, LemonTag, Link, Tooltip } from '@posthog/lemon-ui'
+import { Suspense, lazy } from 'react'
+
+import { LemonBanner, Link, Spinner, Tooltip } from '@posthog/lemon-ui'
 import { LLMProviderKeysSettings } from '@posthog/products-ai-observability/frontend/settings/LLMProviderKeysSettings'
 import { ParserRecipesSettings } from '@posthog/products-ai-observability/frontend/settings/ParserRecipesSettings'
+import { AIFeaturesSettings } from '@posthog/products-error-tracking/frontend/scenes/ErrorTrackingConfigurationScene/ai_features/AIFeaturesSettings'
 import { ErrorTrackingAlerting } from '@posthog/products-error-tracking/frontend/scenes/ErrorTrackingConfigurationScene/alerting/ErrorTrackingAlerting'
 import { AssignmentRules } from '@posthog/products-error-tracking/frontend/scenes/ErrorTrackingConfigurationScene/assignment_rules/AssignmentRules'
 import { GroupingRules } from '@posthog/products-error-tracking/frontend/scenes/ErrorTrackingConfigurationScene/grouping_rules/GroupingRules'
 import { RateLimitSettings } from '@posthog/products-error-tracking/frontend/scenes/ErrorTrackingConfigurationScene/rate_limit/RateLimitSettings'
 import { Releases } from '@posthog/products-error-tracking/frontend/scenes/ErrorTrackingConfigurationScene/releases/Releases'
+import { ImportWizard } from '@posthog/products-error-tracking/frontend/scenes/ErrorTrackingConfigurationScene/sentry_migration/ImportWizard'
 import { SeverityRules } from '@posthog/products-error-tracking/frontend/scenes/ErrorTrackingConfigurationScene/severity_rules/SeverityRules'
 import { SpikeDetectionSettings } from '@posthog/products-error-tracking/frontend/scenes/ErrorTrackingConfigurationScene/spike_detection/SpikeDetectionSettings'
 import { SymbolSets } from '@posthog/products-error-tracking/frontend/scenes/ErrorTrackingConfigurationScene/symbol_sets/SymbolSets'
+import { TagRules } from '@posthog/products-error-tracking/frontend/scenes/ErrorTrackingConfigurationScene/tag_rules/TagRules'
 import { McpCustomHarnessesSettings } from '@posthog/products-mcp-analytics/frontend/settings/McpCustomHarnessesSettings'
 import { McpStoreSettings } from '@posthog/products-mcp-store/frontend/McpStoreSettings'
 import { EventConfiguration } from '@posthog/products-revenue-analytics/frontend/settings/EventConfiguration'
@@ -21,6 +26,7 @@ import { FEATURE_SUPPORT } from 'lib/components/SupportedPlatforms/featureSuppor
 import { OrganizationMembershipLevel } from 'lib/constants'
 import { PersonalPosthogConnections } from 'lib/integrations/PosthogConnect'
 import { userHasAccess } from 'lib/utils/accessControlUtils'
+import { retryImport } from 'lib/utils/retryImport'
 import { DefaultMinimumDetectableEffect } from 'scenes/experiments/DefaultMinimumDetectableEffect'
 import { GitHub, GitLab, Linear, Slack } from 'scenes/integrations/definitions'
 import { AgentPersonalInstructionsSettings } from 'scenes/settings/environment/AgentPersonalInstructionsSettings'
@@ -47,7 +53,6 @@ import { OrganizationMCPAccess } from 'scenes/settings/organization/Organization
 import { urls } from 'scenes/urls'
 
 import { ConfigScopeEnumApi } from '~/generated/core/api.schemas'
-import { AccessResolutionPreview } from '~/layout/navigation-3000/sidepanel/panels/access_control/ResolutionPreview/AccessResolutionPreview'
 import {
     DefaultRoleSelector,
     RolesAccessControls,
@@ -59,6 +64,7 @@ import { DevModeTeamUsage } from 'products/ai_gateway/frontend/components/DevMod
 import { ConnectAgentSetting } from 'products/business_knowledge/frontend/scenes/settings/ConnectAgentSetting'
 import { GithubReposSetting } from 'products/business_knowledge/frontend/scenes/settings/GithubReposSetting'
 import { LearnFromSupportSetting } from 'products/business_knowledge/frontend/scenes/settings/LearnFromSupportSetting'
+import { SupportChannelsSettings } from 'products/conversations/frontend/components/SupportChannelsSettings/SupportChannelsSettings'
 import { AISection } from 'products/conversations/frontend/scenes/settings/AISection'
 import { GeneralSection } from 'products/conversations/frontend/scenes/settings/GeneralSection'
 import { ImportsSection } from 'products/conversations/frontend/scenes/settings/ImportsSection'
@@ -79,13 +85,21 @@ import { ExceptionAutocaptureToggle } from 'products/error_tracking/frontend/sce
 import { GeneralSettings } from 'products/error_tracking/frontend/scenes/ErrorTrackingConfigurationScene/general/GeneralSettings'
 import { SuppressionRules } from 'products/error_tracking/frontend/scenes/ErrorTrackingConfigurationScene/suppression_rules/SuppressionRules'
 import { MAX_LOOKBACK_DAYS, MIN_LOOKBACK_DAYS } from 'products/experiments/frontend/constants'
+import { FeatureFlagRequestAllowlist } from 'products/feature_flags/frontend/FeatureFlagRequestAllowlist'
 import { FeatureFlagRequestBlocklist } from 'products/feature_flags/frontend/FeatureFlagRequestBlocklist'
+import { isRequestAllowlistVisible } from 'products/feature_flags/frontend/isRequestAllowlistVisible'
 import { LogsAlertingSection } from 'products/logs/frontend/components/LogsAlerting/LogsAlertingSection'
 import { LogsMetricRulesSection } from 'products/logs/frontend/components/LogsMetricRules/LogsMetricRulesSection'
 import { LogsSamplingSection } from 'products/logs/frontend/components/LogsSampling/LogsSamplingSection'
 import { OrganizationEventsRetentionSetting } from 'products/product_analytics/frontend/settings/OrganizationEventsRetentionSetting'
 import { ProjectEventsRetentionSetting } from 'products/product_analytics/frontend/settings/ProjectEventsRetentionSetting'
 import { ProjectEventsTableSetting } from 'products/product_analytics/frontend/settings/ProjectEventsTableSetting'
+import { AgentSteeringSection } from 'products/signals/frontend/inbox/components/config/AgentSteeringSection'
+import { SelfDrivingSection } from 'products/signals/frontend/inbox/components/config/SelfDrivingSection'
+import { SlackNotificationsSection } from 'products/signals/frontend/inbox/components/config/SlackNotificationsSection'
+import { SelfDrivingCodeAccessSetting } from 'products/signals/frontend/inbox/components/settings/SelfDrivingCodeAccessSetting'
+import { SelfDrivingUsageSetting } from 'products/signals/frontend/inbox/components/settings/SelfDrivingUsageSetting'
+import { SlackAppSettings } from 'products/slack_app/frontend/settings/SlackAppSettings'
 import { TracingRetentionSettingsBlock } from 'products/tracing/frontend/components/TracingRetention/TracingRetentionSettings'
 import { HeatmapCaptureSettings } from 'products/web_analytics/frontend/heatmaps/components/HeatmapCaptureSettings'
 import { HeatmapScreenshotCookieSettings } from 'products/web_analytics/frontend/heatmaps/components/HeatmapScreenshotCookieSettings'
@@ -93,9 +107,11 @@ import { WorkflowsDailyLimitsSettings } from 'products/workflows/frontend/scenes
 import { WorkflowsEmailTrackingConsentSettings } from 'products/workflows/frontend/scenes/settings/WorkflowsEmailTrackingConsentSettings'
 import { WorkflowsEngagementEventsSettings } from 'products/workflows/frontend/scenes/settings/WorkflowsEngagementEventsSettings'
 import { WorkflowsFrequencyCapSettings } from 'products/workflows/frontend/scenes/settings/WorkflowsFrequencyCapSettings'
+import { WorkflowsRunLinkTagSettings } from 'products/workflows/frontend/scenes/settings/WorkflowsRunLinkTagSettings'
 import { WorkflowsUtmDefaultsSettings } from 'products/workflows/frontend/scenes/settings/WorkflowsUtmDefaultsSettings'
 
 import { SettingScopeTag } from './components/SettingScopeTag'
+import { SettingStatusTag } from './components/SettingStatusTag'
 import {
     ActivityLogNotifications,
     ActivityLogOrgLevelSettings,
@@ -126,7 +142,6 @@ import {
     EvaluationContextSuggestions,
     FlagChangeConfirmationSettings,
     FlagPersistenceSettings,
-    FlagsSecureApiKeys,
     RequireEvaluationContexts,
     RequireFeatureFlagTags,
 } from './environment/FeatureFlagSettings'
@@ -195,6 +210,7 @@ import { OrganizationDesktopBetaTerms } from './organization/OrgDesktopBetaTerms
 import { OrganizationDisplayName } from './organization/OrgDisplayName'
 import { OrgIPAnonymizationDefault } from './organization/OrgIPAnonymizationDefault'
 import { OrganizationVariables } from './organization/OrgVariables'
+import { ServiceAccounts } from './organization/serviceAccounts/ServiceAccounts'
 import { SSFSetting } from './organization/SSFSetting'
 import { EnforceVerifiedDomains } from './organization/VerifiedDomains/EnforceVerifiedDomains'
 import { VerifiedDomains } from './organization/VerifiedDomains/VerifiedDomains'
@@ -208,6 +224,7 @@ import { SettingSection } from './types'
 import { AllowImpersonation } from './user/AllowImpersonation'
 import { ChangePassword, ChangePasswordTitle } from './user/ChangePassword'
 import { ConnectedApps } from './user/ConnectedApps'
+import { CustomizationIRL } from './user/CustomizationIRL'
 import { HedgehogModeSettings } from './user/HedgehogModeSettings'
 import { LoginSessions } from './user/LoginSessions'
 import { OptOutCapture } from './user/OptOutCapture'
@@ -221,10 +238,35 @@ import { Reminders } from './user/Reminders'
 import { TaskCommentSlackNotifications } from './user/TaskCommentSlackNotifications'
 import { ThemeSwitcher } from './user/ThemeSwitcher'
 import { TwoFactorSettings } from './user/TwoFactorSettings'
+import { UiSoundsSetting } from './user/UiSoundsSetting'
 import { UpdateEmailPreferences } from './user/UpdateEmailPreferences'
 import { UserDangerZone } from './user/UserDangerZone'
 import { UserDetails } from './user/UserDetails'
 import { WebAnalyticsAchievementsSetting } from './user/WebAnalyticsAchievementsSetting'
+
+// This map ships with the app shell, so the setting's code loads only when its section renders.
+const EvalSuggestionsSettings = lazy(() =>
+    retryImport(() =>
+        import('@posthog/products-ai-observability/frontend/settings/EvalSuggestionsSettings').then((m) => ({
+            default: m.EvalSuggestionsSettings,
+        }))
+    )
+)
+const FeatureFlagReplicationSettings = lazy(() =>
+    retryImport(() =>
+        import('products/feature_flags/frontend/replication/FeatureFlagReplicationSettings').then((m) => ({
+            default: m.FeatureFlagReplicationSettings,
+        }))
+    )
+)
+
+const ErrorTrackingPlatformAlerts = lazy(() =>
+    retryImport(() =>
+        import('@posthog/products-error-tracking/frontend/scenes/ErrorTrackingConfigurationScene/platform_alerts/ErrorTrackingPlatformAlerts').then(
+            (m) => ({ default: m.ErrorTrackingPlatformAlerts })
+        )
+    )
+)
 
 export const SETTINGS_MAP: SettingSection[] = [
     // ENVIRONMENT
@@ -304,16 +346,13 @@ export const SETTINGS_MAP: SettingSection[] = [
                 id: 'js-snippet-version',
                 title: (
                     <>
-                        Snippet version{' '}
-                        <LemonTag type="warning" className="ml-1 uppercase">
-                            Experimental
-                        </LemonTag>
+                        Snippet version <SettingStatusTag status="experimental" />
                     </>
                 ),
                 description: 'Pin the snippet to a specific version of posthog-js. Defaults to the latest v1 release.',
                 flag: ['JS_SNIPPET_VERSIONING'],
                 component: <JsSnippetVersionPin />,
-                keywords: ['version', 'pin', 'snippet', 'sdk', 'posthog-js'],
+                keywords: ['version', 'pin', 'snippet', 'sdk', 'posthog-js', 'experimental'],
             },
         ],
     },
@@ -514,7 +553,7 @@ export const SETTINGS_MAP: SettingSection[] = [
         id: 'environment-ai-subscriptions',
         title: 'Bring your own subscription',
         group: 'AI',
-        flag: ['PHAI_SANDBOX_MODE', 'POSTHOG_CODE_CODEX_OWN_SUBSCRIPTION_CLOUD', 'TODAY_RAIL_NAV'],
+        flag: ['PHAI_SANDBOX_MODE', 'TODAY_RAIL_NAV'],
         keywords: ['subscriptions', 'byos', 'plan & usage'],
         settings: [
             {
@@ -538,7 +577,7 @@ export const SETTINGS_MAP: SettingSection[] = [
         id: 'environment-ai-subscriptions',
         title: 'Subscriptions',
         group: 'AI',
-        flag: ['PHAI_SANDBOX_MODE', 'POSTHOG_CODE_CODEX_OWN_SUBSCRIPTION_CLOUD', '!TODAY_RAIL_NAV'],
+        flag: ['PHAI_SANDBOX_MODE', '!TODAY_RAIL_NAV'],
         settings: [
             {
                 id: 'ai-subscription-codex',
@@ -673,7 +712,7 @@ export const SETTINGS_MAP: SettingSection[] = [
                 id: 'posthog-mcp-configure',
                 title: 'Model Context Protocol (MCP) server',
                 description:
-                    'Connect PostHog to AI tools like Claude, Cursor, and Copilot via the MCP protocol for data-driven AI assistance.',
+                    'Connect PostHog to AI tools like Claude, Grok Build, and Copilot via the MCP protocol for data-driven AI assistance.',
                 docsUrl: 'https://posthog.com/docs/model-context-protocol',
                 component: <MCPServerSettings />,
                 keywords: ['ai', 'llm', 'claude', 'cursor', 'copilot'],
@@ -733,6 +772,18 @@ export const SETTINGS_MAP: SettingSection[] = [
                     "Add recipes that normalize provider message shapes the built-in recipes don't cover. They apply when rendering traces.",
                 component: <ParserRecipesSettings />,
                 keywords: ['parser', 'recipe', 'normalize', 'trace', 'provider', 'custom parsing', 'content'],
+            },
+            {
+                id: 'ai-observability-eval-suggestions',
+                title: 'Suggested evals',
+                description: 'Up to 3 eval ideas a week at the top of the evaluations page, based on your traces.',
+                component: (
+                    <Suspense fallback={<Spinner />}>
+                        <EvalSuggestionsSettings />
+                    </Suspense>
+                ),
+                flag: 'LLM_ANALYTICS_EVAL_SUGGESTIONS',
+                keywords: ['suggestions', 'suggested evals', 'evaluations', 'evals', 'turn off'],
             },
         ],
     },
@@ -930,6 +981,8 @@ export const SETTINGS_MAP: SettingSection[] = [
                     'stack trace',
                     'adaptive',
                     'sampling',
+                    'auto-resolve',
+                    'inactive issues',
                 ],
             },
             {
@@ -938,6 +991,18 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description: 'Configure alerts to get notified when new errors occur or error rates spike.',
                 component: <ErrorTrackingAlerting />,
                 keywords: ['notification', 'alert', 'threshold', 'spike'],
+            },
+            {
+                id: 'error-tracking-platform-alerts',
+                title: 'Alerts',
+                description: 'Get notified when an issue is created, reopened, or assigned.',
+                component: (
+                    <Suspense fallback={<Spinner />}>
+                        <ErrorTrackingPlatformAlerts />
+                    </Suspense>
+                ),
+                flag: 'PLATFORM_ALERTS_SOURCE_ERROR_TRACKING',
+                keywords: ['alert', 'notification', 'created', 'reopened', 'assigned'],
             },
             {
                 id: 'error-tracking-spike-detection',
@@ -950,6 +1015,13 @@ export const SETTINGS_MAP: SettingSection[] = [
                 component: <RateLimitSettings />,
                 flag: 'ERROR_TRACKING_RATE_LIMITING',
                 keywords: ['rate', 'limit', 'throttle', 'ingestion', 'cap', 'bypass'],
+            },
+            {
+                id: 'error-tracking-ai-features',
+                title: 'AI features',
+                component: <AIFeaturesSettings />,
+                allowForTeam: (t) => !!t?.available_error_tracking_ai_features?.length,
+                keywords: ['ai', 'llm', 'summary', 'summaries', 'credits'],
             },
             {
                 id: 'error-tracking-auto-assignment',
@@ -971,6 +1043,14 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description: 'Set the initial severity of new issues based on rules you define.',
                 component: <SeverityRules />,
                 keywords: ['severity', 'priority', 'triage', 'critical', 'rule'],
+            },
+            {
+                id: 'error-tracking-tag-rules',
+                title: 'Tag rules',
+                description: 'Tag issues based on rules you define.',
+                component: <TagRules />,
+                flag: 'ERROR_TRACKING_ISSUE_TAGS',
+                keywords: ['tag', 'label', 'rule', 'triage', 'categorize'],
             },
             {
                 id: 'error-tracking-suppression-rules',
@@ -1008,6 +1088,15 @@ export const SETTINGS_MAP: SettingSection[] = [
                 docsUrl: 'https://posthog.com/docs/error-tracking/releases',
                 component: <Releases />,
                 keywords: ['version', 'deploy', 'release', 'regression'],
+            },
+            {
+                id: 'error-tracking-import',
+                title: 'Import from another tool',
+                description:
+                    'Bring filters and rate limits over from another error tracking tool. Review how each setting translates before you import it.',
+                component: <ImportWizard />,
+                flag: 'ERROR_TRACKING_SENTRY_MIGRATION',
+                keywords: ['sentry', 'migrate', 'migration', 'import', 'inbound filter', 'rate limit'],
             },
         ],
     },
@@ -1143,7 +1232,7 @@ export const SETTINGS_MAP: SettingSection[] = [
                 id: 'feature-flag-require-tags',
                 title: 'Require tags',
                 description:
-                    'Require every new feature flag to have at least one tag, and stop a tagged flag losing its last one, so flags stay attributable to a team or workstream. Flags created for surveys, experiments, early access features, product tours, and web experiments are exempt.',
+                    'Require every new feature flag to have at least one tag, and stop a tagged flag losing its last one, so flags stay attributable to a team or workstream. Flags created for surveys, experiments, early access features, and web experiments are exempt.',
                 component: <RequireFeatureFlagTags />,
                 keywords: ['tag', 'tags', 'require', 'governance'],
             },
@@ -1154,6 +1243,28 @@ export const SETTINGS_MAP: SettingSection[] = [
                     'Feature flag requests from these domains or IP addresses get an empty response and are not billed. Use this when someone else uses your project token without permission.',
                 component: <FeatureFlagRequestBlocklist />,
                 keywords: ['block', 'blocklist', 'domain', 'ip', 'origin', 'abuse', 'token'],
+            },
+            {
+                id: 'feature-flag-request-allowlist',
+                title: 'Allowed domains and IP addresses',
+                description:
+                    "When a list has entries, feature flag requests that don't match it get an empty response and are not billed. The domain list skips requests with no Origin or Referer header, such as those from server-side and mobile SDKs. When both lists have entries, a request must match both. Blocked domains and IP addresses still apply.",
+                component: <FeatureFlagRequestAllowlist />,
+                allowForTeam: isRequestAllowlistVisible,
+                keywords: ['allow', 'allowlist', 'domain', 'ip', 'origin', 'abuse', 'token'],
+            },
+            {
+                id: 'feature-flag-replication',
+                title: 'Replication',
+                description:
+                    'Send flags from this project to other projects of the organization, for example from Staging to Production. Each flag chooses the projects it replicates to. A project sends or receives flags, never both.',
+                flag: 'FEATURE_FLAG_REPLICATION',
+                component: (
+                    <Suspense fallback={<Spinner />}>
+                        <FeatureFlagReplicationSettings />
+                    </Suspense>
+                ),
+                keywords: ['replication', 'sync', 'environment', 'staging', 'production', 'copy'],
             },
             {
                 id: 'feature-flag-require-evaluation-contexts',
@@ -1191,15 +1302,6 @@ export const SETTINGS_MAP: SettingSection[] = [
                 flag: 'FLAG_EVALUATION_TAGS',
                 component: <EvaluationContextSuggestions />,
                 keywords: ['evaluation', 'context', 'suggestion', 'hide', 'tag'],
-            },
-            {
-                id: 'feature-flag-secure-api-key',
-                title: 'Feature flags secure API key',
-                description:
-                    'Deprecated. This key is still usable for local evaluation of feature flags or remote config settings, but new integrations should use a project secret API key with the feature_flag:read scope instead.',
-                docsUrl: 'https://posthog.com/docs/feature-flags/local-evaluation',
-                component: <FlagsSecureApiKeys />,
-                keywords: ['api key', 'secret', 'local evaluation', 'remote config'],
             },
         ],
     },
@@ -1351,6 +1453,9 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description:
                     'Drop matching log lines before storage using ordered rules. Rules run in ingestion order (after optional scrub and JSON parse).',
                 component: <LogsSamplingSection />,
+                // This setting and logs-metric-rules load logs-scoped rules on mount. Hide both from a
+                // member without logs access, because the request returns a 403 for that member.
+                allowForTeam: () => userHasAccess(AccessControlResourceType.Logs, AccessControlLevel.Viewer),
                 keywords: ['drop', 'exclude', 'filter', 'rules', 'path', 'attribute', 'volume', 'noise'],
             },
             {
@@ -1360,6 +1465,7 @@ export const SETTINGS_MAP: SettingSection[] = [
                     'Generate metrics from your logs at ingestion time. Metrics are computed before drop rules, so you can drop noisy logs and keep the trend.',
                 component: <LogsMetricRulesSection />,
                 flag: 'METRICS',
+                allowForTeam: () => userHasAccess(AccessControlResourceType.Logs, AccessControlLevel.Viewer),
                 keywords: ['metric', 'metrics', 'log-based', 'generate', 'count', 'aggregate', 'logs to metrics'],
             },
             {
@@ -1511,7 +1617,7 @@ export const SETTINGS_MAP: SettingSection[] = [
                 id: 'revenue-analytics-filter-test-accounts',
                 title: 'Filter out internal and test users from revenue analytics',
                 description: 'Exclude test accounts from revenue calculations and reports.',
-                component: <RevenueAnalyticsFilterTestAccountsConfiguration />,
+                component: <RevenueAnalyticsFilterTestAccountsConfiguration hideTitle />,
                 keywords: ['test account', 'internal', 'exclude', 'filter', 'revenue'],
             },
             {
@@ -1520,7 +1626,7 @@ export const SETTINGS_MAP: SettingSection[] = [
                 title: 'Revenue events',
                 description: 'Configure which events represent revenue-generating actions.',
                 docsUrl: 'https://posthog.com/docs/revenue-analytics',
-                component: <EventConfiguration />,
+                component: <EventConfiguration hideTitle />,
                 keywords: ['purchase', 'payment', 'subscription', 'charge'],
             },
             {
@@ -1528,8 +1634,64 @@ export const SETTINGS_MAP: SettingSection[] = [
                 id: 'revenue-analytics-external-data-sources',
                 title: 'External data sources',
                 description: 'Connect external data sources like Stripe for revenue tracking.',
-                component: <ExternalDataSourceConfiguration />,
+                component: <ExternalDataSourceConfiguration hideTitle />,
                 keywords: ['stripe', 'import', 'sync', 'data warehouse'],
+            },
+        ],
+    },
+    {
+        level: 'environment',
+        id: 'environment-self-driving',
+        title: 'Self-driving',
+        group: 'Products',
+        flag: 'PRODUCT_AUTONOMY',
+        keywords: ['self-driving', 'signals', 'inbox', 'reports'],
+        settings: [
+            {
+                id: 'self-driving-autonomy',
+                title: 'Autonomy',
+                description:
+                    'How much agents do on their own: opening pull requests, and how many reports arrive each day.',
+                component: <SelfDrivingSection />,
+                keywords: ['autonomy', 'pull requests', 'priority', 'daily limit', 'base branch', 'jira', 'linear'],
+            },
+            {
+                id: 'self-driving-steering',
+                title: 'Steering',
+                description: (
+                    <>
+                        Guide each agent's work in addition to your{' '}
+                        <Link
+                            to={urls.settings('environment-task-agent-instructions', 'task-agent-project-instructions')}
+                            data-attr="signals-steering-project-instructions"
+                        >
+                            project instructions
+                        </Link>
+                        .
+                    </>
+                ),
+                component: <AgentSteeringSection />,
+                keywords: ['steering', 'instructions', 'scouts', 'research', 'implementation', 'image'],
+            },
+            {
+                id: 'self-driving-code-access',
+                title: 'Code access',
+                description: 'Connect GitHub so agents can read repositories and open pull requests.',
+                component: <SelfDrivingCodeAccessSetting />,
+                keywords: ['github', 'repositories', 'repo routing', 'code access'],
+            },
+            {
+                id: 'self-driving-notifications',
+                title: 'Notifications',
+                description: "Post reports to a Slack channel, and get pinged when you're a suggested reviewer.",
+                component: <SlackNotificationsSection />,
+                keywords: ['slack', 'notifications', 'reviewer'],
+            },
+            {
+                id: 'self-driving-usage',
+                title: 'Usage',
+                component: <SelfDrivingUsageSetting />,
+                keywords: ['usage', 'spend', 'credits', 'billing'],
             },
         ],
     },
@@ -1580,11 +1742,11 @@ export const SETTINGS_MAP: SettingSection[] = [
                 id: 'replay-masking',
                 title: 'Privacy and masking',
                 description:
-                    'Choose what data gets masked in your session recordings. For more control, configure masking directly in your code.',
+                    'Choose what data gets masked in your session recordings, on the web and in mobile apps. For more control, configure masking directly in your code.',
                 docsUrl: 'https://posthog.com/docs/session-replay/privacy',
                 platformSupport: FEATURE_SUPPORT.sessionReplayMasking,
                 component: <ReplayMaskingSettings />,
-                keywords: ['redact', 'sensitive', 'pii', 'hide', 'mask', 'privacy', 'gdpr'],
+                keywords: ['redact', 'sensitive', 'pii', 'hide', 'mask', 'privacy', 'gdpr', 'mobile'],
             },
             {
                 id: 'replay-network',
@@ -1643,22 +1805,27 @@ export const SETTINGS_MAP: SettingSection[] = [
                 id: 'conversations-general',
                 title: 'General',
                 component: <GeneralSection />,
+                keywords: ['conversation', 'ticket', 'message', 'support', 'general', 'enable'],
+            },
+            {
+                id: 'conversations-channels',
+                title: 'Channels',
+                component: <SupportChannelsSettings />,
+                allowForTeam: (t) => !!t?.conversations_enabled,
                 keywords: [
                     'conversation',
-                    'ticket',
-                    'message',
                     'support',
-                    'general',
-                    'api',
-                    'domain',
-                    'identity',
-                    'secret',
                     'channel',
                     'widget',
                     'email',
                     'slack',
                     'teams',
                     'microsoft',
+                    'github',
+                    'api',
+                    'domain',
+                    'identity',
+                    'secret',
                 ],
             },
             {
@@ -1666,9 +1833,7 @@ export const SETTINGS_MAP: SettingSection[] = [
                 title: (
                     <>
                         AI agent
-                        <LemonTag type="highlight" size="small" className="ml-1">
-                            Beta
-                        </LemonTag>
+                        <SettingStatusTag status="beta" />
                     </>
                 ),
                 description:
@@ -1684,7 +1849,7 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description:
                     'When on, PostHog learns reusable answers from public human replies on resolved support tickets.',
                 component: <LearnFromSupportSection />,
-                flag: ['PRODUCT_SUPPORT_AI_SUGGESTION_ORGS', 'PRODUCT_BUSINESS_KNOWLEDGE'],
+                flag: 'PRODUCT_SUPPORT_AI_SUGGESTION_ORGS',
                 allowForTeam: (t) => !!t?.conversations_enabled,
                 keywords: ['learn', 'support', 'ticket', 'resolved', 'business', 'knowledge', 'conversation'],
             },
@@ -1729,8 +1894,15 @@ export const SETTINGS_MAP: SettingSection[] = [
         id: 'environment-business-knowledge',
         title: 'Business knowledge',
         group: 'Products',
-        flag: 'PRODUCT_BUSINESS_KNOWLEDGE',
         settings: [
+            {
+                id: 'business-knowledge-connect-agent',
+                title: 'Connect your agent',
+                description:
+                    'Let your own AI agent search this business knowledge through the PostHog MCP server. The agent signs in with a project secret API key, so it works without a user.',
+                component: <ConnectAgentSetting />,
+                keywords: ['business', 'knowledge', 'agent', 'mcp', 'api key', 'secret', 'search'],
+            },
             {
                 id: 'business-knowledge-learn-from-support',
                 title: 'Self-learning',
@@ -1747,15 +1919,6 @@ export const SETTINGS_MAP: SettingSection[] = [
                     'Let business knowledge read these repositories when answering a question. It searches file names and the README, then reads a file. It does not index the code.',
                 component: <GithubReposSetting />,
                 keywords: ['business', 'knowledge', 'github', 'repository', 'code'],
-            },
-            {
-                id: 'business-knowledge-connect-agent',
-                title: 'Connect your agent',
-                description:
-                    'Let your own AI agent search this business knowledge through the PostHog MCP server. The agent signs in with a project secret API key, so it works without a user.',
-                component: <ConnectAgentSetting />,
-                flag: 'BUSINESS_KNOWLEDGE_MCP',
-                keywords: ['business', 'knowledge', 'agent', 'mcp', 'api key', 'secret', 'search'],
             },
         ],
     },
@@ -1807,7 +1970,6 @@ export const SETTINGS_MAP: SettingSection[] = [
                 searchDescription:
                     "The span attributes PostHog reads to identify which person a trace belongs to. A span is linked when any of these attributes holds one of the person's distinct IDs. Defaults to posthogDistinctId. Add keys only if your pipeline emits the person identifier under different attributes.",
                 component: <TracingDistinctIdAttributeKeys />,
-                flag: 'TRACING_SESSION_PERSON_LINKS',
                 keywords: ['trace', 'span', 'person', 'distinct', 'attribute', 'pivot', 'profile', 'link'],
             },
             {
@@ -1824,7 +1986,6 @@ export const SETTINGS_MAP: SettingSection[] = [
                 searchDescription:
                     'The span attributes PostHog reads to identify which session a trace belongs to, checked in order with the first match winning, followed by other common session ID attributes. Defaults to sessionId. Add keys only if your pipeline emits the session ID under different attributes.',
                 component: <TracingSessionIdAttributeKeys />,
-                flag: 'TRACING_SESSION_PERSON_LINKS',
                 keywords: ['trace', 'span', 'session', 'replay', 'attribute', 'link'],
             },
             {
@@ -1929,7 +2090,7 @@ export const SETTINGS_MAP: SettingSection[] = [
                 id: 'workflows-engagement-events',
                 title: 'Engagement events',
                 description:
-                    'When enabled, email engagement activity (sent, delivered, opened, link clicked, bounced, blocked, failed) is captured as standard PostHog events alongside the existing workflow metrics. This lets you build insights, funnels, and dashboards from workflows data. These events count toward your event usage and are billed like any other event. This setting only controls event capture: it does not disable open and click tracking itself. To stop tracking opens and clicks for an email, turn off "Track opens and link clicks" on that email step.',
+                    'When enabled, email engagement activity (sent, delivered, opened, link clicked, bounced, blocked, failed) is captured as standard PostHog events alongside the existing workflow metrics. This lets you build insights, funnels, and dashboards from workflows data. These events count toward your event usage and are billed like any other event. New projects start with this on. Turn it off to stop capturing them. This setting only controls event capture: it does not disable open and click tracking itself. To stop tracking opens and clicks for an email, turn off "Track opens and link clicks" on that email step.',
                 docsUrl: 'https://posthog.com/docs/workflows/engagement-events',
                 component: <WorkflowsEngagementEventsSettings />,
                 keywords: [
@@ -1955,6 +2116,23 @@ export const SETTINGS_MAP: SettingSection[] = [
                     'Default UTM tags for new broadcasts and workflow emails, so visits from your emails show up as their own campaigns in web analytics. Each email can still change them.',
                 component: <WorkflowsUtmDefaultsSettings />,
                 keywords: ['workflows', 'broadcasts', 'email', 'utm', 'campaign', 'links', 'web analytics'],
+            },
+            {
+                id: 'workflows-email-run-link-tag',
+                title: 'Connect email clicks to sessions',
+                description:
+                    'Connects each tracked link click in your workflow and broadcast emails to the session it starts on your site, so you can see what the person did next, including the session replay when recording is on. It works for links on the main domain you send email from and on any of its subdomains. For example, when you send from mail.example.com, links to example.com and app.example.com are connected. Your site needs posthog-js. Tracked links carry an extra URL parameter to make the connection.',
+                component: <WorkflowsRunLinkTagSettings />,
+                keywords: [
+                    'workflows',
+                    'broadcasts',
+                    'email',
+                    'links',
+                    'clicks',
+                    'session',
+                    'replay',
+                    'ph_workflow_run',
+                ],
             },
             {
                 id: 'workflows-email-tracking-consent',
@@ -2160,6 +2338,21 @@ export const SETTINGS_MAP: SettingSection[] = [
         title: 'Exports',
         to: urls.exports(),
         settings: [],
+    },
+    {
+        level: 'environment',
+        id: 'environment-slack-app',
+        title: 'Slack app',
+        flag: 'SLACK_APP_WEB_SETTINGS',
+        keywords: ['slack', 'reactions', 'channel', 'thread', 'mention'],
+        settings: [
+            {
+                id: 'slack-app',
+                title: null,
+                component: <SlackAppSettings />,
+                keywords: ['slack', 'project', 'thread', 'model', 'repository', 'shared', 'connect', 'workspace'],
+            },
+        ],
     },
     {
         level: 'environment',
@@ -2592,15 +2785,46 @@ export const SETTINGS_MAP: SettingSection[] = [
     },
     {
         level: 'organization',
+        id: 'organization-service-accounts',
+        title: 'Service accounts',
+        flag: 'SERVICE_ACCOUNTS',
+        minimumAccessLevel: OrganizationMembershipLevel.Admin,
+        settings: [
+            {
+                id: 'service-accounts',
+                title: 'Service accounts',
+                description:
+                    'Create dedicated accounts with their own permissions for Terraform, CI jobs, scripts, or AI agents.',
+                component: <ServiceAccounts />,
+                keywords: ['service account', 'integration', 'automation'],
+            },
+        ],
+    },
+    {
+        level: 'organization',
         id: 'organization-oauth-apps',
         title: 'OAuth applications',
+        minimumAccessLevel: OrganizationMembershipLevel.Admin,
         settings: [
             {
                 id: 'organization-oauth-apps-list',
                 title: 'OAuth applications',
-                description: 'View applications that have been authorized to connect to your organization.',
+                description:
+                    'OAuth applications linked to your organization. Open one to see its provisioning review, what PostHog read from it, or to request verification.',
                 component: <OAuthApps />,
-                keywords: ['oauth', 'app', 'client', 'integration', 'api', 'authentication', 'third-party'],
+                keywords: [
+                    'oauth',
+                    'app',
+                    'client',
+                    'integration',
+                    'api',
+                    'authentication',
+                    'third-party',
+                    'provisioning',
+                    'partner',
+                    'review',
+                    'verification',
+                ],
             },
         ],
     },
@@ -2625,26 +2849,6 @@ export const SETTINGS_MAP: SettingSection[] = [
                     'Automatically assign a role to new members when they join the organization. New users will inherit all permissions from this role.',
                 component: <DefaultRoleSelector />,
                 keywords: ['default', 'role', 'new member', 'onboarding'],
-            },
-        ],
-    },
-    {
-        level: 'organization',
-        id: 'organization-access-resolution',
-        title: 'Access resolution preview',
-        flag: 'ACCESS_CONTROL_RESOLUTION_PREVIEW',
-        // Temporary migration surface: reachable only from the access control
-        // settings banner, never from the settings navigation or search
-        hideFromNavigation: true,
-        unavailableFallback: { sectionId: 'organization-roles', label: 'Go to access control settings' },
-        settings: [
-            {
-                id: 'organization-access-resolution-preview',
-                title: 'Access resolution preview',
-                description:
-                    'PostHog is changing how access levels combine: the most specific rule will decide, instead of the highest one. Review what will be different for your organization before the change takes effect.',
-                component: <AccessResolutionPreview />,
-                keywords: ['access control', 'resolution', 'rbac', 'permission', 'override'],
             },
         ],
     },
@@ -2838,6 +3042,14 @@ export const SETTINGS_MAP: SettingSection[] = [
                 keywords: ['web analytics', 'achievements', 'gamification', 'badges', 'streak'],
             },
             {
+                id: 'ui-sounds',
+                title: 'Button sounds',
+                description:
+                    'Play a quiet click when you press a button, switch, checkbox, tab, or menu item. This setting applies to this browser only.',
+                component: <UiSoundsSetting />,
+                keywords: ['sound', 'audio', 'click', 'feedback', 'tactile'],
+            },
+            {
                 id: 'hedgehog-mode',
                 title: 'Hedgehog mode',
                 description: 'Enable the PostHog hedgehog companion that follows you around the app.',
@@ -2847,15 +3059,7 @@ export const SETTINGS_MAP: SettingSection[] = [
             {
                 id: 'customization-irl',
                 title: 'Customization IRL',
-                component: (
-                    <div>
-                        Grab some{' '}
-                        <Link to="https://posthog.com/merch" target="_blank">
-                            PostHog merch
-                        </Link>{' '}
-                        to customize yourself outside of the app
-                    </div>
-                ),
+                component: <CustomizationIRL />,
             },
         ],
     },

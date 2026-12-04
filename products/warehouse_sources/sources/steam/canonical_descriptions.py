@@ -86,4 +86,35 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "percent": "Percentage of the game's players who unlocked the achievement, from 0 to 100.",
         },
     },
+    "player_stats": {
+        "description": (
+            "One row per player, game and stat for each played game that has stats. "
+            "Steam returns only the stats the player has a value for."
+        ),
+        "docs_url": "https://partner.steamgames.com/doc/webapi/ISteamUserStats#GetUserStatsForGame",
+        "columns": {
+            "player_key": "Opaque key of the player. The Steam ID is not stored.",
+            "app_id": "Steam application ID of the game.",
+            "stat_name": "API name of the stat, unique within the game. It matches api_name in game_schema.",
+            "value": "Value of the stat for the player.",
+        },
+    },
+    "game_schema": {
+        "description": (
+            "The stats and achievements that each game defines, "
+            "for each game with stats that a listed player owns. One row per stat or achievement."
+        ),
+        "docs_url": "https://partner.steamgames.com/doc/webapi/ISteamUserStats#GetSchemaForGame",
+        "columns": {
+            "app_id": "Steam application ID of the game.",
+            "type": "Whether the row is a stat or an achievement.",
+            "api_name": "API name of the stat or achievement, unique within the game and type.",
+            "display_name": "Display name of the stat or achievement, in English.",
+            "description": "Description of the achievement, in English. Empty for a stat.",
+            "default_value": "Value a player starts with for the stat. Empty for an achievement.",
+            "hidden": "Whether the achievement is hidden from players until they unlock it. Empty for a stat.",
+            "icon_url": "URL of the icon of the unlocked achievement. Empty for a stat.",
+            "icon_gray_url": "URL of the icon of the locked achievement. Empty for a stat.",
+        },
+    },
 }

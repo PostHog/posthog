@@ -21,8 +21,7 @@ from django.conf import settings
 
 import structlog
 from temporalio.client import Client
-from temporalio.common import RetryPolicy, WorkflowIDReusePolicy
-from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.common import RetryPolicy, WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
@@ -625,8 +624,7 @@ def view_ready_for_enrichment(saved_query: DataWarehouseSavedQuery) -> bool:
     """The content half of the dispatch decision: enrichable view whose descriptions could have changed.
 
     Not deleted/test/managed, has a query and columns, and its enrichment hash differs from the stored one.
-    The team half (AI consent) is `enrichment_gates_pass`. Split out so a backfill can check the
-    team gate once per team and this once per view.
+    The team half (AI consent) is `enrichment_gates_pass`.
     """
     if saved_query.deleted or saved_query.is_test or saved_query.managed_viewset_id:
         return False
@@ -641,8 +639,8 @@ def view_ready_for_enrichment(saved_query: DataWarehouseSavedQuery) -> bool:
 def enrichment_dispatch_pending(saved_query: DataWarehouseSavedQuery) -> bool:
     """Whether a saved view passes every query-free gate + hash pre-check and should enqueue enrichment.
 
-    Shared by the save-signal dispatch path and the backfill command. The activity re-checks every gate,
-    so this is a cheap best-effort filter, not the source of truth.
+    Used by the save-signal dispatch path. The activity re-checks every gate, so this is a cheap
+    best-effort filter, not the source of truth.
     """
     return view_ready_for_enrichment(saved_query) and enrichment_gates_pass(saved_query)
 
@@ -687,10 +685,9 @@ def _start_enrichment_workflow(team_id: int, saved_query_id: str) -> None:
                 id=f"enrich-view-semantics-{saved_query_id}",
                 task_queue=str(settings.DATA_WAREHOUSE_METADATA_TASK_QUEUE),
                 id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
+                id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
                 retry_policy=RetryPolicy(maximum_attempts=2),
             )
         )
-    except WorkflowAlreadyStartedError:
-        logger.info("view_enrichment.workflow_already_running", saved_query_id=saved_query_id)
     except Exception as e:
         capture_exception(e)

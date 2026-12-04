@@ -130,7 +130,7 @@ def test_the_backfill_connection_uses_the_canary_host_only_when_asked(canary: bo
         with connect_backfill_catalog("org-1", canary=canary):
             pass
 
-    connect.assert_called_once_with("org-1", principal=BACKFILL_TRINO_PRINCIPAL, canary=canary)
+    connect.assert_called_once_with("org-1", principal=BACKFILL_TRINO_PRINCIPAL, canary=canary, source="posthog-import")
 
 
 class TestRegisterFiles:
@@ -505,7 +505,9 @@ class TestHoglakeBackfillCatalog:
             with connect_hoglake_backfill_catalog("org-1", canary=True, team_id=7):
                 pass
 
-        connect.assert_called_once_with("org-1", principal=BACKFILL_TRINO_PRINCIPAL, canary=True)
+        connect.assert_called_once_with(
+            "org-1", principal=BACKFILL_TRINO_PRINCIPAL, canary=True, source="posthog-import"
+        )
 
 
 @pytest.fixture
@@ -624,6 +626,18 @@ class TestTransientFailures:
             ("commit_retries_exhausted", _query_error(TrinoExternalError, "DUCKLAKE_COMMIT_FAILED", "EXTERNAL")),
             ("cluster_out_of_memory", _query_error(TrinoQueryError, "CLUSTER_OUT_OF_MEMORY", "INSUFFICIENT_RESOURCES")),
             ("worker_lost", _query_error(TrinoQueryError, "TOO_MANY_REQUESTS_FAILED", "INTERNAL_ERROR")),
+            (
+                "instance_replaced",
+                TrinoUserError(
+                    {
+                        "errorName": "ADMINISTRATIVELY_KILLED",
+                        "errorType": "USER_ERROR",
+                        "message": "Query killed by user 'ops'. Message: this query was cancelled because the Trino "
+                        "instance running it was being replaced; please run it again",
+                    },
+                    "query-1",
+                ),
+            ),
             ("connection_lost", TrinoConnectionError("failed to fetch: connection reset")),
             ("gateway_unavailable", Http503Error("error 503: service unavailable")),
         ]

@@ -11,7 +11,7 @@ import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
-import { AccessControlLevel, AccessControlResourceType } from '~/types'
+import { AccessControlLevel, AccessControlResourceType, AppContext, PreflightStatus } from '~/types'
 
 import type { CodeEmailApi } from 'products/messaging/frontend/generated/api.schemas'
 
@@ -36,6 +36,7 @@ describe('TransactionalEmailsTable', () => {
     afterEach(() => {
         cleanup()
         Reflect.deleteProperty(navigator, 'clipboard')
+        Reflect.deleteProperty(window.POSTHOG_APP_CONTEXT ?? {}, 'preflight')
     })
 
     it.each([
@@ -123,10 +124,7 @@ describe('TransactionalEmailsTable', () => {
         expect(screen.queryByText(/couldn't load/)).not.toBeInTheDocument()
     })
 
-    it.each([
-        ['leads with sending from code when code sends are on', true, 'Send your first email from code'],
-        ['keeps the template intro when code sends are off', false, 'Create your first transactional email'],
-    ])('%s in an empty tab', async (_case, codeSendsOn, heading) => {
+    it('leads with sending from code in an empty tab', async () => {
         useMocks({
             get: {
                 '/api/projects/:team_id/messaging_templates/': { results: [] },
@@ -135,34 +133,23 @@ describe('TransactionalEmailsTable', () => {
             },
         })
         initKeaTests()
-        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.WORKFLOWS_EMAIL_FROM_CODE], {
-            [FEATURE_FLAGS.WORKFLOWS_EMAIL_FROM_CODE]: codeSendsOn,
-        })
         render(
             <Provider>
                 <TransactionalEmailsTable />
             </Provider>
         )
 
-        expect(await screen.findByText(heading)).toBeInTheDocument()
+        expect(await screen.findByText('Send your first email from code')).toBeInTheDocument()
     })
 
-    const loadFlags = (wizardOffered = false, codeSendsOn = true): void =>
-        featureFlagLogic.actions.setFeatureFlags(
-            [FEATURE_FLAGS.WORKFLOWS_EMAIL_FROM_CODE, FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_WIZARD],
-            {
-                [FEATURE_FLAGS.WORKFLOWS_EMAIL_FROM_CODE]: codeSendsOn,
-                [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_WIZARD]: wizardOffered,
-            }
-        )
+    const loadFlags = (wizardOffered = false): void =>
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_WIZARD], {
+            [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_WIZARD]: wizardOffered,
+        })
 
     const renderWithCodeSends = (
         get: Record<string, unknown>,
-        {
-            wizardOffered = false,
-            selfHosted = false,
-            flagsLoaded = true,
-        }: { wizardOffered?: boolean; selfHosted?: boolean; flagsLoaded?: boolean } = {}
+        { wizardOffered = false, selfHosted = false }: { wizardOffered?: boolean; selfHosted?: boolean } = {}
     ): ReturnType<typeof render> => {
         useMocks({
             get: {
@@ -170,17 +157,15 @@ describe('TransactionalEmailsTable', () => {
                 '/api/projects/:team_id/transactional_code_emails/': [],
                 '/api/projects/:team_id/integrations/': { results: [] },
                 '/api/projects/:team_id/tags': [],
-                ...(selfHosted ? { '/_preflight': { cloud: false, is_debug: false } } : {}),
                 ...get,
             } as Record<string, any>,
         })
-        if (!flagsLoaded) {
-            window.localStorage.clear()
-        }
+        window.POSTHOG_APP_CONTEXT = {
+            ...window.POSTHOG_APP_CONTEXT,
+            preflight: { cloud: !selfHosted } as PreflightStatus,
+        } as AppContext
         initKeaTests()
-        if (flagsLoaded) {
-            loadFlags(wizardOffered)
-        }
+        loadFlags(wizardOffered)
         return render(
             <Provider>
                 <TransactionalEmailsTable />
@@ -202,11 +187,13 @@ describe('TransactionalEmailsTable', () => {
         )
         expect(await screen.findByText('password-reset')).toBeInTheDocument()
 
-        await waitFor(() =>
-            expect(Boolean(screen.queryByText(/count toward your daily sending allowance and are still sent/))).toBe(
-                !selfHosted
+        expect(
+            Boolean(
+                screen.queryByText(
+                    "Transactional emails count toward your daily sending allowance and are still sent after it's used up."
+                )
             )
-        )
+        ).toBe(!selfHosted)
         expect(screen.queryByText('How sending allowances work')?.closest('a')?.getAttribute('href')).toBe(
             selfHosted
                 ? undefined
@@ -265,18 +252,16 @@ describe('TransactionalEmailsTable', () => {
         const { container } = renderWithCodeSends({}, { wizardOffered, selfHosted })
         await waitFor(() => {
             expect(container.querySelector('[data-attr=send-from-code-copy-agent-prompt]')).toBeInTheDocument()
-            expect(
-                container
-                    .querySelector('[data-attr=wizard-command-block]')
-                    ?.textContent?.includes('transactional-email') ?? false
-            ).toBe(wizardShown)
+            if (wizardShown) {
+                expect(container.querySelector('[data-attr=wizard-command-block]')).toHaveTextContent(
+                    'npx @posthog/wizard email'
+                )
+            }
         })
-        expect(screen.queryByText('Or use your own coding agent') !== null).toBe(wizardShown)
-        if (wizardShown) {
-            const wizardBlock = container.querySelector('[data-attr=wizard-command-block]')!
-            const promptButton = container.querySelector('[data-attr=send-from-code-copy-agent-prompt]')!
-            expect(wizardBlock.compareDocumentPosition(promptButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+        if (!wizardShown) {
+            expect(container.querySelector('[data-attr=wizard-command-block]')).not.toBeInTheDocument()
         }
+        expect(screen.queryByText('Or use your own coding agent') !== null).toBe(wizardShown)
         expect(container.querySelector('[data-attr=send-from-code-snippet]')).not.toBeInTheDocument()
 
         const clipboard = {
@@ -286,6 +271,14 @@ describe('TransactionalEmailsTable', () => {
             },
         }
         Object.defineProperty(navigator, 'clipboard', { value: clipboard, configurable: true })
+        if (wizardShown) {
+            const wizardButton = screen.getByLabelText('Copy wizard command')
+            const promptButton = container.querySelector('[data-attr=send-from-code-copy-agent-prompt]')!
+            expect(wizardButton.compareDocumentPosition(promptButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+            fireEvent.click(wizardButton)
+            await waitFor(() => expect(clipboard.text).toBe('npx -y @posthog/wizard@latest email'))
+        }
+
         fireEvent.click(container.querySelector('[data-attr=send-from-code-copy-agent-prompt]')!)
         await waitFor(() => expect(clipboard.text).toContain('PostHog project token: phc_default-team-api-token'))
         expect(clipboard.text).toContain('Leave out the from address.')
@@ -355,32 +348,4 @@ describe('TransactionalEmailsTable', () => {
 
         expect(await screen.findByText(/Your code can send any email/)).toBeInTheDocument()
     })
-
-    it.each([
-        ['opens the guide over the list once code sends turn out on', [receipt], 'Receipt', true, true],
-        [
-            'drops the link from an empty tab once code sends turn out off',
-            [],
-            'Create your first transactional email',
-            false,
-            false,
-        ],
-    ])(
-        'holds a link from the domain-ready card until feature flags load, then %s',
-        async (_case, templates, landmark, codeSendsOn, modalOpens) => {
-            renderWithCodeSends(
-                { '/api/projects/:team_id/messaging_templates/': { results: templates } },
-                { flagsLoaded: false }
-            )
-            expect(await screen.findByText(landmark)).toBeInTheDocument()
-            await waitFor(() => expect(transactionalEmailsLogic.values.codeEmails).toEqual([]))
-            act(() => router.actions.push(sendFromCodeGuideUrl()))
-            expect(router.values.searchParams).toEqual({ guide: 'send-from-code' })
-
-            act(() => loadFlags(false, codeSendsOn))
-
-            await waitFor(() => expect(router.values.searchParams).toEqual({}))
-            expect(screen.queryByText('Send an email from your code') !== null).toBe(modalOpens)
-        }
-    )
 })

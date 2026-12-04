@@ -7,6 +7,7 @@ import type { NavPin } from '@/features/tabs/navPinStore'
 import { ChevronRightIcon } from '@/ui/icons/ChevronRightIcon'
 import { DashboardIcon } from '@/ui/icons/DashboardIcon'
 import { ErrorTriangleIcon } from '@/ui/icons/ErrorTriangleIcon'
+import { FlaskIcon } from '@/ui/icons/FlaskIcon'
 import { GlobeIcon } from '@/ui/icons/GlobeIcon'
 import { LineChartIcon } from '@/ui/icons/LineChartIcon'
 import { RecordingIcon } from '@/ui/icons/RecordingIcon'
@@ -17,7 +18,7 @@ import { radii, type } from '@/ui/tokens'
 import { useMenuTrigger } from './useMenuTrigger'
 import { GroupFrame, type GroupPosition } from './ViewRow'
 
-export type BrowseEntry = 'dashboards' | 'insights' | 'web' | 'replay' | 'errors'
+export type BrowseEntry = 'dashboards' | 'insights' | 'web' | 'replay' | 'errors' | 'experiments'
 
 const LABELS: Record<BrowseEntry, string> = {
     dashboards: 'Dashboards',
@@ -25,14 +26,23 @@ const LABELS: Record<BrowseEntry, string> = {
     web: 'Web analytics',
     replay: 'Sessions',
     errors: 'Errors',
+    experiments: 'Experiments',
 }
 
-export const BROWSE_ENTRIES: readonly BrowseEntry[] = ['dashboards', 'insights', 'web', 'replay', 'errors']
+export const BROWSE_ENTRIES: readonly BrowseEntry[] = [
+    'dashboards',
+    'insights',
+    'web',
+    'replay',
+    'errors',
+    'experiments',
+]
 
 const PINS: Partial<Record<BrowseEntry, NavPin>> = {
     web: 'web_analytics',
     replay: 'replay',
     errors: 'errors',
+    experiments: 'experiments',
 }
 
 export function browseEntryLabel(entry: BrowseEntry): string {
@@ -44,9 +54,9 @@ export function browseEntryPin(entry: BrowseEntry): NavPin | null {
     return PINS[entry] ?? null
 }
 
-/** False for Sessions and Errors, which have no demo data. */
+/** Errors still requires a signed-in project. */
 export function browseEntryInDemo(entry: BrowseEntry): boolean {
-    return entry !== 'replay' && entry !== 'errors'
+    return entry !== 'errors'
 }
 
 function EntryIcon({ entry }: { entry: BrowseEntry }): ReactElement {
@@ -62,6 +72,8 @@ function EntryIcon({ entry }: { entry: BrowseEntry }): ReactElement {
             return <RecordingIcon size={17} color={colors.muted} />
         case 'errors':
             return <ErrorTriangleIcon size={17} color={colors.muted} />
+        case 'experiments':
+            return <FlaskIcon size={17} color={colors.muted} />
     }
 }
 

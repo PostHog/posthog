@@ -4,9 +4,10 @@ name: Desktop CI
 # (500 runs/10s/repo) counts workflow runs, and a run that calls reusable
 # workflows counts once, so the whole desktop suite costs one slot per push.
 #
-# Suite-specific filters keep unrelated pull requests from running Desktop jobs.
-# A trigger-level `paths:` filter would stop the `Desktop * Pass` checks from ever reporting, leaving
-# any PR that requires them stuck waiting for status.
+# Not a required check, so a trigger-level `paths:` filter keeps every other
+# pull request from dispatching it. The `changes` job still narrows which
+# suites run inside a desktop pull request. No merge_group trigger: nothing in
+# the queue waits for these checks, and the suite already ran on the PR.
 
 on:
     # ready_for_review is included because the children skip their expensive jobs on a
@@ -14,11 +15,15 @@ on:
     # the author would wait for an unrelated push to get that coverage back.
     pull_request:
         types: [opened, synchronize, reopened, ready_for_review]
-    # Required so the `Desktop * Pass` checks report on merge queue entries —
-    # without it the queue would wait for them until timeout. The children skip
-    # all real jobs on merge_group (the suite already ran in full on the PR) and
-    # their aggregators treat skipped as success.
-    merge_group:
+        paths:
+            - 'products/desktop/**'
+            - 'packages/agent/**'
+            - '.github/scripts/desktop/**'
+            - '.github/workflows/desktop-ci.yml'
+            - '.github/workflows/desktop-build.yml'
+            - '.github/workflows/desktop-quality.yml'
+            - '.github/workflows/desktop-typecheck.yml'
+            - '.github/workflows/desktop-test.yml'
 
 concurrency:
     group: desktop-ci-${{ github.head_ref || github.ref }}
@@ -40,12 +45,12 @@ jobs:
         outputs:
             build: ${{ steps.filter.outputs.agent == 'true' || steps.filter.outputs.code == 'true' || steps.filter.outputs.build == 'true' }}
             quality: ${{ steps.filter.outputs.agent == 'true' || steps.filter.outputs.quality_code == 'true' || steps.filter.outputs.quality == 'true' }}
-            typecheck: ${{ steps.filter.outputs.agent == 'true' || steps.filter.outputs.code == 'true' || steps.filter.outputs.typecheck == 'true' }}
-            test: ${{ steps.filter.outputs.agent == 'true' || steps.filter.outputs.code == 'true' || steps.filter.outputs.test == 'true' }}
+            typecheck: ${{ steps.filter.outputs.agent == 'true' || steps.filter.outputs.canvas_builder == 'true' || steps.filter.outputs.code == 'true' || steps.filter.outputs.typecheck == 'true' }}
+            test: ${{ steps.filter.outputs.agent == 'true' || steps.filter.outputs.canvas_builder == 'true' || steps.filter.outputs.code == 'true' || steps.filter.outputs.test == 'true' }}
             test_e2e: ${{ steps.filter.outputs.agent == 'true' || steps.filter.outputs.packages == 'true' || steps.filter.outputs.test == 'true' }}
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               if: github.event_name == 'pull_request'
               with:
                   persist-credentials: false
@@ -54,7 +59,7 @@ jobs:
 
             # Own rate-limit bucket; the shared GITHUB_TOKEN goes hot at merge peaks.
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/create-github-app-token@v3.1.1
+            - uses: actions/create-github-app-token@v3.4.0
               id: app-token
               # forks can't read org secrets, so fall back to github.token
               if: github.repository == 'PostHog/posthog' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
@@ -100,6 +105,9 @@ jobs:
                         - "!products/desktop/.env.example"
                       agent:
                         - "packages/agent/**"
+                      # Desktop typecheck and canvas tests import the artifact runtime and read the SDK from here.
+                      canvas_builder:
+                        - "products/canvas/packages/canvas_builder/**"
                       packages:
                         - "products/desktop/packages/**"
                       build:
@@ -150,8 +158,8 @@ jobs:
             POSTHOG_CODE_E2E_GATEWAY_PERSONAL_API_KEY: ${{ secrets.POSTHOG_CODE_E2E_GATEWAY_PERSONAL_API_KEY }}
 
     # Desktop counterpart of the migration/service separation check (see the
-    # script header for why). Lives here rather than pr-housekeeping so the
-    # existing Desktop Tests Pass required check covers it.
+    # script header for why). It only fails when desktop paths change, so it
+    # lives behind this workflow's paths filter.
     backend-coupling:
         name: Desktop backend coupling
         # merge_group has no pull_request payload; the check already ran on the PR.
@@ -170,12 +178,12 @@ jobs:
         steps:
             - name: Checkout gate scripts
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: .github/scripts/desktop
                   persist-credentials: false
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/create-github-app-token@v3.1.1
+            - uses: actions/create-github-app-token@v3.4.0
               id: app-token
               # forks can't read org secrets; fall back to github.token
               if: github.repository == 'PostHog/posthog' && github.event.pull_request.head.repo.full_name == github.repository
@@ -189,9 +197,7 @@ jobs:
                   PR_NUMBER: ${{ github.event.pull_request.number }}
               run: .github/scripts/desktop/check-pr-backend-coupling.sh
 
-    # Umbrella gate for the whole desktop suite: the one check name to require in
-    # the master ruleset. Adding or removing a suite only changes this needs list,
-    # not branch protection.
+    # Umbrella verdict for the whole desktop suite, so a reviewer reads one check.
     tests-pass:
         name: Desktop Tests Pass
         needs: [changes, build, quality, typecheck, test, backend-coupling]

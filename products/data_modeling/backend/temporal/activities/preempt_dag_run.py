@@ -12,6 +12,7 @@ from posthog.exceptions_capture import capture_exception
 from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.client import async_connect
 
+from products.data_modeling.backend.facade.api import clamp_dag_targets_to_plan_floor
 from products.data_modeling.backend.facade.models import DataModelingJob, DataModelingJobEngine, DataModelingJobStatus
 
 LOGGER = get_logger(__name__)
@@ -27,6 +28,11 @@ class PreemptDAGRunInputs:
     node_ids: list[str] | None = None
     # Defaulted so inputs serialized before this field existed still decode.
     engine: str = DataModelingJobEngine.CLICKHOUSE
+
+
+def single_node_workflow_id(node_id: str) -> str:
+    """The workflow id of a run that materializes one node on its own, outside any DAG run."""
+    return f"materialize-view-{node_id}"
 
 
 def _node_id_from_workflow_id(workflow_id: str, dag_id: str) -> str | None:
@@ -56,6 +62,42 @@ def _get_running_jobs_for_dag(team_id: int, dag_id: str, engine: str) -> list[Da
             workflow_id__startswith=f"materialize-view-{dag_id}-",
         )
     )
+
+
+@database_sync_to_async_pool
+def _get_running_single_node_jobs(team_id: int, node_id: str) -> list[DataModelingJob]:
+    return list(
+        DataModelingJob.objects.filter(
+            team_id=team_id,
+            status=DataModelingJobStatus.RUNNING,
+            engine=DataModelingJobEngine.CLICKHOUSE,
+            workflow_id=single_node_workflow_id(node_id),
+        )
+    )
+
+
+async def preempt_single_node_run(team_id: int, node_id: str) -> None:
+    """Cancel a running single-node run of a node that a DAG child is about to build, and mark its job Preempted.
+
+    Both runs rebuild the same Delta table and delete each other's files, so the writes of both
+    fail. The DAG child calls this when it starts, not when the DAG run starts, because the DAG
+    run can still skip the node and then nothing else builds it. The single-node run's workflow
+    id has no DAG prefix, so preempt_dag_run_activity cannot find it.
+    """
+    jobs = await _get_running_single_node_jobs(team_id, node_id)
+    if not jobs:
+        return
+    logger = LOGGER.bind(team_id=team_id, node_id=node_id)
+    temporal = await async_connect()
+    workflow_id = single_node_workflow_id(node_id)
+    try:
+        await temporal.get_workflow_handle(workflow_id).cancel()
+        await logger.ainfo(f"Requested cancellation of single-node workflow {workflow_id}")
+    except Exception as e:
+        # The workflow may have completed since its row was read.
+        await logger.awarning(f"Could not cancel single-node workflow {workflow_id}: {str(e)}")
+    preempted = await _mark_jobs_failed([str(job.id) for job in jobs], PREEMPTED_ERROR)
+    await logger.ainfo(f"Marked {preempted} single-node jobs as preempted")
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
@@ -127,6 +169,15 @@ def _mark_jobs_failed(job_ids: list[str], error: str) -> int:
     )
 
 
+@database_sync_to_async_pool
+def _clamp_to_plan_floor(team_id: int, dag_id: str) -> None:
+    try:
+        clamp_dag_targets_to_plan_floor(team_id, dag_id)
+    except Exception as e:
+        capture_exception(e)
+        LOGGER.exception("Plan floor clamp failed", team_id=team_id, dag_id=dag_id)
+
+
 @activity.defn
 async def preempt_dag_run_activity(inputs: PreemptDAGRunInputs) -> None:
     """Preempt in-flight materializations of the nodes this run is about to materialize, and
@@ -146,6 +197,11 @@ async def preempt_dag_run_activity(inputs: PreemptDAGRunInputs) -> None:
     """
     bind_contextvars(team_id=inputs.team_id)
     logger = LOGGER.bind()
+
+    # ClickHouse owns the recurring schedule and starts Trino shadows, so its rewrite also limits shadow frequency.
+    # Shadow and manual Trino runs must not rewrite that shared schedule.
+    if inputs.engine == DataModelingJobEngine.CLICKHOUSE:
+        await _clamp_to_plan_floor(inputs.team_id, inputs.dag_id)
 
     running_jobs = await _get_running_jobs_for_dag(inputs.team_id, inputs.dag_id, inputs.engine)
     partitioned = partition_running_jobs(running_jobs, inputs.dag_id, inputs.node_ids)

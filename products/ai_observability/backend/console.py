@@ -38,7 +38,9 @@ from products.ai_observability.backend.facade.admin import (
     LabelTarget,
     ReviewCard,
     UsageReportRefused,
+    count_unlabeled_cards,
     dataset_retention_enabled,
+    delete_unlabeled_cards,
     label_card,
     label_target,
     load_labeled_cards,
@@ -102,7 +104,7 @@ class AIObservabilityTool(ConsoleTool):
     key = "ai-observability"
     title = "AI observability"
     owner = AI_OBSERVABILITY
-    group = "Data"
+    group = "AI"
     description = "Sends a missing daily usage report, and pauses or resumes dataset cleanup in this region."
 
     def page(self, request: HttpRequest) -> Page:
@@ -164,7 +166,7 @@ REVIEW_NOTICE = (
 
 
 class ReviewFilterForm(forms.Form):
-    team = forms.IntegerField(label="Team ID", required=False, min_value=1)
+    team = forms.IntegerField(label="Project ID", required=False, min_value=1)
     days = forms.TypedChoiceField(
         label="Runs from the last",
         choices=[(7, "7 days"), (30, "30 days"), (90, "90 days")],
@@ -173,6 +175,27 @@ class ReviewFilterForm(forms.Form):
         required=False,
     )
     unlabeled = forms.BooleanField(label="Only cards without a label", required=False, initial=True)
+
+
+def preview_unlabeled_deletion(request: HttpRequest, form: forms.Form) -> Page:
+    counts = count_unlabeled_cards()
+    return Page(
+        blocks=(
+            Stats(
+                items=(
+                    Stat(label="Proposed cards", value=f"{counts.proposed:,}"),
+                    Stat(label="Expired cards", value=f"{counts.expired:,}"),
+                    Stat(label="Projects", value=f"{counts.teams:,}"),
+                )
+            ),
+        )
+    )
+
+
+def delete_unlabeled(request: HttpRequest, form: forms.Form | None) -> None:
+    deleted = delete_unlabeled_cards()
+    logger.info("eval_suggestions_unlabeled_deleted", deleted=deleted, staff_id=cast(User, request.user).pk)
+    messages.success(request, f"Deleted {deleted:,} unlabeled {'card' if deleted == 1 else 'cards'}.")
 
 
 class LabelSuggestionForm(forms.Form):
@@ -192,7 +215,7 @@ def label_suggestion(request: HttpRequest, form: forms.Form | None) -> HttpRespo
     if not label_card(
         cleaned["team"], cleaned["suggestion"], verdict=verdict, note=cleaned["note"], reviewer_id=reviewer_id
     ):
-        messages.error(request, "This team has no suggestion with this ID.")
+        messages.error(request, "This project has no suggestion with this ID.")
         return HttpResponse(status=404)
     # The console's operation log records the page's query, which names no card, so the label logs its target.
     logger.info(
@@ -286,7 +309,7 @@ def _labeled_table(filters: ReviewFilters) -> Table:
                     Cell(
                         text=card.headline,
                         href=f"{REVIEW_TOOL_URL}?{every_card.query(suggestion=str(card.id))}",
-                        detail=f"team {card.team_id}",
+                        detail=f"project {card.team_id}",
                     ),
                     _verdict(card.review_verdict),
                     Cell(text=card.review_note or "-", muted=not card.review_note),
@@ -306,8 +329,18 @@ def _decision(card: ReviewCard, position: int, count: int, filters: ReviewFilter
     after_label = position if filters.unlabeled else position + 1
     return Decision(
         title=card.headline,
-        text=f"{card.outcome}\n\n{card.reason}",
-        detail=f"Card {position} of {count} · team {card.team_id} · {completed}, {card.trigger} · {card.status}{label}",
+        # The words the customer card shows, in its order, so a label judges the copy as customers read it.
+        text="\n\n".join(
+            part
+            for part in (
+                card.outcome,
+                " · ".join(part for part in (card.observation, card.observation_scope) if part),
+                f"Rule: {card.rule}" if card.rule else "",
+                f"Why it matters: {card.reason}" if card.reason else "",
+            )
+            if part
+        ),
+        detail=f"Card {position} of {count} · project {card.team_id} · {completed}, {card.trigger} · {card.status}{label}",
         operation_key="label",
         field="verdict",
         choices=(
@@ -342,7 +375,7 @@ class EvalSuggestionReviewTool(ConsoleTool):
     key = "eval-suggestion-review"
     title = "Eval suggestion review"
     owner = AI_OBSERVABILITY
-    group = "Data"
+    group = "AI"
     description = "Labels the eval suggestion cards the pipeline publishes, to tune which ones it shows."
 
     def page(self, request: HttpRequest) -> Page:
@@ -367,7 +400,7 @@ class EvalSuggestionReviewTool(ConsoleTool):
             # The labeled cards can name a card that the newest cards these filters load leave out.
             blocks.append(
                 Notice(
-                    text=f"That card is not among the {len(cards)} newest cards these filters show. Add its team ID "
+                    text=f"That card is not among the {len(cards)} newest cards these filters show. Add its project ID "
                     "or pick fewer days to open it. This is the newest card instead.",
                     tone=Tone.WARNING,
                 )
@@ -406,5 +439,20 @@ class EvalSuggestionReviewTool(ConsoleTool):
                 form_initial=initial,
                 description=f"{card}Saves a staff label on one card. The customer sees nothing.",
                 listed=False,
-            )
+            ),
+            ToolOperation(
+                key="delete-unlabeled-cards",
+                label="Delete unlabeled cards",
+                handler=delete_unlabeled,
+                danger=True,
+                form_class=ReasonForm,
+                preview=preview_unlabeled_deletion,
+                description=(
+                    "Deletes every card without a label that is still proposed or has expired, across all projects. "
+                    "Customers stop seeing those cards until their project's next run. Labeled, accepted and dismissed "
+                    "cards stay."
+                ),
+                undo_hint="This can't be undone. Each project's next run makes new cards.",
+                pending_label="Deleting cards",
+            ),
         ]

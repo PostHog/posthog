@@ -36,7 +36,7 @@ from products.data_modeling.backend.facade.models import (
     Node,
     NodeType,
 )
-from products.endpoints.backend.facade.temporal import prepare_executable_query
+from products.endpoints.backend.facade.temporal import OrphanedEndpointSavedQueryError, prepare_executable_query
 from products.managed_warehouse.backend.facade.api import (
     duckgres_data_modeling_schema,
     ducklake_data_modeling_schema,
@@ -55,6 +55,7 @@ from products.managed_warehouse.backend.facade.feature_flags import DATA_MODELIN
 
 from ..metrics import (
     UNKNOWN_RUN_MODE,
+    error_code,
     get_managed_warehouse_trino_compile_failure_metric,
     get_managed_warehouse_trino_missing_object_metric,
     get_node_suspended_metric,
@@ -64,6 +65,7 @@ from .utils import (
     bind_data_modeling_log_context,
     clear_node_suspension_for_engine,
     maybe_suspend_node_for_engine,
+    retire_orphaned_endpoint_saved_query,
 )
 
 LOGGER = get_logger(__name__)
@@ -213,7 +215,10 @@ def _get_shadow_input_objects(inputs: ManagedWarehouseShadowInputs) -> _ManagedW
     objects = _load_shadow_objects(team_id=inputs.team_id, dag_id=inputs.dag_id, node_id=inputs.node_id)
     saved_query = objects.saved_query
     if saved_query.origin == DataWarehouseSavedQuery.Origin.ENDPOINT:
-        prepare_executable_query(saved_query)
+        try:
+            prepare_executable_query(saved_query)
+        except OrphanedEndpointSavedQueryError as e:
+            retire_orphaned_endpoint_saved_query(saved_query, e)
 
     return objects
 
@@ -427,6 +432,7 @@ async def _materialize_view_managed_warehouse(
             await logger.awarning(
                 "Managed warehouse shadow materialization failed",
                 node_name=node.name,
+                error_code=error_code(str(e)),
                 error=str(e),
                 duration_seconds=round(duration, 2),
             )

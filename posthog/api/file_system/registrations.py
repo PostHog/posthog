@@ -7,6 +7,7 @@ from posthog.api.file_system.deletion import (
     DeletionContext,
     RestoreContext,
     register_file_system_type,
+    register_post_delete_batch_hook,
     register_post_delete_hook,
     register_post_restore_hook,
     register_pre_delete_hook,
@@ -14,7 +15,6 @@ from posthog.api.file_system.deletion import (
 )
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
-from posthog.models.user import User
 
 from products.cdp.backend.internal_events import INTERNAL_EVENT_READ_SCOPES
 from products.cdp.backend.models.hog_functions.utils import humanize_hog_function_type
@@ -108,6 +108,17 @@ def _dashboard_post_restore(context: RestoreContext, dashboard: Any) -> None:
     )
 
 
+def _insights_post_delete(insights: list[Any]) -> None:
+    # The insight API's delete removes the insight's alerts too. Without this, an alert outlives its
+    # insight: the insight scheduler skips it, and it stays enabled with no check ever again.
+    # One call for the whole request, because each call starts a cleanup workflow after the commit.
+    # Imported here because these registrations load during django.setup(), and the alerts facade
+    # pulls the query and Temporal stacks onto every process's startup path.
+    from products.alerts.backend.facade.api import delete_insight_alerts  # noqa: PLC0415
+
+    delete_insight_alerts([insight.id for insight in insights])
+
+
 def _insight_post_delete(context: DeletionContext, insight: Any) -> None:
     _log_deletion_activity(
         context,
@@ -132,87 +143,6 @@ def _insight_post_restore(context: RestoreContext, insight: Any) -> None:
     )
 
 
-def _playlist_post_restore(context: RestoreContext, playlist: Any) -> None:
-    # Deferred: session_recording_playlist_api pulls session_recording_api -> the session_summary
-    # temporal workflow (-> google-genai). This module is imported from AppConfig.ready(), so a
-    # module-level import would drag all of that onto every process's startup path.
-    from posthog.session_recordings.session_recording_playlist_api import log_playlist_activity  # noqa: PLC0415
-
-    organization = context.organization
-    if not organization:
-        return
-    team = context.team
-    team_id = getattr(team, "id", None) if team is not None else None
-    if not isinstance(team_id, int):
-        return
-    user = context.user
-    if not isinstance(user, User):
-        return
-    short_id = getattr(playlist, "short_id", None)
-    if short_id is None:
-        return
-    log_playlist_activity(
-        activity="restored",
-        playlist=playlist,
-        playlist_id=playlist.id,
-        playlist_short_id=str(short_id),
-        organization_id=organization.id,
-        team_id=team_id,
-        user=user,
-        was_impersonated=is_impersonated(context.request),
-        changes=[
-            Change(
-                type="SessionRecordingPlaylist",
-                action="changed",
-                field="deleted",
-                before=True,
-                after=False,
-            )
-        ],
-    )
-
-
-def _playlist_post_delete(context: DeletionContext, playlist: Any) -> None:
-    from posthog.session_recordings.session_recording_playlist_api import log_playlist_activity  # noqa: PLC0415
-
-    organization = context.organization
-    if not organization:
-        return
-
-    team = context.team
-    team_id = getattr(team, "id", None) if team is not None else None
-    if not isinstance(team_id, int):
-        return
-
-    user = context.user
-    if not isinstance(user, User):
-        return
-
-    short_id = getattr(playlist, "short_id", None)
-    if short_id is None:
-        return
-
-    log_playlist_activity(
-        activity="deleted",
-        playlist=playlist,
-        playlist_id=playlist.id,
-        playlist_short_id=str(short_id),
-        organization_id=organization.id,
-        team_id=team_id,
-        user=user,
-        was_impersonated=is_impersonated(context.request),
-        changes=[
-            Change(
-                type="SessionRecordingPlaylist",
-                action="changed",
-                field="deleted",
-                before=False,
-                after=True,
-            )
-        ],
-    )
-
-
 def _cohort_post_delete(context: DeletionContext, cohort: Any) -> None:
     _log_deletion_activity(
         context,
@@ -231,6 +161,27 @@ def _cohort_post_restore(context: RestoreContext, cohort: Any) -> None:
         name=_first_non_blank(getattr(cohort, "name", None)) or "Untitled cohort",
         object_type="cohort",
     )
+
+
+def _cohort_pre_restore(context: RestoreContext, cohort: Any) -> None:
+    from posthog.api.cohort import (
+        validate_cohort_restorable,  # noqa: PLC0415 — keeps the cohort API off the import path
+    )
+    from posthog.permissions import request_subject  # noqa: PLC0415
+    from posthog.utils import safe_int  # noqa: PLC0415
+
+    request = context.request
+    if request is None:
+        validate_cohort_restorable(cohort, None, restored_with_it=frozenset())
+        return
+    # The undo request restores its cohorts one at a time in ref order, so a cohort that an earlier one includes can still be deleted here.
+    refs = (
+        safe_int(item.get("ref"))
+        for item in request.data.get("items", [])
+        if str(item.get("type", "")).strip() == "cohort"
+    )
+    restored_with_it = frozenset(ref for ref in refs if ref is not None)
+    validate_cohort_restorable(cohort, request_subject(request), restored_with_it=restored_with_it)
 
 
 def _action_post_delete(context: DeletionContext, action: Any) -> None:
@@ -354,17 +305,8 @@ def register_core_file_system_types() -> None:
         undo_message="Send PATCH /api/projects/@current/insights/{id} with deleted=false.",
     )
     register_post_delete_hook("insight", _insight_post_delete)
+    register_post_delete_batch_hook("insight", _insights_post_delete)
     register_post_restore_hook("insight", _insight_post_restore)
-
-    register_file_system_type(
-        "session_recording_playlist",
-        "posthog",
-        "SessionRecordingPlaylist",
-        lookup_field="short_id",
-        undo_message="Send PATCH /api/projects/@current/session_recordings/playlists/{id} with deleted=false.",
-    )
-    register_post_delete_hook("session_recording_playlist", _playlist_post_delete)
-    register_post_restore_hook("session_recording_playlist", _playlist_post_restore)
 
     register_file_system_type(
         "cohort",
@@ -373,6 +315,7 @@ def register_core_file_system_types() -> None:
         undo_message="Send PATCH /api/projects/@current/cohorts/{id} with deleted=false.",
     )
     register_post_delete_hook("cohort", _cohort_post_delete)
+    register_pre_restore_hook("cohort", _cohort_pre_restore)
     register_post_restore_hook("cohort", _cohort_post_restore)
 
     for hog_type in HOG_FUNCTION_TYPES:

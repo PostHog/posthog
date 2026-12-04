@@ -301,7 +301,7 @@ export const DataCatalogMetricsRunCreateBody = /* @__PURE__ */ zod
             .string()
             .optional()
             .describe(
-                "Override the start of the query window (e.g. '-7d'). Rejected for HogQLQuery metrics, whose window is fixed in SQL."
+                "Override the start of the query window (e.g. '-7d'). A HogQLQuery metric accepts date overrides only when its {filters} applies the date range. There, a date_from replaces the stored window, so an omitted date_to means up to today. A date_to alone keeps the stored start."
             ),
         date_to: zod.string().optional().describe('Override the end of the query window.'),
         interval: zod
@@ -394,9 +394,6 @@ export const dataCatalogRelationshipProposalsCreateBodyJoiningTableKeyMax = 400
 
 export const dataCatalogRelationshipProposalsCreateBodyFieldNameMax = 400
 
-export const dataCatalogRelationshipProposalsCreateBodyConfidenceMin = 0
-export const dataCatalogRelationshipProposalsCreateBodyConfidenceMax = 1
-
 export const DataCatalogRelationshipProposalsCreateBody = /* @__PURE__ */ zod.object({
     source_table_name: zod
         .string()
@@ -419,12 +416,6 @@ export const DataCatalogRelationshipProposalsCreateBody = /* @__PURE__ */ zod.ob
         .max(dataCatalogRelationshipProposalsCreateBodyFieldNameMax)
         .describe('Accessor the join adds to the source table.'),
     configuration: zod.unknown().optional().describe('Extra join configuration, e.g. a field mapping.'),
-    confidence: zod
-        .number()
-        .min(dataCatalogRelationshipProposalsCreateBodyConfidenceMin)
-        .max(dataCatalogRelationshipProposalsCreateBodyConfidenceMax)
-        .nullish()
-        .describe('Discovery confidence in this join, 0-1.'),
     reasoning: zod.string().optional().describe('Why this join is proposed.'),
     evidence: zod.unknown().optional().describe('Sampling evidence: match rates, sample values.'),
 })

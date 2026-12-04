@@ -21,8 +21,6 @@ from posthog.models.tagged_item_registry import content_type_for
 from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.models.utils import generate_random_token_personal, hash_key_value
-from posthog.session_recordings.models.session_recording import SessionRecording
-from posthog.session_recordings.models.session_recording_playlist import SessionRecordingPlaylist
 from posthog.utils import render_template
 
 from products.access_control.backend.facade.api import PropertyAccessControlRuleNotFoundError
@@ -40,6 +38,8 @@ from products.event_definitions.backend.models import PropertyDefinition
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
+from products.session_replay.backend.models.session_recording import SessionRecording
+from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
 from products.warehouse_sources.backend.models import DataWarehouseTable, ExternalDataSource
 
 from ee.api.test.base import APILicensedTest
@@ -123,11 +123,14 @@ class TestAccessControlProjectLevelAPI(BaseAccessControlTest):
             ("deleted", None),
         ]
         assert {log.user for log in logs} == {self.user}
+        assert details[0]["name"] == f'access rule for a member on project "{self.team.name}"'
         assert details[0]["context"] == {
             "resource": "project",
             "resource_id": str(self.team.id),
+            "resource_name": self.team.name,
             "access_level": "member",
             "role_id": None,
+            "role_name": None,
             "organization_member_id": str(self.organization_membership.id),
         }
 
@@ -1382,10 +1385,10 @@ class TestAccessControlQueryCounts(BaseAccessControlTest):
             f"/api/projects/@current/notebooks/{self.other_user_notebook.short_id}", expected_extra_queries=5
         )
 
-        # Project access doesn't double query the object, but roles and access controls load 3 times, 2 queries each
+        # Project access loads the user's roles and the project's access controls once each, which adds 2 queries
         # We call this endpoint as we don't want to include all the extra queries that rendering the project uses
         self._assert_access_control_adds_queries(
-            "/api/projects/@current/is_generating_demo_data", expected_extra_queries=6
+            "/api/projects/@current/is_generating_demo_data", expected_extra_queries=2
         )
 
         # When accessing the list of notebooks we have extra queries due to checking for role based access and filtering out items
@@ -1423,10 +1426,10 @@ class TestAccessControlQueryCounts(BaseAccessControlTest):
     def test_query_counts_stable_for_project_access(self):
         self._org_membership(OrganizationMembership.Level.MEMBER)
 
-        # Project access doesn't double query the object, but roles and access controls load 3 times, 2 queries each
+        # Project access loads the user's roles and the project's access controls once each, which adds 2 queries
         # We call this endpoint as we don't want to include all the extra queries that rendering the project uses
         self._assert_access_control_adds_queries(
-            "/api/projects/@current/is_generating_demo_data", expected_extra_queries=6
+            "/api/projects/@current/is_generating_demo_data", expected_extra_queries=2
         )
 
         # When accessing the list of notebooks we have extra queries due to checking for role based access and filtering out items

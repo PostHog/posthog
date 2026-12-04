@@ -6,10 +6,10 @@ import { PersonPropertiesSizeViolationError } from '~/common/persons/repositorie
 import { emitIngestionWarning } from '~/ingestion/common/ingestion-warnings'
 import { uuidFromDistinctId } from '~/ingestion/common/persons/person-uuid'
 import { Properties } from '~/plugin-scaffold'
-import { InternalPerson, PropertyUpdateOperation } from '~/types'
+import { InternalPerson } from '~/types'
 
 import { PersonOutputs } from './person-context'
-import { PersonsStoreForBatch, PersonsStoreTransactionForBatch } from './persons-store-for-batch'
+import { PersonsStoreForBatch } from './persons-store-for-batch'
 
 export class PersonCreateService {
     constructor(
@@ -19,8 +19,7 @@ export class PersonCreateService {
 
     /**
      * Creation messages are returned, never produced here: the caller owns the
-     * produce, so a transactional caller can defer it past commit instead of
-     * holding the transaction open across the Kafka roundtrip.
+     * produce.
      *
      * @returns [Person, true if person was created by this call (false if found existing person from concurrent creation), ClickHouse messages to produce,
      *   true if the conflict found a person that owns one of the requested distinct ids]
@@ -34,29 +33,16 @@ export class PersonCreateService {
         isIdentified: boolean,
         creatorEventUuid: string,
         primaryDistinctId: { distinctId: string; version?: number },
-        extraDistinctIds?: { distinctId: string; version?: number }[],
-        tx?: PersonsStoreTransactionForBatch
+        extraDistinctIds?: { distinctId: string; version?: number }[]
     ): Promise<[InternalPerson, boolean, PersonMessage[], boolean]> {
         const uuid = uuidFromDistinctId(teamId, primaryDistinctId.distinctId)
 
         const props = { ...propertiesOnce, ...properties, ...{ $creator_event_uuid: creatorEventUuid } }
-        const propertiesLastOperation: Record<string, any> = {}
-        const propertiesLastUpdatedAt: Record<string, any> = {}
-        Object.keys(propertiesOnce).forEach((key) => {
-            propertiesLastOperation[key] = PropertyUpdateOperation.SetOnce
-            propertiesLastUpdatedAt[key] = createdAt.toISO()
-        })
-        Object.keys(properties).forEach((key) => {
-            propertiesLastOperation[key] = PropertyUpdateOperation.Set
-            propertiesLastUpdatedAt[key] = createdAt.toISO()
-        })
 
         try {
-            const result = await (tx || this.store).createPerson(
+            const result = await this.store.createPerson(
                 createdAt,
                 props,
-                propertiesLastUpdatedAt,
-                propertiesLastOperation,
                 teamId,
                 isUserId,
                 isIdentified,
@@ -74,12 +60,7 @@ export class PersonCreateService {
                 // Try to fetch the person that was created concurrently
                 const allDistinctIds = [primaryDistinctId, ...(extraDistinctIds || [])]
                 for (const distinctIdInfo of allDistinctIds) {
-                    // Read on the caller's transaction. A pool read needs a second connection while this
-                    // transaction holds one, so a pool full of conflicting transactions waits on itself
-                    // forever, holding row locks that block every other writer of these persons.
-                    const existingPerson = tx
-                        ? ((await tx.readPerson(teamId, distinctIdInfo.distinctId)) ?? null)
-                        : await this.store.fetchForUpdate(teamId, distinctIdInfo.distinctId)
+                    const existingPerson = await this.store.fetchForUpdate(teamId, distinctIdInfo.distinctId)
                     if (existingPerson) {
                         return [existingPerson, false, [], true]
                     }

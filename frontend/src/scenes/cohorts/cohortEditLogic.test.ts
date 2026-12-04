@@ -1,4 +1,4 @@
-import { api } from 'lib/api.mock'
+import { MOCK_TEAM_ID, api } from 'lib/api.mock'
 
 import { router } from 'kea-router'
 import { expectLogic, partial } from 'kea-test-utils'
@@ -11,7 +11,7 @@ import { scrollToFormError } from 'lib/forms/scrollToFormError'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { cohortBlockingWorkflowsModalLogic } from 'scenes/cohorts/cohortBlockingWorkflowsModalLogic'
-import { CohortLogicProps, REALTIME_POLL_INTERVAL_MS, cohortEditLogic } from 'scenes/cohorts/cohortEditLogic'
+import { CohortLogicProps, cohortEditLogic } from 'scenes/cohorts/cohortEditLogic'
 import { CRITERIA_VALIDATIONS, NEW_CRITERIA, ROWS } from 'scenes/cohorts/CohortFilters/constants'
 import { BehavioralFilterKey } from 'scenes/cohorts/CohortFilters/types'
 import { teamLogic } from 'scenes/teamLogic'
@@ -43,6 +43,7 @@ import type {
     CohortRealtimeReadinessApi,
     CohortUsedInResponseApi,
 } from 'products/cohorts/frontend/generated/api.schemas'
+import { REALTIME_POLL_INTERVAL_MS } from 'products/cohorts/frontend/realtime/realtimeReadiness'
 
 jest.mock('uuid', () => ({
     v4: jest.fn().mockReturnValue('mocked-uuid'),
@@ -71,6 +72,7 @@ const mockUsedInResponse: CohortUsedInResponseApi = {
     cohorts: { results: [], total: 0, hidden: 0, has_more: false },
     test_account_filters: { results: [], total: 0, has_more: false },
     workflows: { results: [], total: 0, hidden: 0, has_more: false },
+    experiments: { results: [], total: 0, hidden: 0, has_more: false },
 }
 
 describe('cohortEditLogic', () => {
@@ -337,6 +339,19 @@ describe('cohortEditLogic', () => {
                         realtime: { ...readyRealtime, state: 'person_properties', ready_at: null },
                     })
                 }).toMatchValues({ realtimeSwitchAction: expected })
+            }
+        )
+
+        it.each(['unsupported_time_range', 'history_over_limit'] as const)(
+            'offers no turn-on for a cohort that is off with the reason %s',
+            async (reason) => {
+                await initCohortLogic({ id: 1 })
+                await expectLogic(logic, () => {
+                    logic.actions.setCohort({
+                        ...mockCohort,
+                        realtime: { ...readyRealtime, state: 'off', ready_at: null, reason },
+                    })
+                }).toMatchValues({ realtimeSwitchAction: null })
             }
         )
 
@@ -1365,7 +1380,10 @@ describe('cohortEditLogic', () => {
             }).toDispatchActions(['submitCohortFailure'])
 
             expect(mockScrollToFormError).toHaveBeenCalledWith({
-                extraErrorSelectors: ['.CohortCriteriaRow__Criteria--error'],
+                extraErrorSelectors: [
+                    '.CohortCriteriaRow__Criteria--error',
+                    '.CohortCriteriaGroups__matching-group__error',
+                ],
                 fallbackErrorMessage:
                     'There was an error submitting this cohort. Make sure the cohort filters are correct.',
             })
@@ -1878,14 +1896,18 @@ describe('cohortEditLogic', () => {
                 logic.actions.duplicateCohort(true)
             }).toFinishAllListeners()
 
-            expect(api.create).toHaveBeenCalledWith('api/cohort', {
-                is_static: true,
-                name: 'Static Cohort (static copy)',
-                query: {
-                    kind: NodeKind.HogQLQuery,
-                    query: 'SELECT person_id FROM static_cohort_people WHERE cohort_id = 1',
+            expect(api.create).toHaveBeenCalledWith(
+                `/api/projects/${MOCK_TEAM_ID}/cohorts/`,
+                {
+                    is_static: true,
+                    name: 'Static Cohort (static copy)',
+                    query: {
+                        kind: NodeKind.HogQLQuery,
+                        query: 'SELECT person_id FROM static_cohort_people WHERE cohort_id = 1',
+                    },
                 },
-            })
+                expect.anything()
+            )
         })
 
         it('duplicate dynamic cohort as static', async () => {
@@ -1912,14 +1934,18 @@ describe('cohortEditLogic', () => {
                 logic.actions.duplicateCohort(true)
             }).toFinishAllListeners()
 
-            expect(api.create).toHaveBeenCalledWith('api/cohort', {
-                is_static: true,
-                name: 'Dynamic Cohort (static copy)',
-                query: {
-                    kind: NodeKind.HogQLQuery,
-                    query: 'SELECT person_id FROM cohort_people WHERE cohort_id = 1',
+            expect(api.create).toHaveBeenCalledWith(
+                `/api/projects/${MOCK_TEAM_ID}/cohorts/`,
+                {
+                    is_static: true,
+                    name: 'Dynamic Cohort (static copy)',
+                    query: {
+                        kind: NodeKind.HogQLQuery,
+                        query: 'SELECT person_id FROM cohort_people WHERE cohort_id = 1',
+                    },
                 },
-            })
+                expect.anything()
+            )
         })
 
         it('duplicate dynamic cohort as dynamic', async () => {

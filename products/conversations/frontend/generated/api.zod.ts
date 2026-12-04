@@ -9,6 +9,119 @@
  */
 import * as zod from 'zod'
 
+/**
+ * Return the Gmail forwarding confirmation link for a pending customer communication channel.
+ */
+export const ConversationsEmailConfirmForwardingCreateBody = /* @__PURE__ */ zod.object({
+    config_id: zod.uuid().describe('Email channel ID.'),
+})
+
+/**
+ * Connect a support or customer communication email address to the project.
+ */
+export const conversationsEmailConnectCreateBodyFromNameMax = 255
+
+export const conversationsEmailConnectCreateBodyKindDefault = `support`
+
+export const ConversationsEmailConnectCreateBody = /* @__PURE__ */ zod.object({
+    from_email: zod.email().describe('Email address that receives forwarded mail and sends replies.'),
+    from_name: zod
+        .string()
+        .max(conversationsEmailConnectCreateBodyFromNameMax)
+        .describe('Display name used for outbound email.'),
+    kind: zod
+        .enum(['support', 'customer_communication'])
+        .describe('\* `support` - Support\n\* `customer_communication` - Customer communication')
+        .default(conversationsEmailConnectCreateBodyKindDefault)
+        .describe(
+            'Whether the address handles support or customer communication.\n\n\* `support` - Support\n\* `customer_communication` - Customer communication'
+        ),
+    owner_id: zod
+        .number()
+        .nullish()
+        .describe('Organization member who owns a customer communication channel. Must be omitted for support.'),
+})
+
+/**
+ * Disconnect an email channel from the project.
+ */
+export const ConversationsEmailDisconnectCreateBody = /* @__PURE__ */ zod.object({
+    config_id: zod.uuid().describe('Email channel ID.'),
+})
+
+/**
+ * Send a test email to verify the outbound pipeline works.
+ */
+export const ConversationsEmailSendTestCreateBody = /* @__PURE__ */ zod.object({
+    config_id: zod.uuid().describe('Email channel ID.'),
+})
+
+/**
+ * Make a support channel the team's default send-from identity.
+ */
+export const ConversationsEmailSetDefaultCreateBody = /* @__PURE__ */ zod.object({
+    config_id: zod.uuid().describe('Email channel ID.'),
+})
+
+/**
+ * Change an email channel's sender display name.
+ */
+export const conversationsEmailSetDisplayNameCreateBodyFromNameMax = 255
+
+export const ConversationsEmailSetDisplayNameCreateBody = /* @__PURE__ */ zod.object({
+    config_id: zod.uuid().describe('Email channel ID.'),
+    from_name: zod
+        .string()
+        .max(conversationsEmailSetDisplayNameCreateBodyFromNameMax)
+        .describe('Display name used for outbound email.'),
+})
+
+/**
+ * Set the sender name template used for replies a person writes.
+ */
+export const conversationsEmailSetSenderNameTemplateCreateBodySenderNameTemplateMax = 255
+
+export const ConversationsEmailSetSenderNameTemplateCreateBody = /* @__PURE__ */ zod.object({
+    config_id: zod.uuid().describe('Email channel ID.'),
+    sender_name_template: zod
+        .string()
+        .max(conversationsEmailSetSenderNameTemplateCreateBodySenderNameTemplateMax)
+        .describe(
+            'Sender name for replies a person writes. Must contain `{author_first_name}`, which becomes the first name of the person who replied, for example `{author_first_name} at Acme`. Replies no person wrote use the channel display name. Leave blank to use the channel display name for every reply.'
+        ),
+})
+
+/**
+ * Set the sender trusted to name the customer on relayed support email.
+ */
+export const conversationsEmailSetTrustedRelayCreateBodyTrustedRelaySenderOneMax = 254
+
+export const conversationsEmailSetTrustedRelayCreateBodyTrustedRelaySenderTwoMax = 0
+
+export const ConversationsEmailSetTrustedRelayCreateBody = /* @__PURE__ */ zod.object({
+    config_id: zod.uuid().describe('Email channel ID.'),
+    trusted_relay_sender: zod
+        .union([
+            zod.email().max(conversationsEmailSetTrustedRelayCreateBodyTrustedRelaySenderOneMax),
+            zod.string().max(conversationsEmailSetTrustedRelayCreateBodyTrustedRelaySenderTwoMax),
+        ])
+        .describe('Exact sender address of a trusted email relay. Leave blank to disable relay requester recovery.'),
+})
+
+/**
+ * Trigger Mailgun DNS verification and update local config.
+ */
+export const ConversationsEmailVerifyDomainCreateBody = /* @__PURE__ */ zod.object({
+    config_id: zod.uuid().describe('Email channel ID.'),
+})
+
+/**
+ * Send a verification email to confirm forwarding for a pending customer communication channel.
+ */
+export const ConversationsEmailVerifyForwardingCreateBody = /* @__PURE__ */ zod.object({
+    config_id: zod.uuid().describe('Email channel ID.'),
+})
+
 export const conversationsIntercomImportsCreateBodyRegionDefault = `us`
 export const conversationsIntercomImportsCreateBodyAccessTokenMax = 500
 
@@ -119,6 +232,10 @@ export const ConversationsPylonImportsCreateBody = /* @__PURE__ */ zod.object({
 /**
  * Handle ticket updates including assignee changes.
  */
+export const conversationsTicketsUpdateBodyTagsItemMax = 255
+
+export const conversationsTicketsUpdateBodyTagsModeDefault = `set`
+
 export const ConversationsTicketsUpdateBody = /* @__PURE__ */ zod
     .object({
         status: zod
@@ -167,13 +284,27 @@ export const ConversationsTicketsUpdateBody = /* @__PURE__ */ zod
             .nullish()
             .describe('Time to reopen the ticket. Pass null to reopen it now.'),
         tags: zod
-            .array(zod.string())
+            .array(zod.string().max(conversationsTicketsUpdateBodyTagsItemMax))
             .optional()
             .describe(
-                "Tag names to set on the ticket. The list replaces the ticket's current tags. A request can add up to 100 new tags."
+                "Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags."
+            ),
+        tags_mode: zod
+            .enum(['add', 'remove', 'set'])
+            .describe('\* `add` - add\n\* `remove` - remove\n\* `set` - set')
+            .default(conversationsTicketsUpdateBodyTagsModeDefault)
+            .describe(
+                "How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.\n\n\* `add` - add\n\* `remove` - remove\n\* `set` - set"
             ),
     })
     .describe('Fields accepted when updating a ticket.')
+
+/**
+ * Mixed into TicketViewSet, so every action checks access to the ticket the same way.
+ */
+export const conversationsTicketsPartialUpdateBodyTagsItemMax = 255
+
+export const conversationsTicketsPartialUpdateBodyTagsModeDefault = `set`
 
 export const ConversationsTicketsPartialUpdateBody = /* @__PURE__ */ zod
     .object({
@@ -223,10 +354,17 @@ export const ConversationsTicketsPartialUpdateBody = /* @__PURE__ */ zod
             .nullish()
             .describe('Time to reopen the ticket. Pass null to reopen it now.'),
         tags: zod
-            .array(zod.string())
+            .array(zod.string().max(conversationsTicketsPartialUpdateBodyTagsItemMax))
             .optional()
             .describe(
-                "Tag names to set on the ticket. The list replaces the ticket's current tags. A request can add up to 100 new tags."
+                "Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags."
+            ),
+        tags_mode: zod
+            .enum(['add', 'remove', 'set'])
+            .describe('\* `add` - add\n\* `remove` - remove\n\* `set` - set')
+            .default(conversationsTicketsPartialUpdateBodyTagsModeDefault)
+            .describe(
+                "How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.\n\n\* `add` - add\n\* `remove` - remove\n\* `set` - set"
             ),
     })
     .describe('Fields accepted when updating a ticket.')
@@ -237,6 +375,8 @@ export const ConversationsTicketsPartialUpdateBody = /* @__PURE__ */ zod
 export const conversationsTicketsAiFeedbackCreateBodyMessageIdMax = 200
 
 export const conversationsTicketsAiFeedbackCreateBodyFeedbackTextMax = 2000
+
+export const conversationsTicketsAiFeedbackCreateBodyReasonsMax = 5
 
 export const ConversationsTicketsAiFeedbackCreateBody = /* @__PURE__ */ zod
     .object({
@@ -253,6 +393,17 @@ export const ConversationsTicketsAiFeedbackCreateBody = /* @__PURE__ */ zod
             .max(conversationsTicketsAiFeedbackCreateBodyFeedbackTextMax)
             .optional()
             .describe('Optional text explaining a bad rating.'),
+        reasons: zod
+            .array(
+                zod
+                    .enum(['wrong_facts', 'missed_question', 'too_vague', 'wrong_tone', 'should_not_run'])
+                    .describe(
+                        "\* `wrong_facts` - Wrong or made-up facts\n\* `missed_question` - Missed the customer's question\n\* `too_vague` - Too vague to act on\n\* `wrong_tone` - Wrong tone or style\n\* `should_not_run` - Should not have run on this ticket"
+                    )
+            )
+            .max(conversationsTicketsAiFeedbackCreateBodyReasonsMax)
+            .optional()
+            .describe('Optional reasons for a bad rating. Ignored for a good rating.'),
     })
     .describe('Payload for recording reviewer feedback on an AI reply.')
 
@@ -287,6 +438,100 @@ export const ConversationsTicketsAttachmentsCreateBody = /* @__PURE__ */ zod.obj
 })
 
 /**
+ * Create a new issue in a tracker and link it to the ticket, or link an issue that already exists.
+ *
+ * A new issue gets a link back to the ticket. Customer messages are not copied into the issue.
+ */
+export const conversationsTicketsExternalReferencesCreateBodyNewIssueOneTitleMax = 500
+
+export const conversationsTicketsExternalReferencesCreateBodyNewIssueOneBodyMax = 20000
+
+export const conversationsTicketsExternalReferencesCreateBodyNewIssueOneDescriptionMax = 20000
+
+export const conversationsTicketsExternalReferencesCreateBodyNewIssueOneRepositoryMax = 100
+
+export const conversationsTicketsExternalReferencesCreateBodyNewIssueOneTeamIdMax = 100
+
+export const conversationsTicketsExternalReferencesCreateBodyNewIssueOneProjectKeyMax = 100
+
+export const conversationsTicketsExternalReferencesCreateBodyExistingIssueOneRepositoryMax = 100
+
+export const conversationsTicketsExternalReferencesCreateBodyExistingIssueOneIdMax = 100
+
+export const conversationsTicketsExternalReferencesCreateBodyExistingIssueOneKeyMax = 100
+
+export const conversationsTicketsExternalReferencesCreateBodyTitleMax = 500
+
+export const ConversationsTicketsExternalReferencesCreateBody = /* @__PURE__ */ zod.object({
+    integration_id: zod.number().describe("ID of the project's GitHub, GitLab, Linear or Jira integration to use."),
+    new_issue: zod
+        .object({
+            title: zod
+                .string()
+                .max(conversationsTicketsExternalReferencesCreateBodyNewIssueOneTitleMax)
+                .describe('Title (Jira: summary) of the new issue.'),
+            body: zod
+                .string()
+                .max(conversationsTicketsExternalReferencesCreateBodyNewIssueOneBodyMax)
+                .optional()
+                .describe('GitHub and GitLab: the issue body in markdown. A link back to the ticket is added to it.'),
+            description: zod
+                .string()
+                .max(conversationsTicketsExternalReferencesCreateBodyNewIssueOneDescriptionMax)
+                .optional()
+                .describe(
+                    'Linear and Jira: the issue description. Jira gets a link back to the ticket in it; Linear gets the link as an attachment.'
+                ),
+            repository: zod
+                .string()
+                .max(conversationsTicketsExternalReferencesCreateBodyNewIssueOneRepositoryMax)
+                .optional()
+                .describe('GitHub only: the repository name to create the issue in, without the owner.'),
+            team_id: zod
+                .string()
+                .max(conversationsTicketsExternalReferencesCreateBodyNewIssueOneTeamIdMax)
+                .optional()
+                .describe('Linear only: the ID of the Linear team.'),
+            project_key: zod
+                .string()
+                .max(conversationsTicketsExternalReferencesCreateBodyNewIssueOneProjectKeyMax)
+                .optional()
+                .describe('Jira only: the key of the Jira project.'),
+        })
+        .optional()
+        .describe('Create a new issue with these fields. Send either new_issue or existing_issue, not both.'),
+    existing_issue: zod
+        .object({
+            repository: zod
+                .string()
+                .max(conversationsTicketsExternalReferencesCreateBodyExistingIssueOneRepositoryMax)
+                .optional()
+                .describe('GitHub only: the repository name, without the owner.'),
+            number: zod.number().min(1).optional().describe('GitHub only: the issue number.'),
+            issue_id: zod.number().min(1).optional().describe("GitLab only: the issue's number in the project (iid)."),
+            id: zod
+                .string()
+                .max(conversationsTicketsExternalReferencesCreateBodyExistingIssueOneIdMax)
+                .optional()
+                .describe("Linear only: the issue identifier, such as 'ENG-42'."),
+            key: zod
+                .string()
+                .max(conversationsTicketsExternalReferencesCreateBodyExistingIssueOneKeyMax)
+                .optional()
+                .describe("Jira only: the issue key, such as 'PROJ-7'."),
+        })
+        .optional()
+        .describe(
+            'Link an issue that already exists, identified by these fields. Send either new_issue or existing_issue, not both.'
+        ),
+    title: zod
+        .string()
+        .max(conversationsTicketsExternalReferencesCreateBodyTitleMax)
+        .optional()
+        .describe('With existing_issue: the issue title to show on the ticket.'),
+})
+
+/**
  * Add a private note to a ticket.
  *
  * The note is visible to your team only. The request has no privacy field, so this
@@ -305,7 +550,9 @@ export const ConversationsTicketsNotesCreateBody = /* @__PURE__ */ zod
         rich_content: zod
             .unknown()
             .optional()
-            .describe('Optional TipTap rich content JSON for the note. Omit it to show the markdown message.'),
+            .describe(
+                'Optional TipTap rich content JSON for the note. Omit it to show the markdown message. Each image src must be the url of an image uploaded to this project.'
+            ),
     })
     .describe('Payload for adding a private note to a ticket. It has no privacy field: the note is always private.')
 
@@ -328,7 +575,7 @@ export const ConversationsTicketsNotesPartialUpdateBody = /* @__PURE__ */ zod
             .unknown()
             .optional()
             .describe(
-                'Optional TipTap rich content JSON. Omit or pass null to clear previous rich content so the thread falls back to the markdown message.'
+                'Optional TipTap rich content JSON. Omit or pass null to clear previous rich content so the thread falls back to the markdown message. Each image src must be the url of an image uploaded to this project.'
             ),
     })
     .describe('Payload for updating a private note on a ticket.')
@@ -357,7 +604,12 @@ export const ConversationsTicketsReplyCreateBody = /* @__PURE__ */ zod
             .describe(
                 "If true, store as an internal note (not sent to the customer). If false, the reply is delivered to the customer over the ticket's channel."
             ),
-        rich_content: zod.unknown().optional().describe('Optional TipTap rich content JSON for formatted messages.'),
+        rich_content: zod
+            .unknown()
+            .optional()
+            .describe(
+                'Optional TipTap rich content JSON for formatted messages. When set, channels deliver this instead of message. Images need it: add a node {\"type\": \"image\", \"attrs\": {\"src\": <url>, \"alt\": <text>}} to the \"doc\" content. Each src must be the url of an image uploaded to this project, or the request fails with a 400.'
+            ),
     })
     .describe('Payload for posting a reply or internal note to a ticket.')
 
@@ -467,7 +719,12 @@ export const ConversationsTicketsComposeCreateBody = /* @__PURE__ */ zod.object(
             "ID of the support email channel to send from. Omit it to send from the team's default support channel."
         ),
     message: zod.string().max(conversationsTicketsComposeCreateBodyMessageMax).describe('Message content in markdown.'),
-    rich_content: zod.unknown().optional().describe('TipTap rich content JSON for formatted messages.'),
+    rich_content: zod
+        .unknown()
+        .optional()
+        .describe(
+            'TipTap rich content JSON for formatted messages. Each image src must be the url of an image uploaded to this project.'
+        ),
     tags: zod
         .array(zod.string().max(conversationsTicketsComposeCreateBodyTagsItemMax))
         .max(conversationsTicketsComposeCreateBodyTagsMax)
@@ -475,6 +732,22 @@ export const ConversationsTicketsComposeCreateBody = /* @__PURE__ */ zod.object(
         .describe(
             'Tags to apply to the new ticket, e.g. to mark its source. Each is normalized (lowercased, trimmed). Up to 100.'
         ),
+})
+
+/**
+ * Create a test ticket from the requesting team member, so a new team can see a ticket before a customer writes in.
+ *
+ * The ticket arrives on the widget channel with the tag "test". A reply to it is stored and is not delivered anywhere.
+ */
+export const conversationsTicketsSendTestCreateBodyMessageDefault = `Hi! This is a test ticket. I sent it from the Support setup screen to see how tickets look.`
+export const conversationsTicketsSendTestCreateBodyMessageMax = 5000
+
+export const ConversationsTicketsSendTestCreateBody = /* @__PURE__ */ zod.object({
+    message: zod
+        .string()
+        .max(conversationsTicketsSendTestCreateBodyMessageMax)
+        .default(conversationsTicketsSendTestCreateBodyMessageDefault)
+        .describe('First customer message of the test ticket. Defaults to a short sample message.'),
 })
 
 export const conversationsViewsCreateBodyNameMax = 400

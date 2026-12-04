@@ -26,9 +26,9 @@ export type RoutingConfig = {
      * spread the load.
      *
      * Required, so that a new pipeline has to answer it rather than inherit
-     * a default. The answer is the repository the pipeline holds: a
-     * `PersonRepository` writes, a `PersonReadRepository` does not, and a
-     * pipeline that takes neither does not touch persons at all.
+     * a default. The answer is what the pipeline holds: a `PersonsStore`
+     * writes, a `PersonReadRepository` does not, and a pipeline that takes
+     * neither does not touch persons at all.
      */
     pipelineWritesPersons: boolean
 }
@@ -90,12 +90,10 @@ export function createApplyEventRestrictionsStep<T extends { headers: EventHeade
                 shouldProcessPerson && routingConfig.pipelineWritesPersons
                     ? true
                     : routingConfig.preservePartitionLocality
-            return redirect(
-                'Event redirected to overflow due to force overflow restrictions',
-                OVERFLOW_OUTPUT,
-                preservePartitionLocality,
-                false
-            )
+            return redirect('Event redirected to overflow due to force overflow restrictions', OVERFLOW_OUTPUT, {
+                preserveKey: preservePartitionLocality,
+                awaitAck: false,
+            })
         }
 
         return Promise.resolve(ok(input))

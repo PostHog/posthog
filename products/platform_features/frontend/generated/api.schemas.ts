@@ -88,13 +88,24 @@ export interface OrganizationMemberNoticeApi {
     action?: OrganizationMemberNoticeActionApi | null
 }
 
+export interface OrganizationExternalProjectLinkApi {
+    readonly id: string
+    /** Name shown for the project in the project switcher. */
+    readonly name: string
+    /** Full URL of the project on the other PostHog instance. */
+    readonly url: string
+}
+
 export type OrganizationApiProjectsItem = { [key: string]: unknown }
 
 export type OrganizationApiMetadata = { [key: string]: string }
 
 export interface OrganizationApi {
     readonly id: string
-    /** @maxLength 64 */
+    /**
+     * Name of the organization.
+     * @maxLength 64
+     */
     name: string
     /** @pattern ^[-a-zA-Z0-9_]+$ */
     readonly slug: string
@@ -146,6 +157,11 @@ export interface OrganizationApi {
     readonly member_count: number
     /** @nullable */
     is_ai_data_processing_approved?: boolean | null
+    /**
+     * When True, AI data processing cannot be turned on through the UI or API, and members cannot ask admins to turn it on. Set at the organization's request.
+     * @nullable
+     */
+    readonly is_ai_data_processing_locked: boolean | null
     /**
      * When True, this organization allows its data to be used to train PostHog AI models.
      * @nullable
@@ -203,6 +219,8 @@ export interface OrganizationApi {
      * @nullable
      */
     readonly ip_restrictions_warning: string | null
+    /** Projects on other PostHog instances, such as another cloud region, shown in the project switcher. Set by PostHog staff. */
+    readonly external_project_links: readonly OrganizationExternalProjectLinkApi[]
 }
 
 export interface PaginatedOrganizationListApi {
@@ -220,7 +238,10 @@ export type PatchedOrganizationApiMetadata = { [key: string]: string }
 
 export interface PatchedOrganizationApi {
     readonly id?: string
-    /** @maxLength 64 */
+    /**
+     * Name of the organization.
+     * @maxLength 64
+     */
     name?: string
     /** @pattern ^[-a-zA-Z0-9_]+$ */
     readonly slug?: string
@@ -272,6 +293,11 @@ export interface PatchedOrganizationApi {
     readonly member_count?: number
     /** @nullable */
     is_ai_data_processing_approved?: boolean | null
+    /**
+     * When True, AI data processing cannot be turned on through the UI or API, and members cannot ask admins to turn it on. Set at the organization's request.
+     * @nullable
+     */
+    readonly is_ai_data_processing_locked?: boolean | null
     /**
      * When True, this organization allows its data to be used to train PostHog AI models.
      * @nullable
@@ -329,6 +355,8 @@ export interface PatchedOrganizationApi {
      * @nullable
      */
     readonly ip_restrictions_warning?: string | null
+    /** Projects on other PostHog instances, such as another cloud region, shown in the project switcher. Set by PostHog staff. */
+    readonly external_project_links?: readonly OrganizationExternalProjectLinkApi[]
 }
 
 export interface OrganizationRemoveBlockedMembersResponseApi {
@@ -391,6 +419,17 @@ export interface OrganizationDataFreshnessApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -434,6 +473,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -504,6 +548,8 @@ export interface OrganizationMemberGithubLoginApi {
  * * `recording` - Session recording
  * * `subscription` - Subscription
  * * `alert` - Alert
+ * * `mcp_shared_connection` - Shared MCP connection
+ * * `mcp_agent_grant` - MCP connection shared with an agent
  */
 export type MemberOffboardingResourceKindEnumApi =
     (typeof MemberOffboardingResourceKindEnumApi)[keyof typeof MemberOffboardingResourceKindEnumApi]
@@ -515,6 +561,8 @@ export const MemberOffboardingResourceKindEnumApi = {
     Recording: 'recording',
     Subscription: 'subscription',
     Alert: 'alert',
+    McpSharedConnection: 'mcp_shared_connection',
+    McpAgentGrant: 'mcp_agent_grant',
 } as const
 
 export interface MemberOffboardingResourceApi {
@@ -522,14 +570,16 @@ export interface MemberOffboardingResourceApi {
     id: string
     /** Identifier accepted by the resource’s own API. */
     resource_id: string
-    /** The kind of public object or automated delivery.
+    /** The kind of public object, automated delivery, or MCP connection others rely on.
      *
      * * `dashboard` - Dashboard
      * * `insight` - Insight
      * * `notebook` - Notebook
      * * `recording` - Session recording
      * * `subscription` - Subscription
-     * * `alert` - Alert */
+     * * `alert` - Alert
+     * * `mcp_shared_connection` - Shared MCP connection
+     * * `mcp_agent_grant` - MCP connection shared with an agent */
     kind: MemberOffboardingResourceKindEnumApi
     /** The resource's display name. */
     name: string
@@ -552,6 +602,21 @@ export interface MemberOffboardingResourceApi {
      * @nullable
      */
     destination?: string | null
+    /**
+     * Name of the agent that uses this MCP connection. Set only for MCP agent grants.
+     * @nullable
+     */
+    agent_name?: string | null
+    /**
+     * URL of the MCP server. Set only for MCP connections.
+     * @nullable
+     */
+    server_url?: string | null
+    /**
+     * Brand domain for the MCP server's logo. Empty for custom servers. Set only for MCP connections.
+     * @nullable
+     */
+    icon_domain?: string | null
     /** Whether all active public links require a password. */
     password_protected: boolean
     /**
@@ -559,6 +624,25 @@ export interface MemberOffboardingResourceApi {
      * @nullable
      */
     url: string | null
+}
+
+export interface MemberScopedApiKeyApi {
+    /** The key's label. */
+    name: string
+    /**
+     * When the key was last used. Null when it has never been used.
+     * @nullable
+     */
+    last_used_at: string | null
+}
+
+export interface MemberScopedApiKeysApi {
+    /** Whether the member has personal API keys that can reach this organization. */
+    has_keys: boolean
+    /** Whether any of those keys was used in the last 7 days. */
+    has_keys_active_last_week: boolean
+    /** The member's personal API keys that are scoped to this organization, one of its projects, or everything. */
+    keys: MemberScopedApiKeyApi[]
 }
 
 export interface OrganizationPersonalAPIKeyOwnerApi {
@@ -964,7 +1048,6 @@ export interface WelcomeResponseApi {
  * * `personal_api_key` - personal_api_key
  * * `oauth` - oauth
  * * `project_secret_key` - project_secret_key
- * * `team_secret_token` - team_secret_token
  * * `id_jag` - id_jag
  * * `oidc_workload` - oidc_workload
  * * `internal_jwt` - internal_jwt
@@ -982,6 +1065,7 @@ export interface WelcomeResponseApi {
  * * `webhook` - webhook
  * * `cross_region_signature` - cross_region_signature
  * * `unattributed` - unattributed
+ * * `team_secret_token` - team_secret_token
  */
 export type ActivityLogCredentialTypeEnumApi =
     (typeof ActivityLogCredentialTypeEnumApi)[keyof typeof ActivityLogCredentialTypeEnumApi]
@@ -991,7 +1075,6 @@ export const ActivityLogCredentialTypeEnumApi = {
     PersonalApiKey: 'personal_api_key',
     Oauth: 'oauth',
     ProjectSecretKey: 'project_secret_key',
-    TeamSecretToken: 'team_secret_token',
     IdJag: 'id_jag',
     OidcWorkload: 'oidc_workload',
     InternalJwt: 'internal_jwt',
@@ -1009,6 +1092,7 @@ export const ActivityLogCredentialTypeEnumApi = {
     Webhook: 'webhook',
     CrossRegionSignature: 'cross_region_signature',
     Unattributed: 'unattributed',
+    TeamSecretToken: 'team_secret_token',
 } as const
 
 export interface ActivityLogApi {
@@ -1041,7 +1125,6 @@ export interface ActivityLogApi {
      * * `personal_api_key` - personal_api_key
      * * `oauth` - oauth
      * * `project_secret_key` - project_secret_key
-     * * `team_secret_token` - team_secret_token
      * * `id_jag` - id_jag
      * * `oidc_workload` - oidc_workload
      * * `internal_jwt` - internal_jwt
@@ -1058,7 +1141,8 @@ export interface ActivityLogApi {
      * * `export_renderer` - export_renderer
      * * `webhook` - webhook
      * * `cross_region_signature` - cross_region_signature
-     * * `unattributed` - unattributed */
+     * * `unattributed` - unattributed
+     * * `team_secret_token` - team_secret_token */
     readonly credential_type: ActivityLogCredentialTypeEnumApi | null
     /**
      * Id of the credential that authenticated the change: the login session id for 'session', or the key id for 'personal_api_key' and 'project_secret_key'. Null for every other credential type and for impersonated changes.
@@ -1272,6 +1356,13 @@ export interface CommentSlackThreadRefApi {
     channel_name: string
     /** Deep link that opens the mirrored Slack thread. */
     url: string
+    /** Whether the requesting user can unlink this thread: it was linked from an existing Slack thread, and they linked it or are an organization admin. */
+    can_unlink: boolean
+    /**
+     * When an existing Slack thread was linked to this discussion. Null when the discussion was sent to Slack from PostHog. The root comment's created_at is the Slack thread's start, not this.
+     * @nullable
+     */
+    linked_at: string | null
 }
 
 export interface CommentApi {
@@ -1399,6 +1490,27 @@ export interface CommentSlackThreadApi {
     readonly created_at: string
     /** User who mirrored the discussion. Null if since deleted. */
     readonly created_by: UserBasicApi | null
+}
+
+export interface LinkSlackThreadApi {
+    /**
+     * Resource type the discussion is attached to (e.g. Ticket).
+     * @maxLength 79
+     */
+    scope: string
+    /**
+     * ID of the resource the discussion is attached to.
+     * @maxLength 72
+     */
+    item_id: string
+    /** ID of the Slack integration (kind='slack') whose bot reads and replies in the thread. */
+    integration_id: number
+    /**
+     * Slack message link (Copy link in Slack) to the thread's first message or any reply in it. The bot must be a member of the channel.
+     * @maxLength 2048
+     * @pattern ^\s*https://([A-Za-z0-9-]+\.)*slack\.com/archives/[A-Z0-9]+/p\d{16}/?([?#]\S*)?\s*$
+     */
+    url: string
 }
 
 /**
@@ -1659,6 +1771,8 @@ export type ActivityLogListParams = {
      * * `LLMPromptLabel` - LLMPromptLabel
      * * `LLMSkill` - LLMSkill
      * * `LLMTrace` - LLMTrace
+     * * `TraceReview` - TraceReview
+     * * `ScoreDefinition` - ScoreDefinition
      * * `AIGatewayCredit` - AIGatewayCredit
      * * `WebAnalyticsFilterPreset` - WebAnalyticsFilterPreset
      * * `CustomerProfileConfig` - CustomerProfileConfig
@@ -1693,6 +1807,7 @@ export type ActivityLogListParams = {
      * * `SandboxEnvironment` - SandboxEnvironment
      * * `SandboxCustomImage` - SandboxCustomImage
      * * `StamphogRepoConfig` - StamphogRepoConfig
+     * * `StamphogProjectSettings` - StamphogProjectSettings
      * * `ReviewRepository` - ReviewRepository
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
@@ -1784,6 +1899,8 @@ export const ActivityLogListScope = {
     LLMPromptLabel: 'LLMPromptLabel',
     LLMSkill: 'LLMSkill',
     LLMTrace: 'LLMTrace',
+    TraceReview: 'TraceReview',
+    ScoreDefinition: 'ScoreDefinition',
     AIGatewayCredit: 'AIGatewayCredit',
     WebAnalyticsFilterPreset: 'WebAnalyticsFilterPreset',
     CustomerProfileConfig: 'CustomerProfileConfig',
@@ -1818,6 +1935,7 @@ export const ActivityLogListScope = {
     SandboxEnvironment: 'SandboxEnvironment',
     SandboxCustomImage: 'SandboxCustomImage',
     StamphogRepoConfig: 'StamphogRepoConfig',
+    StamphogProjectSettings: 'StamphogProjectSettings',
     ReviewRepository: 'ReviewRepository',
     ReviewProjectSettings: 'ReviewProjectSettings',
     ReviewInstallationClaim: 'ReviewInstallationClaim',
@@ -1896,6 +2014,8 @@ export const ActivityLogListScope = {
  * * `LLMPromptLabel` - LLMPromptLabel
  * * `LLMSkill` - LLMSkill
  * * `LLMTrace` - LLMTrace
+ * * `TraceReview` - TraceReview
+ * * `ScoreDefinition` - ScoreDefinition
  * * `AIGatewayCredit` - AIGatewayCredit
  * * `WebAnalyticsFilterPreset` - WebAnalyticsFilterPreset
  * * `CustomerProfileConfig` - CustomerProfileConfig
@@ -1930,6 +2050,7 @@ export const ActivityLogListScope = {
  * * `SandboxEnvironment` - SandboxEnvironment
  * * `SandboxCustomImage` - SandboxCustomImage
  * * `StamphogRepoConfig` - StamphogRepoConfig
+ * * `StamphogProjectSettings` - StamphogProjectSettings
  * * `ReviewRepository` - ReviewRepository
  * * `ReviewProjectSettings` - ReviewProjectSettings
  * * `ReviewInstallationClaim` - ReviewInstallationClaim
@@ -2009,6 +2130,8 @@ export const ActivityLogListScopesItem = {
     LLMPromptLabel: 'LLMPromptLabel',
     LLMSkill: 'LLMSkill',
     LLMTrace: 'LLMTrace',
+    TraceReview: 'TraceReview',
+    ScoreDefinition: 'ScoreDefinition',
     AIGatewayCredit: 'AIGatewayCredit',
     WebAnalyticsFilterPreset: 'WebAnalyticsFilterPreset',
     CustomerProfileConfig: 'CustomerProfileConfig',
@@ -2043,6 +2166,7 @@ export const ActivityLogListScopesItem = {
     SandboxEnvironment: 'SandboxEnvironment',
     SandboxCustomImage: 'SandboxCustomImage',
     StamphogRepoConfig: 'StamphogRepoConfig',
+    StamphogProjectSettings: 'StamphogProjectSettings',
     ReviewRepository: 'ReviewRepository',
     ReviewProjectSettings: 'ReviewProjectSettings',
     ReviewInstallationClaim: 'ReviewInstallationClaim',

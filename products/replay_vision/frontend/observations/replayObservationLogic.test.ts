@@ -180,6 +180,7 @@ describe('replayObservationLogic', () => {
             verdict: 'yes',
             sort: 'score',
             page: 2,
+            highlight_group: 'group-1',
         })
         const logic = replayObservationLogic({ id: 'obs-1' })
         logic.mount()
@@ -187,7 +188,7 @@ describe('replayObservationLogic', () => {
             await expectLogic(logic).toDispatchActions(['loadObservationSuccess'])
             const { breadcrumbs } = sceneLogic.values
             expect(breadcrumbs[breadcrumbs.length - 2].path).toBe(
-                '/replay-vision/scanner-9?tab=observations&page=2&sort=score&verdict=yes'
+                '/replay-vision/scanner-9?tab=observations&page=2&sort=score&verdict=yes&highlight_group=group-1'
             )
         } finally {
             logic.unmount()
@@ -346,6 +347,41 @@ describe('replayObservationLogic', () => {
             await expectLogic(logic).toDispatchActions(['loadObservationSuccess'])
             expect(logic.values.nextObservationId).toBe('next-from-retrieve')
             expect(retrieveUrls).toEqual([expect.stringContaining('verdict=yes')])
+        } finally {
+            logic.unmount()
+        }
+    })
+
+    it('keeps the settled result when a slower poll response lands after the stream completes', async () => {
+        observationStatus = 'running'
+        const logic = replayObservationLogic({ id: 'obs-1' })
+        logic.mount()
+        try {
+            await expectLogic(logic).toDispatchActions(['loadObservationSuccess'])
+            let releasePoll: () => void = () => {}
+            const pollHeld = new Promise<void>((resolve) => (releasePoll = resolve))
+            let calls = 0
+            useMocks({
+                get: {
+                    '/api/projects/:team/vision/observations/:id/': async () => {
+                        calls += 1
+                        if (calls === 1) {
+                            await pollHeld
+                            return [200, { id: 'obs-1', session_id: 'sess-1', status: 'running' }]
+                        }
+                        return [200, { id: 'obs-1', session_id: 'sess-1', status: 'succeeded' }]
+                    },
+                },
+            })
+
+            logic.actions.loadObservation()
+            logic.actions.streamCompleted()
+            await waitFor(() => expect(logic.values.observation?.status).toBe('succeeded'))
+            releasePoll()
+            await waitFor(() => expect(calls).toBe(2))
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(logic.values.observation?.status).toBe('succeeded')
         } finally {
             logic.unmount()
         }

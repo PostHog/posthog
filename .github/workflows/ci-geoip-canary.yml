@@ -20,6 +20,10 @@ on:
         - cron: '23 */6 * * *' # every 6 hours
     workflow_dispatch:
 
+concurrency:
+    group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
     SLACK_CHANNEL: 'C0185UNBSJZ'
 
@@ -34,7 +38,7 @@ jobs:
         runs-on: ubuntu-24.04
         timeout-minutes: 15
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   clean: false
                   sparse-checkout-cone-mode: false
@@ -47,6 +51,7 @@ jobs:
                       /bin/download-mmdb
                       /bin/fix-rdkafka-paths
                       /common/hogvm/typescript/
+                      /common/log-scrubbing/
                       /common/replay-headless/
                       /common/replay-shared/
                       /frontend/jest.quarantine.ts
@@ -78,7 +83,7 @@ jobs:
             # explicitly when the test genuinely fails.
             - name: Notify Slack on canary failure
               if: failure() && steps.canary.outcome == 'failure'
-              uses: slackapi/slack-github-action@af78098f536edbc4de71162a307590698245be95 # v3.0.1
+              uses: slackapi/slack-github-action@0d95c9a7becc1e6e297d76df9bc735c44f4cbcbc # v3.0.5
               with:
                   method: chat.postMessage
                   token: ${{ secrets.SLACK_DEVEX_BOT_TOKEN }}

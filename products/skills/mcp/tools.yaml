@@ -39,7 +39,9 @@ tools:
             Optionally include license, compatibility, allowed_tools, metadata, bundled files, and owners. Owners (a
             list of project-member user UUIDs) default to the creating user; set them to route reviews or questions
             about this skill to specific people. allowed_tools is a request, not a grant: a harness that loads the skill
-            over MCP ignores it until the user approves that grant.
+            over MCP ignores it until the user approves that grant. Pass version_description with a short note on where
+            the skill came from (written from scratch, ported from a repo, split out of another skill); it is shown on
+            version 1 in the version history.
         include_params:
             - name
             - description
@@ -50,6 +52,7 @@ tools:
             - metadata
             - files
             - owners
+            - version_description
     skill-duplicate:
         operation: llm_skills_name_duplicate_create
         enabled: true
@@ -112,7 +115,10 @@ tools:
         description: >
             Fetch a single bundled file from an agent skill by its path. Use the file manifest from skill-get to
             discover available files. Supports progressive disclosure — only load files when needed rather than fetching
-            all content upfront.
+            all content upfront. Content is returned in pages of at most content_length characters (8000 by default).
+            The response always includes content_total_length (the full file length in characters). If
+            content_next_offset is not null, call skill-file-get again with the same version and content_offset set to
+            content_next_offset, and append the returned content. Repeat until content_next_offset is null.
         param_overrides:
             file_path:
                 description: >
@@ -120,6 +126,12 @@ tools:
                     `references/limits.md`). Sending it as `path` also works.
                 aliases:
                     - path
+            content_length:
+                description: >
+                    Maximum number of characters of the file content to return, starting at content_offset. Defaults to
+                    8000 so a large file arrives in pages that fit the response, each with a valid content_next_offset
+                    to continue from.
+                default: 8000
     skill-file-rename:
         operation: llm_skills_name_files_rename_create
         enabled: true

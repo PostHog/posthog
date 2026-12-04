@@ -71,6 +71,9 @@ TAGGABLE_MODELS: tuple[TaggableModel, ...] = (
     ),
     TaggableModel(model_label="conversations.Ticket", legacy_field="ticket", object_field=OBJECT_UUID),
     TaggableModel(model_label="customer_analytics.Account", legacy_field="account", object_field=OBJECT_UUID),
+    TaggableModel(
+        model_label="customer_analytics.CustomerTask", legacy_field="customer_task", object_field=OBJECT_UUID
+    ),
     TaggableModel(model_label="endpoints.Endpoint", legacy_field="endpoint", object_field=OBJECT_UUID),
     TaggableModel(model_label="replay_vision.ReplayScanner", legacy_field="replay_scanner", object_field=OBJECT_UUID),
     TaggableModel(model_label="posthog.Project", legacy_field="project", object_field=OBJECT_ID),
@@ -92,11 +95,10 @@ class NotTaggableError(ValueError):
 def taggable_for(model: type[models.Model]) -> TaggableModel | None:
     """The registry entry for a model, or None when the model is not taggable.
 
-    A multi-table-inheritance child resolves to its registered base. `EnterpriseEventDefinition`
-    therefore answers with the `EventDefinition` entry. Django resolves a generic relation's
-    content type from the instance's own class, so without this every enterprise definition
-    would tag itself under a second content type and its tags would stop matching the ones
-    written through the base model's API.
+    A multi-table-inheritance child resolves to its registered base. Django resolves a generic
+    relation's content type from the instance's own class, so without this a child would tag
+    itself under a second content type and its tags would stop matching the ones written through
+    the base model's API.
     """
     for klass in model.__mro__:
         meta = getattr(klass, "_meta", None)
@@ -134,11 +136,6 @@ def content_type_id_for_legacy_field(legacy_field: str) -> int:
     if entry is None:
         raise NotTaggableError(f"{legacy_field} is not a taggable model's legacy field.")
     return content_type_for_entry(entry).id
-
-
-def base_model_for(model: type[models.Model]) -> type[models.Model]:
-    """The registered base model a taggable model resolves to."""
-    return apps.get_model(require_taggable(model).model_label)
 
 
 def content_type_for(model: type[models.Model]) -> ContentType:

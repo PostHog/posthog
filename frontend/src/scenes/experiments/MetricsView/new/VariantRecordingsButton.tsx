@@ -5,14 +5,15 @@ import { LemonButton } from '@posthog/lemon-ui'
 
 import { LemonMenuOverlay } from 'lib/lemon-ui/LemonMenu'
 import { type ExperimentRecordingModes } from 'scenes/experiments/ExperimentView/experimentRecordingModes'
+
+import { ExperimentMetric } from '~/queries/schema/schema-general'
+import { Experiment } from '~/types'
+
 import {
     type ExperimentRecordingsEntryPoint,
     type ExperimentReplayMetricFilterMode,
     experimentRecordingsUrl,
-} from 'scenes/experiments/ExperimentView/experimentRecordingsDeepLink'
-
-import { ExperimentMetric } from '~/queries/schema/schema-general'
-import { Experiment } from '~/types'
+} from 'products/experiments/frontend/components/ExperimentView/experimentRecordingsDeepLink'
 
 /** Where the results table is rendered, so telemetry can tell the inline table from the modal. */
 export type ExperimentResultsSurface = 'inline' | 'details_modal'

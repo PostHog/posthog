@@ -48,6 +48,7 @@ from products.tasks.backend.facade.contracts import (
     ChannelDTO,
     ChannelFeedMessageDTO,
     ChannelInstructionsDTO,
+    ComputeBillingMeter,
     DesktopAccessReason,
     SandboxCustomImageDTO,
     SandboxEnvironmentDTO,
@@ -69,7 +70,7 @@ from products.tasks.backend.facade.contracts import (
     WizardCloudRunDTO,
 )
 from products.tasks.backend.facade.enums import TaskChannelWriteType
-from products.tasks.backend.facade.model_catalogue import TASK_RUN_GATEWAY_PRODUCT, ModelChoice, available_model_choices
+from products.tasks.backend.facade.model_catalogue import ModelChoice, uncataloged_runtime_adapter
 from products.tasks.backend.facade.profiles import (
     RunOptionsCaller,
     SourceKind,
@@ -331,17 +332,6 @@ def build_task_run_artifact_size_error(
         return f"{artifact_name or 'Artifact'} exceeds the {max_mb}MB attachment limit for PDFs in cloud runs"
 
     return f"{artifact_name or 'Artifact'} exceeds the {max_mb}MB attachment limit"
-
-
-class AgentDefinitionSerializer(serializers.Serializer):
-    """Serializer for agent definitions"""
-
-    id = serializers.CharField()
-    name = serializers.CharField()
-    agent_type = serializers.CharField()
-    description = serializers.CharField()
-    config = serializers.DictField(default=dict)
-    is_active = serializers.BooleanField(default=True)
 
 
 class TaskRunUpdateSerializer(serializers.Serializer):
@@ -1666,10 +1656,6 @@ class TaskRunErrorResponseSerializer(serializers.Serializer):
         required=False,
         help_text="Whether the team is on a Pro plan (drives the upgrade-prompt copy)",
     )
-
-
-class AgentListResponseSerializer(serializers.Serializer):
-    results = AgentDefinitionSerializer(many=True, help_text="Array of available agent definitions")
 
 
 class TaskRunAppendLogRequestSerializer(serializers.Serializer):
@@ -3516,6 +3502,19 @@ class TaskUsageResponseSerializer(serializers.Serializer):
     total_cost_usd = serializers.FloatField(help_text="Estimated total cost attributed to this task in US dollars.")
 
 
+class TaskRunComputeUsageResponseSerializer(serializers.Serializer):
+    compute_cost_usd = serializers.FloatField(
+        help_text="Estimated sandbox compute cost of this run that billing_meter bills, in US dollars. "
+        "Zero when billing_meter is null."
+    )
+    billing_meter = serializers.ChoiceField(
+        choices=ComputeBillingMeter.choices,
+        allow_null=True,
+        help_text="Credits meter that bills this run's compute: posthog_code is PostHog Desktop credits, ai_credits is "
+        "PostHog AI credits. Null when no meter bills compute for the task's origin.",
+    )
+
+
 class InternalTaskUsageRequestSerializer(serializers.Serializer):
     team_id = serializers.IntegerField(help_text="Team identifier used to scope attributed model generations.")
     task_id = serializers.UUIDField(help_text="Task identifier used to attribute model generations.")
@@ -3618,6 +3617,7 @@ class TaskCommentEntrySerializer(serializers.Serializer):
     id = serializers.UUIDField(help_text="Comment id.")
     content = serializers.CharField(help_text="Byte-bounded comment body chunk.")
     content_truncated = serializers.BooleanField(help_text="Whether this comment body has more content.")
+    content_offset = serializers.IntegerField(help_text="Byte offset where this body chunk starts.")
     content_next_offset = serializers.IntegerField(
         allow_null=True,
         help_text="Byte offset for the next body chunk, or null when complete.",
@@ -3692,10 +3692,25 @@ class ModelChoiceSerializer(DataclassSerializer):
             "flatters either. Null for a model the catalogue quotes no rate for."
         ),
     )
+    context_window = serializers.IntegerField(
+        required=False, help_text="Largest context window the model accepts, in tokens."
+    )
+    allowed = serializers.BooleanField(
+        required=False,
+        help_text="Whether the project's plan may run this model. A free plan may run only the free-tier models.",
+    )
 
     class Meta:
         dataclass = ModelChoice
-        fields = ["runtime_adapter", "model", "display_name", "supported_efforts", "cost_multiplier"]
+        fields = [
+            "runtime_adapter",
+            "model",
+            "display_name",
+            "supported_efforts",
+            "cost_multiplier",
+            "context_window",
+            "allowed",
+        ]
 
 
 class ModelCatalogueResponseSerializer(serializers.Serializer):
@@ -3763,8 +3778,23 @@ class TaskRunLogsView(models.TextChoices):
     THREAD = "thread", "thread"
 
 
+class TaskRunLogsScope(models.TextChoices):
+    CHAIN = "chain", "chain"
+    RUN = "run", "run"
+
+
 class TaskRunLogsQuerySerializer(serializers.Serializer):
     """Query parameters for reading part of a task run log"""
+
+    scope = serializers.ChoiceField(
+        choices=TaskRunLogsScope.choices,
+        default=TaskRunLogsScope.CHAIN,
+        required=False,
+        help_text=(
+            "'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its "
+            "own log. 'run' returns only this run's own log. It applies to the full log and to every slice."
+        ),
+    )
 
     view = serializers.ChoiceField(
         choices=TaskRunLogsView.choices,
@@ -4171,13 +4201,9 @@ class TaskRunCreateRequestSerializer(
             if attrs.get("claude_model_access") == "own-subscription":
                 errors["claude_model_access"] = "Scheduled runs must use the PostHog gateway."
         if attrs.get("model") and attrs.get("runtime_adapter") is None:
-            model_runtime_adapter = get_runtime_adapter_for_model(attrs["model"]) or next(
-                (
-                    RuntimeAdapter(choice.runtime_adapter)
-                    for choice in available_model_choices(TASK_RUN_GATEWAY_PRODUCT)
-                    if choice.model == attrs["model"]
-                ),
-                None,
+            uncataloged_adapter = uncataloged_runtime_adapter(attrs["model"])
+            model_runtime_adapter = get_runtime_adapter_for_model(attrs["model"]) or (
+                RuntimeAdapter(uncataloged_adapter) if uncataloged_adapter else None
             )
             if model_runtime_adapter is None:
                 errors["model"] = "Unknown model. Use tasks-models-retrieve to list available models."
@@ -5206,6 +5232,7 @@ class SandboxCustomImageWriteSerializer(serializers.Serializer):
     repository = serializers.CharField(
         required=False,
         allow_null=True,
+        allow_blank=True,
         default=None,
         max_length=255,
         help_text="Optional 'org/repo' the builder session clones so it can verify the image "
@@ -5358,9 +5385,12 @@ class SlackThreadContextRepoResearchSerializer(serializers.Serializer):
     task_view_url = serializers.CharField(
         help_text="Absolute URL to the research task detail page (carries `?ph_debug=true`).",
     )
-    log_url = serializers.CharField(
+    log_entries_url = serializers.CharField(
         allow_null=True,
-        help_text="Presigned S3 URL for the research run's JSONL log transcript (valid ~1 hour).",
+        help_text=(
+            "Absolute URL to the run log API for the research run, which returns its JSONL log transcript. "
+            "Null when the research run row is gone."
+        ),
     )
 
 
@@ -5409,9 +5439,11 @@ class SlackThreadContextRunSerializer(serializers.Serializer):
         help_text="Full Temporal Web UI URL for the mention dispatch workflow; null when unavailable.",
     )
     task_view_url = serializers.CharField(help_text="Absolute URL to the task detail page focused on this run.")
-    log_url = serializers.CharField(
-        allow_null=True,
-        help_text="Presigned S3 URL for the run's full JSONL log transcript (valid ~1 hour).",
+    log_entries_url = serializers.CharField(
+        help_text=(
+            "Absolute URL to the run log API for this run. It returns the run's JSONL log transcript, "
+            "preceded by the logs of any runs it resumed from."
+        ),
     )
     repo_research = SlackThreadContextRepoResearchSerializer(
         allow_null=True,

@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .enums import (
+    AgentActivityKind,
     AttributeScope,
     DashboardImportPhase,
     DashboardImportSource,
@@ -32,6 +33,7 @@ from .enums import (
     DashboardTemplateStatus,
     FilterOp,
     MetricAggregation,
+    MetricQueryProvenanceMode,
     MetricRangeFunction,
     MetricType,
     PanelImportOutcome,
@@ -55,28 +57,24 @@ class MetricQueryTooManyRowsError(ValueError):
     """
 
 
-# Private-alpha gate. Every read surface (viewset, query runner, MCP tools)
-# must check the same flag, or one of them becomes a bypass.
-METRICS_FEATURE_FLAG = "metrics"
-
-# Extra gate for the error-spike overlay PoC, layered on top of METRICS_FEATURE_FLAG.
+# Gate for the error-spike overlay PoC.
 # Staff-only while it is a proof of concept.
 METRICS_ERROR_OVERLAYS_FEATURE_FLAG = "metrics-error-overlays"
 
-# Gates the Grafana and screenshot dashboard import, on top of METRICS_FEATURE_FLAG.
+# Gates the Grafana and screenshot dashboard import.
 METRICS_DASHBOARD_IMPORT_FEATURE_FLAG = "metrics-dashboard-import"
 
 # Gates the suggested dashboards menu, and the background analysis and AI generation for a team.
 METRICS_SUGGESTED_DASHBOARDS_FEATURE_FLAG = "metrics-suggested-dashboards"
 
-# Gates recording rules, on top of METRICS_FEATURE_FLAG. It gates both the API and the evaluation, so turning it
+# Gates recording rules. It gates both the API and the evaluation, so turning it
 # off for a project also stops the rules that project already has.
 METRICS_RECORDING_RULES_FEATURE_FLAG = "metrics-recording-rules"
 
 # Each rule runs one PromQL query a minute, one after another inside the team's evaluation budget.
 MAX_RECORDING_RULES_PER_TEAM = 20
 
-# Gates the metrics that the query computes from spans and logs, on top of METRICS_FEATURE_FLAG.
+# Gates the metrics that the query computes from spans and logs.
 METRICS_DERIVED_SERIES_FEATURE_FLAG = "metrics-derived-series"
 
 # Names under this prefix are computed from spans and logs at query time, never ingested.
@@ -138,12 +136,14 @@ class MetricQueryClause:
     metric_type: MetricType | None = None
     # Applied to each series before `aggregation` combines them.
     range_function: MetricRangeFunction | None = None
+    # Apdex threshold T for the derived apdex metric; None uses its default.
+    apdex_threshold_ms: float | None = None
 
     def __post_init__(self) -> None:
         if self.aggregation.is_raw and self.group_by:
             raise ValueError("group_by needs an aggregation; without one every series stays separate")
         if self.range_function is not None and self.aggregation.is_counter_function:
-            raise ValueError("range_function cannot combine with the legacy rate or increase aggregation")
+            raise ValueError(f"range_function cannot combine with the {self.aggregation} aggregation")
         if self.aggregation.needs_quantile:
             if self.quantile is None:
                 raise ValueError(f"{self.aggregation} requires a quantile")
@@ -151,6 +151,8 @@ class MetricQueryClause:
                 raise ValueError("quantile must be in (0, 1)")
         if not self.name:
             raise ValueError("clause name must be non-empty")
+        if self.apdex_threshold_ms is not None and not self.apdex_threshold_ms > 0:
+            raise ValueError("apdex threshold must be a positive number of milliseconds")
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +174,9 @@ class MetricQueryRequest:
     # False leaves a bucket without data as a None point (a gap), so a mean over the points skips it.
     # A formula needs aligned values, so it requires the zero fill.
     zero_fill: bool = True
+    # True keeps the series that are largest in the last bucket when a clause has more than the series cap,
+    # for a caller that reads only that bucket. Unaggregated clauses are capped in the query and ignore it.
+    rank_by_last_bucket: bool = False
 
     def __post_init__(self) -> None:
         if not self.clauses:
@@ -226,6 +231,33 @@ class MetricSeries:
     # Most explicit bucket layouts merged into one point of a histogram quantile. Above 1, series
     # with different buckets were combined. None for other aggregations.
     histogram_layout_count: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MetricQueryProvenance:
+    """Where a query's buckets came from. `precomputed_until` is the earliest time a precomputed clause switched
+    to raw samples, None when no clause read precomputed metrics. `reasons` says why clauses ran raw."""
+
+    mode: MetricQueryProvenanceMode
+    precomputed_until: dt.datetime | None = None
+    reasons: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class MetricQueryShadowCheck:
+    """A precomputed answer compared with the same query run raw. `max_relative_difference` is over the points
+    both answers have, and `mismatched_points` counts the points only one has. Both are None when the raw run
+    failed."""
+
+    max_relative_difference: float | None
+    mismatched_points: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class MetricQueryResult:
+    series: list[MetricSeries]
+    provenance: MetricQueryProvenance
+    shadow: MetricQueryShadowCheck | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -482,6 +514,10 @@ class DashboardImportInProgress(DashboardImportError):
     """The user already has a dashboard import that has not finished."""
 
 
+class DashboardImportStorageError(DashboardImportError):
+    """Object storage refused an operation on the import's stored input."""
+
+
 class DashboardImportNotAllowed(DashboardImportError):
     """The organization does not allow the import: AI data processing is off, or the AI credits ran out."""
 
@@ -510,6 +546,17 @@ class DashboardImportPanelProgress:
 
 
 @dataclass(frozen=True, slots=True)
+class DashboardImportAgentActivity:
+    """The agent's latest action. `seconds` counts from its start, `idle_seconds` from the agent's last log entry."""
+
+    kind: AgentActivityKind
+    seconds: int
+    idle_seconds: int
+    subject: str | None = None
+    panel_count: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class DashboardImportSummary:
     total: int
     imported: int
@@ -528,6 +575,7 @@ class DashboardImportStatus:
     dashboard_name: str
     phase: DashboardImportPhase | None = None
     panel_progress: tuple[DashboardImportPanelProgress, ...] = ()
+    agent_activity: DashboardImportAgentActivity | None = None
     # The import compares at most `layout_rounds` pictures of the dashboard with the screenshot. None when it does not.
     layout_rounds: int | None = None
     layout_round: int | None = None
@@ -535,6 +583,17 @@ class DashboardImportStatus:
     error: str | None = None
     summary: DashboardImportSummary | None = None
     panels: tuple[DashboardImportPanel, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class DashboardImportInput:
+    """What a failed import read, so the user can retry it. `name` is None when the user gave no name."""
+
+    source: DashboardImportSource
+    name: str | None = None
+    grafana_json: str | None = None
+    image_base64: str | None = None
+    image_content_type: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

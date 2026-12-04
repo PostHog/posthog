@@ -83,6 +83,7 @@ import {
     IconWarning,
 } from '@posthog/icons'
 
+import { TagIcon } from 'lib/components/TagIcon'
 import {
     IconSQL,
     IconInsightFunnels,
@@ -400,6 +401,9 @@ const iconTypes: Record<FileSystemIconType, { icon: JSX.Element; iconColor?: Fil
         icon: <IconList />,
         iconColor: ['var(--color-product-llm-tags-light)', 'var(--color-product-llm-tags-dark)'],
     },
+    tag: {
+        icon: <TagIcon className="size-4" />,
+    },
     llm_datasets: {
         icon: <IconDocument />,
         iconColor: ['var(--color-product-llm-datasets-light)', 'var(--color-product-llm-datasets-dark)'],
@@ -643,10 +647,12 @@ export const getDefaultTreeData = (): FileSystemImport[] =>
 export const getDefaultTreeProducts = (): FileSystemImport[] =>
     [...getTreeItemsProducts()].sort((a, b) => a.path.localeCompare(b.path, undefined, { sensitivity: 'accent' }))
 
-export function hiddenProductHrefs(featureFlags: FeatureFlagsSet): Set<string> {
+export function hiddenProductHrefs(featureFlags: FeatureFlagsSet, isOrganizationAdmin = false): Set<string> {
     const items = [...getDefaultTreeProducts(), ...getDefaultTreeData()]
     const shownHrefs = new Set(
-        items.filter((item) => isFileSystemImportShown(item, featureFlags)).map((item) => item.href)
+        items
+            .filter((item) => isFileSystemImportShown(item, featureFlags, isOrganizationAdmin))
+            .map((item) => item.href)
     )
     return new Set(items.flatMap((item) => (item.href && !shownHrefs.has(item.href) ? [item.href] : [])))
 }
@@ -675,11 +681,7 @@ export function getSidebarProduct(href: string | undefined): FileSystemImport | 
 
 let sidebarProductHrefsByName: Map<string, string> | undefined
 
-// Stars created by the backend carry no href, because product URLs exist only in the frontend.
-export function withProductShortcutHref(entry: FileSystemEntry): FileSystemEntry {
-    if (entry.href || entry.ref || entry.type === 'folder') {
-        return entry
-    }
+function sidebarProductHrefByName(path: string): string | undefined {
     if (!sidebarProductHrefsByName) {
         sidebarProductHrefsByName = new Map()
         for (const item of [...getDefaultTreeProducts(), ...getDefaultTreeData()]) {
@@ -689,7 +691,21 @@ export function withProductShortcutHref(entry: FileSystemEntry): FileSystemEntry
             }
         }
     }
-    const href = sidebarProductHrefsByName.get(entry.path)
+    return sidebarProductHrefsByName.get(path)
+}
+
+// Stars created by the backend carry no href, because product URLs exist only in the frontend.
+export function withProductShortcutHref(entry: FileSystemEntry): FileSystemEntry {
+    if (entry.type === 'notebook' && !entry.ref && entry.href) {
+        const notebook = /^\/project\/[^/]+\/notebooks\/([^/?#]+)\?view=app#appView=/.exec(entry.href)
+        if (notebook) {
+            return { ...entry, ref: notebook[1] }
+        }
+    }
+    if (entry.href || entry.ref || entry.type === 'folder') {
+        return entry
+    }
+    const href = sidebarProductHrefByName(entry.path)
     return href ? { ...entry, href } : entry
 }
 
