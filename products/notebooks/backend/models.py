@@ -219,6 +219,9 @@ class KernelRuntime(UUIDTModel):
     # server. Any later output of the kernel may carry those rows, through a cached input or a
     # DuckDB frame built from one, so each run's callback stamps the whole set on its envelope.
     read_scopes: JSONField = JSONField(default=None, null=True, blank=True)
+    # Resources denied to the credential of any run whose code went into this kernel. That code can
+    # leave a thread running that sees later fetches, so the data plane refuses them until a restart.
+    restricted_scopes: JSONField = JSONField(default=None, null=True, blank=True)
     # The shape this sandbox was actually provisioned with. The notebook holds the configured
     # shape, which a live kernel does not adopt until it restarts, so pricing the running sandbox
     # needs the size recorded here rather than derived from the notebook. Null on rows created

@@ -30,6 +30,7 @@ from products.notebooks.backend.sql_v2_runs import (
     expire_stale_kernel_run,
     finish_node_run,
     kernel_read_scopes,
+    restrict_kernel_scopes,
     seconds_until_kernel_run_is_stale,
 )
 
@@ -81,8 +82,9 @@ def dispatch_sql_v2_run_activity(input: SQLV2RunInput) -> None:
             return
         read_scopes = kernel_read_scopes(input.team_id, runtime.id)
         assert_read_scopes_readable(read_scopes, notebook.team, user)
-        if not set(read_scopes).isdisjoint(run.credential_denied_scopes or ()):
-            raise PermissionDenied("This API key can't read data this notebook's kernel holds.")
+        # The code can leave work running in the kernel that sees rows later runs fetch, so the
+        # kernel stays barred from what this run's credential may not read until it restarts.
+        restrict_kernel_scopes(input.team_id, runtime.id, set(run.credential_denied_scopes or ()))
 
     def dispatch() -> None:
         dispatch_sql_v2_run(

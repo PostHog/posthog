@@ -18,6 +18,7 @@ from django.conf import settings
 from django.utils import timezone
 
 import structlog
+from rest_framework.exceptions import PermissionDenied
 
 from posthog.hogql import ast
 from posthog.hogql.database.database import read_posthog_table_scopes
@@ -569,6 +570,8 @@ class KernelRuntimeService:
                     del response_payload["timings"]
                 if "modifiers" in response_payload:
                     del response_payload["modifiers"]
+            except PermissionDenied as err:
+                response_payload = {"error": str(err.detail)}
             except Exception as err:
                 logger.exception(
                     "notebook_bridge_query_failed",
