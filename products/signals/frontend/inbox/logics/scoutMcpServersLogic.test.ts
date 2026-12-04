@@ -89,6 +89,8 @@ describe('scoutMcpServersLogic', () => {
 
     it('offers only team shares from the scout account, one row per server, preferring a ready share', async () => {
         const personalNotion = server('notion-id', 'Notion', 'ready', YOU, 'personal')
+        const personalLinear = server('linear-id', 'linear', 'ready', YOU, 'personal')
+        const teammatePersonalSentry = server('sentry-id', 'Sentry', 'ready', TEAMMATE, 'personal')
         const staleLinear = server('linear-id', 'linear', 'needs_reauth', YOU)
         const readyLinear = server('linear-id', 'linear', 'ready', TEAMMATE)
         const github = server('github-id', 'GitHub', 'ready', TEAMMATE)
@@ -98,7 +100,14 @@ describe('scoutMcpServersLogic', () => {
                 '/api/projects/:team_id/mcp_gateway/service_accounts/': () =>
                     listResponse([
                         account('support', [supportZendesk]),
-                        account('scout', [personalNotion, staleLinear, readyLinear, github]),
+                        account('scout', [
+                            personalNotion,
+                            personalLinear,
+                            teammatePersonalSentry,
+                            staleLinear,
+                            readyLinear,
+                            github,
+                        ]),
                     ]),
             },
         })
@@ -107,10 +116,20 @@ describe('scoutMcpServersLogic', () => {
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
 
-        expect(logic.values.scoutServers).toEqual([personalNotion, staleLinear, readyLinear, github])
+        expect(logic.values.scoutServers).toEqual([
+            personalNotion,
+            personalLinear,
+            teammatePersonalSentry,
+            staleLinear,
+            readyLinear,
+            github,
+        ])
         // The personal grant never backs a scout run, so it never shows. The two team shares
         // of Linear collapse to one row, and the ready one carries it so the health tag does
         // not report a problem the run does not have. Sorting ignores case.
         expect(logic.values.teamScoutServers).toEqual([github, readyLinear])
+        // The picker explains only the viewer's own "Only me" shares, and only for servers the
+        // team does not share already.
+        expect(logic.values.personalScoutServers).toEqual([personalNotion])
     })
 })
