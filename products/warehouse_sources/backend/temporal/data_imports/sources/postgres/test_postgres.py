@@ -7827,6 +7827,15 @@ class TestXminBackfillAgainstPostgres:
             assert dj_cursor.fetchone()[0] == 10
 
 
+_ABORTED_TRANSACTION_ERRORS = [
+    psycopg.errors.InFailedSqlTransaction(
+        "current transaction is aborted, commands ignored until end of transaction block"
+    ),
+    # A DuckDB-backed Postgres-wire engine reports the same state as a generic InternalError.
+    psycopg.errors.InternalError("TransactionContext Error: Current transaction is aborted (please ROLLBACK)"),
+]
+
+
 class TestXminCapableTablesFromConn:
     def test_pg12_is_never_xmin_capable(self):
         # The PG13 guard short-circuits before any catalog query runs.
@@ -7834,6 +7843,20 @@ class TestXminCapableTablesFromConn:
         connection.info.server_version = 120000
         assert _xmin_capable_tables_from_conn(connection, "public", None) == set()
         connection.cursor.assert_not_called()
+
+    @pytest.mark.parametrize("exc", _ABORTED_TRANSACTION_ERRORS)
+    def test_aborted_transaction_is_not_logged(self, exc):
+        connection = MagicMock()
+        connection.closed = False
+        connection.broken = False
+        connection.info.server_version = 150000
+        connection.cursor.return_value.__enter__.return_value.execute.side_effect = exc
+        with patch(
+            "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.structlog.get_logger"
+        ) as get_logger_mock:
+            result = _xmin_capable_tables_from_conn(connection, "public", ["t"])
+        assert result == set()
+        get_logger_mock.return_value.warning.assert_not_called()
 
 
 class TestBuildPartitionQuery:
