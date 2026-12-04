@@ -595,6 +595,18 @@ export const VisionObservationsRetrieveQueryParams = () => zod.object({
         .describe(
             'Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.'
         ),
+    highlight_category: zod
+        .string()
+        .optional()
+        .describe(
+            "Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`."
+        ),
+    highlight_group: zod
+        .string()
+        .optional()
+        .describe(
+            "Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts."
+        ),
     include_routine: zod
         .boolean()
         .optional()
@@ -662,18 +674,6 @@ export const VisionObservationsRetrieveQueryParams = () => zod.object({
         .string()
         .optional()
         .describe('Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).'),
-    watch_category: zod
-        .string()
-        .optional()
-        .describe(
-            "Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`."
-        ),
-    watch_group: zod
-        .string()
-        .optional()
-        .describe(
-            "Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts."
-        ),
 })
 
 /**
@@ -1797,6 +1797,18 @@ export const VisionScannersObservationsListQueryParams = () => zod.object({
         .describe(
             'Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.'
         ),
+    highlight_category: zod
+        .string()
+        .optional()
+        .describe(
+            "Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`."
+        ),
+    highlight_group: zod
+        .string()
+        .optional()
+        .describe(
+            "Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts."
+        ),
     include_routine: zod
         .boolean()
         .optional()
@@ -1866,18 +1878,6 @@ export const VisionScannersObservationsListQueryParams = () => zod.object({
         .string()
         .optional()
         .describe('Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).'),
-    watch_category: zod
-        .string()
-        .optional()
-        .describe(
-            "Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`."
-        ),
-    watch_group: zod
-        .string()
-        .optional()
-        .describe(
-            "Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts."
-        ),
 })
 
 /**
@@ -1912,6 +1912,18 @@ export const VisionScannersObservationsRetrieveQueryParams = () => zod.object({
         .optional()
         .describe(
             'Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.'
+        ),
+    highlight_category: zod
+        .string()
+        .optional()
+        .describe(
+            "Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`."
+        ),
+    highlight_group: zod
+        .string()
+        .optional()
+        .describe(
+            "Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts."
         ),
     include_routine: zod
         .boolean()
@@ -1980,18 +1992,6 @@ export const VisionScannersObservationsRetrieveQueryParams = () => zod.object({
         .string()
         .optional()
         .describe('Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).'),
-    watch_category: zod
-        .string()
-        .optional()
-        .describe(
-            "Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`."
-        ),
-    watch_group: zod
-        .string()
-        .optional()
-        .describe(
-            "Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts."
-        ),
 })
 
 /**
@@ -2025,6 +2025,18 @@ export const VisionScannersObservationsStatsRetrieveQueryParams = () => zod.obje
         .optional()
         .describe(
             'Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.'
+        ),
+    highlight_category: zod
+        .string()
+        .optional()
+        .describe(
+            "Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`."
+        ),
+    highlight_group: zod
+        .string()
+        .optional()
+        .describe(
+            "Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts."
         ),
     include_routine: zod
         .boolean()
@@ -2093,18 +2105,6 @@ export const VisionScannersObservationsStatsRetrieveQueryParams = () => zod.obje
         .string()
         .optional()
         .describe('Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).'),
-    watch_category: zod
-        .string()
-        .optional()
-        .describe(
-            "Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`."
-        ),
-    watch_group: zod
-        .string()
-        .optional()
-        .describe(
-            "Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts."
-        ),
 })
 
 /**

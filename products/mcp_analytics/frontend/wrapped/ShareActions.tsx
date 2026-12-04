@@ -22,7 +22,7 @@ export function ShareActions({ cardRef }: { cardRef: RefObject<HTMLDivElement> }
         }
         setBusy(true)
         try {
-            downloadBlob(await captureShareCard(cardRef.current), `mcp-wrapped-${year}.png`)
+            downloadBlob(await captureShareCard(cardRef.current), `mcp-analytics-recap-${year}.png`)
             shareCaptured('download')
         } catch {
             lemonToast.error('Couldn’t create the image. Try again.')

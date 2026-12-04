@@ -10,6 +10,7 @@ export interface FeedbackSurveyButtonProps {
     surveyId: string
     properties?: Properties
     'data-attr'?: string
+    quill?: boolean
 }
 
 /**
@@ -21,6 +22,7 @@ export function FeedbackSurveyButton({
     surveyId,
     properties,
     'data-attr': dataAttr,
+    quill = false,
 }: FeedbackSurveyButtonProps): JSX.Element {
     const [surveysLoaded, setSurveysLoaded] = useState(false)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
@@ -35,7 +37,7 @@ export function FeedbackSurveyButton({
         []
     )
 
-    if (todayRailNav) {
+    if (todayRailNav || quill) {
         return (
             <QuillFeedbackSurveyButton
                 surveyId={surveyId}

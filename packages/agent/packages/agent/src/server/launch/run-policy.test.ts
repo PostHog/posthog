@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { parseServerRunPolicy } from "./run-policy";
+import {
+  assertRuntimeEnforcesRunPolicy,
+  parseServerRunPolicy,
+  RESTRICTIVE_RUN_POLICY,
+} from "./run-policy";
 import policyCases from "./run-policy-cases.json";
 
 const RUN_ID = "run-1";
@@ -25,6 +29,7 @@ describe("run policy", () => {
         defaultClientProvenance:
           expected.default_client_provenance ?? undefined,
         billingProduct: undefined,
+        toolOnly: expected.tool_only,
       });
     },
   );
@@ -35,6 +40,38 @@ describe("run policy", () => {
     );
 
     expect([parsed?.runId, parsed?.policy.threadLink]).toEqual([RUN_ID, true]);
+  });
+
+  it.each<[string, unknown, boolean]>([
+    ["a tool-only run", true, true],
+    ["a server too old to send the key", undefined, false],
+  ])("reads tool-only from %s", (_, tool_only, expected) => {
+    const parsed = parseServerRunPolicy(
+      JSON.stringify({ ...SERVER_POLICY, tool_only }),
+    );
+
+    expect(parsed?.policy.toolOnly).toBe(expected);
+  });
+
+  it.each(["claude", "pi"])(
+    "refuses to launch a tool-only run on the %s runtime",
+    (runtime) => {
+      expect(() =>
+        assertRuntimeEnforcesRunPolicy(
+          { ...RESTRICTIVE_RUN_POLICY, toolOnly: true },
+          runtime,
+        ),
+      ).toThrow(runtime);
+    },
+  );
+
+  it("launches a tool-only run on the codex runtime", () => {
+    expect(() =>
+      assertRuntimeEnforcesRunPolicy(
+        { ...RESTRICTIVE_RUN_POLICY, toolOnly: true },
+        "codex",
+      ),
+    ).not.toThrow();
   });
 
   it.each<[string, unknown, string | undefined]>([

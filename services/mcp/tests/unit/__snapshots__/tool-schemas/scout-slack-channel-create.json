@@ -21,6 +21,12 @@
             "maxLength": 200,
             "type": "string"
         },
+        "goal": {
+            "default": "problems",
+            "description": "What the scout reports. 'problems': bug reports, repeated requests, and complaints. 'highlights': announcements, decisions, and changes people should know about, where one message can be a report. 'unanswered_questions': questions with no reply after 24 hours, grouped by topic. 'custom': only what `steer` describes, so `steer` is required.\n\n* `problems` - Problems and requests\n* `highlights` - Highlights and announcements\n* `unanswered_questions` - Unanswered questions\n* `custom` - Custom",
+            "enum": ["problems", "highlights", "unanswered_questions", "custom"],
+            "type": "string"
+        },
         "instructions": {
             "description": "Optional drafted instructions, in markdown, that replace the default 'What to look for' and 'Each run' sections of the scout. Write what to look for in the messages, how to group them, and when to file a report. Do not list the channel tables: the scout text always lists them, and always keeps the rule against copying Slack user ids, names, or emails into a report. Blank uses the default sections.",
             "maxLength": 20000,
@@ -43,7 +49,7 @@
             "type": "string"
         },
         "steer": {
-            "description": "What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, repeated requests, and complaints. Ignored when `instructions` is set.",
+            "description": "What the scout looks for in the messages, in plain words. With a preset goal it narrows the goal, and blank uses the goal's default focus. Required when `goal` is 'custom' and `instructions` is blank. Ignored when `instructions` is set.",
             "maxLength": 4000,
             "type": "string"
         }

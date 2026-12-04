@@ -15,6 +15,7 @@ const BASE: PlatformAlertConfigurationApi = {
     id: '0192a5b0-0000-7000-8000-000000000501',
     name: 'Checkout error rate',
     enabled: true,
+    alert_kind: 'threshold',
     labels: {},
     annotations: {},
     created_by: {
@@ -50,6 +51,7 @@ const BASE: PlatformAlertConfigurationApi = {
     evaluation_periods: 1,
     datapoints_to_alarm: 1,
     cooldown_minutes: 0,
+    send_resolved: true,
     schedule_restriction: null,
     next_check_at: '2026-11-11T12:01:00Z',
     consecutive_failures: 0,

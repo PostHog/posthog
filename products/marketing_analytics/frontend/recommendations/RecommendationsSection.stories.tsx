@@ -399,10 +399,7 @@ const meta: Meta<typeof RecommendationsSection> = {
         mockDate: '2025-02-15T12:00:00Z',
         msw: { mocks: MOCKS },
         pageUrl: `${urls.marketingAnalyticsApp()}?tab=search-performance&date_from=-30d`,
-        featureFlags: [
-            FEATURE_FLAGS.MARKETING_ANALYTICS_ORGANIC_KEYWORDS,
-            FEATURE_FLAGS.MARKETING_ANALYTICS_RECOMMENDATIONS,
-        ],
+        featureFlags: [FEATURE_FLAGS.MARKETING_ANALYTICS_ORGANIC_KEYWORDS],
     },
 }
 export default meta
@@ -440,11 +437,7 @@ const withQuillSurface: Decorator = (Story) => (
     </QuillSurfaceContext.Provider>
 )
 
-const QUILL_FEATURE_FLAGS = [
-    FEATURE_FLAGS.MARKETING_ANALYTICS_ORGANIC_KEYWORDS,
-    FEATURE_FLAGS.MARKETING_ANALYTICS_RECOMMENDATIONS,
-    FEATURE_FLAGS.TODAY_RAIL_NAV,
-]
+const QUILL_FEATURE_FLAGS = [FEATURE_FLAGS.MARKETING_ANALYTICS_ORGANIC_KEYWORDS, FEATURE_FLAGS.TODAY_RAIL_NAV]
 
 export const SummaryQuill: Story = {
     beforeEach: resetIntro,
@@ -601,12 +594,7 @@ export const MissingTablesInModal: Story = {
 
 export const PostHogConversionGapsInModal: Story = {
     parameters: {
-        featureFlags: [
-            FEATURE_FLAGS.MARKETING_ANALYTICS_ORGANIC_KEYWORDS,
-            FEATURE_FLAGS.MARKETING_ANALYTICS_RECOMMENDATIONS,
-            FEATURE_FLAGS.MARKETING_ANALYTICS_SETUP,
-            FEATURE_FLAGS.MARKETING_ANALYTICS_UTM_AUDIT,
-        ],
+        featureFlags: [FEATURE_FLAGS.MARKETING_ANALYTICS_ORGANIC_KEYWORDS, FEATURE_FLAGS.MARKETING_ANALYTICS_SETUP],
         msw: {
             mocks: {
                 ...MOCKS,

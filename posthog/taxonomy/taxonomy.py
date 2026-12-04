@@ -319,7 +319,7 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
         },
         "Application opened": {
             "label": "Application opened",
-            "description": "When a user opens the mobile app either for the first time or from the foreground.",
+            "description": "When a user opens the mobile app, either at launch or on a return from the background. `from_background` is `true` for a return from the background.",
         },
         "Application backgrounded": {
             "label": "Application backgrounded",
@@ -335,7 +335,7 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
         },
         "Application became active": {
             "label": "Application became active",
-            "description": "When a user puts the mobile app in the foreground.",
+            "description": "When a user brings the mobile app back to the foreground. Sent by posthog-react-native before 5.0; 5.0 and the native SDKs send `Application Opened` with `from_background: true` instead.",
         },
         "Deep link opened": {
             "label": "Deep link opened",
@@ -2083,7 +2083,7 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
         },
         "from_background": {
             "label": "From background",
-            "description": "Whether the app was opened for the first time or from the background.",
+            "description": "Whether `Application Opened` was a return from the background (`true`) or a launch (`false`).",
             "examples": ["true", "false"],
         },
         "url": {
@@ -2445,6 +2445,24 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
             "label": "AI binary payload size (LLM)",
             "description": "Total decoded size in bytes of the large binary payloads in this call.",
             "examples": [245760],
+            "type": "Numeric",
+        },
+        "$ai_content_removal_reason": {
+            "label": "AI content removal reason (LLM)",
+            "description": "Why the SDK removed the input, output, output choices, input and output state, and tools from this event. The event was over its size limit. Cost, tokens and latency are kept.",
+            "examples": ["event_too_large"],
+            "type": "String",
+        },
+        "$ai_event_bytes_before_removal": {
+            "label": "AI event size before content removal (LLM)",
+            "description": "Size in bytes of the event's properties before its content was removed for being over the size limit. Measured the same way as the limit.",
+            "examples": [31000000],
+            "type": "Numeric",
+        },
+        "$ai_event_bytes": {
+            "label": "AI event size (LLM)",
+            "description": "Size in bytes of the event as ingested, after any content removal. Set by PostHog.",
+            "examples": [52480],
             "type": "Numeric",
         },
         "$ai_output_choices": {

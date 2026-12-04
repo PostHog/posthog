@@ -65,6 +65,7 @@ from products.alerts_platform.backend.facade.enums import (
     PlatformAlertCheckStatus,
     PlatformAlertConfigurationRecurrenceUnit,
     PlatformAlertConfigurationSourceKind,
+    PlatformAlertKind,
     PlatformAlertOwner,
     PlatformAlertState,
 )
@@ -183,6 +184,12 @@ class PlatformAlertConfigurationSerializer(serializers.Serializer):
         read_only=True,
         help_text="Product whose data the alert evaluates.",
     )
+    alert_kind = serializers.ChoiceField(
+        choices=PlatformAlertKind.choices,
+        read_only=True,
+        help_text="How the alert's checks decide. threshold compares a value with a bound. appearance announces "
+        "each new, or returning, identity once, such as a new log pattern.",
+    )
     source_config = serializers.DictField(
         child=serializers.JSONField(),
         read_only=True,
@@ -215,6 +222,12 @@ class PlatformAlertConfigurationSerializer(serializers.Serializer):
     )
     cooldown_minutes = serializers.IntegerField(
         read_only=True, help_text="Minimum minutes between notifications for the same alert."
+    )
+    send_resolved = serializers.BooleanField(
+        read_only=True,
+        help_text="False stops the message destinations get when a firing ends. True sends the resolve messages "
+        "the source sends, and insight alerts send none. Incident destinations always get the resolve, so their "
+        "incidents close.",
     )
     schedule_restriction = ScheduleRestrictionField(
         read_only=True,
@@ -350,6 +363,19 @@ class PlatformAlertConfigurationListQuerySerializer(serializers.Serializer):
     )
 
 
+class PlatformAlertSourceKindFacetValueSerializer(serializers.Serializer):
+    value = serializers.ChoiceField(
+        choices=PlatformAlertConfigurationSourceKind.choices, help_text="The source kind, as `source_kind` takes it."
+    )
+    count = serializers.IntegerField(help_text="How many alerts are of this source kind.")
+
+
+class PlatformAlertFacetsSerializer(serializers.Serializer):
+    source_kinds = PlatformAlertSourceKindFacetValueSerializer(
+        many=True, help_text="Each source kind with at least one alert."
+    )
+
+
 # A configuration shows the source product's data (its filters and firing state), so a reader
 # also needs read access to that product. `alert:read` alone must not reveal it.
 SOURCE_KIND_RESOURCE: dict[str, APIScopeObject] = {
@@ -397,6 +423,12 @@ class PlatformAlertConfigurationEditSerializer(serializers.Serializer):
         help_text="Minimum minutes between notifications for the same alert.",
     )
     # Optional, so a full update that leaves them out keeps what is stored.
+    send_resolved = serializers.BooleanField(
+        required=False,
+        help_text="False stops the message destinations get when a firing ends. True sends the resolve messages "
+        "the source sends, and insight alerts send none. Incident destinations always get the resolve, so their "
+        "incidents close.",
+    )
     labels = serializers.DictField(
         child=serializers.CharField(),
         required=False,
@@ -460,6 +492,7 @@ CREATE_DEFAULTS: dict[str, tuple[Any, str]] = {
     "evaluation_periods": (1, "Defaults to 1."),
     "datapoints_to_alarm": (1, "Defaults to 1."),
     "cooldown_minutes": (0, "Defaults to 0."),
+    "send_resolved": (True, "Defaults to true."),
 }
 
 
@@ -648,7 +681,7 @@ class PlatformAlertsFlagPermission(BasePermission):
 
 class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     scope_object = "alert"
-    scope_object_read_actions = ["list", "retrieve", "destinations", "events"]
+    scope_object_read_actions = ["list", "retrieve", "destinations", "events", "facets"]
     scope_object_write_actions = [
         "create",
         "update",
@@ -779,6 +812,9 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         # never fixes a body for an alert it can never write.
         if current.owner != PlatformAlertOwner.PLATFORM:
             raise Conflict(f"This alert is managed by the {current.source_kind} product. Edit it there.")
+        # The edit schemas are a source's threshold settings, which an appearance alert does not have.
+        if current.alert_kind != PlatformAlertKind.THRESHOLD:
+            raise Conflict(f"{current.alert_kind} alerts cannot be edited through this API.")
         edit_serializer = edit_serializers().get(current.source_kind)
         if edit_serializer is None:
             raise Conflict(f"{current.source_kind} alerts cannot be edited through this API.")
@@ -1335,6 +1371,19 @@ class PlatformAlertConfigurationViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         return self.get_paginated_response(
             PlatformAlertConfigurationSerializer(configurations, many=True, context={"extras": extras}).data
         )
+
+    @extend_schema(
+        summary="Count alerts for each filter value",
+        description="How many alerts are of each source kind, as `source_kind` filters on it. "
+        "The counts cover every alert the caller can read, and no filter narrows them.",
+        responses={200: PlatformAlertFacetsSerializer},
+    )
+    @action(detail=False, methods=["get"], url_path="facets", pagination_class=None)
+    def facets(self, request: Request, **kwargs) -> Response:
+        facets = platform_api.configuration_facets(
+            team_id=self._canonical_team_id(), source_kinds=self._readable_source_kinds(), reader=self._reader
+        )
+        return Response(PlatformAlertFacetsSerializer(facets).data)
 
     @extend_schema(
         summary="Get an alert",

@@ -1,6 +1,6 @@
 import { useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
-import { ReactNode, useEffect } from 'react'
+import { useEffect } from 'react'
 
 import { IconInfo, IconPlus } from '@posthog/icons'
 import {
@@ -31,8 +31,9 @@ import { userLogic } from 'scenes/userLogic'
 
 import { PersonalAPIKeyType } from '~/types'
 
+import { expiresAtForOption, isExpired } from '../shared/apiKeyExpiration'
 import { APIKeyTable } from '../shared/APIKeyTable'
-import { expiresAtForOption, isExpired, personalAPIKeysLogic } from './personalAPIKeysLogic'
+import { personalAPIKeysLogic } from './personalAPIKeysLogic'
 import {
     DELETE_KEY_DESCRIPTION,
     EXPIRY_DATE_FORMAT,
@@ -49,6 +50,7 @@ import { QuillEditKeyModal } from './QuillEditKeyModal'
 import { QuillPersonalAPIKeysTable } from './QuillPersonalAPIKeysTable'
 import ScopeAccessSelector from './scopes/ScopeAccessSelector'
 import { ScopeGroupSummary } from './scopes/ScopeGroupSummary'
+import { TagList } from './TagList'
 
 interface EditKeyModalProps {
     zIndex?: LemonModalProps['zIndex']
@@ -300,32 +302,6 @@ function KeyExpirationField({ currentExpiresAt }: { currentExpiresAt: string | n
                 </p>
             )}
         </div>
-    )
-}
-
-type TagListProps = {
-    onMoreClick?: () => void
-    tags: string[]
-    /** Content of the "+N more" tooltip. Defaults to the hidden tags, comma separated. */
-    tooltip?: ReactNode
-}
-
-export function TagList({ tags, onMoreClick, tooltip }: TagListProps): JSX.Element {
-    return (
-        <span className="flex flex-wrap gap-1">
-            {tags.slice(0, 4).map((x) => (
-                <>
-                    <LemonTag key={x}>{x}</LemonTag>
-                </>
-            ))}
-            {tags.length > 4 && (
-                <Tooltip title={tooltip ?? tags.slice(4).join(', ')}>
-                    <LemonTag onClick={onMoreClick} forceClickable={!!onMoreClick}>
-                        +{tags.length - 4} more
-                    </LemonTag>
-                </Tooltip>
-            )}
-        </span>
     )
 }
 

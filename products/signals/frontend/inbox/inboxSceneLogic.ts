@@ -64,7 +64,7 @@ import {
     SignalScoutRunSummary,
 } from './types'
 import { mergeReportRows, selectedFlatListSections } from './utils/flatReportList'
-import { inboxBackPath, inboxTabRedirectPath } from './utils/inboxReportUrls'
+import { inboxBackPath, inboxRedirectHashParams, inboxTabRedirectPath } from './utils/inboxReportUrls'
 import { keepFieldsWrittenDuringFetch } from './utils/reportFreshness'
 import { isReportMetricsEnabled, mergeReportMetricSnapshots, reportNeedsMetricRefresh } from './utils/reportMetrics'
 import { scoutDisplayName } from './utils/scoutRunsWindow'
@@ -1587,9 +1587,13 @@ export const inboxSceneLogic = kea<inboxSceneLogicType>([
                 }
             },
             [urls.inbox()]: (_, searchParams, hashParams) => {
-                const redirectPath = inboxTabRedirectPath(undefined, searchParams)
+                const redirectPath = inboxTabRedirectPath(undefined, searchParams, hashParams)
                 if (redirectPath) {
-                    router.actions.replace(redirectPath, searchParams, hashParams)
+                    router.actions.replace(
+                        redirectPath,
+                        searchParams,
+                        inboxRedirectHashParams(redirectPath, hashParams)
+                    )
                     return
                 }
                 // The Scouts page of the Automate pane is not an inbox tab, so the inbox's own entry opens Reports
@@ -1608,9 +1612,13 @@ export const inboxSceneLogic = kea<inboxSceneLogicType>([
                 }
                 // Tab segments from the old inbox layout still arrive from Slack messages and
                 // bookmarks: send them to the surface that replaced them.
-                const redirectPath = inboxTabRedirectPath(tab, searchParams)
+                const redirectPath = inboxTabRedirectPath(tab, searchParams, hashParams)
                 if (redirectPath) {
-                    router.actions.replace(redirectPath, searchParams, hashParams)
+                    router.actions.replace(
+                        redirectPath,
+                        searchParams,
+                        inboxRedirectHashParams(redirectPath, hashParams)
+                    )
                     return
                 }
                 if (tab === 'monitoring' && !values.featureFlags[FEATURE_FLAGS.SIGNALS_REPORT_MONITORING]) {
