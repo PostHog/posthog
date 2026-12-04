@@ -202,10 +202,11 @@ describe('the cli command reference', () => {
         async ({ skills, renderUi }) => {
             const builder = new InstructionsBuilder('some guidelines')
             const roster = Object.keys(getToolDefinitions()).map((name) => ({ name }))
+            const clientProfile = new MCPClientProfile({ uiSupported: renderUi })
             const state = (tools: { name: string }[], mcpConsumer?: string): ResolvedState =>
                 makeToolExecutorState(tools, {
-                    clientProfile: new MCPClientProfile({}),
-                    renderUiEnabled: renderUi,
+                    clientProfile,
+                    renderUiEnabled: clientProfile.isRenderUiHost(),
                     requestContext: { mcpConsumer } as ResolvedState['requestContext'],
                     toolFeatureFlags: {
                         [MCP_INBOX_FIRST_FLAG]: true,
@@ -244,4 +245,24 @@ describe('the cli command reference', () => {
             expect(unreachable).toEqual([])
         }
     )
+})
+
+describe('learn analytics for a cli client', () => {
+    const roster = Object.keys(getToolDefinitions()).map((name) => ({ name }))
+
+    it.each([
+        { line: 'use Replay Vision instead of SQL over the replay tables', withheld: 'vision-scanners-inline-scan' },
+        { line: 'offer to save the query as an endpoint', withheld: 'endpoint-create' },
+    ])('names "$line" only while the client holds $withheld', async ({ line, withheld }) => {
+        const learnAnalytics = (tools: { name: string }[]): Promise<string> =>
+            new InstructionsBuilder('some guidelines')
+                .buildExecLearnCatalog(
+                    makeToolExecutorState(tools, { clientProfile: new MCPClientProfile({}) }),
+                    undefined
+                )!
+                .execute('analytics')
+
+        expect(await learnAnalytics(roster)).toContain(line)
+        expect(await learnAnalytics(roster.filter(({ name }) => name !== withheld))).not.toContain(line)
+    })
 })
