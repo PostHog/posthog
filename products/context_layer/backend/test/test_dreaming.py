@@ -179,6 +179,29 @@ class TestDreamingLane(BaseTest):
         )
         assert "# Context layer dreaming" in prompt
 
+    def test_a_failed_slack_import_still_starts_the_dream(self) -> None:
+        config = self._config()
+        target = dreaming._DreamDispatchTarget(config=config, team_id=self.team.id, user_id=self.user.id)
+        trigger_mock = AsyncMock()
+        with (
+            patch.object(dreaming, "_prepare_dispatch", return_value=target),
+            patch.object(dreaming, "_capture_lane_event"),
+            patch("products.context_layer.backend.enablement.import_channel_context", return_value=[]),
+            patch(
+                "products.context_layer.backend.slack_channels.import_slack_channels",
+                side_effect=RuntimeError("slack down"),
+            ),
+            patch("products.tasks.backend.facade.agents.create_task_and_trigger", trigger_mock),
+        ):
+            result = asyncio.run(
+                dreaming.dispatch_dream_run(dreaming.DispatchDreamRunInput(organization_id=str(self.organization.id)))
+            )
+
+        assert result.dispatched is True
+        trigger_mock.assert_awaited_once()
+        config.refresh_from_db()
+        assert config.dream_failure_streak == 0
+
     def test_admin_unpause_action_leaves_the_streak_alone(self) -> None:
         config = self._config(dreaming_paused=True, dream_failure_streak=dreaming.FAILURE_STREAK_PAUSE_THRESHOLD)
         model_admin = ContextLayerConfigAdmin(ContextLayerConfig, django_admin.site)

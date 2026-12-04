@@ -178,6 +178,9 @@ async def dispatch_dream_run(input: DispatchDreamRunInput) -> DispatchDreamRunOu
     from products.context_layer.backend.enablement import (  # noqa: PLC0415 — avoids the enablement/Temporal import cycle
         import_channel_context,
     )
+    from products.context_layer.backend.slack_channels import (  # noqa: PLC0415 — keeps the Slack client off the Temporal import path
+        import_slack_channels,
+    )
     from products.tasks.backend.facade.agents import (  # noqa: PLC0415 because the heavy sandbox stack should load only when a dream dispatches
         CustomPromptSandboxContext,
         create_task_and_trigger,
@@ -189,6 +192,13 @@ async def dispatch_dream_run(input: DispatchDreamRunInput) -> DispatchDreamRunOu
 
     try:
         await sync_to_async(import_channel_context, thread_sensitive=False)(input.organization_id)
+        try:
+            await sync_to_async(import_slack_channels, thread_sensitive=False)(input.organization_id)
+        except Exception:
+            # Slack pages only add to what the dream reads, so a Slack or wiki failure here must not cancel the dream.
+            logger.warning(
+                "context_layer.dreaming.slack_import_failed", organization_id=input.organization_id, exc_info=True
+            )
         # Read the previous night's stamp before _record_dispatch_success
         # overwrites it: it starts the activity window this dream reviews.
         previous_dream_started_at = target.config.last_dream_started_at
