@@ -209,6 +209,60 @@ class TestTopics(APIBaseTest):
         topic.refresh_from_db()
         assert [w["key"] for w in topic.state["topic"]["context_sources"]] == ["example/atlas"]
 
+    def test_custom_view_reads_tasks_written_by_topic_commands(self) -> None:
+        base = f"/api/projects/{self.team.pk}/hogs"
+        created = self.client.post(
+            f"{base}/topics/", {"title": "Activation", "mission": "Review onboarding"}, format="json"
+        )
+        assert created.status_code == 201, created.content
+        topic_id = created.json()["id"]
+        task_id, view_id = str(uuid4()), str(uuid4())
+
+        commands = [
+            {
+                "kind": "AddConfiguredTask",
+                "id": task_id,
+                "title": "Review onboarding",
+                "instructions": "Check first-week dropoff.",
+                "start": False,
+            },
+            {"kind": "MoveTask", "task": task_id, "column": "Done"},
+        ]
+        updated = self.client.post(
+            f"{base}/v1/commands/",
+            {"commands": [{"id": str(uuid4()), "topic": topic_id, "command": command} for command in commands]},
+            format="json",
+        )
+        assert updated.status_code == 200, updated.content
+        assert [receipt["status"] for receipt in updated.json()["results"]] == ["applied", "applied"]
+
+        with patch("products.hogs.backend.authoring.advance"):
+            view = self.client.post(
+                f"{base}/v1/views/commands/",
+                {
+                    "id": str(uuid4()),
+                    "view": view_id,
+                    "at": "2026-12-01T10:00:00Z",
+                    "command": {"kind": "create", "prompt": "Show completed tasks"},
+                },
+                format="json",
+            )
+        assert view.status_code == 200, view.content
+        response = self.client.post(
+            f"{base}/v1/views/{view_id}/sources/",
+            {"source": "topics", "tool": "tasks", "arguments": {"topic": topic_id}},
+            format="json",
+        )
+        assert response.status_code == 200, response.content
+        (task,) = response.json()
+        assert {field: task[field] for field in ("id", "title", "instructions", "column", "status")} == {
+            "id": task_id,
+            "title": "Review onboarding",
+            "instructions": "Check first-week dropoff.",
+            "column": "Done",
+            "status": "Done",
+        }
+
     def test_view_replication_and_idempotent_replay(self) -> None:
         url = f"/api/projects/{self.team.pk}/hogs/v1/views/"
         cmd = {
