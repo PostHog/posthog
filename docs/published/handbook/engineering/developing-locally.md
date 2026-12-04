@@ -78,6 +78,7 @@ A devbox signs through your forwarded SSH agent, which can't hold a Secure Encla
 Otherwise, once no repository signs with your previous key, remove it from your GitHub settings, so it can't sign verified commits anymore. Commits you already pushed stay verified.
 
 PR evidence uploads (`hogli pr:upload-image` and `hogli pr:upload-video`) attach to the PR description through `gh pr edit --attach` when the branch has an open PR and your gh supports `--attach`. Otherwise they upload to the public PostHog/pr-assets repo, and prefer your stored GitHub CLI login over `GITHUB_TOKEN` from `.env.local`. Set `GH_TOKEN` to override the account; `GITHUB_TOKEN` remains the fallback when no CLI login exists.
+Where GitHub refuses GraphQL, as in Claude Code cloud sessions, the commands skip `gh pr edit --attach`, commit to PostHog/pr-assets through the REST API, and print markdown for you to add to the PR description. PostHog/pr-assets accepts only signed commits, and GitHub signs a REST commit only when it comes from a GitHub App token, so this route works there and fails with a personal token.
 
 #### macOS
 

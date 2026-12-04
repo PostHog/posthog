@@ -7,8 +7,13 @@ GitHub API, so they cannot assemble a URL that does not exist.
 
 Commits go through the GraphQL createCommitOnBranch mutation rather than the REST
 contents API because the repo requires verified signatures. GraphQL commits under
-GitHub's own signing key; the REST path commits as the caller, unsigned, and the
+GitHub's own signing key; a REST commit made with a personal token is unsigned, and the
 ruleset rejects it.
+
+Some environments refuse GraphQL with HTTP 403, such as Claude Code cloud sessions, whose
+GitHub proxy allows only the REST API. There the commit goes through the REST git data
+API instead. GitHub signs a REST commit only when a GitHub App token makes it, which is
+what such a proxy sends, so the ruleset accepts it.
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ from hogli_commands.github_auth import github_headers, github_token
 REPO: Final = "PostHog/pr-assets"
 _OWNER, _NAME = REPO.split("/")
 _API: Final = "https://api.github.com/graphql"
+_REST_REPO: Final = f"https://api.github.com/repos/{REPO}"
 # Each retry re-reads the branch head, and that round trip is the backoff.
 _MAX_ATTEMPTS: Final = 5
 
@@ -57,6 +63,16 @@ mutation($input: CreateCommitOnBranchInput!) {
 class _Head:
     branch: str
     oid: str
+
+
+class _GraphQLRefused(click.ClickException):
+    """HTTP 403 from the GraphQL endpoint, the signal to commit through REST instead."""
+
+
+class _RestFailed(click.ClickException):
+    def __init__(self, status: int, message: str) -> None:
+        self.status = status
+        super().__init__(f"GitHub returned HTTP {status}: {message}" if message else f"GitHub returned HTTP {status}")
 
 
 class _OperationFailed(Exception):
@@ -108,7 +124,14 @@ def publish(paths: Sequence[Path], *, message: str) -> list[str]:
     additions = [
         {"path": make_key(path.suffix.lower().lstrip(".")), "contents": _encode_base64(path)} for path in paths
     ]
-    oid = _commit(requests.Session(), token, additions, message)
+    session = requests.Session()
+    try:
+        head = _read_head(session, token)
+    except _GraphQLRefused:
+        click.secho("GitHub refused GraphQL (HTTP 403), so committing through the REST API instead.", err=True)
+        oid = _commit_over_rest(session, token, additions, message)
+    else:
+        oid = _commit(session, token, additions, message, head)
     return [f"https://raw.githubusercontent.com/{REPO}/{oid}/{addition['path']}" for addition in additions]
 
 
@@ -144,7 +167,8 @@ def _graphql(session: requests.Session, token: str, query: str, variables: dict[
     if not resp.ok:
         message = body.get("message", "")
         detail = f": {message}" if message else ""
-        raise click.ClickException(f"GitHub returned HTTP {resp.status_code}{detail}")
+        error = _GraphQLRefused if resp.status_code == 403 else click.ClickException
+        raise error(f"GitHub returned HTTP {resp.status_code}{detail}")
 
     if errors := body.get("errors"):
         raise _OperationFailed(errors)
@@ -167,14 +191,13 @@ def _read_head(session: requests.Session, token: str) -> _Head:
     return _Head(branch=branch, oid=oid)
 
 
-def _commit(session: requests.Session, token: str, additions: list[dict[str, str]], message: str) -> str:
+def _commit(session: requests.Session, token: str, additions: list[dict[str, str]], message: str, head: _Head) -> str:
     """Create one signed commit carrying every addition, returning its oid.
 
     The mutation names the head it expects to extend, so a commit that lands first fails
     this one with STALE_DATA and re-reading the head is the whole recovery. Committing
     every file together keeps that rare: one invocation makes one commit.
     """
-    head = _read_head(session, token)
     for _ in range(_MAX_ATTEMPTS):
         variables = {
             "input": {
@@ -197,6 +220,73 @@ def _commit(session: requests.Session, token: str, additions: list[dict[str, str
             raise click.ClickException("GitHub returned a commit carrying no sha")
         return oid
 
-    raise click.ClickException(
+    raise _moved_every_attempt()
+
+
+def _moved_every_attempt() -> click.ClickException:
+    return click.ClickException(
         f"{REPO} moved under the upload {_MAX_ATTEMPTS} times in a row; nothing was published, so try again"
+    )
+
+
+def _rest(session: requests.Session, token: str, method: str, path: str, payload: object = None) -> dict[str, Any]:
+    try:
+        resp = session.request(method, f"{_REST_REPO}{path}", headers=github_headers(token), json=payload, timeout=120)
+    except requests.RequestException as exc:
+        raise click.ClickException(f"GitHub request failed: {exc}")
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    if not resp.ok:
+        raise _RestFailed(resp.status_code, body.get("message", "") if isinstance(body, dict) else "")
+    if not isinstance(body, dict):
+        raise click.ClickException(f"GitHub returned a non-JSON response for {method} {path or '/'}")
+    return body
+
+
+def _commit_over_rest(session: requests.Session, token: str, additions: list[dict[str, str]], message: str) -> str:
+    """Create one commit carrying every addition through the REST git data API, returning its sha.
+
+    The ref update is not a fast-forward when another upload landed first. Then the head is
+    read again and the tree and commit are rebuilt on it. The blobs do not depend on the
+    head, so they are uploaded once.
+    """
+    branch = _rest(session, token, "GET", "")["default_branch"]
+    tree_entries = [
+        {
+            "path": addition["path"],
+            "mode": "100644",
+            "type": "blob",
+            "sha": _rest(session, token, "POST", "/git/blobs", {"content": addition["contents"], "encoding": "base64"})[
+                "sha"
+            ],
+        }
+        for addition in additions
+    ]
+    ref_path = f"/git/refs/heads/{branch}"
+    for _ in range(_MAX_ATTEMPTS):
+        head = _rest(session, token, "GET", f"/git/ref/heads/{branch}")["object"]["sha"]
+        base_tree = _rest(session, token, "GET", f"/git/commits/{head}")["tree"]["sha"]
+        tree = _rest(session, token, "POST", "/git/trees", {"base_tree": base_tree, "tree": tree_entries})["sha"]
+        commit = _rest(session, token, "POST", "/git/commits", {"message": message, "tree": tree, "parents": [head]})
+        try:
+            _rest(session, token, "PATCH", ref_path, {"sha": commit["sha"], "force": False})
+        except _RestFailed as exc:
+            if exc.status == 422 and _rest(session, token, "GET", f"/git/ref/heads/{branch}")["object"]["sha"] != head:
+                continue
+            raise click.ClickException(f"upload failed: {exc.message}{_unsigned_hint(commit)}")
+        return commit["sha"]
+
+    raise _moved_every_attempt()
+
+
+def _unsigned_hint(commit: dict[str, Any]) -> str:
+    verification = commit.get("verification") or {}
+    if verification.get("verified", True):
+        return ""
+    return (
+        f". The commit is unsigned ({verification.get('reason', 'unknown reason')}), and {REPO} accepts only "
+        "signed commits. GitHub signs a REST commit only when a GitHub App token makes it, so run this "
+        "where GraphQL is allowed, or with an App token."
     )

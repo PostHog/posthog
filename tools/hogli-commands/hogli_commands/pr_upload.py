@@ -6,8 +6,9 @@ share: warn, validate, gate on --yes, then publish.
 
 With an open PR and a gh that supports ``--attach``, the files go to GitHub's own
 attachment storage through ``gh pr edit --attach``. Otherwise they go to PostHog/pr-assets
-and the command prints markdown. The ``upload_route`` command property records which
-route ran.
+and the command prints markdown. That includes environments that refuse GitHub GraphQL,
+such as Claude Code cloud sessions, because ``gh pr edit`` needs GraphQL. The
+``upload_route`` command property records which route ran.
 """
 
 from __future__ import annotations
@@ -28,6 +29,15 @@ from hogli_commands.github_auth import github_token
 # Short form, matching what people already write by hand in pr-assets. GitHub raises no
 # cross-reference event on the target PR for it, so an upload never adds timeline noise.
 _SOURCE_REPO: Final = "posthog"
+_SOURCE_OWNER: Final = "PostHog"
+
+
+@dataclass(frozen=True, kw_only=True)
+class PullRequestLookup:
+    """The open PR for the current branch, and whether gh found GraphQL refused on the way."""
+
+    number: int | None
+    graphql_refused: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -53,27 +63,18 @@ def escape_markdown_label(text: str) -> str:
     return text.replace("\\", "\\\\").replace("]", "\\]")
 
 
-def _open_pull_request() -> int | None:
-    """The open PR for the current branch, or None when there is not one.
-
-    Uploading before `gh pr create` is normal, so every failure here is silent: a missing
-    PR, a missing gh, or a slow network must never block publishing.
-    """
+def _run_gh(args: list[str]) -> subprocess.CompletedProcess[str] | None:
     gh = shutil.which("gh")
     if gh is None:
         return None
     try:
-        result = subprocess.run(
-            # A branch whose PR merged or closed still resolves to it, so keep only an open one.
-            [gh, "pr", "view", "--json", "number,state", "--jq", 'select(.state == "OPEN") | .number'],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
+        return subprocess.run([gh, *args], capture_output=True, text=True, timeout=10, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    if result.returncode != 0:
+
+
+def _parse_number(result: subprocess.CompletedProcess[str] | None) -> int | None:
+    if result is None or result.returncode != 0:
         return None
     try:
         return int(result.stdout.strip())
@@ -81,25 +82,45 @@ def _open_pull_request() -> int | None:
         return None
 
 
+def _graphql_refused(result: subprocess.CompletedProcess[str]) -> bool:
+    # gh names the endpoint it called in the error, so this tells a GraphQL 403 from a missing PR.
+    return "HTTP 403" in result.stderr and "/graphql" in result.stderr
+
+
+def _open_pull_request_over_rest() -> int | None:
+    try:
+        branch = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, timeout=10, check=False
+        ).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if not branch or branch == "HEAD":  # detached HEAD has no PR to find
+        return None
+    query = ["-f", f"head={_SOURCE_OWNER}:{branch}", "-f", "state=open", "--jq", ".[0].number // empty"]
+    return _parse_number(_run_gh(["api", "-X", "GET", f"repos/{_SOURCE_OWNER}/{_SOURCE_REPO}/pulls", *query]))
+
+
+def _open_pull_request() -> PullRequestLookup:
+    """Find the open PR for the current branch.
+
+    Uploading before `gh pr create` is normal, so every failure here is silent: a missing
+    PR, a missing gh, or a slow network must never block publishing. `gh pr view` uses
+    GraphQL, so where GraphQL is refused the PR is looked up through the REST API instead.
+    """
+    # A branch whose PR merged or closed still resolves to it, so keep only an open one.
+    result = _run_gh(["pr", "view", "--json", "number,state", "--jq", 'select(.state == "OPEN") | .number'])
+    if result is not None and result.returncode != 0 and _graphql_refused(result):
+        return PullRequestLookup(number=_open_pull_request_over_rest(), graphql_refused=True)
+    return PullRequestLookup(number=_parse_number(result))
+
+
 def _gh_with_attach() -> str | None:
     """The gh binary when its `pr edit` supports `--attach`, or None.
 
     Every failure falls back to the pr-assets route, so it is silent.
     """
-    gh = shutil.which("gh")
-    if gh is None:
-        return None
-    try:
-        result = subprocess.run(
-            [gh, "pr", "edit", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return gh if "--attach" in result.stdout else None
+    result = _run_gh(["pr", "edit", "--help"])
+    return shutil.which("gh") if result is not None and "--attach" in result.stdout else None
 
 
 def commit_message(kind: AssetKind, pr: int | None) -> str:
@@ -185,9 +206,18 @@ def run(
         )
         raise SystemExit(1)
 
-    number = pr if pr is not None else _open_pull_request()
+    lookup = PullRequestLookup(number=pr) if pr is not None else _open_pull_request()
+    number = lookup.number
     if print_markdown:
         route = "pr_assets_requested"
+    elif lookup.graphql_refused:
+        route = "pr_assets_graphql_refused"
+        click.secho(
+            "GitHub refused GraphQL here, and `gh pr edit --attach` needs it, so the PR description is not "
+            "edited. Add the markdown below to the description yourself.",
+            fg="yellow",
+            err=True,
+        )
     elif number is None:
         route = "pr_assets_no_pr"
     elif (gh := _gh_with_attach()) is None:

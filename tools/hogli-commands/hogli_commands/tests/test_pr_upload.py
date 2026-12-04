@@ -33,7 +33,7 @@ def test_commit_message_names_only_the_pr_number(pr: int | None, expected: str) 
 
 def test_detected_pr_is_parsed(gh_installed: None) -> None:
     with patch.object(pr_upload.subprocess, "run", return_value=_gh_returns("78999\n")):
-        assert pr_upload._open_pull_request() == 78999
+        assert pr_upload._open_pull_request() == pr_upload.PullRequestLookup(number=78999)
 
 
 @pytest.mark.parametrize(
@@ -51,12 +51,28 @@ def test_detection_failure_means_no_pr(gh_installed: None, outcome: dict[str, ob
     # Screenshots often land before `gh pr create`, so no detection failure may block an
     # upload or leak a half-built reference like "for posthog#None".
     with patch.object(pr_upload.subprocess, "run", **outcome):
-        assert pr_upload._open_pull_request() is None
+        assert pr_upload._open_pull_request() == pr_upload.PullRequestLookup(number=None)
 
 
 def test_missing_gh_means_no_pr() -> None:
     with patch.object(pr_upload.shutil, "which", return_value=None):
-        assert pr_upload._open_pull_request() is None
+        assert pr_upload._open_pull_request() == pr_upload.PullRequestLookup(number=None)
+
+
+@pytest.mark.parametrize(("rest_stdout", "expected"), [("4321\n", 4321), ("", None)], ids=["open_pr", "no_pr"])
+def test_graphql_refusal_finds_the_pr_over_rest(gh_installed: None, rest_stdout: str, expected: int | None) -> None:
+    # Claude Code cloud sessions refuse GraphQL, so `gh pr view` fails there even with an open PR.
+    def fake_run(args: list[str], **_: object) -> CompletedProcess[str]:
+        if args[:2] == ["git", "rev-parse"]:
+            return _gh_returns("fix/some-branch\n")
+        if args[1:3] == ["pr", "view"]:
+            refusal = "HTTP 403: GitHub GraphQL is not available (https://api.github.com/graphql)"
+            return CompletedProcess(args=args, returncode=1, stdout="", stderr=refusal)
+        assert args[1] == "api" and "head=PostHog:fix/some-branch" in args and "state=open" in args
+        return _gh_returns(rest_stdout)
+
+    with patch.object(pr_upload.subprocess, "run", side_effect=fake_run):
+        assert pr_upload._open_pull_request() == pr_upload.PullRequestLookup(number=expected, graphql_refused=True)
 
 
 @pytest.mark.parametrize(
@@ -129,14 +145,16 @@ def test_failed_gh_attach_exits_nonzero(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("extra_args", "detected_pr", "gh", "route"),
     [
-        (["--print-markdown"], 1234, _GH, "pr_assets_requested"),
-        ([], None, _GH, "pr_assets_no_pr"),
-        ([], 1234, None, "pr_assets_gh_without_attach"),
+        (["--print-markdown"], pr_upload.PullRequestLookup(number=1234), _GH, "pr_assets_requested"),
+        ([], pr_upload.PullRequestLookup(number=None), _GH, "pr_assets_no_pr"),
+        ([], pr_upload.PullRequestLookup(number=1234), None, "pr_assets_gh_without_attach"),
+        # gh pr edit needs GraphQL too, so an attach-capable gh would only fail
+        ([], pr_upload.PullRequestLookup(number=1234, graphql_refused=True), _GH, "pr_assets_graphql_refused"),
     ],
-    ids=["print_markdown", "no_pr", "gh_without_attach"],
+    ids=["print_markdown", "no_pr", "gh_without_attach", "graphql_refused"],
 )
 def test_pr_assets_route_records_why_gh_was_skipped(
-    tmp_path: Path, extra_args: list[str], detected_pr: int | None, gh: str | None, route: str
+    tmp_path: Path, extra_args: list[str], detected_pr: pr_upload.PullRequestLookup, gh: str | None, route: str
 ) -> None:
     path = tmp_path / "after.png"
     path.write_bytes(b"fake bytes")
