@@ -996,7 +996,10 @@ function planJsonTargets({ targets, django, plan, runUnits, skippedUnits, select
         paths = targets.filter((target) => under(target, runUnits))
     } else if (django.full) {
         const kept = targets.filter((target) => !under(target, skippedUnits))
+        // A selector pick rides along with the cascade that made the run full, so it says nothing
+        // about where the full run came from.
         const kinds = obligationKinds(plan.targets[DJANGO_SUITE])
+        kinds.delete('selected')
         const productCascadeOnly = kinds.size > 0 && [...kinds].every((kind) => PRODUCT_CASCADE_KINDS.has(kind))
         if (JSON_TARGETS_WAIVER_STAGES.has(plan.stage) && productCascadeOnly && !doubled) {
             // A product-only diff runs the whole Django suite because core can import the product's

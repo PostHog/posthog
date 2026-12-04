@@ -60,6 +60,9 @@ test('the events_json paths follow the Django verdict', () => {
     // Full only through a product cascade at ready: the reached units' paths, the rest goes to the queue.
     const cascade = plan('ready', { units, django: fullDjango(['unit_cascade']), reached: ['alerts'] })
     assert.equal(files(run(cascade)), 'products/alerts/backend/test')
+    // The selector picking a subset next to the cascade keeps the waiver.
+    const cascadeAndSelected = plan('ready', { units, django: fullDjango(['unit_cascade', 'selected']), reached: ['alerts'] })
+    assert.equal(files(run(cascadeAndSelected)), 'products/alerts/backend/test')
     // A subset: the selector's legacy files under a listed path, plus the running units' paths.
     const selection = { combined: { tests: ['posthog/api/test/test_event.py', 'posthog/api/test/test_team.py', 'products/logs/backend/test_x.py'] } }
     const subset = plan('ready', { units, django: subsetDjango({ core: ['posthog/api/test/test_event.py'], temporal: [], poe: [], compat: [] }) })
