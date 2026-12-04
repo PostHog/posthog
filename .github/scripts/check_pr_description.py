@@ -10,9 +10,9 @@ from check_comment_density import write_github_outputs
 
 TEMPLATE_PATH = Path(__file__).resolve().parents[1] / "pull_request_template.md"
 OPTIONAL_HEADINGS = frozenset({"🤖 agent context"})
-HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
-HEADING = re.compile(r"^##[ \t]+(.+?)[ \t#]*$", re.MULTILINE)
-RELEASE_MARKER = re.compile(r"<!--\s*release-status:\s*([a-z-]+)\s*-->")
+HEADING = re.compile(r"^##[ \t]+(.+?)[ \t#]*$")
+FENCE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})")
+RELEASE_MARKER = re.compile(r"release-status:\s*([a-z]+(?:-[a-z]+)*)")
 
 
 @dataclass(frozen=True)
@@ -30,8 +30,31 @@ class Report:
         return "ok" if not self.missing_headings and self.release_status_ok else "warn"
 
 
+def without_html_comments(markdown: str) -> str:
+    kept, position = [], 0
+    while (start := markdown.find("<!--", position)) != -1:
+        kept.append(markdown[position:start])
+        end = markdown.find("-->", start + 4)
+        if end == -1:
+            return "".join(kept)
+        position = end + 3
+    kept.append(markdown[position:])
+    return "".join(kept)
+
+
 def visible_headings(markdown: str) -> list[str]:
-    return [match.strip() for match in HEADING.findall(HTML_COMMENT.sub("", markdown))]
+    headings, fence = [], None
+    for line in without_html_comments(markdown).splitlines():
+        if opener := FENCE.match(line):
+            marker = opener.group(1)
+            if fence is None:
+                fence = marker
+            elif marker[0] == fence[0] and len(marker) >= len(fence):
+                fence = None
+            continue
+        if fence is None and (heading := HEADING.match(line)):
+            headings.append(heading.group(1).strip())
+    return headings
 
 
 def analyze(body: str, template: str) -> Report:

@@ -15,7 +15,7 @@ on:
 # recomputes impacted targets, and a title edit landing behind it would
 # otherwise cancel that recompute and leave the stale upload in place.
 concurrency:
-    group: pr-housekeeping-${{ github.event.action }}${{ github.event.changes.base && '-base' || '' }}-${{ github.event.pull_request.number }}
+    group: pr-housekeeping-${{ github.event.action }}${{ github.event.changes.base && '-base' || '' }}${{ github.event.changes.body && '-body' || '' }}-${{ github.event.pull_request.number }}
     cancel-in-progress: true
 
 # Parent defaults stay read-only; jobs that need more request it explicitly.

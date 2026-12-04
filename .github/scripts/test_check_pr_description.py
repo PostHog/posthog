@@ -49,6 +49,18 @@ Reviewers cannot see which release a change ships in.
             id="renamed-and-commented-out-headings",
         ),
         pytest.param(
+            FILLED.replace("## Docs update\n\n- None.\n", "```markdown\n## Docs update\n```\n"),
+            ("Docs update",),
+            "1 template section missing",
+            id="heading-only-inside-a-fenced-example",
+        ),
+        pytest.param(
+            FILLED + "\nThe flagged variant uses `release-status: behind-feature-flag`.\n",
+            (),
+            "2 release statuses kept",
+            id="release-status-quoted-in-prose",
+        ),
+        pytest.param(
             FILLED.replace(" <!-- release-status: no-feature-flag -->", ""),
             (),
             "no release status",

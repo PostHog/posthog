@@ -25,20 +25,29 @@ jobs:
                       frontend/bin/ci-report
                   sparse-checkout-cone-mode: false
 
-            - name: Check description
-              id: check
+            - name: Fetch PR body
+              id: fetch
               env:
                   GH_TOKEN: ${{ github.token }}
                   PR_NUMBER: ${{ github.event.pull_request.number }}
               run: |
-                  gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.body // ""' \
-                      | python3 .github/scripts/check_pr_description.py
+                  if gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.body // ""' > pr-body.md; then
+                      echo "available=true" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "::notice::Could not fetch the PR body; skipping the description check."
+                      echo "available=false" >> "$GITHUB_OUTPUT"
+                  fi
+
+            - name: Check description
+              id: check
+              if: steps.fetch.outputs.available == 'true'
+              run: python3 .github/scripts/check_pr_description.py < pr-body.md
 
             - name: Post PR description to the CI report
               env:
                   GITHUB_TOKEN: ${{ github.token }}
                   SECTION_ID: pr-description
-                  AVAILABLE: 'true'
+                  AVAILABLE: ${{ steps.fetch.outputs.available }}
                   STATUS: ${{ steps.check.outputs.status }}
                   SUMMARY: ${{ steps.check.outputs.summary }}
                   BODY: ${{ steps.check.outputs.body }}
