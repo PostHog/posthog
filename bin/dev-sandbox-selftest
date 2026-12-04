@@ -396,34 +396,37 @@ mkdir -p "$refuse_root/plain/bin" "$refuse_root/back${_bs_name}slash"
 cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$refuse_root/plain/bin/"
 ln -s "$refuse_root/back${_bs_name}slash" "$refuse_root/agent"
 refuse_check "$refuse_root/plain" "SSH agent socket folder cannot go in the profile" "$refuse_root/agent/agent.sock"
-# Every repo deny is a path, so neither the repo root nor a folder above it may be
-# renamed. Each case gets its own copy, and checks where the folder ended up: a
-# failed launch must not read as a blocked rename.
-rename_blocked() { # $1 = folder to rename, $2 = label
+# Every deny is a path, so nothing a deny depends on may be renamed: the repo, the
+# folders above it, the git dir, the agent socket and its symlink. Each case runs in
+# its own copy and checks where the path ended up, after a launch that provably ran,
+# so a refusal or a failed launch cannot read as a blocked rename.
+# Fresh copy per case: above/repo with the wrapper, a .git symlinked to a git dir
+# elsewhere, and an agent socket reached through a symlink.
+rename_blocked() { # $1 = path under the copy to rename, $2 = label
     local copy
     copy="$(cd "$(mktemp -d)" && pwd -P)"
     _tmpdirs+=("$copy")
-    mkdir -p "$copy/above/repo/bin"
+    mkdir -p "$copy/above/repo/bin" "$copy/sock"
     cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$copy/above/repo/bin/"
-    (cd "$copy/above/repo" && ./bin/dev-sandbox "mv '$copy/$1' '$copy/$1.moved'") >/dev/null 2>&1
-    if [[ -d "$copy/$1" && ! -e "$copy/$1.moved" ]]; then
+    git init -q "$copy/gitstore" && mv "$copy/gitstore/.git" "$copy/gitstore/real.git" &&
+        ln -s "$copy/gitstore/real.git" "$copy/above/repo/.git"
+    : >"$copy/sock/agent.sock"
+    ln -s "$copy/sock" "$copy/socklink"
+    (cd "$copy/above/repo" && SSH_AUTH_SOCK="$copy/socklink/agent.sock" ./bin/dev-sandbox \
+        "touch '$copy/ran'; mv '$copy/$1' '$copy/$1.moved'") >/dev/null 2>&1
+    if [[ -e "$copy/ran" && -e "$copy/$1" && ! -e "$copy/$1.moved" ]]; then
         pass "write blocked: $2"
     else
-        die "writable, should be blocked: $2"
+        die "writable or not run, should be blocked: $2"
     fi
 }
 rename_blocked "above/repo" "repo root rename"
 rename_blocked "above" "rename of a folder above the repo"
-
-# The socket deny is a path, so neither its folder nor a symlink to it may move.
-mkdir -p "$refuse_root/sock"
-ln -s "$refuse_root/sock" "$refuse_root/socklink"
-(cd "$refuse_root/plain" && SSH_AUTH_SOCK="$refuse_root/socklink/agent.sock" ./bin/dev-sandbox \
-    "mv '$refuse_root/sock' '$refuse_root/sock.moved'") >/dev/null 2>&1
-report_write_blocked $? "SSH agent socket folder rename"
-(cd "$refuse_root/plain" && SSH_AUTH_SOCK="$refuse_root/socklink/agent.sock" ./bin/dev-sandbox \
-    "rm '$refuse_root/socklink'") >/dev/null 2>&1
-report_write_blocked $? "SSH agent socket symlink removal"
+rename_blocked "gitstore/real.git" "rename of a symlinked .git's real git dir"
+rename_blocked "gitstore" "rename of a folder above a symlinked .git's real git dir"
+rename_blocked "sock/agent.sock" "SSH agent socket rename"
+rename_blocked "sock" "SSH agent socket folder rename"
+rename_blocked "socklink" "SSH agent socket symlink rename"
 
 # 13. PATH is sanitized: read-denied $HOME dirs are dropped from the child PATH so a
 #     bare-command spawn keeps working. node/libuv resolve bare names via posix_spawnp,

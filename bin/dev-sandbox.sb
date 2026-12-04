@@ -12,6 +12,14 @@
 ;;   PROJECT   canonical (physical) path to the repository root
 ;;   MAINREPO  main repo root when PROJECT is a git worktree, else == PROJECT
 ;;
+;; Limits: writes are allowed by default and denied for a fixed list of paths that
+;; run or load outside the sandbox (shell startup files, git config and hooks, bin/,
+;; .flox/env, .husky, and so on). bin/dev-sandbox also write-denies every folder
+;; above those paths so a rename cannot move a file out from under its deny. The
+;; rest of the repo stays writable, including tracked code that later runs outside
+;; the sandbox (hogli.yaml, tools/, package.json scripts). A change there shows in
+;; `git status`; closing that gap needs a read-only checkout, not more denies.
+;;
 ;; SBPL is last-match-wins, so the re-allows below override the broad denies.
 ;;
 ;; bin/dev-sandbox appends `(allow file-read* (literal ...))` for the directory

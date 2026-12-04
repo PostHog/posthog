@@ -105,6 +105,7 @@ done
 # the .git/hooks denies close off. It is not worktree-only: git honors a commondir
 # in any git dir, including a plain clone's.
 gitcfg_wdeny=()
+gitdirs=() # physical git dirs, whose folder chains render_profile pins
 for _gd in "$mainrepo/.git" ${gitdir:+"$gitdir"}; do
     [[ -d "$_gd" ]] || continue
     _raw="$_gd"
@@ -113,9 +114,7 @@ for _gd in "$mainrepo/.git" ${gitdir:+"$gitdir"}; do
         refuse "cannot deny writes to $_raw/config (path unresolvable or unrenderable)"
     fi
     gitcfg_wdeny+=("$_gd/config" "$_gd/config.worktree" "$_gd/commondir")
-    # A worktree's git dir sits at .git/worktrees/<name>, which the profile's .git
-    # deny does not cover: renaming it, or worktrees/, would move these denies off.
-    [[ "$_gd" == */.git/worktrees/* ]] && gitcfg_wdeny+=("$_gd" "${_gd%/*}")
+    gitdirs+=("$_gd")
 done
 
 # One SBPL rule over N path literals. A rule with no filters matches EVERYTHING —
@@ -136,7 +135,7 @@ emit_rule() { # emit_rule <operation> <path>...
 # writes are broadly allowed in the sandbox, so a stored profile could be rewritten
 # by one sandboxed run and loaded by the next.
 render_profile() {
-    local -a ancestors=()
+    local -a ancestors=() pinned=()
     local r p _a sock_dir sock
     for r in "$project" "$mainrepo"; do
         p="${r%/*}"
@@ -146,20 +145,34 @@ render_profile() {
         done
     done
     ancestors+=("$HOME")
-    # Every path-based deny under the repo assumes the repo stays where it is. Renaming
-    # it, or any folder above it, moves those files out from under their denies, so
-    # the folders themselves are write-denied (entries inside them stay writable).
-    # The same goes for the folders holding symlinked git config targets.
-    local -a fixed_dirs=("${ancestors[@]}" "$project" "$mainrepo")
-    for r in ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}; do
-        p="${r%/*}"
+    # Every write deny names a path, and Seatbelt checks the path a file has at the
+    # moment of the write. Renaming any folder above a denied file, and putting
+    # another in its place, would move the file out from under its deny. So for each
+    # place the denies depend on, the path and every folder above it up to / are
+    # write-denied as nodes. Entries inside those folders stay writable.
+    pin() { # $1 = path whose location must not change
+        p="$1"
         while [[ "$p" != "/" && -n "$p" ]]; do
-            fixed_dirs+=("$p")
+            pinned+=("$p")
             p="${p%/*}"
         done
-    done
+    }
+    pin "$project"
+    pin "$mainrepo"
+    for r in ${gitdirs[@]+"${gitdirs[@]}"} ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}; do pin "$r"; done
+    # Deny the SSH agent socket (path varies per agent: Secretive, 1Password,
+    # launchd, gpg). Canonicalize its dir — Seatbelt matches the kernel's
+    # physical path (e.g. /tmp -> /private/tmp); fall back to the raw path.
+    # The symlink path the variable goes through is pinned too.
+    if [[ "${SSH_AUTH_SOCK:-}" == /* ]]; then
+        sock_dir="$(cd "${SSH_AUTH_SOCK%/*}" 2>/dev/null && pwd -P || true)"
+        sock="${sock_dir:+$sock_dir/${SSH_AUTH_SOCK##*/}}"
+        sock="${sock:-$SSH_AUTH_SOCK}"
+        pin "$sock"
+        pin "${SSH_AUTH_SOCK%/*}"
+    fi
     # A profile missing any of these rules would grant less or deny less than intended.
-    for _a in "${fixed_dirs[@]}" ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}; do
+    for _a in "${ancestors[@]}" ${pinned[@]+"${pinned[@]}"} ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}; do
         if unrenderable_path "$_a"; then
             echo "dev sandbox: path is unrenderable: $_a" >&2
             return 1
@@ -167,34 +180,14 @@ render_profile() {
     done
     cat "$base_profile" || return 1
     emit_rule 'allow file-read*' "${ancestors[@]}"
-    emit_rule 'deny file-write*' "${fixed_dirs[@]}"
+    emit_rule 'deny file-write*' ${pinned[@]+"${pinned[@]}"}
     # Physical targets of symlinked git configs (resolved above): readable like
     # the configs themselves, write-denied for the same hooksPath escape reason.
     emit_rule 'allow file-read*' ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}
-    emit_rule 'deny file-write*' ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}
     # Physical git-dir config paths (collected above), which the profile's
     # PROJECT/MAINREPO literals miss for a worktree or a symlinked .git.
     emit_rule 'deny file-write*' ${gitcfg_wdeny[@]+"${gitcfg_wdeny[@]}"}
-    # Deny the SSH agent socket (path varies per agent: Secretive, 1Password,
-    # launchd, gpg). Canonicalize its dir — Seatbelt matches the kernel's
-    # physical path (e.g. /tmp -> /private/tmp); fall back to the raw path.
-    # The deny is a literal path, so renaming the socket's folder (launchd's sits in
-    # /tmp) or repointing a symlink to it would move the socket out from under it:
-    # write-deny both.
-    if [[ "${SSH_AUTH_SOCK:-}" == /* ]]; then
-        sock_dir="$(cd "${SSH_AUTH_SOCK%/*}" 2>/dev/null && pwd -P || true)"
-        sock="${sock_dir:+$sock_dir/${SSH_AUTH_SOCK##*/}}"
-        sock="${sock:-$SSH_AUTH_SOCK}"
-        local -a sock_nodes=("$sock" "${sock%/*}" "${SSH_AUTH_SOCK%/*}")
-        for _a in "${sock_nodes[@]}"; do
-            if unrenderable_path "$_a"; then
-                echo "dev sandbox: SSH agent socket path is unrenderable: $_a" >&2
-                return 1
-            fi
-        done
-        printf '(deny network-outbound (literal "%s"))\n' "$sock"
-        emit_rule 'deny file-write*' "${sock_nodes[@]:1}"
-    fi
+    [[ -z "${sock:-}" ]] || printf '(deny network-outbound (literal "%s"))\n' "$sock"
 }
 
 profile="$(render_profile)" || refuse "the sandbox profile could not be built"
