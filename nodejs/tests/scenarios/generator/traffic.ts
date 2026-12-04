@@ -1,3 +1,4 @@
+import { createHash } from 'crypto'
 import { setTimeout as sleep } from 'timers/promises'
 import { z } from 'zod'
 
@@ -5,6 +6,7 @@ import { FixtureHogFlowBuilder } from '~/cdp/_tests/builders/hogflow.builder'
 import { createIncomingEvent } from '~/cdp/_tests/fixtures'
 import { CyclotronInputType } from '~/cdp/schema/cyclotron'
 import { HogFlow } from '~/cdp/schema/hogflow'
+import { ATTACHMENT_UPLOAD_TOKEN_CLAIMS, CODE_SEND_TOKEN_CLAIMS } from '~/cdp/services/hogflows/transactional-email'
 import { compileHog } from '~/cdp/templates/compiler'
 import type { ScopedServiceJwt } from '~/cdp/utils/scoped-service-jwt'
 import type { KafkaProducerWrapper } from '~/common/kafka/producer'
@@ -18,7 +20,13 @@ import type { SesFeedback } from './ses-feedback'
 
 const Shape = z.object({ ratePerSecond: z.number().positive(), parks: z.number().int().min(0).default(0) }).strict()
 
-export type Unit = { unitId: string; teamId: number; flowId: string }
+const AttachmentProfileShape = z
+    .object({ ratePerSecond: z.number().positive(), parks: z.literal(0).default(0) })
+    .strict()
+
+const AttachmentParams = z.object({ attachmentBytes: z.number().int().min(1).max(5_000_000).default(524_288) }).strict()
+
+export type Unit = { unitId: string; teamId: number; flowId: string; params?: Record<string, unknown> }
 
 export type Emit = (unit: Unit, event: string, properties: object) => Promise<IntakeAnswer>
 
@@ -33,7 +41,7 @@ export type OfferContext = {
 export type UnitLoad = { claims: { hogflow: number; email: number }; newJobs: number }
 
 export type TrafficKind = Omit<TrafficDefinition, 'profile'> & {
-    profile: typeof Shape
+    profile: z.ZodType<{ ratePerSecond: number; parks: number }>
     intake: JournalEntry['kind']
     deliveries: string[]
     needsLocal?: true
@@ -79,9 +87,17 @@ async function emailInput(emailIntegrationId: number, recipient: string): Promis
     }
 }
 
-const emailStep = async (emailIntegrationId: number, recipient: string): Promise<object> => ({
+const emailStep = async (
+    emailIntegrationId: number,
+    recipient: string,
+    messageCategoryType?: 'transactional'
+): Promise<object> => ({
     type: 'function_email',
-    config: { template_id: 'template-email', inputs: { email: await emailInput(emailIntegrationId, recipient) } },
+    config: {
+        template_id: 'template-email',
+        inputs: { email: await emailInput(emailIntegrationId, recipient) },
+        ...(messageCategoryType === undefined ? {} : { message_category_type: messageCategoryType }),
+    },
 })
 
 const webhookStep = async (): Promise<object> => {
@@ -266,9 +282,14 @@ export const REAL_CLOCK: SendClock = {
     },
 }
 
-const withRetries = (answer: IntakeAnswer, retries: number, attemptsMs: number[]): JournalEntry['answer'] => ({
+const withRetries = (
+    answer: IntakeAnswer,
+    retries: number,
+    retryStatuses: number[],
+    attemptsMs: number[]
+): JournalEntry['answer'] => ({
     ...answer,
-    ...(retries === 0 ? {} : { retries }),
+    ...(retries === 0 ? {} : { retries, retryStatuses }),
     ...(attemptsMs.length === 0 ? {} : { attemptsMs }),
 })
 
@@ -281,6 +302,114 @@ function sendTransactional(
     return sendWithRetries(() => postTransactional(unit, cdpApi, request), cdpApi.clock ?? REAL_CLOCK, signal)
 }
 
+type UploadedAttachment = { sha256: string } | Extract<IntakeAnswer, { accepted: false }>
+
+const UPLOADED_ATTACHMENTS = new WeakMap<
+    NonNullable<OfferContext['cdpApi']>,
+    Map<string, Promise<UploadedAttachment>>
+>()
+
+const UploadsAnswerSchema = z.object({
+    files: z
+        .array(
+            z.discriminatedUnion('status', [
+                z.object({ sha256: z.string(), status: z.literal('present') }),
+                z.object({
+                    sha256: z.string(),
+                    status: z.literal('upload'),
+                    url: z.string(),
+                    method: z.string(),
+                    headers: z.record(z.string(), z.string()),
+                }),
+            ])
+        )
+        .min(1),
+})
+
+async function uploadAttachment(
+    teamId: number,
+    attachmentBytes: number,
+    cdpApi: NonNullable<OfferContext['cdpApi']>
+): Promise<UploadedAttachment> {
+    const bytes = Buffer.alloc(attachmentBytes, 'a')
+    const sha256 = createHash('sha256').update(bytes).digest('hex')
+    try {
+        const token = cdpApi.jwt.mint({ team_id: teamId, ...ATTACHMENT_UPLOAD_TOKEN_CLAIMS })
+        const response = await internalFetch(
+            `${cdpApi.nextUrl()}/api/projects/${teamId}/transactional_email/attachments/uploads`,
+            {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+                body: JSON.stringify({ files: [{ sha256, size: bytes.length }] }),
+            }
+        )
+        const text = await response.text()
+        if (response.status < 200 || response.status >= 300) {
+            return { accepted: false, status: response.status, outcome: errorOf(text) }
+        }
+        const slot = UploadsAnswerSchema.parse(parseJSON(text)).files[0]
+        if (slot.status === 'upload') {
+            const put = await internalFetch(slot.url, { method: slot.method, headers: slot.headers, body: bytes })
+            if (put.status < 200 || put.status >= 300) {
+                return { accepted: false, status: put.status, outcome: 'attachment_upload_failed' }
+            }
+        }
+        return { sha256 }
+    } catch (error) {
+        return { accepted: false, transportError: String(error) }
+    }
+}
+
+function ensureAttachmentUploaded(
+    teamId: number,
+    attachmentBytes: number,
+    cdpApi: NonNullable<OfferContext['cdpApi']>
+): Promise<UploadedAttachment> {
+    const byKey = UPLOADED_ATTACHMENTS.get(cdpApi) ?? new Map<string, Promise<UploadedAttachment>>()
+    UPLOADED_ATTACHMENTS.set(cdpApi, byKey)
+    const key = `${teamId}:${attachmentBytes}`
+    const existing = byKey.get(key)
+    if (existing) {
+        return existing
+    }
+    const pending = uploadAttachment(teamId, attachmentBytes, cdpApi).then((result) => {
+        if ('accepted' in result) {
+            byKey.delete(key)
+        }
+        return result
+    })
+    byKey.set(key, pending)
+    return pending
+}
+
+async function sendTransactionalAttachment(
+    unit: Unit,
+    cdpApi: NonNullable<OfferContext['cdpApi']>,
+    signal: AbortSignal
+): Promise<JournalEntry['answer']> {
+    const { attachmentBytes } = AttachmentParams.parse(unit.params ?? {})
+    const uploaded = await ensureAttachmentUploaded(unit.teamId, attachmentBytes, cdpApi)
+    signal.throwIfAborted()
+    if ('accepted' in uploaded) {
+        return uploaded
+    }
+    const body = {
+        to: unitAddress(unit),
+        distinct_id: unit.unitId,
+        variables: {},
+        idempotency_key: unit.unitId,
+        send: {
+            tracking: { captureEngagement: false },
+            attachments: [{ sha256: uploaded.sha256, filename: 'scenario-attachment.txt', content_type: 'text/plain' }],
+        },
+    }
+    return sendWithRetries(
+        () => postTransactional(unit, cdpApi, body, '/send', CODE_SEND_TOKEN_CLAIMS),
+        cdpApi.clock ?? REAL_CLOCK,
+        signal
+    )
+}
+
 async function sendWithRetries(
     post: () => Promise<IntakeAnswer>,
     clock: SendClock,
@@ -289,6 +418,7 @@ async function sendWithRetries(
     const { backoffMs, maxWaitMs, deadlineMs } = SEND_RETRY
     const deadline = clock.now() + deadlineMs
     const attemptsMs: number[] = []
+    const retryStatuses: number[] = []
     for (let retry = 0; ; retry += 1) {
         const postedAt = clock.now()
         const answer = await post()
@@ -297,24 +427,29 @@ async function sendWithRetries(
         }
         const waitMs = Math.min(backoffMs * 2 ** retry, maxWaitMs)
         if (!('status' in answer) || answer.status < 500 || clock.now() + waitMs > deadline) {
-            return withRetries(answer, retry, attemptsMs)
+            return withRetries(answer, retry, retryStatuses, attemptsMs)
         }
         await clock.wait(waitMs, signal)
         signal.throwIfAborted()
         if (clock.now() > deadline) {
-            return withRetries(answer, retry, attemptsMs)
+            return withRetries(answer, retry, retryStatuses, attemptsMs)
         }
+        retryStatuses.push(answer.status)
     }
 }
 
 function postTransactional(
     unit: Unit,
     cdpApi: NonNullable<OfferContext['cdpApi']>,
-    request: object
+    request: object,
+    pathSuffix = '',
+    extraClaims: Record<string, unknown> = {}
 ): Promise<IntakeAnswer> {
     return postToIntake(() => ({
-        url: `${cdpApi.nextUrl()}/api/projects/${unit.teamId}/hog_flows/${unit.flowId}/transactional_email`,
-        headers: { authorization: `Bearer ${cdpApi.jwt.mint({ team_id: unit.teamId, hog_flow_id: unit.flowId })}` },
+        url: `${cdpApi.nextUrl()}/api/projects/${unit.teamId}/hog_flows/${unit.flowId}/transactional_email${pathSuffix}`,
+        headers: {
+            authorization: `Bearer ${cdpApi.jwt.mint({ team_id: unit.teamId, hog_flow_id: unit.flowId, ...extraClaims })}`,
+        },
         body: request,
     }))
 }
@@ -401,10 +536,30 @@ export const captureWebhook: TrafficKind = {
     offer: (unit, { emit }) => emit(unit, CAPTURE_EVENT, { unit_id: unit.unitId }),
 }
 
+export const transactionalEmailAttachment: TrafficKind = {
+    name: 'transactional_email_attachment',
+    params: AttachmentParams,
+    profile: AttachmentProfileShape,
+    intake: 'transactional',
+    deliveries: [EMAIL_ACTION],
+    needsLocal: true,
+    unitLoad: () => ({ claims: { hogflow: 0, email: 1 }, newJobs: 1 }),
+    flow: async (teamId, emailIntegrationId, parks) =>
+        parkedFlow(teamId, {
+            name: 'Scenario transactional email attachment',
+            trigger: { type: 'api' },
+            actionId: EMAIL_ACTION,
+            step: await emailStep(emailIntegrationId, 'event.properties.to', 'transactional'),
+            parks,
+        }),
+    offer: (unit, { cdpApi }, signal) => sendTransactionalAttachment(unit, localOnly(cdpApi, 'CDP API'), signal),
+}
+
 export const TRAFFIC: TrafficKind[] = [
     eventEmail,
     eventWebhook,
     transactionalEmail,
+    transactionalEmailAttachment,
     bounceFollowup,
     captureWebhook,
     workflowWebhook,

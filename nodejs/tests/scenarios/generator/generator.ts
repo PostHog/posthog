@@ -120,19 +120,19 @@ export async function seed(
     return { teamIds, flowIds }
 }
 
-type Slot = { kind: TrafficKind; atMs: number }
+type Slot = { kind: TrafficKind; params: Record<string, unknown>; atMs: number }
 
 function stepScheduleOf({ card, profile }: Pick<LoadedCard, 'card' | 'profile'>): Slot[][] {
-    const kinds = card.drive.traffic.map(({ name }) => {
+    const kinds = card.drive.traffic.map(({ name, params }) => {
         const kind = trafficKind(name)
-        return { kind, ratePerSecond: kind.profile.parse(profile.traffic[name]).ratePerSecond }
+        return { kind, params, ratePerSecond: kind.profile.parse(profile.traffic[name]).ratePerSecond }
     })
     return stepsOf(card.drive).map(({ scale, fromMs, toMs }) =>
         kinds
-            .flatMap(({ kind, ratePerSecond }) => {
+            .flatMap(({ kind, params, ratePerSecond }) => {
                 const rate = ratePerSecond * scale
                 const units = Math.round((rate * (toMs - fromMs)) / 1000)
-                return Array.from({ length: units }, (_, i) => ({ kind, atMs: (i * 1000) / rate }))
+                return Array.from({ length: units }, (_, i) => ({ kind, params, atMs: (i * 1000) / rate }))
             })
             .sort((a, b) => a.atMs - b.atMs)
     )
@@ -164,7 +164,7 @@ export async function drive(
     const stop = AbortSignal.any([signal, failed.signal])
     const halted = context.halt ? AbortSignal.any([stop, context.halt]) : stop
 
-    const offerUnit = (kind: TrafficKind, step: DrivenStep): void => {
+    const offerUnit = (kind: TrafficKind, params: Record<string, unknown>, step: DrivenStep): void => {
         const teamId = chance.pickone(seeded.teamIds)
         const flowIdOf = (key: string): string => {
             const flowId = seeded.flowIds[key]?.[teamId]
@@ -181,7 +181,7 @@ export async function drive(
         if (kind.intake !== 'event') {
             answeredAts.get(step)?.push(-Infinity)
         }
-        const offer = kind.offer({ unitId, teamId, flowId }, context, stop).then(async (answer) => {
+        const offer = kind.offer({ unitId, teamId, flowId, params }, context, stop).then(async (answer) => {
             const answeredAt = kind.intake === 'event' ? Date.now() : -Infinity
             const counts = kind.intake !== 'event' || answer.accepted
             if (stop.aborted) {
@@ -202,6 +202,7 @@ export async function drive(
             journal.record({
                 unitId,
                 kind: kind.intake,
+                traffic: kind.name,
                 teamId,
                 offeredAt,
                 step: step.index,
@@ -230,7 +231,7 @@ export async function drive(
         late: (now: number) => boolean,
         sentAt: number[]
     ): Promise<void> => {
-        for (const { kind, atMs } of slots) {
+        for (const { kind, params, atMs } of slots) {
             const waitMs = fromAt + atMs - Date.now()
             if (waitMs > 0) {
                 await untilAborted(elapse(waitMs), until)
@@ -238,7 +239,7 @@ export async function drive(
             if (until.aborted || late(Date.now())) {
                 return
             }
-            offerUnit(kind, step)
+            offerUnit(kind, params, step)
             sentAt.push(fromAt + atMs)
         }
     }

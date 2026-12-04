@@ -1,6 +1,7 @@
 import { createInMemoryJobQueue, createMockJobQueue } from '~/tests/helpers/mocks/job-queue.mock'
 import { mockProducerObserver } from '~/tests/helpers/mocks/producer.mock'
 
+import { createHash } from 'crypto'
 import http, { Server } from 'http'
 import { AddressInfo } from 'net'
 import express from 'ultimate-express'
@@ -9,7 +10,11 @@ import { insertHogFunctionTemplate } from '~/cdp/_tests/fixtures'
 import { insertHogFlow } from '~/cdp/_tests/fixtures-hogflows'
 import { CdpApi } from '~/cdp/cdp-api'
 import { HogFlowSchema } from '~/cdp/schema/hogflow'
+import { filesWorkflowShape } from '~/cdp/services/hogflows/files-workflow-shape'
 import {
+    ATTACHMENT_UPLOAD_TOKEN_CLAIMS,
+    AcceptedSendRequestSchema,
+    CODE_SEND_TOKEN_CLAIMS,
     TEMPLATE_SEND_TOKEN_CLAIMS,
     TransactionalEmailRequestSchema,
 } from '~/cdp/services/hogflows/transactional-email'
@@ -33,6 +38,7 @@ import {
     bounceFollowup,
     captureWebhook,
     transactionalEmail,
+    transactionalEmailAttachment,
     workflowWebhook,
 } from './traffic'
 
@@ -216,7 +222,7 @@ describe('traffic', () => {
                 try {
                     expect(
                         await transactionalEmail.offer(UNIT, contextFor(cdpApi.url, undefined, clock), NEVER_ABORTED)
-                    ).toEqual({ accepted: true, retries: 1, attemptsMs: [0, 0] })
+                    ).toEqual({ accepted: true, retries: 1, retryStatuses: [503], attemptsMs: [0, 0] })
                     expect(cdpApi.receivedAt).toEqual([0, 500])
                     expect(new Set(cdpApi.received.map((request) => JSON.stringify(request))).size).toBe(1)
                 } finally {
@@ -239,6 +245,7 @@ describe('traffic', () => {
                         status: 503,
                         outcome: 'intake_unavailable',
                         retries: backoffs.length,
+                        retryStatuses: [500, ...backoffs.slice(1).map(() => 503)],
                         attemptsMs: [0, ...backoffs.map(() => 0)],
                     })
                     expect(cdpApi.receivedAt).toEqual(
@@ -372,7 +379,12 @@ describe('traffic', () => {
             await workflowWebhook.offer(next, contextFor(url, undefined, clock), NEVER_ABORTED)
 
             const runs = producedRuns()
-            expect(answer).toEqual({ accepted: true, retries: 1, attemptsMs: [expect.any(Number), expect.any(Number)] })
+            expect(answer).toEqual({
+                accepted: true,
+                retries: 1,
+                retryStatuses: [503],
+                attemptsMs: [expect.any(Number), expect.any(Number)],
+            })
             expect(runs.map(({ job }) => job.state.state.event)).toEqual(
                 [unit, unit, next].map(({ unitId }) =>
                     expect.objectContaining({ distinct_id: unitId, properties: { unit_id: unitId } })
@@ -381,6 +393,145 @@ describe('traffic', () => {
             const [first, retried, other] = runs.map(({ job }) => job.id)
             expect(retried).toBe(first)
             expect(other).not.toBe(first)
+        })
+    })
+    describe('transactional_email_attachment', () => {
+        it('builds a workflow that filesWorkflowShape accepts for attachments', async () => {
+            const flow = HogFlowSchema.parse(await transactionalEmailAttachment.flow(UNIT.teamId, 3, 0))
+
+            expect(filesWorkflowShape(flow)).toEqual({ emailStep: expect.objectContaining({ id: 'email' }) })
+        })
+
+        it('uploads synthetic attachment bytes once per team, sends through code_send, and retries after an upload failure', async () => {
+            const verifier = new ScopedServiceJwt(PosthogJwtAudience.WORKFLOWS_SEND_TRANSACTIONAL_EMAIL, SECRET)
+            const uploads: object[] = []
+            const puts: Buffer[] = []
+            const sends: object[] = []
+            let failFirstUpload = true
+            let baseUrl = ''
+            const server = http.createServer((req, res) => {
+                const chunks: Buffer[] = []
+                req.on('data', (chunk) => chunks.push(chunk))
+                req.on('end', () => {
+                    const body = Buffer.concat(chunks)
+                    if (req.method === 'PUT' && req.url === '/bucket/blob') {
+                        puts.push(body)
+                        res.writeHead(200).end()
+                        return
+                    }
+                    const claims = verifier.verify(String(req.headers.authorization).replace(/^Bearer /, ''))
+                    if (req.url === `/api/projects/${UNIT.teamId}/transactional_email/attachments/uploads`) {
+                        if (failFirstUpload) {
+                            failFirstUpload = false
+                            res.writeHead(503, { 'content-type': 'application/json' }).end(
+                                JSON.stringify({ error: 'delivery_unavailable' })
+                            )
+                            return
+                        }
+                        const parsed = parseJSON(body.toString('utf8')) as { files: { sha256: string; size: number }[] }
+                        uploads.push({ kind: claims.kind, files: parsed.files })
+                        res.writeHead(200, { 'content-type': 'application/json' }).end(
+                            JSON.stringify({
+                                files: [
+                                    {
+                                        sha256: parsed.files[0].sha256,
+                                        status: 'upload',
+                                        url: `${baseUrl}/bucket/blob`,
+                                        method: 'PUT',
+                                        headers: { 'content-length': String(parsed.files[0].size) },
+                                    },
+                                ],
+                            })
+                        )
+                        return
+                    }
+                    if (req.url === `${ROUTE}/send`) {
+                        const parsed = AcceptedSendRequestSchema.strict().parse(parseJSON(body.toString('utf8')))
+                        sends.push({ kind: claims.kind, body: parsed })
+                        res.writeHead(202, { 'content-type': 'application/json' }).end(
+                            JSON.stringify({ status: 'queued' })
+                        )
+                        return
+                    }
+                    res.writeHead(404).end()
+                })
+            })
+            await new Promise<void>((resolve) =>
+                server.listen(0, '127.0.0.1', () => {
+                    baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+                    resolve()
+                })
+            )
+            try {
+                const context = contextFor(baseUrl)
+                const failed = await transactionalEmailAttachment.offer(
+                    { ...UNIT, params: { attachmentBytes: 128 } },
+                    context,
+                    NEVER_ABORTED
+                )
+                const first = await transactionalEmailAttachment.offer(
+                    { ...UNIT, unitId: 'run-a-2', params: { attachmentBytes: 128 } },
+                    context,
+                    NEVER_ABORTED
+                )
+                const second = await transactionalEmailAttachment.offer(
+                    { ...UNIT, unitId: 'run-a-3', params: { attachmentBytes: 128 } },
+                    context,
+                    NEVER_ABORTED
+                )
+
+                const expectedSha = createHash('sha256').update(Buffer.alloc(128, 'a')).digest('hex')
+                expect(failed).toEqual({ accepted: false, status: 503, outcome: 'delivery_unavailable' })
+                expect(first).toEqual({ accepted: true, attemptsMs: [expect.any(Number)] })
+                expect(second).toEqual({ accepted: true, attemptsMs: [expect.any(Number)] })
+                expect(uploads).toEqual([
+                    { kind: ATTACHMENT_UPLOAD_TOKEN_CLAIMS.kind, files: [{ sha256: expectedSha, size: 128 }] },
+                ])
+                expect(puts).toHaveLength(1)
+                expect(puts[0].length).toBe(128)
+                expect(sends).toEqual([
+                    {
+                        kind: CODE_SEND_TOKEN_CLAIMS.kind,
+                        body: {
+                            to: `run-a-2@${UNIT_EMAIL_DOMAIN}`,
+                            distinct_id: 'run-a-2',
+                            variables: {},
+                            idempotency_key: 'run-a-2',
+                            send: {
+                                tracking: { captureEngagement: false },
+                                attachments: [
+                                    {
+                                        sha256: expectedSha,
+                                        filename: 'scenario-attachment.txt',
+                                        content_type: 'text/plain',
+                                    },
+                                ],
+                            },
+                        },
+                    },
+                    {
+                        kind: CODE_SEND_TOKEN_CLAIMS.kind,
+                        body: {
+                            to: `run-a-3@${UNIT_EMAIL_DOMAIN}`,
+                            distinct_id: 'run-a-3',
+                            variables: {},
+                            idempotency_key: 'run-a-3',
+                            send: {
+                                tracking: { captureEngagement: false },
+                                attachments: [
+                                    {
+                                        sha256: expectedSha,
+                                        filename: 'scenario-attachment.txt',
+                                        content_type: 'text/plain',
+                                    },
+                                ],
+                            },
+                        },
+                    },
+                ])
+            } finally {
+                await new Promise<void>((closed) => server.close(() => closed()))
+            }
         })
     })
 })

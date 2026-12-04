@@ -501,6 +501,16 @@ describe('load', () => {
             'invariants: transactional_email counts a unit its intake refused as offered, so the card needs refused_at_intake',
         ],
         [
+            'attachment traffic with parked delays, which filesWorkflowShape refuses',
+            {
+                ...card,
+                drive: { ...card.drive, traffic: [{ name: 'transactional_email_attachment' }] },
+                invariants: [{ name: 'at_least_once' }, { name: 'refused_at_intake' }],
+            },
+            { ...profile, traffic: { transactional_email_attachment: { ratePerSecond: 1, parks: 1 } } },
+            'profile.traffic.transactional_email_attachment.parks: ',
+        ],
+        [
             'a profile without the traffic a card drives',
             card,
             { ...profile, traffic: {} },
@@ -1161,23 +1171,30 @@ describe('load', () => {
         })
     })
 
-    it.each(['ses-ambiguous-send', 'email-worker-killed-after-accept', 'cyclotron-enqueue-replay', 'chaos-under-load'])(
-        'loads the chaos card %s on a profile with load and host admission',
-        (id) => {
-            const admitted = {
-                ...profile,
-                traffic: Object.fromEntries(
-                    ['event_email', 'event_webhook', 'transactional_email'].map((name) => [name, { ratePerSecond: 2 }])
-                ),
-                settings: sesSettings,
-                load: emailLoad,
-                host: { cpuCeiling: 0.5 },
-            }
-            const profilePath = write('profile.yaml', admitted)
-
-            expect(load(path.join(__dirname, `${id}.yaml`), { profilePath }).card.id).toBe(id)
+    it.each([
+        'ses-ambiguous-send',
+        'email-worker-killed-after-accept',
+        'cyclotron-enqueue-replay',
+        'chaos-under-load',
+        'transactional-burst-contention',
+        'transactional-cyclotron-failover',
+        'transactional-worker-sigkill',
+    ])('loads the chaos card %s on a profile with load and host admission', (id) => {
+        const admitted = {
+            ...profile,
+            traffic: Object.fromEntries(
+                ['event_email', 'event_webhook', 'transactional_email', 'transactional_email_attachment'].map(
+                    (name) => [name, { ratePerSecond: 2 }]
+                )
+            ),
+            settings: sesSettings,
+            load: emailLoad,
+            host: { cpuCeiling: 0.5 },
         }
-    )
+        const profilePath = write('profile.yaml', admitted)
+
+        expect(load(path.join(__dirname, `${id}.yaml`), { profilePath }).card.id).toBe(id)
+    })
 
     it('admits cyclotron-failover-at-scale on a profile shaped like the US scale profile', () => {
         const scaleShaped = {

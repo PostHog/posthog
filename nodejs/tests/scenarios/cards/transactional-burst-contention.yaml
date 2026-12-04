@@ -1,0 +1,37 @@
+id: transactional-burst-contention
+version: 1
+clock: real
+profile: synthetic-transactional-baseline
+seed: 101
+seedable: true
+setup:
+    teams: 4
+drive:
+    for: 60s
+    traffic:
+        - name: transactional_email
+        - name: transactional_email_attachment
+          params:
+              attachmentBytes: 524288
+        - name: event_email
+    ramp:
+        - scale: 1
+          for: 20s
+        - scale: 3
+          for: 40s
+convergeWithin: 3m
+invariants:
+    - name: at_least_once
+    - name: duplicate_sends
+    - name: refused_at_intake
+    - name: no_loss
+gates:
+    duplicate_sends: 0
+    refused_at_intake: 0
+measure:
+    - name: transactional_delivery_latency_ms
+    - name: transactional_delivery_outcomes
+    - name: delivery_latency_ms
+    - name: step_claims_per_second
+    - name: role_cpu_seconds
+    - name: role_rss_max_bytes

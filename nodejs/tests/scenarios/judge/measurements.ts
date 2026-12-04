@@ -13,7 +13,7 @@ import type { VacuumRead, VacuumSettingsRead } from '../probe/vacuum-probe'
 import type { WriterSample } from '../probe/writer-probe'
 import type { ValveTimelineEntry } from '../valves/valves'
 import { CounterReading, counterDrift } from './drift'
-import { deliveryKey, isThrottled, unjudgedNoLossOf } from './invariants'
+import { deliveryKey, isAccepted, isThrottled, unjudgedNoLossOf } from './invariants'
 import type { JudgeEvidence } from './invariants'
 import type { IntakeAnswer, JournalEntry } from './judge'
 import { SCRAPE_GAP_MS, WORKER_OF } from './pickups'
@@ -1379,10 +1379,113 @@ export const RECOVERY_MEASUREMENTS: MeasurementDefinition[] = [
     },
 ]
 
+const PLAIN_TRANSACTIONAL_TRAFFIC = 'transactional_email'
+
+const isPlainTransactional = ({ kind, traffic }: JournalEntry): boolean =>
+    traffic === PLAIN_TRANSACTIONAL_TRAFFIC || (traffic === undefined && kind === 'transactional')
+
+const runIncomplete = ({ converged, unsettled, interrupted }: MeasureEvidence): { incomplete?: true } =>
+    converged === false || unsettled !== undefined || interrupted ? { incomplete: true } : {}
+
+const intake503CountOf = (answer: IntakeAnswer): number =>
+    (answer.retryStatuses ?? []).filter((status) => status === 503).length +
+    (!answer.accepted && 'status' in answer && answer.status === 503 ? 1 : 0)
+
+function plainTransactionalSummary({ journal, truth }: MeasureEvidence) {
+    const entries = journal.filter(isPlainTransactional)
+    const byDelivery = Map.groupBy(
+        [...truth]
+            .filter((r) => r.kind === 'ses.send' && r.unitId !== undefined && r.actionId !== undefined)
+            .sort((a, b) => a.seq - b.seq),
+        ({ unitId, actionId }) => deliveryKey(unitId!, actionId!)
+    )
+    const latencies: number[] = []
+    const counts = {
+        offered: entries.length,
+        accepted: 0,
+        retried: 0,
+        intake_503: 0,
+        refused: 0,
+        delivered: 0,
+        duplicates: 0,
+        unknown: 0,
+        undelivered: 0,
+    }
+    for (const entry of entries) {
+        counts.retried += (entry.answer.retries ?? 0) > 0 ? 1 : 0
+        counts.intake_503 += intake503CountOf(entry.answer)
+        counts[entry.answer.accepted ? 'accepted' : 'refused'] += 1
+        for (const actionId of entry.expect.deliveries) {
+            const attempts = byDelivery.get(deliveryKey(entry.unitId, actionId)) ?? []
+            const ok = attempts.filter(({ status }) => isAccepted(status))
+            counts.duplicates += Math.max(0, ok.length - 1)
+            if (!entry.answer.accepted) {
+                continue
+            }
+            if (ok.length > 0) {
+                counts.delivered += 1
+                latencies.push(Date.parse(ok[0].at) - entry.offeredAt)
+            } else {
+                counts[attempts.at(-1)?.status === 0 ? 'unknown' : 'undelivered'] += 1
+            }
+        }
+    }
+    return { counts, latencies: latencies.sort((a, b) => a - b) }
+}
+
+export const transactionalDeliveryLatencyMs: MeasurementDefinition = {
+    name: 'transactional_delivery_latency_ms',
+    params: z.object({}).strict(),
+    unit: 'ms',
+    measure: (evidence) => {
+        if (evidence.unread !== undefined) {
+            return truthUnread(evidence, evidence.unread)
+        }
+        const { counts, latencies } = plainTransactionalSummary(evidence)
+        if (counts.accepted === 0) {
+            return []
+        }
+        const incomplete =
+            counts.unknown > 0 || counts.undelivered > 0 || runIncomplete(evidence).incomplete
+                ? { incomplete: true as const }
+                : {}
+        if (latencies.length === 0) {
+            return (['p50', 'p95', 'max'] as const).map((key) => ({
+                key,
+                value: null,
+                censored: true as const,
+                unmeasured: 'no accepted plain transactional send reached SES',
+                ...incomplete,
+            }))
+        }
+        return [
+            { key: 'p50', value: nearestRank(latencies, 0.5), ...incomplete },
+            { key: 'p95', value: nearestRank(latencies, 0.95), ...incomplete },
+            { key: 'max', value: latencies.at(-1)!, ...incomplete },
+        ]
+    },
+}
+
+export const transactionalDeliveryOutcomes: MeasurementDefinition = {
+    name: 'transactional_delivery_outcomes',
+    params: z.object({}).strict(),
+    unit: 'sends',
+    measure: (evidence) => {
+        if (evidence.unread !== undefined) {
+            return truthUnread(evidence, evidence.unread)
+        }
+        const { counts } = plainTransactionalSummary(evidence)
+        const incomplete = runIncomplete(evidence)
+        return Object.entries(counts).map(([key, value]) => ({ key, value, ...incomplete }))
+    },
+}
+
 export const MEASUREMENTS: MeasurementDefinition[] = [
     roleCpuSeconds,
     roleRssMaxBytes,
     deliveryLatencyMs,
+    transactionalDeliveryLatencyMs,
+    transactionalDeliveryOutcomes,
     sesFeedbackMs,
     sesFeedbackPosts,
     sesNotificationsLost,

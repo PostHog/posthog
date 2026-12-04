@@ -1,0 +1,36 @@
+id: transactional-cyclotron-failover
+version: 1
+clock: real
+profile: synthetic-transactional-baseline
+seed: 102
+seedable: true
+setup:
+    teams: 2
+drive:
+    for: 75s
+    traffic:
+        - name: transactional_email
+valves:
+    - valve: pg.writer_down
+      target: cyclotron
+      dose: {}
+      at: 37s
+      for: 10s
+convergeWithin: 3m
+invariants:
+    - name: at_least_once
+    - name: duplicate_sends
+    - name: refused_at_intake
+    - name: no_loss
+gates:
+    duplicate_sends: 0
+    refused_at_intake: 0
+measure:
+    - name: transactional_delivery_latency_ms
+    - name: transactional_delivery_outcomes
+    - name: delivery_latency_ms
+    - name: pg_client_errors
+    - name: consumer_loop_errors
+    - name: role_cpu_seconds
+    - name: role_rss_max_bytes
+pair: true
