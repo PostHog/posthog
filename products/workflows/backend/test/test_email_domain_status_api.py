@@ -17,6 +17,8 @@ from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team import Team
 from posthog.models.utils import hash_key_value
+from posthog.redis import TEST_clear_clients
+from posthog.token_bucket import Budget
 
 from products.workflows.backend.models.team_workflows_config import TeamWorkflowsConfig
 from products.workflows.backend.test.email_domain_api_test_case import (
@@ -154,6 +156,23 @@ class TestEmailDomainVerification(EmailDomainApiTestCase):
 
         assert self.status_body(sender, refresh=False)["status"] == "pending"
         assert self.status_body(sender, refresh=True)["status"] == "verified"
+
+    @patch("posthog.api.integration.EMAIL_DOMAIN_CHECK_BUDGET", Budget(burst=1, per_hour=1))
+    def test_refreshed_checks_and_verifies_each_have_a_project_budget(self) -> None:
+        TEST_clear_clients()
+        sender = self.create_sender(f"hello@{DOMAIN}")
+
+        refreshes = [self.get_status(sender, refresh=True).status_code for _ in range(2)]
+        cached = self.get_status(sender, refresh=False)
+        verifies = [self.verify(sender) for _ in range(2)]
+
+        assert refreshes == [status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
+        assert cached.status_code == status.HTTP_200_OK
+        assert [response.status_code for response in verifies] == [
+            status.HTTP_200_OK,
+            status.HTTP_429_TOO_MANY_REQUESTS,
+        ]
+        assert verifies[1].headers["Retry-After"]
 
     @parameterized.expand(
         [

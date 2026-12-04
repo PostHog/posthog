@@ -4,10 +4,11 @@ from uuid import UUID
 
 from django.db import models
 
+import structlog
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, Throttled, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -19,6 +20,7 @@ from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
 from posthog.permissions import REQUIRED_LEVEL_ACTIONS, TeamMemberStrictManagementPermission, get_authenticator_scopes
 from posthog.scopes.checks import scopes_not_covered
+from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, consume
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
@@ -235,9 +237,23 @@ class DomainSetupCheckSerializer(serializers.Serializer):
     )
 
 
+logger = structlog.get_logger(__name__)
+
+
 class ProviderUnavailable(APIException):
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     default_code = "provider_unavailable"
+
+
+# The check lists every domain in the person's provider account inside the request, for up to 15 seconds. The import
+# window runs one check per key or step change, so a person never needs more than a few a minute.
+DOMAIN_CHECK_BUDGET = Budget(burst=10, per_hour=60)
+
+
+class DomainCheckThrottled(Throttled):
+    default_detail = "This project checked its sending domains too many times."
+    extra_detail_singular = "Try again in {wait} second."
+    extra_detail_plural = "Try again in {wait} seconds."
 
 
 class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
@@ -259,6 +275,22 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if self.action == "create":
             return ["hog_flow:write", "person:read"]
         return None
+
+    def check_permissions(self, request: Request) -> None:
+        super().check_permissions(request)
+        # Before the throttles, so a caller the check refuses can't spend the project's shared budget.
+        if self.action == "domain_setup_check":
+            self._require_project_access("editor")
+
+    def check_throttles(self, request: Request) -> None:
+        # The default throttles run first, so a request they refuse spends none of the project's budget.
+        super().check_throttles(request)
+        if self.action == "domain_setup_check":
+            match consume(f"email_import_domain_check_rate:{self.team_id}", DOMAIN_CHECK_BUDGET):
+                case BucketDecision(allowed=False, retry_after=retry_after):
+                    raise DomainCheckThrottled(retry_after)
+                case BucketUnavailable(error=error):
+                    logger.warning("email_import_domain_check_budget_unavailable", team_id=self.team_id, error=error)
 
     @extend_schema(
         responses={200: ProviderImportRunSerializer(many=True)}, summary="List the most recent provider imports"
@@ -400,13 +432,13 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             400: OpenApiResponse(
                 description="The provider can't add sending domains, or the API key is missing or rejected."
             ),
+            429: OpenApiResponse(description="The project checked its sending domains too many times."),
             503: OpenApiResponse(description="The provider did not respond."),
         },
         summary="Check which sending domains an import would add",
     )
     @action(detail=False, methods=["post"], url_path="domain_setup_check", required_scopes=["hog_flow:read"])
     def domain_setup_check(self, request: ValidatedRequest, **kwargs: Any) -> Response:
-        self._require_project_access("editor")
         data = request.validated_data
         if data["provider"] not in {provider.key for provider in self._providers()}:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
