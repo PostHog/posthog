@@ -58,7 +58,7 @@ def update_team_metadata_cache_task(team_id: int) -> None:
 
 
 # The task retries because a fan-out lost to a dropped Postgres connection leaves the old organization
-# or project name in every team's cache until the hourly refresh rewrites the entry.
+# or project name in every team's cache until the hourly verification job rewrites the entry.
 # The backoff spans several minutes so that the retries outlast a pgbouncer restart.
 @shared_task(
     ignore_result=True,
