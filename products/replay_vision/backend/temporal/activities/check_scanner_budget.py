@@ -28,9 +28,8 @@ from products.replay_vision.backend.quota import (
     quota_state_for_cap,
 )
 from products.replay_vision.backend.scanner_access import unrunnable_reason
-from products.replay_vision.backend.scope.load import experiment_id_of
 from products.replay_vision.backend.temporal.activities.create_observation import capture_scan_blocked
-from products.replay_vision.backend.temporal.activities.find_scanner_candidates import stop_variant_analysis
+from products.replay_vision.backend.temporal.activities.find_scanner_candidates import stop_scanner_scouts
 from products.replay_vision.backend.temporal.constants import CHECK_SCANNER_BUDGET_TIMEOUT
 from products.replay_vision.backend.temporal.metrics import record_sweep_outcome
 from products.replay_vision.backend.temporal.query_budget import bounded_queries
@@ -126,16 +125,15 @@ def _turn_off_free_only_scanner(scanner: ReplayScanner) -> None:
     """Turn a free-only scanner off once the free credits run out, so it doesn't start again when they reset.
 
     Its backfills are cancelled with it: one paused on the same free credits would otherwise resume
-    on its own next period, which is the restart this turn-off exists to prevent. An experiment scanner's
-    scouts are paused first, because once it is off nothing retries a failed pause.
+    on its own next period, which is the restart this turn-off exists to prevent. Its scouts are paused
+    first, because once it is off nothing retries a failed pause.
     """
     with bounded_queries(CHECK_SCANNER_BUDGET_TIMEOUT), transaction.atomic():
         # One racing tick wins the lock, and a concurrent switch off "Free credits only" wins over the turn-off.
         locked = ReplayScanner.objects.select_for_update().filter(pk=scanner.pk, enabled=True, free_only=True).first()
         if locked is None:
             return
-        # Judged on the scope, so a scanner narrowed only by the `scope` column pauses its scouts too.
-        if experiment_id_of(locked) is not None and not stop_variant_analysis(locked):
+        if not stop_scanner_scouts(locked):
             record_sweep_outcome(f"{ScannerDisabledReason.FREE_CREDITS_USED}_pause_failed")
             return
         locked.turn_off(ScannerDisabledReason.FREE_CREDITS_USED)

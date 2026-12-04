@@ -88,6 +88,7 @@ from products.replay_vision.backend.scanner_status import (
 from products.replay_vision.backend.scope.experiment import ExperimentScope
 from products.replay_vision.backend.scope.flag import scope_api_enabled
 from products.replay_vision.backend.scope.load import experiment_id_of, scope_for
+from products.replay_vision.backend.scout_pause import pause_scouts_for_person
 from products.replay_vision.backend.scout_writes import check_scout_scanner_credit_limit
 from products.replay_vision.backend.temporal.read_meter_types import (
     current_sweep_throttle_factor,
@@ -1561,6 +1562,13 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                 scanner = super().update(instance, validated_data)
             except IntegrityError as e:
                 self._reraise_unique_name_violation(e)
+            # In the transaction, so a failed pause also keeps the scanner on and the person can retry.
+            if was_enabled and not scanner.enabled:
+                pause_scouts_for_person(
+                    scanner,
+                    user=acting_user(self.context),
+                    authenticator=getattr(self.context.get("request"), "successful_authenticator", None),
+                )
         if limit_changed:
             # A changed limit starts a fresh notification cycle: reaching the new limit is news.
             ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(limit_notified_period_start=None)

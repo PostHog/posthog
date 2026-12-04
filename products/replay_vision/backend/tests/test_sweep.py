@@ -96,6 +96,7 @@ from products.replay_vision.backend.tests.helpers import (
     unsynced_allowance,
     update_experiment,
 )
+from products.replay_vision.backend.variant_analysis import VARIANT_ANALYSIS_TAG
 from products.session_replay.backend.facade.api import bump_stuck_counter
 from products.session_replay.backend.facade.contracts import BumpStuckCounterInput
 
@@ -225,7 +226,7 @@ class TestFindScannerCandidatesActivity:
 
         with (
             _patched_queries() as (fast_query, deep_query),
-            patch(f"{_ACTIVITY}.pause_variant_analysis_scouts") as pause_scouts,
+            patch(f"{_ACTIVITY}.pause_scanner_scouts") as pause_scouts,
         ):
             result = find_scanner_candidates(
                 FindScannerCandidatesInputs(scanner_id=scanner.id, team_id=scanner.team_id)
@@ -234,8 +235,11 @@ class TestFindScannerCandidatesActivity:
         assert result.candidates == []
         assert not fast_query.called and not deep_query.called
         # Once the data stops changing, the variant analysis scout would only re-read it on the
-        # customer's bill. A pause resumes, so its scout sits the pause out.
+        # customer's bill. A pause resumes, so its scout sits the pause out. Only a deleted experiment
+        # turns the scanner off, so only then do its other scouts stop too.
         assert pause_scouts.called is (state != "paused")
+        if pause_scouts.called:
+            assert pause_scouts.call_args.kwargs["tag"] == (None if state == "deleted" else VARIANT_ANALYSIS_TAG)
         scanner.refresh_from_db()
         assert scanner.enabled is (state != "deleted")
         if state != "deleted":
@@ -264,7 +268,7 @@ class TestFindScannerCandidatesActivity:
 
         with (
             _patched_queries() as (fast_query, deep_query),
-            patch(f"{_ACTIVITY}.pause_variant_analysis_scouts", side_effect=RuntimeError("signals down")),
+            patch(f"{_ACTIVITY}.pause_scanner_scouts", side_effect=RuntimeError("signals down")),
         ):
             result = find_scanner_candidates(inputs)
 
@@ -273,7 +277,7 @@ class TestFindScannerCandidatesActivity:
         scanner.refresh_from_db()
         assert scanner.enabled is True
 
-        with _patched_queries(), patch(f"{_ACTIVITY}.pause_variant_analysis_scouts") as pause_scouts:
+        with _patched_queries(), patch(f"{_ACTIVITY}.pause_scanner_scouts") as pause_scouts:
             find_scanner_candidates(inputs)
 
         assert pause_scouts.called
@@ -1337,18 +1341,15 @@ def test_free_only_scanner_turns_off_when_the_free_credits_run_out(
 
 
 @pytest.mark.django_db(transaction=True)
-def test_free_only_experiment_scanner_stays_on_until_its_scout_is_paused() -> None:
-    scanner = _make_scanner(scanner_type=ScannerType.EXPERIMENT, free_only=True)
-    experiment = create_experiment(scanner.team, "free-flag", launched=True, variants=["control", "test"])
-    scanner.scanner_config = {"prompt": "p", "experiment_id": experiment.id}
-    scanner.save()
+def test_free_only_scanner_stays_on_until_its_scouts_are_paused() -> None:
+    scanner = _make_scanner(free_only=True)
     seed_scanner_spend(scanner, _OBSERVATION_CREDITS, observations=200)
     inputs = CheckScannerBudgetInputs(scanner_id=scanner.id, team_id=scanner.team_id)
 
     with (
         unsynced_allowance(credit_limit=1_000_000),
         patch("products.notifications.backend.facade.api.create_notification"),
-        patch(f"{_ACTIVITY}.pause_variant_analysis_scouts", side_effect=RuntimeError("signals down")),
+        patch(f"{_ACTIVITY}.pause_scanner_scouts", side_effect=RuntimeError("signals down")),
     ):
         check_scanner_budget(inputs)
     scanner.refresh_from_db()
@@ -1357,10 +1358,10 @@ def test_free_only_experiment_scanner_stays_on_until_its_scout_is_paused() -> No
     with (
         unsynced_allowance(credit_limit=1_000_000),
         patch("products.notifications.backend.facade.api.create_notification"),
-        patch(f"{_ACTIVITY}.pause_variant_analysis_scouts") as pause_scouts,
+        patch(f"{_ACTIVITY}.pause_scanner_scouts") as pause_scouts,
     ):
         check_scanner_budget(inputs)
-    assert pause_scouts.called
+    assert pause_scouts.call_args.kwargs["tag"] is None
     scanner.refresh_from_db()
     assert scanner.disabled_reason == ScannerDisabledReason.FREE_CREDITS_USED
 

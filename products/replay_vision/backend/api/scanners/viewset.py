@@ -239,7 +239,11 @@ class ReplayScannerViewSet(
         report_user_action(
             cast(User, self.request.user),
             SCANNER_DELETED_EVENT,
-            delete_scanner(instance),
+            delete_scanner(
+                instance,
+                user=cast(User, self.request.user),
+                authenticator=self.request.successful_authenticator,
+            ),
             team=self.team,
             request=self.request,
         )

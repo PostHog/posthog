@@ -2,10 +2,15 @@
 
 from typing import Any
 
+from django.db import transaction
+
+from posthog.models import User
+
 from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
 from products.replay_vision.backend.models.replay_scanner_sweep_state import load_sweep_state_or_default
 from products.replay_vision.backend.scanner_query import SCANNER_QUERY_FILTER_KEYS
+from products.replay_vision.backend.scout_pause import pause_scouts_for_person
 
 SCANNER_DELETED_EVENT = "replay_vision_scanner_deleted"
 
@@ -43,9 +48,15 @@ def scanner_lifecycle_properties(scanner: ReplayScanner) -> dict[str, Any]:
     }
 
 
-def delete_scanner(scanner: ReplayScanner) -> dict[str, Any]:
-    """Delete the scanner with its observations, and return the properties of the event the caller reports."""
+def delete_scanner(scanner: ReplayScanner, *, user: User, authenticator: object = None) -> dict[str, Any]:
+    """Delete the scanner with its observations, and return the properties of the event the caller reports.
+
+    Its scouts are paused in the same transaction, because they outlive the scanner and would keep
+    running with nothing to read.
+    """
     # Read before the delete, which clears the fields the properties come from.
     properties = scanner_lifecycle_properties(scanner)
-    scanner.delete()
+    with transaction.atomic():
+        pause_scouts_for_person(scanner, user=user, authenticator=authenticator)
+        scanner.delete()
     return properties

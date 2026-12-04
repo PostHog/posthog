@@ -2033,7 +2033,7 @@ class DeleteReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
         report_user_action(
             self._user,
             SCANNER_DELETED_EVENT,
-            delete_scanner(scanner),
+            delete_scanner(scanner, user=self._user),
             team=self._team,
             analytics_props={"source": EventSource.POSTHOG_AI},
         )
