@@ -17,6 +17,7 @@ from enum import Enum, StrEnum
 
 from django.conf import settings
 from django.db import DEFAULT_DB_ALIAS
+from django.db.models import Max, QuerySet
 
 import structlog
 from celery import Task, shared_task
@@ -37,6 +38,10 @@ logger = structlog.get_logger(__name__)
 
 OPERATION = "sweep"
 DEFAULT_ROWS_PER_SECOND = 5.0
+# A page then never waits more than PAGE_SECONDS for the next one, well below the broker visibility timeout,
+# after which a delayed task message is delivered a second time.
+MIN_ROWS_PER_SECOND = 0.1
+MAX_ROWS_PER_SECOND = 100.0
 # A page holds at most this many seconds of rows at the requested rate, so that one task stays short.
 PAGE_SECONDS = 20
 # Also bounds the flag evaluations of a page (two for each team) and the time of a page when every
@@ -71,7 +76,12 @@ class _Enrollment(Enum):
 
 
 class Pacer:
-    """Starts paced row `n` of a page no earlier than `n / rows_per_second` seconds after the page started."""
+    """Holds a page at or below `rows_per_second`.
+
+    A compare starts at least one interval after the previous compare started, so a slow compare does not
+    let the next compares start in a burst. Each scanned row, also a skipped one, uses one interval of the
+    page, so the flag evaluations of a page of skipped rows are paced too.
+    """
 
     def __init__(
         self,
@@ -84,18 +94,25 @@ class Pacer:
         self._clock = clock
         self._sleep = sleep
         self._started_at = clock()
-        self._rows = 0
+        self._last_start: float | None = None
+        self._scanned = 0
+
+    def scanned(self, rows: int) -> None:
+        self._scanned += rows
 
     def wait(self) -> None:
-        due = self._started_at + self._rows * self._interval
-        self._rows += 1
-        ahead = due - self._clock()
-        if ahead > 0:
-            self._sleep(ahead)
+        if self._last_start is not None:
+            ahead = self._last_start + self._interval - self._clock()
+            if ahead > 0:
+                self._sleep(ahead)
+        self._last_start = self._clock()
 
     def next_page_delay(self) -> float:
         """Seconds until the next page may start, so the rate holds across pages without a sleeping worker."""
-        return max(0.0, self._started_at + self._rows * self._interval - self._clock())
+        due = self._started_at + self._scanned * self._interval
+        if self._last_start is not None:
+            due = max(due, self._last_start + self._interval)
+        return max(0.0, due - self._clock())
 
 
 @frozen
@@ -114,12 +131,22 @@ class PageResult:
 def validate(kind: str, rows_per_second: float) -> None:
     if not kind or kind == rollout.ALL_KINDS:
         raise InvalidSweep(f"The sweep needs one kind. It refuses {rollout.ALL_KINDS!r} and an empty kind.")
-    if not math.isfinite(rows_per_second) or rows_per_second <= 0:
-        raise InvalidSweep("rows_per_second must be a finite number greater than 0")
+    if not MIN_ROWS_PER_SECOND <= rows_per_second <= MAX_ROWS_PER_SECOND:
+        raise InvalidSweep(f"rows_per_second must be from {MIN_ROWS_PER_SECOND:g} to {MAX_ROWS_PER_SECOND:g}")
 
 
 def page_rows(rows_per_second: float) -> int:
     return max(1, min(MAX_PAGE_ROWS, math.floor(rows_per_second * PAGE_SECONDS)))
+
+
+def _rows(kind: str, team_id: int | None) -> QuerySet[Integration]:
+    rows = Integration._base_manager.using(DEFAULT_DB_ALIAS).filter(kind=kind)
+    return rows if team_id is None else rows.filter(team_id=team_id)
+
+
+def last_row_id(kind: str, team_id: int | None) -> int | None:
+    """The highest id of the rows of the sweep when it starts. Rows created later are not swept."""
+    return _rows(kind, team_id).aggregate(last=Max("id"))["last"]
 
 
 def _payload_holds(kind: str) -> bool:
@@ -147,19 +174,19 @@ def run_page(
     team_id: int | None,
     rows_per_second: float,
     after_id: int,
+    max_id: int,
     shadow_factory: Callable[[], StorageBackend] | None = None,
     clock: Callable[[], float] | None = None,
     sleep: Callable[[float], None] | None = None,
 ) -> PageResult:
-    """Compares the rows of one page of `kind` with an id above `after_id`. Raises `RolloutUnavailable`.
+    """Compares the rows of one page of `kind` with an id above `after_id` and at most `max_id`.
 
-    The defaults are the shadow `ServiceBackend`, `time.monotonic` and `time.sleep`, looked up at each call.
+    Raises `RolloutUnavailable`. The defaults are the shadow `ServiceBackend`, `time.monotonic` and
+    `time.sleep`, looked up at each call.
     """
     if not _payload_holds(kind):
         return PageResult(stop=StopReason.FLAG_OFF, outcomes={})
-    rows = Integration._base_manager.using(DEFAULT_DB_ALIAS).filter(kind=kind, id__gt=after_id)
-    if team_id is not None:
-        rows = rows.filter(team_id=team_id)
+    rows = _rows(kind, team_id).filter(id__gt=after_id, id__lte=max_id)
     page = list(rows.order_by("id").values_list("id", "team_id")[: page_rows(rows_per_second)])
     if not page:
         return PageResult(stop=StopReason.COMPLETE, outcomes={})
@@ -169,6 +196,7 @@ def run_page(
         return PageResult(stop=StopReason.TEAM_NOT_ENROLLED, outcomes={}, not_enrolled=len(page))
     comparer = _RowComparer(kind, shadow_factory or shadow_service_backend)
     pacer = Pacer(rows_per_second, clock=clock or time.monotonic, sleep=sleep or time.sleep)
+    pacer.scanned(len(page))
     outcomes: Counter[str] = Counter()
     not_enrolled = gone = 0
     for legacy_id, row_team_id in page:
@@ -181,7 +209,7 @@ def run_page(
             outcomes[ShadowOutcome.DUAL_WRITE_OFF.value] += 1
             continue
         pacer.wait()
-        outcome = comparer.compare(legacy_id)
+        outcome = comparer.compare(legacy_id, row_team_id)
         if outcome is None:
             gone += 1
         else:
@@ -205,10 +233,11 @@ class _RowComparer:
         self._shadow_factory = shadow_factory
         self._shadow: StorageBackend | None = None
 
-    def compare(self, legacy_id: int) -> ShadowOutcome | None:
-        """The counted outcome, or None when the row is gone."""
+    def compare(self, legacy_id: int, team_id: int) -> ShadowOutcome | None:
+        """The counted outcome, or None when the row is gone, or moved to another kind or team."""
         # Read each row just before its compare, so a write during the page does not show as a difference.
-        record = Integration._base_manager.using(DEFAULT_DB_ALIAS).filter(id=legacy_id, kind=self._kind).first()
+        # The team must stay the one whose flags the page checked.
+        record = _rows(self._kind, team_id).filter(id=legacy_id).first()
         if record is None:
             return None
         try:
@@ -236,6 +265,33 @@ def start_sweep(*, kind: str, team_id: int | None, rows_per_second: float) -> As
     )
 
 
+# Outcomes of a row that the service answered and the compare judged. Every other outcome is a row
+# that the sweep did not compare.
+COMPARED_OUTCOMES = frozenset(
+    {
+        ShadowOutcome.MATCH,
+        ShadowOutcome.MISMATCH,
+        ShadowOutcome.MISSING_IN_SERVICE,
+        ShadowOutcome.EXTRA_IN_SERVICE,
+        ShadowOutcome.SERVICE_BEHIND,
+        ShadowOutcome.SERVICE_AHEAD,
+        ShadowOutcome.UNREADABLE,
+    }
+)
+
+
+def _coverage(stop: StopReason, totals: Mapping[str, int]) -> dict[str, int | bool]:
+    compared = sum(count for outcome, count in totals.items() if outcome in COMPARED_OUTCOMES)
+    not_compared = sum(totals.values()) - compared
+    # `complete` only means that the scan reached the last row. Full coverage also needs a compare of each
+    # enrolled row.
+    return {
+        "compared": compared,
+        "not_compared": not_compared,
+        "full_coverage": stop == StopReason.COMPLETE and not not_compared,
+    }
+
+
 @shared_task(bind=True, ignore_result=True, queue=CeleryQueue.INTEGRATIONS.value, max_retries=MAX_RETRIES)
 @skip_team_scope_audit
 def shadow_read_sweep_page(
@@ -248,10 +304,21 @@ def shadow_read_sweep_page(
     not_enrolled: int = 0,
     gone: int = 0,
     pages: int = 0,
+    max_id: int | None = None,
+    sweep_id: str | None = None,
 ) -> None:
-    """Compares one page, then enqueues the next one. The arguments after `rows_per_second` carry the totals of the chain."""
+    """Compares one page, then enqueues the next one. The arguments after `rows_per_second` carry the chain.
+
+    `sweep_id` is the id of the first task, which the command prints. `max_id` is the highest row id when the
+    first page ran.
+    """
     totals: Counter[str] = Counter(outcomes or {})
-    ids = {"kind": kind, "team_id": team_id, "rows_per_second": rows_per_second}
+    ids = {
+        "sweep_id": sweep_id or self.request.id,
+        "kind": kind,
+        "team_id": team_id,
+        "rows_per_second": rows_per_second,
+    }
 
     def finish(stop: StopReason, *, last_id: int | None) -> None:
         logger.info(
@@ -261,7 +328,7 @@ def shadow_read_sweep_page(
             pages=pages,
             last_id=last_id,
             outcomes=dict(sorted(totals.items())),
-            compared=sum(totals.values()),
+            **_coverage(stop, totals),
             not_enrolled=not_enrolled,
             gone=gone,
         )
@@ -270,19 +337,26 @@ def shadow_read_sweep_page(
         finish(StopReason.UNCONFIGURED, last_id=after_id)
         return
     validate(kind, rows_per_second)
+    if max_id is None:
+        max_id = last_row_id(kind, team_id)
+        if max_id is None:
+            finish(StopReason.COMPLETE, last_id=after_id)
+            return
     try:
-        result = run_page(kind=kind, team_id=team_id, rows_per_second=rows_per_second, after_id=after_id)
+        result = run_page(kind=kind, team_id=team_id, rows_per_second=rows_per_second, after_id=after_id, max_id=max_id)
     except rollout.RolloutUnavailable:
         attempt = self.request.retries
         if attempt >= self.max_retries:
             finish(StopReason.FLAG_UNAVAILABLE, last_id=after_id)
             return
         logger.warning("integrations_shadow_sweep_flag_unavailable", **ids, after_id=after_id, attempt=attempt)
-        # A retry runs the same page again. No row of it was compared, because the flags come first.
+        # A retry runs the same page again, with the same `max_id`. No row of it was compared, because the
+        # flags come first.
         raise self.retry(
+            kwargs={**self.request.kwargs, "max_id": max_id, "sweep_id": ids["sweep_id"]},
             countdown=get_exponential_backoff_interval(
                 factor=RETRY_BACKOFF_SECONDS, retries=attempt, maximum=MAX_RETRY_DELAY_SECONDS, full_jitter=True
-            )
+            ),
         )
 
     totals.update(result.outcomes)
@@ -301,6 +375,7 @@ def shadow_read_sweep_page(
             "not_enrolled": not_enrolled,
             "gone": gone,
             "pages": pages,
+            "max_id": max_id,
         },
         countdown=result.next_page_delay,
     )

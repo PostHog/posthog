@@ -27,7 +27,17 @@ from posthog.integrations.contracts import FrozenIntegrationRecord
 from posthog.integrations.references import IntegrationReference
 from posthog.integrations.shadow import sweep
 from posthog.integrations.shadow.outcomes import ShadowOutcome
-from posthog.integrations.shadow.sweep import MAX_PAGE_ROWS, MAX_RETRIES, PageResult, StopReason, page_rows, run_page
+from posthog.integrations.shadow.sweep import (
+    MAX_PAGE_ROWS,
+    MAX_RETRIES,
+    MAX_ROWS_PER_SECOND,
+    MIN_ROWS_PER_SECOND,
+    PageResult,
+    StopReason,
+    last_row_id,
+    page_rows,
+    run_page,
+)
 from posthog.models import Team
 from posthog.models.integration import Integration
 
@@ -155,12 +165,13 @@ class TestShadowReadSweep(BaseTest):
         )
         self.fake._rows[row.id] = replace(record, **changes)
 
-    def _page(self, *, rows_per_second: float = 1000.0) -> PageResult:
+    def _page(self, *, rows_per_second: float = MAX_ROWS_PER_SECOND) -> PageResult:
         return run_page(
             kind="slack",
             team_id=None,
             rows_per_second=rows_per_second,
             after_id=0,
+            max_id=last_row_id("slack", None) or 0,
             shadow_factory=lambda: cast(StorageBackend, self.shadow),
             clock=self.clock,
             sleep=self.clock.sleep,
@@ -302,6 +313,53 @@ class TestShadowReadSweep(BaseTest):
 
         assert (self.clock.sleeps, result.next_page_delay) == ([], 0.0)
 
+    def test_a_slow_compare_does_not_let_the_next_compares_burst(self) -> None:
+        for n in range(4):
+            self._row(f"T{n}", mirror={})
+        starts: list[float] = []
+
+        def first_call_is_slow() -> None:
+            starts.append(self.clock.now)
+            if len(starts) == 1:
+                self.clock.now += 2.0
+
+        self.shadow.on_get = first_call_is_slow
+
+        result = self._page(rows_per_second=1.0)
+
+        assert starts == [1_000.0, 1_002.0, 1_003.0, 1_004.0]
+        assert math.isclose(result.next_page_delay, 1.0)
+
+    def test_rows_that_are_not_compared_still_push_the_next_page_back(self) -> None:
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+        self.team_payloads[(rollout.SHADOW_READ_FLAG, other_team.id)] = {"kinds": ["github"]}
+        self.team_payloads[(rollout.DUAL_WRITE_FLAG, self.team.id)] = {"kinds": ["github"]}
+        self._row("O1", team=other_team, mirror={})
+        self._row("T1", mirror={})
+        self._row("O2", team=other_team, mirror={})
+
+        result = self._page(rows_per_second=2.0)
+
+        assert (self.shadow.calls, self.clock.sleeps) == ([], [])
+        assert (result.not_enrolled, result.outcomes) == (2, {"dual_write_off": 1})
+        assert math.isclose(result.next_page_delay, 1.5)
+
+    def test_rows_created_after_the_sweep_started_are_not_swept(self) -> None:
+        first, second = self._row("T1", mirror={}), self._row("T2", mirror={})
+
+        created: list[Integration] = []
+
+        def create_a_row() -> None:
+            if not created:
+                created.append(self._row("N1", mirror={}))
+
+        # 0.1 rows a second gives pages of 2 rows. A new row arrives before the second page.
+        enqueued, logs = self._run_chain(kind="slack", rows_per_second=0.1, before_next_page=create_a_row)
+
+        assert self.shadow.calls == [(self.team.id, first.id), (self.team.id, second.id)]
+        assert {page["max_id"] for page in enqueued} == {second.id}
+        assert self._finished(logs)["stop"] == "complete"
+
     @parameterized.expand(
         [
             ("off_everywhere", [], None, False),
@@ -331,18 +389,19 @@ class TestShadowReadSweep(BaseTest):
         assert (finished["stop"], finished["outcomes"], finished["pages"]) == (expected_stop.value, {}, 0)
 
     def test_a_kind_removed_between_pages_stops_the_next_page(self) -> None:
-        first, _ = self._row("T1", mirror={}), self._row("T2", mirror={})
+        first_page = [self._row("T1", mirror={}), self._row("T2", mirror={})]
+        self._row("T3", mirror={})
         self.definitions = [_shadow_definition(["slack"])]
 
         def remove_the_kind() -> None:
             self.definitions = [_shadow_definition(["github"])]
 
-        # 0.05 rows a second gives pages of one row.
-        enqueued, logs = self._run_chain(kind="slack", rows_per_second=0.05, before_next_page=remove_the_kind)
+        # 0.1 rows a second gives pages of 2 rows.
+        enqueued, logs = self._run_chain(kind="slack", rows_per_second=0.1, before_next_page=remove_the_kind)
 
-        assert (self.shadow.calls, len(enqueued)) == ([(self.team.id, first.id)], 1)
+        assert (self.shadow.calls, len(enqueued)) == ([(self.team.id, row.id) for row in first_page], 1)
         finished = self._finished(logs)
-        assert (finished["stop"], finished["outcomes"], finished["pages"]) == ("flag_off", {"match": 1}, 1)
+        assert (finished["stop"], finished["outcomes"], finished["pages"]) == ("flag_off", {"match": 2}, 1)
 
     @parameterized.expand(
         [
@@ -366,16 +425,18 @@ class TestShadowReadSweep(BaseTest):
         before = _samples("slack")
         task = sweep.shadow_read_sweep_page
 
-        retry_delays: list[float] = []
+        retried_pages: list[dict[str, Any]] = []
 
-        def retry(*, countdown: float) -> Retry:
-            retry_delays.append(countdown)
+        def retry(*, kwargs: dict[str, Any], countdown: float) -> Retry:
+            retried_pages.append(kwargs)
             return Retry()
 
         with patch.object(task, "retry", retry), self.assertRaises(Retry):
             self._run_chain(kind="slack")
 
-        assert (len(retry_delays), self.shadow.calls, _samples("slack")) == (1, [], before)
+        assert (self.shadow.calls, _samples("slack")) == ([], before)
+        [retried] = retried_pages
+        assert (retried["max_id"], bool(retried["sweep_id"])) == (last_row_id("slack", None), True)
 
         enqueued, logs = self._run_chain(kind="slack", retries=MAX_RETRIES)
 
@@ -403,9 +464,11 @@ class TestShadowReadSweep(BaseTest):
         changed = {key: after[key] - before[key] for key in after if after[key] != before[key]}
         assert self.shadow.calls == [(self.team.id, row.id) for row in enrolled]
         finished = self._finished(logs)
+        coverage = (finished["compared"], finished["not_compared"], finished["full_coverage"])
         if one_team:
             assert changed == {"match": 3}
             assert (finished["outcomes"], finished["not_enrolled"], finished["pages"]) == ({"match": 3}, 0, 2)
+            assert coverage == (3, 0, True)
         else:
             assert changed == {"match": 3, "dual_write_off": 3}
             assert (finished["outcomes"], finished["not_enrolled"], finished["pages"]) == (
@@ -413,16 +476,24 @@ class TestShadowReadSweep(BaseTest):
                 3,
                 5,
             )
+            assert coverage == (3, 3, False)
         assert finished["stop"] == "complete"
+        assert finished["sweep_id"] and {page["sweep_id"] for page in enqueued} == {finished["sweep_id"]}
         assert [page["after_id"] for page in enqueued] == sorted(page["after_id"] for page in enqueued)
 
-    def test_a_row_deleted_during_the_page_is_skipped(self) -> None:
-        kept, deleted = self._row("T1", mirror={}), self._row("T2", mirror={})
+    @parameterized.expand([("deleted",), ("moved_to_another_team",)])
+    def test_a_row_deleted_or_moved_during_the_page_is_skipped(self, change: str) -> None:
+        kept, changed = self._row("T1", mirror={}), self._row("T2", mirror={})
+        other_team = Team.objects.create(organization=self.organization, name="Other")
 
-        def delete_the_next_row() -> None:
-            Integration._base_manager.filter(id=deleted.id).delete()
+        def change_the_next_row() -> None:
+            rows = Integration._base_manager.filter(id=changed.id)
+            if change == "deleted":
+                rows.delete()
+            else:
+                rows.update(team_id=other_team.id)
 
-        self.shadow.on_get = delete_the_next_row
+        self.shadow.on_get = change_the_next_row
 
         result = self._page()
 
@@ -464,10 +535,14 @@ class TestShadowReadSweepCommand(SimpleTestCase):
             ("missing_kind", [], "--kind"),
             ("every_kind", ["--kind", "*"], "refuses '*'"),
             ("unknown_kind", ["--kind", "not-a-kind"], "not a known integration kind"),
-            ("zero_rate", ["--kind", "slack", "--rows-per-second", "0"], "greater than 0"),
-            ("negative_rate", ["--kind", "slack", "--rows-per-second", "-1"], "greater than 0"),
-            ("infinite_rate", ["--kind", "slack", "--rows-per-second", "inf"], "greater than 0"),
-            ("nan_rate", ["--kind", "slack", "--rows-per-second", "nan"], "greater than 0"),
+            ("zero_rate", ["--kind", "slack", "--rows-per-second", "0"], "from 0.1 to 100"),
+            ("negative_rate", ["--kind", "slack", "--rows-per-second", "-1"], "from 0.1 to 100"),
+            ("rate_below_the_minimum", ["--kind", "slack", "--rows-per-second", "0.09"], "from 0.1 to 100"),
+            ("tiny_rate", ["--kind", "slack", "--rows-per-second", "1e-320"], "from 0.1 to 100"),
+            ("rate_above_the_maximum", ["--kind", "slack", "--rows-per-second", "100.5"], "from 0.1 to 100"),
+            ("huge_rate", ["--kind", "slack", "--rows-per-second", "1e308"], "from 0.1 to 100"),
+            ("infinite_rate", ["--kind", "slack", "--rows-per-second", "inf"], "from 0.1 to 100"),
+            ("nan_rate", ["--kind", "slack", "--rows-per-second", "nan"], "from 0.1 to 100"),
         ]
     )
     def test_refuses_invalid_arguments(self, _name: str, arguments: list[str], message: str) -> None:
@@ -490,6 +565,12 @@ class TestShadowReadSweepCommand(SimpleTestCase):
                 ["--team", "7", "--rows-per-second", "0.5"],
                 {"kind": "slack", "team_id": 7, "rows_per_second": 0.5},
             ),
+            ("minimum_rate", ["--rows-per-second", "0.1"], {"kind": "slack", "team_id": None, "rows_per_second": 0.1}),
+            (
+                "maximum_rate",
+                ["--rows-per-second", "100"],
+                {"kind": "slack", "team_id": None, "rows_per_second": 100.0},
+            ),
         ]
     )
     def test_enqueues_the_first_page_and_prints_the_task_id(
@@ -507,8 +588,8 @@ class TestPageRows(SimpleTestCase):
             ("default_rate", 5.0, MAX_PAGE_ROWS),
             ("one_row_a_second", 1.0, 20),
             ("half_a_row_a_second", 0.5, 10),
-            ("very_slow", 0.001, 1),
-            ("very_fast", 10_000.0, MAX_PAGE_ROWS),
+            ("minimum_rate", MIN_ROWS_PER_SECOND, 2),
+            ("maximum_rate", MAX_ROWS_PER_SECOND, MAX_PAGE_ROWS),
         ]
     )
     def test_a_page_holds_at_most_page_seconds_of_rows(self, _name: str, rows_per_second: float, rows: int) -> None:
