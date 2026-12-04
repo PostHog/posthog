@@ -124,7 +124,7 @@ describe('errorTrackingIssueSceneLogic', () => {
         useMocks({
             post: {
                 '/api/environments/:team_id/query/:kind/': async ({ request }) => {
-                    const { query } = await request.json()
+                    const { query } = (await request.json()) as { query: { kind: string } }
                     queryKinds.push(query.kind)
                     return [
                         200,
