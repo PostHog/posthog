@@ -1,13 +1,9 @@
+import { useActions, useValues } from 'kea'
+
 import { IconInfo } from '@posthog/icons'
 import {
     Badge,
     Button,
-    Callout,
-    CalloutActions,
-    CalloutClose,
-    CalloutContent,
-    CalloutDescription,
-    CalloutIcon,
     Credenza,
     CredenzaBody,
     CredenzaContent,
@@ -16,52 +12,63 @@ import {
     CredenzaHeader,
     CredenzaTitle,
     Spinner,
+    Tooltip,
+    TooltipContent,
+    TooltipTrigger,
 } from '@posthog/quill'
 
 import { TZLabel } from 'lib/components/TZLabel'
+import { teamLogic } from 'scenes/teamLogic'
+import { userLogic } from 'scenes/userLogic'
 
 import { NotebookChangesDiffEditor } from './NotebookChangesDiffEditor'
+import { notebookChangesLogic } from './notebookChangesLogic'
 
 export function QuillNotebookChangesNotice({
-    previousMarkdown,
-    previousViewedAt,
+    notebookId,
     markdown,
-    showChanges,
-    setShowChanges,
-    dismissChanges,
 }: {
-    previousMarkdown: string
-    previousViewedAt: string
+    notebookId: string
     markdown: string
-    showChanges: boolean
-    setShowChanges: (show: boolean) => void
-    dismissChanges: () => void
-}): JSX.Element {
+}): JSX.Element | null {
+    const { user } = useValues(userLogic)
+    const { currentTeamId } = useValues(teamLogic)
+    const logic = notebookChangesLogic({
+        scope: user && currentTeamId ? JSON.stringify([user.id, currentTeamId, notebookId]) : null,
+        markdown,
+    })
+    const { hasChanges, showChanges, previousVisit } = useValues(logic)
+    const { setShowChanges } = useActions(logic)
+
+    if (!hasChanges || !previousVisit) {
+        return null
+    }
+
     return (
-        <div data-quill className="mb-4">
-            <Callout tone="info">
-                <CalloutIcon>
-                    <IconInfo />
-                </CalloutIcon>
-                <CalloutContent>
-                    <CalloutDescription>
-                        This notebook has changed since your last visit on this browser.
-                    </CalloutDescription>
-                </CalloutContent>
-                <CalloutActions>
-                    <Button variant="outline" onClick={() => setShowChanges(true)}>
-                        Review changes
-                    </Button>
-                </CalloutActions>
-                <CalloutClose onClick={dismissChanges} />
-            </Callout>
+        <div data-quill className="flex items-center">
+            <Tooltip>
+                <TooltipTrigger
+                    render={
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            icon={<IconInfo />}
+                            onClick={() => setShowChanges(true)}
+                            data-attr="notebook-review-changes"
+                        >
+                            Review changes
+                        </Button>
+                    }
+                />
+                <TooltipContent side="bottom">This notebook has changed since your last visit.</TooltipContent>
+            </Tooltip>
             <Credenza open={showChanges} onOpenChange={setShowChanges}>
                 <CredenzaContent className="sm:max-w-200">
                     <CredenzaHeader>
                         <CredenzaTitle>Changes since your last visit</CredenzaTitle>
                         <CredenzaDescription>
                             <span>Compared with the version you viewed </span>
-                            <TZLabel time={previousViewedAt} />
+                            <TZLabel time={new Date(previousVisit.viewedAt).toISOString()} />
                             <span> on this browser.</span>
                         </CredenzaDescription>
                     </CredenzaHeader>
@@ -72,7 +79,7 @@ export function QuillNotebookChangesNotice({
                         </div>
                         <div className="break-words font-mono text-sm" data-attr="notebook-visit-diff">
                             <NotebookChangesDiffEditor
-                                original={previousMarkdown}
+                                original={previousVisit.markdown}
                                 modified={markdown}
                                 fallback={
                                     <div className="flex justify-center py-4">

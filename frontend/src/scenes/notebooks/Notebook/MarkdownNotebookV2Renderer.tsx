@@ -1,3 +1,4 @@
+import clsx from 'clsx'
 import { useActions, useMountedLogic, useValues } from 'kea'
 import posthog from 'posthog-js'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -809,7 +810,7 @@ export function MarkdownNotebookV2({
                                 <NotebookVariablesBar />
                             </>
                         }
-                        className="Notebook__markdown-v2"
+                        className={clsx('Notebook__markdown-v2', documentLayout && 'Notebook__markdown-v2--document')}
                         data-attr="notebook-markdown-v2"
                         autoFocus={isEditable}
                         showDebug={isEditable}

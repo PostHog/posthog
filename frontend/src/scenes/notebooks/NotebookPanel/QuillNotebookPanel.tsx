@@ -2,6 +2,9 @@ import './QuillNotebookPanel.scss'
 
 import { useValues } from 'kea'
 
+import { QuillNotebookChangesNotice } from 'products/notebooks/frontend/QuillNotebookChangesNotice'
+
+import { getMarkdownNotebookMarkdown } from '../Notebook/markdownNotebookV2'
 import { Notebook } from '../Notebook/Notebook'
 import { notebookLogic } from '../Notebook/notebookLogic'
 import { QuillNotebookPresence } from '../Notebook/QuillNotebookPresence'
@@ -21,6 +24,12 @@ export function QuillNotebookPanel(): JSX.Element {
         <div data-quill className="QuillNotebookPanel flex min-h-0 flex-1 flex-col">
             <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-1">
                 <QuillNotebookSyncStatus shortId={selectedNotebook} />
+                {notebook && (
+                    <QuillNotebookChangesNotice
+                        notebookId={selectedNotebook}
+                        markdown={getMarkdownNotebookMarkdown(notebook.content)}
+                    />
+                )}
                 <div className="ms-auto">
                     <QuillNotebookPresence shortId={selectedNotebook} />
                 </div>

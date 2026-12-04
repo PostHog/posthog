@@ -293,6 +293,15 @@
     outline: none;
 }
 
+.Notebook__markdown-v2--document .MarkdownNotebook__main {
+    display: flex;
+    flex-direction: column;
+}
+
+.Notebook__markdown-v2--document .MarkdownNotebook__canvas {
+    flex: 1 1 auto;
+}
+
 .MarkdownNotebook__row {
     position: relative;
     width: 100%;
@@ -366,14 +375,14 @@
 
 .MarkdownNotebook__drag-handle {
     position: absolute;
-    top: 0.25rem;
+    top: 0.125rem;
     left: 0;
     z-index: var(--z-raised);
     display: flex;
     align-items: center;
     justify-content: center;
     width: var(--markdown-notebook-inline-control-width);
-    height: 1.25rem;
+    height: var(--markdown-notebook-inline-control-width);
     color: var(--color-text-secondary);
     cursor: grab;
     user-select: none;
@@ -382,8 +391,8 @@
 }
 
 .MarkdownNotebook__drag-handle svg {
-    width: 1rem;
-    height: 1rem;
+    width: 0.875rem;
+    height: 0.875rem;
 }
 
 .MarkdownNotebook__row:hover .MarkdownNotebook__drag-handle {
@@ -410,22 +419,24 @@
     left: calc(var(--markdown-notebook-content-offset) * -1 - 1rem - var(--markdown-notebook-quote-indent));
 }
 
-/* Blank rows show the inline + button in the same gutter slot: the handle sits beside it. */
-.MarkdownNotebook__row:has(.MarkdownNotebook__line-insert-menu-hit-area) .MarkdownNotebook__drag-handle {
-    transform: translateX(var(--markdown-notebook-inline-control-width));
+/* While the inline insert menu is open its X takes the gutter slot the handle lives in. Doubling
+   them up produces the row seen in screenshots where an "X" and the drag dots overlap. */
+.MarkdownNotebook__row--insert-menu-open .MarkdownNotebook__drag-handle,
+.MarkdownNotebook__row--insert-menu-open .MarkdownNotebook__block-comment-button {
+    display: none;
 }
 
 /* The block comment button occupies the gutter slot left of the drag handle. */
 .MarkdownNotebook__block-comment-button {
     position: absolute;
-    top: 0.25rem;
+    top: 0.125rem;
     left: calc(var(--markdown-notebook-inline-control-width) * -1);
     z-index: var(--z-raised);
     display: flex;
     align-items: center;
     justify-content: center;
     width: var(--markdown-notebook-inline-control-width);
-    height: 1.25rem;
+    height: var(--markdown-notebook-inline-control-width);
     color: var(--color-text-secondary);
     cursor: pointer;
     user-select: none;
@@ -434,8 +445,8 @@
 }
 
 .MarkdownNotebook__block-comment-button svg {
-    width: 1rem;
-    height: 1rem;
+    width: 0.875rem;
+    height: 0.875rem;
 }
 
 .MarkdownNotebook__row:hover .MarkdownNotebook__block-comment-button {

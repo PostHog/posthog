@@ -9,7 +9,6 @@ import { userLogic } from 'scenes/userLogic'
 
 import { NotebookChangesDiffEditor } from './NotebookChangesDiffEditor'
 import { notebookChangesLogic } from './notebookChangesLogic'
-import { QuillNotebookChangesNotice } from './QuillNotebookChangesNotice'
 
 export function NotebookChangesNotice({
     notebookId,
@@ -27,20 +26,8 @@ export function NotebookChangesNotice({
     const { hasChanges, showChanges, previousVisit } = useValues(logic)
     const { setShowChanges, dismissChanges } = useActions(logic)
     const quillSurface = useQuillSurface()
-    if (!hasChanges || !previousVisit) {
+    if (quillSurface || !hasChanges || !previousVisit) {
         return null
-    }
-    if (quillSurface) {
-        return (
-            <QuillNotebookChangesNotice
-                previousMarkdown={previousVisit.markdown}
-                previousViewedAt={new Date(previousVisit.viewedAt).toISOString()}
-                markdown={markdown}
-                showChanges={showChanges}
-                setShowChanges={setShowChanges}
-                dismissChanges={dismissChanges}
-            />
-        )
     }
     return (
         <>

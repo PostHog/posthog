@@ -5,6 +5,9 @@ import { Badge, Text } from '@posthog/quill'
 import { TZLabel } from 'lib/components/TZLabel'
 import { userLogic } from 'scenes/userLogic'
 
+import { QuillNotebookChangesNotice } from 'products/notebooks/frontend/QuillNotebookChangesNotice'
+
+import { getMarkdownNotebookMarkdown } from './Notebook/markdownNotebookV2'
 import { notebookLogic } from './Notebook/notebookLogic'
 import { QuillNotebookPresence } from './Notebook/QuillNotebookPresence'
 import { QuillNotebookRunAllButton } from './Notebook/QuillNotebookRunAllButton'
@@ -50,6 +53,12 @@ export function QuillNotebookSceneToolbar({
             <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
                 <div ref={toolbarContainerRef} className="flex min-w-0 shrink empty:hidden" />
                 <QuillNotebookSyncStatus {...logicProps} />
+                {notebook && (
+                    <QuillNotebookChangesNotice
+                        notebookId={shortId}
+                        markdown={getMarkdownNotebookMarkdown(notebook.content)}
+                    />
+                )}
                 <QuillNotebookPresence {...logicProps} />
             </div>
         </div>
