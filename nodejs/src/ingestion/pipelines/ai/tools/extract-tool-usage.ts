@@ -186,8 +186,9 @@ function collectCallNames(item: unknown, names: Map<string, string>): void {
         ...(partsOf(item) ?? []).map(readToolCall),
     ]
     for (const call of calls) {
-        if (call?.id && call.name) {
-            names.set(call.id, call.name)
+        const name = call?.id && call.name ? sanitizeToolName(call.name) : null
+        if (call?.id && name !== null) {
+            names.set(call.id, name)
         }
     }
 }
@@ -223,8 +224,8 @@ export function extractToolResults(input: unknown): ToolResult[] {
     }
 
     return trailing.slice(-MAX_TOOLS_PER_EVENT).map((result) => {
-        const rawName = result.name ?? (result.id ? callNames.get(result.id) : undefined)
-        return { name: rawName ? sanitizeToolName(rawName) : null, isError: result.isError }
+        const name = result.name ? sanitizeToolName(result.name) : result.id ? callNames.get(result.id) : undefined
+        return { name: name ?? null, isError: result.isError }
     })
 }
 
