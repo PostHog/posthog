@@ -10,7 +10,7 @@ import posthoganalytics
 from dateutil.parser import isoparse
 from temporalio.exceptions import CancelledError
 
-from posthog.schema import TrendsQuery
+from posthog.schema import ChartDisplayType, TrendsQuery
 
 from posthog.caching.utils import last_refresh_from_cached_result
 from posthog.dataclasses import frozen
@@ -210,8 +210,15 @@ def compared_series_values(
     return precomputed_series_values(
         runner,
         wait_timeout_seconds=wait_timeout_seconds,
-        as_served_settled_hours=None if runner.query.modifiers else settled_hours,
+        as_served_settled_hours=settled_hours if _served_bucket_by_bucket(runner.query) else None,
     )
+
+
+def _served_bucket_by_bucket(query: TrendsQuery) -> bool:
+    trends_filter = query.trendsFilter
+    cumulative = bool(trends_filter and trends_filter.display == ChartDisplayType.ACTIONS_LINE_GRAPH_CUMULATIVE)
+    smoothed = bool(trends_filter and trends_filter.smoothingIntervals and trends_filter.smoothingIntervals > 1)
+    return not (query.modifiers or cumulative or smoothed)
 
 
 def calculate_with_series_values[R: _Cacheable](

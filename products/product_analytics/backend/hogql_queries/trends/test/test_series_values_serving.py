@@ -18,6 +18,7 @@ from posthoganalytics.types import FeatureFlagResult
 
 from posthog.schema import (
     CachedTrendsQueryResponse,
+    ChartDisplayType,
     DateRange,
     EventPropertyFilter,
     EventsNode,
@@ -25,6 +26,7 @@ from posthog.schema import (
     HogQLQueryModifiers,
     IntervalType,
     PropertyOperator,
+    TrendsFilter,
     TrendsQuery,
 )
 
@@ -222,6 +224,15 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
                 "Asia/Tokyo",
             ),
             ("query_modifiers", None, True, None, "UTC", {"modifiers": HogQLQueryModifiers(debug=True)}),
+            (
+                "cumulative_values",
+                None,
+                True,
+                None,
+                "UTC",
+                {"trendsFilter": TrendsFilter(display=ChartDisplayType.ACTIONS_LINE_GRAPH_CUMULATIVE)},
+            ),
+            ("smoothed_values", None, True, None, "UTC", {"trendsFilter": TrendsFilter(smoothingIntervals=3)}),
         ]
     )
     def test_a_comparison_learns_which_buckets_a_served_query_would_have_read(
