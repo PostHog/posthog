@@ -12,9 +12,9 @@ import { markPaintPending } from '../../core/paint-state'
 import { DEFAULT_CHART_COLORS, useResolvedChartTheme } from '../../core/theme'
 import type { ChartDrawArgs, ChartMargins, ChartScales } from '../../core/types'
 import { defaultResolveValue } from '../../core/types'
+import { DefaultTooltip } from '../../overlays/DefaultTooltip'
 import { Tooltip } from '../../overlays/Tooltip'
 import { computeMapLayout, type MapLayout, type MapPlot } from './choropleth-layout'
-import { ChoroplethTooltip } from './ChoroplethTooltip'
 import { drawChoropleth, drawChoroplethHover, type ChoroplethPaint } from './draw-choropleth'
 import type { ChoroplethDatum, ChoroplethMapProps, ChoroplethTooltipContext } from './types'
 import { modelShowsDot, useChoroplethInteraction, type ChoroplethModel } from './useChoroplethInteraction'
@@ -100,9 +100,7 @@ function ChoroplethMapInner<Meta = unknown>({
         }
     }, [geography, data])
 
-    // A `var(--…)` accent has to be resolved for the canvas. `useChartTheme` returns a new but equal
-    // palette on any class change on <html> or <body>, so the key is the color itself: a new paint
-    // rebuilds the model, which clears the hover and its tooltip.
+    // Keyed on the color, because `useChartTheme` replaces the palette array on any class change.
     const firstPaletteColor = theme.colors[0]
     const accent = useMemo(
         () => resolveCssColor(color || firstPaletteColor || DEFAULT_CHART_COLORS[0]),
@@ -142,8 +140,7 @@ function ChoroplethMapInner<Meta = unknown>({
         [geography, layout, matched, paint]
     )
 
-    // The draw loop repaints the hover layer when `scales` changes identity, and which areas show
-    // a dot depends on the fills.
+    // A new `scales` repaints the hover layer, which depends on the fills.
     const scales = useMemo<ChartScales | null>(() => (model ? { ...NO_SCALES } : null), [model])
 
     const { hoverIndex, hoverPosition, tooltipCtx, handlers } = useChoroplethInteraction<Meta>({
@@ -188,8 +185,7 @@ function ChoroplethMapInner<Meta = unknown>({
         hoverAnimationMs: HOVER_ANIMATION_MS,
     })
 
-    // The draw loop marks an empty canvas as painted, so a snapshot runner would capture the map
-    // before its shapes finish loading.
+    // Keeps snapshot runners waiting until the shapes load.
     useEffect(() => {
         if (ctx && !geography) {
             markPaintPending(ctx.canvas)
@@ -199,7 +195,11 @@ function ChoroplethMapInner<Meta = unknown>({
     const renderTooltip =
         tooltip ??
         ((tooltipContext: ChoroplethTooltipContext<Meta>): React.ReactNode => (
-            <ChoroplethTooltip ctx={tooltipContext} valueFormatter={valueFormatter} />
+            <DefaultTooltip
+                {...tooltipContext}
+                showHeader={false}
+                valueFormatter={(value) => (tooltipContext.area.value === null ? 'No data' : valueFormatter(value))}
+            />
         ))
 
     const canvasBounds = useCanvasBounds(canvasRef)

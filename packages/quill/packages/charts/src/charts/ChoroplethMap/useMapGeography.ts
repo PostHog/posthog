@@ -9,8 +9,7 @@ interface LoadState {
     error: Error | null
 }
 
-/** The parsed shapes for `kind`, or null while they load. A failed load throws, so the chart's
- *  error boundary reports it through `onError`. */
+/** Null while loading. A failed load throws to the chart's error boundary. */
 export function useMapGeography(kind: ChoroplethGeography): MapGeography | null {
     const [state, setState] = useState<LoadState>({ kind, geography: null, error: null })
 

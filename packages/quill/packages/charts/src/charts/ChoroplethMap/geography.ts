@@ -7,12 +7,12 @@ import type { ChoroplethGeography } from './types'
 interface AreaProperties {
     name?: string
     country?: string
-    /** True center, [lon, lat], kept for an area too small to draw as a shape. */
+    /** [lon, lat] center, stored for areas too small to draw. */
     c?: [number, number]
 }
 
 export interface MapArea {
-    /** ISO code, or undefined for land that no code covers, such as a disputed area. */
+    /** Undefined for land no code covers, such as a disputed area. */
     id: string | undefined
     name: string
     feature: Feature
@@ -66,7 +66,7 @@ const LOADERS: Record<ChoroplethGeography, () => Promise<unknown>> = {
     regions: () => import('./geo/world-regions').then((m) => m.default),
 }
 
-// One entry per geography, so the cache is bounded; a failed load is dropped so a remount retries.
+// A failed load is dropped so a remount retries.
 const loaded = new Map<ChoroplethGeography, Promise<MapGeography>>()
 
 export function loadGeography(kind: ChoroplethGeography): Promise<MapGeography> {

@@ -13,7 +13,7 @@ const DATA: ChoroplethDatum[] = [
     { id: 'US', value: 700 },
 ]
 
-// Mirrors the chart's own layout in the mocked 800x400 wrapper with its 4px margins.
+// The chart's layout in the mocked 800x400 wrapper.
 async function centerOf(id: string): Promise<{ clientX: number; clientY: number }> {
     const geography = await loadGeography('countries')
     const layout = computeMapLayout(geography, { left: 4, top: 4, width: 792, height: 392 })
@@ -34,7 +34,7 @@ describe('ChoroplethMap', () => {
             fireEvent.mouseMove(chart.element, brazil)
             expect(getChartTooltip()?.textContent).toContain('Brazil')
         })
-        expect(getChartTooltip()?.textContent).toContain('300(30%)')
+        expect(getChartTooltip()?.textContent).toContain('300')
 
         fireEvent.click(chart.element, brazil)
         expect(onAreaClick).toHaveBeenCalledWith(expect.objectContaining({ id: 'BR', name: 'Brazil', value: 300 }))

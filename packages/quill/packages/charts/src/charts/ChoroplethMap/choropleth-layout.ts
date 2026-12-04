@@ -10,11 +10,9 @@ export interface MapPlot {
 }
 
 export interface ProjectedArea {
-    /** Each ring as flat x, y pairs in canvas pixels, after clipping at the antimeridian. */
     rings: Float32Array[]
     /** x0, y0, x1, y1 */
     bounds: [number, number, number, number]
-    /** Where to draw the area as a dot, because its shape is too small to see. */
     dot: { x: number; y: number } | null
 }
 
@@ -109,7 +107,6 @@ function buildGrid(areas: ProjectedArea[], plot: MapPlot, hoverable: (index: num
     return { left: plot.left, top: plot.top, cols, rows, cells }
 }
 
-/** Projects every area into the plot once, so drawing and hit testing share the same pixels. */
 export function computeMapLayout(geography: MapGeography, plot: MapPlot): MapLayout {
     const projection = geoNaturalEarth1().fitExtent(
         [
@@ -150,8 +147,7 @@ function ringsContain(rings: Float32Array[], x: number, y: number): boolean {
     return inside
 }
 
-/** Index of the area under (x, y), or -1. Dots win over shapes, because a dot marks an area too
- *  small to hit any other way. `showsDot` says which areas draw their dot. */
+/** Area index under (x, y), or -1. A drawn dot wins over the shapes under it. */
 export function areaAt(layout: MapLayout, showsDot: (index: number) => boolean, x: number, y: number): number {
     const { grid } = layout
     const col = Math.floor((x - grid.left) / GRID_CELL_PX)

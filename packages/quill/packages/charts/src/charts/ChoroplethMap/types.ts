@@ -3,12 +3,11 @@ import type React from 'react'
 import type { DensityColorScale } from '../../core/density-ramp'
 import type { ChartTheme, TooltipContext } from '../../core/types'
 
-/** Which shapes the map draws. `countries` keys areas by ISO 3166-1 alpha-2 code (`US`), and
- *  `regions` by ISO 3166-2 subdivision code (`US-CA`), the codes GeoIP lookups return. */
+/** `countries` keys areas by ISO 3166-1 alpha-2 code (`US`), `regions` by ISO 3166-2 (`US-CA`). */
 export type ChoroplethGeography = 'countries' | 'regions'
 
 export interface ChoroplethDatum<Meta = unknown> {
-    /** ISO code of the area, matching the `geography`. Codes with no shape on the map are ignored. */
+    /** Unknown codes are ignored. */
     id: string
     value: number
     /** Name shown in the tooltip. Defaults to the map's name for the area. */
@@ -24,8 +23,7 @@ export interface ChoroplethAreaDatum<Meta = unknown> {
     meta?: Meta
 }
 
-/** Tooltip context for a map hover: the base `TooltipContext` with one `seriesData` row for the
- *  hovered area, plus the area and the `total` of every value for share math. */
+/** `TooltipContext` plus the hovered area and the total of all values. */
 export type ChoroplethTooltipContext<Meta = unknown> = TooltipContext<Meta> & {
     area: ChoroplethAreaDatum<Meta>
     total: number
@@ -46,13 +44,12 @@ export interface ChoroplethMapConfig {
 
 export interface ChoroplethMapProps<Meta = unknown> {
     geography: ChoroplethGeography
-    /** One entry per area with a value. Areas without an entry draw as plain land. */
     data: ChoroplethDatum<Meta>[]
     /** Defaults to the nearest `ChartThemeProvider`, then the quill CSS vars. */
     theme?: ChartTheme
     config?: ChoroplethMapConfig
     tooltip?: (ctx: ChoroplethTooltipContext<Meta>) => React.ReactNode
-    /** Fires for a click on any area with a code, including one with no value. */
+    /** Fires for any area with a code, including one with no value. */
     onAreaClick?: (area: ChoroplethAreaDatum<Meta>) => void
     className?: string
     dataAttr?: string

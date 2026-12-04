@@ -12,7 +12,7 @@ import type { ChoroplethAreaDatum, ChoroplethDatum, ChoroplethTooltipContext } f
 export interface ChoroplethModel<Meta> {
     geography: MapGeography
     layout: MapLayout
-    /** The datum for each area, index-aligned with `geography.areas`. */
+    /** Index-aligned with `geography.areas`. */
     data: (ChoroplethDatum<Meta> | undefined)[]
     fills: (string | null)[]
     landColor: string
@@ -140,8 +140,7 @@ export function useChoroplethInteraction<Meta = unknown>({
             if (!current) {
                 return
             }
-            // Only the tooltip reads the cursor. Without one, a constant position lets React skip the
-            // state update on every mouse move inside the same area.
+            // Without a tooltip, a constant position lets React skip updates inside one area.
             setHover(hit.index, showTooltip ? cursor : null)
             if (showTooltip) {
                 const canvasBounds = canvasRef.current?.getBoundingClientRect() ?? new DOMRect()
@@ -168,8 +167,7 @@ export function useChoroplethInteraction<Meta = unknown>({
         [hitAt, show, clearTooltip]
     )
 
-    // As on the other charts, the first tap on an area shows its tooltip, and only a tap on the area
-    // already showing one fires the click handler.
+    // As on the other charts, a tap shows the tooltip and a second tap clicks.
     const { lastPointerTypeRef, tapDownTooltipIndexRef, onPointerDown } = useTapTracking(tooltipCtx)
 
     const onClick = useCallback(
@@ -201,6 +199,6 @@ export function useChoroplethInteraction<Meta = unknown>({
         [onMouseMove, clearTooltip, onClick, onPointerDown]
     )
 
-    // Every context the lifecycle holds came from `buildTooltipCtx`, so the map fields are present.
+    // Every context comes from `buildTooltipCtx`.
     return { hoverIndex, hoverPosition, tooltipCtx: tooltipCtx as ChoroplethTooltipContext<Meta> | null, handlers }
 }

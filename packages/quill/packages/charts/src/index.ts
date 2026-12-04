@@ -103,8 +103,6 @@ export type { DensityColorScale } from './core/density-ramp'
 
 // Choropleth map
 export { ChoroplethMap } from './charts/ChoroplethMap/ChoroplethMap'
-export { ChoroplethTooltip } from './charts/ChoroplethMap/ChoroplethTooltip'
-export type { ChoroplethTooltipProps } from './charts/ChoroplethMap/ChoroplethTooltip'
 export type {
     ChoroplethAreaDatum,
     ChoroplethDatum,

@@ -1,7 +1,6 @@
 import { DOT_RADIUS, type MapLayout } from './choropleth-layout'
 
 export interface ChoroplethPaint {
-    /** Density fill per area, or null for an area without a positive value. */
     fills: (string | null)[]
     landColor: string
     borderColor: string
