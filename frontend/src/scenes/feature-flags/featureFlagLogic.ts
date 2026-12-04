@@ -818,6 +818,20 @@ function validatePayloadRequired(is_remote_configuration: boolean, payload?: Jso
     return undefined
 }
 
+// JSONEditorInput passes invalid JSON through so that it does not interrupt typing, and the API rejects a
+// payload string that does not parse. JSON.parse also rejects NaN and Infinity, like the API's strict check.
+export function validatePayloadJson(payload?: JsonType): string | undefined {
+    if (typeof payload !== 'string' || payload === '') {
+        return undefined
+    }
+    try {
+        JSON.parse(payload)
+        return undefined
+    } catch {
+        return 'Payload isn\'t valid JSON. Check for a missing quote, comma, or bracket. Text values need double quotes, for example "hello".'
+    }
+}
+
 /** The editor the flag scene mounts, if any; a document never reaches the editor of another config format. */
 export type FeatureFlagEditorKind = 'v1' | 'rules_v2' | null
 
@@ -2987,9 +3001,22 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                             FeatureFlagGroupType,
                             ValidationErrorType
                         >[],
-                        payloads: {
-                            true: validatePayloadRequired(is_remote_configuration, filters?.payloads?.['true']),
-                        } as any,
+                        // Form payloads are keyed by variant index on multivariate flags and by 'true'
+                        // otherwise. Only the keys the save sends are checked, so a hidden leftover can't block it.
+                        payloads: (filters?.multivariate
+                            ? Object.fromEntries(
+                                  (filters.multivariate.variants ?? []).map(
+                                      (_: MultivariateFlagVariant, index: number) => [
+                                          index,
+                                          validatePayloadJson(filters.payloads?.[index]),
+                                      ]
+                                  )
+                              )
+                            : {
+                                  true:
+                                      validatePayloadRequired(is_remote_configuration, filters?.payloads?.['true']) ??
+                                      validatePayloadJson(filters?.payloads?.['true']),
+                              }) as any,
                         // Forced any cast necessary to prevent Kea's typechecking from raising "Type instantiation
                         // is excessively deep and possibly infinite" error
                     },
@@ -4688,14 +4715,17 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
             const variantErrorsList = filtersErrors?.multivariate?.variants as
                 | Array<{ key?: string; rollout_percentage?: string } | undefined>
                 | undefined
+            const payloadErrors = (filtersErrors?.payloads ?? {}) as Record<string, string | undefined>
             const variantKeysWithErrors =
                 variantErrorsList
-                    ?.map((err, index) => (err?.key || err?.rollout_percentage ? `variant-${index}` : null))
+                    ?.map((err, index) =>
+                        err?.key || err?.rollout_percentage || payloadErrors[index] ? `variant-${index}` : null
+                    )
                     .filter((key): key is string => key !== null) ?? []
             if (variantKeysWithErrors.length) {
                 actions.setOpenVariants(Array.from(new Set([...values.openVariants, ...variantKeysWithErrors])))
             }
-            if (filtersErrors?.payloads?.true && !values.payloadExpanded) {
+            if (payloadErrors.true && !values.payloadExpanded) {
                 actions.setPayloadExpanded(true)
             }
             if (formErrors?.tags && !values.advancedPanelOpen) {
