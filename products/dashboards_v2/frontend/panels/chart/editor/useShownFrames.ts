@@ -6,10 +6,7 @@ import { hasNoValues } from '../ChartPanel'
 import type { ChartConfig } from '../chartSpec'
 import { onShownFramesChange, shownFramesOf } from '../shownFrames'
 
-/**
- * The frames the chart last drew, or undefined when it drew no values. They stay while an edited panel waits for its
- * chart to draw again.
- */
+/** The frames the chart last drew, kept while an edited panel redraws. Undefined when it drew no values. */
 export function useShownFrames(panel: ContentPanel<ChartConfig>): DataFrame[] | undefined {
     const drawn = useSyncExternalStore(onShownFramesChange, () => shownFramesOf(panel))
     const [last, setLast] = useState(drawn)
