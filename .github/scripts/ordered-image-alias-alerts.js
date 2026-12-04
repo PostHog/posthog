@@ -93,7 +93,7 @@ function laneConclusion(jobs, jobName) {
 function parseBlockedChannels(annotations, prefix) {
     const match = annotations.find((annotation) => annotation.message.startsWith(prefix))
     if (!match) {
-        return null
+        return
     }
     const names = match.message.slice(prefix.length).split(', ')
     return names.every((name) => CHANNEL_NAME.test(name)) ? names : null
@@ -107,6 +107,7 @@ function formatChannelList(names) {
 
 async function readBlockedChannels(checks, coordinates, jobId, prefix, timeoutSignal, warn) {
     const signal = timeoutSignal(ANNOTATIONS_TIMEOUT_MS)
+    const logWarning = (reason) => warn(`Could not read annotations for job ${jobId} (${reason})`)
     try {
         const { data } = await checks.listAnnotations({
             ...coordinates,
@@ -114,14 +115,18 @@ async function readBlockedChannels(checks, coordinates, jobId, prefix, timeoutSi
             per_page: ANNOTATIONS_PER_PAGE,
             request: { signal },
         })
-        return parseBlockedChannels(data, prefix)
+        const blocked = parseBlockedChannels(data, prefix)
+        if (blocked === null) {
+            logWarning('malformed')
+        }
+        return blocked ?? null
     } catch (error) {
         const reason = signal.aborted
             ? signal.reason?.name || 'TimeoutError'
-            : error?.status != null
-              ? `HTTP ${error.status}`
+            : error?.response?.status != null
+              ? `HTTP ${error.response.status}`
               : error?.name || 'Error'
-        warn(`Could not read annotations for job ${jobId} (${reason})`)
+        logWarning(reason)
         return null
     }
 }

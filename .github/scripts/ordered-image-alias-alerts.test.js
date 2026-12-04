@@ -634,9 +634,7 @@ test('the alert trigger and lane names match the publisher workflows', () => {
         const jobNames = registries
             ? registries.map((registry) => alias.name.replace(/\$\{\{\s*matrix\.registry\s*\}\}/g, registry))
             : [alias.name]
-        const channelsJobName = jobs.shared_image_channels
-            ? (jobs.shared_image_channels.name ?? 'shared_image_channels')
-            : undefined
+        const channelsJobName = jobs.shared_image_channels?.name
         if (channelsJobName) {
             jobNames.push(channelsJobName)
         }
@@ -744,14 +742,18 @@ test('caps displayed channel names to ten with a count of the rest', async () =>
     assert.deepEqual(direct, [`${CHANNELS_BASE_LINE}\nBlocked channels: ${ten.join(', ')} (+2 more)`])
 })
 
-test('rejects the whole annotation when any token is outside the allowed channel-name pattern', async () => {
+test('rejects the whole annotation and warns malformed when any token is outside the allowed channel-name pattern', async () => {
     const entries = [channelRun(103), channelRun(102), channelRun(101), channelRun(100, 'success')]
-    const valid = await fakeHistory(entries, {
+    const jobId = channelJobId(entries[0])
+    const validHistory = fakeHistory(entries, {
         annotations: {
-            [channelJobId(entries[0])]: [{ message: `${BLOCKED_PREFIX}posthog-cloud/good-1, team/posthog_cloud.v2/a` }],
+            [jobId]: [{ message: `${BLOCKED_PREFIX}posthog-cloud/good-1, team/posthog_cloud.v2/a` }],
         },
-    }).process(entries[0].run)
-    assert.deepEqual(valid, [`${CHANNELS_BASE_LINE}\nBlocked channels: posthog-cloud/good-1, team/posthog_cloud.v2/a`])
+    })
+    assert.deepEqual(await validHistory.process(entries[0].run), [
+        `${CHANNELS_BASE_LINE}\nBlocked channels: posthog-cloud/good-1, team/posthog_cloud.v2/a`,
+    ])
+    assert.deepEqual(validHistory.warnings, [])
 
     for (const badBody of [
         'posthog-cloud/good-1, <!here>',
@@ -763,11 +765,11 @@ test('rejects the whole annotation when any token is outside the allowed channel
     ]) {
         const history = fakeHistory(entries, {
             annotations: {
-                [channelJobId(entries[0])]: [{ message: `${BLOCKED_PREFIX}${badBody}` }],
+                [jobId]: [{ message: `${BLOCKED_PREFIX}${badBody}` }],
             },
         })
         assert.deepEqual(await history.process(entries[0].run), [CHANNELS_BASE_LINE])
-        assert.deepEqual(history.warnings, [])
+        assert.deepEqual(history.warnings, [`Could not read annotations for job ${jobId} (malformed)`])
     }
 })
 
@@ -782,14 +784,26 @@ test('posts the unchanged message without throwing and logs a warning only on fa
         { result: [], warnings: [] },
         {
             result: Object.assign(new Error('Resource not accessible by integration'), {
+                name: 'HttpError',
                 status: 403,
-                response: { data: 'forbidden-body', headers: { 'x-request-id': 'secret-header' } },
+                response: { status: 403, data: 'forbidden-body', headers: { 'x-request-id': 'secret-header' } },
             }),
             warnings: [`Could not read annotations for job ${jobId} (HTTP 403)`],
         },
         {
-            result: Object.assign(new Error('Internal Server Error'), { status: 500 }),
+            result: Object.assign(new Error('Internal Server Error'), {
+                name: 'HttpError',
+                status: 500,
+                response: { status: 500, data: 'server-error-body', headers: {} },
+            }),
             warnings: [`Could not read annotations for job ${jobId} (HTTP 500)`],
+        },
+        {
+            result: Object.assign(new Error('read ECONNRESET'), {
+                name: 'HttpError',
+                status: 500,
+            }),
+            warnings: [`Could not read annotations for job ${jobId} (HttpError)`],
         },
         {
             result: new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
@@ -835,7 +849,7 @@ test('aborts a pending annotation read at the time limit and still posts both re
                         'abort',
                         () => {
                             aborted = true
-                            reject(Object.assign(new Error('request aborted'), { status: 500, cause: signal.reason }))
+                            reject(Object.assign(new Error('request aborted'), { name: 'HttpError', status: 500, cause: signal.reason }))
                         },
                         { once: true }
                     )
