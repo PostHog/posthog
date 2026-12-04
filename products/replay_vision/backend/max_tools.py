@@ -18,8 +18,6 @@ from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.scopes.catalog import APIScopeObject
-from posthog.session_recordings.playlist_filters import convert_filters_to_recordings_query
-from posthog.session_recordings.queries.session_replay_events import SessionReplayEvents
 from posthog.sync import database_sync_to_async
 
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
@@ -80,6 +78,8 @@ from products.replay_vision.backend.search import (
     async_query_vector_for,
     search_observations,
 )
+from products.session_replay.backend.playlist_filters import convert_filters_to_recordings_query
+from products.session_replay.backend.queries.session_replay_events import SessionReplayEvents
 
 from ee.hogai.tool import MaxTool
 from ee.hogai.utils.untrusted import as_untrusted_data, neutralize_markup

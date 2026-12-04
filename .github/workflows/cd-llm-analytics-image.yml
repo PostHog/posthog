@@ -84,17 +84,17 @@ jobs:
 
             - name: Check out
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   fetch-depth: 2
 
             - name: Set up Depot CLI
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: depot/setup-action@v1.7.1
+              uses: depot/setup-action@v1.7.2
 
             - name: Configure AWS credentials
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: aws-actions/configure-aws-credentials@v6.1.0
+              uses: aws-actions/configure-aws-credentials@v6.3.0
               with:
                   role-to-assume: ${{ env.ECR_ROLE }}
                   aws-region: us-east-1
@@ -102,13 +102,13 @@ jobs:
             - name: Login to Amazon ECR
               id: aws-ecr
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: aws-actions/amazon-ecr-login@v2.1.2
+              uses: aws-actions/amazon-ecr-login@v2.2.0
 
             - name: Docker meta
               id: docker-meta
               continue-on-error: true
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: docker/metadata-action@v6.0.0
+              uses: docker/metadata-action@v6.2.0
               env:
                   DOCKER_METADATA_ANNOTATIONS_LEVELS: index
               with:
@@ -149,7 +149,7 @@ jobs:
             - name: Build and push container image
               id: build
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: depot/build-push-action@v1.17.0
+              uses: depot/build-push-action@v1.19.0
               with:
                   project: c1f2m5s6zd
                   file: ./Dockerfile.llm-analytics
@@ -184,7 +184,7 @@ jobs:
         steps:
             - name: Check out
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   ref: ${{ github.sha }}
                   # Ordered release tag generation counts first-parent commits to github.sha, so keep full history.
@@ -196,7 +196,7 @@ jobs:
 
             - name: Configure AWS credentials
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: aws-actions/configure-aws-credentials@v6.1.0
+              uses: aws-actions/configure-aws-credentials@v6.3.0
               with:
                   role-to-assume: ${{ secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_MASTER_PUBLISH_IAM_ROLE }}
                   aws-region: us-east-1
@@ -204,7 +204,7 @@ jobs:
             - name: Login to Amazon ECR
               id: aws-ecr
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: aws-actions/amazon-ecr-login@v2.1.2
+              uses: aws-actions/amazon-ecr-login@v2.2.0
 
             - name: Generate ordered release tag
               id: ordered-release

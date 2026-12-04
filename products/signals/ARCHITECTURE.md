@@ -386,7 +386,9 @@ The coordinator drops an over-limit config from the due list before the per-proj
 Every other run path (the `run` endpoint, a workflow step and its queued fires, a trial, a report check, an onboarding run) refuses with the `scout_spend_limit_reached` rejection from `run_gates.check_scout_spend_limit`.
 The limit is soft: it is read before a run starts and never during one, so a scout can go over by the cost of one run.
 It is not a pause, so the scout keeps `enabled` and `status`, and runs again when earlier spend leaves the window or the limit is raised or removed.
-The config API returns `spend_in_window_usd` and `spend_limit_reached`, and refuses a change to the limit from a scout's own sandbox token.
+The config API returns `spend_in_window_usd`, `spend_limit_reached`, and `spend_limit_resumes_at`, and refuses a change to the limit from a scout's own sandbox token.
+`spend_limit_resumes_at` is the earliest time the window spend drops below the limit if the scout spends nothing more: the creation time of the oldest runs that must leave the window, plus the window length. It is computed only for configs at their limit, so a list of scouts under their limits costs no extra query, and it is an estimate, because a run in progress can still add cost.
+The inbox shows the limit in the scout settings form, on the scout page, and in the scout list, and disables Run now at the limit.
 The `run` activity reads the limit again before paid work starts, because a planned run can start after a delay.
 On a scout with the lifecycle lock, a change to the limit needs the lock's owner-or-admin claim, because a low limit stops every run.
 The feature is behind the `scouts-spend-limit` flag, read per project: with the flag off the config API refuses to set a limit (clearing one still works), a stored limit is ignored on every run path, and the two read fields report no limit state.

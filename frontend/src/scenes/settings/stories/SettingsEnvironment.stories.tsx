@@ -54,6 +54,7 @@ const meta: Meta<StoryProps> = {
                     capture_url_limit: null,
                 },
                 '/api/projects/:id/heatmap_capture/pages/': { pages: [] },
+                '/api/projects/:id/feature_flag_replication_links/': [],
                 // The GitHub section fetches both on mount; unmocked, their error toasts land in the snapshot.
                 '/api/projects/:id/integrations/github/available_installations/': {
                     installations: [],

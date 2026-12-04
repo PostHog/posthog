@@ -19,9 +19,9 @@ const GHOST_LINES = [
 ]
 
 export function EvaluationChartEmptyState({ pausedRows }: { pausedRows: EvaluationResultApi[] }): JSX.Element {
-    const { evaluationUrl } = useValues(evaluationsOverviewLogic)
+    const { evaluationUrl, attentionFilter } = useValues(evaluationsOverviewLogic)
     // A single paused evaluation is the obvious one to resume. With several, the list below lets people choose.
-    const onlyPaused = pausedRows.length === 1 ? pausedRows[0] : null
+    const onlyPaused = !attentionFilter && pausedRows.length === 1 ? pausedRows[0] : null
     return (
         <div className="relative h-96 rounded border-2 border-dotted border-secondary overflow-hidden">
             <svg
@@ -46,37 +46,41 @@ export function EvaluationChartEmptyState({ pausedRows }: { pausedRows: Evaluati
                 <div className="flex flex-col items-center gap-3 text-center rounded-lg border bg-surface-primary px-6 py-6">
                     <div className="font-semibold text-base">No results in this range</div>
                     <div className="text-secondary max-w-md">
-                        {onlyPaused
-                            ? 'Turn your evaluation back on, or create a new one, to see results here.'
-                            : pausedRows.length > 1
-                              ? 'Turn an evaluation in the list below back on, or create a new one, to see results here.'
-                              : 'Create an evaluation to see results here.'}
+                        {attentionFilter
+                            ? 'The evaluations under this filter have no results in this range. The list below shows them.'
+                            : onlyPaused
+                              ? 'Turn your evaluation back on, or create a new one, to see results here.'
+                              : pausedRows.length > 1
+                                ? 'Turn an evaluation in the list below back on, or create a new one, to see results here.'
+                                : 'Create an evaluation to see results here.'}
                     </div>
-                    <div className="flex flex-wrap justify-center gap-2">
-                        {onlyPaused && (
-                            <LemonButton
-                                type="primary"
-                                icon={<IconPlay />}
-                                to={evaluationUrl(onlyPaused.id)}
-                                data-attr="evaluation-overview-empty-resume"
+                    {!attentionFilter && (
+                        <div className="flex flex-wrap justify-center gap-2">
+                            {onlyPaused && (
+                                <LemonButton
+                                    type="primary"
+                                    icon={<IconPlay />}
+                                    to={evaluationUrl(onlyPaused.id)}
+                                    data-attr="evaluation-overview-empty-resume"
+                                >
+                                    Turn it back on
+                                </LemonButton>
+                            )}
+                            <AccessControlAction
+                                resourceType={AccessControlResourceType.Evaluation}
+                                minAccessLevel={AccessControlLevel.Editor}
                             >
-                                Turn it back on
-                            </LemonButton>
-                        )}
-                        <AccessControlAction
-                            resourceType={AccessControlResourceType.Evaluation}
-                            minAccessLevel={AccessControlLevel.Editor}
-                        >
-                            <LemonButton
-                                type={onlyPaused ? 'secondary' : 'primary'}
-                                icon={<IconPlus />}
-                                to={urls.aiObservabilityEvaluationTemplates()}
-                                data-attr="evaluation-overview-empty-create"
-                            >
-                                Create an evaluation
-                            </LemonButton>
-                        </AccessControlAction>
-                    </div>
+                                <LemonButton
+                                    type={onlyPaused ? 'secondary' : 'primary'}
+                                    icon={<IconPlus />}
+                                    to={urls.aiObservabilityEvaluationTemplates()}
+                                    data-attr="evaluation-overview-empty-create"
+                                >
+                                    Create an evaluation
+                                </LemonButton>
+                            </AccessControlAction>
+                        </div>
+                    )}
                 </div>
             </div>
         </div>

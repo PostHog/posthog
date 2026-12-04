@@ -1368,6 +1368,31 @@ describe('PersonState.processEvent()', () => {
 
             expect(mergeSpy).toHaveBeenCalledWith(oldUserDistinctId, newUserDistinctId, teamId, timestamp)
         })
+
+        it.each([
+            ['attaches a new id', []],
+            ['names an id the person already has', ['alias-1']],
+        ])('an alias that %s keeps the properties on its event and on the next capture', async (_case, existingIds) => {
+            await seed(newUserDistinctId, {
+                extraDistinctIds: existingIds,
+                properties: { email: 'a@example.com' },
+                isIdentified: true,
+            })
+            const store = stores.openStore()
+            const process = async (event: string, properties: Properties): Promise<Properties> => {
+                const result = await personProcessor(
+                    { event, distinct_id: newUserDistinctId, properties },
+                    { store }
+                ).processEvent()
+                if (!isOkResult(result)) {
+                    throw new Error(`expected ${event} to be processed`)
+                }
+                return result.value.properties
+            }
+
+            expect(await process('$create_alias', { alias: 'alias-1' })).toMatchObject({ email: 'a@example.com' })
+            expect(await process('custom event', {})).toMatchObject({ email: 'a@example.com' })
+        })
     })
 
     describe('on $merge_dangerously events', () => {

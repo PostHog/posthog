@@ -36,7 +36,7 @@
 posthog/hogql
 posthog/hogql_queries
 posthog/query_scan
-posthog/session_recordings/queries
+products/session_replay/backend/queries
 posthog/clickhouse/test
 posthog/query_scan/test/test_stub_printing.py
 posthog/temporal/ai_observability/trace_summarization/tests/test_workflow.py
