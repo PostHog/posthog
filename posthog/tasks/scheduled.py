@@ -187,7 +187,11 @@ from products.visual_review.backend.facade.tasks import (
     sweep_visual_review_artifacts,
     sweep_visual_review_runs,
 )
-from products.warehouse_sources.backend.facade.tasks import sweep_stalled_schema_schedules, sweep_stopped_schema_syncs
+from products.warehouse_sources.backend.facade.tasks import (
+    sweep_stalled_schema_schedules,
+    sweep_stopped_schema_syncs,
+    sweep_unfinished_first_syncs,
+)
 from products.web_analytics.backend.tasks.heatmap_screenshot import (
     reap_stale_prewarm_heatmaps,
     report_stuck_heatmap_screenshots,
@@ -1421,6 +1425,14 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(hour="*", minute="40"),
         sweep_stalled_schema_schedules.s(),
         name="sweep stalled schema schedules",
+    )
+
+    # The sweep above skips a schema with no completed sync, so a first sync that restarts on every
+    # attempt and never finishes is reported by this one.
+    sender.add_periodic_task(
+        crontab(hour="*/6", minute="50"),
+        sweep_unfinished_first_syncs.s(),
+        name="sweep unfinished first syncs",
     )
 
     # Background net for tables created while nobody visits the warehouse status page. Each

@@ -59,6 +59,17 @@ STALLED_SCHEMA_SCHEDULES_GAUGE = Gauge(
 )
 
 
+# Same cap and reading as the stalled schedule sweep: a whole-fleet snapshot per tick, so only the
+# newest reading is correct.
+UNFINISHED_FIRST_SYNC_SWEEP_CAP = 2000
+
+UNFINISHED_FIRST_SYNCS_GAUGE = Gauge(
+    "warehouse_unfinished_first_syncs",
+    "Schemas with should_sync set that have no completed sync after several attempts over several days.",
+    multiprocess_mode="livemostrecent",
+)
+
+
 @shared_task(
     ignore_result=True,
     autoretry_for=(Exception,),
@@ -221,6 +232,44 @@ def sweep_stalled_schema_schedules() -> None:
         # log line, and the count above already says how wide it is.
         worst_teams=sorted(per_team.items(), key=lambda item: -item[1])[:STALLED_SCHEDULE_LOG_TEAMS],
         longest_stall_hours=round(max(schema.stalled_for for schema in stalled).total_seconds() / 3600, 1),
+    )
+
+
+@shared_task(ignore_result=True)
+@skip_team_scope_audit
+def sweep_unfinished_first_syncs() -> None:
+    """Report schemas whose first sync keeps restarting and never completes.
+
+    Each attempt fails or is cut short, so the failure digest and the stalled schedule sweep both
+    miss it, and the first signal is the customer writing in. This reports and changes nothing.
+    """
+    # Deferred, like the stalled schedule sweep, to keep the query path off Celery autodiscovery imports.
+    from products.warehouse_sources.backend.unfinished_first_syncs import find_unfinished_first_syncs  # noqa: PLC0415
+
+    unfinished = find_unfinished_first_syncs(limit=UNFINISHED_FIRST_SYNC_SWEEP_CAP + 1)
+    capped = len(unfinished) > UNFINISHED_FIRST_SYNC_SWEEP_CAP
+    if capped:
+        unfinished = unfinished[:UNFINISHED_FIRST_SYNC_SWEEP_CAP]
+
+    UNFINISHED_FIRST_SYNCS_GAUGE.set(len(unfinished))
+
+    if not unfinished:
+        return
+
+    per_team: dict[int, int] = defaultdict(int)
+    per_source_type: dict[str, int] = defaultdict(int)
+    for schema in unfinished:
+        per_team[schema.team_id] += 1
+        per_source_type[schema.source_type] += 1
+
+    logger.warning(
+        "sweep_unfinished_first_syncs_found",
+        total=len(unfinished),
+        capped=capped,
+        team_count=len(per_team),
+        worst_teams=sorted(per_team.items(), key=lambda item: -item[1])[:STALLED_SCHEDULE_LOG_TEAMS],
+        source_types=sorted(per_source_type.items(), key=lambda item: -item[1]),
+        oldest_age_days=round(max(schema.age for schema in unfinished).total_seconds() / 86400, 1),
     )
 
 
