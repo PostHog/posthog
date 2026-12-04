@@ -32845,6 +32845,11 @@ export namespace Schemas {
       url: string;
       /** Whether the requesting user can unlink this thread: it was linked from an existing Slack thread, and they linked it or are an organization admin. */
       can_unlink: boolean;
+      /**
+         * When an existing Slack thread was linked to this discussion. Null when the discussion was sent to Slack from PostHog. The root comment's created_at is the Slack thread's start, not this.
+         * @nullable
+         */
+      linked_at: string | null;
     }
 
     export interface Comment {
@@ -49097,7 +49102,10 @@ export namespace Schemas {
      * Which issues and exceptions the alert announces, in the shape error tracking's destinations use.
      */
     export interface ErrorTrackingPlatformAlertFilters {
-      /** Property filters on the exception event. Every filter must match. */
+      /**
+         * Property filters on the exception event. Every filter must match. At most 20 filters.
+         * @maxItems 20
+         */
       properties?: ErrorTrackingPlatformAlertFiltersPropertiesItem[];
     }
 

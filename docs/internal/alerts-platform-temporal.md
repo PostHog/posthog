@@ -72,6 +72,16 @@ The editor overview lists the alert's saved and pending destinations. **Add dest
 **Triggers** opens the trigger switches, and **Filters** opens the issue and exception filters. Configure cooldown under **Advanced options** next to the save controls.
 Issue filters read the change snapshot, and exception filters read the triggering event. All configured filters must match.
 Issue description and fingerprint filters are unsupported and are not offered in the picker.
+
+The `error-tracking-platform-alerts-*` MCP tools manage platform-backed alert configurations and their direct destinations.
+These tools retain call metrics but omit argument, result, and span payload capture, including calls routed through exec.
+Native Error tracking source configurations allow at most 20 property filters and 32 KiB of compact UTF-8 JSON.
+The platform validates these limits on create and source-config updates, and the evaluator validates stored configurations before compiling their filters. Legacy HogFunction filters are unchanged.
+They use the same `platform-alerts-source-error-tracking` flag and require both alert and Error tracking API scopes.
+The Error tracking flag alone opens this source's configuration and destination APIs; the global platform or warehouse flag is not required.
+Create the configuration first, then attach Slack, Microsoft Teams, Discord, or an HTTPS webhook. Creating a configuration alone sends no notification.
+These tools keep per-issue grouping and support issue-created, reopened, and assigned triggers. They do not expose spiking, resolution, email, in-app, or incident-manager destinations.
+Legacy `error-tracking-alerts-*` tools continue to manage HogFunction notifications separately.
 Source registration and configuration APIs alone do not evaluate alerts.
 An enabled configuration without its evaluation binding stays due and contributes to the overdue inventory.
 
