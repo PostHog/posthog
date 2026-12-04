@@ -744,6 +744,14 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
                 False,
             ),
             (
+                "new url with the headers masked entry by entry",
+                {
+                    "url": {"value": "https://other.example.com"},
+                    "secret_headers": {"value": {"Authorization": "********"}},
+                },
+                False,
+            ),
+            (
                 "new url with the headers entered again",
                 {"url": {"value": "https://other.example.com"}, "secret_headers": {"value": {"Authorization": "new"}}},
                 True,
@@ -798,25 +806,41 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
         self.assertEqual(response.json()["attr"], "configuration__inputs")
 
-    def test_generic_api_keeps_a_pagerduty_alert_destinations_custom_details_editable(self):
+    @parameterized.expand(
+        [
+            ("new custom details", {}, {"custom_details": {"value": {"team": "{project.name}"}}}, True),
+            # The region picks the host inside an `if`, not in the URL expression itself
+            ("new region", {}, {"region": {"value": "eu"}}, False),
+            (
+                "new code sending elsewhere",
+                {"hog": template_pagerduty.code.replace("events.pagerduty.com", "other.example.com")},
+                {},
+                False,
+            ),
+        ]
+    )
+    def test_generic_api_keeps_a_pagerduty_alert_destinations_routing_key_with_its_host(
+        self, _name, changes, inputs, accepted
+    ):
         pagerduty = self._create_alert_destination_from(
             template_pagerduty,
-            inputs={"summary": {"value": "Alert fired"}, "source": {"value": "PostHog"}},
+            inputs={"summary": {"value": "Alert fired"}, "source": {"value": "PostHog"}, "region": {"value": "us"}},
             encrypted_inputs={"routing_key": {"value": "stored-routing-key"}},
         )
 
         response = self.client.patch(
             f"/api/projects/{self.team.id}/hog_functions/{pagerduty.id}/",
-            data={
-                "inputs": {
-                    **(pagerduty.inputs or {}),
-                    "custom_details": {"value": {"team": "{project.name}"}},
-                    "routing_key": {"secret": True},
-                }
-            },
+            data={**changes, "inputs": {**(pagerduty.inputs or {}), **inputs, "routing_key": {"secret": True}}},
         )
 
-        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        pagerduty.refresh_from_db()
+        if accepted:
+            self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        else:
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+            self.assertEqual(response.json()["attr"], "inputs")
+            self.assertEqual(pagerduty.hog, template_pagerduty.code)
+            self.assertEqual((pagerduty.inputs or {})["region"]["value"], "us")
 
     def test_generic_api_cannot_turn_a_destination_into_a_managed_alert_destination(self):
         destination = self._create_internal_destination(

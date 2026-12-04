@@ -89,6 +89,7 @@ from products.cdp.backend.services.icons import CDPIconsService
 from products.cdp.backend.site_functions import get_transpiled_function
 from products.cdp.backend.validation import (
     DUPLICATE_INPUT_KEYS_ERROR,
+    MASKED_SECRET_VALUE,
     HogFunctionFiltersSerializer,
     InputsSchemaSerializer,
     InputsSerializer,
@@ -705,8 +706,12 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
         must then be entered again or cleared. The alert API builds these destinations and never edits them."""
         if not isinstance(instance, HogFunction) or _managed_alert_markers(instance.filters) is None:
             return
+        hog = attrs.get("hog", instance.hog) or ""
+        # Oversized code is refused further down, and parsing it here first would waste the work.
+        if len(hog.encode("utf-8")) > MAX_HOG_CODE_SIZE_BYTES:
+            return
         inputs = attrs.get("inputs") or {}
-        url_keys = fetch_url_input_keys(attrs.get("hog", instance.hog))
+        url_keys = fetch_url_input_keys(hog)
         # A templated URL input can read any other input, so any change could move the address.
         if url_keys is not None and any("{" in json.dumps((inputs.get(key) or {}).get("value")) for key in url_keys):
             url_keys = None
@@ -721,9 +726,19 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             if isinstance(item, dict) and item.get("value") != stored_values.get(key)
         }
         address_changed = changed if url_keys is None else changed & url_keys
-        if not address_changed:
+        # New code can send to any address, whatever the inputs hold.
+        code_changed = "hog" in attrs and hog.strip() != (instance.hog or "").strip()
+        if not address_changed and not code_changed:
             return
-        entered = explicit_secret_input_keys(getattr(self, "initial_data", {}).get("inputs"))
+        raw_inputs = getattr(self, "initial_data", {}).get("inputs") or {}
+        # A dictionary secret sent back with masked entries gets those entries restored, so it isn't re-entered.
+        entered = {
+            key
+            for key in explicit_secret_input_keys(raw_inputs)
+            if not (
+                isinstance(raw_inputs[key]["value"], dict) and MASKED_SECRET_VALUE in raw_inputs[key]["value"].values()
+            )
+        }
         secret_keys = {
             str(schema["key"])
             for schema in attrs.get("inputs_schema") or []
@@ -732,7 +747,7 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
         carried = sorted(
             key
             for key in secret_keys & (instance.encrypted_inputs or {}).keys()
-            if key in inputs and key not in entered and key not in address_changed
+            if key in inputs and key not in entered
         )
         if carried:
             raise serializers.ValidationError(

@@ -980,8 +980,9 @@ def _url_inputs_of(program: ast.AST) -> frozenset[str]:
 
 class _RequestCodeVisitor(TraversingVisitor):
     """Collects the first argument of each `fetch` call and every value each variable name is given, ignoring
-    scope, so a name stands for the union of all the values that any variable of that name can hold. Raises
-    `_Untraceable` when a request target cannot be found this way: a `fetch` inside a function or lambda, where
+    scope, so a name stands for the union of all the values that any variable of that name can hold. A value given
+    or a `fetch` made under a condition also counts the condition, since `if (inputs.region == 'eu')` can pick the
+    host as surely as the URL itself. Raises `_Untraceable` when a request target cannot be found this way: a `fetch` inside a function or lambda, where
     the URL can come from a parameter, or `fetch` passed around as a value."""
 
     def __init__(self) -> None:
@@ -990,9 +991,31 @@ class _RequestCodeVisitor(TraversingVisitor):
         self.values: dict[str, list[ast.Expr]] = {}
         self.functions: set[str] = set()
         self._function_depth = 0
+        self._conditions: list[ast.Expr] = []
 
     def _assign(self, name: str, value: ast.Expr) -> None:
-        self.values.setdefault(name, []).append(value)
+        self.values.setdefault(name, []).extend([value, *self._conditions])
+
+    def _visit_under(self, condition: ast.Expr | None, *bodies: ast.AST | None) -> None:
+        self.visit(condition)
+        if condition is not None:
+            self._conditions.append(condition)
+        try:
+            for body in bodies:
+                self.visit(body)
+        finally:
+            if condition is not None:
+                self._conditions.pop()
+
+    def visit_if_statement(self, node: ast.IfStatement) -> None:
+        self._visit_under(node.expr, node.then, node.else_)
+
+    def visit_while_statement(self, node: ast.WhileStatement) -> None:
+        self._visit_under(node.expr, node.body)
+
+    def visit_for_statement(self, node: ast.ForStatement) -> None:
+        self.visit(node.initializer)
+        self._visit_under(node.condition, node.increment, node.body)
 
     def visit_function(self, node: ast.Function) -> None:
         self.functions.add(node.name)
@@ -1035,7 +1058,7 @@ class _RequestCodeVisitor(TraversingVisitor):
         if self._function_depth:
             raise _Untraceable
         if node.args:
-            self.fetch_urls.append(node.args[0])
+            self.fetch_urls.extend([node.args[0], *self._conditions])
 
     def visit_field(self, node: ast.Field) -> None:
         super().visit_field(node)
