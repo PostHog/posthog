@@ -1083,8 +1083,10 @@ export function buildSurveyResponsesExportQuery(
             ...propertyReads,
             {
                 alias: 'respondent_email',
+                // JSONExtract with a String type, because HogQL rewrites JSONExtractString on the joined persons table
+                // into a property read, which keeps JSON escapes in the value instead of decoding them.
                 expression:
-                    "coalesce(nullIf(JSONExtractString(person.properties, '$email'), ''), nullIf(JSONExtractString(person.properties, 'email'), ''), '')",
+                    "coalesce(nullIf(JSONExtract(person.properties, '$email', 'String'), ''), nullIf(JSONExtract(person.properties, 'email', 'String'), ''), '')",
             },
         ],
     })

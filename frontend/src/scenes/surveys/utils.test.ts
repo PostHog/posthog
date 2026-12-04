@@ -108,7 +108,7 @@ describe('survey utils', () => {
         expect(sql).toContain("HAVING uuid NOT IN ('archived-response')")
         expect(sql).not.toMatch(/AS response\b|AS actions\b|AS answer_\d|LIMIT 100/)
         expect(sql).toContain(
-            "coalesce(nullIf(JSONExtractString(person.properties, '$email'), ''), nullIf(JSONExtractString(person.properties, 'email'), ''), '') AS respondent_email"
+            "coalesce(nullIf(JSONExtract(person.properties, '$email', 'String'), ''), nullIf(JSONExtract(person.properties, 'email', 'String'), ''), '') AS respondent_email"
         )
         expect(sql).toContain('respondent_email AS Email')
         expect(sql).not.toMatch(/person_properties|event_properties/)
@@ -1343,9 +1343,22 @@ describe('survey utils', () => {
 
             const query = build(survey, buildFilters(survey))
 
-            expect(query).not.toMatch(
-                /\b(argMax|any|groupArray)\w*\((event_properties|person_properties|(person\.)?properties)(?![\w.[])/
-            )
+            const aggregateCalls = Array.from(query.matchAll(/\b(?:argMax|any|groupArray)\w*\(/g), (match) => {
+                let depth = 1
+                let end = match.index + match[0].length
+                while (depth > 0 && end < query.length) {
+                    depth += query[end] === '(' ? 1 : query[end] === ')' ? -1 : 0
+                    end++
+                }
+                return query.slice(match.index, end)
+            })
+            expect(
+                aggregateCalls.filter((call) =>
+                    /(?<![\w.`$])(event_properties|person_properties|(person\.)?properties)(?![\w.[`]|\s*,\s*')/.test(
+                        call
+                    )
+                )
+            ).toEqual([])
         })
 
         it('counts respondents with an email from the email alone, not the whole person properties', () => {
