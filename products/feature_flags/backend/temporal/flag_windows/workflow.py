@@ -30,6 +30,9 @@ _RETRY = RetryPolicy(maximum_attempts=2)
 # runs again on the next run, so a retry would only repeat the queries.
 _SCORE_TIMEOUT = SCORE_BUDGET + timedelta(seconds=SCORE_LIMITS.timeout_seconds) + timedelta(minutes=5)
 _SCORE_RETRY = RetryPolicy(maximum_attempts=1)
+# A worker that stops mid-score fails the activity after this, instead of after the whole timeout, so the later teams
+# don't wait for it.
+_SCORE_HEARTBEAT = timedelta(minutes=2)
 
 
 @workflow.defn(name=TICK_FLAG_WINDOWS_WORKFLOW)
@@ -67,6 +70,7 @@ class ScoreFlagWindowsWorkflow:
                     score_team_flag_windows_activity,
                     TickTeamFlagWindowsInputs(team_id=team_id),
                     start_to_close_timeout=_SCORE_TIMEOUT,
+                    heartbeat_timeout=_SCORE_HEARTBEAT,
                     retry_policy=_SCORE_RETRY,
                 )
             except ActivityError:
