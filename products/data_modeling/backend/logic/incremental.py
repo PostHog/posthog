@@ -17,7 +17,7 @@ import json
 import hashlib
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, cast
 
 from django.db import transaction
 
@@ -28,11 +28,17 @@ from products.data_modeling.backend.facade.contracts import (
     DEFAULT_LOOKBACK_SECONDS,
     IncrementalConfig,
     IncrementalState,
+    IncrementalStateOwner,
 )
+
+if TYPE_CHECKING:
+    from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
 
 # Guards against a config that would make every run re-read most of history. Any larger window
 # is better served by a full refresh, which at least produces a table with no stale rows.
 MAX_LOOKBACK_SECONDS = 60 * 60 * 24 * 30
+
+FIRST_BUILD_STATE_KEYS = ("first_build_in_progress", "backfill_until", "backfill_span", "window_span")
 
 # The incremental_state key under which the managed warehouse's Trino shadow keeps its own progress.
 TRINO_INCREMENTAL_SCOPE = "trino"
@@ -76,7 +82,16 @@ def _scoped(state: Any, scope: Optional[str]) -> Any:
     return state.get(scope)
 
 
-def get_incremental_state(saved_query, *, scope: Optional[str] = None) -> IncrementalState:
+def _model_of(saved_query: IncrementalStateOwner) -> "type[DataWarehouseSavedQuery]":
+    return cast("type[DataWarehouseSavedQuery]", type(saved_query))
+
+
+def _integer_or_none(raw: Any) -> Optional[int]:
+    """A saved window size or bound that is not an integer reads as unset, like a malformed config."""
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) else None
+
+
+def get_incremental_state(saved_query: IncrementalStateOwner, *, scope: Optional[str] = None) -> IncrementalState:
     raw = _scoped(saved_query.incremental_state, scope)
     if not isinstance(raw, dict):
         return IncrementalState()
@@ -88,6 +103,11 @@ def get_incremental_state(saved_query, *, scope: Optional[str] = None) -> Increm
         last_run_mode=raw.get("last_run_mode"),
         has_incremental_history=raw.get("has_incremental_history") is True,
         table_uri=raw.get("table_uri"),
+        first_build_in_progress=raw.get("first_build_in_progress") is True,
+        backfill_until=_integer_or_none(raw.get("backfill_until")),
+        backfill_span=_integer_or_none(raw.get("backfill_span")),
+        window_span=_integer_or_none(raw.get("window_span")),
+        progress_job_id=raw.get("progress_job_id"),
     )
 
 
@@ -180,25 +200,30 @@ def window_start(state: IncrementalState, config: IncrementalConfig) -> Any:
 
 
 def set_incremental_state(
-    saved_query,
+    saved_query: IncrementalStateOwner,
     *,
     watermark: Any,
     fingerprint: Optional[str],
     mode: str,
     scope: Optional[str] = None,
     table_uri: Optional[str] = None,
+    progress_job_id: Optional[str] = None,
 ) -> None:
     """Row-locked read-modify-write of the state blob.
+
+    ``progress_job_id`` is recorded only when the watermark moves past the stored one.
 
     Locked and re-read because the API can be writing ``incremental_config`` on the same row while
     a materialization is running; ``update_fields`` then keeps this write off every other column.
     """
-    model = type(saved_query)
+    model = _model_of(saved_query)
     watermark = _clamp_temporal_watermark(watermark)
     with transaction.atomic():
         locked = model.objects.select_for_update().get(pk=saved_query.pk)
         state = dict(locked.incremental_state or {})
         target = _writable_scope(state, scope)
+        stored = deserialize_watermark(target.get("watermark"), target.get("watermark_type"))
+        moved_forward = _moves_forward(stored, watermark)
         target["last_run_mode"] = mode
         if mode == "full_refresh":
             target["last_full_refresh_at"] = _isoformat(watermark_now())
@@ -208,9 +233,24 @@ def set_incremental_state(
         target["definition_fingerprint"] = fingerprint
         if table_uri is not None:
             target["table_uri"] = table_uri
+        if progress_job_id is not None and moved_forward:
+            target["progress_job_id"] = progress_job_id
         locked.incremental_state = state
         locked.save(update_fields=["incremental_state"])
     saved_query.incremental_state = state
+
+
+def _moves_forward(stored: Any, new: Any) -> bool:
+    """Whether ``new`` is past the watermark already stored. A job that only re-reads rows below it,
+    as a lookback does, has made no progress."""
+    if new is None:
+        return False
+    if stored is None:
+        return True
+    try:
+        return bool(new > stored)
+    except TypeError:
+        return False
 
 
 def _clamp_temporal_watermark(watermark: Any) -> Any:
@@ -250,10 +290,10 @@ def carry_definition_fingerprint(saved_query, previous_query: dict | None) -> No
     saved_query.incremental_state = carried
 
 
-def clear_incremental_state(saved_query, *, scope: Optional[str] = None) -> None:
+def clear_incremental_state(saved_query: IncrementalStateOwner, *, scope: Optional[str] = None) -> None:
     """Drop the watermark so the next run rebuilds from scratch. Used by a definition change, by
     an explicit full refresh, and by any engine failure we do not want to retry incrementally."""
-    model = type(saved_query)
+    model = _model_of(saved_query)
     with transaction.atomic():
         locked = model.objects.select_for_update().get(pk=saved_query.pk)
         state = dict(locked.incremental_state or {})
@@ -261,6 +301,77 @@ def clear_incremental_state(saved_query, *, scope: Optional[str] = None) -> None
         target.pop("watermark", None)
         target.pop("watermark_type", None)
         target.pop("definition_fingerprint", None)
+        target.pop("progress_job_id", None)
+        for key in FIRST_BUILD_STATE_KEYS:
+            target.pop(key, None)
+        locked.incremental_state = state
+        locked.save(update_fields=["incremental_state"])
+    saved_query.incremental_state = state
+
+
+def start_first_build(
+    saved_query: "DataWarehouseSavedQuery",
+    *,
+    backfill_until: Optional[int] = None,
+    backfill_span: Optional[int] = None,
+    window_span: Optional[int] = None,
+) -> None:
+    """Both backfill fields are always written, so a temporal build clears a range an earlier
+    integer build left behind. ``window_span`` carries over a size an earlier attempt halved to."""
+
+    def mark(state: dict[str, Any]) -> None:
+        state["first_build_in_progress"] = True
+        state["backfill_until"] = backfill_until
+        state["backfill_span"] = backfill_span
+        if window_span is not None:
+            state["window_span"] = window_span
+
+    _mutate_state(saved_query, mark)
+
+
+def save_window_span(saved_query: "DataWarehouseSavedQuery", window_span: int) -> None:
+    _mutate_state(saved_query, lambda state: state.__setitem__("window_span", window_span))
+
+
+def clear_window_span(saved_query: "DataWarehouseSavedQuery") -> None:
+    _mutate_state(saved_query, lambda state: state.pop("window_span", None))
+
+
+def finish_windows(saved_query: "DataWarehouseSavedQuery") -> None:
+    """The windows are all written, so nothing is left to resume. A failure after this point, such as
+    publishing the table, is not a failure partway through a build."""
+
+    def unmark(state: dict[str, Any]) -> None:
+        state.pop("window_span", None)
+        state.pop("progress_job_id", None)
+
+    _mutate_state(saved_query, unmark)
+
+
+def finish_first_build(saved_query: "DataWarehouseSavedQuery") -> None:
+    def unmark(state: dict[str, Any]) -> None:
+        for key in FIRST_BUILD_STATE_KEYS:
+            state.pop(key, None)
+
+    _mutate_state(saved_query, unmark)
+
+
+def forget_progress_by(saved_query: "DataWarehouseSavedQuery", job_id: str) -> None:
+    """Stop crediting ``job_id`` with moving the build forward, if it is still the job credited."""
+
+    def forget(state: dict[str, Any]) -> None:
+        if state.get("progress_job_id") == job_id:
+            state.pop("progress_job_id")
+
+    _mutate_state(saved_query, forget)
+
+
+def _mutate_state(saved_query: "DataWarehouseSavedQuery", mutate: Callable[[dict[str, Any]], None]) -> None:
+    model = type(saved_query)
+    with transaction.atomic():
+        locked = model.objects.select_for_update().get(pk=saved_query.pk)
+        state = dict(locked.incremental_state or {})
+        mutate(state)
         locked.incremental_state = state
         locked.save(update_fields=["incremental_state"])
     saved_query.incremental_state = state

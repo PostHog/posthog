@@ -215,4 +215,52 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "location": "Details of the location.",
         },
     },
+    "blocklists": {
+        "description": "Blocklist entries: orders, customer emails, product variants and product tags that are not eligible for return.",
+        "docs_url": "https://docs.loopreturns.com/api-reference/latest/blocklist/list-blocklist-items",
+        "columns": {
+            "id": "Unique identifier for the blocklist entry.",
+            "type": "What the entry blocks: order (an order number), email (a customer email), product (a variant ID) or product_tag (every product with that tag).",
+            "value": "The blocked value. Items bought with this value are not eligible for return.",
+            "secondary_value": "An additional blocked value for this entry.",
+            "created_at": "When the entry was created.",
+        },
+    },
+    "allowlists": {
+        "description": "Allowlist entries: values whose returns override any other return ineligibility.",
+        "docs_url": "https://docs.loopreturns.com/api-reference/latest/allowlist/list-allowlist-items",
+        "columns": {
+            "id": "Unique identifier for the allowlist entry.",
+            "type": "What the entry allows: order (an order number) or email (a customer email).",
+            "value": "The allowed value. Returns made with this value override any other return ineligibility.",
+            "created_at": "When the entry was created.",
+        },
+    },
+    "label_requests": {
+        "description": "Requests from Loop for a return shipping label, with their parcel, products, addresses and reported errors.",
+        "docs_url": "https://docs.loopreturns.com/api-reference/latest/label-requests/list-label-requests",
+        "columns": {
+            "id": "Unique identifier for the label request, created by Loop.",
+            "addresses": "Origin and destination addresses of the parcel.",
+            "parcel": "Height, length and width of the parcel in inches, and its weight in grams.",
+            "products": "Products in the parcel, with name, SKU, price, country of origin and HS code.",
+            "errors": "Append-only history of label generation errors reported for the request.",
+            "return_id": "Identifier of the return the label is for.",
+            "shop_id": "Identifier of the merchant's shop.",
+            "status": "Status of the label request: issued, cancelled or fulfilled.",
+            "created_at": "When the label request was created.",
+        },
+    },
+    "happy_returns_shipments": {
+        "description": "Shipments of returns dropped off in the Happy Returns network.",
+        "docs_url": "https://docs.loopreturns.com/api-reference/latest/happy-returns-shipment/get-shipments",
+        "columns": {
+            "loop_shipment_id": "Unique identifier for the shipment, assigned by Loop.",
+            "happy_returns_shipment_id": "Unique identifier for the shipment, assigned by Happy Returns.",
+            "line_item_count": "Number of line items in the shipment.",
+            "return_count": "Number of Loop returns in the shipment.",
+            "created_at": "When the shipment was created.",
+            "updated_at": "When the shipment was last updated.",
+        },
+    },
 }
