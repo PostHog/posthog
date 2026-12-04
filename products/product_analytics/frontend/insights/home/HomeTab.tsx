@@ -4,11 +4,14 @@ import type { ReactNode } from 'react'
 
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { newDashboardLogic } from 'scenes/dashboard/newDashboardLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { HomeTabDashboard, HomeTabPage } from './HomeTabDashboard'
+import { homeTabDashboardV2Enabled } from './homeTabDashboardV2'
 import { HomeTabDefault } from './HomeTabDefault'
+import { HomeTabDefaultV2 } from './HomeTabDefaultV2'
 
 export function HomeTab({
     dashboardActions,
@@ -20,6 +23,7 @@ export function HomeTab({
 }): JSX.Element {
     const { currentTeam, currentTeamLoading } = useValues(teamLogic)
     const { isLoading: dashboardCreationLoading } = useValues(newDashboardLogic)
+    const { featureFlags } = useValues(featureFlagLogic)
 
     useOnMountEffect(() => {
         posthog.capture('product analytics home viewed')
@@ -62,6 +66,8 @@ export function HomeTab({
                         <div className="font-semibold">Creating your dashboard…</div>
                         <LemonSkeleton.Row repeat={3} />
                     </div>
+                ) : homeTabDashboardV2Enabled(featureFlags) ? (
+                    <HomeTabDefaultV2 dashboardActions={dashboardActions} />
                 ) : (
                     <HomeTabDefault dashboardActions={dashboardActions} />
                 )}

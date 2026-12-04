@@ -1,0 +1,132 @@
+import { FEATURE_FLAGS } from 'lib/constants'
+
+import type { DashboardDocument, TilePlace } from 'products/dashboards_v2/frontend/dashboard/document/dashboardTypes'
+
+import { HOME_TAB_DEFAULT_DATE_RANGE, type HomeTabMetricKey } from './homeTabDefaultLogic'
+import {
+    type HomeTabChartOption,
+    getHomeTabAudienceOptions,
+    getHomeTabBreakdownOptions,
+    getHomeTabChartOptions,
+    getHomeTabStatQueries,
+} from './homeTabDefaultTiles'
+
+type Tile = Extract<DashboardDocument['tabs'][number], { tiles: unknown }>['tiles'][number]
+
+const STAT_ROWS = 8
+const CHART_ROWS = 14
+
+const STAT_FORMATS: Partial<Record<HomeTabMetricKey, 'duration'>> = {
+    session_duration: 'duration',
+}
+
+function chartTile(option: HomeTabChartOption, place: TilePlace, vizType: string): Tile {
+    return {
+        id: option.key,
+        place,
+        panel: {
+            type: 'chart',
+            title: option.title,
+            description: option.description,
+            config: { query: { language: 'query', query: option.query.source }, viz: { type: vizType } },
+        },
+    }
+}
+
+function byKey(options: HomeTabChartOption[], key: string): HomeTabChartOption {
+    const option = options.find((candidate) => candidate.key === key)
+    if (!option) {
+        throw new Error(`Home chart ${key} does not exist`)
+    }
+    return option
+}
+
+export function getHomeTabDashboardV2(): DashboardDocument {
+    const dateRange = HOME_TAB_DEFAULT_DATE_RANGE
+    const charts = getHomeTabChartOptions(dateRange, false)
+    const breakdowns = getHomeTabBreakdownOptions(dateRange)
+    const audience = getHomeTabAudienceOptions(dateRange)
+
+    // Average DAU sits beside the Daily active users chart, so the other four stats fill the top row.
+    const allStats = getHomeTabStatQueries(dateRange, false)
+    const stats = allStats.filter(({ key }) => key !== 'daily_active_users')
+    const averageDau = allStats.find(({ key }) => key === 'daily_active_users')
+    const statTile = (stat: (typeof allStats)[number], place: TilePlace): Tile => {
+        const format = STAT_FORMATS[stat.key]
+        return {
+            id: `stat-${stat.key}`,
+            place,
+            panel: {
+                type: 'chart',
+                title: stat.title,
+                config: {
+                    query: { language: 'query', query: stat.query },
+                    viz: { type: 'big-number', ...(format ? { options: { format } } : {}) },
+                },
+            },
+        }
+    }
+    const statWidth = 24 / stats.length
+    const statTiles = stats.map((stat, index) =>
+        statTile(stat, { x: index * statWidth, y: 0, w: statWidth, h: STAT_ROWS })
+    )
+
+    const dauRow = STAT_ROWS
+    const pagesRow = dauRow + CHART_ROWS
+    const eventsRow = pagesRow + CHART_ROWS
+    const audienceRow = eventsRow + CHART_ROWS
+    const h = CHART_ROWS
+    const dauWidth = averageDau ? 18 : 24
+
+    return {
+        version: 2,
+        title: 'Product analytics overview',
+        showFilterBar: true,
+        filters: [
+            { id: 'time', type: 'time', label: 'Time range', config: { default: { from: 'now-7d', to: 'now' } } },
+        ],
+        tabs: [
+            {
+                id: 'overview',
+                title: 'Overview',
+                tiles: [
+                    ...statTiles,
+                    chartTile(byKey(charts, 'daily_active_users'), { x: 0, y: dauRow, w: dauWidth, h }, 'line'),
+                    ...(averageDau
+                        ? [
+                              {
+                                  id: `stat-${averageDau.key}`,
+                                  place: { x: dauWidth, y: dauRow, w: 24 - dauWidth, h },
+                                  panel: {
+                                      type: 'chart',
+                                      title: averageDau.title,
+                                      description: averageDau.description,
+                                      config: {
+                                          query: { language: 'query', query: averageDau.query },
+                                          viz: { type: 'metric', options: { summary: 'average' } },
+                                      },
+                                  },
+                              } satisfies Tile,
+                          ]
+                        : []),
+                    chartTile(byKey(breakdowns, 'top_pages'), { x: 0, y: pagesRow, w: 12, h }, 'bar-list'),
+                    chartTile(byKey(breakdowns, 'top_screens'), { x: 12, y: pagesRow, w: 12, h }, 'bar-list'),
+                    chartTile(byKey(breakdowns, 'top_events'), { x: 0, y: eventsRow, w: 12, h }, 'bar-list'),
+                    chartTile(byKey(charts, 'retention'), { x: 12, y: eventsRow, w: 12, h }, 'retention-grid'),
+                    // Dashboards v2 has no world map, so countries show as a ranked list.
+                    chartTile(byKey(audience, 'users_by_country'), { x: 0, y: audienceRow, w: 16, h }, 'bar-list'),
+                    chartTile(byKey(audience, 'sessions_by_device'), { x: 16, y: audienceRow, w: 8, h }, 'pie'),
+                ],
+            },
+        ],
+    }
+}
+
+// The v2 query endpoint also checks `dashboard-v2` and `dashboard-v2-users`, so Home needs all three or every tile errors.
+export function homeTabDashboardV2Enabled(featureFlags: Record<string, unknown>): boolean {
+    return Boolean(
+        featureFlags[FEATURE_FLAGS.PRODUCT_ANALYTICS_HOME_TAB_DASHBOARD_V2] &&
+        featureFlags[FEATURE_FLAGS.DASHBOARD_V2] &&
+        featureFlags[FEATURE_FLAGS.DASHBOARD_V2_USERS]
+    )
+}
