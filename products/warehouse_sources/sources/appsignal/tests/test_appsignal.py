@@ -874,6 +874,22 @@ class TestKubernetesRows:
                 ],
                 [("default", "web-1"), ("jobs", "web-1")],
             ),
+            (
+                "kubernetes_pod_overviews",
+                "/kubernetes/pods/overview",
+                [
+                    {
+                        "pod_namespace": "default",
+                        "pod_name": "web-1",
+                        "pod_uuid": "00000000-0000-4000-8000-000000000001",
+                        "labels": {"app": "web"},
+                        "owner_references": [{"name": "web-abc", "kind": "ReplicaSet", "namespace": "default"}],
+                        "timestamp": "2026-01-01T00:42:00Z",
+                    },
+                    {"pod_namespace": "default", "pod_name": "", "timestamp": "2026-01-01T00:42:00Z"},
+                ],
+                [("default", "web-1")],
+            ),
         ],
     )
     @mock.patch(f"{MODULE}.AGGREGATE_INITIAL_LOOKBACK_SECONDS", 3600)

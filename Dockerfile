@@ -245,6 +245,7 @@ COPY manage.py manage.py
 COPY common/esbuilder common/esbuilder
 COPY common/hogvm common/hogvm/
 COPY common/migration_utils common/migration_utils/
+COPY common/log-scrubbing/credentials.txt common/log-scrubbing/
 COPY posthog posthog/
 COPY products/ products/
 COPY ee ee/
@@ -400,6 +401,7 @@ COPY --chown=posthog:posthog posthog posthog/
 COPY --chown=posthog:posthog ee ee/
 COPY --chown=posthog:posthog common/hogvm common/hogvm/
 COPY --chown=posthog:posthog common/migration_utils common/migration_utils/
+COPY --chown=posthog:posthog common/log-scrubbing/credentials.txt common/log-scrubbing/
 COPY --chown=posthog:posthog products products/
 COPY --from=posthog-build --chown=posthog:posthog /code/products/wizard/tool-catalog.json /code/products/wizard/tool-catalog.json
 # Stamphog ships the review engine + owners resolver from this checkout into its sandbox at

@@ -1,6 +1,6 @@
 # PostHog MCP
 
-The official MCP server for PostHog. PostHog makes your product self-driving — it reads your data and ships changes with you, never without you — and this server gives MCP clients (Claude, Cursor, VS Code, Zed, and more) that full surface: analytics and SQL, dashboards, experiments, feature flags, surveys, session replay, error tracking, and more.
+The official MCP server for PostHog. PostHog makes your product self-driving — it reads your data and ships changes with you, never without you — and this server gives MCP clients (Claude, Grok Build, VS Code, Zed, and more) that full surface: analytics and SQL, dashboards, experiments, feature flags, surveys, session replay, error tracking, and more.
 
 Documentation: https://posthog.com/docs/model-context-protocol
 
@@ -340,6 +340,7 @@ The bundle holds every skill in the release, including the skills written for Po
 With the `mcp-served-skills-list` flag on, `learn` serves only the product skills named in `src/generated/served-skills.json` and the context-mill skills whose own header says `metadata.audience: customer`.
 The file is generated from the `metadata.audience` in each product skill's header: run `hogli lint:skills -- --fix` to rewrite it. A context-mill skill sets `audience` in its `config.yaml` in `PostHog/context-mill`, and that build writes it into the header.
 A skill that neither one names does not appear in search and does not load by name.
+Only a skill with `audience: customer` is in the file. A scout run reads its skill through `skill-get`, so `learn` serves no `scout` skill.
 The `hog` CLI applies the same rule to both sets, with no flag. It cannot evaluate feature flags, so it leaves out a skill behind one, as it leaves out a tool behind one.
 An entry with a `feature_flag` is served only to a caller who has that flag on, the same rule as a tool's `feature_flag`.
 An entry with `consumers` is served only to those PostHog-run agents, matched on the `x-posthog-mcp-consumer` header.

@@ -1,5 +1,9 @@
 import io
+import os
 import json
+import uuid
+import shutil
+import tempfile
 from typing import Any
 
 from posthog.test.base import BaseTest
@@ -18,6 +22,7 @@ from posthog.models import Team
 from posthog.models.uploaded_media import UploadedMedia
 from posthog.storage import object_storage
 
+from products.cdp.backend.facade.models import HogFunction
 from products.messaging.backend.facade.api import get_template_email_content
 from products.messaging.backend.facade.testing import (
     create_message_template_for_test,
@@ -333,3 +338,166 @@ class TestCopyUnlayerEmailImages(BaseTest):
         shared.refresh_from_db()
         assert BANNER not in json.dumps(own.actions)
         assert shared.actions == actions
+
+    def test_revert_points_emails_back_at_unlayer_and_keeps_later_edits(self) -> None:
+        design = {"body": {"rows": [{"values": {"backgroundImage": {"url": SANDBOX}}}]}, "src": {"url": BANNER}}
+        html = _unlayer_html(BANNER) + _unlayer_html(SANDBOX)
+        flow = self._flow(self.team, html, design)
+        template = create_message_template_for_test(
+            team_id=self.team.id, name="t", content={"email": {"html": _unlayer_html(BANNER), "design": design}}
+        )
+        destination = HogFunction.objects.create(
+            team=self.team,
+            name="email",
+            type="destination",
+            hog="return event",
+            inputs_schema=[{"key": "email", "type": "email"}],
+            inputs={"email": {"value": {"html": html, "design": design}}},
+            draft={"inputs": {"email": {"value": {"html": html}}}},
+        )
+        theirs = self._flow(self.other_team, html, design)
+        report = self._tmp_report()
+
+        self._run("--report", report)
+        flow.refresh_from_db()
+        flow.actions[0]["config"]["inputs"]["email"]["value"]["subject"] = "Edited after the run"
+        flow.save()
+        migrated = flow.actions
+        destination.refresh_from_db()
+        assert BANNER not in json.dumps([destination.inputs, destination.draft])
+        # A report written before --revert existed has no dry_run key.
+        with open(report) as file:
+            entries = [json.loads(line) for line in file]
+        with open(report, "w") as file:
+            file.writelines(json.dumps({k: v for k, v in e.items() if k != "dry_run"}) + "\n" for e in entries)
+
+        call_command("copy_unlayer_email_images", "--revert", report, "--dry-run")
+        flow.refresh_from_db()
+        assert flow.actions == migrated
+
+        call_command("copy_unlayer_email_images", "--revert", report)
+
+        flow.refresh_from_db()
+        value = flow.actions[0]["config"]["inputs"]["email"]["value"]
+        # Unlayer only served the sandbox file at the doubled slash, so it goes back to that address.
+        served = SANDBOX.replace("/projects/", "//projects/")
+        reverted_html, reverted_design = (json.loads(json.dumps(x).replace(SANDBOX, served)) for x in (html, design))
+        assert (value["html"], value["design"], value["subject"]) == (
+            reverted_html,
+            reverted_design,
+            "Edited after the run",
+        )
+        assert (flow.draft or {})["actions"][0]["config"]["inputs"]["email"]["value"]["html"] == reverted_html
+        assert (get_template_email_content(self.team.id, template) or {})["html"] == _unlayer_html(BANNER)
+        destination.refresh_from_db()
+        assert (destination.inputs or {})["email"]["value"] == {"html": reverted_html, "design": reverted_design}
+        assert (destination.draft or {})["inputs"]["email"]["value"]["html"] == reverted_html
+        theirs.refresh_from_db()
+        assert theirs.actions[0]["config"]["inputs"]["email"]["value"]["html"] == html
+
+    def test_revert_leaves_an_image_whose_copy_was_taken_down(self) -> None:
+        flow = self._flow(self.team, _unlayer_html(BANNER) + _unlayer_html(SANDBOX), {})
+        report = self._tmp_report()
+        self._run("--report", report)
+        banner = UploadedMedia.objects.get(team_id=self.team.id, file_name__contains="banner")
+        banner.stop_serving()
+        out = io.StringIO()
+
+        call_command("copy_unlayer_email_images", "--revert", report, stdout=out)
+
+        flow.refresh_from_db()
+        served = SANDBOX.replace("/projects/", "//projects/")
+        assert flow.actions[0]["config"]["inputs"]["email"]["value"]["html"] == _unlayer_html(
+            banner.get_absolute_url()
+        ) + _unlayer_html(served)
+        assert "1 row(s) reverted, 1 image(s) restored, 1 left because taken down, 0 failure(s)" in out.getvalue()
+
+    @parameterized.expand(
+        [
+            ("an address that isn't on unlayer", "https://evil.example.com/x.png", None),
+            ("a copy address that would match every upload", BANNER, ""),
+            ("a customer's own upload", BANNER, "own"),
+            (
+                "a real copy with its unlayer address inside another address",
+                f"https://evil.example.com/#{BANNER}",
+                "real",
+            ),
+        ]
+    )
+    def test_revert_refuses_an_entry_that_is_not_a_copy_and_reverts_nothing(
+        self, _name: str, source: str, copy: str | None
+    ) -> None:
+        flow = self._flow(self.team, _unlayer_html(BANNER), {"src": {"url": BANNER}})
+        report = self._tmp_report()
+        self._run("--report", report)
+        flow.refresh_from_db()
+        migrated = flow.actions
+        base = UploadedMedia(id=uuid.UUID(int=0)).get_absolute_url().rsplit("/", 1)[0]
+        if copy == "own":
+            own = UploadedMedia.objects.create(team=self.team, created_by=self.user, file_name="logo.png")
+            copy = own.get_absolute_url()
+        elif copy == "":
+            copy = base + "/"
+        elif copy == "real":
+            copy = UploadedMedia.objects.get(team=self.team, created_by__isnull=True).get_absolute_url()
+        entry = {"team_id": self.team.id, "kind": "image", "status": "copied", "source": source}
+        with open(report, "a") as file:
+            file.write(json.dumps({**entry, "media_url": copy or f"{base}/{uuid.uuid4()}"}) + "\n")
+
+        with self.assertRaises(CommandError):
+            call_command("copy_unlayer_email_images", "--revert", report)
+
+        flow.refresh_from_db()
+        assert flow.actions == migrated
+
+    @parameterized.expand([("for the team", True), ("for every team in it", False)])
+    def test_revert_refuses_a_dry_run_report(self, _name: str, pass_team: bool) -> None:
+        flow = self._flow(self.team, _unlayer_html(BANNER), {"src": {"url": BANNER}})
+        self._run()
+        flow.refresh_from_db()
+        migrated = flow.actions
+        report = self._tmp_report()
+        self._run("--dry-run", "--report", report)
+        team_args = ["--team-id", str(self.team.id)] if pass_team else []
+
+        with self.assertRaisesMessage(CommandError, "nothing was reverted"):
+            call_command("copy_unlayer_email_images", "--revert", report, *team_args)
+
+        flow.refresh_from_db()
+        assert flow.actions == migrated
+
+    @parameterized.expand(
+        [
+            ("a copy option", ["--rate", "2"], None, "--rate"),
+            ("a copy flag", ["--no-fetch"], None, "--no-fetch"),
+            ("a report to write", ["--report", "other.jsonl"], None, "--report"),
+            ("all teams", ["--all-teams"], None, "--all-teams"),
+            ("a team limit", ["--max-teams", "1"], None, "--max-teams"),
+            ("a zero team limit", ["--max-teams", "0"], None, "--max-teams"),
+            ("a line that isn't json", [], "not json", "line 3"),
+            ("a line that isn't an object", [], "[1, 2]", "line 3"),
+            ("an image without a team", [], json.dumps({"kind": "image", "status": "copied"}), "line 3"),
+        ]
+    )
+    def test_revert_refuses_a_bad_request_and_reverts_nothing(
+        self, _name: str, args: list[str], line: str | None, message: str
+    ) -> None:
+        flow = self._flow(self.team, _unlayer_html(BANNER), {"src": {"url": BANNER}})
+        report = self._tmp_report()
+        self._run("--report", report)
+        flow.refresh_from_db()
+        migrated = flow.actions
+        if line is not None:
+            with open(report, "a") as file:
+                file.write(line + "\n")
+
+        with self.assertRaisesMessage(CommandError, message):
+            call_command("copy_unlayer_email_images", "--revert", report, *args)
+
+        flow.refresh_from_db()
+        assert flow.actions == migrated
+
+    def _tmp_report(self) -> str:
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory)
+        return os.path.join(directory, "report.jsonl")

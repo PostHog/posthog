@@ -259,6 +259,7 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
         self.assertEqual([item["observation"]["session_id"] for item in picks], ["oldest-failure"])
         self.assertEqual(picks[0]["reason"]["similar_count"], 1)
         self.assertEqual(picks[0]["reason"]["affected_people"], 2)
+        self.assertEqual(picks[0]["reason"]["highlight_category"], "failure")
 
     def test_a_thin_embedding_feed_pads_by_group_and_never_pads_with_a_copy_of_a_pick(self) -> None:
         scanner = self._create_scanner(name="m")

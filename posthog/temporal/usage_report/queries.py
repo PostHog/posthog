@@ -47,6 +47,7 @@ from django.db.models import Count
 
 from posthog.models.group_type_mapping import count_group_type_mappings_per_team
 from posthog.tasks.usage_report import (
+    MCP_TOOL_CALL_QUALITY_METRICS,
     TeamUsageRows,
     get_all_event_metrics_in_period,
     get_teams_with_active_batch_exports_in_period,
@@ -308,6 +309,7 @@ QUERIES: list[QuerySpec] = [
             "mcp_resources_list_events": "teams_with_mcp_resources_list_events_count_in_period",
             "mcp_prompt_get_events": "teams_with_mcp_prompt_get_events_count_in_period",
             "mcp_prompts_list_events": "teams_with_mcp_prompts_list_events_count_in_period",
+            **{metric: f"teams_with_{metric}_count_in_period" for metric in MCP_TOOL_CALL_QUALITY_METRICS},
             "openclaw_events": "teams_with_openclaw_events_count_in_period",
             "opencode_events": "teams_with_opencode_events_count_in_period",
             "posthog_pi_events": "teams_with_posthog_pi_events_count_in_period",
