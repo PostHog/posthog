@@ -20,6 +20,23 @@ export const METRIC_FORMATTERS: Record<NonNullable<MetricOptions['format']>, (va
     percentage: (value) => `${(value * 100).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`,
 }
 
+/** The full value when `fits` accepts it, otherwise a compact one such as 1.02B or $81.6M. */
+export function formatMetricValue(
+    value: number,
+    format: MetricOptions['format'] = 'number',
+    fits: (text: string) => boolean = () => true
+): string {
+    const full = METRIC_FORMATTERS[format](value)
+    if (format === 'percentage' || Math.abs(value) < 10_000 || fits(full)) {
+        return full
+    }
+    return value.toLocaleString(undefined, {
+        notation: 'compact',
+        maximumSignificantDigits: 3,
+        ...(format === 'currency' ? { style: 'currency', currency: 'USD' } : {}),
+    })
+}
+
 export const metricSpec: VizSpec<MetricOptions> = {
     type: 'metric',
     label: 'Metric',
@@ -29,6 +46,7 @@ export const metricSpec: VizSpec<MetricOptions> = {
     size: { w: 6, h: 8, minW: 4, minH: 8 },
     optionsSchema: metricOptionsSchema,
     ignoredFilterTypes: [BREAKDOWN_FILTER_TYPE],
+    drawsPrevious: true,
 }
 
 const THRESHOLD_COLORS = {

@@ -901,6 +901,87 @@ describe('PersonhogPersonsStore', () => {
         })
     })
 
+    describe('an alias that merges nothing keeps the person properties on its events', () => {
+        const leaderDocument = (): InternalPerson => ({
+            ...person,
+            is_identified: true,
+            properties: { email: 'a@example.com' },
+            version: 5,
+        })
+        const queueMessages = jest.fn().mockResolvedValue(undefined)
+
+        // Identity holds no properties, so the person it answers with has none.
+        const identityAnswers = (outcome: string): void => {
+            const { properties: _properties, ...identityRecord } = leaderDocument()
+            repository.mergePersons = jest.fn().mockResolvedValue({
+                survivor: identityRecord,
+                results: [{ sourceDistinctId: 'alias-1', outcome, sourcePersonId: null, settled: true }],
+            })
+        }
+
+        const processAlias = async (bound: ReturnType<PersonhogPersonsStore['forBatch']>): Promise<unknown> => {
+            const context = new PersonContext(
+                {
+                    event: '$create_alias',
+                    uuid: 'event-uuid',
+                    distinct_id: 'd1',
+                    team_id: 1,
+                    properties: { alias: 'alias-1' },
+                } as unknown as PluginEvent,
+                { id: 1 } as Team,
+                'd1',
+                DateTime.fromMillis(3_600_000, { zone: 'utc' }),
+                true,
+                { queueMessages } as never,
+                bound,
+                0,
+                createDefaultSyncMergeMode()
+            )
+            const result = await new PersonEventProcessor(
+                context,
+                new PersonPropertyService(context),
+                new PersonMergeService(context)
+            ).processEvent()
+            return (result as unknown as { value: InternalPerson }).value.properties
+        }
+
+        beforeEach(() => {
+            queueMessages.mockClear()
+            repository.resolvePersonsByDistinctIds.mockImplementation(((keys: { distinctId: string }[]) =>
+                Promise.resolve(
+                    keys.map(({ distinctId }) => ({
+                        teamId: 1,
+                        distinctId,
+                        person: distinctId === 'd1' ? { ...leaderDocument(), properties: undefined } : null,
+                    }))
+                )) as never)
+            repository.fetchPersonById.mockImplementation((() => Promise.resolve(leaderDocument())) as never)
+        })
+
+        it.each(['attached', 'noop_same_person'])(
+            'when identity answers %s, on the alias and on the next capture',
+            async (outcome) => {
+                identityAnswers(outcome)
+                const bound = store.forBatch(0)
+
+                expect(await processAlias(bound)).toEqual({ email: 'a@example.com' })
+                expect((await bound.fetchForUpdate(1, 'd1'))?.properties).toEqual({ email: 'a@example.com' })
+            }
+        )
+
+        it.each([
+            ['fails', () => Promise.reject(new ConnectError('leader unavailable', Code.Unavailable))],
+            ['finds no person', () => Promise.resolve(null)],
+        ])('through the normal lookup and without a warning, when the survivor read %s', async (_case, leaderRead) => {
+            identityAnswers('attached')
+            repository.fetchPersonById.mockImplementationOnce(leaderRead as never)
+            const bound = store.forBatch(0)
+
+            expect(await processAlias(bound)).toEqual({ email: 'a@example.com' })
+            expect(queueMessages).not.toHaveBeenCalled()
+        })
+    })
+
     describe('mergePersons settles a merge of ids that already share one person', () => {
         const leaderDocument = (id = '7'): InternalPerson => ({
             ...person,
