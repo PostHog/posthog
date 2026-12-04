@@ -18,7 +18,7 @@
 ;; above those paths so a rename cannot move a file out from under its deny. The
 ;; rest of the repo stays writable, including tracked code that later runs outside
 ;; the sandbox (hogli.yaml, tools/, package.json scripts). A change there shows in
-;; `git status`; closing that gap needs a read-only checkout, not more denies.
+;; `git status`.
 ;;
 ;; SBPL is last-match-wins, so the re-allows below override the broad denies.
 ;;
