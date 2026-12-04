@@ -381,9 +381,10 @@ export class CdpEventsConsumer<
                     return { backgroundTask }
                 } catch (error) {
                     // The consumer can read this batch again in the same process, which records its
-                    // failures and logs again, so the ones recorded now would be produced twice.
+                    // failures, logs and app metrics again, so the ones recorded now would be produced
+                    // twice, and a billable invocation would be billed twice.
                     this.deadLetterService.discardPending()
-                    this.hogFunctionMonitoringService.discardQueuedLogs()
+                    this.hogFunctionMonitoringService.discardQueued()
                     throw error
                 }
             })

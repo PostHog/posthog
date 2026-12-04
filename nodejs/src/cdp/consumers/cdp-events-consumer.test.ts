@@ -1241,6 +1241,27 @@ describe('CdpEventsConsumer', () => {
                 expect(mockProducerObserver.getProducedKafkaMessagesForTopic('log_entries_test')).toHaveLength(1)
             })
 
+            it('bills an event once when its batch fails on a dependency and is read again', async () => {
+                await insertHogFunction({
+                    ...HOG_EXAMPLES.simple_fetch,
+                    ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                    ...HOG_FILTERS_EXAMPLES.no_filters,
+                })
+                jest.spyOn(processor['hogFlowPipeline'], 'loadHogFlowsForTeams').mockRejectedValueOnce(
+                    new DependencyUnavailableError('Postgres is down', 'Postgres', new Error('down'))
+                )
+                const batch = [createKafkaMessage(createIncomingEvent(team.id, {}))]
+
+                await expect(handleBatch(batch)).rejects.toThrow('Postgres is down')
+                await handleBatch(batch)
+
+                const billed = mockProducerObserver
+                    .getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
+                    .filter(({ value }: any) => value.metric_name === 'billable_invocation')
+                    .reduce((sum: number, { value }: any) => sum + value.count, 0)
+                expect(billed).toBe(1)
+            })
+
             it('releases the masking claims of a destination when the workflow build fails on a dependency', async () => {
                 await insertHogFunction({
                     ...HOG_EXAMPLES.simple_fetch,

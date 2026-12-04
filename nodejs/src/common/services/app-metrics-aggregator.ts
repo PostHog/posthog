@@ -80,6 +80,10 @@ export class AppMetricsAggregator {
         }
     }
 
+    discard(): void {
+        this.buffer.clear()
+    }
+
     async flush(): Promise<void> {
         if (this.buffer.size === 0) {
             return
