@@ -35,7 +35,14 @@ from posthog.models import Team
 
 from products.feature_flags.backend.exposure_change import FlagExposureConfig
 from products.feature_flags.backend.facade.config import ConfigFormatError
-from products.feature_flags.backend.flag_windows.baseline import DAY, HOUR, HourErrors, error_baseline, errors_by_hour
+from products.feature_flags.backend.flag_windows.baseline import (
+    DAY,
+    HOUR,
+    BaselineHour,
+    HourErrors,
+    error_baseline,
+    errors_by_hour,
+)
 from products.feature_flags.backend.flag_windows.query import ConditionMatch, QueryLimits, WatchedEdit, query_limits
 from products.feature_flags.backend.flag_windows.tick import current_configs, stored_window
 from products.feature_flags.backend.flag_windows.window import (
@@ -196,31 +203,18 @@ def _read_error_hours(
 ) -> tuple[dict[int | None, ActorHours], set[int | None]]:
     """The errors of each kind of actor of `edits` by hour, with the days that `stored` lacks read from ClickHouse, and
     the kinds whose read failed."""
-    needed: dict[datetime, set[int | None]] = {}
-    for edit in edits:
-        kind = edit.group_type_index
-        known = stored[kind].days if kind in stored else frozenset()
-        day = start_of_day(edit.edited_at)
-        while day < until:
-            if day not in known:
-                needed.setdefault(day, set()).add(kind)
-            day += DAY
     kinds = {edit.group_type_index for edit in edits} | set(stored)
-    hours = {kind: dict(stored[kind].hours) if kind in stored else {} for kind in kinds}
-    baseline = {kind: dict(stored[kind].baseline) if kind in stored else {} for kind in kinds}
-    days = {kind: set(stored[kind].days) if kind in stored else set() for kind in kinds}
+    known = {kind: stored.get(kind) or _no_hours(kind) for kind in kinds}
+    hours = {kind: dict(actor.hours) for kind, actor in known.items()}
+    baseline = {kind: dict(actor.baseline) for kind, actor in known.items()}
+    days = {kind: set(actor.days) for kind, actor in known.items()}
     failed: set[int | None] = set()
-    for day, day_kinds in sorted(needed.items()):
-        ordered = sorted(day_kinds - failed, key=lambda kind: -1 if kind is None else kind)
+    for day, day_kinds in sorted(_missing_days(edits, known, until).items()):
+        ordered = sorted(day_kinds - failed, key=_kind_order)
         if not ordered:
             continue
         try:
-            without_baseline = [kind for kind in ordered if day not in baseline[kind]]
-            if without_baseline:
-                for kind, baseline_hours in error_baseline(team, without_baseline, day.date()).items():
-                    baseline[kind] |= {hour.start: hour for hour in baseline_hours}
-            for kind, by_hour in errors_by_hour(team, ordered, day.date()).items():
-                hours[kind] |= _complete_hours(day, by_hour, until)
+            _read_day(team, day, ordered, until, hours=hours, baseline=baseline)
         except _QUERY_FAILURES as error:
             logger.warning("flag_windows.score_error_hours_failed", team_id=team.pk, error_type=type(error).__name__)
             failed |= set(ordered)
@@ -233,6 +227,47 @@ def _read_error_hours(
         for kind in kinds
     }
     return actors, failed
+
+
+def _no_hours(kind: int | None) -> ActorHours:
+    return ActorHours(group_type_index=kind, hours={}, baseline={}, days=frozenset())
+
+
+def _kind_order(kind: int | None) -> int:
+    return -1 if kind is None else kind
+
+
+def _missing_days(
+    edits: Sequence[WatchedEdit], known: Mapping[int | None, ActorHours], until: datetime
+) -> dict[datetime, set[int | None]]:
+    """The kinds of actor that lack each UTC day from the edit day of each edit up to `until`."""
+    missing: dict[datetime, set[int | None]] = {}
+    for edit in edits:
+        kind = edit.group_type_index
+        day = start_of_day(edit.edited_at)
+        while day < until:
+            if day not in known[kind].days:
+                missing.setdefault(day, set()).add(kind)
+            day += DAY
+    return missing
+
+
+def _read_day(
+    team: Team,
+    day: datetime,
+    kinds: Sequence[int | None],
+    until: datetime,
+    *,
+    hours: dict[int | None, dict[datetime, HourErrors]],
+    baseline: dict[int | None, dict[datetime, BaselineHour]],
+) -> None:
+    """Adds the complete hours of `day` to `hours`, and its baseline to `baseline` for the kinds that lack it."""
+    without_baseline = [kind for kind in kinds if day not in baseline[kind]]
+    if without_baseline:
+        for kind, baseline_hours in error_baseline(team, without_baseline, day.date()).items():
+            baseline[kind] |= {hour.start: hour for hour in baseline_hours}
+    for kind, by_hour in errors_by_hour(team, kinds, day.date()).items():
+        hours[kind] |= _complete_hours(day, by_hour, until)
 
 
 def _complete_hours(day: datetime, by_hour: Sequence[HourErrors], until: datetime) -> dict[datetime, HourErrors]:
