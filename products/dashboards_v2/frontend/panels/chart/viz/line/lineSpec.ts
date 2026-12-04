@@ -7,4 +7,5 @@ export const lineSpec: VizSpec<NoOptions> = {
     icon: 'line',
     size: { w: 12, h: 16, minW: 4, minH: 8, stackedRows: { min: 10, max: 16 } },
     optionsSchema: NO_OPTIONS,
+    drawsPrevious: true,
 }
