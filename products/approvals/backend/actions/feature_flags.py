@@ -18,6 +18,7 @@ from products.approvals.backend.exceptions import ApplyFailed, PreconditionFaile
 from products.approvals.backend.flag_payloads import ENCRYPTED_PAYLOADS_KEY, withhold_encrypted_payloads
 from products.approvals.backend.ownership import OWNER_KIND_UNOWNED, owner_in_scope, owner_kind_changed
 from products.feature_flags.backend.api.feature_flag import (
+    APPROVED_FLAG_CHANGE_REPLAY,
     FeatureFlagSerializer,
     flag_version_conflict_message,
     lock_flag_for_write,
@@ -224,6 +225,7 @@ def _apply_create(validated_intent: dict[str, Any], context: Optional[dict[str, 
         "project_id": context.get("project_id"),
         # Already approved — keep the gate from re-firing on this serializer.
         "approval_apply": True,
+        APPROVED_FLAG_CHANGE_REPLAY: True,
         # A change request can hold its flag payload as ciphertext, separate from the
         # change being replayed. The serializer swaps it in after validation.
         "approval_encrypted_payloads": validated_intent.get(ENCRYPTED_PAYLOADS_KEY) or {},
@@ -469,6 +471,9 @@ class FeatureFlagActionBase(BaseAction):
             context["instance"] = instance
 
         context["recorded_owner_kind"] = change_request.owner_kind
+        # The requester's property access was checked when they submitted the request.
+        # A later change to their access doesn't apply to it.
+        context[APPROVED_FLAG_CHANGE_REPLAY] = True
 
         return context
 
@@ -576,6 +581,7 @@ class FeatureFlagActionBase(BaseAction):
                 "project_id": context.get("project_id") if context else flag.team.project_id,
                 # Already approved — keep the gate from re-firing on this serializer.
                 "approval_apply": True,
+                APPROVED_FLAG_CHANGE_REPLAY: True,
                 # A change request can hold its flag payload as ciphertext, separate from the
                 # change being replayed. The serializer swaps it in after validation.
                 "approval_encrypted_payloads": validated_intent.get(ENCRYPTED_PAYLOADS_KEY) or {},
@@ -901,6 +907,9 @@ class UpdateFeatureFlagAction(BaseAction):
             context["instance"] = instance
 
         context["recorded_owner_kind"] = change_request.owner_kind
+        # The requester's property access was checked when they submitted the request.
+        # A later change to their access doesn't apply to it.
+        context[APPROVED_FLAG_CHANGE_REPLAY] = True
 
         return context
 
@@ -926,6 +935,7 @@ class UpdateFeatureFlagAction(BaseAction):
                 "project_id": context.get("project_id") if context else flag.team.project_id,
                 # Already approved — keep the gate from re-firing on this serializer.
                 "approval_apply": True,
+                APPROVED_FLAG_CHANGE_REPLAY: True,
                 # A change request can hold its flag payload as ciphertext, separate from the
                 # change being replayed. The serializer swaps it in after validation.
                 "approval_encrypted_payloads": validated_intent.get(ENCRYPTED_PAYLOADS_KEY) or {},
