@@ -656,18 +656,20 @@ class ContextSelector:
         self.explicit = frozenset(c.id for c in named)
         rest = [c for c in candidates if c not in named]
         scored = [(c, 1.0) for c in named]
-        error_type = None
+        rerank_error: Exception | None = None
         try:
             scored += self.timed("rerank", lambda: self.rerank(rest, deadline))
         except Exception as error:
-            if not named:
-                if pending_skills:
-                    pending_skills.cancel()
-                raise
-            error_type = type(error).__name__
-            logger.warning("context_selection_rerank_failed", selection_id=self.selection_id, error_type=error_type)
+            rerank_error = error
         scored += self.finish_posthog_skills(pending_skills, deadline)
         context = self.render(scored)
+        error_type = None
+        if rerank_error:
+            # A named skill or a PostHog skill does not depend on the rerank, so it still reaches the agent.
+            if not context:
+                raise rerank_error
+            error_type = type(rerank_error).__name__
+            logger.warning("context_selection_rerank_failed", selection_id=self.selection_id, error_type=error_type)
         reason = "selected" if context else "empty"
         self.capture_outcome(reason, scored, error_type)
         return PreparedContext(

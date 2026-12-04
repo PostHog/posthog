@@ -639,6 +639,29 @@ class TestSelection(SimpleTestCase):
             self.assertNotIn("slack-only", [c["title"] for c in ranked])
             self.assertTrue(any("BODY-07" in c["text"] for c in ranked))
 
+    def test_a_failed_organizational_rerank_keeps_the_posthog_skills(self) -> None:
+        self.skills_flag.return_value = True
+
+        def decide(*, state: dict[str, Any], questions: dict[str, Question]) -> SystemOneResult:
+            kinds = {c["kind"] for c in state.get("candidates", {}).values()}
+            if "useful" not in questions and kinds != {"posthog_skill"}:
+                raise ValueError("refused")
+            return parse_system_one_response(
+                {"model": "test", "answers": {key: {"noul": 0.95} for key in questions}}, questions
+            )
+
+        self.model.decide.side_effect = decide
+        catalog = (PostHogSkill(name="how-to", description="Does a job", body=""),)
+        with (
+            patch("products.context_layer.backend.selection.posthog_skills", return_value=catalog),
+            patch("products.context_layer.backend.selection.posthoganalytics.capture") as capture,
+        ):
+            result = self.selector.prepare(time.monotonic() + 60)
+        self.assertIn("learn posthog:how-to", result.context)
+        self.assertNotIn("activation-guide", result.context)
+        properties = capture.call_args.kwargs["properties"]
+        self.assertEqual((properties["reason"], properties["error_type"]), ("selected", "ValueError"))
+
     @parameterized.expand(
         [
             ("skill_flag_off", {"mcp-exec-skills": True}, {"open"}),
