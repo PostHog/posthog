@@ -113,11 +113,15 @@ function CustomerAnalyticsSceneContent(): JSX.Element {
         return <NotFound object="page" />
     }
 
-    if (activeTab === 'feature_requests' && !featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS]) {
+    const cspEnabled = !!featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP]
+    const featureRequestsEnabled = cspEnabled && !!featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS]
+    const tasksEnabled = cspEnabled && !!featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS]
+
+    if (activeTab === 'feature_requests' && !featureRequestsEnabled) {
         return <NotFound object="page" />
     }
 
-    if (activeTab === 'tasks' && !featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS]) {
+    if (activeTab === 'tasks' && !tasksEnabled) {
         return <NotFound object="page" />
     }
 
@@ -195,7 +199,7 @@ function CustomerAnalyticsSceneContent(): JSX.Element {
         })
     }
 
-    if (featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_FEATURE_REQUESTS]) {
+    if (featureRequestsEnabled) {
         tabs.push({
             key: 'feature_requests',
             label: 'Feature requests',
@@ -204,7 +208,7 @@ function CustomerAnalyticsSceneContent(): JSX.Element {
         })
     }
 
-    if (featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_CUSTOMER_TASKS]) {
+    if (tasksEnabled) {
         tabs.push({
             key: 'tasks',
             label: 'Tasks',

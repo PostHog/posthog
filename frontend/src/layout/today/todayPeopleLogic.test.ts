@@ -97,6 +97,12 @@ describe('todayPeopleLogic', () => {
         ],
         ['journeys off', CUSTOMER_ANALYTICS, 0, ['overview', 'persons', 'groups-0', 'cohorts', 'configure', 'support']],
         [
+            'tasks and feature requests on, csp off',
+            { ...EVERY_TAB, [FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP]: false },
+            0,
+            ['overview', 'persons', 'groups-0', 'cohorts', 'journeys', 'configure', 'support'],
+        ],
+        [
             'customer analytics off, tab flags on',
             { ...EVERY_TAB, [FEATURE_FLAGS.CUSTOMER_ANALYTICS]: false },
             0,
