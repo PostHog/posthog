@@ -3589,6 +3589,16 @@ class SignalReportViewSet(
             clauses = [*clauses, "id"]
         ranking_annotations = {self._SIGNAL_REPORT_ORDERING_FIELDS[field] for field in self._RANKING_ORDERING_HEADS}
         order_by: list[str | OrderBy] = []
+        if self.action == "list" and self._bool_query_param("for_you_first") is True:
+            for_person = reports_for_person(self.team_id, cast(User, self.request.user))
+            queryset = queryset.annotate(
+                for_you_rank=Case(
+                    When(id__in=for_person.values("id"), then=Value(0)),
+                    default=Value(1),
+                    output_field=IntegerField(),
+                )
+            )
+            order_by.append(F("for_you_rank").asc())
         plan_step_order = self._plan_step_order
         if plan_step_order is not None:
             queryset = queryset.annotate(

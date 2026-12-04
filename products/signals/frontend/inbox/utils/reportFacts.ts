@@ -115,21 +115,30 @@ export function groupForYou<Row extends { report: Parameters<typeof isForYouRepo
 }
 
 /**
- * The Quill list leads with the "For you" group only when the whole project is in the list. Report navigation
- * walks the list in this order too, so Previous and Next match what the person saw.
+ * Whether the Quill list leads with the "For you" group: only when the whole project is in the list. The list
+ * request asks the server for those reports first whenever this holds, so the group is whole before the others.
  */
+export function listLeadsWithForYou({
+    quillUi,
+    scope,
+    hasActiveFilters,
+}: {
+    quillUi: boolean
+    scope: InboxScope
+    hasActiveFilters: boolean
+}): boolean {
+    return quillUi && scope === INBOX_SCOPE_ENTIRE_PROJECT && !hasActiveFilters
+}
+
+/** The list's rows split into the "For you" group and the others. Report navigation walks them in this order too. */
 export function inboxListGroups<Row extends { report: Parameters<typeof isForYouReport>[0] }>(
     rows: Row[],
     {
-        quillUi,
-        scope,
-        hasActiveFilters,
         currentUserUuid,
+        ...lead
     }: { quillUi: boolean; scope: InboxScope; hasActiveFilters: boolean; currentUserUuid: string | null }
 ): { forYou: Row[]; others: Row[] } {
-    return quillUi && scope === INBOX_SCOPE_ENTIRE_PROJECT && !hasActiveFilters
-        ? groupForYou(rows, currentUserUuid)
-        : { forYou: [], others: rows }
+    return listLeadsWithForYou(lead) ? groupForYou(rows, currentUserUuid) : { forYou: [], others: rows }
 }
 
 const FOR_YOU_STATUSES: SignalReportStatus[] = [SignalReportStatus.READY, SignalReportStatus.PENDING_INPUT]

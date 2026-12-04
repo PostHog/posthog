@@ -159913,6 +159913,10 @@ export namespace Schemas {
      */
     exclude?: string[];
     /**
+     * Put the reports `view=for_you` returns before every other report, each part in the requested order. Lets a client that shows a For you group page through it before the rest. Defaults to false.
+     */
+    for_you_first?: boolean;
+    /**
      * Filter reports by whether an implementation pull request is attached. 'true' keeps only reports with a PR; 'false' keeps only those without. Pair with count_only=true to return only the filtered total.
      */
     has_implementation_pr?: boolean;

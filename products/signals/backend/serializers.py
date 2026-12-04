@@ -4003,6 +4003,14 @@ class SignalReportListQuerySerializer(SignalReportFilterQuerySerializer):
             "ranking does not reorder them. When that ranking no longer exists, the latest one applies."
         ),
     )
+    for_you_first = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text=(
+            "Put the reports `view=for_you` returns before every other report, each part in the requested "
+            "order. Lets a client that shows a For you group page through it before the rest. Defaults to false."
+        ),
+    )
     count_only = serializers.BooleanField(
         required=False,
         default=False,
