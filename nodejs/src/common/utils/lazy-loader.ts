@@ -6,6 +6,7 @@ import { instrumentFn, setSpanAttributes, withTracingSpan } from '~/common/traci
 import { defaultConfig } from '../config/config'
 import { awaitDependency } from './dependency-wait'
 import { logger } from './logger'
+import { settleAll } from './settle-all'
 import { sleep } from './utils'
 
 const lazyLoaderCacheHits = new Counter({
@@ -371,7 +372,9 @@ export class LazyLoader<T> {
             this.buffer?.flush()
         }
 
-        const maps = await Promise.all(keyPromises)
+        // Settles every key before it fails, so a lookup that joined a load still pending is not left
+        // waiting on it after the lookup failed. A held batch would add a waiter on each attempt.
+        const maps = await settleAll(keyPromises)
         const loaded: Record<string, T | null> = Object.create(null)
         keys.forEach((key, index) => {
             loaded[key] = maps[index][key] ?? null
