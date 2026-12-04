@@ -129,7 +129,7 @@ pub struct Config {
     /// ingestion lane runs in its own namespace; bare `key=value` entries use
     /// `K8S_NAMESPACE`.
     #[envconfig(
-        default = "ingestion-analytics-main/app=ingestion-analytics-main,ingestion-analytics-async/app=ingestion-analytics-async"
+        default = "ingestion-analytics-main/app=ingestion-analytics-main,ingestion-analytics-overflow/app=ingestion-analytics-overflow"
     )]
     pub pod_label_selectors: String,
 

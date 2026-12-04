@@ -20,7 +20,7 @@ Helm chart (golden-chart migration). Each deployment sets `PLUGIN_SERVER_MODE`
 and is distinguished in metrics by two default Prometheus labels:
 
 - `ingestion_pipeline` — values: `analytics`, `heatmaps`, `clientwarnings`, `errortracking`
-- `ingestion_lane` — values: `main`, `overflow`, `historical`, `async`, `turbo`
+- `ingestion_lane` — values: `main`, `overflow`, `historical`, `turbo`
 
 The `app` metric label (set by K8s pod labels) matches the deployment name.
 For logs, discover the corresponding `service.name` before filtering.
@@ -88,7 +88,6 @@ The Mode column gives the `PLUGIN_SERVER_MODE` of the Node role.
 | `ingestion-analytics-main`              | `ingestion-api`                | `analytics`      | `main`       | `ingestion-analytics-main`            | `ingestion-analytics-main-512`        |
 | `ingestion-analytics-overflow`          | `ingestion-api`                | `analytics`      | `overflow`   | `ingestion-analytics-overflow`        | `ingestion-analytics-overflow-128`    |
 | `ingestion-analytics-historical`        | `ingestion-api`                | `analytics`      | `historical` | `ingestion-analytics-historical`      | `ingestion-analytics-historical-128`  |
-| `ingestion-analytics-async`             | `ingestion-api`                | `analytics`      | `async`      | `ingestion-analytics-async`           | `ingestion-analytics-async-8`         |
 | `ingestion-analytics-turbo`             | `ingestion-api`                | `analytics`      | `turbo`      | `ingestion-analytics-turbo`           | `ingestion-analytics-turbo-1024`      |
 | `ingestion-clientwarnings-main`         | `ingestion-api`                | `clientwarnings` | —            | `ingestion-clientwarnings-main`       | `ingestion-clientwarnings-main-32`    |
 | `ingestion-heatmaps-main`               | `ingestion-api`                | `heatmaps`       | —            | `ingestion-heatmaps-main`             | `ingestion-heatmaps-main-128`         |
@@ -180,7 +179,7 @@ Ingestion workers interact with **three Kafka systems** via separate producer/co
 
 3. **MSK ingestion cluster (feedback/DLQ producer)** — same physical cluster as item 1,
    different producer config via `KAFKA_INGESTION_PRODUCER_METADATA_BROKER_LIST`.
-   Used for overflow/DLQ/async topics that route events BACK to the ingestion system.
+   Used for overflow/DLQ topics that route events BACK to the ingestion system.
 
 - **MSK (events/analytics)** — the original events cluster. Still carries some legacy topics and
   ClickHouse consumer groups during migration. prod-us: `posthog-prod-us-events-2026-03-08`
@@ -283,7 +282,6 @@ during the golden-chart migration. Prefer the new `{namespace}/{name}` format.
 | `ingestion-analytics-main/ingestion-analytics-main`                 | Main analytics            |
 | `ingestion-analytics-overflow/ingestion-analytics-overflow`         | Overflow lane             |
 | `ingestion-analytics-historical/ingestion-analytics-historical`     | Historical lane           |
-| `ingestion-analytics-async/ingestion-analytics-async`               | Async lane                |
 | `ingestion-analytics-turbo/ingestion-analytics-turbo`               | Turbo lane (prod-us only) |
 | `ingestion-heatmaps-main/ingestion-heatmaps-main`                   | Heatmaps                  |
 | `ingestion-clientwarnings-main/ingestion-clientwarnings-main`       | Client warnings           |
