@@ -15,7 +15,7 @@ codeowners:
     jest_root_packages: products
 # Slack channel per team, declared once for the whole repo (root-only registry).
 # A team only needs an entry where the derived '#<slug>' is wrong or missing; the
-# other 22 slugs in use derive correctly and are deliberately absent.
+# other slugs in use derive correctly and are deliberately absent.
 teams:
     # GitHub team slugs that predate the 'team-' convention: the slug is right,
     # the channel just doesn't match it.
@@ -34,6 +34,8 @@ teams:
         slack: '#team-mcp-analytics'
     platform-ux:
         slack: '#team-platform-ux'
+    team-agent-infrastructure:
+        slack: '#team-agent-infra'
     # The entry exists only to drop the daily stamphog digest from the team channel.
     team-ai-observability:
         notifications:
@@ -50,6 +52,7 @@ teams:
             stamphog: false
     team-managed-warehouse:
         notifications:
+            flaky_report: '#team-warehouse'
             mcp_tool_health: '#team-warehouse'
     team-warehouse-sources:
         notifications:

@@ -68,7 +68,7 @@ export function ChartTypePreview({
     const options = parsed.data
     const drawable = drawableFrames(viz, frames, options)
     const sample = (
-        <Drawing viz={viz} frames={SAMPLE_FRAMES} options={options} fallback={<NoPreview />}>
+        <Drawing viz={viz} frames={viz.sampleFrames ?? SAMPLE_FRAMES} options={options} fallback={<NoPreview />}>
             <Badge className="ChartTypePreview__sample">Sample</Badge>
         </Drawing>
     )

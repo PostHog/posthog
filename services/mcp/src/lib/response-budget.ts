@@ -3,6 +3,7 @@
  * JSON and TOON are re-serialized from a projection, so the output stays parseable.
  */
 
+import { assignKey, hasKey, isRecord } from '@/lib/plain-object'
 import { formatResponse } from '@/lib/response'
 
 /** Codex converts a token limit to bytes at this rate, so a budget here is measured the same way. */
@@ -25,6 +26,20 @@ const TRAILING_NOTICE_LINE = /^\[.*\]$/
 const INFORMATIONAL_OPEN_TAG = /<([A-Za-z0-9_-]+) informational="true" instructional="false">\n/
 /** These point past the last item of the full page, so they skip every item the projection drops. */
 const CONTINUATION_KEYS = ['next', 'nextCursor', 'next_cursor']
+
+/** JSON and TOON skip symbol keys, so this marker never reaches the client. */
+export const RESPONSE_REFERENCES = Symbol('responseReferences')
+
+export interface ResponseReferences {
+    rows: string
+    referenceField: string
+    entries: string
+}
+
+/** The key is enumerable so the spreads that later wrap the result carry it along. */
+export function withResponseReferences<T extends object>(value: T, references: ResponseReferences): T {
+    return Object.assign(value, { [RESPONSE_REFERENCES]: references })
+}
 
 export interface ResponseBodySource {
     value: unknown
@@ -222,6 +237,127 @@ function realignPagedText(
     }
 }
 
+interface LinkedRows {
+    references: ResponseReferences
+    rows: unknown[]
+    entries: Record<string, unknown>
+}
+
+function linkedRowsOf(value: Record<string, unknown>): LinkedRows | undefined {
+    const references = (value as { [RESPONSE_REFERENCES]?: ResponseReferences })[RESPONSE_REFERENCES]
+    if (!references) {
+        return undefined
+    }
+    const rows = value[references.rows]
+    const entries = value[references.entries]
+    return Array.isArray(rows) && isRecord(entries) ? { references, rows, entries } : undefined
+}
+
+function projectRowKeepingReference(
+    row: unknown,
+    field: string,
+    reference: string | undefined,
+    budget: number,
+    path: string,
+    cuts: string[],
+    depth: number
+): unknown {
+    if (reference === undefined || !isRecord(row)) {
+        return project(row, budget, path, cuts, depth)
+    }
+    const { [field]: _reference, ...rest } = row
+    const referenceBytes = byteLength(JSON.stringify(field)) + jsonBytes(reference) + 2
+    const projected = project(rest, budget - referenceBytes, path, cuts, depth)
+    if (!isRecord(projected)) {
+        return projected
+    }
+    return Object.fromEntries(
+        Object.keys(row)
+            .filter((key) => key === field || hasKey(projected, key))
+            .map((key) => [key, key === field ? reference : projected[key]])
+    )
+}
+
+function projectLinkedRows(
+    { references, rows, entries }: LinkedRows,
+    budget: number,
+    path: string,
+    cuts: string[],
+    depth: number
+): { rows: unknown[]; entries: Record<string, unknown> } {
+    const rowsPath = path ? `${path}.${references.rows}` : references.rows
+    const entriesPath = path ? `${path}.${references.entries}` : references.entries
+    const keptRows: unknown[] = []
+    const keptEntries: Record<string, unknown> = {}
+    let keptEntryCount = 0
+    const omittedEntries = new Set<string>()
+    let spent = 4
+    const referenceOf = (row: unknown): string | undefined => {
+        const reference = isRecord(row) ? row[references.referenceField] : undefined
+        return typeof reference === 'string' && hasKey(entries, reference) ? reference : undefined
+    }
+    const entryCost = (reference: string | undefined): number =>
+        reference === undefined || hasKey(keptEntries, reference) || omittedEntries.has(reference)
+            ? 0
+            : byteLength(JSON.stringify(reference)) + 1 + jsonBytes(entries[reference]) + (keptEntryCount > 0 ? 1 : 0)
+    const keepEntry = (reference: string): void => {
+        if (!hasKey(keptEntries, reference)) {
+            assignKey(keptEntries, reference, entries[reference])
+            keptEntryCount++
+        }
+    }
+
+    for (const row of rows) {
+        const reference = referenceOf(row)
+        const linkedCost = entryCost(reference)
+        const cost = jsonBytes(row) + (keptRows.length > 0 ? 1 : 0) + linkedCost
+        if (spent + cost <= budget) {
+            keptRows.push(row)
+            if (reference !== undefined && !omittedEntries.has(reference)) {
+                keepEntry(reference)
+            }
+            spent += cost
+            continue
+        }
+        if (keptRows.length > 0) {
+            break
+        }
+        const rowBudget = budget - spent - linkedCost
+        const withEntry = reference !== undefined && rowBudget >= POINTER_ENTRY_BYTES
+        const cutsBeforeRow = cuts.length
+        const projected = projectRowKeepingReference(
+            row,
+            references.referenceField,
+            reference,
+            withEntry ? rowBudget : budget - spent,
+            `${rowsPath}[0]`,
+            cuts,
+            depth + 1
+        )
+        if (projected === DROPPED) {
+            break
+        }
+        keptRows.push(projected)
+        spent += jsonBytes(projected)
+        if (withEntry) {
+            keepEntry(reference)
+            spent += linkedCost
+        } else if (reference !== undefined) {
+            omittedEntries.add(reference)
+            // Listed before the row's own field cuts, which can outnumber the cuts the notice names.
+            cuts.splice(cutsBeforeRow, 0, `${entriesPath}.${reference} omitted`)
+        }
+    }
+    if (keptRows.length < rows.length) {
+        cuts.push(`${rowsPath}: kept ${keptRows.length} of ${rows.length} items`)
+    }
+    const entryTotal = Object.keys(entries).length
+    if (keptEntryCount < entryTotal) {
+        cuts.push(`${entriesPath}: kept ${keptEntryCount} of ${entryTotal} entries`)
+    }
+    return { rows: keptRows, entries: keptEntries }
+}
+
 function projectRecord(
     value: Record<string, unknown>,
     budget: number,
@@ -234,16 +370,18 @@ function projectRecord(
     let spent = 2
     const entryBytes = (key: string, entryValue: unknown): number =>
         byteLength(JSON.stringify(key)) + jsonBytes(entryValue) + 2
+    const linked = linkedRowsOf(value)
+    const linkedKeys = new Set(linked ? [linked.references.rows, linked.references.entries] : [])
 
     for (const [key, entryValue] of entries) {
         const cost = entryBytes(key, entryValue)
-        if (cost <= POINTER_ENTRY_BYTES && spent + cost <= budget) {
+        if (!linkedKeys.has(key) && cost <= POINTER_ENTRY_BYTES && spent + cost <= budget) {
             kept.set(key, entryValue)
             spent += cost
         }
     }
     for (const [key, entryValue] of entries) {
-        if (kept.has(key)) {
+        if (kept.has(key) || linkedKeys.has(key)) {
             continue
         }
         const childPath = path ? `${path}.${key}` : key
@@ -260,6 +398,20 @@ function projectRecord(
         }
         kept.set(key, projected)
         spent += keyCost + jsonBytes(projected)
+    }
+    // The rows go last so the fields that describe them, such as a column alias map, keep their room.
+    if (linked) {
+        const { rows: rowsKey, entries: entriesKey } = linked.references
+        const pairCost = entryBytes(rowsKey, linked.rows) + entryBytes(entriesKey, linked.entries)
+        const keyCost = byteLength(JSON.stringify(rowsKey)) + byteLength(JSON.stringify(entriesKey)) + 4
+        const pair =
+            spent + pairCost <= budget
+                ? { rows: linked.rows, entries: linked.entries }
+                : projectLinkedRows(linked, budget - spent - keyCost, path, cuts, depth)
+        kept.set(rowsKey, pair.rows)
+        if (Object.keys(pair.entries).length > 0) {
+            kept.set(entriesKey, pair.entries)
+        }
     }
     const droppedItems = entries.some(
         ([key, entryValue]) =>

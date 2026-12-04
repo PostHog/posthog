@@ -40,35 +40,52 @@ const COHORTS: TaxonomyItem[] = [
     { key: '4', label: 'Churn risk', count: 58 },
 ]
 
-function kind(base: Omit<TaxonomyKind, 'load'>, items: TaxonomyItem[], delayMs: number): TaxonomyKind {
+function delayed<T>(value: () => T, delayMs: number, signal: AbortSignal): Promise<T> {
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve(value()), delayMs)
+        signal.addEventListener('abort', () => {
+            clearTimeout(timer)
+            reject(signal.reason)
+        })
+    })
+}
+
+function kind(
+    base: Omit<TaxonomyKind, 'load'>,
+    items: TaxonomyItem[],
+    delayMs: number,
+    seenDelayMs = delayMs
+): TaxonomyKind {
+    const unshared = items.map(({ share: _share, ...item }) => item)
+    const shared = items.filter((item) => item.share !== undefined)
     return {
         ...base,
         load: (search, signal) =>
-            new Promise((resolve, reject) => {
-                const timer = setTimeout(() => {
+            delayed(
+                () => {
                     const term = search.toLowerCase()
-                    resolve(
-                        search
-                            ? items
-                                  .filter((item) => `${item.key} ${item.label}`.toLowerCase().includes(term))
-                                  .map(({ share: _share, ...item }) => item)
-                            : items
-                    )
-                }, delayMs)
-                signal.addEventListener('abort', () => {
-                    clearTimeout(timer)
-                    reject(signal.reason)
-                })
-            }),
+                    return {
+                        items: unshared.filter((item) => `${item.key} ${item.label}`.toLowerCase().includes(term)),
+                    }
+                },
+                delayMs,
+                signal
+            ),
+        loadSeen: shared.length > 0 ? (signal) => delayed(() => shared, seenDelayMs, signal) : undefined,
     }
 }
 
-export function storyKinds({ delayMs = 0, cohorts = true } = {}): TaxonomyKind[] {
+export function storyKinds({
+    delayMs = 0,
+    seenDelayMs = delayMs,
+    cohorts = true,
+}: { delayMs?: number; seenDelayMs?: number; cohorts?: boolean } = {}): TaxonomyKind[] {
     return [
         kind(
             { id: 'event', label: 'Event properties', shortLabel: 'Event', icon: 'event', shareOf: 'recent events' },
             EVENT_PROPERTIES,
-            delayMs
+            delayMs,
+            seenDelayMs
         ),
         kind(
             {
@@ -79,7 +96,8 @@ export function storyKinds({ delayMs = 0, cohorts = true } = {}): TaxonomyKind[]
                 shareOf: 'recent events',
             },
             PERSON_PROPERTIES,
-            delayMs
+            delayMs,
+            seenDelayMs
         ),
         ...(cohorts
             ? [

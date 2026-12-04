@@ -18,6 +18,7 @@ import { ChartSampleData } from './ChartSampleData'
 import { type ChartConfig, chartSpec } from './chartSpec'
 import { categoriesFromFrames, hasNoScatterAxis, hasSlopeEnds } from './data/frameShapes'
 import { framesToCsv } from './data/framesToCsv'
+import { RETENTION_SAMPLE_FRAMES } from './data/sampleFrames'
 import { shownFramesOf } from './shownFrames'
 import { AreaLoading } from './viz/area/AreaLoading'
 import { areaSpec } from './viz/area/areaSpec'
@@ -46,6 +47,9 @@ import { PieLoading } from './viz/pie/PieLoading'
 import { pieSpec } from './viz/pie/pieSpec'
 import { ProportionLoading } from './viz/proportion/ProportionLoading'
 import { proportionSpec } from './viz/proportion/proportionSpec'
+import { hasNoCohorts } from './viz/retention/retentionGrid'
+import { RetentionLoading } from './viz/retention/RetentionLoading'
+import { retentionSpec } from './viz/retention/retentionSpec'
 import { SankeyLoading } from './viz/sankey/SankeyLoading'
 import { sankeySpec } from './viz/sankey/sankeySpec'
 import { ScatterLoading } from './viz/scatter/ScatterLoading'
@@ -91,6 +95,9 @@ const SlopeViz = lazyWithRetry(() => import('./viz/slope/SlopeViz').then((module
 const SankeyViz = lazyWithRetry(() =>
     import('./viz/sankey/SankeyViz').then((module) => ({ default: module.SankeyViz }))
 )
+const RetentionViz = lazyWithRetry(() =>
+    import('./viz/retention/RetentionViz').then((module) => ({ default: module.RetentionViz }))
+)
 const FlameGraphViz = lazyWithRetry(() =>
     import('./viz/flameGraph/FlameGraphViz').then((module) => ({ default: module.FlameGraphViz }))
 )
@@ -125,6 +132,13 @@ export const DEFAULT_VIZ_TYPES: VizDefinition[] = [
     defineViz({ ...slopeSpec, Component: SlopeViz, Loading: SlopeLoading, isEmpty: (frames) => !hasSlopeEnds(frames) }),
     defineViz({ ...sankeySpec, Component: SankeyViz, Loading: SankeyLoading }),
     defineViz({ ...flameGraphSpec, Component: FlameGraphViz, Loading: FlameGraphLoading }),
+    defineViz({
+        ...retentionSpec,
+        Component: RetentionViz,
+        Loading: RetentionLoading,
+        isEmpty: hasNoCohorts,
+        sampleFrames: RETENTION_SAMPLE_FRAMES,
+    }),
 ]
 
 // The data the chart drew, so it matches the chart whatever runner, time range and filters gave it.
