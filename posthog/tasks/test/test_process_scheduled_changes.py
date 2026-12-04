@@ -123,6 +123,46 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
         feature_flag.refresh_from_db()
         self.assertEqual(feature_flag.filters["groups"][0]["properties"], [salary_condition])
 
+    def test_cohort_change_applies_as_saved_after_the_scheduler_loses_view_access(self) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        scheduler = User.objects.create_and_join(self.organization, "scheduler@example.com", "password123")
+        owner = User.objects.create_and_join(self.organization, "cohort-owner@example.com", "password123")
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name="Private cohort",
+            groups=[{"properties": [{"key": "email", "value": "x@example.com", "type": "person"}]}],
+            created_by=owner,
+        )
+        feature_flag = FeatureFlag.objects.create(
+            key="flag-1", filters={"groups": []}, team=self.team, created_by=self.user
+        )
+        cohort_condition = {"key": "id", "type": "cohort", "value": cohort.pk}
+        scheduled_change = ScheduledChange.objects.create(
+            team=self.team,
+            record_id=feature_flag.id,
+            model_name="FeatureFlag",
+            payload={"operation": "add_release_condition", "value": {"groups": [{"properties": [cohort_condition]}]}},
+            scheduled_at=datetime.now(UTC) - timedelta(seconds=30),
+            created_by=scheduler,
+        )
+        create_access_control(
+            team_id=self.team.id,
+            resource="cohort",
+            resource_id=str(cohort.pk),
+            access_level="none",
+            organization_member_id=self.organization.memberships.get(user=scheduler).id,
+        )
+
+        process_scheduled_changes()
+
+        feature_flag.refresh_from_db()
+        scheduled_change.refresh_from_db()
+        assert scheduled_change.failure_reason is None
+        assert feature_flag.filters["groups"][0]["properties"] == [cohort_condition]
+
     def test_schedule_feature_flag_add_release_condition(self) -> None:
         feature_flag = FeatureFlag.objects.create(
             name="Flag 1",
@@ -251,7 +291,6 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
         [
             ("deleted_cohort", "unrecoverable", "has been deleted"),
             ("disabled_dependency", "recoverable", "depends on disabled flags"),
-            ("added_hidden_cohort", "unrecoverable", "don't have access to cohort"),
         ]
     )
     def test_scheduled_enable_rejected_by_the_flag_api(
@@ -261,23 +300,6 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
         if rejection == "deleted_cohort":
             cohort = Cohort.objects.create(team=self.team, name="Retired cohort", deleted=True)
             prop = {"key": "id", "type": "cohort", "value": cohort.id}
-        elif rejection == "added_hidden_cohort":
-            self.organization.available_product_features = [
-                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
-            ]
-            self.organization.save()
-            owner = User.objects.create_and_join(self.organization, "cohort-owner@example.com", None)
-            hidden = Cohort.objects.create(team=self.team, name="Private cohort", deleted=True, created_by=owner)
-            create_access_control(
-                team_id=self.team.id,
-                resource="cohort",
-                resource_id=str(hidden.pk),
-                access_level="none",
-                organization_member_id=self.organization_membership.id,
-            )
-            prop = {"key": "$browser", "type": "person", "value": ["Chrome"], "operator": "exact"}
-            hidden_condition = {"properties": [{"key": "id", "type": "cohort", "value": hidden.pk}]}
-            payload = {"operation": "add_release_condition", "value": {"groups": [hidden_condition]}}
         else:
             dependency = FeatureFlag.objects.create(
                 key="dependency", active=False, filters={"groups": []}, team=self.team, created_by=self.user

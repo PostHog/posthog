@@ -3073,7 +3073,10 @@ class FeatureFlagSerializer(
 
         A write may keep the references to such a cohort, but it may not add one. Changing the operator,
         the negation, or the aggregation of a reference counts as adding one.
+        A scheduled change was checked against the member who saved it, so it applies without this check when it fires.
         """
+        if self.context.get(SCHEDULED_FLAG_CHANGE_APPLY):
+            return None
         added = _cohort_references(filters) - _cohort_references(baseline)
         unknown = {key[0] for key in added} - self._cohort_viewable.keys()
         if unknown:
