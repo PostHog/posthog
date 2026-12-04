@@ -4,11 +4,10 @@ import path from 'path'
 import { compareModelNames } from '~/ingestion/pipelines/ai/costs/cost-model-matching'
 import { PROVIDER_ALIASES } from '~/ingestion/pipelines/ai/costs/provider-matching'
 import committedCostsRaw from '~/ingestion/pipelines/ai/costs/providers/llm-costs.json'
-import type { ModelCost } from '~/ingestion/pipelines/ai/costs/providers/types'
+import type { ModelCostByProvider, ModelCostRow } from '~/ingestion/pipelines/ai/costs/providers/types'
 
 import {
     type ExportFetcher,
-    type ExportedModelRow,
     compareCoverage,
     costExportUrl,
     fetchCostExport,
@@ -26,10 +25,10 @@ export const OVERLAY_KEY = 'openrouter'
 
 const OVERLAY_MISSING = `no row carries the \`${OVERLAY_KEY}\` key: the gateway export lacks its OpenRouter overlay (AI_GATEWAY_CATALOG_OPENROUTER), so ${COSTS_FILENAME} would drop every model only OpenRouter prices`
 
-const carriesOverlay = (rows: ExportedModelRow[]): boolean =>
+const carriesOverlay = (rows: ModelCostRow[]): boolean =>
     rows.some((row) => Object.prototype.hasOwnProperty.call(row.cost, OVERLAY_KEY))
 
-export const generatedSourceProblems = (rows: ExportedModelRow[], canonicalProviders: string): string[] => {
+export const generatedSourceProblems = (rows: ModelCostRow[], canonicalProviders: string): string[] => {
     const problems: string[] = []
     // The export sets provenance on every row; OpenRouter rows never carry it.
     const unsourced = rows.filter((row) => row.provenance === undefined).map((row) => row.model)
@@ -59,7 +58,7 @@ export const COST_SUMMARY_ENV = 'COST_SUMMARY_PATH'
 export const ALLOW_ROW_DROP_ENV = 'AI_COSTS_ALLOW_ROW_DROP'
 
 /** Counts committed models the export lacks, so new rows cannot offset lost ones. */
-export const checkRetention = (next: ExportedModelRow[], previous: ExportedModelRow[]): void => {
+export const checkRetention = (next: ModelCostRow[], previous: ModelCostRow[]): void => {
     const exported = new Set(next.map((row) => row.model.toLowerCase()))
     const missing = previous.filter((row) => !exported.has(row.model.toLowerCase())).length
     if (missing > previous.length * MAX_ROW_DROP_FRACTION) {
@@ -70,14 +69,11 @@ export const checkRetention = (next: ExportedModelRow[], previous: ExportedModel
 }
 
 /** Orders rows in ingestion's name order and keys with `default` first, so each run rewrites only what changed. */
-export const sortRows = (rows: ExportedModelRow[]): ExportedModelRow[] =>
+export const sortRows = (rows: ModelCostRow[]): ModelCostRow[] =>
     [...rows]
         .sort((a, b) => compareModelNames(a.model, b.model))
         .map((row) => {
-            const cost: Record<string, ModelCost> = {}
-            if (row.cost.default) {
-                cost.default = row.cost.default
-            }
+            const cost: ModelCostByProvider = { default: row.cost.default }
             for (const key of Object.keys(row.cost)
                 .filter((key) => key !== 'default')
                 .sort()) {
@@ -87,7 +83,7 @@ export const sortRows = (rows: ExportedModelRow[]): ExportedModelRow[] =>
         })
 
 /** Alias targets absent from the export's keys; events with those providers price from `default`. */
-export const missingAliasTargets = (rows: ExportedModelRow[]): string[] => {
+export const missingAliasTargets = (rows: ModelCostRow[]): string[] => {
     const keys = new Set(rows.flatMap((row) => Object.keys(row.cost)))
     return [...new Set(Object.values(PROVIDER_ALIASES))].filter((target) => !keys.has(target)).sort()
 }
@@ -105,13 +101,13 @@ export const renderMissingAliasTargets = (targets: string[]): string =>
           ].join('\n')
 
 export interface GeneratedCosts {
-    rows: ExportedModelRow[]
+    rows: ModelCostRow[]
     summary: string
 }
 
 export interface GenerateOptions {
     url: string
-    previousRows: ExportedModelRow[]
+    previousRows: ModelCostRow[]
     allowRowDrop?: boolean
     fetchImpl?: ExportFetcher
 }
@@ -142,7 +138,7 @@ export const generateCosts = async ({
     return { rows, summary: sections.filter((section) => section !== '').join('\n') }
 }
 
-const generateCanonicalProviders = (rows: ExportedModelRow[]): void => {
+const generateCanonicalProviders = (rows: ModelCostRow[]): void => {
     const keys = new Set<string>()
     for (const row of rows) {
         for (const key of Object.keys(row.cost)) {
@@ -198,7 +194,7 @@ export const main = async (fetchImpl?: ExportFetcher): Promise<void> => {
     console.log(`Fetching costs from ${url}...`)
     const generated = await generateCosts({
         url,
-        previousRows: committedCostsRaw as unknown as ExportedModelRow[],
+        previousRows: committedCostsRaw as ModelCostRow[],
         allowRowDrop: process.env[ALLOW_ROW_DROP_ENV] === 'true',
         fetchImpl,
     })

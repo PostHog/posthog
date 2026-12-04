@@ -212,7 +212,7 @@ jest.mock('./costs/providers', () => {
 
     let cachedMocks:
         | {
-              openRouterCostsByModel: Record<string, ModelCostRow>
+              gatewayCostsByModel: Record<string, ModelCostRow>
               manualCostsByModel: Record<string, ModelCostRow>
           }
         | undefined
@@ -222,7 +222,7 @@ jest.mock('./costs/providers', () => {
             return cachedMocks
         }
 
-        const openRouterCostsByModel: Record<string, ModelCostRow> = {}
+        const gatewayCostsByModel: Record<string, ModelCostRow> = {}
 
         for (const [model, row] of Object.entries(costsByModel)) {
             if (excludedFromOpenRouter.has(model)) {
@@ -234,7 +234,7 @@ jest.mock('./costs/providers', () => {
 
             const costRecord = providerKey ? { default: row.cost, [providerKey]: row.cost } : { default: row.cost }
 
-            openRouterCostsByModel[normalizedKey] = {
+            gatewayCostsByModel[normalizedKey] = {
                 model: row.model,
                 cost: costRecord,
             }
@@ -251,7 +251,7 @@ jest.mock('./costs/providers', () => {
         }
 
         cachedMocks = {
-            openRouterCostsByModel,
+            gatewayCostsByModel,
             manualCostsByModel,
         }
 
@@ -259,8 +259,8 @@ jest.mock('./costs/providers', () => {
     }
 
     return {
-        get openRouterCostsByModel() {
-            return buildMocks().openRouterCostsByModel
+        get gatewayCostsByModel() {
+            return buildMocks().gatewayCostsByModel
         },
         get manualCostsByModel() {
             return buildMocks().manualCostsByModel

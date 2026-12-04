@@ -4,10 +4,14 @@ import { contextInputTokens } from './input-costs'
 import { ModelCost, ResolvedModelCost } from './providers/types'
 
 /** Long-context rates apply only when context strictly exceeds the threshold, matching the gateway. */
-export const applyLongContextRates = (event: PluginEvent, cost: ResolvedModelCost): ResolvedModelCost => {
+export const applyLongContextRates = (
+    event: PluginEvent,
+    cost: ResolvedModelCost,
+    exclusive: boolean
+): ResolvedModelCost => {
     const base = cost.cost
     const threshold = base.long_context_threshold
-    if (threshold === undefined || threshold <= 0 || contextInputTokens(event) <= threshold) {
+    if (threshold === undefined || threshold <= 0 || contextInputTokens(event, exclusive) <= threshold) {
         return cost
     }
     const rates: ModelCost = {

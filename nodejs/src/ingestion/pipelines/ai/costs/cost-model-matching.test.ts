@@ -10,7 +10,7 @@ import {
 import type { ModelCostRow } from './providers/types'
 
 jest.mock('./providers', () => {
-    const openRouterCostsByModel = {
+    const gatewayCostsByModel = {
         'openai/gpt-4': {
             model: 'openai/gpt-4',
             cost: {
@@ -161,7 +161,7 @@ jest.mock('./providers', () => {
     }
 
     return {
-        openRouterCostsByModel,
+        gatewayCostsByModel,
         manualCostsByModel,
     }
 })

@@ -3,16 +3,10 @@ import path from 'path'
 
 import { parseJSON } from '~/common/utils/json-parse'
 import { PROVIDER_ALIASES, resolveModelCostForProvider } from '~/ingestion/pipelines/ai/costs/provider-matching'
-import type { ModelCostByProvider } from '~/ingestion/pipelines/ai/costs/providers/types'
+import type { ModelCostByProvider, ModelCostRow } from '~/ingestion/pipelines/ai/costs/providers/types'
 
 import exportFixture from './fixtures/catalog-costs-export.json'
-import {
-    COST_EXPORT_BASE_URL_ENV,
-    COVERAGE_HEADING,
-    type ExportFetcher,
-    type ExportedModelRow,
-    parseCostExport,
-} from './gateway-cost-export'
+import { COST_EXPORT_BASE_URL_ENV, COVERAGE_HEADING, type ExportFetcher, parseCostExport } from './gateway-cost-export'
 import {
     ALLOW_ROW_DROP_ENV,
     CANONICAL_PROVIDERS_MARKER,
@@ -143,8 +137,8 @@ describe('generateCosts()', () => {
             previousRows: [],
             fetchImpl: respond(200, {
                 data: [
-                    { model: 'b/b', cost: { anthropic: rate, default: rate, openrouter: rate } },
-                    { model: 'a/a', cost: { azure: rate, default: rate } },
+                    { model: 'b/b', provenance: 'feed', cost: { anthropic: rate, default: rate, openrouter: rate } },
+                    { model: 'a/a', provenance: 'feed', cost: { azure: rate, default: rate } },
                 ],
             }),
         })
@@ -427,7 +421,7 @@ describe('merge precondition', () => {
     })
 
     it('names each file that is not from the export', () => {
-        const rows: ExportedModelRow[] = [
+        const rows: ModelCostRow[] = [
             { model: 'c/d', cost: { default: fixtureRows[0].cost.default } },
             {
                 model: 'a/b',

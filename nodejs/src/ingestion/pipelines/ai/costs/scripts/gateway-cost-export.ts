@@ -1,5 +1,4 @@
-import { CostModelSource, findCostFromModel } from '~/ingestion/pipelines/ai/costs/cost-model-matching'
-import { normalizeProviderKey } from '~/ingestion/pipelines/ai/costs/provider-matching'
+import { CostModelSource, bareModelName, findCostFromModel } from '~/ingestion/pipelines/ai/costs/cost-model-matching'
 import type { CostProvenance, ModelCost, ModelCostRow } from '~/ingestion/pipelines/ai/costs/providers/types'
 
 /** The update-ai-costs workflow sets this env var, so rename both together. */
@@ -50,13 +49,6 @@ const LONG_CONTEXT_RATE_FIELDS = [
 const REQUIRED_LONG_CONTEXT_FIELDS = ['long_context_prompt_token', 'long_context_completion_token'] as const
 const INTEGER_COST_FIELDS = new Set(['long_context_threshold'])
 const PROVENANCES: readonly CostProvenance[] = ['feed', 'curated', 'manual']
-
-export interface ExportedModelRow {
-    model: string
-    provenance?: CostProvenance
-    single_source?: true
-    cost: Record<string, ModelCost>
-}
 
 export type ExportFetcher = (url: string, init: { signal: AbortSignal; redirect: 'error' }) => Promise<Response>
 
@@ -115,7 +107,7 @@ const parseTierCost = (raw: unknown, at: string): ModelCost => {
 }
 
 /** Validates the export body and returns its rows without `served`. Throws on the first bad field. */
-export const parseCostExport = (body: unknown): ExportedModelRow[] => {
+export const parseCostExport = (body: unknown): ModelCostRow[] => {
     if (!isRecord(body)) {
         throw new Error(`body must be a JSON object, got ${describeValue(body)}`)
     }
@@ -124,7 +116,7 @@ export const parseCostExport = (body: unknown): ExportedModelRow[] => {
     }
 
     const seen = new Set<string>()
-    return body.data.map((raw: unknown, index: number): ExportedModelRow => {
+    return body.data.map((raw: unknown, index: number): ModelCostRow => {
         const at = `data[${index}]`
         if (!isRecord(raw)) {
             throw new Error(`${at} must be an object, got ${describeValue(raw)}`)
@@ -147,7 +139,7 @@ export const parseCostExport = (body: unknown): ExportedModelRow[] => {
         if (cost.default === undefined) {
             throw new Error(`${at}.cost.default is required`)
         }
-        if (provenance !== undefined && !PROVENANCES.includes(provenance as CostProvenance)) {
+        if (!PROVENANCES.includes(provenance as CostProvenance)) {
             throw new Error(
                 `${at}.provenance must be one of ${PROVENANCES.join(', ')}, got ${describeValue(provenance)}`
             )
@@ -165,9 +157,9 @@ export const parseCostExport = (body: unknown): ExportedModelRow[] => {
         }
         return {
             model,
-            ...(provenance !== undefined && { provenance: provenance as CostProvenance }),
+            provenance: provenance as CostProvenance,
             ...(single_source === true && { single_source: true as const }),
-            cost: parsed,
+            cost: { ...parsed, default: parsed.default },
         }
     })
 }
@@ -176,7 +168,7 @@ export const fetchCostExport = async (
     url: string,
     // eslint-disable-next-line no-restricted-globals
     fetchImpl: ExportFetcher = (target, init) => fetch(target, init)
-): Promise<ExportedModelRow[]> => {
+): Promise<ModelCostRow[]> => {
     let res: Response
     try {
         // A redirect would commit another origin's prices under the configured URL.
@@ -267,12 +259,12 @@ export const percentChange = (difference: RateDifference): number | undefined =>
         ? undefined
         : ((difference.exported - difference.book) / difference.book) * 100
 
-const countKey = (counts: Map<string, KeyCount>, key: string, row: ExportedModelRow): void => {
+const countKey = (counts: Map<string, KeyCount>, key: string, row: ModelCostRow): void => {
     const entry = counts.get(key) ?? { key, rows: 0, aboveDefault: 0 }
     const rates = row.cost[key]
     const base = row.cost.default
     entry.rows += 1
-    if (base && (rates.prompt_token > base.prompt_token || rates.completion_token > base.completion_token)) {
+    if (rates && (rates.prompt_token > base.prompt_token || rates.completion_token > base.completion_token)) {
         entry.aboveDefault += 1
     }
     counts.set(key, entry)
@@ -300,8 +292,6 @@ export const droppedRowChange = (row: DroppedRow): number =>
               relativeChange(row.book.completion, row.landing.rates.completion)
           )
 
-const bareName = (model: string): string => model.toLowerCase().split('/').pop() ?? model.toLowerCase()
-
 const matchRates = (
     model: string,
     table: Record<string, ModelCostRow>
@@ -318,11 +308,12 @@ const matchRates = (
 
 // Prices a bare-name event against the committed book and against the export that replaces it.
 const resolveDropped = (
-    bookRow: ExportedModelRow,
+    bookRow: ModelCostRow,
     bookTable: Record<string, ModelCostRow>,
     exportTable: Record<string, ModelCostRow>
 ): DroppedRow => {
-    const name = bareName(bookRow.model)
+    // The raw bare name, as an event sends it; the exact-match step sees it unnormalized.
+    const name = bookRow.model.toLowerCase().split('/').pop() ?? bookRow.model.toLowerCase()
     const landing = matchRates(name, exportTable)
     return {
         model: bookRow.model.toLowerCase(),
@@ -332,10 +323,10 @@ const resolveDropped = (
 }
 
 // Unprefixed rows are aliases of an authored row, so only authored rows can collide.
-const findNameCollisions = (rows: ExportedModelRow[]): string[][] => {
+const findNameCollisions = (rows: ModelCostRow[]): string[][] => {
     const byName = new Map<string, string[]>()
     for (const row of rows.filter((row) => row.model.includes('/'))) {
-        const name = normalizeProviderKey(bareName(row.model))
+        const name = bareModelName(row.model)
         byName.set(name, [...(byName.get(name) ?? []), row.model.toLowerCase()])
     }
     return [...byName.values()]
@@ -345,7 +336,7 @@ const findNameCollisions = (rows: ExportedModelRow[]): string[][] => {
 }
 
 /** Rows match on lowercased model id; within a shared row, pairs match on provider key. */
-export const compareCoverage = (book: ExportedModelRow[], exported: ExportedModelRow[]): CoverageReport => {
+export const compareCoverage = (book: ModelCostRow[], exported: ModelCostRow[]): CoverageReport => {
     const bookByModel = new Map(book.map((row) => [row.model.toLowerCase(), row]))
     const exportByModel = new Map(exported.map((row) => [row.model.toLowerCase(), row]))
 
@@ -394,8 +385,8 @@ export const compareCoverage = (book: ExportedModelRow[], exported: ExportedMode
         }
     }
 
-    const bookTable = Object.fromEntries(bookByModel) as unknown as Record<string, ModelCostRow>
-    const exportTable = Object.fromEntries(exportByModel) as unknown as Record<string, ModelCostRow>
+    const bookTable = Object.fromEntries(bookByModel)
+    const exportTable = Object.fromEntries(exportByModel)
     const droppedRows = onlyInBook
         .map((model) => resolveDropped(bookByModel.get(model)!, bookTable, exportTable))
         .sort((a, b) => droppedRowChange(b) - droppedRowChange(a) || a.model.localeCompare(b.model))
@@ -449,20 +440,18 @@ const changeMagnitude = (difference: RateDifference): number => {
     return percent === undefined ? Number.POSITIVE_INFINITY : Math.abs(percent)
 }
 
-const renderModelList = (models: string[]): string[] => {
-    if (models.length === 0) {
-        return ['None.']
-    }
-    const shown = models.slice(0, COVERAGE_LIST_LIMIT).map((model) => `\`${sanitizeCell(model)}\``)
-    const lines = [shown.join(', ')]
-    if (models.length > COVERAGE_LIST_LIMIT) {
-        lines.push('', `...and ${models.length - COVERAGE_LIST_LIMIT} more.`)
-    }
-    return lines
-}
-
 const renderBounded = (total: number, lines: string[]): string[] =>
     total > COVERAGE_LIST_LIMIT ? [...lines, '', `...and ${total - COVERAGE_LIST_LIMIT} more.`] : lines
+
+const renderModelList = (models: string[]): string[] =>
+    models.length === 0
+        ? ['None.']
+        : renderBounded(models.length, [
+              models
+                  .slice(0, COVERAGE_LIST_LIMIT)
+                  .map((model) => `\`${sanitizeCell(model)}\``)
+                  .join(', '),
+          ])
 
 const renderNewRows = (rows: NewRow[]): string[] =>
     rows.length === 0
@@ -511,19 +500,18 @@ const renderNameCollisions = (groups: string[][]): string[] =>
                   .map((models) => `- ${models.map((model) => `\`${sanitizeCell(model)}\``).join(', ')}`),
           ])
 
-const renderKeyCounts = (counts: KeyCount[]): string[] => {
-    if (counts.length === 0) {
-        return ['None.']
-    }
-    const shown = counts
-        .slice(0, COVERAGE_LIST_LIMIT)
-        .map(({ key, rows, aboveDefault }) => `\`${sanitizeCell(key)}\` (${rows} rows, ${aboveDefault} above default)`)
-    const lines = [shown.join(', ')]
-    if (counts.length > COVERAGE_LIST_LIMIT) {
-        lines.push('', `...and ${counts.length - COVERAGE_LIST_LIMIT} more.`)
-    }
-    return lines
-}
+const renderKeyCounts = (counts: KeyCount[]): string[] =>
+    counts.length === 0
+        ? ['None.']
+        : renderBounded(counts.length, [
+              counts
+                  .slice(0, COVERAGE_LIST_LIMIT)
+                  .map(
+                      ({ key, rows, aboveDefault }) =>
+                          `\`${sanitizeCell(key)}\` (${rows} rows, ${aboveDefault} above default)`
+                  )
+                  .join(', '),
+          ])
 
 export const COVERAGE_HEADING = '## Gateway catalog coverage'
 

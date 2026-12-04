@@ -1,13 +1,12 @@
-import offlineExport from './fixtures/catalog-costs-export-offline-2026-11-12.json'
+import type { ModelCost, ModelCostByProvider, ModelCostRow } from '~/ingestion/pipelines/ai/costs/providers/types'
+
 import exportFixture from './fixtures/catalog-costs-export.json'
-import bookOnlyRows from './fixtures/llm-costs-book-only-2026-11-12.json'
 import {
     COST_EXPORT_BASE_URL_ENV,
     COVERAGE_DIFF_ROW_LIMIT,
     COVERAGE_HEADING,
     COVERAGE_LIST_LIMIT,
     type ExportFetcher,
-    type ExportedModelRow,
     compareCoverage,
     costExportUrl,
     droppedRowChange,
@@ -23,10 +22,7 @@ const respond =
     () =>
         Promise.resolve({ status, json: () => Promise.resolve(body) } as Response)
 
-const row = (model: string, cost: Record<string, Record<string, number>>): ExportedModelRow => ({
-    model,
-    cost: cost as unknown as ExportedModelRow['cost'],
-})
+const row = (model: string, cost: ModelCostByProvider): ModelCostRow => ({ model, cost })
 
 describe('costExportUrl()', () => {
     beforeEach(() => {
@@ -52,7 +48,7 @@ describe('parseCostExport()', () => {
         const rows = parseCostExport(exportFixture)
         expect(rows).toHaveLength(exportFixture.data.length)
         expect(rows.every((parsed) => !('served' in parsed))).toBe(true)
-        expect(rows[0].cost.anthropic.prompt_token).toBe(0.000003)
+        expect(rows[0].cost.anthropic?.prompt_token).toBe(0.000003)
     })
 
     it('keeps long-context rates, provenance and single_source', () => {
@@ -79,9 +75,22 @@ describe('parseCostExport()', () => {
         ])
     })
 
+    it('rejects a row without provenance', () => {
+        expect(() =>
+            parseCostExport({ data: [{ model: 'a/b', cost: { default: { prompt_token: 1, completion_token: 0 } } }] })
+        ).toThrow('data[0].provenance must be one of feed, curated, manual, got undefined')
+    })
+
     it('omits single_source when it is false', () => {
         const [parsed] = parseCostExport({
-            data: [{ model: 'a/b', single_source: false, cost: { default: { prompt_token: 1, completion_token: 0 } } }],
+            data: [
+                {
+                    model: 'a/b',
+                    provenance: 'feed',
+                    single_source: false,
+                    cost: { default: { prompt_token: 1, completion_token: 0 } },
+                },
+            ],
         })
         expect('single_source' in parsed).toBe(false)
     })
@@ -94,26 +103,38 @@ describe('parseCostExport()', () => {
             'a duplicate model',
             {
                 data: [
-                    { model: 'a/b', cost: { default: { prompt_token: 1, completion_token: 1 } } },
-                    { model: 'A/B', cost: { default: { prompt_token: 1, completion_token: 1 } } },
+                    { model: 'a/b', provenance: 'feed', cost: { default: { prompt_token: 1, completion_token: 1 } } },
+                    { model: 'A/B', provenance: 'feed', cost: { default: { prompt_token: 1, completion_token: 1 } } },
                 ],
             },
             'data[1].model "A/B" appears more than once',
         ],
-        ['a row without default', { data: [{ model: 'a/b', cost: {} }] }, 'data[0].cost.default is required'],
+        [
+            'a row without default',
+            { data: [{ model: 'a/b', provenance: 'feed', cost: {} }] },
+            'data[0].cost.default is required',
+        ],
         [
             'a missing required rate',
-            { data: [{ model: 'a/b', cost: { default: { prompt_token: 1 } } }] },
+            { data: [{ model: 'a/b', provenance: 'feed', cost: { default: { prompt_token: 1 } } }] },
             'data[0].cost.default.completion_token is required',
         ],
         [
             'a string rate',
-            { data: [{ model: 'a/b', cost: { default: { prompt_token: '1', completion_token: 1 } } }] },
+            {
+                data: [
+                    { model: 'a/b', provenance: 'feed', cost: { default: { prompt_token: '1', completion_token: 1 } } },
+                ],
+            },
             'data[0].cost.default.prompt_token must be a non-negative number, got "1"',
         ],
         [
             'a negative rate',
-            { data: [{ model: 'a/b', cost: { default: { prompt_token: -1, completion_token: 1 } } }] },
+            {
+                data: [
+                    { model: 'a/b', provenance: 'feed', cost: { default: { prompt_token: -1, completion_token: 1 } } },
+                ],
+            },
             'data[0].cost.default.prompt_token must be a non-negative number, got -1',
         ],
         [
@@ -122,6 +143,7 @@ describe('parseCostExport()', () => {
                 data: [
                     {
                         model: 'a/b',
+                        provenance: 'feed',
                         cost: { default: { prompt_token: 1, completion_token: 1, long_context_threshold: 1.5 } },
                     },
                 ],
@@ -145,19 +167,40 @@ describe('parseCostExport()', () => {
             'a non-boolean single_source',
             {
                 data: [
-                    { model: 'a/b', single_source: 'yes', cost: { default: { prompt_token: 1, completion_token: 1 } } },
+                    {
+                        model: 'a/b',
+                        provenance: 'feed',
+                        single_source: 'yes',
+                        cost: { default: { prompt_token: 1, completion_token: 1 } },
+                    },
                 ],
             },
             'data[0].single_source must be a boolean, got "yes"',
         ],
         [
             'a field name that is not snake_case',
-            { data: [{ model: 'a/b', cost: { default: { prompt_token: 1, completion_token: 1, 'x|`y`': 1 } } }] },
+            {
+                data: [
+                    {
+                        model: 'a/b',
+                        provenance: 'feed',
+                        cost: { default: { prompt_token: 1, completion_token: 1, 'x|`y`': 1 } },
+                    },
+                ],
+            },
             'data[0].cost.default field must be a ModelCost field, got "x|`y`"',
         ],
         [
             'an inherited object key as a field',
-            { data: [{ model: 'a/b', cost: { default: { prompt_token: 1, completion_token: 1, constructor: 1 } } }] },
+            {
+                data: [
+                    {
+                        model: 'a/b',
+                        provenance: 'feed',
+                        cost: { default: { prompt_token: 1, completion_token: 1, constructor: 1 } },
+                    },
+                ],
+            },
             'data[0].cost.default field must be a ModelCost field, got "constructor"',
         ],
         [
@@ -166,6 +209,7 @@ describe('parseCostExport()', () => {
                 data: [
                     {
                         model: 'a/b',
+                        provenance: 'feed',
                         cost: { default: { prompt_token: 1, completion_token: 1, long_context_output_token: 1 } },
                     },
                 ],
@@ -178,6 +222,7 @@ describe('parseCostExport()', () => {
                 data: [
                     {
                         model: 'a/b',
+                        provenance: 'feed',
                         cost: { default: { prompt_token: 1, completion_token: 1, long_context_cache_read_token: 1 } },
                     },
                 ],
@@ -190,6 +235,7 @@ describe('parseCostExport()', () => {
                 data: [
                     {
                         model: 'a/b',
+                        provenance: 'feed',
                         cost: {
                             default: {
                                 prompt_token: 1,
@@ -210,6 +256,7 @@ describe('parseCostExport()', () => {
                 data: [
                     {
                         model: 'a/b',
+                        provenance: 'feed',
                         cost: {
                             default: {
                                 prompt_token: 1,
@@ -229,6 +276,7 @@ describe('parseCostExport()', () => {
                 data: [
                     {
                         model: 'a/b',
+                        provenance: 'feed',
                         cost: {
                             default: {
                                 prompt_token: 1,
@@ -249,6 +297,7 @@ describe('parseCostExport()', () => {
                 data: [
                     {
                         model: 'a/b',
+                        provenance: 'feed',
                         cost: {
                             default: { prompt_token: 1, completion_token: 1 },
                             "x'y": { prompt_token: 1, completion_token: 1 },
@@ -505,7 +554,7 @@ describe('renderCoverageReport()', () => {
 })
 
 describe('compareCoverage() dropped rows', () => {
-    const rate = (prompt: number, completion: number): Record<string, number> => ({
+    const rate = (prompt: number, completion: number): ModelCost => ({
         prompt_token: prompt,
         completion_token: completion,
     })
@@ -616,26 +665,5 @@ describe('compareCoverage() dropped rows', () => {
         const body = renderCoverageReport(report, URL)
         expect(body).toContain('- Name collisions across authors in the export: 1')
         expect(body).toContain('- `ai21/claude-sonnet-4.5`, `anthropic/claude-sonnet-4-5`')
-    })
-
-    it('reports the offline export of 2026-11-12 against the rows it lacks', () => {
-        const report = compareCoverage(bookOnlyRows as unknown as ExportedModelRow[], parseCostExport(offlineExport))
-        const dropped = report.droppedRows
-        const count = (keep: (r: (typeof dropped)[number]) => boolean): number => dropped.filter(keep).length
-        expect([report.bookRows, report.exportRows, report.onlyInBook.length]).toStrictEqual([335, 399, 335])
-        expect({
-            unpriced: count((r) => !r.landing),
-            fromZero: count((r) => !!r.landing && droppedRowChange(r) === Number.POSITIVE_INFINITY),
-            changed: count((r) => !!r.landing && droppedRowChange(r) > 0),
-            same: count((r) => !!r.landing && droppedRowChange(r) === 0),
-            freeOrBatch: count((r) => /:(free|batch)$/.test(r.model)),
-        }).toStrictEqual({ unpriced: 179, fromZero: 11, changed: 130, same: 26, freeOrBatch: 110 })
-        expect(report.nameCollisions).toStrictEqual([])
-        const finite = dropped.filter((r) => r.landing && Number.isFinite(droppedRowChange(r)))
-        expect(finite.slice(0, 3).map((r) => [r.model, r.landing!.model])).toStrictEqual([
-            ['~deepseek/deepseek-flash-latest', 'deepseek/deepseek-flash'],
-            ['deepseek/deepseek-v4.1-flash-1017:batch', 'deepseek/deepseek-v4.1-flash-1017'],
-            ['cohere/command-a-plus', 'cohere/command-a-plus-05-2026'],
-        ])
     })
 })

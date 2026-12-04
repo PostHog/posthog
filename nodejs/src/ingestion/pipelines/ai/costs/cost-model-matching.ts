@@ -2,7 +2,7 @@ import { logger } from '~/common/utils/logger'
 import { Properties } from '~/plugin-scaffold'
 
 import { SERVICE_TIER_KEY_SUFFIXES, resolveModelCostForProvider, resolveProviderAliases } from './provider-matching'
-import { manualCostsByModel, openRouterCostsByModel } from './providers'
+import { gatewayCostsByModel, manualCostsByModel } from './providers'
 import type { ModelCostRow, ResolvedModelCost } from './providers/types'
 
 // Work around for new gemini models that require special cost calculations
@@ -91,7 +91,7 @@ const getServedServiceTier = (properties: Properties): unknown => properties['$a
 export const findCostFromModel = (
     model: string,
     properties: Properties,
-    costsByModel: Record<string, ModelCostRow> = openRouterCostsByModel
+    costsByModel: Record<string, ModelCostRow> = gatewayCostsByModel
 ): CostModelResult | undefined => {
     const provider = getAiProvider(properties)
     const serviceTier = getServedServiceTier(properties)
@@ -111,19 +111,19 @@ export const findCostFromModel = (
         return { cost: resolvedManualMatch, source: CostModelSource.Manual }
     }
 
-    const openRouterMatch: ModelCostRow | undefined = searchModelInCosts(model, costsByModel, provider, serviceTier)
+    const gatewayMatch: ModelCostRow | undefined = searchModelInCosts(model, costsByModel, provider, serviceTier)
 
-    const resolvedOpenRouterMatch: ResolvedModelCost | undefined = openRouterMatch
+    const resolvedGatewayMatch: ResolvedModelCost | undefined = gatewayMatch
         ? resolveModelCostForProvider(
-              openRouterMatch.cost,
-              resolveBedrockInferenceProfileProvider(model, openRouterMatch.cost, provider),
-              openRouterMatch.model,
+              gatewayMatch.cost,
+              resolveBedrockInferenceProfileProvider(model, gatewayMatch.cost, provider),
+              gatewayMatch.model,
               serviceTier
           )
         : undefined
 
-    if (resolvedOpenRouterMatch) {
-        return { cost: resolvedOpenRouterMatch, source: CostModelSource.Gateway }
+    if (resolvedGatewayMatch) {
+        return { cost: resolvedGatewayMatch, source: CostModelSource.Gateway }
     }
 
     logger.warn(`No cost found for model: ${model}${provider ? ` (provider: ${provider})` : ''}`)
@@ -183,7 +183,7 @@ export const compareModelNames = (a: string, b: string): number =>
 const precedesByName = (candidate: ModelCostRow, current: ModelCostRow): boolean =>
     compareModelNames(candidate.model, current.model) < 0
 
-const bareModelName = (model: string): string => normalizeModelForMatching(model.split('/').pop() ?? model)
+export const bareModelName = (model: string): string => normalizeModelForMatching(model.split('/').pop() ?? model)
 
 // Breaks step 2 ties so the result never depends on insertion order.
 const preferSubMatch = (

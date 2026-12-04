@@ -48,7 +48,7 @@ const hasNumericProperty = (event: PluginEvent, key: string): boolean => {
     )
 }
 
-export const resolveCacheReportingExclusive = (event: PluginEvent, countFallback = true): boolean => {
+export const resolveCacheReportingExclusive = (event: PluginEvent): boolean => {
     if (!event.properties) {
         return false
     }
@@ -68,7 +68,7 @@ export const resolveCacheReportingExclusive = (event: PluginEvent, countFallback
     const cacheWriteTokens = numericProperty(event, '$ai_cache_creation_input_tokens')
     const provablyExclusive = inputTokens < cacheReadTokens + cacheWriteTokens
 
-    if (provablyExclusive && countFallback) {
+    if (provablyExclusive) {
         aiCacheExclusiveFallbackCounter.labels({ prior: anthropicStyle ? 'anthropic_inclusive' : 'inclusive' }).inc()
     }
 
@@ -86,9 +86,9 @@ const anthropicCacheWriteTokens = (event: PluginEvent): number =>
         : numericProperty(event, '$ai_cache_creation_input_tokens')
 
 /** Prompt context tokens including cache; exclusive reporting leaves cache out of `$ai_input_tokens`. */
-export const contextInputTokens = (event: PluginEvent): number => {
+export const contextInputTokens = (event: PluginEvent, exclusive: boolean): number => {
     const inputTokens = numericProperty(event, '$ai_input_tokens')
-    if (!resolveCacheReportingExclusive(event, false)) {
+    if (!exclusive) {
         return inputTokens
     }
     const cacheWriteTokens = matchProvider(event, 'anthropic')
@@ -186,12 +186,11 @@ const computeCachedImageInputCost = (
     return bigDecimal.multiply(rate, cachedImageTokens)
 }
 
-export const calculateInputCost = (event: PluginEvent, cost: ResolvedModelCost): string => {
+export const calculateInputCost = (event: PluginEvent, cost: ResolvedModelCost, exclusive: boolean): string => {
     if (!event.properties) {
         return '0'
     }
 
-    const exclusive = resolveCacheReportingExclusive(event)
     event.properties['$ai_cache_reporting_exclusive'] = exclusive
 
     const inputTokens = numericProperty(event, '$ai_input_tokens')
