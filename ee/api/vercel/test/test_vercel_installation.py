@@ -104,6 +104,16 @@ class TestVercelInstallationAPI(VercelTestBase):
         assert response.status_code == status.HTTP_200_OK
         mock_delete.assert_called_once_with(self.installation_id)
 
+    @patch("ee.api.vercel.vercel_installation.VercelInstallationViewSet.invalidate_installation_cache")
+    @patch("ee.vercel.integration.VercelIntegration.delete_installation")
+    def test_destroy_answers_pending_and_keeps_the_installation_cached(self, mock_delete, mock_invalidate):
+        mock_delete.return_value = {"finalized": False}
+        response = self._request("delete")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json() == {"finalized": False}
+        mock_invalidate.assert_not_called()
+
     @patch("ee.vercel.integration.VercelIntegration.delete_installation")
     def test_destroy_returns_success_when_installation_not_found(self, mock_delete):
         mock_delete.side_effect = exceptions.NotFound("Installation not found")

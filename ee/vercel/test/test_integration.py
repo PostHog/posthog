@@ -200,6 +200,19 @@ class TestVercelIntegration(TestCase):
         assert result["finalized"]
         assert not OrganizationIntegration.objects.filter(integration_id=self.installation_id).exists()
 
+    @patch("ee.billing.billing_manager.BillingManager")
+    @patch("ee.vercel.integration.get_cached_instance_license")
+    def test_delete_installation_leaves_it_pending_while_billing_sends_the_final_invoice(
+        self, mock_license, mock_billing_manager
+    ):
+        mock_license.return_value = Mock()
+        mock_billing_manager.return_value.deauthorize.return_value = {"success": True, "finalization": "pending"}
+
+        result = VercelIntegration.delete_installation(self.installation_id)
+
+        assert result == {"finalized": False}
+        assert OrganizationIntegration.objects.filter(integration_id=self.installation_id).exists()
+
     @patch("ee.vercel.integration.get_cached_instance_license")
     def test_delete_installation_aborts_without_license(self, mock_license):
         mock_license.return_value = None

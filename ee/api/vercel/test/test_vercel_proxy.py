@@ -152,6 +152,84 @@ class TestVercelProxyAPI(APIBaseTest):
         assert response.status_code == status.HTTP_204_NO_CONTENT
         assert response.headers.get("Content-Length", "0") == "0"
 
+    def _finalize(self):
+        return self.unauthenticated_client.post(
+            "/api/vercel/proxy/",
+            {"path": "/billing/finalize", "method": "POST", "body": {}},
+            format="json",
+            **self._get_auth_headers(),
+        )
+
+    def _vercel_answers(self, mock_forward, status_code: int) -> None:
+        vercel_response = req.Response()
+        vercel_response.status_code = status_code
+        vercel_response._content = b"" if status_code == status.HTTP_204_NO_CONTENT else b'{"error": {}}'
+        mock_forward.return_value = vercel_response
+
+    @parameterized.expand(
+        [
+            ("finalized", status.HTTP_204_NO_CONTENT),
+            ("already_finalized", status.HTTP_410_GONE),
+            ("token_already_revoked", status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    @patch("ee.api.vercel.vercel_proxy.forward_to_vercel")
+    def test_finalize_deletes_the_installation_once_vercel_lets_it_go(
+        self, _name, vercel_status, mock_forward, mock_license
+    ):
+        mock_license.return_value = self.license
+        self._vercel_answers(mock_forward, vercel_status)
+
+        response = self._finalize()
+
+        assert response.status_code == vercel_status
+        mock_forward.assert_called_once_with(
+            config_id=self.installation_id,
+            access_token=self.vercel_access_token,
+            path="/billing/finalize",
+            method="POST",
+            body={},
+        )
+        assert not OrganizationIntegration.objects.filter(pk=self.integration.pk).exists()
+
+    @patch("ee.api.vercel.vercel_proxy.forward_to_vercel")
+    def test_finalize_keeps_the_installation_when_vercel_fails(self, mock_forward, mock_license):
+        mock_license.return_value = self.license
+        self._vercel_answers(mock_forward, status.HTTP_502_BAD_GATEWAY)
+
+        response = self._finalize()
+
+        assert response.status_code == status.HTTP_502_BAD_GATEWAY
+        assert OrganizationIntegration.objects.filter(pk=self.integration.pk).exists()
+
+    @patch("ee.api.vercel.vercel_proxy.forward_to_vercel")
+    def test_finalize_deletes_an_installation_vercel_already_finalized(self, mock_forward, mock_license):
+        # Vercel issues no token once it has finalized the installation itself, for example after its 24-hour wait.
+        mock_license.return_value = self.license
+        self.vercel.replace(
+            responses.POST,
+            VERCEL_OAUTH_TOKEN_URL,
+            status=400,
+            json={"error": {"code": "invalid_grant", "message": "Installation not found"}},
+        )
+
+        response = self._finalize()
+
+        assert response.status_code == status.HTTP_410_GONE
+        mock_forward.assert_not_called()
+        assert not OrganizationIntegration.objects.filter(pk=self.integration.pk).exists()
+
+    @patch("ee.api.vercel.vercel_proxy.forward_to_vercel")
+    def test_finalize_keeps_the_installation_when_the_token_request_fails_transiently(self, mock_forward, mock_license):
+        mock_license.return_value = self.license
+        self.vercel.replace(responses.POST, VERCEL_OAUTH_TOKEN_URL, status=503)
+
+        response = self._finalize()
+
+        assert response.status_code == status.HTTP_502_BAD_GATEWAY
+        mock_forward.assert_not_called()
+        assert OrganizationIntegration.objects.filter(pk=self.integration.pk).exists()
+
     def test_proxy_rejects_missing_token(self, mock_license):
         mock_license.return_value = self.license
 

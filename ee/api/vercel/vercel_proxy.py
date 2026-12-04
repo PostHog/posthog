@@ -14,17 +14,25 @@ from posthog.exceptions_capture import capture_exception
 from posthog.models.organization_integration import OrganizationIntegration
 
 from ee.api.authentication import BillingServiceAuthentication, BillingServiceUser
+from ee.api.vercel.vercel_region_proxy_mixin import invalidate_installation_cache
 from ee.vercel.client import InstallationTokenError, get_installation_access_token
 
 logger = structlog.get_logger(__name__)
+
+# Billing calls this once an uninstall has sent its final invoice. See VercelProxyViewSet._finalize_installation.
+FINALIZE_INSTALLATION_PATH = "/billing/finalize"
 
 ALLOWED_VERCEL_PATHS = frozenset(
     [
         "/billing",
         "/billing/invoices",
         "/billing/usage",
+        FINALIZE_INSTALLATION_PATH,
     ]
 )
+
+# Vercel answers these once the installation is finalized or removed.
+INSTALLATION_GONE_STATUS_CODES = frozenset({401, 403, 404, 410})
 
 ALLOWED_VERCEL_PATH_PREFIXES = (
     "/billing/invoices/",  # GET /billing/invoices/{invoiceId}
@@ -122,6 +130,9 @@ class VercelProxyViewSet(viewsets.ViewSet):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
+        if path == FINALIZE_INSTALLATION_PATH:
+            return self._finalize_installation(integration, organization_id)
+
         access_token = self._get_access_token(integration, organization_id)
         if not access_token:
             return Response(
@@ -130,6 +141,44 @@ class VercelProxyViewSet(viewsets.ViewSet):
             )
 
         return self._call_vercel(integration.integration_id, access_token, path, method, body)
+
+    def _finalize_installation(self, integration: OrganizationIntegration, organization_id: str) -> Response:
+        """Tell Vercel billing has sent the uninstall's last invoice, then delete the installation.
+
+        The uninstall left the installation pending (`finalized: false`) so billing could still send the final
+        invoice. Vercel removes it once finalized, and its tokens stop working, so it's deleted here too. An
+        installation Vercel already finalized, for example after its 24-hour wait, is deleted the same way.
+        """
+        config_id = integration.integration_id
+        try:
+            access_token = get_installation_access_token(config_id) if config_id else None
+        except InstallationTokenError as e:
+            if e.is_transient:
+                capture_exception(e, {"organization_id": organization_id, "config_id": config_id})
+                return Response(
+                    {"error": "Failed to retrieve Vercel credentials"},
+                    status=status.HTTP_502_BAD_GATEWAY,
+                )
+            # Vercel issues no token for a finalized installation.
+            response = Response({"error": "Vercel installation is already finalized"}, status=status.HTTP_410_GONE)
+        else:
+            if not access_token:
+                return Response(
+                    {"error": "Invalid Vercel integration configuration"},
+                    status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                )
+            response = self._call_vercel(config_id, access_token, FINALIZE_INSTALLATION_PATH, "POST", {})
+            if (
+                not status.is_success(response.status_code)
+                and response.status_code not in INSTALLATION_GONE_STATUS_CODES
+            ):
+                return response
+
+        logger.info("Vercel installation finalized", organization_id=organization_id, config_id=config_id)
+        integration.delete()
+        if config_id:
+            invalidate_installation_cache(config_id)
+        return response
 
     def _get_integration(self, organization_id: str) -> OrganizationIntegration | None:
         try:

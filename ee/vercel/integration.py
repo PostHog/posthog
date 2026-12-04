@@ -488,12 +488,23 @@ class VercelIntegration:
         from ee.billing.billing_manager import BillingManager  # noqa: PLC0415
 
         billing_manager = BillingManager(license, user=org_membership.user)
-        billing_manager.deauthorize(organization, billing_provider=BillingProvider.VERCEL)
+        billing_response = billing_manager.deauthorize(organization, billing_provider=BillingProvider.VERCEL)
         logger.info(
             "Deauthorized billing for Vercel installation",
             installation_id=installation_id,
             organization_id=str(organization.id),
         )
+
+        if isinstance(billing_response, dict) and billing_response.get("finalization") == "pending":
+            # Billing still has to send the final invoice. Vercel waits up to 24 hours for it while we answer
+            # finalized: false, and the installation and its token must stay until then. Billing finalizes the
+            # installation through the proxy once the invoice is sent, and the proxy deletes it then.
+            logger.info(
+                "Vercel installation pending final invoice",
+                installation_id=installation_id,
+                organization_id=str(organization.id),
+            )
+            return {"finalized": False}
 
         installation.delete()
         logger.info(
