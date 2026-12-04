@@ -300,7 +300,15 @@ async def test_a_proposed_metrics_run_returns_its_totals_when_the_report_step_it
     "run,reported",
     [
         (
-            SuggestionRun(skipped=False, drafted=4, proposals=2, draft_failures=1),
+            SuggestionRun(
+                skipped=False,
+                drafted=4,
+                proposals=2,
+                draft_failures=1,
+                definition_failures=2,
+                definitions_slow=1,
+                definitions_unchecked=3,
+            ),
             [
                 {
                     "event": TEAM_SUGGESTED_EVENT,
@@ -310,6 +318,9 @@ async def test_a_proposed_metrics_run_returns_its_totals_when_the_report_step_it
                     "drafted": 4,
                     "proposals": 2,
                     "draft_failures": 1,
+                    "definition_failures": 2,
+                    "definitions_slow": 1,
+                    "definitions_unchecked": 3,
                 }
             ],
         ),

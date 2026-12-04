@@ -35,6 +35,7 @@ class DatabaseBuildTrigger(StrEnum):
     METRIC_LINEAGE = "data_catalog_metric_lineage"
     RELATIONSHIP_TABLES = "data_catalog_relationship_tables"
     RELATIONSHIP_PROBE = "data_catalog_relationship_probe"
+    DEFINITION_CHECK = "data_catalog_definition_check"
 
 
 METRIC_RUNS_COUNTER = Counter(

@@ -10,14 +10,19 @@ from posthog.test.base import APIBaseTest, BaseTest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.core.cache import cache
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 
 from asgiref.sync import async_to_sync, sync_to_async
 from parameterized import parameterized
 from rest_framework import status
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
+from posthog.schema import HogQLQueryResponse
+
+from posthog.hogql.errors import QueryError
+
 from posthog.constants import AvailableFeature
+from posthog.exceptions import ClickHouseAtCapacity, ClickHouseQueryTimeOut
 from posthog.models import Organization, Team, User
 from posthog.models.oauth import OAuthApplication
 from posthog.models.organization import OrganizationMembership
@@ -27,13 +32,15 @@ from posthog.temporal.oauth import SIGNALS_APP_CLIENT_ID_DEV
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.data_catalog.backend.facade.contracts import AgentSource, ChartSource, ProposedMetric
-from products.data_catalog.backend.logic import metric_suggestions, usage_uncovered
+from products.data_catalog.backend.logic import definition_check, metric_suggestions, usage_uncovered
 from products.data_catalog.backend.logic.agent_query_log import AgentRun
+from products.data_catalog.backend.logic.definition_check import CheckOutcome, DefinitionCheck
 from products.data_catalog.backend.logic.measure_fingerprint import extract_measures
 from products.data_catalog.backend.logic.metric_suggestions import (
     DraftsUnavailable,
     RunHolder,
     SuggestionRun,
+    checked_drafts,
     delete_expired_suggestions,
     store_suggestions,
     suggest_metrics_for_team,
@@ -44,6 +51,7 @@ from products.data_catalog.backend.logic.usage_snapshots import UsageWindow
 from products.data_catalog.backend.logic.usage_uncovered import DRAFT_MODEL, HumanShape, ProposalDraft
 from products.data_catalog.backend.models import MetricSuggestion
 from products.data_catalog.backend.temporal.proposed_metrics.types import ProposedMetricsInput
+from products.data_catalog.backend.tests.threads import on_test_thread
 from products.product_analytics.backend.facade.models import Insight
 
 _WEEKLY_RUN = RunHolder(step="weekly-run", attempt=1)
@@ -53,6 +61,7 @@ DURATION = "SELECT avg(properties.duration) FROM events WHERE event = 'session_e
 # Not a real key. The personal API key prefix and enough letters and digits make the format.
 API_KEY = "phx_FakeKeyForTests0123456789"
 WEBHOOK = f"SELECT count() FROM events WHERE event = 'webhook_sent' AND properties.header = '{API_KEY}'"
+EXPORTS = "SELECT count() FROM events WHERE event = 'export' AND properties.format = 'csv'"
 END = datetime(2026, 10, 20, tzinfo=UTC)
 WINDOW = UsageWindow(start=END - timedelta(days=28), end=END)
 
@@ -66,6 +75,7 @@ _DRAFTS: dict[str, dict[str, Any]] = {
         "definition": "SELECT count() FROM events WHERE event = 'webhook_sent'",
         "merge_key": "webhooks",
     },
+    "export": {"keep": True, "name": "csvExports", "definition": EXPORTS, "merge_key": "csv exports"},
 }
 
 
@@ -95,9 +105,29 @@ class _Drafter:
         return SimpleNamespace(content=[SimpleNamespace(type="text", text=content)])
 
 
-def _on_test_thread(function: Any, thread_sensitive: bool = False) -> Any:
-    # The test's transaction is visible only on the test thread's database connection.
-    return sync_to_async(function, thread_sensitive=True)
+def _clickhouse(failures: Mapping[str, Exception] | None = None) -> Callable[..., HogQLQueryResponse]:
+    """The ClickHouse run of a definition check. A definition that holds a key of ``failures`` raises its error."""
+
+    def run(**kwargs: Any) -> HogQLQueryResponse:
+        hogql = kwargs["query"].to_hogql()
+        for marker, error in (failures or {}).items():
+            if marker in hogql:
+                raise error
+        return HogQLQueryResponse(results=[])
+
+    return run
+
+
+class TestCheckedDrafts(SimpleTestCase):
+    def test_a_draft_without_a_definition_is_stored_as_noise(self) -> None:
+        drafts = {
+            "unparsed": ProposalDraft(name="paidRevenue", description="d", definition="", merge_key="revenue"),
+            "valid": ProposalDraft(name="csvExports", description="d", definition="SELECT 1", merge_key="exports"),
+        }
+
+        kept = checked_drafts(drafts, {"valid": DefinitionCheck(outcome=CheckOutcome.PASSED)})
+
+        assert kept == {"unparsed": None, "valid": drafts["valid"]}
 
 
 class TestSuggestMetricsForTeam(BaseTest):
@@ -118,6 +148,7 @@ class TestSuggestMetricsForTeam(BaseTest):
         shapes: list[HumanShape],
         agent_runs: list[AgentRun],
         during: Mapping[str, Callable[[], None]] | None = None,
+        clickhouse: Callable[..., HogQLQueryResponse] | None = None,
     ) -> Iterator[None]:
         @asynccontextmanager
         async def opened(**_: Any) -> AsyncIterator[_Drafter]:
@@ -135,12 +166,14 @@ class TestSuggestMetricsForTeam(BaseTest):
             return fetch
 
         with (
-            patch.object(metric_suggestions, "database_sync_to_async", _on_test_thread),
-            patch.object(usage_uncovered, "database_sync_to_async", _on_test_thread),
+            patch.object(metric_suggestions, "database_sync_to_async", on_test_thread),
+            patch.object(usage_uncovered, "database_sync_to_async", on_test_thread),
             patch.object(usage_uncovered, "fetch_human_shape_pages", read("human_shapes", iter([shapes]))),
             patch.object(usage_uncovered, "fetch_shape_sources", read("shape_sources", [])),
             patch.object(metric_suggestions, "fetch_agent_runs", read("agent_runs", agent_runs)),
             patch.object(metric_suggestions, "build_async_anthropic_client", opened),
+            patch.object(definition_check, "database_sync_to_async", on_test_thread),
+            patch.object(definition_check, "execute_hogql_query", clickhouse or _clickhouse()),
         ):
             yield
 
@@ -151,8 +184,9 @@ class TestSuggestMetricsForTeam(BaseTest):
         agent_runs: list[AgentRun] | None = None,
         during: Mapping[str, Callable[[], None]] | None = None,
         holder: RunHolder = _WEEKLY_RUN,
+        clickhouse: Callable[..., HogQLQueryResponse] | None = None,
     ) -> SuggestionRun:
-        with self._week(drafter, shapes, agent_runs or [], during):
+        with self._week(drafter, shapes, agent_runs or [], during, clickhouse):
             return async_to_sync(suggest_metrics_for_team)(
                 team_id=self.team.id, window=WINDOW, heartbeat=lambda: None, holder=holder
             )
@@ -243,6 +277,8 @@ class TestSuggestMetricsForTeam(BaseTest):
         with patch.object(metric_suggestions, "DRAFT_MODEL", "an-invented-newer-model"):
             with self.assertRaises(DraftsUnavailable):
                 self._run(_Drafter(failing=frozenset({"purchase", "$exception"})), shapes)
+            with self.assertRaises(DraftsUnavailable):
+                self._run(_Drafter(), shapes[:1], clickhouse=_clickhouse({"purchase": ClickHouseAtCapacity()}))
             kept = suggested_metrics(self.team.id)
             partial = self._run(_Drafter(failing=frozenset({"$exception"})), [*shapes, self._shape(3, DURATION)])
 
@@ -357,6 +393,49 @@ class TestSuggestMetricsForTeam(BaseTest):
         assert sorted(MetricSuggestion.objects.for_team(self.team.id).values_list("name", "noise")) == [
             ("", True),
             ("proSessionLength", False),
+        ]
+
+    def test_a_failed_definition_is_stored_as_noise_a_slow_one_is_kept_and_an_unchecked_one_is_drafted_again(
+        self,
+    ) -> None:
+        shapes = [self._shape(1, REVENUE), self._shape(3, DURATION), self._shape(4, EXPORTS)]
+        later = _Drafter()
+
+        first = self._run(
+            _Drafter(),
+            shapes,
+            clickhouse=_clickhouse(
+                {
+                    "purchase": QueryError("Unknown column."),
+                    "session_ended": ClickHouseQueryTimeOut(),
+                    "export": ClickHouseAtCapacity(),
+                }
+            ),
+        )
+        rows = sorted(
+            MetricSuggestion.objects.for_team(self.team.id).values_list("fingerprint_digest", "name", "noise")
+        )
+        listed = [item.proposal.name for item in suggested_metrics(self.team.id)]
+        second = self._run(later, shapes, clickhouse=_clickhouse({"purchase": QueryError("Unknown column.")}))
+
+        assert (first.definition_failures, first.definitions_unchecked, first.definitions_slow, first.proposals) == (
+            1,
+            1,
+            1,
+            1,
+        )
+        assert rows == sorted(
+            [
+                (extract_measures(REVENUE)[0].digest, "", True),
+                (extract_measures(DURATION)[0].digest, "proSessionLength", False),
+            ]
+        )
+        assert listed == ["proSessionLength"]
+        assert [prompt for prompt in later.prompts if "export" not in prompt] == []
+        assert (second.definition_failures, second.definitions_unchecked, len(later.prompts)) == (0, 0, 1)
+        assert sorted(item.proposal.name for item in suggested_metrics(self.team.id)) == [
+            "csvExports",
+            "proSessionLength",
         ]
 
     def test_the_cleanup_deletes_each_row_no_run_renewed_also_for_a_team_without_runs(self) -> None:
