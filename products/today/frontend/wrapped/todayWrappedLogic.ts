@@ -37,6 +37,7 @@ export interface todayWrappedLogicActions {
     closeWrapped: (progress: number) => { progress: number }
     dismissBanner: () => { value: true }
     reportCompleted: () => { value: true }
+    reportImage: (method: 'download' | 'share', part: string) => { method: 'download' | 'share'; part: string }
     loadWrapped: () => any
     loadWrappedSuccess: (wrapped: WrappedApi | null, payload?: any) => { wrapped: WrappedApi | null; payload?: any }
     loadWrappedFailure: (error: string, errorObject?: any) => { error: string; errorObject?: any }
@@ -58,6 +59,7 @@ export const todayWrappedLogic = kea<todayWrappedLogicType>([
         closeWrapped: (progress: number) => ({ progress }),
         dismissBanner: true,
         reportCompleted: true,
+        reportImage: (method: 'download' | 'share', part: string) => ({ method, part }),
     }),
     loaders(({ values }) => ({
         wrapped: [
@@ -130,6 +132,9 @@ export const todayWrappedLogic = kea<todayWrappedLogicType>([
             },
             reportCompleted: () => {
                 posthog.capture('today wrapped completed', { scenes: values.script?.scenes.length })
+            },
+            reportImage: ({ method, part }) => {
+                posthog.capture('today wrapped image taken', { method, part })
             },
             dismissBanner: () => {
                 posthog.capture('today wrapped banner dismissed')

@@ -1,3 +1,5 @@
+import './TodayWrappedDialog.scss'
+
 import { useActions, useValues } from 'kea'
 import { useCallback, useRef } from 'react'
 
@@ -24,7 +26,7 @@ import { TodayWrappedPlayer } from './TodayWrappedPlayer'
 
 export function TodayWrappedDialog(): JSX.Element {
     const { isOpen, stage, script, wrapped, wrappedLoading } = useValues(todayWrappedLogic)
-    const { closeWrapped, startWrapped, reportCompleted } = useActions(todayWrappedLogic)
+    const { closeWrapped, startWrapped, reportCompleted, reportImage } = useActions(todayWrappedLogic)
     const { currentTeamId } = useValues(teamLogic)
     const progress = useRef(0)
     const loadClip = useCallback(
@@ -35,22 +37,29 @@ export function TodayWrappedDialog(): JSX.Element {
 
     return (
         <Dialog open={isOpen} onOpenChange={(open: boolean) => !open && closeWrapped(progress.current)}>
-            {/* The player carries its own close button over the picture, so the dialog hides its own while it plays. */}
+            {/* While it plays, only the walk shows: no dialog frame, on a backdrop dark enough to hide the page. */}
             <DialogContent
-                className="sm:max-w-120"
+                className={
+                    stage === 'ready'
+                        ? 'TodayWrappedDialog TodayWrappedDialog--playing'
+                        : 'TodayWrappedDialog sm:max-w-120'
+                }
+                overlayClassName="TodayWrappedDialog__overlay"
                 showCloseButton={stage !== 'ready'}
                 data-attr="today-wrapped-dialog"
             >
-                <DialogHeader>
+                <DialogHeader className={stage === 'ready' ? 'sr-only' : undefined}>
                     <DialogTitle>Your {year} Wrapped</DialogTitle>
                     <DialogDescription>A walk through this project's year with Max.</DialogDescription>
                 </DialogHeader>
                 {stage === 'ready' && script ? (
                     <TodayWrappedPlayer
                         script={script}
+                        theme="poster"
                         loadClip={loadClip}
                         onProgress={(value) => (progress.current = value)}
                         onCompleted={reportCompleted}
+                        onImage={reportImage}
                         onClose={() => closeWrapped(progress.current)}
                     />
                 ) : (

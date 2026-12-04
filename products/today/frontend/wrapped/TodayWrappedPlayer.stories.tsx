@@ -63,6 +63,7 @@ function WrappedPlayground({ theme }: { theme: ThemeName }): JSX.Element {
                     onProgress={() => {}}
                     onCompleted={() => {}}
                     onClose={() => {}}
+                    controls
                 />
             </div>
         </main>

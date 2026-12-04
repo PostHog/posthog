@@ -13,9 +13,9 @@
     &__canvas {
         display: block;
         max-width: 100%;
-        height: min(70vh, 45rem);
+        height: var(--wrapped-height, min(70vh, 45rem));
         aspect-ratio: 9 / 16;
-        border-radius: var(--radius);
+        border-radius: 1.25rem;
     }
 
     // One line per section across the top of the picture. White over any ground the picture can have.

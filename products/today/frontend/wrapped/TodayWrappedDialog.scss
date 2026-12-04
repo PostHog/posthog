@@ -1,0 +1,24 @@
+// The backdrop is darker than a normal dialog's, so the page behind does not compete with the walk.
+.TodayWrappedDialog__overlay {
+    opacity: 0.85;
+
+    &[data-starting-style],
+    &[data-ending-style] {
+        opacity: 0;
+    }
+}
+
+// While the walk plays the dialog has no frame of its own: the picture is the whole dialog.
+.TodayWrappedDialog--playing {
+    // The picture takes a little over half the height of the window and sits in the middle of it.
+    --wrapped-height: 56dvh;
+    --quill-dialog-top-gap: calc((100dvh - var(--wrapped-height)) / 2);
+
+    width: auto;
+    max-width: calc(100vw - 2rem);
+    padding: 0;
+    overflow: visible;
+    background: none;
+    border: 0;
+    box-shadow: none;
+}
