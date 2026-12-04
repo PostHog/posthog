@@ -1021,11 +1021,12 @@ jobs:
             # writes the GitHub artifact read here: it runs only on master and takes facts only from
             # repo-checks of a master push run, so no pull request can write or pre-create what this
             # job installs. .github/scripts/hoglint_fact_cache.py checks the zip before anything
-            # reaches Hoglint's root. Pull requests only: the merge queue run stays cold. Any failure
+            # reaches Hoglint's root. It runs on every pull request run that reads the product graph below,
+            # because a core-only change extracts facts too. The merge queue run stays cold. Any failure
             # starts Hoglint cold.
             - name: Install the Hoglint fact database
               id: hoglint-facts
-              if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/') && steps.scope.outputs.touches_products == 'true'
+              if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/') && steps.facts.outputs.stage != 'master' && steps.facts.outputs.stage != 'forced'
               timeout-minutes: 4
               continue-on-error: true
               env:

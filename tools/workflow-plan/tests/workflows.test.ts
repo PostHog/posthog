@@ -1102,15 +1102,17 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
         },
         runs,
     })),
-    // The merge queue stays cold, so nothing a pull request influences can change what lands.
+    // The fact database warms every pull request run that reads the product graph. The merge queue
+    // stays cold, so nothing a pull request influences can change what lands.
     ...[
-        { name: 'ready product PR', touches: 'true', github: pullRequest(), runs: true },
-        { name: 'draft product PR', touches: 'true', github: pullRequest({ draft: true }), runs: true },
-        { name: 'ready core-only PR', touches: 'false', github: pullRequest(), runs: false },
-        { name: 'merge queue product PR', touches: 'true', github: mergeQueue(), runs: false },
-        { name: 'hourly schedule', touches: 'true', github: schedule(), runs: false },
-        { name: 'manual dispatch', touches: 'true', github: workflowDispatch(), runs: false },
-    ].map(({ name, touches, github, runs }) => ({
+        { name: 'ready product PR', stage: 'ready', touches: 'true', github: pullRequest(), runs: true },
+        { name: 'draft product PR', stage: 'draft', touches: 'true', github: pullRequest({ draft: true }), runs: true },
+        { name: 'ready core-only PR', stage: 'ready', touches: 'false', github: pullRequest(), runs: true },
+        { name: 'forced PR', stage: 'forced', touches: 'true', github: pullRequest(), runs: false },
+        { name: 'merge queue product PR', stage: 'queue', touches: 'true', github: mergeQueue(), runs: false },
+        { name: 'hourly schedule', stage: 'master', touches: 'true', github: schedule(), runs: false },
+        { name: 'manual dispatch', stage: 'master', touches: 'true', github: workflowDispatch(), runs: false },
+    ].map(({ name, stage, touches, github, runs }) => ({
         file: DEPOT_BACKEND,
         job: 'turbo-discover',
         step: 'hoglint-facts',
@@ -1119,7 +1121,10 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
             github,
             steps: {
                 changes: { filter: pathsFilter({ backend: true }) },
-                'turbo-discover': { scope: { outputs: { touches_products: touches } } },
+                'turbo-discover': {
+                    facts: { outputs: { stage } },
+                    scope: { outputs: { touches_products: touches } },
+                },
             },
         },
         runs,
