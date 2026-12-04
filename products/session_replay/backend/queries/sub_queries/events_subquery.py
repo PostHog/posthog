@@ -94,13 +94,33 @@ class _NondeterministicCallFinder(TraversingVisitor):
     found = False
 
     def visit_call(self, node: ast.Call) -> None:
-        if is_nondeterministic_function(node.name):
+        # matchesAction expands in the resolver, after this visit, so its action's predicate is unseen.
+        if is_nondeterministic_function(node.name) or node.name == "matchesAction":
             self.found = True
         super().visit_call(node)
 
     def visit_select_query(self, node: ast.SelectQuery) -> None:
         # A subquery can pick rows unstably, for example LIMIT without ORDER BY.
         self.found = True
+
+
+def _stable_superset(expr: ast.Expr) -> ast.Expr:
+    """A filter that keeps every row `expr` can keep, with its random or row-unstable parts made true.
+
+    Only the unstable parts widen, so an action's event name still bounds the scan.
+    """
+    if isinstance(expr, ast.And | ast.Or):
+        parts = [_stable_superset(part) for part in expr.exprs]
+        is_true = [isinstance(part, ast.Constant) and part.value is True for part in parts]
+        if isinstance(expr, ast.Or):
+            return ast.Constant(value=True) if any(is_true) else ast.Or(exprs=parts)
+        kept = [part for part, true in zip(parts, is_true) if not true]
+        if not kept:
+            return ast.Constant(value=True)
+        return kept[0] if len(kept) == 1 else ast.And(exprs=kept)
+    unstable = _NondeterministicCallFinder()
+    unstable.visit(expr)
+    return ast.Constant(value=True) if unstable.found else expr
 
 
 # Modes where events.person_id is resolved through person_distinct_id_overrides, so it follows
@@ -370,11 +390,9 @@ class ReplayFiltersEventsSubQuery(SessionRecordingsListingBaseQuery):
         distinct id: no table is sorted by person id, so finding every alias of a recorded person
         reads the team's whole mapping.
         """
-        unstable = _NondeterministicCallFinder()
-        unstable.visit(filter_expr)
         # Evaluated twice, a random or block-dependent filter could drop an id here that matches
-        # in the events scan. Those filters nominate every sessionless id inside the same bounds.
-        candidate_filter: ast.Expr = ast.Constant(value=True) if unstable.found else filter_expr
+        # in the events scan, so those parts of the filter are widened to true.
+        candidate_filter = _stable_superset(filter_expr)
         return ast.SelectQuery(
             select=[ast.Field(chain=["distinct_id"])],
             select_from=ast.JoinExpr(table=ast.Field(chain=["events"])),

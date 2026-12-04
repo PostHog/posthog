@@ -12,7 +12,9 @@ from parameterized import parameterized
 from posthog.schema import PersonsOnEventsMode, RecordingsQuery
 
 from posthog.hogql.constants import HogQLGlobalSettings
+from posthog.hogql.parser import parse_expr
 from posthog.hogql.query import HogQLQueryExecutor
+from posthog.hogql.visitor import clear_locations
 
 from posthog.clickhouse.client import sync_execute
 from posthog.models.group.util import create_group
@@ -26,6 +28,7 @@ from products.session_replay.backend.queries.sub_queries.events_subquery import 
     UNSESSIONED_EVENTS_FLAG,
     UNSESSIONED_EVENTS_MAX_SESSION_IDS,
     ReplayFiltersEventsSubQuery,
+    _stable_superset,
 )
 from products.session_replay.backend.queries.test.listing_recordings.test_utils import assert_query_matches_session_ids
 
@@ -416,3 +419,22 @@ class TestSessionRecordingsListByUnsessionedEvents(ClickhouseTestMixin, APIBaseT
             ).execute()
 
         assert [str(row[0]) for row in result.results] == [str(event_id) if player else "recording-of-user-1"]
+
+
+@parameterized.expand(
+    [
+        ("stable filter unchanged", "event = 'a' and properties.x = 1", "event = 'a' and properties.x = 1"),
+        ("random conjunct keeps the event name", "event = 'a' and rand() < 0.5", "event = 'a'"),
+        ("subquery conjunct keeps the event name", "event = 'a' and distinct_id in (select 'x')", "event = 'a'"),
+        ("nested action keeps the event name", "event = 'a' and matchesAction('other')", "event = 'a'"),
+        (
+            "each action step widens on its own",
+            "(event = 'a' and rand() < 0.5) or event = 'b'",
+            "event = 'a' or event = 'b'",
+        ),
+        ("unstable step widens the whole or", "rand() < 0.5 or event = 'b'", "true"),
+        ("unstable under not widens the not", "event = 'a' and not (rand() < 0.5)", "event = 'a'"),
+    ]
+)
+def test_stable_superset_widens_only_unstable_parts(_name: str, expr: str, expected: str) -> None:
+    assert clear_locations(_stable_superset(parse_expr(expr))) == clear_locations(parse_expr(expected))
