@@ -1,6 +1,6 @@
 import base64
 import logging
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 import requests
 
@@ -122,6 +122,14 @@ class CustomerIOClient:
         `language`."""
         contents = self._make_request("GET", f"/transactional/{transactional_id}/contents").get("contents")
         return [content for content in contents if isinstance(content, dict)] if isinstance(contents, list) else []
+
+    def get_customers_with_devices(self, ids: list[str], id_type: Literal["id", "email"]) -> list[dict[str, Any]]:
+        """The attributes and devices of up to 100 people, in no particular order. Each person has `identifiers`
+        with `id`, `email` and `cio_id`. A person Customer.io doesn't have is left out."""
+        customers = self._make_request(
+            "POST", "/customers/attributes", params={"id_type": id_type}, json_data={"ids": ids}
+        ).get("customers")
+        return [customer for customer in customers if isinstance(customer, dict)] if isinstance(customers, list) else []
 
     def validate_credentials(self) -> bool:
         try:

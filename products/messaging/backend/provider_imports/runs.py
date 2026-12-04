@@ -195,6 +195,7 @@ def run_step(team_id: int, run_id: UUID, step: str, attempt: int) -> list[People
         ),
         images=_template_images(provider, run, step),
         category_matches=category_matches,
+        people_imports={key: tuple(_people_imports(team_id, run_id, key)) for key in run.steps if key != step},
     )
     try:
         _check_required_steps(provider, run, step)

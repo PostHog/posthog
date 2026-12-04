@@ -35,7 +35,7 @@ function splitDescription(description: string): { summary: string; detail: strin
 }
 
 function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): JSX.Element {
-    const { selectedImportSteps, unmetStepNeeds } = useValues(providerImportLogic)
+    const { selectedImportSteps, unmetStepNeeds, hasPushChannel } = useValues(providerImportLogic)
     const { toggleImportStep } = useActions(providerImportLogic)
 
     return (
@@ -84,6 +84,15 @@ function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): 
                                 data-attr={`${provider.key}-import-step-${step.key}-needs`}
                             >
                                 Also select {joinWithAnd(unmet)}, or this step can't run.
+                            </div>
+                        )}
+                        {step.key === 'push_devices' && !hasPushChannel && (
+                            <div
+                                className="text-xs text-warning ml-6"
+                                data-attr={`${provider.key}-import-step-${step.key}-no-channel`}
+                            >
+                                PostHog has no push channel, so no devices will be imported. In Channels, add the same
+                                Firebase project or Apple push key you use in {provider.label} first.
                             </div>
                         )}
                     </div>

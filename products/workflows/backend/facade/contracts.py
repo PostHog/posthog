@@ -395,6 +395,15 @@ class ProviderContactsResult:
     chunks: int = 0
 
 
+@frozen
+class StagedContact:
+    """One person a provider contacts step stored for sending, as later steps of the same import read them back."""
+
+    distinct_id: str
+    # The contact's values as the provider gave them, such as `email` and a provider's own ID.
+    properties: Mapping[str, str]
+
+
 class ContactsCaptureFailed(Exception):
     """Capture didn't acknowledge every event of a part. Sending the part again is safe."""
 

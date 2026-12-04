@@ -3,6 +3,7 @@
 Tests start it in a thread. To drive the import by hand, run it on its own:
 
     python products/messaging/backend/tests/customerio_fake_server.py --port 18960 --people 60000
+    python products/messaging/backend/tests/customerio_fake_server.py --people 50 --devices --rate-limit 2
 """
 
 import io
@@ -97,6 +98,8 @@ class FakeCustomerIO:
                 return _json({"suppressions": entries[: int(query["limit"])] or None})
             case "POST", ["customers"]:
                 return self._search(body["filter"], int(query["limit"]), int(query.get("start") or 0))
+            case "POST", ["customers", "attributes"]:
+                return self._attributes(body["ids"], query.get("id_type", "id"))
             case "GET", ["exports"]:
                 return _json({"exports": [_public(export) for export in self.exports] or None})
             case "POST", ["exports", "customers"]:
@@ -131,6 +134,33 @@ class FakeCustomerIO:
             }
         )
 
+    def _attributes(self, ids: list[str], id_type: str) -> tuple[int, dict[str, str], bytes]:
+        if len(ids) > 100:
+            return _json({"errors": [{"detail": "too many ids", "status": "400"}]}, 400)
+        wanted = {str(value).lower() if id_type == "email" else str(value) for value in ids}
+        found = [
+            person
+            for person in self.workspace.people
+            if (str(person.get("email") or "").lower() if id_type == "email" else str(person.get(id_type))) in wanted
+        ]
+        # Customer.io answers in its own order and leaves out whoever it doesn't have.
+        return _json(
+            {
+                "customers": [
+                    {
+                        "id": person.get("id") or "",
+                        "identifiers": {
+                            name: person[name] for name in ("cio_id", "id", "email") if person.get(name) is not None
+                        },
+                        "attributes": _attributes(person),
+                        "unsubscribed": False,
+                        "devices": person.get("devices", []),
+                    }
+                    for person in reversed(found)
+                ]
+            }
+        )
+
     def _matches(self, person: dict[str, Any], condition: dict[str, Any]) -> bool:
         if "or" in condition:
             return any(self._matches(person, part) for part in condition["or"])
@@ -153,7 +183,7 @@ class FakeCustomerIO:
         for person in self.workspace.people:
             if not self._matches(person, filters):
                 continue
-            row = {name: _text(value) for name, value in person.items() if value is not None}
+            row = {name: _text(value) for name, value in _attributes(person).items() if value is not None}
             row |= {"_created_in_customerio_at": SEGMENT_TIME, "_cio_example": "x"}
             for segment_id in segment_ids:
                 if person["cio_id"] in self.workspace.members.get(segment_id, set()):
@@ -191,6 +221,20 @@ def person(number: int, email: str | None = "", **attributes: Any) -> dict[str, 
     if email == "":
         email = f"person-{number}@example.com"
     return {"cio_id": f"c{number:07}", "id": f"user-{number}", "email": email, **attributes}
+
+
+def device(token: str, platform: str = "ios", **attributes: Any) -> dict[str, Any]:
+    return {
+        "id": token,
+        "platform": platform,
+        "last_used": 1795513600,
+        "attributes": {"_last_status": "", **attributes},
+    }
+
+
+def _attributes(person: dict[str, Any]) -> dict[str, Any]:
+    # Devices come only with a person's attributes, never in an export.
+    return {name: value for name, value in person.items() if name != "devices"}
 
 
 def _text(value: Any) -> str:
@@ -231,15 +275,34 @@ def _handler(fake: FakeCustomerIO) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
+def _devices(number: int, seeded: bool) -> dict[str, Any]:
+    """Every fifth person has no device, and each kind of device repeats every five people."""
+    if not seeded or number % 5 == 0:
+        return {}
+    apns = hashlib.sha256(f"apns-{number}".encode()).hexdigest()
+    kinds = {
+        1: [device(apns, app_identifier="com.example.app")],
+        2: [device(f"fcm-{number}:APA91b-fake-registration-token", "android", token_type="token")],
+        3: [device(f"fid-{number}", "android", token_type="fid"), device(apns, app_identifier="com.other.app")],
+        4: [device(hashlib.sha256(f"apns-{number}-{n}".encode()).hexdigest()) for n in range(12)]
+        + [device(f"fcm-{number}-{n}:APA91b-fake", "android") for n in range(12)],
+    }
+    return {"devices": kinds[number % 5]}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=18960)
     parser.add_argument("--people", type=int, default=100)
+    parser.add_argument("--devices", action="store_true", help="Give people push devices of every kind.")
+    parser.add_argument("--rate-limit", type=int, default=0, help="Answer this many device requests with a 429.")
     options = parser.parse_args()
     fake = FakeCustomerIO()
     fake.workspace.people = [
-        person(number, plan="pro", unsubscribed=number % 10 == 0) for number in range(options.people)
+        person(number, plan="pro", unsubscribed=number % 10 == 0, **_devices(number, options.devices))
+        for number in range(options.people)
     ]
+    fake.failures = [(r"POST /customers/attributes", 429, {})] * options.rate_limit
     fake.serve(options.port)
     threading.Event().wait()
 
