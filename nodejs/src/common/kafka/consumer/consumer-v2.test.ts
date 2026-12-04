@@ -904,6 +904,36 @@ describe('KafkaConsumerV2', () => {
             }
         })
 
+        it('reads a held batch again only once the reads its failed attempt left pending have settled', async () => {
+            jest.useFakeTimers()
+            try {
+                const read = triggerablePromise()
+                const eachBatch = jest
+                    .fn()
+                    .mockImplementationOnce(() => {
+                        void awaitDependency(read.promise)
+                        return Promise.reject(poolerTimeout())
+                    })
+                    .mockResolvedValue({})
+                const starting = startConsuming(eachBatch)
+                await jest.advanceTimersByTimeAsync(5)
+                await starting
+
+                consumeCallback!(null, batch)
+                await jest.advanceTimersByTimeAsync(10_000)
+                expect(eachBatch).toHaveBeenCalledTimes(1)
+
+                read.resolve()
+                await jest.advanceTimersByTimeAsync(1_100)
+                expect(eachBatch.mock.calls).toEqual([[batch], [batch]])
+                expect(mockRdKafka.offsetsStore.mock.calls).toEqual([
+                    [[{ topic: 'test-topic', partition: 0, offset: 9 }]],
+                ])
+            } finally {
+                jest.useRealTimers()
+            }
+        })
+
         it('reads a held batch again before the dependency grace of the health check ends', async () => {
             jest.useFakeTimers()
             try {
@@ -1270,7 +1300,7 @@ describe('KafkaConsumerV2', () => {
         }
     })
 
-    it('Health: fails a stall after a held batch, whatever read the held batch left pending', async () => {
+    it('Health: fails once a read a held batch left pending outlasts the dependency grace', async () => {
         jest.useFakeTimers()
         try {
             consumer = new KafkaConsumerV2({
@@ -1288,7 +1318,10 @@ describe('KafkaConsumerV2', () => {
             consumeCallback!(null, [createMessage({ offset: 1, partition: 0 })])
             await jest.advanceTimersByTimeAsync(2000)
 
-            jest.setSystemTime(Date.now() + 61_000)
+            const start = Date.now()
+            jest.setSystemTime(start + 61_000)
+            expect(consumer.isHealthy().status).toBe('degraded')
+            jest.setSystemTime(start + 151_000)
             expect(consumer.isHealthy().status).toBe('error')
         } finally {
             jest.useRealTimers()

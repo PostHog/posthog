@@ -474,6 +474,10 @@ export class KafkaConsumerV2 {
                 throw error
             }
             if (this.running) {
+                // A read the failed attempt left pending would get another waiter on each reread, so
+                // the hold waits for it. A read that never returns then fails the health check once
+                // the dependency grace ends.
+                await this.dependencyWaits.settled()
                 await this.holdBatch(messages, error)
             }
             return

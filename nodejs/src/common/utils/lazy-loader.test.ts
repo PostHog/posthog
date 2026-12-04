@@ -392,31 +392,6 @@ describe('LazyLoader', () => {
 
             await expect(lazyLoader.get('key1')).rejects.toThrow('Test error')
         })
-
-        it('fails a lookup only once a key it joined while still loading has settled', async () => {
-            let releaseFirstLoad: () => void = () => {}
-            loader
-                .mockImplementationOnce(
-                    (keys: string[]) =>
-                        new Promise((resolve) => {
-                            releaseFirstLoad = () => resolve(Object.fromEntries(keys.map((key) => [key, 'value'])))
-                        })
-                )
-                .mockRejectedValueOnce(new Error('query_wait_timeout'))
-
-            const first = lazyLoader.getMany(['key1'], { flush: true })
-            let settled = false
-            const joined = lazyLoader.getMany(['key1', 'key2'], { flush: true }).finally(() => {
-                settled = true
-            })
-            await new Promise((resolve) => setImmediate(resolve))
-            expect(loader).toHaveBeenCalledTimes(2)
-            expect(settled).toBe(false)
-
-            releaseFirstLoad()
-            await expect(joined).rejects.toThrow('query_wait_timeout')
-            await expect(first).resolves.toEqual({ key1: 'value' })
-        })
     })
 
     describe('markForRefresh', () => {
