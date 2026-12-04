@@ -533,6 +533,11 @@ pub struct StackArgs {
     #[arg(long, default_value = "http://localhost:2379")]
     pub etcd_endpoints: String,
 
+    /// etcd key prefix for this stack. Starting a stack clears its prefix, so
+    /// stacks sharing an etcd need one each.
+    #[arg(long)]
+    pub etcd_prefix: Option<String>,
+
     /// Also run publisher replicas draining the identity outbox to two
     /// per-run topics, named in the ready line.
     #[arg(long, default_value_t = false)]
@@ -544,20 +549,20 @@ pub struct StackArgs {
     #[arg(long, default_value_t = 100)]
     pub publish_rows_per_pass: i64,
 
-    /// Also run `personhog-parity-monitor` against the publish topics and
-    /// the Node path's topics named below, and put its metrics address in
-    /// the ready line. Requires --publish; the Node topics must exist.
-    #[arg(long, default_value_t = false)]
-    pub monitor: bool,
-
-    /// The Node path's `clickhouse_person_distinct_id` topic the monitor
-    /// compares the publish topic against.
+    /// Publish distinct ids to this existing topic instead of a per-run
+    /// one. The stack neither creates nor deletes it. Needs --publish and
+    /// --publish-merge-events-topic.
     #[arg(long)]
-    pub monitor_node_distinct_ids_topic: Option<String>,
+    pub publish_distinct_ids_topic: Option<String>,
 
-    /// The Node path's `person_merge_events` topic.
+    /// Publish merge events to this existing topic instead of a per-run one.
     #[arg(long)]
-    pub monitor_node_merge_events_topic: Option<String>,
+    pub publish_merge_events_topic: Option<String>,
+
+    /// Also run `personhog-changelog-relay`, producing person rows to this
+    /// existing topic. The stack neither creates nor deletes it.
+    #[arg(long)]
+    pub relay_output_topic: Option<String>,
 
     /// Also write the ready line's JSON to this file once the stack is up.
     /// A parent process polls for the file instead of parsing stdout,

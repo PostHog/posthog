@@ -104,6 +104,7 @@ IntakeStatus = Literal[
     "capped",
     "shadow",
     "docs_in_source_repo",
+    "queued",
     "started",
 ]
 

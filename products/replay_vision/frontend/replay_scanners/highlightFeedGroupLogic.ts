@@ -5,7 +5,6 @@ import { teamLogic } from 'scenes/teamLogic'
 
 import { visionScannersObservationsList } from '../generated/api'
 import type { ReplayObservationApi } from '../generated/api.schemas'
-import { withRetiredFilterParams } from './observationListParams'
 
 export interface HighlightFeedGroupLogicProps {
     /** The card's observation. The backend resolves its feed group from it. */
@@ -76,11 +75,9 @@ export const highlightFeedGroupLogic = kea<highlightFeedGroupLogicType>([
                         return null
                     }
                     const page = await visionScannersObservationsList(String(values.currentTeamId), props.scannerId, {
-                        ...withRetiredFilterParams({
-                            highlight_group: props.observationId,
-                            highlight_category: props.categories,
-                        }),
+                        highlight_group: props.observationId,
                         date_from: props.dateFrom,
+                        highlight_category: props.categories,
                         limit: HIGHLIGHT_GROUP_PREVIEW_SIZE + 1,
                     })
                     // The card's own session already sits above the list.

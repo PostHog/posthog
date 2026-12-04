@@ -1,5 +1,6 @@
 import re
 import sqlite3
+import datetime
 from contextlib import closing
 
 import pytest
@@ -61,6 +62,10 @@ def _trino_modifiers() -> HogQLQueryModifiers:
         personsOnEventsMode=PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS,
         useNewEventsSchema=False,
     )
+
+
+def _group_array(values: str) -> str:
+    return f"coalesce(filter({values}, __hogql_group_array_value -> __hogql_group_array_value IS NOT NULL), ARRAY[])"
 
 
 def _context_with_trino_table() -> HogQLContext:
@@ -375,7 +380,8 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("arrayZip([1, 2], [3, 4])", "zip(ARRAY[1, 2], ARRAY[3, 4])"),
         (
             "arrayZip(groupArray(user_id), groupArray(created_at))",
-            'IF(cardinality(array_agg("users"."user_id")) = cardinality(array_agg("users"."created_at")), zip(',
+            "IF(cardinality(" + _group_array('array_agg("users"."user_id")') + ") = "
+            "cardinality(" + _group_array('array_agg("users"."created_at")') + "), zip(",
         ),
         ("extractURLParameter(user_id, 'ref')", "coalesce(substr(element_at(filter(split(IF(strpos("),
         ("extractAllGroups(user_id, '([a-z]+)')", "__hogql_index -> ARRAY[coalesce(element_at("),
@@ -469,7 +475,10 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("[today() - toDate(created_at)][1]", "SELECT element_at(ARRAY[(CURRENT_DATE - "),
         ("[if(id > 0, now() - created_at, now() - created_at)][1]", "SELECT element_at(ARRAY[CASE WHEN"),
         ("[greatest(now() - created_at, now() - created_at)][1]", "SELECT element_at(ARRAY[greatest("),
-        ("groupArray(greatest(now() - created_at, now() - created_at))[1]", "SELECT element_at(array_agg(greatest("),
+        (
+            "groupArray(greatest(now() - created_at, now() - created_at))[1]",
+            "SELECT element_at(coalesce(filter(array_agg(greatest(",
+        ),
         ("[assumeNotNull(empty(user_id))][1]", 'SELECT element_at(ARRAY[("users"."user_id" IS NULL'),
         ("[assumeNotNull(isValidJSON(user_id))][1]", "SELECT element_at(ARRAY[(TRY(json_parse("),
         ("[greatest(empty(user_id), empty(user_id))][1]", "SELECT element_at(ARRAY[greatest("),
@@ -505,7 +514,7 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ),
         (
             "countEqual(groupArray(user_id), any(user_id))",
-            'ARRAY[ROW(array_agg("users"."user_id"), arbitrary("users"."user_id"))]',
+            "ARRAY[ROW(" + _group_array('array_agg("users"."user_id")') + ', arbitrary("users"."user_id"))]',
         ),
         ("coalesce(properties.enabled, false) = 0", "CAST(coalesce(CAST(json_extract_scalar("),
         ("countDistinctIf(user_id, user_id != '')", 'count(DISTINCT "users"."user_id") FILTER (WHERE'),
@@ -589,8 +598,8 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("ascii(user_id)", 'from_base(to_hex(substr(to_utf8("users"."user_id"), 1, 1)), 16)'),
         ("left(user_id, 2)", 'substr("users"."user_id", 1, 2)'),
         ("mapContains(mapFromArrays(['a'], [1]), 'a')", "contains(map_keys(map(ARRAY["),
-        ("json_agg(user_id)", 'json_format(CAST(array_agg("users"."user_id") AS JSON))'),
-        ("string_agg(user_id, ',')", 'array_join(array_agg("users"."user_id"),'),
+        ("json_agg(user_id)", "json_format(CAST(" + _group_array('array_agg("users"."user_id")') + " AS JSON))"),
+        ("string_agg(user_id, ',')", "array_join(" + _group_array('array_agg("users"."user_id")') + ","),
         ("every(length(user_id) > 0)", "bool_and(CAST((length("),
         ("stddevPop(length(user_id))", 'stddev_pop(length("users"."user_id"))'),
         ("varSamp(length(user_id))", 'var_samp(length("users"."user_id"))'),
@@ -1112,7 +1121,7 @@ def test_tracks_every_registered_function_without_a_trino_mapping(snapshot: Snap
         ("anyHeavy(DISTINCT user_id)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("every(id > 1) FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
         ("string_agg(user_id, ',') FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
-        ("array_agg(DISTINCT user_id) FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
+        ("any(DISTINCT user_id) FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
         ("countIf() FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
         ("topK(1)(user_id) FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
         ("groupUniqArrayArray(0)([1, 2])", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
@@ -1318,6 +1327,28 @@ def test_regex_character_classes_keep_clickhouse_meaning(pattern: str, expected:
         ),
         ("SELECT toInt(toDecimal(id, 2)) FROM users", "TRY_CAST(truncate(element_at(", "TRY_CAST(truncate(CAST("),
         (
+            "SELECT groupArray(user_id) FROM users",
+            "SELECT " + _group_array('array_agg("users"."user_id")'),
+            "SELECT array_agg(",
+        ),
+        (
+            "SELECT groupArray(user_id) FILTER (WHERE id > 1) FROM users",
+            'array_agg("users"."user_id") FILTER (WHERE (("users"."id" > 1)))',
+            "SELECT array_agg(",
+        ),
+        (
+            "SELECT groupUniqArrayIf(user_id, id > 1) FROM users",
+            _group_array('array_agg(DISTINCT "users"."user_id") FILTER (WHERE (("users"."id" > 1)))'),
+            "SELECT array_agg(",
+        ),
+        ("SELECT groupArray(2)(user_id) FROM users", "SELECT slice(coalesce(filter(array_agg(", "SELECT array_agg("),
+        (
+            "SELECT groupArray(user_id) OVER (ORDER BY id) FROM users",
+            'SELECT coalesce(filter(array_agg("users"."user_id") OVER (',
+            "SELECT array_agg(",
+        ),
+        ("SELECT json_agg(user_id) FROM users", "CAST(coalesce(filter(array_agg(", "CAST(array_agg("),
+        (
             "SELECT m[user_id] FROM (SELECT if(id > 0, map('a', 'x'), NULL) AS m, user_id FROM users)",
             'IF(contains(map_keys("m"), "user_id"), element_at("m", "user_id"), '
             'IF("m" IS NULL OR "user_id" IS NULL, NULL, \'\'))',
@@ -1384,7 +1415,9 @@ def test_regex_character_classes_keep_clickhouse_meaning(pattern: str, expected:
         # Trino rejects an aggregate inside a lambda, so the aggregate is computed outside and passed in.
         (
             "SELECT groupArray(id) AS ids, arrayMap(i -> ids[i], range(1, 3)) AS r FROM users",
-            'element_at(transform(ARRAY[ROW(array_agg("users"."id"))], __hogql_aggregates_0 -> transform(',
+            "element_at(transform(ARRAY[ROW("
+            + _group_array('array_agg("users"."id")')
+            + ")], __hogql_aggregates_0 -> transform(",
             '"i" -> element_at(array_agg(',
         ),
         (
@@ -2472,7 +2505,7 @@ def test_lowers_filter_joins(join: str) -> None:
     assert "ANTI" not in sql
     assert 'SELECT DISTINCT "other"."user_id"' in sql
     if "ANTI" in join:
-        assert '"other"."user_id" IS NULL' in sql
+        assert '"other"."__hogql_filter_join_match" IS NULL' in sql
 
 
 @pytest.mark.parametrize("join", ["RIGHT ANY JOIN", "RIGHT SEMI JOIN", "RIGHT ANTI JOIN"])
@@ -2504,10 +2537,10 @@ def test_lowers_right_join_by_reversing_inputs(join: str) -> None:
 @pytest.mark.parametrize(
     ("join", "comparison", "expected"),
     [
-        ("LEFT ASOF JOIN", "lhs.ts >= rhs.ts", [(5, 40), (5, 40), (7, None)]),
-        ("LEFT ASOF JOIN", "rhs.ts <= lhs.ts", [(5, 40), (5, 40), (7, None)]),
-        ("LEFT ASOF JOIN", "lhs.ts <= rhs.ts", [(5, 60), (5, 60), (7, None)]),
-        ("LEFT ASOF JOIN", "rhs.ts >= lhs.ts", [(5, 60), (5, 60), (7, None)]),
+        ("LEFT ASOF JOIN", "lhs.ts >= rhs.ts", [(5, 40), (5, 40), (7, 0)]),
+        ("LEFT ASOF JOIN", "rhs.ts <= lhs.ts", [(5, 40), (5, 40), (7, 0)]),
+        ("LEFT ASOF JOIN", "lhs.ts <= rhs.ts", [(5, 60), (5, 60), (7, 0)]),
+        ("LEFT ASOF JOIN", "rhs.ts >= lhs.ts", [(5, 60), (5, 60), (7, 0)]),
         ("ASOF INNER JOIN", "lhs.ts >= rhs.ts", [(5, 40), (5, 40)]),
     ],
 )
@@ -2732,7 +2765,7 @@ def test_percentage_limit_rounds_up(percentage: int, offset: int, expected: list
             "r AS (SELECT 1 AS k, 10 AS v, 1 AS live UNION ALL SELECT 1, 20, 2 UNION ALL SELECT 2, 30, 0) "
             "SELECT l.k, count(r.v) AS matches FROM l LEFT ANY JOIN r ON l.k = r.k AND r.live "
             "GROUP BY l.k ORDER BY l.k",
-            [(1, 1), (2, 0)],
+            [(1, 1), (2, 1)],
         ),
         (
             "WITH l AS (SELECT 1 AS k UNION ALL SELECT 2 UNION ALL SELECT 3), "
@@ -2750,12 +2783,60 @@ def test_percentage_limit_rounds_up(percentage: int, offset: int, expected: list
         (
             "WITH l AS (SELECT 1 AS k UNION ALL SELECT 2 UNION ALL SELECT 3) "
             "SELECT l.k, r.v FROM l LEFT ANY JOIN right_view AS r ON l.k = r.k AND r.live > 0 ORDER BY l.k",
-            [(1, 20), (2, 30), (3, None)],
+            [(1, 20), (2, 30), (3, 0)],
         ),
         (
             "WITH l AS (SELECT 1 AS k UNION ALL SELECT 2) "
             "SELECT l.k, r.v FROM l LEFT ANY JOIN right_view AS r ON equals(l.k, r.k) AND l.k > 1 ORDER BY l.k",
-            [(1, None), (2, 30)],
+            [(1, 0), (2, 30)],
+        ),
+        (
+            "SELECT l.k, r.v, r.s, r.n FROM (SELECT 1 AS k UNION ALL SELECT 2) AS l "
+            "LEFT JOIN (SELECT 2 AS k, 5 AS v, 'x' AS s, if(1 = 1, NULL, 1) AS n) AS r ON l.k = r.k ORDER BY l.k",
+            [(1, 0, "", None), (2, 5, "x", None)],
+        ),
+        (
+            "SELECT l.k, r.v FROM (SELECT 1 AS k) AS l RIGHT JOIN (SELECT 2 AS k, 5 AS v) AS r ON l.k = r.k",
+            [(0, 5)],
+        ),
+        (
+            "SELECT l.k, r.v FROM (SELECT 1 AS k) AS l FULL JOIN (SELECT 2 AS k, 5 AS v) AS r ON l.k = r.k "
+            "ORDER BY l.k, r.v",
+            [(0, 5), (1, 0)],
+        ),
+        (
+            "SELECT l.k, c.w FROM (SELECT 1 AS k) AS l LEFT JOIN (SELECT 2 AS k, 3 AS v) AS r ON l.k = r.k "
+            "JOIN (SELECT 0 AS v, 9 AS w) AS c ON r.v = c.v",
+            [(1, 9)],
+        ),
+        (
+            "SELECT q.v FROM (SELECT r.v FROM (SELECT 1 AS k) AS l "
+            "LEFT JOIN (SELECT 2 AS k, 3 AS v) AS r ON l.k = r.k) AS q",
+            [(0,)],
+        ),
+        (
+            "SELECT l.k FROM (SELECT 1 AS k UNION ALL SELECT 2) AS l "
+            "LEFT JOIN (SELECT 2 AS k, 'F' AS s) AS r ON l.k = r.k WHERE r.s = ''",
+            [(1,)],
+        ),
+        (
+            "SELECT r.d FROM (SELECT 2 AS k) AS l LEFT JOIN (SELECT 2 AS k, "
+            "CAST('2024-01-02' AS DateTime) - CAST('2024-01-01' AS DateTime) AS d) AS r ON l.k = r.k",
+            [(datetime.timedelta(days=1),)],
+        ),
+        (
+            "SELECT r.d FROM (SELECT 2 AS k) AS l LEFT JOIN (SELECT 7, 2 AS k, "
+            "CAST('2024-01-02' AS DateTime) - CAST('2024-01-01' AS DateTime) AS d) AS r ON l.k = r.k",
+            [(datetime.timedelta(days=1),)],
+        ),
+        (
+            "WITH r AS (SELECT 2 AS k, CAST('2024-01-02' AS DateTime) - CAST('2024-01-01' AS DateTime) AS d) "
+            "SELECT r.d FROM (SELECT 2 AS k) AS l LEFT JOIN r ON l.k = r.k",
+            [(datetime.timedelta(days=1),)],
+        ),
+        (
+            "SELECT l.k FROM (SELECT 1 AS k) AS l LEFT JOIN (SELECT 2 AS k, 5 AS v) AS r ON l.k = r.k WHERE r.v = '0'",
+            [(1,)],
         ),
         (
             "WITH l AS (SELECT 1 AS k, 1 AS live UNION ALL SELECT 1, 0) "
@@ -4140,6 +4221,26 @@ def test_lowers_left_any_join_against_a_cte() -> None:
     assert '"right_rows" AS "__hogql_any_source_0"' in sql
 
 
+def test_keeps_direct_trino_outer_join_columns_unwrapped() -> None:
+    sql, _ = prepare_and_print_ast(
+        parse_select("SELECT other.user_id FROM users LEFT JOIN users AS other ON users.id = other.id"),
+        _context_with_trino_table(),
+        "trino",
+    )
+
+    assert "coalesce" not in sql
+
+
+def test_keeps_outer_join_datetime_columns_unwrapped() -> None:
+    sql, _ = prepare_and_print_ast(
+        parse_select("SELECT r.t FROM (SELECT 1 AS k) AS l LEFT JOIN (SELECT 2 AS k, now() AS t) AS r ON l.k = r.k"),
+        _context_with_trino_table(),
+        "trino",
+    )
+
+    assert "TIMESTAMP '1970-01-01 00:00:00'" not in sql
+
+
 def test_left_any_join_against_an_unaliased_cte_keeps_one_match() -> None:
     context = _context_with_trino_table()
     sql, _ = prepare_and_print_ast(
@@ -4157,7 +4258,7 @@ def test_left_any_join_against_an_unaliased_cte_keeps_one_match() -> None:
         rows = connection.execute(sql, values).fetchall()
     assert len(rows) == 2
     assert rows[0][0] == 1 and rows[0][1] in (10, 20)
-    assert rows[1] == (3, None)
+    assert rows[1] == (3, 0)
 
 
 @pytest.mark.parametrize(

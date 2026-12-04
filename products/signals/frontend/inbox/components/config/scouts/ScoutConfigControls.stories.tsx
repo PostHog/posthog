@@ -12,6 +12,7 @@ import { userEvent } from 'storybook/test'
 
 import { mockScoutConfigs } from '../../../__mocks__/scoutConfigs'
 import { ScoutConfigForm } from './ScoutConfigControls'
+import { ScoutSpendLimitSection } from './ScoutSpendLimitSection'
 
 // The settings form a scout's gear opens. Use this to check that every row reads as the same kind of
 // row, and that the mode, schedule, and network controls line up down the right edge.
@@ -162,5 +163,48 @@ export const MessageRoutes: Story = {
     play: async ({ canvasElement }) => {
         const header = await within(canvasElement).findByText('Messages')
         await userEvent.click(header)
+    },
+}
+
+const spendLimitScout = (skillName: string, overrides: Partial<SignalScoutConfig>): SignalScoutConfig => ({
+    ...mockScoutConfigs[0],
+    id: skillName,
+    skill_name: skillName,
+    ...overrides,
+})
+
+// The spend limit row in its four states, at phone width, where the amount and window wrap under the label.
+export const SpendLimitStates: Story = {
+    parameters: {
+        featureFlags: { [FEATURE_FLAGS.PRODUCT_AUTONOMY]: true, [FEATURE_FLAGS.SCOUTS_SPEND_LIMIT]: true },
+        mockDate: '2026-12-03T10:00:00Z',
+    },
+    render: () => (
+        <div className="flex w-[360px] flex-col gap-4 p-2">
+            <ScoutSpendLimitSection config={spendLimitScout('signals-scout-no-limit', {})} onUpdate={() => {}} />
+            <ScoutSpendLimitSection
+                config={spendLimitScout('signals-scout-under-limit', {
+                    spend_limit_usd: 5,
+                    spend_limit_window: 'week',
+                    spend_in_window_usd: 2.14,
+                })}
+                onUpdate={() => {}}
+            />
+            <ScoutSpendLimitSection
+                config={spendLimitScout('signals-scout-at-limit', {
+                    spend_limit_usd: 5,
+                    spend_limit_window: 'week',
+                    spend_in_window_usd: 5.37,
+                    spend_limit_reached: true,
+                    spend_limit_resumes_at: '2026-12-05T09:20:00Z',
+                })}
+                onUpdate={() => {}}
+            />
+            <ScoutSpendLimitSection config={spendLimitScout('signals-scout-invalid', {})} onUpdate={() => {}} />
+        </div>
+    ),
+    play: async ({ canvasElement }) => {
+        const input = await within(canvasElement).findByLabelText('Invalid spend limit amount')
+        await userEvent.type(input, '0')
     },
 }

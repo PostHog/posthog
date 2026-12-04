@@ -31,6 +31,8 @@ rules:
       owners: team-ingestion
     - match: '/tests/test_clickhouse_client_routing.py'
       owners: batch-exports
+    - match: '/common/test_schedule.py'
+      owners: team-warehouse-sources
     - match: '/tests/weekly_digest/'
       owners: team-growth
     - match: '/usage_report/'
