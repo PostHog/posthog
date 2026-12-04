@@ -11,18 +11,25 @@ import {
 
 const ISSUED_AT = '2026-12-01T12:00:00.000Z'
 
-type WatchStep = 'hide' | 'show' | 'first event arrives' | 'check again' | `wait ${number} min`
+type WatchStep =
+    | 'hide'
+    | 'show'
+    | 'first event arrives'
+    | 'chat switches project'
+    | 'check again'
+    | `wait ${number} min`
 
 async function watchCard(steps: WatchStep[], builtMinutesAgo = 0): Promise<{ checks: number; outcomes: string[] }> {
     let hidden = false
     let hasEvents = false
+    let projectId = 7
     let checks = 0
     const outcomes: string[] = []
     const watch = new FirstEventWatch(
         {
             check: async () => {
                 checks += 1
-                return { card: { project_id: 7, has_events: hasEvents } }
+                return { card: { project_id: projectId, has_events: hasEvents } }
             },
             isHidden: () => hidden,
             onFirstEvent: (afterWaiting) => outcomes.push(`first event, after waiting: ${afterWaiting}`),
@@ -37,6 +44,8 @@ async function watchCard(steps: WatchStep[], builtMinutesAgo = 0): Promise<{ che
             watch.visibilityChanged()
         } else if (step === 'first event arrives') {
             hasEvents = true
+        } else if (step === 'chat switches project') {
+            projectId = 8
         } else if (step === 'check again') {
             watch.checkAgain()
         } else {
@@ -169,6 +178,19 @@ describe('get-started card', () => {
                 outcomes: ['first event, after waiting: true'],
             },
             {
+                case: 'a tab hidden and shown twice within a minute while checking',
+                steps: ['wait 1.5 min', 'hide', 'show', 'hide', 'show'],
+                checks: 1,
+                outcomes: [],
+            },
+            {
+                case: 'a tab hidden after its window ran out, before the card stopped',
+                builtMinutesAgo: 0.5,
+                steps: ['wait 29.75 min', 'hide', 'first event arrives', 'wait 5 min', 'show'],
+                checks: 30,
+                outcomes: ['stopped: time_limit', 'first event, after waiting: true'],
+            },
+            {
                 case: 'a visible tab past the check window, shown again after the first event',
                 steps: ['wait 30 min', 'hide', 'first event arrives', 'wait 5 min', 'show'],
                 checks: 30,
@@ -177,6 +199,12 @@ describe('get-started card', () => {
             {
                 case: 'a visible tab past the check window, shown again within a minute of its last check',
                 steps: ['wait 30 min', 'hide', 'wait 1 min', 'show', 'hide', 'first event arrives', 'show'],
+                checks: 30,
+                outcomes: ['stopped: time_limit'],
+            },
+            {
+                case: 'a visible tab past the check window, shown again after the chat switched project',
+                steps: ['wait 30 min', 'chat switches project', 'hide', 'wait 2 min', 'show'],
                 checks: 30,
                 outcomes: ['stopped: time_limit'],
             },

@@ -120,7 +120,11 @@ export class FirstEventWatch {
         const status = this.status
         if (this.host.isHidden()) {
             clearTimeout(this.timer)
-            if (status.state === 'checking' && status.hiddenSince === null) {
+            // The window can run out before the next check runs. The card stops now, because a stopped card checks once
+            // when its tab is shown again, and the waiting check would stop it without a call.
+            if (status.state === 'checking' && now >= status.deadline) {
+                this.stop('time_limit')
+            } else if (status.state === 'checking' && status.hiddenSince === null) {
                 status.hiddenSince = now
             }
             return
