@@ -67488,6 +67488,13 @@ export namespace Schemas {
       warnings?: (DataWarehouseSyncWarning | AccessControlFilterWarning | BreakdownNotAppliedWarning)[] | null;
     }
 
+    export interface RecordingsQueryScope {
+      /** Short id of a collection: only its pinned recordings. */
+      collection?: string | null;
+      /** Short id of a saved filter: its filters, under this query's own order, limit and set fields. */
+      saved_filter?: string | null;
+    }
+
     export type RecordingsQueryActions = { [key: string]: unknown }[] | null;
 
     export type RecordingsQueryEvents = { [key: string]: unknown }[] | null;
@@ -67524,6 +67531,7 @@ export namespace Schemas {
       person_uuid?: string | null;
       properties?: (EventPropertyFilter | PersonPropertyFilter | PersonMetadataPropertyFilter | ElementPropertyFilter | EventMetadataPropertyFilter | SessionPropertyFilter | CohortPropertyFilter | RecordingPropertyFilter | LogEntryPropertyFilter | GroupPropertyFilter | FeaturePropertyFilter | FlagPropertyFilter | HogQLPropertyFilter | EmptyPropertyFilter | DataWarehousePropertyFilter | DataWarehousePersonPropertyFilter | ErrorTrackingIssueFilter | LogPropertyFilter | MetricPropertyFilter | SpanPropertyFilter | RevenueAnalyticsPropertyFilter | AccountCustomPropertyFilter | WorkflowVariablePropertyFilter | BehavioralPropertyFilter)[] | null;
       response?: RecordingsQueryResponse | null;
+      scope?: RecordingsQueryScope | null;
       session_ids?: string[] | null;
       /** If provided, this recording will be fetched and prepended to the results, even if it doesn't match the filters */
       session_recording_id?: string | null;
