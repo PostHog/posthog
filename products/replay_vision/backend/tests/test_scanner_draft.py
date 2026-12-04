@@ -1502,6 +1502,23 @@ class TestFinalizeExperimentsUnderScope:
 
         assert refused.value.experiment_name == "Wide"
 
+    def test_a_chosen_experiment_is_watched_even_when_its_name_is_padded(self):
+        # A name is stored verbatim and the grounding lookup strips it, so re-reading the person's
+        # own pick by name would drop it and the draft would watch every session.
+        padded = _MatchedExperiment(name=" Checkout ", experiment_id=14, variants=("control", "test"))
+        draft = _finalize(
+            _draft(filter_experiment="something else"),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[padded],
+            pinned_experiment=padded,
+            scope_enabled=True,
+        )
+
+        assert draft.scope is not None
+        assert draft.scope["experiment_id"] == 14
+
     def test_an_experiment_the_model_chose_still_widens(self):
         # Nobody asked for this one by name, so an unsavable wizard is the worse outcome.
         wide = _MatchedExperiment(name="Wide", experiment_id=12, variants=tuple(f"v{i}" for i in range(200)))

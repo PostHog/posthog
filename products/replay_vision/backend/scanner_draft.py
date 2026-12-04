@@ -1519,6 +1519,15 @@ def _finalize(
             "experiment_id": pinned_experiment.experiment_id,
             "variants": list(pinned_variants) or None,
         }
+    elif pinned_experiment is not None:
+        # The id comes from the pick, the variant from the model. Grounding would re-read the pick
+        # by name, and a name is stored verbatim while the lookup strips it, so a padded one does
+        # not match itself and the person's own experiment drops out of the draft.
+        variant = parsed.filter_experiment_variant.strip()
+        targeting = {
+            "experiment_id": pinned_experiment.experiment_id,
+            "variant": variant if variant in pinned_experiment.variants else None,
+        }
     else:
         targeting = _grounded_targeting(experiment_name, parsed.filter_experiment_variant, allowed=experiments)
     scanner_type, scanner_config = _typed_config(parsed, targeting, scope_enabled=scope_enabled)
@@ -1537,7 +1546,7 @@ def _finalize(
         # A chosen experiment is the person's own filter, and `chosen_scope` already took its
         # exposure out of the query for the scope to carry. Widening here would hand back a draft
         # watching everyone the remaining filters match, so the draft is refused instead.
-        if pinned_experiment is not None and targeting is not None:
+        if pinned_experiment is not None:
             raise UnrepresentableChosenScopeError(pinned_experiment.name)
         # The guards below read `targeting` as "an experiment still holds this scan down". A
         # refused scope leaves nothing holding it, so they must not see one.
