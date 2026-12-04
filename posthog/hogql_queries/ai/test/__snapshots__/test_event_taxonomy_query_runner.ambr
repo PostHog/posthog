@@ -11,22 +11,19 @@
             count() AS value_count,
             max(timestamp) AS latest_seen
      FROM
-       (SELECT JSONExtractKeysAndValues(properties, 'String') AS kv,
-               timestamp AS timestamp
-        FROM
-          (SELECT events.properties AS properties,
-                  toTimeZone(events.timestamp, 'UTC') AS timestamp
-           FROM events
-           WHERE and(equals(events.team_id, 99999), and(greaterOrEquals(events.timestamp, toDateTime64(minus(now64(6, 'UTC'), toIntervalDay(30)), 6, 'UTC')), equals(events.event, 'event1')), greaterOrEquals(events.timestamp, toDateTime64(
-                                                                                                                                                                                                                                                (SELECT min(timestamp) AS `min(timestamp)`
-                                                                                                                                                                                                                                                 FROM
-                                                                                                                                                                                                                                                   (SELECT toTimeZone(events.timestamp, 'UTC') AS timestamp
-                                                                                                                                                                                                                                                    FROM events
-                                                                                                                                                                                                                                                    WHERE and(equals(events.team_id, 99999), greaterOrEquals(events.timestamp, toDateTime64(minus(now64(6, 'UTC'), toIntervalDay(30)), 6, 'UTC')), equals(events.event, 'event1'))
-                                                                                                                                                                                                                                                    ORDER BY toTimeZone(events.timestamp, 'UTC') DESC
-                                                                                                                                                                                                                                                    LIMIT 100)), 6, 'UTC')))
-           ORDER BY toTimeZone(events.timestamp, 'UTC') DESC
-           LIMIT 100)) ARRAY
+       (SELECT JSONExtractKeysAndValues(events.properties, 'String') AS kv,
+               toTimeZone(events.timestamp, 'UTC') AS timestamp
+        FROM events
+        WHERE and(equals(events.team_id, 99999), and(greaterOrEquals(events.timestamp, toDateTime64(minus(now64(6, 'UTC'), toIntervalDay(30)), 6, 'UTC')), equals(events.event, 'event1')), greaterOrEquals(events.timestamp, toDateTime64(
+                                                                                                                                                                                                                                             (SELECT min(timestamp) AS `min(timestamp)`
+                                                                                                                                                                                                                                              FROM
+                                                                                                                                                                                                                                                (SELECT toTimeZone(events.timestamp, 'UTC') AS timestamp
+                                                                                                                                                                                                                                                 FROM events
+                                                                                                                                                                                                                                                 WHERE and(equals(events.team_id, 99999), greaterOrEquals(events.timestamp, toDateTime64(minus(now64(6, 'UTC'), toIntervalDay(30)), 6, 'UTC')), equals(events.event, 'event1'))
+                                                                                                                                                                                                                                                 ORDER BY toTimeZone(events.timestamp, 'UTC') DESC
+                                                                                                                                                                                                                                                 LIMIT 100)), 6, 'UTC')))
+        ORDER BY toTimeZone(events.timestamp, 'UTC') DESC
+        LIMIT 100) ARRAY
      JOIN (kv).1 AS key,
           (kv).2 AS value
      WHERE and(not(match(key, '(\\$set|\\$time|\\$set_once|\\$sent_at|distinct_id|\\$ip|\\$feature\\/|^\\$feature_flags$|^\\$active_feature_flags$|\\$feature_enrollment\\/|\\$feature_interaction\\/|\\$product_tour|__|survey_dismiss|survey_responded|phjs|partial_filter_chosen|changed_action|window-id|changed_event|partial_filter)')), isNotNull(value), ifNull(notEquals(value, ''), 1))
@@ -101,22 +98,19 @@
             count() AS value_count,
             max(timestamp) AS latest_seen
      FROM
-       (SELECT JSONExtractKeysAndValues(properties, 'String') AS kv,
-               timestamp AS timestamp
-        FROM
-          (SELECT events.properties AS properties,
-                  toTimeZone(events.timestamp, 'UTC') AS timestamp
-           FROM events
-           WHERE and(equals(events.team_id, 99999), and(greaterOrEquals(events.timestamp, toDateTime64(minus(now64(6, 'UTC'), toIntervalDay(30)), 6, 'UTC')), equals(events.event, '$pageview')), greaterOrEquals(events.timestamp, toDateTime64(
-                                                                                                                                                                                                                                                   (SELECT min(timestamp) AS `min(timestamp)`
-                                                                                                                                                                                                                                                    FROM
-                                                                                                                                                                                                                                                      (SELECT toTimeZone(events.timestamp, 'UTC') AS timestamp
-                                                                                                                                                                                                                                                       FROM events
-                                                                                                                                                                                                                                                       WHERE and(equals(events.team_id, 99999), greaterOrEquals(events.timestamp, toDateTime64(minus(now64(6, 'UTC'), toIntervalDay(30)), 6, 'UTC')), equals(events.event, '$pageview'))
-                                                                                                                                                                                                                                                       ORDER BY toTimeZone(events.timestamp, 'UTC') DESC
-                                                                                                                                                                                                                                                       LIMIT 100)), 6, 'UTC')))
-           ORDER BY toTimeZone(events.timestamp, 'UTC') DESC
-           LIMIT 100)) ARRAY
+       (SELECT JSONExtractKeysAndValues(events.properties, 'String') AS kv,
+               toTimeZone(events.timestamp, 'UTC') AS timestamp
+        FROM events
+        WHERE and(equals(events.team_id, 99999), and(greaterOrEquals(events.timestamp, toDateTime64(minus(now64(6, 'UTC'), toIntervalDay(30)), 6, 'UTC')), equals(events.event, '$pageview')), greaterOrEquals(events.timestamp, toDateTime64(
+                                                                                                                                                                                                                                                (SELECT min(timestamp) AS `min(timestamp)`
+                                                                                                                                                                                                                                                 FROM
+                                                                                                                                                                                                                                                   (SELECT toTimeZone(events.timestamp, 'UTC') AS timestamp
+                                                                                                                                                                                                                                                    FROM events
+                                                                                                                                                                                                                                                    WHERE and(equals(events.team_id, 99999), greaterOrEquals(events.timestamp, toDateTime64(minus(now64(6, 'UTC'), toIntervalDay(30)), 6, 'UTC')), equals(events.event, '$pageview'))
+                                                                                                                                                                                                                                                    ORDER BY toTimeZone(events.timestamp, 'UTC') DESC
+                                                                                                                                                                                                                                                    LIMIT 100)), 6, 'UTC')))
+        ORDER BY toTimeZone(events.timestamp, 'UTC') DESC
+        LIMIT 100) ARRAY
      JOIN (kv).1 AS key,
           (kv).2 AS value
      WHERE and(not(match(key, '(\\$set|\\$time|\\$set_once|\\$sent_at|distinct_id|\\$ip|\\$feature\\/|^\\$feature_flags$|^\\$active_feature_flags$|\\$feature_enrollment\\/|\\$feature_interaction\\/|\\$product_tour|__|survey_dismiss|survey_responded|phjs|partial_filter_chosen|changed_action|window-id|changed_event|partial_filter)')), isNotNull(value), ifNull(notEquals(value, ''), 1))
