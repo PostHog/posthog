@@ -348,8 +348,7 @@ describe('PersonhogPersonsStore', () => {
         expect(repository.fetchPersonById).not.toHaveBeenCalled()
 
         // The checking read installed identity's document; the update path
-        // pays the leader read it skipped, the way the Postgres store keeps
-        // its check cache out of the update path.
+        // pays the leader read it skipped.
         const updated = await bound.fetchForUpdate(1, 'd1')
         expect(updated?.properties).toEqual({ plan: 'fresh' })
         expect(repository.fetchPersonById).toHaveBeenCalledTimes(1)
@@ -635,8 +634,6 @@ describe('PersonhogPersonsStore', () => {
         })
 
         it('floors a pre-epoch created_at, which the saga refuses', async () => {
-            // The Postgres backend stores the raw value, so the floor lives
-            // here rather than in the shared request both backends read.
             repository.mergePersons = jest.fn().mockResolvedValue({
                 survivor: { ...person, id: '7' },
                 results: [{ sourceDistinctId: 'anon-1', outcome: 'merged', sourcePersonId: '9' }],
@@ -2567,7 +2564,7 @@ describe('PersonhogPersonsStore', () => {
         })
     })
 
-    describe('parity with the Postgres backend', () => {
+    describe('merge outcomes', () => {
         const mergeReq = () => ({
             teamId: 1,
             targetDistinctId: 'd1',

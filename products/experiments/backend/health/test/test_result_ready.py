@@ -35,6 +35,8 @@ from products.experiments.backend.health.context import (
     ExposureCohort,
     ExposureEvents,
     HealthContext,
+    PreExposure,
+    PreExposureVariant,
     PrimaryMetric,
     parse_flag_state,
 )
@@ -103,6 +105,15 @@ NOT_SIGNIFICANT_AT_THE_PLAN = _context([("test", 0.05, False)], planned_samples=
 # A difference below what the sample detects, before the plan, which `early_significance` reports.
 SMALL_LIFT_FOR_5_DAYS = _context([("test", 0.2, True)], significant_days={"test": 5})
 WEEK = 7 * 24
+
+
+def _differed_before_exposure(ctx: HealthContext) -> HealthContext:
+    assert ctx.primary_metric is not None
+    # 1,000 users a side with a standard deviation of 1, and a gap of 0.3 before exposure.
+    control = PreExposureVariant(key="control", number_of_samples=1000, sum=1000, sum_squares=1999)
+    test = PreExposureVariant(key="test", number_of_samples=1000, sum=1300, sum_squares=2689)
+    pre_exposure = PreExposure(lookback_days=14, baseline=control, variants=(test,))
+    return replace(ctx, primary_metric=replace(ctx.primary_metric, pre_exposure=pre_exposure))
 
 
 def _aged(ctx: HealthContext, *, hours: float, window_hours: float = 0) -> HealthContext:
@@ -263,6 +274,11 @@ class TestResultReady(TestCase):
                     ),
                     exposure_cohorts=(ExposureCohort(id=7, name="Paying users", is_static=False),),
                 ),
+                not_applicable(QUESTIONED_BY_A_WARNING),
+            ),
+            (
+                "variants_differed_before_exposure",
+                _differed_before_exposure(LARGE_LIFT_FOR_5_DAYS),
                 not_applicable(QUESTIONED_BY_A_WARNING),
             ),
             # A note says that the override is too small to bias the results.

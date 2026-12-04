@@ -166,6 +166,18 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "notificationStatus": "Delivery status of the notification: SUCCESS or NOT_DELIVERED.",
         },
     },
+    "incident_comments": {
+        "description": "Comments that people wrote on each incident.",
+        "docs_url": _V3_DOCS_URL,
+        "columns": {
+            "id": "Identifier of the comment.",
+            "incident_id": "Id of the incident the comment belongs to.",
+            "comment": "Text of the comment.",
+            "publishOnStatusPage": "Whether the comment is published on the status page.",
+            "created": "When the comment was created.",
+            "user": "The person who wrote the comment, as an object with their id and full name.",
+        },
+    },
     "status_page_announcements": {
         "description": "Announcements posted on each public status page.",
         "docs_url": _V3_DOCS_URL,
