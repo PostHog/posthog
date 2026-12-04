@@ -71,6 +71,7 @@ class TestRefreshChannelMetadata:
         channel = SlackChannel.objects.get(slack_workspace_id="T01", slack_channel_id="C01")
         assert (channel.topic, channel.purpose) == ("Replays and <!subteam^S0123|@team-replay>", "Session replay R&D")
         assert channel.owner_groups == [{"id": "S0123", "handle": "team-replay"}]
+        assert channel.description_refreshed_at is not None
 
     @pytest.mark.parametrize(
         "missing_scopes,expected_handle",

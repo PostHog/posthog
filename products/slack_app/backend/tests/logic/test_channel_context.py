@@ -19,6 +19,7 @@ def described_channel(workspace_integration):
         purpose="Session replay\nwork",
         topic="Owned by <!subteam^S01|@team-replay>",
         owner_groups=[{"id": "S01", "handle": "team-replay"}, {"id": "S02", "handle": ""}],
+        description_refreshed_at=timezone.now(),
     )
 
 
@@ -36,7 +37,10 @@ class TestChannelContextForPrompt:
     def test_gives_a_fresh_description_only_where_enabled(
         self, workspace_integration, described_channel, flag_on, channel, age, expected_lines
     ) -> None:
-        SlackChannel.objects.filter(id=described_channel.id).update(updated_at=timezone.now() - age)
+        # The row itself was saved just now, as a channel approval would, so only the description's own age counts.
+        SlackChannel.objects.filter(id=described_channel.id).update(
+            description_refreshed_at=timezone.now() - age, updated_at=timezone.now()
+        )
 
         with patch(f"{MODULE}.is_slack_app_channel_context_prompt_enabled", return_value=flag_on):
             context = channel_context_for_prompt(workspace_integration, channel)
