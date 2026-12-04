@@ -2,7 +2,7 @@
 """Drop the Snowflake objects that the warehouse destination tests leave behind.
 
 In CI, database names contain a run ID and a UUID. Temporary users and roles use the same ID and UUID.
-Cleanup checks the name and owner of each object. The nightly run also removes old objects from cancelled jobs.
+Cleanup checks the name and owner of each object. Manual runs also remove old objects from cancelled jobs.
 
 Reads the key-pair credentials from SNOWFLAKE_ACCOUNT, SNOWFLAKE_USERNAME, SNOWFLAKE_WAREHOUSE, SNOWFLAKE_ROLE,
 SNOWFLAKE_PRIVATE_KEY and SNOWFLAKE_PRIVATE_KEY_PASSPHRASE.

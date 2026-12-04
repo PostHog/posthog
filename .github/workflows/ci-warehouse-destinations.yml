@@ -26,7 +26,7 @@ on:
     pull_request:
         types: [opened, synchronize, reopened, ready_for_review]
         paths:
-            # Nightly and manual runs cover shared dependencies and stack changes.
+            # Manual runs cover shared dependencies and stack changes.
             - '.github/workflows/ci-warehouse-destinations.yml'
             - '.github/scripts/warehouse_destinations_drop_test_databases.py'
             - '.github/scripts/warehouse-destinations-snowflake-credentials.sh'
@@ -77,9 +77,6 @@ on:
             - 'products/batch_exports/backend/tests/temporal/utils/persons.py'
             - 'products/batch_exports/backend/tests/temporal/utils/records.py'
             - 'products/batch_exports/backend/tests/temporal/utils/workflow.py'
-    schedule:
-        # Nightly on master. Also sweeps test objects that cancelled runs left behind.
-        - cron: '41 4 * * *'
     workflow_dispatch:
 
 concurrency:
@@ -414,8 +411,8 @@ jobs:
               run: |
                   source .github/scripts/warehouse-destinations-snowflake-credentials.sh
                   args=(--run-id "$GITHUB_RUN_ID")
-                  # Cancelled jobs skip teardown and can skip this step too, so the nightly run sweeps their leftovers.
-                  if [ "$EVENT_NAME" = "schedule" ]; then
+                  # Manual runs sweep objects left by cancelled jobs.
+                  if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
                       args+=(--older-than-hours 24)
                   fi
                   python .github/scripts/warehouse_destinations_drop_test_databases.py "${args[@]}"

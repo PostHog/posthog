@@ -132,7 +132,7 @@ After acquiring an AWS account, simply log in to it and run the tests like norma
 Snowflake batch exports are tested against a real Snowflake instance, with additional setup steps required. Due to this requirement, these tests are skipped unless Snowflake credentials are specified in the environment.
 
 > [!NOTE]
-> The `Warehouse destinations CI` workflow (`.github/workflows/ci-warehouse-destinations.yml`) runs these tests against a CI Snowflake account on pull requests that change the Snowflake destination, and nightly on master.
+> The `Warehouse destinations CI` workflow (`.github/workflows/ci-warehouse-destinations.yml`) runs these tests against a CI Snowflake account on pull requests that change the Snowflake destination and on manual dispatch.
 > The check is not required, so still run the tests yourself when you change Snowflake batch exports.
 > It sets `POSTHOG_VENDOR_CREDENTIAL_TESTS=snowflake`, which keeps the tests marked `requires_vendor_credentials(vendor="snowflake")` and fails them, not skips them, when the credentials are missing.
 
