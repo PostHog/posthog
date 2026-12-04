@@ -1,6 +1,6 @@
 import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
-import { cleanup, render, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
@@ -22,6 +22,7 @@ import type { PreflightStatus } from '~/types'
 import { NewWorkflowAgent } from '../../Workflows/NewWorkflowAgent'
 import type { WorkflowsOnboardingPath } from '../workflowsSetupGuideLogic'
 import { onboardingWizardUrl } from './onboardingWizardSteps'
+import { WizardTemplateStep } from './WizardTemplateStep'
 import { workflowsOnboardingWizardLogic } from './workflowsOnboardingWizardLogic'
 
 const EMAIL_CHANNEL = {
@@ -426,25 +427,56 @@ describe('workflowsOnboardingWizardLogic', () => {
     ]
 
     const setAiFirstFlags = (flags: string[]): void => {
-        featureFlagLogic.actions.setFeatureFlags(flags, Object.fromEntries(flags.map((flag) => [flag, true])))
+        featureFlagLogic.actions.setFeatureFlags(flags, {
+            ...Object.fromEntries(flags.map((flag) => [flag, true])),
+            [FEATURE_FLAGS.WORKFLOWS_WIZARD_JOURNEY_FIRST]: 'test',
+        })
     }
+
+    const enterJourneyStep = async (cloud: boolean): Promise<HTMLElement> => {
+        logic = workflowsOnboardingWizardLogic()
+        logic.mount()
+        router.actions.push(onboardingWizardUrl('messaging', { step: 'journey' }))
+        await expectLogic(logic).toFinishAllListeners()
+        preflightLogic.actions.loadPreflightSuccess({ cloud, is_debug: false } as PreflightStatus)
+        expect(logic.values.currentStep).toBe('journey')
+        return render(createElement(WizardTemplateStep)).container
+    }
+
+    const shown = (container: HTMLElement, dataAttr: string): boolean =>
+        container.querySelector(`[data-attr="workflows-onboarding-wizard-${dataAttr}"]`) !== null
 
     it.each<[string, boolean, string[], boolean, boolean, boolean]>([
         ['self-hosted without PostHog AI', false, [], false, false, false],
         ['Cloud without PostHog AI', true, [], false, true, true],
         ['Cloud with PostHog AI', true, AI_FIRST_FLAGS, true, true, true],
-    ])('the AI box offers only paths that work: %s', async (_, cloud, flags, inApp, agentPrompt, shown) => {
+    ])('the journey step offers only AI paths that work: %s', async (_, cloud, flags, inApp, agentPrompt, box) => {
         setAiFirstFlags(flags)
-        logic = workflowsOnboardingWizardLogic()
-        logic.mount()
-        await enterWizard('messaging')
-        preflightLogic.actions.loadPreflightSuccess({ cloud, is_debug: false } as PreflightStatus)
+        const container = await enterJourneyStep(cloud)
 
-        expect(logic.values).toMatchObject({
-            inAppAiBuilderAvailable: inApp,
-            agentPromptAvailable: agentPrompt,
-            aiEntryShown: shown,
+        expect({
+            box: shown(container, 'ai-entry'),
+            inApp: shown(container, 'build-with-ai'),
+            agentPrompt: shown(container, 'agent-prompt'),
+        }).toEqual({ box, inApp, agentPrompt })
+    })
+
+    it('copying the prompt puts the description, the draft-only rule and the project on the clipboard', async () => {
+        setAiFirstFlags([])
+        const writeText = jest.fn().mockResolvedValue(undefined)
+        Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+        const container = await enterJourneyStep(true)
+        fireEvent.change(container.querySelector('[data-attr="workflows-onboarding-wizard-ai-description"]')!, {
+            target: { value: 'Welcome new signups' },
         })
+
+        fireEvent.click(container.querySelector('button[data-attr="workflows-onboarding-wizard-agent-prompt"]')!)
+
+        await waitFor(() => expect(writeText).toHaveBeenCalled())
+        const copied: string = writeText.mock.calls[0][0]
+        expect(copied).toContain('Build a PostHog workflow that does this: Welcome new signups')
+        expect(copied).toContain('Do not launch it.')
+        expect(copied).toContain(`use the PostHog MCP server in PostHog project ${MOCK_DEFAULT_TEAM.id}`)
     })
 
     it.each([
@@ -464,23 +496,24 @@ describe('workflowsOnboardingWizardLogic', () => {
                         properties?.$feature_flag === FEATURE_FLAGS.WORKFLOWS_AI_FIRST_NEW
                 ).length +
                 recordExposure.mock.calls.filter(([flag]) => flag === FEATURE_FLAGS.WORKFLOWS_AI_FIRST_NEW).length
-            logic = workflowsOnboardingWizardLogic()
-            logic.mount()
-            await enterWizard('messaging')
+            const wizard = await enterJourneyStep(true)
 
-            expect(logic.values.inAppAiBuilderAvailable).toBe(true)
+            expect(shown(wizard, 'build-with-ai')).toBe(true)
             expect(aiFirstExposures()).toBe(0)
 
-            logic.actions.setAiDescription(description)
-            const step = logic.values.currentStep
-            await expectLogic(logic, () => logic.actions.buildWithPostHogAi()).toFinishAllListeners()
+            fireEvent.change(wizard.querySelector('[data-attr="workflows-onboarding-wizard-ai-description"]')!, {
+                target: { value: description },
+            })
+            await expectLogic(logic, () => {
+                fireEvent.click(wizard.querySelector('[data-attr="workflows-onboarding-wizard-build-with-ai"]')!)
+            }).toFinishAllListeners()
 
             expect(aiFirstExposures()).toBeGreaterThan(0)
             expect(removeProjectIdIfPresent(router.values.location.pathname)).toBe(urls.workflowNew())
             expect(router.values.searchParams).toEqual({ mode: 'ai' })
             expect(capture).toHaveBeenCalledWith('workflows onboarding wizard step completed', {
                 path: 'messaging',
-                step,
+                step: 'journey',
                 skipped: false,
             })
             expect(capture).toHaveBeenCalledWith('workflows onboarding wizard finished', {
@@ -488,6 +521,7 @@ describe('workflowsOnboardingWizardLogic', () => {
                 template_id: 'posthog_ai',
             })
 
+            cleanup()
             logic.unmount()
             const { container } = render(createElement(NewWorkflowAgent))
             await waitFor(() =>

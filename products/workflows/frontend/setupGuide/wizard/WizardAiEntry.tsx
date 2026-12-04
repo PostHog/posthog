@@ -63,7 +63,7 @@ export function WizardAiEntry(): JSX.Element {
                                 },
                             ]}
                             pinnedAgentKey="clipboard"
-                            excludeAgentKeys={['posthog-ai']}
+                            excludeAgentKeys={['posthog-ai', 'claude-code-web', 'cursor']}
                             label="Copy prompt for your agent"
                             appearance="lemon"
                             lemonType={inAppAiBuilderAvailable ? 'secondary' : 'primary'}
