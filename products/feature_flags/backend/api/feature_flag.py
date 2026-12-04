@@ -2973,12 +2973,12 @@ class FeatureFlagSerializer(
     def _register_launch_check(self, before: FlagDescription | None, flag: FeatureFlag, request: Any) -> None:
         try:
             if before and (after := describe_flag(flag)) and after != before:
-                properties = {"source": get_event_source(request), "was_impersonated": is_impersonated(request)}
-                properties |= {"before": asdict(before), "after": asdict(after)}
+                descriptions = {"before": asdict(before), "after": asdict(after)}
                 team = flag.team
 
                 def send_targeting_change() -> None:
-                    _send_launch_check(team, properties)
+                    source = {"source": get_event_source(request), "was_impersonated": is_impersonated(request)}
+                    _send_launch_check(team, source | descriptions)
 
                 transaction.on_commit(send_targeting_change, robust=True)
         except Exception as error:

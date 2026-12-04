@@ -92,6 +92,7 @@ from products.feature_flags.backend.encrypted_flag_payloads import (
     flag_payload_codec,
     get_decrypted_flag_payload,
 )
+from products.feature_flags.backend.flag_description import describe_flag
 from products.feature_flags.backend.flag_status import FeatureFlagStatus
 from products.feature_flags.backend.models.feature_flag import FeatureFlag, FeatureFlagDashboards
 from products.feature_flags.backend.models.team_feature_flags_config import TeamFeatureFlagsConfig
@@ -17699,10 +17700,13 @@ class TestFeatureFlagLaunchCheck(APIBaseTest):
 
     def test_save_succeeds_when_the_event_cannot_be_built(self):
         flag = self._flag({"groups": [{"properties": [], "rollout_percentage": 50}]})
-        failure = RuntimeError("event source down")
+        failure = RuntimeError("description down")
 
         with (
-            patch("products.feature_flags.backend.api.feature_flag.get_event_source", side_effect=failure),
+            patch(
+                "products.feature_flags.backend.api.feature_flag.describe_flag",
+                side_effect=[describe_flag(flag), failure],
+            ),
             patch("products.feature_flags.backend.api.feature_flag.capture_exception") as captured,
         ):
             response = self._patch(flag, {"filters": FULL})
