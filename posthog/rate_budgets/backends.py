@@ -1,4 +1,4 @@
-"""``limits``-backed implementation of the outbound limiter.
+"""``limits``-backed implementation of the rate budget limiter.
 
 All limiter-library and Redis specifics live here so the facade and consumers stay
 backend-agnostic — swap the library by replacing this module. A sliding-window-counter over Redis
@@ -20,7 +20,7 @@ from limits import RateLimitItemPerSecond
 from limits.storage import MemoryStorage, RedisStorage
 from limits.strategies import SlidingWindowCounterRateLimiter
 
-from posthog.egress.limiter.policies import Priority, RateLimit, RatePolicy
+from posthog.rate_budgets.policies import BudgetPolicy, RateLimit, held_back_units
 from posthog.redis import get_client
 
 logger = structlog.get_logger(__name__)
@@ -34,9 +34,10 @@ _PLACEHOLDER_URI = "redis://outbound-rate-limiter"
 
 # Namespace our keys in the shared Redis db so they're self-documenting and can't collide with
 # (or be wiped by a reset() of) anything else that might use the limits library's default "LIMITS".
+# Every live budget counter sits under this prefix, so changing it resets all of them on deploy.
 _KEY_PREFIX = "outbound_rate_limit"
 
-# While a window still holds more than this share of a priority's allowance, `pace_seconds` returns
+# While a window still holds more than this share of a call's allowance, `pace_seconds` returns
 # zero. A short run spends too little of the budget to exhaust it, so slowing it would buy nothing
 # and cost latency on every small job. Under the share, the remaining allowance is close enough to
 # the floor that spending it at full speed would exhaust the window and get the caller shed for the
@@ -49,10 +50,10 @@ def _items(limits: tuple[RateLimit, ...]) -> list[RateLimitItemPerSecond]:
     return [RateLimitItemPerSecond(count, int(period_seconds)) for count, period_seconds in limits]
 
 
-def _reserves(policy: RatePolicy, priority: Priority, limits: tuple[RateLimit, ...]) -> list[int]:
-    # Per-window headroom (in units) this priority must leave free, parallel to _items. Goes through
-    # RatePolicy.reserve_amount so admission and the facade's _validate share one floor formula.
-    return [policy.reserve_amount(priority, count) for count, _ in limits]
+def _floors(hold_back: float, limits: tuple[RateLimit, ...]) -> list[int]:
+    # Per-window headroom (in units) this call must leave free, parallel to _items. Goes through
+    # held_back_units so admission and the facade's weight validation share one floor formula.
+    return [held_back_units(hold_back, count) for count, _ in limits]
 
 
 def _check(
@@ -60,21 +61,21 @@ def _check(
     items: list[RateLimitItemPerSecond],
     key: str,
     n: int,
-    reserves: list[int],
+    floors: list[int],
 ) -> bool:
-    # Allowed only if every window has room for n PLUS the priority's reserved floor; if so, consume
-    # only the real n. test inflates the cost by the reserve so lower-priority calls are denied while
-    # that headroom is still owed to higher-priority traffic — but hit never charges the reserve, so
-    # the budget stays shared (no per-priority buckets). CRITICAL/no-reserve => reserve 0 => test and
-    # hit both cost n, the original behavior exactly.
+    # Allowed only if every window has room for n PLUS the call's held-back floor; if so, consume
+    # only the real n. test inflates the cost by the floor so a call with a hold-back is denied while
+    # that headroom is still owed to calls without one, but hit never charges the floor, so the
+    # budget stays shared (no per-caller buckets). A hold-back of 0 => floor 0 => test and hit both
+    # cost n.
     #
     # Best-effort, not atomic across windows: testing all first avoids the deterministic
     # partial-consume (hit window A, then deny window B), but a concurrent caller landing between test
     # and hit can still leave one window consumed on a denied call. The drift is deny-biased (we err
     # toward denying, never over-allowing the shared budget) and bounded by headroom plus the
-    # consumer's reactive backoff — fine for egress; cross-window atomicity (a custom multi-window Lua)
+    # consumer's reactive backoff. Cross-window atomicity (a custom multi-window Lua)
     # isn't worth it at v1.
-    if not all(limiter.test(item, key, cost=n + reserve) for item, reserve in zip(items, reserves)):
+    if not all(limiter.test(item, key, cost=n + floor) for item, floor in zip(items, floors)):
         return False
     return all(limiter.hit(item, key, cost=n) for item in items)
 
@@ -84,7 +85,7 @@ def _window_wait(
     item: RateLimitItemPerSecond,
     key: str,
     count: int,
-    reserve: int,
+    floor: int,
     now: float,
 ) -> float:
     """Seconds this window wants between calls so its allowance lasts until the window rolls.
@@ -94,11 +95,11 @@ def _window_wait(
     the allowance that is left over the time that is left.
     """
     stats = limiter.get_window_stats(item, key)
-    # The reserved floor is headroom this priority may not take, so it is not part of the allowance
+    # The held-back floor is headroom this call may not take, so it is not part of the allowance
     # being spread. Ignoring it would pace as if the whole window were available and still leave the
     # caller shed at the floor.
-    usable = max(0, stats.remaining - reserve)
-    if usable > (count - reserve) * _PACE_HEADROOM_FRACTION:
+    usable = max(0, stats.remaining - floor)
+    if usable > (count - floor) * _PACE_HEADROOM_FRACTION:
         return 0.0
     seconds_left = max(0.0, stats.reset_time - now)
     if usable == 0:
@@ -118,29 +119,29 @@ class LimitsBackend:
         self._memory: SlidingWindowCounterRateLimiter | None = None
         self._lock = threading.Lock()
 
-    async def acquire(self, key: str, policy: RatePolicy, n: int, priority: Priority) -> bool:
+    async def acquire(self, key: str, policy: BudgetPolicy, n: int, hold_back: float) -> bool:
         # Offload the blocking Redis call so the event loop isn't held.
-        return await asyncio.to_thread(self.consume_sync, key, policy, n, priority)
+        return await asyncio.to_thread(self.consume_sync, key, policy, n, hold_back)
 
-    def consume_sync(self, key: str, policy: RatePolicy, n: int, priority: Priority) -> bool:
+    def consume_sync(self, key: str, policy: BudgetPolicy, n: int, hold_back: float) -> bool:
         try:
             limits = policy.limits
-            return _check(self._redis_limiter(), _items(limits), key, n, _reserves(policy, priority, limits))
+            return _check(self._redis_limiter(), _items(limits), key, n, _floors(hold_back, limits))
         except _REDIS_ERRORS:
             logger.warning("outbound_rate_limit_redis_unavailable", key=key, fallback="in_memory")
-            # Reserve off the shrunk fallback budget so the floor scales with the smaller per-process
-            # limit rather than the full one.
+            # Hold back off the shrunk fallback budget so the floor scales with the smaller
+            # per-process limit rather than the full one.
             shrunk = self._shrunk(policy)
-            return _check(self._memory_limiter(), _items(shrunk), key, n, _reserves(policy, priority, shrunk))
+            return _check(self._memory_limiter(), _items(shrunk), key, n, _floors(hold_back, shrunk))
 
-    def pace_seconds(self, key: str, policy: RatePolicy, priority: Priority) -> float:
+    def pace_seconds(self, key: str, policy: BudgetPolicy, hold_back: float) -> float:
         limits = policy.limits
         try:
             limiter = self._redis_limiter()
             now = time.time()
             waits = [
-                _window_wait(limiter, item, key, count, reserve, now)
-                for item, (count, _), reserve in zip(_items(limits), limits, _reserves(policy, priority, limits))
+                _window_wait(limiter, item, key, count, floor, now)
+                for item, (count, _), floor in zip(_items(limits), limits, _floors(hold_back, limits))
             ]
         except _REDIS_ERRORS:
             # The in-memory fallback counts one process, so its headroom is not the shared budget's
@@ -151,7 +152,7 @@ class LimitsBackend:
         return max(waits, default=0.0)
 
     @staticmethod
-    def _shrunk(policy: RatePolicy) -> tuple[RateLimit, ...]:
+    def _shrunk(policy: BudgetPolicy) -> tuple[RateLimit, ...]:
         divider = max(1, policy.in_memory_divider)
         return tuple((max(1, count // divider), period) for count, period in policy.limits)
 

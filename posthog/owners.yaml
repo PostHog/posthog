@@ -35,7 +35,7 @@ rules:
       owners: team-security
     - match: '/data_freshness.py'
       owners: team-platform-features
-    - match: '/egress/'
+    - match: ['/egress/', '/rate_budgets/']
       owners: team-devex
     - match: '/email.py'
       owners: team-workflows
