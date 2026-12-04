@@ -525,7 +525,7 @@ def cmd_seed(args: argparse.Namespace) -> int:
     status, body = http(
         "POST",
         f"{DJANGO}/api/setup_test/organization_with_team/",
-        {"skip_onboarding": True, "use_current_time": True},
+        {"skip_onboarding": True, "no_demo_data": True},
         timeout=120,
     )
     if status != 200 or not isinstance(body, dict) or "result" not in body:
@@ -714,16 +714,17 @@ def cmd_check(args: argparse.Namespace) -> int:
     sent = send or {}
     subject = sent.get("subject", args.subject)
     message_id, since = sent.get("message_id"), sent.get("sent_at")
+    rejected = 400 <= (sent.get("status") or 0) < 500
     until = (
         (datetime.fromisoformat(since) + timedelta(seconds=INVOCATION_TIMEOUT_S + 10)).isoformat() if since else None
     )
 
     deadline = time.monotonic() + args.wait
     while True:
-        accepted = acceptances_for(message_id, subject, since, until)
+        accepted = [] if rejected else acceptances_for(message_id, subject, since, until)
         message_ids = {record["message_id"] for record in accepted if record["relayed"]}
         delivered = [message for message in maildev_messages() if ses_message_id(message) in message_ids]
-        if delivered or time.monotonic() >= deadline:
+        if delivered or rejected or time.monotonic() >= deadline:
             break
         time.sleep(2)
 

@@ -65,7 +65,7 @@ Only [`features/test-sender.md`](features/test-sender.md) has a proven drive tod
 
 ```bash
 C=.agents/skills/verifying-workflows/scripts/control
-$C seed                # new workspace, verified recipient, test sender, workflow with a test sender step
+$C seed                # new workspace without demo data, verified recipient, test sender, workflow with a test sender step
 $C send; $C check      # DELIVERED, exit 0
 $C delivery break      # SES still accepts, nothing reaches maildev
 $C send; $C check      # SUBMITTED_NOT_DELIVERED, exit 1
@@ -76,7 +76,7 @@ $C delivery restore
 `send` posts to `hog_flows/<id>/invocations` with `mock_async_functions: false`, the call behind the editor's Test tab.
 It sends the workflow as the editor's Test tab does, with any staged draft applied and the variable defaults as variables, and changes only the subject, so each send has a unique subject. `send --subject` refuses a subject this run already used.
 `send` exits 0 whenever the API answers 200, even when the step did not send: it prints the step's status, its reason and the SES message id.
-`check` checks the last send, or `--send <n>`, by its SES message id, or, when the API reply carried no id, by its subject among the acceptances SES logged within the send's own timeout window. That finds a send whose API call timed out but still went out, and never a later send with the same subject. Only mail for an acceptance the stand-in relayed counts as delivered. It waits up to 30 seconds (`--wait`) for the mail and exits 0 `DELIVERED`, 1 `SUBMITTED_NOT_DELIVERED` or 2 `NOT_SUBMITTED`.
+`check` checks the last send, or `--send <n>`, by its SES message id, or, when the API reply carried no id, by its subject among the acceptances SES logged within the send's own timeout window. That finds a send whose API call timed out but still went out, and never a later send with the same subject. A send the API rejected with a 4xx is `NOT_SUBMITTED`, with no match by subject. Only mail for an acceptance the stand-in relayed counts as delivered. It waits up to 30 seconds (`--wait`) for the mail and exits 0 `DELIVERED`, 1 `SUBMITTED_NOT_DELIVERED` or 2 `NOT_SUBMITTED`.
 Exit 1 is the expected result with delivery broken: in a `set -e` script, write `$C check || test $? -eq 1`.
 On `NOT_SUBMITTED`, match the printed reason in the test sender's Gotchas.
 For a send made outside `control`, such as from the browser, `check --subject <subject>` finds its one SES acceptance by subject instead; it takes no `--send`.
