@@ -1267,6 +1267,32 @@ class TestPostgresSourceNonRetryableErrors:
         assert friendly, "PAM authentication failure should surface an actionable message"
         assert "credentials" in friendly[0]
 
+    @pytest.mark.parametrize(
+        "error_msg",
+        [
+            # libpq concatenates both attempts when sslmode=prefer falls back after the SSL attempt
+            # is rejected on channel binding. Host/port are volatile.
+            'connection failed: connection to server at "35.1.2.3", port 5432 failed: FATAL:  SCRAM channel binding check failed\nconnection to server at "35.1.2.3", port 5432 failed: FATAL:  SSL/TLS required',
+            'OperationalError: connection failed: connection to server at "10.0.0.1", port 5432 failed: FATAL:  SCRAM channel binding check failed',
+        ],
+    )
+    def test_scram_channel_binding_check_failed_is_non_retryable(self, source, error_msg):
+        # A channel-binding mismatch is a property of the network path (a pooler/proxy
+        # re-terminating TLS), not a transient blip, so confirm the dedicated key recognises it.
+        non_retryable = source.get_non_retryable_errors()
+        assert "SCRAM channel binding check failed" in non_retryable
+        assert any(pattern in error_msg for pattern in non_retryable.keys())
+
+    def test_scram_channel_binding_check_failed_returns_friendly_message(self, source):
+        non_retryable = source.get_non_retryable_errors()
+        error_msg = (
+            'connection failed: connection to server at "35.1.2.3", port 5432 failed: '
+            "FATAL:  SCRAM channel binding check failed"
+        )
+        friendly = [reason for pattern, reason in non_retryable.items() if pattern in error_msg and reason]
+        assert friendly, "Channel-binding failure should surface an actionable message"
+        assert "channel-binding" in friendly[0]
+
     def test_circuit_breaker_with_a_rejected_password_still_stops_the_sync(self, source):
         # The block itself stays retryable, but a rejected password reported on another address
         # must still stop the sync and point the customer at the credentials.
@@ -6162,6 +6188,28 @@ class TestValidateCredentialsErrorMapping:
         assert host not in (error or "")
         assert "hostname" in (error or "")
 
+    @pytest.mark.parametrize("host", [None, "", "   "])
+    def test_missing_host_rejected_before_connecting(self, source, host):
+        payload = {
+            "host": host,
+            "port": 5432,
+            "database": "postgres",
+            "user": "postgres",
+            "password": "postgres",
+            "schema": "public",
+        }
+        assert source.validate_config(payload) == (True, [])
+        config = source.parse_config(payload)
+        with (
+            mock.patch.object(source, "ssh_tunnel_is_valid", return_value=(True, None)),
+            mock.patch.object(source, "is_database_host_valid", side_effect=AssertionError("should not resolve")),
+            mock.patch.object(source, "get_schemas", side_effect=AssertionError("should not connect")),
+        ):
+            valid, error = source.validate_credentials(config, team_id=1)
+
+        assert valid is False
+        assert error == "Enter your database's hostname in the host field (for example, db.example.com)."
+
     @pytest.mark.parametrize(
         "host",
         [
@@ -10778,6 +10826,21 @@ class TestRlsActiveFromConnErrorHandling:
             psycopg.errors.InFailedSqlTransaction(
                 "current transaction is aborted, commands ignored until end of transaction block"
             )
+        )
+        with patch(
+            "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.capture_exception"
+        ) as capture_mock:
+            result = _rls_active_from_conn(cast(Any, conn), "public", ["t"])
+        assert result == {}
+        capture_mock.assert_not_called()
+
+    def test_wire_compatible_failed_transaction_error_is_not_captured(self):
+        # Same downstream-aborted-transaction symptom as test_failed_sql_transaction_is_not_captured,
+        # but surfaced by a Postgres-wire-compatible engine through a generic error class instead of
+        # InFailedSqlTransaction (observed as InternalError with this message). Must degrade quietly
+        # too, not just the native-Postgres exception type.
+        conn = self._conn_raising(
+            psycopg.errors.InternalError("TransactionContext Error: Current transaction is aborted (please ROLLBACK)")
         )
         with patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.capture_exception"

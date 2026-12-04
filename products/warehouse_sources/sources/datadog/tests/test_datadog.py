@@ -167,6 +167,38 @@ class TestBuildInitialParams:
                 {"start_month": "2026-03"},
                 [],
             ),
+            # CI and security searches: ascending timestamp sort and a server-side time filter.
+            (
+                "ci_pipeline_events",
+                True,
+                datetime(2026, 2, 1, 12, 30, tzinfo=UTC),
+                {"sort": "timestamp", "page[limit]": 1000, "filter[from]": "2026-02-01T12:30:00.000Z"},
+                [],
+            ),
+            (
+                "security_signals",
+                False,
+                None,
+                {"sort": "timestamp", "filter[from]": "2026-02-02T00:00:00.000Z"},
+                [],
+            ),
+            # Hosts: offset paging on start/count, and `from` in epoch seconds 7 days back, because
+            # without it Datadog returns only hosts seen in the last 3 hours.
+            (
+                "hosts",
+                False,
+                None,
+                {
+                    "start": 0,
+                    "count": 1000,
+                    "from": str(int(datetime(2026, 2, 25, tzinfo=UTC).timestamp())),
+                    "sort_field": "name",
+                    "sort_dir": "asc",
+                    "include_muted_hosts_data": "true",
+                    "include_hosts_metadata": "true",
+                },
+                ["sort", "filter[from]"],
+            ),
             # The endpoint 400s with no params unless start_month/start_date is sent; a bare
             # first sync (no incremental state) must still seed start_month from the lookback.
             (
@@ -295,6 +327,10 @@ class TestDatadogSourceResponse:
             ("team_memberships", ["team_id", "id"], False),
             ("slo_history", ["slo_id", "from_ts"], False),
             ("metrics", ["metric"], False),
+            ("hosts", ["name"], False),
+            ("security_signals", "id", True),
+            ("ci_test_events", "id", True),
+            ("spans", "id", True),
         ],
     )
     def test_source_response_shape(self, endpoint: str, expected_pk: Any, expect_partition: bool) -> None:
@@ -455,3 +491,56 @@ class TestWalkTermination:
         assert [batch[0]["id"] for batch in result.items] == ["u2"]
         assert len(result.requests) == 2
         assert result.params("page[next_record_id]") == [None, "rec-2"]
+
+
+class TestCiEventTimestamp:
+    @pytest.mark.parametrize(
+        ("endpoint", "inner_attributes", "expected"),
+        [
+            # `start` is epoch nanoseconds; the column truncates it to milliseconds.
+            ("ci_pipeline_events", {"start": 1666341891123456789}, "2022-10-21T08:44:51.123Z"),
+            ("ci_test_events", {"start": 1666363449758001664}, "2022-10-21T14:44:09.758Z"),
+            ("ci_test_events", {}, None),
+            ("ci_test_events", {"start": "1666363449758001664"}, None),
+            ("ci_test_events", {"start": True}, None),
+        ],
+    )
+    def test_timestamp_column_from_nested_start(
+        self, endpoint: str, inner_attributes: dict[str, Any], expected: str | None
+    ) -> None:
+        page = {
+            "data": [
+                {
+                    "id": "e1",
+                    "type": "citest",
+                    "attributes": {"attributes": inner_attributes, "test_level": "test", "tags": []},
+                }
+            ],
+            "links": {},
+        }
+        result = _driver().run(endpoint, [ScriptedResponse(json=page)])
+
+        assert result.raised is None
+        row = result.rows[0]
+        assert row["timestamp"] == expected
+        assert row["attributes"] == inner_attributes
+        assert row["test_level"] == "test"
+
+
+class TestHostsPagination:
+    def test_offset_walk_reads_until_a_short_page(self) -> None:
+        small_pages = dataclasses.replace(DATADOG_ENDPOINTS["hosts"], page_size=2)
+        with mock.patch.dict(DATADOG_ENDPOINTS, {"hosts": small_pages}):
+            result = _driver().run(
+                "hosts",
+                [
+                    ScriptedResponse(json={"host_list": [{"name": "a"}, {"name": "b"}], "total_returned": 2}),
+                    ScriptedResponse(json={"host_list": [{"name": "c"}], "total_returned": 1}),
+                ],
+            )
+
+        assert result.raised is None
+        assert [row["name"] for row in result.rows] == ["a", "b", "c"]
+        assert result.paths == ["/api/v1/hosts", "/api/v1/hosts"]
+        assert result.params("start") == ["0", "2"]
+        assert result.params("count") == ["2", "2"]

@@ -5,7 +5,12 @@ from unittest import mock
 from parameterized import parameterized
 
 from products.warehouse_sources.sources.framer._config import FramerSourceConfig
-from products.warehouse_sources.sources.framer.source import FramerSource
+from products.warehouse_sources.sources.framer.source import (
+    FRAMER_BUSY_MESSAGE,
+    FRAMER_NOT_ANSWERING_MESSAGE,
+    FramerSource,
+)
+from products.warehouse_sources.sources.sdk.testing import error_message_matches
 
 
 def _config() -> FramerSourceConfig:
@@ -46,11 +51,24 @@ class TestFramerSource:
 
     @parameterized.expand(
         [
-            ("Framer API error POOL_EXHAUSTED: busy",),
-            ("Framer API error INTERNAL: Navigation failed: connection",),
-            ("Framer API error SERVER_BUSY: Framer is very busy right now. Please try again in a few minutes.",),
+            ("Framer API error POOL_EXHAUSTED: busy", FRAMER_BUSY_MESSAGE),
+            (
+                "Framer API error SERVER_BUSY: Framer is very busy right now. Please try again in a few minutes.",
+                FRAMER_BUSY_MESSAGE,
+            ),
+            ("Framer API error TIMEOUT: Timed out waiting for a response", FRAMER_NOT_ANSWERING_MESSAGE),
+            ("Framer API error CONNECTION_CLOSED: Connection closed", FRAMER_NOT_ANSWERING_MESSAGE),
+            ("Framer API error INTERNAL: Navigation failed: connection", FRAMER_NOT_ANSWERING_MESSAGE),
+            ("Framer API error INTERNAL: Navigation failed: network", FRAMER_NOT_ANSWERING_MESSAGE),
         ]
     )
-    def test_transient_channel_errors_stay_retryable(self, observed_error: str) -> None:
-        assert not any(key in observed_error for key in FramerSource().get_non_retryable_errors())
-        assert any(key in observed_error for key in FramerSource().get_retryable_errors())
+    def test_transient_channel_errors_stay_retryable(self, observed_error: str, exhausted_message: str) -> None:
+        source = FramerSource()
+        assert not error_message_matches(observed_error, source.get_non_retryable_errors().keys())
+        assert error_message_matches(observed_error, source.get_retryable_errors())
+        first_match = next(
+            message
+            for pattern, message in source.get_retry_exhausted_errors().items()
+            if error_message_matches(observed_error, [pattern])
+        )
+        assert first_match == exhausted_message
