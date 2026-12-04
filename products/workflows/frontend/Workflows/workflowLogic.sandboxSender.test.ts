@@ -1,6 +1,8 @@
 import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
+import fs from 'fs'
 import { expectLogic } from 'kea-test-utils'
+import path from 'path'
 import posthog from 'posthog-js'
 
 import { teamLogic } from 'scenes/teamLogic'
@@ -9,6 +11,7 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import type { TeamType } from '~/types'
 
+import { isEmailStep } from './hogflows/steps/email/emailStepVariants'
 import { HogFlow, HogFlowAction } from './hogflows/types'
 import { EXIT_NODE_ID, NEW_WORKFLOW, TRIGGER_NODE_ID, workflowLogic } from './workflowLogic'
 
@@ -74,6 +77,13 @@ function integrationPages(integrations: unknown[]) {
         return [200, { results: matching.slice(offset, offset + limit), next }]
     }
 }
+
+const TEMPLATES_DIR = path.resolve(__dirname, '../../backend/templates')
+const bundledEmailTemplates: [string, HogFlow][] = fs
+    .readdirSync(TEMPLATES_DIR)
+    .filter((file) => file.endsWith('.json'))
+    .map((file): [string, HogFlow] => [file, JSON.parse(fs.readFileSync(path.join(TEMPLATES_DIR, file), 'utf8'))])
+    .filter(([, template]) => template.actions.some(isEmailStep))
 
 const sandboxStatus = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
     integration_id: 11,
@@ -178,6 +188,35 @@ describe('workflowLogic first-run email sender', () => {
         })
         expect(events.filter(({ event }) => event.startsWith('workflows sandbox'))).toEqual(expectedEvents)
     })
+
+    it.each(bundledEmailTemplates)(
+        'saves the bundled template %s with Liquid email steps when the project has no own sender',
+        async (_, bundledTemplate) => {
+            const created: Partial<HogFlow>[] = []
+            useSenderMocks([], sandboxStatus(), 200, bundledTemplate)
+            useMocks({
+                post: {
+                    '/api/projects/:team_id/hog_flows/': async ({ request }) => {
+                        const body = (await request.json()) as Partial<HogFlow>
+                        created.push(body)
+                        return [201, { ...body, id: 'flow-1' }]
+                    },
+                },
+            })
+            initKeaTests()
+            const logic = workflowLogic({ id: 'new', templateId: bundledTemplate.id })
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
+
+            logic.actions.saveWorkflow(logic.values.workflow)
+            await expectLogic(logic).toFinishAllListeners()
+
+            const emailSteps = (created[0]?.actions ?? []).filter(isEmailStep)
+            expect(emailSteps.map((action) => [action.type, action.config.inputs.email.templating])).toEqual(
+                bundledTemplate.actions.filter(isEmailStep).map(() => ['email_sandbox', 'liquid'])
+            )
+        }
+    )
 
     it('sets up the PostHog test sender in the selected environment rather than its project', async () => {
         const environmentId = MOCK_DEFAULT_TEAM.id + 1

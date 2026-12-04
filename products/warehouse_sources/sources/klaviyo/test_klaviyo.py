@@ -210,6 +210,7 @@ class TestTransientConnectionErrorsStayRetryable:
                 "chunked_encoding",
                 "Connection broken: InvalidChunkLength(got length b'', 0 bytes read)",
             ),
+            ("truncated_at_chunk_boundary", "Response ended prematurely"),
         ]
     )
     def test_exhausted_connection_failure_keeps_retrying_with_a_friendly_message(

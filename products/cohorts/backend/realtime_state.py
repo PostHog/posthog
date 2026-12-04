@@ -49,10 +49,12 @@ from products.cohorts.backend.models.cohort import REALTIME_COHORT_MAX_PERSON_CO
 from products.cohorts.backend.models.dependencies import cohort_backfill_pending_key
 from products.cohorts.backend.models.leaf_shape import walk_filter_leaves
 from products.cohorts.backend.parity.eligibility import (
+    EXCLUDED_TOP_LEVEL_NEGATION,
     UNSUPPORTED_STATE_VARIANT,
     behavioral_history_over_limit,
     is_action_key,
     leaf_drop_reason,
+    structural_exclusion,
 )
 from products.cohorts.backend.parity.tzdates import day_of_instant, resolve_zoneinfo
 from products.cohorts.backend.realtime_limits import max_realtime_history_days
@@ -81,6 +83,7 @@ class CohortRealtimeUnavailableReason(models.TextChoices):
     MEMBERS_OVER_LIMIT = "members_over_limit", "Members over limit"
     TEST_ACCOUNT_FILTER = "test_account_filter", "Test account filter"
     UNSUPPORTED_TIME_RANGE = "unsupported_time_range", "Unsupported time range"
+    NEGATED_CRITERIA = "negated_criteria", "Negated criteria"
 
 
 class CohortHistoryBuildPhase(models.TextChoices):
@@ -224,14 +227,19 @@ def _criteria_reason(cohort: Cohort) -> tuple[bool, CohortRealtimeUnavailableRea
     return has_bytecode_and_error, None
 
 
-def _has_unsupported_time_range(cohort: Cohort) -> bool:
-    """Whether the pipeline can't prepare this cohort because of an event criterion's time range.
+def _unpreparable_reason(cohort: Cohort) -> CohortRealtimeUnavailableReason | None:
+    """Why the pipeline can't prepare this cohort's criteria, or None when no reason names it.
 
-    A save types such a cohort realtime and a turn-on refuses it, so without a reason it offers a switch that
-    never works.
+    A save types such a cohort realtime and a turn-on refuses it. Without a reason, the page offers a switch
+    that never works. The time range comes first because the processor excludes a cohort for a dropped leaf
+    before it checks for a negated root.
     """
     properties = (cohort.filters or {}).get("properties")
-    return any(leaf_drop_reason(leaf) == UNSUPPORTED_STATE_VARIANT for leaf in walk_filter_leaves(properties))
+    if any(leaf_drop_reason(leaf) == UNSUPPORTED_STATE_VARIANT for leaf in walk_filter_leaves(properties)):
+        return CohortRealtimeUnavailableReason.UNSUPPORTED_TIME_RANGE
+    if structural_exclusion(cohort.filters) == EXCLUDED_TOP_LEVEL_NEGATION:
+        return CohortRealtimeUnavailableReason.NEGATED_CRITERIA
+    return None
 
 
 def _unavailable_reason(
@@ -249,8 +257,9 @@ def _unavailable_reason(
             return criteria_reason, None
     if state == CohortRealtimeState.OFF:
         # A turn-on checks what the pipeline can prepare before the plan's limits.
-        if _has_unsupported_time_range(cohort):
-            return CohortRealtimeUnavailableReason.UNSUPPORTED_TIME_RANGE, None
+        unpreparable = _unpreparable_reason(cohort)
+        if unpreparable is not None:
+            return unpreparable, None
     history_limit_days = _history_limit_to_report(
         cohort, state, plan_history_days=plan_history_days, team_today=team_today
     )
@@ -268,10 +277,10 @@ def realtime_unavailable_reason(cohort: Cohort) -> CohortRealtimeUnavailableReas
     """Why this dynamic cohort's criteria, as saved, keep it out of realtime, or None when no reason names it.
 
     A cohort the save typed off realtime gets the reason its ``daily`` state shows. A cohort that stays typed realtime
-    gets the time range that no backfill can prepare, because that is the one reason the page shows for it.
+    gets the criteria that no backfill can prepare, because those are the reasons the page shows for it.
     """
     if cohort.cohort_type == CohortType.REALTIME:
-        return CohortRealtimeUnavailableReason.UNSUPPORTED_TIME_RANGE if _has_unsupported_time_range(cohort) else None
+        return _unpreparable_reason(cohort)
     reason, _ = _unavailable_reason(
         cohort,
         CohortRealtimeState.DAILY,
@@ -529,9 +538,7 @@ def _resolve_for_team(team_id: int, cohorts: Sequence[Cohort]) -> dict[int, Coho
             reason=(
                 CohortRealtimeUnavailableReason.TOO_LARGE_TO_BUILD
                 if cohort.id in too_large
-                else CohortRealtimeUnavailableReason.UNSUPPORTED_TIME_RANGE
-                if _has_unsupported_time_range(cohort)
-                else None
+                else _unpreparable_reason(cohort)
             ),
         )
 

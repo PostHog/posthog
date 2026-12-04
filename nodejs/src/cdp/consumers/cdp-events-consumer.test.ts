@@ -1233,6 +1233,9 @@ describe('hog flow processing', () => {
         return item
     }
 
+    const buildEventFlowInvocations = (globalsList: HogFunctionInvocationGlobals[]): Promise<any[]> =>
+        (processor as any)['hogFlowPipeline']['buildInvocations'](globalsList, { triggerTypes: ['event'] })
+
     beforeEach(async () => {
         hub = await createHub()
         const fixture = await createTestTeamFixture(hub.postgres)
@@ -1285,9 +1288,48 @@ describe('hog flow processing', () => {
             hogFlow.trigger = {} as any
             await insertHogFlow(hogFlow)
 
-            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals])
+            const invocations = await buildEventFlowInvocations([globals])
             expect(invocations).toHaveLength(0)
         })
+
+        it.each([
+            [false, 0],
+            [true, 1],
+        ])(
+            'with CDP_HOGFLOW_LOAD_ONLY_RUNNABLE=%s runs the event workflow and skips %s webhook workflow',
+            async (loadOnlyRunnable, expectedSkipped) => {
+                hub.CDP_HOGFLOW_LOAD_ONLY_RUNNABLE = loadOnlyRunnable
+                const eventFlow = await _insertHogFlow(
+                    hub.postgres,
+                    new FixtureHogFlowBuilder()
+                        .withTeamId(team.id)
+                        .withSimpleWorkflow({
+                            trigger: {
+                                type: 'event',
+                                filters: HOG_FILTERS_EXAMPLES.pageview_or_autocapture_filter.filters ?? {},
+                            },
+                        })
+                        .build()
+                )
+                await _insertHogFlow(
+                    hub.postgres,
+                    new FixtureHogFlowBuilder()
+                        .withTeamId(team.id)
+                        .withSimpleWorkflow({ trigger: { type: 'webhook', template_id: 'test', inputs: {} } })
+                        .build()
+                )
+                const skippedCounter = register.getSingleMetric(
+                    'cdp_hog_flows_skipped_by_trigger_type_total'
+                ) as Counter
+                skippedCounter.reset()
+
+                const { invocations } = await processor.processBatch([globals])
+
+                expect(invocations.map((invocation) => invocation.functionId)).toEqual([eventFlow.id])
+                const skipped = (await skippedCounter.get()).values.reduce((sum, { value }) => sum + value, 0)
+                expect(skipped).toBe(expectedSkipped)
+            }
+        )
 
         it('should not create hog flow invocations with webhook triggers', async () => {
             const hogFlow = new FixtureHogFlowBuilder()
@@ -1302,7 +1344,7 @@ describe('hog flow processing', () => {
                 .build()
             await insertHogFlow(hogFlow)
 
-            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals])
+            const invocations = await buildEventFlowInvocations([globals])
             expect(invocations).toHaveLength(0)
         })
 
@@ -1319,7 +1361,7 @@ describe('hog flow processing', () => {
                     .build()
             )
 
-            const noInvocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([
+            const noInvocations = await buildEventFlowInvocations([
                 {
                     ...globals,
                     event: {
@@ -1331,7 +1373,7 @@ describe('hog flow processing', () => {
 
             expect(noInvocations).toHaveLength(0)
 
-            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals])
+            const invocations = await buildEventFlowInvocations([globals])
             expect(invocations).toHaveLength(1)
             expect(invocations[0]).toMatchObject({
                 functionId: hogFlow.id,
@@ -1362,7 +1404,7 @@ describe('hog flow processing', () => {
                     .build()
             )
 
-            await (processor as any)['hogFlowPipeline']['buildInvocations']([globals])
+            await buildEventFlowInvocations([globals])
 
             const producedMetrics =
                 mockProducerObserver.getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
@@ -1379,33 +1421,8 @@ describe('hog flow processing', () => {
     })
 
     describe('quota limiting for hog flows', () => {
-        let globals: HogFunctionInvocationGlobals
-
-        beforeEach(() => {
-            globals = createHogExecutionGlobals({
-                project: {
-                    id: team.id,
-                } as any,
-                event: {
-                    uuid: 'b3a1fe86-b10c-43cc-acaf-d208977608d0',
-                    event: '$pageview',
-                    properties: {
-                        $current_url: 'https://posthog.com',
-                        $lib_version: '1.0.0',
-                    },
-                } as any,
-            })
-        })
-
-        it('should not process workflows with email actions when team has email quota limit', async () => {
-            // Mock quota limiting for email
-            ;(processor as any)['deps'].quotaLimiting.isTeamQuotaLimited = jest
-                .fn()
-                .mockImplementation((_teamId, resource) => {
-                    return resource === 'workflow_emails'
-                })
-
-            const hogFlow = await insertHogFlow(
+        const insertEmailAndWebhookFlow = (): Promise<HogFlow> =>
+            insertHogFlow(
                 new FixtureHogFlowBuilder()
                     .withTeamId(team.id)
                     .withWorkflow({
@@ -1439,7 +1456,35 @@ describe('hog flow processing', () => {
                     .build()
             )
 
-            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals])
+        let globals: HogFunctionInvocationGlobals
+
+        beforeEach(() => {
+            globals = createHogExecutionGlobals({
+                project: {
+                    id: team.id,
+                } as any,
+                event: {
+                    uuid: 'b3a1fe86-b10c-43cc-acaf-d208977608d0',
+                    event: '$pageview',
+                    properties: {
+                        $current_url: 'https://posthog.com',
+                        $lib_version: '1.0.0',
+                    },
+                } as any,
+            })
+        })
+
+        it('should not process workflows with email actions when team has email quota limit', async () => {
+            // Mock quota limiting for email
+            ;(processor as any)['deps'].quotaLimiting.isTeamQuotaLimited = jest
+                .fn()
+                .mockImplementation((_teamId, resource) => {
+                    return resource === 'workflow_emails'
+                })
+
+            const hogFlow = await insertEmailAndWebhookFlow()
+
+            const invocations = await buildEventFlowInvocations([globals])
 
             // Should have no invocations returned due to quota limiting
             expect(invocations).toHaveLength(0)
@@ -1516,7 +1561,7 @@ describe('hog flow processing', () => {
                     .build()
             )
 
-            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals])
+            const invocations = await buildEventFlowInvocations([globals])
 
             expect(invocations).toHaveLength(0)
             expect((processor as any)['deps'].quotaLimiting.isTeamQuotaLimited).toHaveBeenCalledWith(
@@ -1563,7 +1608,7 @@ describe('hog flow processing', () => {
                     .build()
             )
 
-            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals])
+            const invocations = await buildEventFlowInvocations([globals])
 
             // Should process the workflow since it doesn't have email or destination actions
             expect(invocations).toHaveLength(1)
@@ -1579,41 +1624,9 @@ describe('hog flow processing', () => {
             // No quota limits
             ;(processor as any)['deps'].quotaLimiting.isTeamQuotaLimited = jest.fn().mockResolvedValue(false)
 
-            const hogFlow = await insertHogFlow(
-                new FixtureHogFlowBuilder()
-                    .withTeamId(team.id)
-                    .withWorkflow({
-                        actions: {
-                            trigger: {
-                                type: 'trigger',
-                                config: {
-                                    type: 'event',
-                                    filters: HOG_FILTERS_EXAMPLES.no_filters.filters ?? {},
-                                },
-                            },
-                            sendEmail: {
-                                type: 'function_email',
-                                config: {} as any,
-                            },
-                            sendWebhook: {
-                                type: 'function',
-                                config: {} as any,
-                            },
-                            exit: {
-                                type: 'exit',
-                                config: {},
-                            },
-                        },
-                        edges: [
-                            { from: 'trigger', to: 'sendEmail', type: 'continue' },
-                            { from: 'sendEmail', to: 'sendWebhook', type: 'continue' },
-                            { from: 'sendWebhook', to: 'exit', type: 'continue' },
-                        ],
-                    })
-                    .build()
-            )
+            const hogFlow = await insertEmailAndWebhookFlow()
 
-            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals])
+            const invocations = await buildEventFlowInvocations([globals])
 
             expect(invocations).toHaveLength(1)
             expect(invocations[0]).toMatchObject({
@@ -1827,36 +1840,46 @@ describe('hog flow processing', () => {
     })
 
     describe('push open tracking', () => {
-        it('emits a push_opened app-metric for a $push_notification_opened event, attributed to its workflow', async () => {
-            const flow = await _insertHogFlow(hub.postgres, new FixtureHogFlowBuilder().withTeamId(team.id).build())
+        it.each([false, true])(
+            'emits a push_opened app-metric for a $push_notification_opened event, attributed to its workflow (CDP_HOGFLOW_LOAD_ONLY_RUNNABLE=%s)',
+            async (loadOnlyRunnable) => {
+                hub.CDP_HOGFLOW_LOAD_ONLY_RUNNABLE = loadOnlyRunnable
+                const flow = await _insertHogFlow(
+                    hub.postgres,
+                    new FixtureHogFlowBuilder()
+                        .withTeamId(team.id)
+                        .withSimpleWorkflow({ trigger: { type: 'batch', filters: { properties: [] } } })
+                        .build()
+                )
 
-            const globals = createHogExecutionGlobals({
-                project: { id: team.id } as any,
-                event: {
-                    uuid: 'push-open-uuid',
-                    event: '$push_notification_opened',
-                    properties: {
-                        $notification_workflow_id: flow.id,
-                        $notification_invocation_id: 'inv-open-1',
-                        $notification_action_id: 'push_step_1',
-                    },
-                } as any,
-            })
+                const globals = createHogExecutionGlobals({
+                    project: { id: team.id } as any,
+                    event: {
+                        uuid: 'push-open-uuid',
+                        event: '$push_notification_opened',
+                        properties: {
+                            $notification_workflow_id: flow.id,
+                            $notification_invocation_id: 'inv-open-1',
+                            $notification_action_id: 'push_step_1',
+                        },
+                    } as any,
+                })
 
-            const { backgroundTask } = await processor.processBatch([globals])
-            await backgroundTask
+                const { backgroundTask } = await processor.processBatch([globals])
+                await backgroundTask
 
-            const pushOpened = mockProducerObserver
-                .getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
-                .filter((m: any) => m.value.metric_name === 'push_opened')
-            expect(pushOpened).toHaveLength(1)
-            expect(pushOpened[0].value).toMatchObject({
-                app_source: 'hog_flow',
-                app_source_id: flow.id,
-                instance_id: 'push_step_1',
-                metric_name: 'push_opened',
-                count: 1,
-            })
-        })
+                const pushOpened = mockProducerObserver
+                    .getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
+                    .filter((m: any) => m.value.metric_name === 'push_opened')
+                expect(pushOpened).toHaveLength(1)
+                expect(pushOpened[0].value).toMatchObject({
+                    app_source: 'hog_flow',
+                    app_source_id: flow.id,
+                    instance_id: 'push_step_1',
+                    metric_name: 'push_opened',
+                    count: 1,
+                })
+            }
+        )
     })
 })

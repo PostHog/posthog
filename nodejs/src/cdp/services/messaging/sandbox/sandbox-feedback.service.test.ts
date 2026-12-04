@@ -504,6 +504,7 @@ describe('POST /public/m/ses_sandbox_webhook', () => {
             ['a non-numeric team tag', () => sandboxTags(team.id, { ph_sbx_team: [`${team.id}abc`] })],
             ['two team tag values', () => sandboxTags(team.id, { ph_sbx_team: [String(team.id), '43'] })],
             ['a flow tag that is not a UUID', () => sandboxTags(team.id, { ph_sbx_flow: ['not-a-uuid'] })],
+            ['an unsaved flow tag on live mail', () => sandboxTags(team.id, { ph_sbx_flow: ['new'] })],
             ['a run tag that is not a UUID', () => sandboxTags(team.id, { ph_sbx_run: ['run'] })],
             ['an action tag with a forbidden character', () => sandboxTags(team.id, { ph_sbx_action: ['action.1'] })],
             ['a non-numeric version tag', () => sandboxTags(team.id, { ph_sbx_version: ['v3'] })],
@@ -677,9 +678,16 @@ describe('POST /public/m/ses_sandbox_webhook', () => {
             { label: 'a transient bounce', event: transientBounce, kind: 'bounced', global: [] },
             { label: 'a complaint', event: complaint, kind: 'complained', global: [] },
             { label: 'a delivery', event: delivery, kind: 'delivered', global: [RECIPIENT] },
+            {
+                label: 'a delivery of an unsaved workflow',
+                event: delivery,
+                kind: 'delivered',
+                global: [RECIPIENT],
+                flow: 'new',
+            },
         ])(
             'leaves the suppression list alone after a test send, and reports $label as an event only',
-            async ({ event, kind, global }) => {
+            async ({ event, kind, global, flow = FLOW_ID }) => {
                 if (global.length > 0) {
                     await hub.postgres.query(
                         PostgresUse.COMMON_WRITE,
@@ -688,7 +696,7 @@ describe('POST /public/m/ses_sandbox_webhook', () => {
                         'test-seed-sandbox-global-bounce'
                     )
                 }
-                const tags = sandboxTags(team.id, { ph_sbx_test: ['true'] })
+                const tags = sandboxTags(team.id, { ph_sbx_test: ['true'], ph_sbx_flow: [flow] })
 
                 const res = await post(notification(sesRecord(team.id, event(), { tags })))
 
@@ -699,7 +707,7 @@ describe('POST /public/m/ses_sandbox_webhook', () => {
                     expect(capturedEvents()).toEqual([
                         expect.objectContaining({
                             event: `workflows sandbox email ${kind}`,
-                            properties: expect.objectContaining({ is_test: true }),
+                            properties: expect.objectContaining({ is_test: true, workflow_id: flow }),
                         }),
                     ])
                 })

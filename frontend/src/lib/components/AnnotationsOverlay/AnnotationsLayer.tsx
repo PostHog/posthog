@@ -22,6 +22,7 @@ interface AnnotationsLayerProps {
      *  to anchor on the correct bar within each band. */
     previousSeriesKey?: string
     annotationsScope?: AnnotationsOverlayProps['annotationsScope']
+    annotationsStyle?: AnnotationsOverlayProps['annotationsStyle']
 }
 
 const WRAPPER_STYLE: React.CSSProperties = {
@@ -49,6 +50,7 @@ export function AnnotationsLayer({
     previousDates,
     previousSeriesKey,
     annotationsScope,
+    annotationsStyle,
 }: AnnotationsLayerProps): React.ReactElement | null {
     const { scales, dimensions, labels, axis } = useChartLayout()
     const xTickFormatter = axis.xTickFormatter
@@ -59,6 +61,7 @@ export function AnnotationsLayer({
             xTicks: visibleXLabels.map((v) => ({ value: v.index })),
             pointsX: labels.map((label) => scales.x(label, seriesKey) ?? 0),
             plotLeft: dimensions.plotLeft,
+            plotTop: dimensions.plotTop,
             plotBottom: dimensions.plotTop + dimensions.plotHeight,
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps -- only `scales.x` is read; `scales` itself is unused.
@@ -75,6 +78,7 @@ export function AnnotationsLayer({
             // labels — only the x positions matter, not the labels themselves.
             pointsX: labels.map((label) => scales.x(label, previousSeriesKey) ?? 0),
             plotLeft: dimensions.plotLeft,
+            plotTop: dimensions.plotTop,
             plotBottom: dimensions.plotTop + dimensions.plotHeight,
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps -- only `scales.x` is read; `scales` itself is unused.
@@ -107,6 +111,7 @@ export function AnnotationsLayer({
                 chartWidth={dimensions.width}
                 insightNumericId={insightNumericId}
                 annotationsScope={annotationsScope}
+                annotationsStyle={annotationsStyle}
             />
             {previousGeometry && previousDates && (
                 <AnnotationsOverlay
@@ -116,6 +121,7 @@ export function AnnotationsLayer({
                     insightNumericId={insightNumericId}
                     kind="previous"
                     annotationsScope={annotationsScope}
+                    annotationsStyle={annotationsStyle}
                 />
             )}
         </div>

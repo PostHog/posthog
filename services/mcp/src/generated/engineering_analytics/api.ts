@@ -92,7 +92,10 @@ export const EngineeringAnalyticsFlakyTestsQueryParams = () => zod.object({
         .describe(
             "Window start: relative ('-7d', '-30d') or ISO8601. Defaults to -7d; the window may span at most 30 days."
         ),
-    date_to: zod.string().optional().describe('Window end: relative or ISO8601. Defaults to now.'),
+    date_to: zod
+        .string()
+        .optional()
+        .describe('Window end: relative or ISO8601. Defaults to now. Any other value returns 400.'),
     limit: zod.number().optional().describe('Maximum number of tests to return (1-200). Defaults to 50.'),
     min_failed_prs: zod
         .number()
@@ -184,7 +187,10 @@ export const EngineeringAnalyticsPullRequestsParams = () => zod.object({
 
 export const EngineeringAnalyticsPullRequestsQueryParams = () => zod.object({
     author: zod.string().optional().describe("Optional GitHub login to scope the list to one author's pull requests."),
-    date_from: zod.string().optional().describe("Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d."),
+    date_from: zod
+        .string()
+        .optional()
+        .describe("Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400."),
     date_to: zod
         .string()
         .optional()
@@ -278,7 +284,10 @@ export const EngineeringAnalyticsTeamCiHealthQueryParams = () => zod.object({
         .describe(
             "Window start: relative ('-14d', '-7d') or ISO8601. Defaults to -14d; the window may span at most 30 days. An equal-length prior window is scanned for the \*_prior twins; near the 30-day ceiling that prior window can reach past Traces retention, deflating \*_prior counts and overstating deltas."
         ),
-    date_to: zod.string().optional().describe('Window end: relative or ISO8601. Defaults to now.'),
+    date_to: zod
+        .string()
+        .optional()
+        .describe('Window end: relative or ISO8601. Defaults to now. Any other value returns 400.'),
     limit: zod.number().optional().describe('Maximum number of teams to return (1-200). Defaults to 100.'),
     min_failed_prs: zod
         .number()
@@ -324,8 +333,14 @@ export const EngineeringAnalyticsWorkflowHealthQueryParams = () => zod.object({
         .describe(
             "Optional exact git branch (head_branch) to scope results to, e.g. 'main'. Omit or leave blank to aggregate across all branches."
         ),
-    date_from: zod.string().optional().describe("Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h."),
-    date_to: zod.string().optional().describe('Window end: relative or ISO8601. Defaults to now.'),
+    date_from: zod
+        .string()
+        .optional()
+        .describe("Window start: relative ('-24h', '-7d') or ISO8601. Defaults to -24h. Any other value returns 400."),
+    date_to: zod
+        .string()
+        .optional()
+        .describe('Window end: relative or ISO8601. Defaults to now. Any other value returns 400.'),
     repo: zod
         .string()
         .optional()
@@ -351,7 +366,7 @@ export const EngineeringAnalyticsWorkflowHealthQueryParams = () => zod.object({
 })
 
 /**
- * Jobs of a single workflow run attempt, with per-job duration, runner tier, and estimated cost. Scoped to one run_attempt (the latest unless specified) so a re-run's attempts don't merge. Returns an empty list when the job-level source isn't synced yet.
+ * Jobs of a single workflow run attempt, with per-job duration, runner tier, and estimated cost. Scoped to one run_attempt (the latest unless specified) so a re-run's attempts don't merge. Returns an empty list when the job-level source isn't synced yet. An unknown run returns 404, unless the request passes both run_attempt and ci_engine, which skips the run lookup.
  */
 export const EngineeringAnalyticsWorkflowJobsParams = () => zod.object({
     project_id: zod
@@ -405,8 +420,14 @@ export const EngineeringAnalyticsWorkflowRunnerCostsQueryParams = () => zod.obje
         .describe(
             "Optional exact git branch (head_branch) to scope results to, e.g. 'main'. Omit or leave blank to aggregate across all branches."
         ),
-    date_from: zod.string().optional().describe("Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d."),
-    date_to: zod.string().optional().describe('Window end: relative or ISO8601. Defaults to now.'),
+    date_from: zod
+        .string()
+        .optional()
+        .describe("Window start: relative ('-30d', '-8w') or ISO8601. Defaults to -30d. Any other value returns 400."),
+    date_to: zod
+        .string()
+        .optional()
+        .describe('Window end: relative or ISO8601. Defaults to now. Any other value returns 400.'),
     repo: zod.string().describe("'owner\/name' repository the workflow belongs to."),
     run_scope: zod
         .enum(['all', 'default_branch', 'merge_queue', 'pull_request'])

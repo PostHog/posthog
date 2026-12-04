@@ -1,7 +1,5 @@
 import { Meta, StoryFn } from '@storybook/react'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-
 import { useStorybookMocks } from '~/mocks/browser'
 
 import type { CodeEmailApi } from 'products/messaging/frontend/generated/api.schemas'
@@ -120,7 +118,6 @@ const EmptyTab = ({ senders }: { senders: Record<string, unknown>[] }): JSX.Elem
 }
 
 const emptyStateParameters = {
-    featureFlags: [FEATURE_FLAGS.WORKFLOWS_EMAIL_FROM_CODE],
     testOptions: { waitForSelector: '[data-attr="send-from-code-copy-agent-prompt"]', snapshotBrowsers: [] },
 }
 
@@ -143,4 +140,3 @@ export const TemplatesWithoutEmailsSentFromCode: StoryFn = () => {
     })
     return <TransactionalEmailsTable />
 }
-TemplatesWithoutEmailsSentFromCode.parameters = { featureFlags: [FEATURE_FLAGS.WORKFLOWS_EMAIL_FROM_CODE] }

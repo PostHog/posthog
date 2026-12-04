@@ -137,6 +137,34 @@ ELASTICEMAIL_ENDPOINTS: dict[str, ElasticEmailEndpointConfig] = {
         primary_keys=["Email"],
         partition_key="DateAdded",
     ),
+    "channel_statistics": ElasticEmailEndpointConfig(
+        name="channel_statistics",
+        path="/statistics/channels",
+        primary_keys=["ChannelName"],
+    ),
+    "subaccounts": ElasticEmailEndpointConfig(
+        name="subaccounts",
+        path="/subaccounts",
+        primary_keys=["Email"],
+        # Needs the ViewSubAccounts access level and only has rows for accounts that manage sub-accounts.
+        should_sync_default=False,
+    ),
+    # The generic `/suppressions` rows carry no suppression type, so each typed list is its own table.
+    "suppression_bounces": ElasticEmailEndpointConfig(
+        name="suppression_bounces",
+        path="/suppressions/bounces",
+        primary_keys=["Email"],
+    ),
+    "suppression_complaints": ElasticEmailEndpointConfig(
+        name="suppression_complaints",
+        path="/suppressions/complaints",
+        primary_keys=["Email"],
+    ),
+    "suppression_unsubscribes": ElasticEmailEndpointConfig(
+        name="suppression_unsubscribes",
+        path="/suppressions/unsubscribes",
+        primary_keys=["Email"],
+    ),
 }
 
 ENDPOINTS = tuple(ELASTICEMAIL_ENDPOINTS.keys())

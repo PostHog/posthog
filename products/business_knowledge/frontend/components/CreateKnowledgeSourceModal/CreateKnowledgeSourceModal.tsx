@@ -14,6 +14,7 @@ import { AlwaysIncludeField } from '../AlwaysIncludeField/AlwaysIncludeField'
 import { CrawlConfigFields } from '../CrawlConfigFields/CrawlConfigFields'
 import { CrawlModeHelp } from './CrawlModeHelp'
 import { FileSourceDropzone } from './FileSourceDropzone'
+import { NotionSourceForm } from './NotionSourceForm'
 
 export function CreateKnowledgeSourceModal({
     refreshIntervalOptions,
@@ -26,6 +27,7 @@ export function CreateKnowledgeSourceModal({
         isTextSourceSubmitting,
         isUrlSourceSubmitting,
         isFileSourceSubmitting,
+        isNotionSourceSubmitting,
         urlSource,
         libraries,
         createLibraryIds,
@@ -36,6 +38,7 @@ export function CreateKnowledgeSourceModal({
         submitTextSource,
         submitUrlSource,
         submitFileSource,
+        submitNotionSource,
         setSourceFile,
         setCreateLibraryIds,
     } = useActions(businessKnowledgeLogic)
@@ -56,6 +59,15 @@ export function CreateKnowledgeSourceModal({
                     ) : createTab === 'url' ? (
                         <LemonButton type="primary" loading={isUrlSourceSubmitting} onClick={submitUrlSource}>
                             Fetch and index
+                        </LemonButton>
+                    ) : createTab === 'notion' ? (
+                        <LemonButton
+                            type="primary"
+                            loading={isNotionSourceSubmitting}
+                            onClick={submitNotionSource}
+                            data-attr="business-knowledge-create-notion-source"
+                        >
+                            Connect and index
                         </LemonButton>
                     ) : (
                         <LemonButton type="primary" loading={isFileSourceSubmitting} onClick={submitFileSource}>
@@ -136,6 +148,11 @@ export function CreateKnowledgeSourceModal({
                                 <AlwaysIncludeField />
                             </Form>
                         ),
+                    },
+                    {
+                        key: 'notion',
+                        label: 'Notion',
+                        content: <NotionSourceForm refreshIntervalOptions={refreshIntervalOptions} />,
                     },
                     {
                         key: 'file',

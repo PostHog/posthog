@@ -15,6 +15,7 @@ import type {
     CheckIncrementalApi,
     CheckSchemaNameResponseApi,
     ConsoleSettingsApi,
+    CreateFullAccessLoginRequestApi,
     CreateLoginRequestApi,
     CreateTableFromFileApi,
     CreateTableFromUploadApi,
@@ -1353,6 +1354,27 @@ export const managedWarehouseConsoleLoginsRotateCreate = async (
     )
 }
 
+export const getManagedWarehouseConsoleLoginsFullAccessCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/managed_warehouse_console/logins/full_access/`
+}
+
+/**
+ * Create a named Trino login that can read and write every project in the warehouse. The password is in this response only.
+ * @summary Create a managed warehouse full-access login
+ */
+export const managedWarehouseConsoleLoginsFullAccessCreate = async (
+    projectId: string,
+    createFullAccessLoginRequestApi: CreateFullAccessLoginRequestApi,
+    options?: RequestInit
+): Promise<WarehouseLoginCredentialApi> => {
+    return apiMutator<WarehouseLoginCredentialApi>(getManagedWarehouseConsoleLoginsFullAccessCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(createFullAccessLoginRequestApi),
+    })
+}
+
 export const getManagedWarehouseConsoleQueriesRetrieveUrl = (
     projectId: string,
     params?: ManagedWarehouseConsoleQueriesRetrieveParams
@@ -1373,7 +1395,7 @@ export const getManagedWarehouseConsoleQueriesRetrieveUrl = (
 }
 
 /**
- * Finished queries of the organization's warehouse, newest first, each with an estimated cost.
+ * Finished queries of the organization's warehouse, newest first, each with an estimated cost. Queries PostHog runs itself to list tables are left out unless include_internal is true, so a page can hold fewer queries than limit.
  * @summary List managed warehouse query history
  */
 export const managedWarehouseConsoleQueriesRetrieve = async (
