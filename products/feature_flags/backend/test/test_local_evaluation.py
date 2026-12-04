@@ -601,6 +601,18 @@ class TestLocalEvaluationSignals(BaseTest):
 
         mock_task.delay.assert_called_once_with(team.id)
 
+    @patch("products.feature_flags.backend.tasks.update_team_flags_cache")
+    def test_failed_enqueue_does_not_fail_the_save(self, mock_task):
+        mock_task.delay.side_effect = RuntimeError("broker unavailable")
+        team = Team.objects.get(pk=self.team.pk)
+        team.timezone = "Europe/Oslo"
+
+        with self.captureOnCommitCallbacks(execute=True):
+            team.save()
+
+        mock_task.delay.assert_called_once_with(team.id)
+        assert Team.objects.get(pk=team.pk).timezone == "Europe/Oslo"
+
 
 class TestSurveyFlagExclusion(BaseTest):
     """Tests for excluding survey-linked flags from local evaluation (GitHub issue #43631)."""
