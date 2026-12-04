@@ -70,15 +70,19 @@ def _fail_node(inputs: FailMaterializationInputs, sanitized_error: str) -> Node 
 
 
 @database_sync_to_async_pool
-def _fail_node_and_data_modeling_job(inputs: FailMaterializationInputs):
+def _fail_node_and_data_modeling_job(inputs: FailMaterializationInputs) -> tuple[Node | None, DataModelingJob]:
     # strip hostnames from error for user-facing storage while preserving original for logging
     sanitized_error = strip_hostname_from_error(inputs.error)
 
-    job = DataModelingJob.objects.get(id=inputs.job_id)
-    if not inputs.cancelled:
+    # The node is failed even when the job is gone, so the lookup does not raise before it.
+    job = DataModelingJob.objects.filter(id=inputs.job_id).first()
+    if job is not None and not inputs.cancelled:
         sanitized_error = _with_saved_progress(job, sanitized_error)
 
     node = _fail_node(inputs, sanitized_error) if inputs.update_node else None
+
+    if job is None:
+        raise DataModelingJob.DoesNotExist(f"DataModelingJob {inputs.job_id} does not exist")
 
     # if the job is already in a terminal state, don't overwrite it — preserves the first error
     if job.status in TERMINAL_JOB_STATUSES:

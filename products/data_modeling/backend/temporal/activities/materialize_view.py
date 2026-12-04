@@ -52,8 +52,11 @@ from posthog.settings.base_variables import TEST
 from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.clickhouse import (
     ClickHouseError,
+    ClickHouseMemoryLimitExceededError,
     ClickHouseQueryPlanningError,
     ClickHouseQueryTimeoutError,
+    ClickHouseTooManyBytesError,
+    ClickHouseTooManyRowsOrBytesError,
     ClickHouseTooManySimultaneousQueriesError,
     get_client as get_clickhouse_client,
 )
@@ -88,6 +91,7 @@ from products.data_modeling.backend.facade.modeling import bounded_resolver_fact
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery, Node, NodeType
 from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES
 from products.data_modeling.backend.logic.incremental import (
+    clear_window_span,
     finish_first_build,
     finish_sink_catch_up,
     finish_windows,
@@ -127,9 +131,9 @@ from products.data_modeling.backend.temporal.activities.incremental_write import
 )
 from products.data_modeling.backend.temporal.activities.utils import (
     bind_data_modeling_log_context,
-    built_through_error,
     strip_hostname_from_error,
 )
+from products.data_modeling.backend.temporal.activities.utils import built_through_error
 from products.data_quality.backend.facade import api as data_quality_facade
 from products.data_quality.backend.facade.contracts import QUALITY_AUDIT_SKIP, QualityAuditMode
 from products.data_warehouse.backend.facade.api import delta_proxy_storage_options, ensure_bucket_exists, get_s3_client
@@ -546,6 +550,10 @@ async def _write_empty_parquet_for_zero_rows(table_uri: str, schema: pa.Schema, 
     return file_uri
 
 
+# A batch of a model's result, with the ClickHouse column names and types it was read as.
+_BatchWithTypes = tuple[pa.RecordBatch, list[tuple[str, str]]]
+
+
 def _materialization_database(team: Team, modifiers: HogQLQueryModifiers) -> Database:
     # Userless materialization context; bypass warehouse HogQL access control so the model query
     # can resolve its source tables/views.
@@ -578,7 +586,7 @@ async def hogql_table(
     window: "IncrementalWindow | None" = None,
     progress: "_AttemptProgress | None" = None,
     on_query_start: typing.Callable[[], None] | None = None,
-):
+) -> typing.AsyncGenerator[_BatchWithTypes]:
     with _hogql_errors_as_customer_errors():
         async for batch_with_types in _hogql_table_batches(
             query, team, logger, view_name, window, progress, on_query_start
@@ -594,7 +602,7 @@ async def _hogql_table_batches(
     window: "IncrementalWindow | None" = None,
     progress: "_AttemptProgress | None" = None,
     on_query_start: typing.Callable[[], None] | None = None,
-):
+) -> typing.AsyncGenerator[_BatchWithTypes]:
     """Execute a HogQL query and yield batches of results.
 
     With a ``window``, the query is narrowed to rows at or after its lower bound before anything
@@ -1168,11 +1176,7 @@ async def _materialize_fully(
     try:
         async for batch, ch_types in hogql_table(hogql_query, objects.team, logger, progress=progress):
             progress.enter("converting the batch")
-            batch = arrow_batch_transforms._transform_unsupported_decimals(batch)
-            batch = arrow_batch_transforms._replace_invalid_utf8(batch, key_columns=key_columns)
-            batch = arrow_batch_transforms._transform_date_and_datetimes(batch, ch_types)
-            batch = arrow_batch_transforms._transform_unsigned_integers(batch)
-            batch = arrow_batch_transforms._force_nullable(batch)
+            batch = _converted_batch(batch, ch_types, key_columns)
             if tracker is not None:
                 await asyncio.to_thread(tracker.check, batch)
             progress.enter("staging person properties")
@@ -1293,11 +1297,7 @@ async def _materialize_incrementally(
     try:
         async for batch, ch_types in hogql_table(hogql_query, objects.team, logger, window=window, progress=progress):
             progress.enter("converting the batch")
-            batch = arrow_batch_transforms._transform_unsupported_decimals(batch)
-            batch = arrow_batch_transforms._replace_invalid_utf8(batch, key_columns=key_columns)
-            batch = arrow_batch_transforms._transform_date_and_datetimes(batch, ch_types)
-            batch = arrow_batch_transforms._transform_unsigned_integers(batch)
-            batch = arrow_batch_transforms._force_nullable(batch)
+            batch = _converted_batch(batch, ch_types, key_columns)
 
             if batch.num_rows == 0:
                 # A quiet window is normal. Nothing to upsert, and no watermark to advance.
@@ -1426,6 +1426,14 @@ FIRST_BUILD_UNFINISHED_REASON = "first build unfinished and windowed materializa
 # HogQL prints a date bound as toDate(), which ClickHouse clamps to 1970-01-01, so a window cannot
 # bound a Date32 or DateTime64 key earlier than that. Such data builds in one query.
 UNIX_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
+
+# ClickHouse stopped a window because it asked for too much, which a narrower window asks less of.
+_WINDOW_TOO_BIG_ERRORS = (
+    ClickHouseQueryTimeoutError,
+    ClickHouseMemoryLimitExceededError,
+    ClickHouseTooManyBytesError,
+    ClickHouseTooManyRowsOrBytesError,
+)
 
 
 class WindowCannotShrinkError(NonReportableError):
@@ -1613,24 +1621,45 @@ async def _plan_windows(
     config = plan.config
     if config is None:
         return None
-    if not await database_sync_to_async_pool(windowed_materialization_enabled)(objects.team.pk):
+    if not await database_sync_to_async_pool(windowed_materialization_enabled)(objects.team):
         return None
     progress.enter("planning windows")
+    state = get_incremental_state(objects.saved_query)
+    windows = await _windows_for_run(objects, plan, config, state, hogql_query, logger, progress)
+    if windows is None and state.window_span is not None:
+        # A size an earlier run halved to is for a build that needs windows. A run that needs none ends it.
+        await database_sync_to_async_pool(clear_window_span)(objects.saved_query)
+    return windows
+
+
+async def _windows_for_run(
+    objects: MatviewInputObjects,
+    plan: WritePlan,
+    config: IncrementalConfig,
+    state: IncrementalState,
+    hogql_query: str,
+    logger: FilteringBoundLogger,
+    progress: _AttemptProgress,
+) -> _WindowPlan | None:
+    # The check resolves the whole query, so an update that fits in one window skips it.
+    catch_up = _catch_up_windows(plan.since, state) if plan.incremental else None
+    if plan.incremental and catch_up is None:
+        return None
     if not await database_sync_to_async_pool(_key_filter_reaches_source)(
         objects.team, objects.saved_query.name, hogql_query, config.incremental_key
     ):
         await logger.ainfo("Building in one query: a filter on the incremental key cannot reach the source table")
         return None
-
-    state = get_incremental_state(objects.saved_query)
-    if plan.incremental:
-        return _catch_up_windows(plan.since, state)
+    if catch_up is not None:
+        return catch_up
     try:
         return await _first_build_windows(objects, hogql_query, config, state.window_span, logger, progress)
     except Exception as error:
         # A probe that cannot run, for a query shape this planning does not support, must not stop a
         # build that one query serves. That query reports the query's own error if there is one.
-        await logger.awarning(f"Building in one query: the windows could not be planned: {error}")
+        await logger.awarning(
+            f"Building in one query: the windows could not be planned: {strip_hostname_from_error(str(error))}"
+        )
         return None
 
 
@@ -1704,10 +1733,18 @@ async def _first_temporal_build_windows(
         return await _has_rows(hogql_query, objects.team, logger, key, until=bound, progress=progress)
 
     end = _shaped_like(sample, timezone.now())
+    epoch = _shaped_like(sample, UNIX_EPOCH)
     start = await search_lower_bound(has_rows_below, end)
     if start is None:
         start = (await _probe_key_range(hogql_query, objects.team, logger, key, progress=progress)).minimum
-    if start is None or precedes(start, _shaped_like(start, UNIX_EPOCH)) or fits_in_one_window(start, end, span):
+        if start is not None and precedes(start, epoch):
+            return None
+    elif precedes(start, epoch):
+        # The doubling search steps past the epoch whatever the data holds, so it says only that nothing
+        # is below its last bound. A key before the epoch is read as a placeholder, which windows cannot
+        # cover, but with none below the epoch the data starts after it.
+        start = None if await has_rows_below(epoch) else epoch
+    if start is None or fits_in_one_window(start, end, span):
         return None
     return _WindowPlan(
         start=start, end=end, span=span, first_build=True, resumed_first_build=False, window_span=saved_span
@@ -1765,7 +1802,7 @@ def _converted_batch(
 async def _write_window(
     objects: MatviewInputObjects,
     config: IncrementalConfig,
-    batches: typing.AsyncIterator[tuple[pa.RecordBatch, list[tuple[str, str]]]],
+    batches: typing.AsyncIterator[_BatchWithTypes],
     table_uri: str,
     storage_options: dict[str, str],
     logger: FilteringBoundLogger,
@@ -1950,7 +1987,9 @@ async def _materialize_in_windows(
         try:
             return await _has_rows(hogql_query, objects.team, logger, key, since=since, until=until, progress=progress)
         except (ClickHouseQueryTimeoutError, TimeoutError) as error:
-            await logger.awarning(f"Could not confirm the range from {since} to {until} is empty: {error}")
+            await logger.awarning(
+                f"Could not confirm the range from {since} to {until} is empty: {strip_hostname_from_error(str(error))}"
+            )
             return True
 
     async def keys_written_below(below: IncrementalKeyValue) -> UniqueKeyTracker:
@@ -1993,6 +2032,8 @@ async def _materialize_in_windows(
             before = dataclasses.replace(written)
             started_at = time.monotonic()
             window = IncrementalWindow(incremental_key=key, since=start, until=until, include_null_keys=seeding)
+            if build_tracker is not None:
+                build_tracker.begin_window()
             deadline = _ReadDeadline()
             reads = hogql_table(
                 hogql_query, objects.team, logger, window=window, progress=progress, on_query_start=deadline.start
@@ -2012,7 +2053,7 @@ async def _materialize_in_windows(
                         progress=progress,
                         build_tracker=build_tracker,
                     )
-            except (ClickHouseQueryTimeoutError, UniqueKeyCapError, TimeoutError) as error:
+            except (UniqueKeyCapError, TimeoutError, *_WINDOW_TOO_BIG_ERRORS) as error:
                 if isinstance(error, UniqueKeyCapError) and build_tracker is not None:
                     # The check spans the whole build, so a smaller window holds no fewer keys.
                     raise
@@ -2022,7 +2063,9 @@ async def _materialize_in_windows(
                         f"The window from {start} did not finish even at its smallest size ({span.size}), so the "
                         f"next run will stop here too. Add a filter on {key} or simplify the query."
                     ) from error
-                await logger.awarning(f"Retrying the window {label} with a span of {smaller.size}: {error}")
+                await logger.awarning(
+                    f"Retrying the window {label} with a span of {smaller.size}: {strip_hostname_from_error(str(error))}"
+                )
                 span = smaller
                 just_halved = True
                 await database_sync_to_async_pool(save_window_span)(objects.saved_query, span_value(smaller.size))
@@ -2030,9 +2073,11 @@ async def _materialize_in_windows(
                 # saved watermark past rows the retry has not written yet, nor sit in the key check.
                 written = before
                 if build_tracker is not None:
-                    build_tracker.close()
-                    build_tracker = UniqueKeyTracker(config.unique_key) if seeding else await keys_written_below(start)
+                    build_tracker.rollback_window()
                 continue
+
+            if build_tracker is not None:
+                build_tracker.commit_window()
 
             if written.watermark is not None:
                 progress.enter("saving the watermark")

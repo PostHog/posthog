@@ -1325,7 +1325,6 @@ facade-signature	products.data_modeling.backend.facade.api	apply_saved_query_fre
 facade-signature	products.data_modeling.backend.facade.api	assert_user_can_read_saved_query	param:saved_query	products.data_modeling.backend.models.datawarehouse_saved_query.DataWarehouseSavedQuery	1
 facade-signature	products.data_modeling.backend.facade.api	bind_window_start	param:since	typing.Any	1
 facade-signature	products.data_modeling.backend.facade.api	check_saved_query_frequency_target	param:saved_query	products.data_modeling.backend.models.datawarehouse_saved_query.DataWarehouseSavedQuery	1
-facade-signature	products.data_modeling.backend.facade.api	clear_incremental_state	param:saved_query	?	1
 facade-signature	products.data_modeling.backend.facade.api	clear_node_suspension	param:node	products.data_modeling.backend.models.node.Node	1
 facade-signature	products.data_modeling.backend.facade.api	compute_enrichment_hash	param:saved_query	products.data_modeling.backend.models.datawarehouse_saved_query.DataWarehouseSavedQuery	1
 facade-signature	products.data_modeling.backend.facade.api	definition_fingerprint	param:query	builtins.dict	1
@@ -1336,7 +1335,6 @@ facade-signature	products.data_modeling.backend.facade.api	enrich_view_semantics
 facade-signature	products.data_modeling.backend.facade.api	enrichment_gates_pass	param:saved_query	products.data_modeling.backend.models.datawarehouse_saved_query.DataWarehouseSavedQuery	1
 facade-signature	products.data_modeling.backend.facade.api	get_declared_target	param:node	products.data_modeling.backend.models.node.Node	1
 facade-signature	products.data_modeling.backend.facade.api	get_incremental_config	param:saved_query	?	1
-facade-signature	products.data_modeling.backend.facade.api	get_incremental_state	param:saved_query	?	1
 facade-signature	products.data_modeling.backend.facade.api	get_model_usage	return	builtins.object	1
 facade-signature	products.data_modeling.backend.facade.api	has_incremental_history	param:saved_query	?	1
 facade-signature	products.data_modeling.backend.facade.api	is_node_suspended	param:node	products.data_modeling.backend.models.node.Node	1
@@ -1351,7 +1349,6 @@ facade-signature	products.data_modeling.backend.facade.api	record_incremental_hi
 facade-signature	products.data_modeling.backend.facade.api	saved_query_materialized_at	param:saved_query	products.data_modeling.backend.models.datawarehouse_saved_query.DataWarehouseSavedQuery	1
 facade-signature	products.data_modeling.backend.facade.api	saved_query_schedules	param:saved_queries	typing.Any	1
 facade-signature	products.data_modeling.backend.facade.api	set_declared_target	param:node	products.data_modeling.backend.models.node.Node	1
-facade-signature	products.data_modeling.backend.facade.api	set_incremental_state	param:saved_query	?	1
 facade-signature	products.data_modeling.backend.facade.api	set_incremental_state	param:watermark	typing.Any	1
 facade-signature	products.data_modeling.backend.facade.api	start_node_materialization	param:node	products.data_modeling.backend.models.node.Node	1
 facade-signature	products.data_modeling.backend.facade.api	suspension_reset_at	param:node	products.data_modeling.backend.models.node.Node	1

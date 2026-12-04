@@ -140,9 +140,9 @@ async def skip_empty_ranges(
     return start
 
 
-def windowed_materialization_enabled(team_id: int) -> bool:
+def windowed_materialization_enabled(team: Team) -> bool:
+    team_id = team.pk
     try:
-        team = Team.objects.only("organization_id").get(id=team_id)
         return feature_enabled_or_false(
             WINDOWED_MATERIALIZATION_FLAG,
             str(team_id),

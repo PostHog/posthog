@@ -17,7 +17,7 @@ import json
 import hashlib
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, cast
 
 from django.db import transaction
 
@@ -28,6 +28,7 @@ from products.data_modeling.backend.facade.contracts import (
     DEFAULT_LOOKBACK_SECONDS,
     IncrementalConfig,
     IncrementalState,
+    IncrementalStateOwner,
 )
 
 if TYPE_CHECKING:
@@ -82,7 +83,16 @@ def _scoped(state: Any, scope: Optional[str]) -> Any:
     return state.get(scope)
 
 
-def get_incremental_state(saved_query, *, scope: Optional[str] = None) -> IncrementalState:
+def _model_of(saved_query: IncrementalStateOwner) -> "type[DataWarehouseSavedQuery]":
+    return cast("type[DataWarehouseSavedQuery]", type(saved_query))
+
+
+def _integer_or_none(raw: Any) -> Optional[int]:
+    """A saved window size or bound that is not an integer reads as unset, like a malformed config."""
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) else None
+
+
+def get_incremental_state(saved_query: IncrementalStateOwner, *, scope: Optional[str] = None) -> IncrementalState:
     raw = _scoped(saved_query.incremental_state, scope)
     if not isinstance(raw, dict):
         return IncrementalState()
@@ -95,9 +105,9 @@ def get_incremental_state(saved_query, *, scope: Optional[str] = None) -> Increm
         has_incremental_history=raw.get("has_incremental_history") is True,
         table_uri=raw.get("table_uri"),
         first_build_in_progress=raw.get("first_build_in_progress") is True,
-        backfill_until=raw.get("backfill_until"),
-        backfill_span=raw.get("backfill_span"),
-        window_span=raw.get("window_span") if isinstance(raw.get("window_span"), int) else None,
+        backfill_until=_integer_or_none(raw.get("backfill_until")),
+        backfill_span=_integer_or_none(raw.get("backfill_span")),
+        window_span=_integer_or_none(raw.get("window_span")),
         progress_job_id=raw.get("progress_job_id"),
         sink_pending_since=deserialize_watermark(raw.get("sink_pending_since"), raw.get("sink_pending_since_type")),
     )
@@ -192,7 +202,7 @@ def window_start(state: IncrementalState, config: IncrementalConfig) -> Any:
 
 
 def set_incremental_state(
-    saved_query,
+    saved_query: IncrementalStateOwner,
     *,
     watermark: Any,
     fingerprint: Optional[str],
@@ -208,7 +218,7 @@ def set_incremental_state(
     Locked and re-read because the API can be writing ``incremental_config`` on the same row while
     a materialization is running; ``update_fields`` then keeps this write off every other column.
     """
-    model = type(saved_query)
+    model = _model_of(saved_query)
     watermark = _clamp_temporal_watermark(watermark)
     with transaction.atomic():
         locked = model.objects.select_for_update().get(pk=saved_query.pk)
@@ -282,10 +292,10 @@ def carry_definition_fingerprint(saved_query, previous_query: dict | None) -> No
     saved_query.incremental_state = carried
 
 
-def clear_incremental_state(saved_query, *, scope: Optional[str] = None) -> None:
+def clear_incremental_state(saved_query: IncrementalStateOwner, *, scope: Optional[str] = None) -> None:
     """Drop the watermark so the next run rebuilds from scratch. Used by a definition change, by
     an explicit full refresh, and by any engine failure we do not want to retry incrementally."""
-    model = type(saved_query)
+    model = _model_of(saved_query)
     with transaction.atomic():
         locked = model.objects.select_for_update().get(pk=saved_query.pk)
         state = dict(locked.incremental_state or {})
@@ -323,6 +333,10 @@ def start_first_build(
 
 def save_window_span(saved_query: "DataWarehouseSavedQuery", window_span: int) -> None:
     _mutate_state(saved_query, lambda state: state.__setitem__("window_span", window_span))
+
+
+def clear_window_span(saved_query: "DataWarehouseSavedQuery") -> None:
+    _mutate_state(saved_query, lambda state: state.pop("window_span", None))
 
 
 def finish_windows(saved_query: "DataWarehouseSavedQuery") -> None:

@@ -121,6 +121,32 @@ class TestIncrementalConfig(BaseTest):
 
     @parameterized.expand(
         [
+            ("string", "7"),
+            ("float", 1.5),
+            ("boolean", True),
+            ("list", [7]),
+        ]
+    )
+    def test_a_window_size_or_bound_that_is_not_an_integer_reads_as_unset(self, _name: str, stored) -> None:
+        saved_query = self._saved_query(
+            incremental_state={"backfill_until": stored, "backfill_span": stored, "window_span": stored}
+        )
+
+        state = get_incremental_state(saved_query)
+
+        assert (state.backfill_until, state.backfill_span, state.window_span) == (None, None, None)
+
+    def test_integer_window_sizes_and_bounds_are_read_as_saved(self) -> None:
+        saved_query = self._saved_query(
+            incremental_state={"backfill_until": 100, "backfill_span": 10, "window_span": 5}
+        )
+
+        state = get_incremental_state(saved_query)
+
+        assert (state.backfill_until, state.backfill_span, state.window_span) == (100, 10, 5)
+
+    @parameterized.expand(
+        [
             ("future_datetime", lambda now: now + timedelta(hours=23), lambda now: now),
             ("past_datetime", lambda now: now - timedelta(hours=1), lambda now: now - timedelta(hours=1)),
             ("future_date", lambda now: (now + timedelta(days=3)).date(), lambda now: now.date()),

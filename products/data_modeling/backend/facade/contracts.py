@@ -12,7 +12,7 @@ surface is intentionally small and grows as consumers migrate to data reads.
 
 import dataclasses
 from datetime import date, datetime, timedelta
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Protocol
 from uuid import UUID
 
 from pydantic.dataclasses import dataclass
@@ -580,6 +580,13 @@ class IncrementalState:
     # stages its rows after its last window, so a run that stopped before then leaves this set and
     # the next run stages from here.
     sink_pending_since: IncrementalKeyValue | None = None
+
+
+class IncrementalStateOwner(Protocol):
+    """What the incremental state functions take: a saved query, which keeps its state in a column."""
+
+    pk: UUID
+    incremental_state: dict[str, object] | None
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
