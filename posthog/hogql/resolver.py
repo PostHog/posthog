@@ -1585,7 +1585,7 @@ class Resolver(CloningVisitor):
         self._flag_call_view_bodies[key] = chosen_body
         return clone_expr(chosen_body)
 
-    def visit_join_expr(self, node: ast.JoinExpr):
+    def visit_join_expr(self, node: ast.JoinExpr) -> ast.JoinExpr:
         """Visit each FROM and JOIN table or subquery."""
 
         if len(self.scopes) == 0:

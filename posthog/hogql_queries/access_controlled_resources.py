@@ -27,6 +27,8 @@ from posthog.dataclasses import frozen
 from products.access_control.backend.facade.user_access_control import RESOURCE_FALLBACK_MAP
 
 if TYPE_CHECKING:
+    from posthog.hogql import ast
+
     from posthog.models import Team
 
 
@@ -602,7 +604,7 @@ def _with_fallback_parents(scopes: set[str], bypassed_scopes: frozenset[str]) ->
     }
 
 
-def _has_placeholder_table(select) -> bool:
+def _has_placeholder_table(select: "ast.SelectQuery | ast.SelectSetQuery") -> bool:
     # Deferred to break the query_runner -> this module -> hogql import cycle.
     from posthog.hogql import ast  # noqa: PLC0415
     from posthog.hogql.visitor import TraversingVisitor  # noqa: PLC0415
@@ -620,7 +622,7 @@ def _has_placeholder_table(select) -> bool:
     return finder.found
 
 
-def _data_warehouse_table_names(value) -> Iterator[str]:
+def _data_warehouse_table_names(value: object) -> Iterator[str]:
     """Table names read by the warehouse nodes anywhere in a structured query's tree."""
     if isinstance(value, (DataWarehouseNode, FunnelsDataWarehouseNode, LifecycleDataWarehouseNode)):
         yield value.table_name

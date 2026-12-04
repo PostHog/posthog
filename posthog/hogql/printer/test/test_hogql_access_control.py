@@ -684,7 +684,27 @@ class TestDeniedTableError(BaseTest):
                 "trace_read_through_a_warehouse_join",
                 "none",
                 "SELECT event AS name FROM events",
-                join_events_to="posthog.trace_spans",
+                joins=(("events", "posthog.trace_spans"),),
+                denied=True,
+            ),
+            param(
+                "trace_read_through_chained_joins",
+                "none",
+                "SELECT event AS name FROM events",
+                joins=(("events", "span_links"), ("span_links", "posthog.trace_spans")),
+                denied=True,
+            ),
+            param(
+                "join_cycle_without_trace_read",
+                "none",
+                "SELECT event AS name FROM events",
+                joins=(("events", "span_links"), ("span_links", "events")),
+                denied=False,
+            ),
+            param(
+                "action_match_in_the_definition",
+                "none",
+                "SELECT event AS name FROM events WHERE matchesAction(1)",
                 denied=True,
             ),
             param(
@@ -692,7 +712,7 @@ class TestDeniedTableError(BaseTest):
                 "none",
                 "SELECT event AS name FROM events",
                 resource="logs",
-                join_events_to="logs",
+                joins=(("events", "logs"),),
                 denied=True,
             ),
             param(
@@ -700,7 +720,7 @@ class TestDeniedTableError(BaseTest):
                 "none",
                 "SELECT event AS name FROM events",
                 resource="ticket",
-                join_events_to="system.support_tickets",
+                joins=(("events", "system.support_tickets"),),
                 denied=True,
             ),
             param(
@@ -708,8 +728,7 @@ class TestDeniedTableError(BaseTest):
                 "none",
                 "SELECT event AS name FROM events",
                 resource="ticket",
-                join_events_to="plain_hop",
-                joined_table_joins_to="system.support_tickets",
+                joins=(("events", "plain_hop"), ("plain_hop", "system.support_tickets")),
                 denied=True,
             ),
             param(
@@ -819,11 +838,10 @@ class TestDeniedTableError(BaseTest):
         recorded: set[str] | None = None,
         recorded_includes: str | None = None,
         edited_after_build: bool = False,
-        join_events_to: str | None = None,
+        joins: tuple[tuple[str, str], ...] = (),
         rebuilt_on_managed_warehouse: bool = False,
         read_name: str = "slow_spans",
         upstream: Literal["none", "plain", "soft_deleted", "stale_copy"] = "none",
-        joined_table_joins_to: str | None = None,
     ) -> None:
         from posthog.hogql.database.database import read_posthog_table_scopes
         from posthog.hogql.parser import parse_select
@@ -838,24 +856,14 @@ class TestDeniedTableError(BaseTest):
         from products.data_tools.backend.facade.models import DataWarehouseJoin
 
         self._restrict_resource(resource, access_level)
-        if join_events_to is not None:
+        for index, (source, target) in enumerate(joins):
             DataWarehouseJoin.objects.create(
                 team=self.team,
-                source_table_name="events",
+                source_table_name=source,
                 source_table_key="event",
-                joining_table_name=join_events_to,
+                joining_table_name=target,
                 joining_table_key="name",
-                field_name="joined",
-            )
-        if joined_table_joins_to is not None:
-            assert join_events_to is not None
-            DataWarehouseJoin.objects.create(
-                team=self.team,
-                source_table_name=join_events_to,
-                source_table_key="name",
-                joining_table_name=joined_table_joins_to,
-                joining_table_key="id",
-                field_name="joined_again",
+                field_name=f"joined_{index}",
             )
         built_at = datetime.now(UTC)
         if upstream == "stale_copy":
