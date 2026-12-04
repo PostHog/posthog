@@ -102,9 +102,11 @@ export interface customerIOImportLogicActions {
     } // providerImportLogic
     openImportModal: (
         providerKey?: string | null | undefined,
-        entryPoint?: ImportEntryPoint | undefined
+        entryPoint?: ImportEntryPoint | undefined,
+        fromRunBanner?: boolean | undefined
     ) => {
         entryPoint: ImportEntryPoint
+        fromRunBanner: boolean
         providerKey: string | null
     } // providerImportLogic
     resetImport: () => {

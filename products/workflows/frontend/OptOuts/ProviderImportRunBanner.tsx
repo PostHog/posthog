@@ -21,7 +21,7 @@ export function ProviderImportRunBanner({ entryPoint }: { entryPoint: ImportEntr
     const { openImportModal } = useActions(providerImportLogic)
     const openResults = (run: ProviderImportRunApi): void => {
         dismissFinishedImportRun(run.id)
-        openImportModal(run.provider, entryPoint)
+        openImportModal(run.provider, entryPoint, true)
     }
 
     if (isImportModalOpen || (activeImportRuns.length === 0 && finishedImportRuns.length === 0)) {
@@ -32,14 +32,14 @@ export function ProviderImportRunBanner({ entryPoint }: { entryPoint: ImportEntr
 
     return (
         // Sticks right under the scene title, which sticks 1rem above the scroll area's top on wide scenes only.
-        <div className="sticky top-0 @2xl/main-content:top-[calc(var(--scene-title-section-height)-var(--spacing)*4)] z-10 flex flex-col gap-2">
+        <div className="sticky top-0 @2xl/main-content:top-[calc(var(--scene-title-section-height)-var(--spacing)*4)] z-10 flex flex-col gap-2 bg-primary">
             {activeImportRuns.map((run) => (
                 <div key={run.id} data-attr={`${run.provider}-import-banner-running`}>
                     <LemonBanner
                         type="info"
                         action={{
                             children: 'View progress',
-                            onClick: () => openImportModal(run.provider, entryPoint),
+                            onClick: () => openImportModal(run.provider, entryPoint, true),
                             'data-attr': `${run.provider}-import-banner-view-progress`,
                         }}
                     >

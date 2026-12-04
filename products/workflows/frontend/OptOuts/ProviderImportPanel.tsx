@@ -208,7 +208,7 @@ function ImportRunResult({
             )}
             {provider.next_steps.length > 0 && (
                 <div className="space-y-2 pt-2" data-attr={`${provider.key}-import-next-steps`}>
-                    <label className="LemonLabel">Before you stop sending from {provider.label}</label>
+                    <label className="LemonLabel">Before you switch over</label>
                     <ol className="m-0 pl-5 flex flex-col gap-1.5 text-sm list-decimal">
                         {provider.next_steps.map((step) => (
                             <li key={step}>{step}</li>

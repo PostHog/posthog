@@ -34,7 +34,7 @@ describe('importNextActions', () => {
             name: 'links straight to the one domain and template it imported',
             items: [item('/workflows/library/templates/abc'), item('/cohorts/7')],
             domainSenders: [{ domain: 'mail.example.com', integrationId: 3 }],
-            domainStatuses: null,
+            domainStatuses: { 3: status(false) },
             hasVerifiedSender: true,
             expected: [
                 { key: 'verify-domain', to: '/workflows/channels/email/3' },
@@ -59,6 +59,17 @@ describe('importNextActions', () => {
                 { key: 'workflows', to: '/workflows' },
                 { key: 'opt-outs', to: '/workflows/opt-outs' },
             ],
+        },
+        {
+            name: 'holds back the domain action until every imported domain has a status',
+            items: [],
+            domainSenders: [
+                { domain: 'mail.example.com', integrationId: 3 },
+                { domain: 'news.example.com', integrationId: 4 },
+            ],
+            domainStatuses: { 3: status(false) },
+            hasVerifiedSender: false,
+            expected: [],
         },
         {
             name: 'offers nothing for verified domains, failed items, or senders that are still loading',

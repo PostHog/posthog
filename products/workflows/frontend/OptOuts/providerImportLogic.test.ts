@@ -356,6 +356,34 @@ describe('providerImportLogic', () => {
         banner.unmount()
     })
 
+    it('reports a run that ends in the open window with a toast, not the banner', async () => {
+        runResponses = [
+            [200, [importRun('running')]],
+            [200, [importRun('running')]],
+            [200, [importRun('completed')]],
+        ]
+        retrieved = importRun('running')
+        const toastSuccess = jest.spyOn(lemonToast, 'success')
+        const banner = providerImportBannerLogic()
+        await expectLogic(logic, () => {
+            banner.mount()
+        }).toDispatchActions(['loadImportRunsSuccess'])
+        await expectLogic(logic, () => logic.actions.openImportModal('customerio')).toDispatchActions([
+            'loadImportRunsSuccess',
+        ])
+        jest.useFakeTimers()
+
+        retrieved = importRun('completed')
+        await jest.advanceTimersByTimeAsync(2000)
+        await expectLogic(logic).toDispatchActions(['loadImportRunsSuccess'])
+
+        expect(logic.values.latestImportRun?.status).toBe('completed')
+        expect(toastSuccess).toHaveBeenCalledWith('Customer.io import finished.')
+        logic.actions.closeImportModal()
+        expect(banner.values.finishedImportRuns).toEqual([])
+        banner.unmount()
+    })
+
     it('follows a running import that dropped out of the recent list until it ends', async () => {
         runResponses = [[200, []]]
         await expectLogic(logic, () => logic.actions.openImportModal()).toFinishAllListeners()

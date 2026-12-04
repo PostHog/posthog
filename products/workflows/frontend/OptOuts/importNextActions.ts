@@ -6,14 +6,7 @@ import type { ProviderImportRunApi } from 'products/messaging/frontend/generated
 import type { ImportedDomainSender } from './importedDomainRecords'
 
 // pinned: each key is part of a data-attr and of the "workflows import next action clicked" event
-export type ImportNextActionKey =
-    | 'verify-domain'
-    | 'add-domain'
-    | 'templates'
-    | 'workflows'
-    | 'contacts'
-    | 'opt-outs'
-    | 'setup'
+export type ImportNextActionKey = 'verify-domain' | 'add-domain' | 'templates' | 'workflows' | 'contacts' | 'opt-outs'
 
 export interface ImportNextAction {
     key: ImportNextActionKey
@@ -46,21 +39,23 @@ export function importNextActions({
     )
     const templateUrls = [...new Set(urlsOfImportedItems.filter((url) => TEMPLATE_PATH.test(url)))]
     const cohortUrl = urlsOfImportedItems.find((url) => COHORT_PATH.test(url))
-    const unverifiedSenders = domainSenders.filter(
-        ({ integrationId }) => domainStatuses?.[integrationId]?.verified !== true
-    )
-
     const actions: ImportNextAction[] = []
-    if (unverifiedSenders.length === 1) {
-        actions.push({
-            key: 'verify-domain',
-            label: `Verify ${unverifiedSenders[0].domain}`,
-            to: urls.workflowsEmailDomain(unverifiedSenders[0].integrationId),
-        })
-    } else if (unverifiedSenders.length > 1) {
-        actions.push({ key: 'verify-domain', label: 'Verify sending domains', to: urls.workflows('channels') })
-    } else if (hasVerifiedSender === false) {
-        actions.push({ key: 'add-domain', label: 'Add a sending domain', to: urls.workflows('channels') })
+    // Until every imported domain's status loads, a verified one can't be told from one that still needs work.
+    if (domainSenders.every(({ integrationId }) => !!domainStatuses?.[integrationId])) {
+        const unverifiedSenders = domainSenders.filter(
+            ({ integrationId }) => !domainStatuses?.[integrationId]?.verified
+        )
+        if (unverifiedSenders.length === 1) {
+            actions.push({
+                key: 'verify-domain',
+                label: `Verify ${unverifiedSenders[0].domain}`,
+                to: urls.workflowsEmailDomain(unverifiedSenders[0].integrationId),
+            })
+        } else if (unverifiedSenders.length > 1) {
+            actions.push({ key: 'verify-domain', label: 'Verify sending domains', to: urls.workflows('channels') })
+        } else if (hasVerifiedSender === false) {
+            actions.push({ key: 'add-domain', label: 'Set up a sending domain', to: urls.workflows('channels') })
+        }
     }
     if (templateUrls.length === 1) {
         actions.push({ key: 'templates', label: 'Review imported template', to: templateUrls[0] })

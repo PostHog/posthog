@@ -22,12 +22,16 @@ export function ImportNextActions({
     const { importNextActions } = useValues(providerImportLogic)
     const { importNextActionClicked } = useActions(providerImportLogic)
 
-    if (importNextActions.length === 0 && !setupNextStep) {
+    // A setup flow already walks the person through their sending domain.
+    const actions = setupNextStep
+        ? importNextActions.filter((action) => action.key !== 'add-domain')
+        : importNextActions
+    if (actions.length === 0 && !setupNextStep) {
         return null
     }
     return (
         <div className="flex flex-wrap gap-2" data-attr={`${provider.key}-import-next-actions`}>
-            {importNextActions.map((action, index) => (
+            {actions.map((action, index) => (
                 <LemonButton
                     key={action.key}
                     type={index === 0 && !setupNextStep ? 'primary' : 'secondary'}
