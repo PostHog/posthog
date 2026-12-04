@@ -35,7 +35,7 @@ async def tick_team_flag_windows_activity(inputs: TickTeamFlagWindowsInputs) -> 
 @scoped_temporal()
 @close_db_connections
 async def score_team_flag_windows_activity(inputs: TickTeamFlagWindowsInputs) -> int:
-    """Returns the number of windows that the score read."""
+    """Returns the number of windows that got a score or a close."""
     async with Heartbeater():
         score = await database_sync_to_async(score_team, thread_sensitive=False)(inputs.team_id, timezone.now())
     activity.logger.info(
