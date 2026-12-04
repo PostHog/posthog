@@ -4782,13 +4782,15 @@ describe('dashboardLogic', () => {
             it.each([
                 [
                     'a manual refresh',
-                    NodeKind.MetricsQuery,
+                    { kind: NodeKind.MetricsQuery, clauses: [{ metricName: 'http.requests' }] },
+                    { kind: NodeKind.MetricsQuery, clauses: [{ metricName: 'posthog.derived.spans' }] },
                     undefined,
                     (): void => logic.actions.triggerDashboardRefresh(),
                 ],
                 [
                     'a 15s auto refresh',
-                    NodeKind.MetricsHistogramQuery,
+                    { kind: NodeKind.MetricsHistogramQuery, metricName: 'http.duration' },
+                    undefined,
                     false,
                     (): void => {
                         const interval = jest.spyOn(window, 'setInterval')
@@ -4799,7 +4801,7 @@ describe('dashboardLogic', () => {
                 ],
             ])(
                 '%s inside the bulk refresh limit reloads only metrics panels',
-                async (_case, kind, updatesLastSeen, refresh) => {
+                async (_case, metricsQuery, limitedQuery, updatesLastSeen, refresh) => {
                     await expectLogic(logic).toFinishAllListeners()
                     const [metricsTile, analyticsTile] = logic.values.insightTiles
                     for (const tile of [metricsTile, analyticsTile]) {
@@ -4807,7 +4809,9 @@ describe('dashboardLogic', () => {
                             {
                                 ...tile.insight!,
                                 last_refresh: now().toISOString(),
-                                query: tile === metricsTile ? ({ kind } as any) : tile.insight!.query,
+                                query: (tile === metricsTile
+                                    ? metricsQuery
+                                    : (limitedQuery ?? tile.insight!.query)) as any,
                             },
                             undefined,
                             5
