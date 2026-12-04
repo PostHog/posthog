@@ -424,15 +424,15 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     @action(detail=False, methods=["post"], url_path="domain_setup_check", required_scopes=["hog_flow:read"])
     def domain_setup_check(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         self._require_project_access("editor")
+        data = request.validated_data
+        if data["provider"] not in {provider.key for provider in self._providers()}:
+            raise ValidationError(f"Unknown import provider: {data['provider']}.")
         # After the access check and the default throttles, so a request they refuse spends none of the budget.
         match consume(f"email_import_domain_check_rate:{self.team_id}", DOMAIN_CHECK_BUDGET):
             case BucketDecision(allowed=False, retry_after=retry_after):
                 raise DomainCheckThrottled(retry_after)
             case BucketUnavailable(error=error):
                 logger.warning("email_import_domain_check_budget_unavailable", team_id=self.team_id, error=error)
-        data = request.validated_data
-        if data["provider"] not in {provider.key for provider in self._providers()}:
-            raise ValidationError(f"Unknown import provider: {data['provider']}.")
         try:
             check = check_domain_setup(self.team_id, str(self.team.organization_id), data["provider"], data["api_key"])
         except ProviderImportRejected as e:
