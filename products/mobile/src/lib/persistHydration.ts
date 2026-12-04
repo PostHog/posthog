@@ -31,19 +31,24 @@ export function createPersistHydrationGate(): {
     }
 }
 
-interface PersistedStore {
-    persist: { hasHydrated: () => boolean; onFinishHydration: (listener: () => void) => () => void }
-}
-
-/** Resolves once a zustand `persist` store has read its saved state. */
-export function waitForPersist(store: PersistedStore): Promise<void> {
-    if (store.persist.hasHydrated()) {
-        return Promise.resolve()
+/**
+ * A gate for a zustand `persist` store that opens once its saved state is read, or failed to read. Zustand never calls
+ * `onFinishHydration` after a storage or parse error, so the store passes `onRehydrateStorage` from here instead.
+ * `after` runs first, with the read state or undefined after an error.
+ */
+export function persistGate<S>(after?: (state: S | undefined) => void): {
+    onRehydrateStorage: () => (state: S | undefined) => void
+    wait: () => Promise<void>
+} {
+    const gate = createPersistHydrationGate()
+    return {
+        onRehydrateStorage: () => (state) => {
+            try {
+                after?.(state)
+            } finally {
+                gate.settle()
+            }
+        },
+        wait: gate.wait,
     }
-    return new Promise((resolve) => {
-        const unsubscribe = store.persist.onFinishHydration(() => {
-            unsubscribe()
-            resolve()
-        })
-    })
 }

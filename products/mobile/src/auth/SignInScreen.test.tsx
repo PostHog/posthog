@@ -144,6 +144,23 @@ describe('SignInScreen', () => {
         expect(mockRouter.back).not.toHaveBeenCalled()
     })
 
+    test('after an expiry, another account that needs a sign-in stays listed and opens its own form', () => {
+        setAuth({
+            status: 'signed_out',
+            signedOutReason: 'expired',
+            expiredAccountKey: ENDED.key,
+            accounts: [US_ACCOUNT, { ...EU_ACCOUNT, needsSignIn: true }, ENDED],
+            activeAccountKey: null,
+        })
+        render(<SignInScreen />, { wrapper: OverlayHost })
+
+        expect(screen.queryByTestId(`session-ended-switch-${EU_ACCOUNT.key}`)).toBeNull()
+        fireEvent.press(screen.getByTestId(`session-ended-sign-in-${EU_ACCOUNT.key}`))
+        expect(screen.getByTestId('sign-in-reauth')).toBeTruthy()
+        fireEvent.press(screen.getByTestId('sign-in-cancel'))
+        expect(screen.getByTestId('session-ended-screen')).toBeTruthy()
+    })
+
     test('an expiry with no stored account keeps the plain sign-in form', () => {
         setAuth({ status: 'signed_out', signedOutReason: 'expired', accounts: [], activeAccountKey: null })
         render(<SignInScreen />, { wrapper: OverlayHost })

@@ -442,6 +442,26 @@ describe('push registration across session transitions', () => {
             }
         )
 
+        test('signing out of an account whose removal still fails keeps it, with its credentials, for a retry', async () => {
+            const { ada, bob } = await signedInAsAda(EU)
+            server.offline.add(US)
+            await act(() => useAuthStore.getState().switchAccount(bob.key, { from: 'settings' }))
+            await waitFor(() => expect(registrations()).toEqual([`${US} ada`, `${EU} bob`]))
+
+            await expect(useAuthStore.getState().signOutAccount(ada.key)).rejects.toThrow(
+                "Couldn't stop push notifications for this account."
+            )
+
+            expect(useAuthStore.getState().accounts.map((account) => account.key)).toEqual([ada.key, bob.key])
+            expect(usePushStore.getState().owed).toEqual([{ account: ada.key, host: US, token: DEVICE }])
+
+            server.offline.delete(US)
+            await act(() => useAuthStore.getState().signOutAccount(ada.key))
+
+            expect(registrations()).toEqual([`${EU} bob`])
+            expect(useAuthStore.getState().accounts.map((account) => account.key)).toEqual([bob.key])
+        })
+
         test('a switch that fails after its push step registers the account that stays active again', async () => {
             const ada = await storedAccount(US, 'ada', 2)
             const bob = await storedAccount(EU, 'bob', 1)

@@ -21,7 +21,8 @@ import { SignInFrame } from './SignInFrame'
 interface SessionEndedViewProps {
     /** The account whose session expired. It stays on the phone until a new sign-in or a sign out. */
     account: StoredAccount
-    onSignInAgain: () => void
+    /** Opens the form for `target`: this account, or another one that needs a new sign-in. */
+    onSignInAgain: (target: StoredAccount) => void
 }
 
 /** The sign-in screen after an expiry: names the account, and offers its sign-in, the other accounts, or a sign out. */
@@ -29,7 +30,9 @@ export function SessionEndedView({ account, onSignInAgain }: SessionEndedViewPro
     const colors = useColors()
     const styles = useStyles()
     const accounts = useAuthStore((state) => state.accounts)
-    const others = accounts.filter((candidate) => candidate.key !== account.key && !candidate.needsSignIn)
+    // An account that needs a sign-in stays listed, so a switch the server refuses leaves it with Sign in again.
+    const others = accounts.filter((candidate) => candidate.key !== account.key)
+    const usable = others.filter((candidate) => !candidate.needsSignIn)
     const accountSwitch = useAccountSwitch('sign_in')
     const [confirming, setConfirming] = useState(false)
     const [signOutError, setSignOutError] = useState<string | null>(null)
@@ -78,7 +81,11 @@ export function SessionEndedView({ account, onSignInAgain }: SessionEndedViewPro
 
     const signInAgain = (): void => {
         track('mobile_session_ended_action', { action: 'sign_in_again' })
-        onSignInAgain()
+        onSignInAgain(account)
+    }
+    const signInOther = (other: StoredAccount): void => {
+        track('mobile_session_ended_action', { action: 'sign_in_other' })
+        onSignInAgain(other)
     }
     const switchTo = (key: string): void => {
         track('mobile_session_ended_action', { action: 'switch' })
@@ -95,7 +102,7 @@ export function SessionEndedView({ account, onSignInAgain }: SessionEndedViewPro
                     Your session ended
                 </Text>
                 <Text style={styles.body}>
-                    {others.length > 0
+                    {usable.length > 0
                         ? 'Sign in again to keep using this account. Your other accounts stay signed in.'
                         : 'Sign in again to keep using this account.'}
                 </Text>
@@ -116,6 +123,24 @@ export function SessionEndedView({ account, onSignInAgain }: SessionEndedViewPro
                         <Text style={[type.eyebrow, styles.eyebrow]}>OR SWITCH TO</Text>
                         {others.map((other) => {
                             const switching = accountSwitch.pending?.key === other.key
+                            if (other.needsSignIn) {
+                                return (
+                                    <View
+                                        key={other.key}
+                                        style={styles.row}
+                                        testID={`session-ended-expired-${other.key}`}
+                                    >
+                                        <AccountIdentity account={other} size="regular" />
+                                        <AccountActionButton
+                                            label="Sign in again"
+                                            onPress={() => signInOther(other)}
+                                            disabled={busy || signOut.pending}
+                                            accessibilityLabel={`Sign in again to ${accountLabel(other, accounts)}`}
+                                            testID={`session-ended-sign-in-${other.key}`}
+                                        />
+                                    </View>
+                                )
+                            }
                             return (
                                 <View key={other.key}>
                                     <Pressable44

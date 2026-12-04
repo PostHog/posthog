@@ -37,4 +37,17 @@ describe('persisted launch gates', () => {
         await push.waitForPushHydration()
         expect(push.usePushStore.getState()).toMatchObject({ token: null, registeredFor: null })
     })
+
+    test('snooze reminder lookups do not wait forever when AsyncStorage cannot be read', async () => {
+        jest.spyOn(AsyncStorage, 'getItem').mockRejectedValueOnce(new Error('Storage unavailable'))
+        let snooze: typeof import('@/features/snooze/snoozeStore') | undefined
+        jest.isolateModules(() => {
+            snooze = jest.requireActual<typeof import('@/features/snooze/snoozeStore')>('@/features/snooze/snoozeStore')
+        })
+        if (!snooze) {
+            throw new Error('Snooze store did not load')
+        }
+        await snooze.waitForSnoozes()
+        expect(snooze.useSnoozeStore.getState().reminderOwners).toEqual({})
+    })
 })

@@ -1,4 +1,5 @@
 import { abortError } from '@/lib/abort'
+import { releaseStream } from './client'
 import { requestWithDeadline } from './transport'
 
 /** One server-sent event. `event` defaults to `message` when the frame names none. */
@@ -124,5 +125,6 @@ export async function readSse(
     } finally {
         signal?.removeEventListener('abort', abort)
         abort()
+        releaseStream(response)
     }
 }

@@ -8,12 +8,16 @@ jest.mock('@react-native-async-storage/async-storage', () =>
     require('@react-native-async-storage/async-storage/jest/async-storage-mock')
 )
 const mockSecureItems = new Map<string, string>()
+const mockFailingDeletes = new Set<string>()
 jest.mock('expo-secure-store', () => ({
     getItemAsync: async (key: string) => mockSecureItems.get(key) ?? null,
     setItemAsync: async (key: string, value: string) => {
         mockSecureItems.set(key, value)
     },
     deleteItemAsync: async (key: string) => {
+        if (mockFailingDeletes.has(key)) {
+            throw new Error('Keychain unavailable')
+        }
         mockSecureItems.delete(key)
     },
 }))
@@ -47,6 +51,7 @@ function envelope(owner: { host: string; userUuid: string }, accessToken: string
 describe('stored session identity', () => {
     beforeEach(() => {
         mockSecureItems.clear()
+        mockFailingDeletes.clear()
     })
 
     test('rejects credentials without a stored destination', async () => {
@@ -70,6 +75,22 @@ describe('stored session identity', () => {
         })
         setSessionTokens(null)
         expect(await loadTokens()).toMatchObject({ accessToken: 'legacy-access' })
+    })
+
+    test('a legacy item whose deletion failed never replaces the slot it moved into', async () => {
+        const owner = { host, userUuid: 'legacy-user' }
+        await SecureStore.setItemAsync('posthog_mobile_session', envelope(owner, 'legacy-access'))
+        mockFailingDeletes.add('posthog_mobile_session')
+        expect(await loadTokens()).toMatchObject({ accessToken: 'legacy-access' })
+
+        // A refresh rotated the slot's pair, and the next launch still finds the legacy item.
+        const key = await accountKey(host, 'legacy-user')
+        await SecureStore.setItemAsync(`posthog_mobile_session.${key}`, envelope(owner, 'rotated-access'))
+        mockFailingDeletes.clear()
+        setSessionTokens(null)
+
+        expect(await loadTokens()).toMatchObject({ accessToken: 'rotated-access' })
+        expect(await SecureStore.getItemAsync('posthog_mobile_session')).toBeNull()
     })
 
     test.each([
