@@ -11,8 +11,10 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.typ
 
 SyncTypeLiteral = Literal["full_refresh", "incremental", "append", "cdc"]
 
-IDENTITY_PROJECTION = "identity"
-SCD2_PROJECTION = "scd2"
+Projection = Literal["identity", "scd2"]
+
+IDENTITY_PROJECTION: Projection = "identity"
+SCD2_PROJECTION: Projection = "scd2"
 
 
 @frozen
@@ -89,7 +91,7 @@ class ExportSignalMessage:
     # hold the rows before that cursor, so this run must not complete while one of them is unloaded.
     continued_job_ids: list[str] = field(default_factory=list)
     # A message queued before projections existed writes the table only.
-    projections: list[str] = field(default_factory=lambda: [IDENTITY_PROJECTION])
+    projections: list[Projection] = field(default_factory=lambda: [IDENTITY_PROJECTION])
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
