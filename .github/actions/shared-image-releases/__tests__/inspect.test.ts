@@ -229,7 +229,7 @@ describe('publisher input gates', () => {
       const publishInputs: Record<string, string> = {
         ...inputs, 'shared-image-operation': 'publish', 'shared-image-force': force, 'shared-image-bootstrap': bootstrap,
         'shared-image-budgets': JSON.stringify({fetchMs: 30000, comparisonMs: 30000, maxBuffer: 1024, registryMs: 30000,
-          copySeconds: 1, readbackSeconds: 1, maxChannels: 1, concurrency: 1, channelMs: 60000, totalMs: 120000})
+          copySeconds: 1, readbackSeconds: 1, concurrency: 1, channelMs: 60000, totalMs: 120000})
       }
       jest.mocked(core.getInput).mockImplementation(name => publishInputs[name] || '')
       await run()

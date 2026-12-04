@@ -68,7 +68,7 @@ describe('publisher bounded policy fetching with the real command runner', () =>
       repository: 'posthog-cloud', registry: destination.registry,
       force: [], regctl, helper: path.join(cwd, 'helper'), evidence: path.join(scratch, 'evidence'),
       budgets: {fetchMs: 30000, comparisonMs: 30000, maxBuffer: 1024 * 1024, retryDelaysMs: [0, 0], registryMs: 30000, copySeconds: 1,
-        readbackSeconds: 1, maxChannels: 1, concurrency: 1, channelMs: 120000, totalMs: 120000}
+        readbackSeconds: 1, concurrency: 1, channelMs: 120000, totalMs: 120000}
     }
     if (mode === 'slow policy fetch') options.budgets.comparisonMs = 1000
     const run = commands.command

@@ -145,7 +145,7 @@ beforeEach(() => {
     cwd: repo, revision: '', digest: '', alias: '', force: [],
     repository: 'posthog-cloud', registry: '123456789012.dkr.ecr.us-east-1.amazonaws.com',
     budgets: {fetchMs: 30000, comparisonMs: 30000, maxBuffer: 1024 * 1024, registryMs: 30000, copySeconds: 1,
-      readbackSeconds: 1, maxChannels: 4, concurrency: 2, channelMs: 60000, totalMs: 120000},
+      readbackSeconds: 1, concurrency: 2, channelMs: 60000, totalMs: 120000},
     regctl: 'regctl', helper: 'helper', evidence: path.join(repo, 'evidence')
   }
   put(POLICY_PATH, policy()); put('worker/run.py', 'base'); base = commit(); seed(base)
@@ -967,10 +967,10 @@ describe('shared-image publication', () => {
   })
 
   test.each([
-    [40, false],
-    [40, true],
-    [41, false]
-  ])('bounds publication with %i configured channels (transient absent retry=%s)', async (channelCount, retryOnce) => {
+    false,
+    true
+  ])('bounds worker concurrency across 41 configured channels (transient absent retry=%s)', async retryOnce => {
+    const channelCount = 41
     const configured = loadPolicy(policy())
     const channels = Object.fromEntries(Array.from({length: channelCount}, (_, index) => {
       const name = `worker-${index + 1}`
@@ -987,14 +987,7 @@ describe('shared-image publication', () => {
     put('worker/run.py', 'changed')
     commit()
     build()
-    options.budgets.maxChannels = 40
     options.budgets.concurrency = 8
-
-    if (channelCount === 41) {
-      await expect(publishChannels(options)).rejects.toThrow('Channel fan-out 41 exceeds budget 40')
-      expect(external.mock.calls.filter(([executable]) => executable !== 'git')).toEqual([])
-      return
-    }
 
     let inProgress = 0
     let peak = 0
@@ -1039,7 +1032,7 @@ describe('shared-image publication', () => {
       tags.set(`workers/${name}`, new Map([[alias(revision), image(revision)]]))
     }
     put('worker/run.py', 'changed'); commit(); build()
-    Object.assign(options.budgets, {maxChannels: 40, concurrency: 8, channelMs: 10000})
+    Object.assign(options.budgets, {concurrency: 8, channelMs: 10000})
     const laterStartMs = 1000
     const slowHistory = latch()
     const sharedHistory = latch()
@@ -1322,33 +1315,6 @@ describe('shared-image publication', () => {
     ])
     expect(existsSync(path.join(options.evidence, 'bootstrap/posthog/node/worker.json'))).toBe(true)
   })
-
-  test('fan-out counts only the build image channels against maxChannels', async () => {
-    put(POLICY_PATH, twoImagePolicy(['worker/**'], {}, ['node/**'], {
-      one: {repository: 'node-workers/one', filter: 'nodeWorker'},
-      two: {repository: 'node-workers/two', filter: 'nodeWorker'},
-      three: {repository: 'node-workers/three', filter: 'nodeWorker'}
-    }))
-    const frontier = commit()
-    const frontierTag = alias(frontier)
-    const frontierDigest = image(frontier)
-    for (const repository of ['workers/worker', 'workers/other', 'node-workers/one', 'node-workers/two', 'node-workers/three']) {
-      tags.set(repository, new Map([[frontierTag, frontierDigest]]))
-    }
-    put('worker/run.py', 'changed')
-    commit()
-    build()
-    options.budgets.maxChannels = 2
-
-    const cloudResults = await publishChannels(options)
-    expect(cloudResults).toHaveLength(2)
-    expect(cloudResults).toContainEqual(expect.objectContaining({channel: 'posthog-cloud/worker', decision: 'published'}))
-
-    external.mockClear()
-    options.repository = 'posthog-node'
-    await expect(publishChannels(options)).rejects.toThrow('Channel fan-out 3 exceeds budget 2')
-    expect(external.mock.calls.filter(([executable]) => executable !== 'git')).toEqual([])
-  }, MULTI_PUBLISH_TIMEOUT_MS)
 
   test.each(['added image', 'changed other filter', 'rebound other destination'])('history ignores %s for the build image channels', async mode => {
     if (mode !== 'added image') {
