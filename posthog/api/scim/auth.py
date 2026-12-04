@@ -9,6 +9,11 @@ from rest_framework import exceptions
 from rest_framework.authentication import BaseAuthentication
 from rest_framework.request import Request
 
+from posthog.api.scim.metrics import (
+    SCIM_AUTHENTICATION_DURATION_SECONDS,
+    SCIM_TOKEN_HASH_DURATION_SECONDS,
+    time_scim_phase,
+)
 from posthog.constants import AvailableFeature
 from posthog.ip_restrictions import enforce_ip_restrictions
 from posthog.models.activity_logging.utils import ActivityCredentialMixin
@@ -43,6 +48,7 @@ class SCIMBearerTokenAuthentication(ActivityCredentialMixin, BaseAuthentication)
 
     activity_credential_type = "scim"
 
+    @time_scim_phase(SCIM_AUTHENTICATION_DURATION_SECONDS)
     def authenticate(self, request: Request) -> Optional[tuple[SCIMAuthToken, IdentityProviderConfig]]:
         if not request.path.startswith("/scim/"):
             return None
@@ -76,7 +82,9 @@ class SCIMBearerTokenAuthentication(ActivityCredentialMixin, BaseAuthentication)
         # Tokens have 256 bits of randomness, so a match on the stored SHA-256 digest is sufficient.
         if not constant_time_compare(config.scim_token_digest or "", digest):
             # Use the salted hash to backfill or repair a missing or stale lookup digest by slug.
-            if not check_password(token, hashed_token):
+            with time_scim_phase(SCIM_TOKEN_HASH_DURATION_SECONDS):
+                valid = check_password(token, hashed_token)
+            if not valid:
                 raise exceptions.AuthenticationFailed("Invalid bearer token")
 
             # A concurrent token rotation or disable must not restore the old token's digest.
