@@ -299,18 +299,26 @@ def _compare_in(
 def _with_decision(
     team: Team, request: SeriesValuesShadowRequest, precomputed: PrecomputedSeriesValues, comparison: ShadowComparison
 ) -> ShadowComparison:
-    from products.alerts.backend.evaluation.trends import threshold_breached  # noqa: PLC0415
+    from products.alerts.backend.evaluation.trends import TrendsThresholdSettings, threshold_breached  # noqa: PLC0415
 
     if request.threshold is None:
         return comparison
+    settings = TrendsThresholdSettings(
+        alert_id=request.alert_id,
+        config=request.threshold.config,
+        condition=request.threshold.condition,
+        threshold=request.threshold.configuration,
+        evaluation_delay_intervals=request.threshold.evaluation_delay_intervals,
+        base_currency=team.base_currency,
+        timezone=team.timezone,
+    )
+    stored_values = tuple(
+        precomputed.values.get(datetime.fromisoformat(day), value)
+        for day, value in zip(request.live_days, request.live_values)
+    )
     try:
-        query = TrendsQuery.model_validate(request.query)
-        stored_values = [
-            precomputed.values.get(datetime.fromisoformat(day), value)
-            for day, value in zip(request.live_days, request.live_values)
-        ]
-        live_breached = threshold_breached(team, request.threshold, query, request.live_days, request.live_values)
-        stored_breached = threshold_breached(team, request.threshold, query, request.live_days, stored_values)
+        live_breached = threshold_breached(settings, request.query, _as_result(request.live_days, request.live_values))
+        stored_breached = threshold_breached(settings, request.query, _as_result(request.live_days, stored_values))
     except _CANCELLATION:
         raise
     except (AlertExtractionError, DelayedEvaluationUnavailable):
@@ -319,6 +327,16 @@ def _with_decision(
         _capture(err, team.pk, request.alert_id)
         return comparison
     return replace(comparison, decision_changed=live_breached != stored_breached, live_breached=live_breached)
+
+
+def _as_result(days: tuple[str, ...], values: tuple[float, ...]) -> InsightResult:
+    return InsightResult(
+        result=[{"label": "", "days": list(days), "data": list(values)}],
+        last_refresh=None,
+        cache_key=None,
+        is_cached=False,
+        timezone=None,
+    )
 
 
 def _capture(err: Exception, team_id: int, alert_id: str) -> None:

@@ -1,8 +1,7 @@
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from functools import partial
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Self, cast
 
 from posthog.schema import (
     AlertCondition,
@@ -17,9 +16,9 @@ from posthog.schema import (
 from posthog.api.services.query import ExecutionMode
 from posthog.caching.calculate_results import calculate_for_query_based_insight
 from posthog.caching.insight_result import InsightResult
+from posthog.dataclasses import frozen
 from posthog.event_usage import EventSource
 from posthog.hogql_queries.utils.breakdowns import humanize_breakdown_label
-from posthog.models.team import Team
 
 # These helpers also back the anomaly detector, so they remain in the tasks module for now.
 from posthog.tasks.alerts.trends import (
@@ -45,7 +44,6 @@ from products.alerts.backend.evaluation.delay import apply_evaluation_delay
 from products.alerts.backend.evaluation.formatting import make_trends_value_formatter
 from products.alerts.backend.evaluation.series_values_shadow import calculate_alert_trends
 from products.alerts.backend.models.alert import AlertConfiguration
-from products.alerts.backend.platform_series_values_shadow_detail import SeriesValuesShadowThreshold
 from products.product_analytics.backend.facade.models import Insight
 
 # The alert is switched off and its owner receives this text, so each message says what to change.
@@ -70,6 +68,29 @@ def threshold_filters_override(query: TrendsQuery, condition: AlertCondition, de
     return _date_range_override_for_intervals(query, last_x_intervals=lookback_intervals_for(condition) + delay)
 
 
+@frozen
+class TrendsThresholdSettings:
+    alert_id: str
+    config: dict[str, Any] | None
+    condition: dict[str, Any]
+    threshold: dict[str, Any] | None
+    evaluation_delay_intervals: int
+    base_currency: str | None
+    timezone: str
+
+    @classmethod
+    def of(cls, alert: AlertConfiguration) -> Self:
+        return cls(
+            alert_id=str(alert.id),
+            config=alert.config,
+            condition=alert.condition,
+            threshold=alert.threshold.configuration if alert.threshold is not None else None,
+            evaluation_delay_intervals=alert.evaluation_delay_intervals,
+            base_currency=alert.team.base_currency,
+            timezone=alert.team.timezone,
+        )
+
+
 class TrendsExtractor:
     """Execute a trends insight and normalize the result into ``ComparableSeries``.
 
@@ -91,106 +112,11 @@ class TrendsExtractor:
         execution_mode: ExecutionMode,
         cache_age_seconds: int | None = None,
     ) -> ExtractionResult:
-        query = TrendsQuery.model_validate(query)
-        if not (alert.config and "type" in alert.config and alert.config["type"] == "TrendsAlertConfig"):
-            raise AlertExtractionError(INSIGHT_TYPE_CHANGED_MESSAGE)
-        config = TrendsAlertConfig.model_validate(alert.config)
-        condition = AlertCondition.model_validate(alert.condition)
-        # Dispatcher short-circuits when threshold/bounds are missing, so both are present here.
-        if alert.threshold is None:
-            raise ValueError("TrendsExtractor requires a threshold — dispatcher invariant violated")
-        threshold = InsightThreshold.model_validate(alert.threshold.configuration)
-        if threshold.bounds is None:
-            raise ValueError("TrendsExtractor requires threshold bounds — dispatcher invariant violated")
-
-        # Render breach values the way the insight displays them (currency, prefix/postfix, decimals).
-        value_formatter = make_trends_value_formatter(query.trendsFilter, alert.team.base_currency)
-
-        is_non_time_series = _is_non_time_series_trend(query)
-        has_breakdown = _has_breakdown(query)
-        check_current_interval = bool(config.check_ongoing_interval)
-        # The query clips the ongoing interval, so the trailing point is complete.
-        already_complete = query_excludes_incomplete_periods(query)
-        if check_current_interval and already_complete:
-            raise AlertExtractionError(ONGOING_PERIOD_EXCLUDED_MESSAGE)
-        delay = alert.evaluation_delay_intervals
-        filters_override = threshold_filters_override(query, condition, delay)
-        interval_type = None if is_non_time_series else query.interval
-
-        match condition.type:
-            case AlertConditionType.ABSOLUTE_VALUE:
-                if threshold.type != InsightThresholdType.ABSOLUTE:
-                    raise AlertExtractionError(PERCENTAGE_THRESHOLD_ON_ABSOLUTE_VALUE_MESSAGE)
-                calculation_result = self._calculate(
-                    alert, insight, query, execution_mode, cache_age_seconds, filters_override
-                )
-                if (
-                    empty := self._empty_result(
-                        calculation_result, alert, has_breakdown, interval_type, value_formatter
-                    )
-                ) is not None:
-                    return empty
-                if check_current_interval and threshold.bounds.upper is None:
-                    raise AlertExtractionError(ONGOING_PERIOD_NEEDS_UPPER_THRESHOLD_MESSAGE)
-                anchor_is_current = check_current_interval or is_non_time_series
-
-            case AlertConditionType.RELATIVE_INCREASE:
-                if is_non_time_series:
-                    raise AlertExtractionError(RELATIVE_CONDITION_ON_NON_TIME_SERIES_MESSAGE)
-                calculation_result = self._calculate(
-                    alert, insight, query, execution_mode, cache_age_seconds, filters_override
-                )
-                if (
-                    empty := self._empty_result(
-                        calculation_result, alert, has_breakdown, interval_type, value_formatter
-                    )
-                ) is not None:
-                    return empty
-                if check_current_interval and threshold.bounds.upper is None:
-                    raise AlertExtractionError(ONGOING_PERIOD_NEEDS_UPPER_THRESHOLD_MESSAGE)
-                anchor_is_current = check_current_interval
-
-            case AlertConditionType.RELATIVE_DECREASE:
-                if is_non_time_series:
-                    raise AlertExtractionError(RELATIVE_CONDITION_ON_NON_TIME_SERIES_MESSAGE)
-                calculation_result = self._calculate(
-                    alert, insight, query, execution_mode, cache_age_seconds, filters_override
-                )
-                if (
-                    empty := self._empty_result(
-                        calculation_result, alert, has_breakdown, interval_type, value_formatter
-                    )
-                ) is not None:
-                    return empty
-                anchor_is_current = False
-
-            case _:
-                raise NotImplementedError(f"Unsupported alert condition type: {condition.type}")
-
-        # A clipped query's trailing point is complete: anchor on it instead of skipping back one
-        # more period, while keeping is_current_interval false so breach wording stays "previous".
-        series = self._to_series(
-            config,
-            query,
-            calculation_result,
-            has_breakdown,
-            is_non_time_series,
-            anchor_last_point=anchor_is_current or already_complete,
-            is_current_interval=anchor_is_current,
+        extraction = _PreparedExtraction.of(TrendsThresholdSettings.of(alert), query)
+        calculation_result = self._calculate(
+            alert, insight, extraction.query, execution_mode, cache_age_seconds, extraction.filters_override
         )
-        # subject/framed use the ExtractionResult defaults ("The insight value", framed).
-        return apply_evaluation_delay(
-            ExtractionResult(
-                series=series,
-                is_breakdown=has_breakdown,
-                interval_type=interval_type,
-                value_formatter=value_formatter,
-                truncated=has_breakdown and bool(calculation_result.has_more),
-            ),
-            delay=delay,
-            minimum_points=1 if condition.type == AlertConditionType.ABSOLUTE_VALUE else 2,
-            timezone=alert.team.timezone,
-        )
+        return extraction.extract(calculation_result)
 
     def _calculate(
         self,
@@ -220,35 +146,134 @@ class TrendsExtractor:
             ),
         )
 
+
+@frozen
+class _PreparedExtraction:
+    alert_id: str
+    query: TrendsQuery
+    config: TrendsAlertConfig
+    condition: AlertCondition
+    threshold: InsightThreshold
+    filters_override: dict | None
+    delay: int
+    timezone: str
+    value_formatter: Callable[[float], str]
+    anchor_is_current: bool
+    ongoing_needs_upper_threshold: bool
+
+    @classmethod
+    def of(cls, settings: TrendsThresholdSettings, query: Any) -> Self:
+        query = TrendsQuery.model_validate(query)
+        if not (settings.config and "type" in settings.config and settings.config["type"] == "TrendsAlertConfig"):
+            raise AlertExtractionError(INSIGHT_TYPE_CHANGED_MESSAGE)
+        config = TrendsAlertConfig.model_validate(settings.config)
+        condition = AlertCondition.model_validate(settings.condition)
+        # Dispatcher short-circuits when threshold/bounds are missing, so both are present here.
+        if settings.threshold is None:
+            raise ValueError("TrendsExtractor requires a threshold — dispatcher invariant violated")
+        threshold = InsightThreshold.model_validate(settings.threshold)
+        if threshold.bounds is None:
+            raise ValueError("TrendsExtractor requires threshold bounds — dispatcher invariant violated")
+
+        # Render breach values the way the insight displays them (currency, prefix/postfix, decimals).
+        value_formatter = make_trends_value_formatter(query.trendsFilter, settings.base_currency)
+
+        is_non_time_series = _is_non_time_series_trend(query)
+        check_current_interval = bool(config.check_ongoing_interval)
+        # The query clips the ongoing interval, so the trailing point is complete.
+        if check_current_interval and query_excludes_incomplete_periods(query):
+            raise AlertExtractionError(ONGOING_PERIOD_EXCLUDED_MESSAGE)
+        delay = settings.evaluation_delay_intervals
+        filters_override = threshold_filters_override(query, condition, delay)
+
+        match condition.type:
+            case AlertConditionType.ABSOLUTE_VALUE:
+                if threshold.type != InsightThresholdType.ABSOLUTE:
+                    raise AlertExtractionError(PERCENTAGE_THRESHOLD_ON_ABSOLUTE_VALUE_MESSAGE)
+                anchor_is_current = check_current_interval or is_non_time_series
+            case AlertConditionType.RELATIVE_INCREASE:
+                if is_non_time_series:
+                    raise AlertExtractionError(RELATIVE_CONDITION_ON_NON_TIME_SERIES_MESSAGE)
+                anchor_is_current = check_current_interval
+            case AlertConditionType.RELATIVE_DECREASE:
+                if is_non_time_series:
+                    raise AlertExtractionError(RELATIVE_CONDITION_ON_NON_TIME_SERIES_MESSAGE)
+                anchor_is_current = False
+            case _:
+                raise NotImplementedError(f"Unsupported alert condition type: {condition.type}")
+
+        return cls(
+            alert_id=settings.alert_id,
+            query=query,
+            config=config,
+            condition=condition,
+            threshold=threshold,
+            filters_override=filters_override,
+            delay=delay,
+            timezone=settings.timezone,
+            value_formatter=value_formatter,
+            anchor_is_current=anchor_is_current,
+            ongoing_needs_upper_threshold=(
+                condition.type != AlertConditionType.RELATIVE_DECREASE
+                and check_current_interval
+                and threshold.bounds.upper is None
+            ),
+        )
+
+    def extract(self, calculation_result: InsightResult) -> ExtractionResult:
+        is_non_time_series = _is_non_time_series_trend(self.query)
+        has_breakdown = _has_breakdown(self.query)
+        interval_type = None if is_non_time_series else self.query.interval
+        if (empty := self._empty_result(calculation_result, has_breakdown, interval_type)) is not None:
+            return empty
+        if self.ongoing_needs_upper_threshold:
+            raise AlertExtractionError(ONGOING_PERIOD_NEEDS_UPPER_THRESHOLD_MESSAGE)
+
+        # A clipped query's trailing point is complete: anchor on it instead of skipping back one
+        # more period, while keeping is_current_interval false so breach wording stays "previous".
+        series = self._to_series(
+            calculation_result,
+            has_breakdown,
+            is_non_time_series,
+            anchor_last_point=self.anchor_is_current or query_excludes_incomplete_periods(self.query),
+            is_current_interval=self.anchor_is_current,
+        )
+        # subject/framed use the ExtractionResult defaults ("The insight value", framed).
+        return apply_evaluation_delay(
+            ExtractionResult(
+                series=series,
+                is_breakdown=has_breakdown,
+                interval_type=interval_type,
+                value_formatter=self.value_formatter,
+                truncated=has_breakdown and bool(calculation_result.has_more),
+            ),
+            delay=self.delay,
+            minimum_points=1 if self.condition.type == AlertConditionType.ABSOLUTE_VALUE else 2,
+            timezone=self.timezone,
+        )
+
     def _empty_result(
-        self,
-        calculation_result: InsightResult,
-        alert: AlertConfiguration,
-        has_breakdown: bool,
-        interval_type: IntervalType | None,
-        value_formatter: Callable[[float], str],
+        self, calculation_result: InsightResult, has_breakdown: bool, interval_type: IntervalType | None
     ) -> ExtractionResult | None:
         """A ``None`` result means the query layer swallowed an error — raise to avoid a misfire.
         An empty result means no data, treated as a 0 value compared against the threshold (this
         can fire a breach, e.g. a lower-bound alert)."""
         if calculation_result.result is None:
-            raise RuntimeError(f"No results found for insight with alert id = {alert.id}")
+            raise RuntimeError(f"No results found for insight with alert id = {self.alert_id}")
         if not calculation_result.result:
             # The window includes the delayed interval, so no rows still means that interval is zero.
             return ExtractionResult(
                 series=[zero_sentinel_series()],
                 is_breakdown=has_breakdown,
                 interval_type=interval_type,
-                framed=not alert.evaluation_delay_intervals,
+                framed=not self.delay,
                 empty_query_result=True,
-                value_formatter=value_formatter,
+                value_formatter=self.value_formatter,
             )
         return None
 
     def _to_series(
         self,
-        config: TrendsAlertConfig,
-        query: TrendsQuery,
         calculation_result: InsightResult,
         has_breakdown: bool,
         is_non_time_series: bool,
@@ -259,7 +284,9 @@ class TrendsExtractor:
         if has_breakdown:
             results = cast(list[dict[str, Any]], calculation_result.result)
         else:
-            results = [cast(dict[str, Any], _pick_series_result(config.series_index, calculation_result, query))]
+            results = [
+                cast(dict[str, Any], _pick_series_result(self.config.series_index, calculation_result, self.query))
+            ]
 
         series: list[ComparableSeries] = []
         for result in results:
@@ -287,46 +314,10 @@ class TrendsExtractor:
         return series
 
 
-class _ReplayedTrendsExtractor(TrendsExtractor):
-    def __init__(self, calculation_result: InsightResult) -> None:
-        self._calculation_result = calculation_result
-
-    def _calculate(
-        self,
-        alert: AlertConfiguration,
-        insight: Insight,
-        query: TrendsQuery,
-        execution_mode: ExecutionMode,
-        cache_age_seconds: int | None,
-        filters_override: dict | None,
-    ) -> InsightResult:
-        return self._calculation_result
-
-
-def threshold_breached(
-    team: Team, settings: SeriesValuesShadowThreshold, query: TrendsQuery, days: Sequence[str], values: Sequence[float]
-) -> bool:
-    alert = cast(
-        AlertConfiguration,
-        SimpleNamespace(
-            id=None,
-            team=team,
-            config=settings.config,
-            condition=settings.condition,
-            threshold=SimpleNamespace(configuration=settings.configuration),
-            evaluation_delay_intervals=settings.evaluation_delay_intervals,
-        ),
-    )
-    series = {"label": "", "days": list(days), "data": list(values)}
-    calculation_result = InsightResult(
-        result=[series], last_refresh=None, cache_key=None, is_cached=False, timezone=None
-    )
-    extracted = _ReplayedTrendsExtractor(calculation_result).extract(
-        alert, cast(Insight, None), query, ExecutionMode.CACHE_ONLY_NEVER_CALCULATE
-    )
-    condition = AlertCondition.model_validate(settings.condition)
-    threshold = InsightThreshold.model_validate(settings.configuration)
-    return bool(evaluate_threshold(extracted, condition, threshold).breaches)
+def threshold_breached(settings: TrendsThresholdSettings, query: Any, calculation_result: InsightResult) -> bool:
+    extraction = _PreparedExtraction.of(settings, query)
+    extracted = extraction.extract(calculation_result)
+    return bool(evaluate_threshold(extracted, extraction.condition, extraction.threshold).breaches)
 
 
 def _breakdown_identity(result: dict[str, Any]) -> str:
