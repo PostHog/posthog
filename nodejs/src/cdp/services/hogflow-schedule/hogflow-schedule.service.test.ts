@@ -98,21 +98,26 @@ describe('HogFlowScheduleService', () => {
     })
 
     describe('failure stages', () => {
-        it('counts runs that Django returned to due under the retry stage, not the process stage', async () => {
+        it.each([
+            [
+                'counts runs that Django returned to due under the retry stage, not the process stage',
+                { failed: [], retrying: ['schedule-1', 'schedule-2'] },
+                { retry: 2, process: 0 },
+            ],
+            [
+                'counts failed runs under the process stage when Django sends no retrying list',
+                { failed: ['schedule-1'] },
+                { retry: 0, process: 1 },
+            ],
+        ])('%s', async (_desc, outcome, expected) => {
+            await service.stop()
+            const poller = createService()
             const [retryBefore, processBefore] = [await failedCount('retry'), await failedCount('process')]
-            nextAnswer = answer({ processed: [], initialized: [], failed: [], retrying: ['schedule-1', 'schedule-2'] })
+            nextAnswer = answer({ processed: [], initialized: [], ...outcome })
 
-            expect(await service.pollAndDispatch()).toBe(true)
-            expect(await failedCount('retry')).toBe(retryBefore + 2)
-            expect(await failedCount('process')).toBe(processBefore)
-        })
-
-        it('counts failed runs under the process stage when Django sends no retrying list', async () => {
-            const processBefore = await failedCount('process')
-            nextAnswer = answer({ processed: [], initialized: [], failed: ['schedule-1'] })
-
-            expect(await service.pollAndDispatch()).toBe(true)
-            expect(await failedCount('process')).toBe(processBefore + 1)
+            expect(await poller.pollAndDispatch()).toBe(true)
+            expect(await failedCount('retry')).toBe(retryBefore + expected.retry)
+            expect(await failedCount('process')).toBe(processBefore + expected.process)
         })
     })
 
