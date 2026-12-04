@@ -97,6 +97,9 @@ class TestSelection(SimpleTestCase):
         self.wiki_enabled = self.enterContext(
             patch("products.context_layer.backend.selection.is_context_layer_enabled", return_value=False)
         )
+        self.wiki_flag = self.enterContext(
+            patch("products.context_layer.backend.selection.posthog_feature_flag_enabled", return_value=True)
+        )
         self.client_factory = self.enterContext(
             patch("products.context_layer.backend.selection.build_system_one_client")
         )
@@ -370,8 +373,17 @@ class TestSelection(SimpleTestCase):
             [] if injected_url is None else [injected_url],
         )
 
-    @parameterized.expand([("enabled", True), ("outside_the_rollout", False)])
-    def test_wiki_pages_are_searched_only_where_the_context_layer_is_enabled(self, _name: str, enabled: bool) -> None:
+    @parameterized.expand(
+        [
+            ("enabled", True, True),
+            ("outside_the_rollout", False, True),
+            ("wiki_source_off", True, False),
+        ]
+    )
+    def test_wiki_pages_are_searched_only_where_the_context_layer_and_its_source_flag_are_on(
+        self, _name: str, context_layer: bool, wiki_source: bool
+    ) -> None:
+        enabled = context_layer and wiki_source
         self.rows["context_layer/agent/search/"] = [
             {
                 "path": "decisions/2026-11-01-activation.md",
@@ -380,7 +392,8 @@ class TestSelection(SimpleTestCase):
                 "status": "superseded",
             }
         ]
-        self.wiki_enabled.return_value = enabled
+        self.wiki_enabled.return_value = context_layer
+        self.wiki_flag.return_value = wiki_source
         with patch("products.context_layer.backend.selection.posthoganalytics.capture") as capture:
             result = self.selector.prepare(time.monotonic() + 60)
 

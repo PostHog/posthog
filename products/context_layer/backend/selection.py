@@ -25,6 +25,7 @@ from posthog.llm.system_one import JsonValue, NoulAnswer, NoulQuestion
 from posthog.llm.system_one_client import GATEWAY_MAX_QUESTIONS, build_system_one_client
 from posthog.models.scoping import team_scope
 from posthog.models.user import User
+from posthog.permissions import posthog_feature_flag_enabled
 
 from products.context_layer.backend.facade.api import is_context_layer_enabled
 from products.tasks.backend.facade.api import is_current_task_run_actor
@@ -42,6 +43,8 @@ MAX_CONTEXT_CHARS = 8_000
 MAX_SOURCE_TEXT = 2_800
 CONFIG_VERSION = "context-selection-v18"
 SELECTION_FLAG = "phai-context-selection"
+# Turns the wiki source off on its own, so selection can drop it where the context layer stays on.
+WIKI_SOURCE_FLAG = "phai-context-selection-wiki"
 DEFAULT_DECISION_MODEL = settings.HOGQL_PROMPT_JEV_MODEL
 # The Slack app renders the thread in a tagged block before the request and puts the closing tag on a line of its
 # own. Participants' text inside the block is indented or ends in ":", and the request comes after the block, so the
@@ -419,9 +422,14 @@ class ContextSelector:
 
     def wiki_enabled(self) -> bool:
         # Without this, every organization outside the rollout would spend a request on a refused search.
-        return is_context_layer_enabled(
-            organization_id=str(self.run.team.organization_id), distinct_id=str(self.actor.distinct_id)
-        )
+        organization_id, distinct_id = str(self.run.team.organization_id), str(self.actor.distinct_id)
+        if not is_context_layer_enabled(organization_id=organization_id, distinct_id=distinct_id):
+            return False
+        try:
+            return posthog_feature_flag_enabled(WIKI_SOURCE_FLAG, distinct_id, organization_id=organization_id)
+        except Exception:
+            logger.warning("context_selection_wiki_flag_unavailable", exc_info=True)
+            return False
 
     def decision_client(self, deadline: float, step: Literal["gate", "rerank"]) -> "SystemOneClient":
         remaining = time_remaining(deadline)
