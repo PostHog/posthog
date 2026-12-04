@@ -111,6 +111,7 @@ import {
 import {
     SlackRecipientMode,
     TEMPLATE_ID_BY_MODE,
+    droppedSlackSettings,
     savesOutput,
     switchSlackStep,
 } from './hogflows/steps/slackRecipientMode'
@@ -5814,7 +5815,21 @@ export const workflowLogic = kea<workflowLogicType>([
             if (!values.hogFunctionTemplatesById[TEMPLATE_ID_BY_MODE[mode]]) {
                 return
             }
-            actions.setWorkflowAction(actionId, switchSlackStep(step, mode))
+            const switchStep = (): void => actions.setWorkflowAction(actionId, switchSlackStep(step, mode))
+            const dropped = droppedSlackSettings(
+                step,
+                values.hogFunctionTemplatesById[step.config.template_id]?.inputs_schema ?? []
+            )
+            if (dropped.length === 0) {
+                switchStep()
+                return
+            }
+            LemonDialog.open({
+                title: mode === 'team_member' ? 'Switch to a team member?' : 'Switch to a channel?',
+                description: `Switching removes ${dropped.join(', ')} from this step. The workspace and message stay.`,
+                primaryButton: { children: 'Switch', onClick: switchStep },
+                secondaryButton: { children: 'Cancel' },
+            })
         },
         setWorkflowAction: async ({ actionId, action }) => {
             if (values.isViewOnly) {

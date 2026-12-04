@@ -1,4 +1,6 @@
-import { CyclotronJobInputType } from '~/types'
+import { objectsEqual } from 'lib/utils/objects'
+
+import { CyclotronJobInputSchemaType, CyclotronJobInputType } from '~/types'
 
 export const SLACK_CHANNEL_TEMPLATE_ID = 'template-slack'
 export const SLACK_TEAM_MEMBER_TEMPLATE_ID = 'template-posthog-slack-dm-team-member'
@@ -47,6 +49,19 @@ export function switchSlackStep<T extends SlackStep>(step: T, mode: SlackRecipie
             inputs: { ...kept, ...(mode === 'channel' && kept.text ? { blocks: { value: [] } } : {}) },
         },
     }
+}
+
+const isSet = (value: unknown): boolean => hasValue(value) && !(Array.isArray(value) && value.length === 0)
+
+export function droppedSlackSettings(step: SlackStep, inputsSchema: CyclotronJobInputSchemaType[]): string[] {
+    const inputs = step.config.inputs ?? {}
+    return inputsSchema
+        .filter(({ key }) => !SHARED_INPUT_KEYS.includes(key))
+        .filter(({ key, default: defaultValue }) => {
+            const value = inputs[key]?.value
+            return isSet(value) && !objectsEqual(value, defaultValue)
+        })
+        .map(({ key, label }) => label || key)
 }
 
 export function savesOutput(outputVariable: unknown): boolean {

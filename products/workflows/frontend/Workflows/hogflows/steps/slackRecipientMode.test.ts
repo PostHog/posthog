@@ -1,4 +1,4 @@
-import { savesOutput, switchSlackStep } from './slackRecipientMode'
+import { droppedSlackSettings, savesOutput, switchSlackStep } from './slackRecipientMode'
 
 const channelStep = {
     id: 'slack_1',
@@ -82,6 +82,83 @@ describe('switchSlackStep', () => {
         }
 
         expect(switchSlackStep(mappedStep, 'team_member').config).not.toHaveProperty('mappings')
+    })
+})
+
+const CHANNEL_SCHEMA = [
+    { key: 'slack_workspace', type: 'integration', label: 'Slack workspace' },
+    { key: 'channel', type: 'integration_field', label: 'Channel to post to' },
+    { key: 'icon_emoji', type: 'string', label: 'Emoji icon', default: ':hedgehog:' },
+    { key: 'blocks', type: 'json', label: 'Blocks', default: [{ type: 'section', text: { text: 'Hi' } }] },
+    { key: 'text', type: 'string', label: 'Plain text message', default: 'Hi' },
+    { key: 'thread_ts', type: 'string', label: 'Reply in thread' },
+] as const
+
+const TEAM_MEMBER_SCHEMA = [
+    { key: 'slack_workspace', type: 'integration', label: 'Slack workspace' },
+    { key: 'recipient', type: 'string', label: 'Team member' },
+    { key: 'text', type: 'string', label: 'Message' },
+] as const
+
+const stepWith = (templateId: string, inputs: Record<string, unknown>): Parameters<typeof switchSlackStep>[0] => ({
+    config: {
+        template_id: templateId,
+        inputs: Object.fromEntries(Object.entries(inputs).map(([key, value]) => [key, { value }])),
+    },
+})
+
+describe('droppedSlackSettings', () => {
+    it('names the channel a switch to a team member would drop', () => {
+        const step = stepWith('template-slack', {
+            slack_workspace: 7,
+            channel: 'C123',
+            icon_emoji: ':hedgehog:',
+            blocks: [{ type: 'section', text: { text: 'Hi' } }],
+            text: 'Ticket needs you',
+        })
+
+        expect(droppedSlackSettings(step, [...CHANNEL_SCHEMA])).toEqual(['Channel to post to'])
+    })
+
+    it('names every edited channel setting, in the order the step shows them', () => {
+        const step = stepWith('template-slack', {
+            slack_workspace: 7,
+            channel: 'C123',
+            icon_emoji: ':rocket:',
+            blocks: [{ type: 'section', text: { text: 'Edited' } }],
+            thread_ts: '{variables.slack_ts}',
+        })
+
+        expect(droppedSlackSettings(step, [...CHANNEL_SCHEMA])).toEqual([
+            'Channel to post to',
+            'Emoji icon',
+            'Blocks',
+            'Reply in thread',
+        ])
+    })
+
+    it.each([
+        ['a fresh channel step', { slack_workspace: 7, icon_emoji: ':hedgehog:', text: 'Hi' }],
+        ['a blank channel and thread', { channel: '  ', thread_ts: '' }],
+        ['a plain-text step with no blocks', { channel: null, blocks: [] }],
+    ])('names nothing for %s', (_, inputs) => {
+        expect(droppedSlackSettings(stepWith('template-slack', inputs), [...CHANNEL_SCHEMA])).toEqual([])
+    })
+
+    it('names the recipient a switch to a channel would drop, but not the message it keeps', () => {
+        const step = stepWith('template-posthog-slack-dm-team-member', {
+            slack_workspace: 7,
+            recipient: 'ada@example.com',
+            text: 'Edited',
+        })
+
+        expect(droppedSlackSettings(step, [...TEAM_MEMBER_SCHEMA])).toEqual(['Team member'])
+    })
+
+    it('names nothing for a team member step without a recipient', () => {
+        const step = stepWith('template-posthog-slack-dm-team-member', { slack_workspace: 7, recipient: '' })
+
+        expect(droppedSlackSettings(step, [...TEAM_MEMBER_SCHEMA])).toEqual([])
     })
 })
 
