@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from difflib import SequenceMatcher
@@ -77,6 +78,7 @@ GENERIC_WORDS = frozenset(
     }
 )
 WORD = re.compile(r"[a-z0-9]+")
+UNICODE_WORD = re.compile(r"[^\W_]+")
 # Words almost every ad and search contain, so sharing one says nothing about whether a search fits the ads.
 STOP_WORDS = frozenset(
     {
@@ -429,6 +431,13 @@ def _word_stems(text: str) -> frozenset[str]:
         for word in WORD.findall(text.lower())
         if _is_meaningful(word) and word not in STOP_WORDS and _is_meaningful(stem := _singular(word))
     )
+
+
+def _close_variant_key(text: str) -> frozenset[str]:
+    # Short words such as "to" or "from" stay, because swapping one can change the intent of a search, and which
+    # ones are safe to drop depends on the language.
+    folded = "".join(char for char in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(char))
+    return frozenset(_singular(word) for word in UNICODE_WORD.findall(folded))
 
 
 def _is_keyword(status: str) -> bool:
@@ -1497,11 +1506,12 @@ class _Recommender:
         for search in converting:
             variants_by_stems[search.stems].append(search)
         converting_stems: set[str] = set().union(*variants_by_stems)
+        keyword_variants = {_close_variant_key(keyword) for keyword in self.keywords}
         recommendations = []
         for query in self.organic.values():
             if (
                 query.query in self.terms
-                or query.query in self.keywords
+                or _close_variant_key(query.query) in keyword_variants
                 or query.position <= 10
                 or query.impressions < threshold
             ):
