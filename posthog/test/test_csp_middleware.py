@@ -444,7 +444,7 @@ class TestCSPMiddleware(APIBaseTest):
         assert report_version == ["4"]
         # The app cannot start without its bundle host.
         assert overrides["JS_URL"] in script_src
-        assert "https://internal-cf.posthog.com/array/sTMFPsFhdP1Ssg/config.js" in script_src
+        assert "https://internal-j.posthog.com/array/sTMFPsFhdP1Ssg/config.js" in script_src
         assert f"https://live.{region}.posthog.com" in connect_src
         assert f"https://webhooks.{region}.posthog.com" in connect_src
         assert f"https://{region}.i.posthog.com/decide/" in connect_src
@@ -456,8 +456,8 @@ class TestCSPMiddleware(APIBaseTest):
         assert not any(other_region in (urlsplit(source).hostname or "").split(".") for source in connect_src)
         # The app loads its stylesheets and fonts from the bundle host, and the toolbar loads its own from
         # /static/. Without either source the page renders unstyled, and the user sees no error.
-        assert {overrides["JS_URL"], "https://internal-cf.posthog.com/static/"} <= set(style_src)
-        assert {overrides["JS_URL"], "https://internal-cf.posthog.com/static/"} <= set(font_src)
+        assert {overrides["JS_URL"], "https://internal-j.posthog.com/static/"} <= set(style_src)
+        assert {overrides["JS_URL"], "https://internal-j.posthog.com/static/"} <= set(font_src)
         # The swap must remove the wildcard alone. Inline styles, data: fonts and Google Fonts still load.
         assert {"'self'", "'unsafe-inline'", "https://fonts.googleapis.com"} <= set(style_src)
         assert {"'self'", "data:", "https://fonts.gstatic.com"} <= set(font_src)
@@ -519,7 +519,7 @@ class TestCSPMiddleware(APIBaseTest):
         # `https:` admits every host and the wildcard every PostHog host, so with either one a miss never reports.
         assert not {"https:", "https://*.posthog.com"} & img_src
         # Without these, every page load reports its own bundle or the toolbar, and a real miss is lost.
-        assert {_US_BUNDLE, "https://internal-cf.posthog.com/static/"} <= img_src
+        assert {_US_BUNDLE, "https://internal-j.posthog.com/static/"} <= img_src
         # The swap must remove those two sources alone, or every image the others admit reports as a miss.
         assert {"'self'", "data:", "blob:", "https://posthog.com", "https://www.gravatar.com"} <= img_src
 
