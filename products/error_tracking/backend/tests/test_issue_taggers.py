@@ -1,5 +1,6 @@
 import uuid
 import threading
+import dataclasses
 from collections.abc import Callable, Sequence
 from typing import ClassVar, cast
 
@@ -147,16 +148,21 @@ class TestJevTagger(SimpleTestCase):
         )
         assert list(answers) == ["blocks_checkout"]
 
+    def test_does_not_apply_and_reads_no_database_with_the_jev_flag_off(self) -> None:
+        with patch.object(team_flags, "feature_enabled_or_false", new=_flags_on(ISSUE_TAGS_FLAG)):
+            assert not JevTagger().applies(team_id=1)
+
     def _context(self) -> TagContext:
         return TagContext(issue=ErrorTrackingIssue(team_id=1), event_properties=EVENT_PROPERTIES)
 
 
+@patch.object(registry, "ISSUE_TAG_DEFINITIONS", (BLOCKS_CHECKOUT,))
 @patch.object(team_flags, "feature_enabled_or_false", new=_flags_on(ISSUE_TAGS_FLAG, JEV_ISSUE_TAGS_FLAG))
 class TestRunIssueTaggers(BaseTest):
-    def test_stores_the_jev_answer_to_cause_in_trace(self) -> None:
+    def test_stores_the_jev_answer_to_a_tag(self) -> None:
         issue = ErrorTrackingIssue.objects.create(team=self.team)
 
-        with patch(DECIDE, return_value=_decision({"cause_in_trace": NoulAnswer(probability=0.9)})) as decide:
+        with patch(DECIDE, return_value=_decision({"blocks_checkout": NoulAnswer(probability=0.9)})) as decide:
             result = run_issue_taggers(self.team.id, issue.id, lambda team: EVENT_PROPERTIES)
 
         assert result == (TaggerRun(source=Source.JEV),)
@@ -165,7 +171,7 @@ class TestRunIssueTaggers(BaseTest):
         )
         tag = ErrorTrackingIssueTag.objects.for_team(self.team.id).get(issue=issue)
         assert (tag.key, tag.value, tag.probability, tag.source, tag.model) == (
-            "cause_in_trace",
+            "blocks_checkout",
             True,
             0.9,
             Source.JEV,
@@ -205,22 +211,12 @@ class TestRunIssueTaggers(BaseTest):
     def test_a_failing_tagger_does_not_stop_the_next_one(self) -> None:
         issue = ErrorTrackingIssue.objects.create(team=self.team)
         error = RuntimeError("tagger bug")
-        definition = IssueTagDefinition(
-            key="cause_in_trace",
-            label="Cause in trace",
-            description="The stack trace shows where in your code the error starts.",
-            question_version=1,
-            enabled_flag=ISSUE_TAGS_FLAG,
-            taggers=(
-                _NewTaggerConfig(),
-                JevTaggerConfig(instructions="Is the cause in the trace?", yes_at=0.7, no_at=0.3),
-            ),
-        )
+        definition = dataclasses.replace(BLOCKS_CHECKOUT, taggers=(_NewTaggerConfig(), *BLOCKS_CHECKOUT.taggers))
 
         with (
             patch.object(registry, "ISSUE_TAG_DEFINITIONS", (definition,)),
             patch.object(runner, "TAGGERS", (_FailingTagger(error), JevTagger())),
-            patch(DECIDE, return_value=_decision({"cause_in_trace": NoulAnswer(probability=0.9)})),
+            patch(DECIDE, return_value=_decision({"blocks_checkout": NoulAnswer(probability=0.9)})),
         ):
             result = run_issue_taggers(self.team.id, issue.id, lambda team: EVENT_PROPERTIES)
 
@@ -235,7 +231,7 @@ class TestRunIssueTaggers(BaseTest):
 
         def merge_then_answer(_: object) -> DecisionResult:
             ErrorTrackingIssue.objects.filter(id=issue.id).delete()
-            return _decision({"cause_in_trace": NoulAnswer(probability=0.9)})
+            return _decision({"blocks_checkout": NoulAnswer(probability=0.9)})
 
         with patch(DECIDE, side_effect=merge_then_answer):
             result = run_issue_taggers(self.team.id, issue.id, lambda team: EVENT_PROPERTIES)
@@ -243,6 +239,7 @@ class TestRunIssueTaggers(BaseTest):
         assert result == IssueTaggingSkipReason.ISSUE_MISSING
 
 
+@patch.object(registry, "ISSUE_TAG_DEFINITIONS", (BLOCKS_CHECKOUT,))
 @patch.object(team_flags, "feature_enabled_or_false", new=lambda *args, **kwargs: True)
 class TestTagIssueCreatedActivity(BaseTest):
     @parameterized.expand(
