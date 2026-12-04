@@ -3,6 +3,7 @@ from django.utils import timezone
 from temporalio import activity
 
 from posthog.sync import database_sync_to_async
+from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.temporal.common.scoped import scoped_temporal
 from posthog.temporal.common.utils import close_db_connections
 
@@ -35,7 +36,8 @@ async def tick_team_flag_windows_activity(inputs: TickTeamFlagWindowsInputs) -> 
 @close_db_connections
 async def score_team_flag_windows_activity(inputs: TickTeamFlagWindowsInputs) -> int:
     """Returns the number of windows that the score read."""
-    score = await database_sync_to_async(score_team, thread_sensitive=False)(inputs.team_id, timezone.now())
+    async with Heartbeater():
+        score = await database_sync_to_async(score_team, thread_sensitive=False)(inputs.team_id, timezone.now())
     activity.logger.info(
         "Scored the flag windows of team %s: %d scored, %d suspicious, %d closed, %d failed",
         inputs.team_id,
