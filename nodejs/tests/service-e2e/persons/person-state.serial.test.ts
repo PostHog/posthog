@@ -13,24 +13,25 @@ import {
 import { INGESTION_WARNINGS_OUTPUT, IngestionWarningsOutput } from '~/common/outputs'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { SingleIngestionOutput } from '~/common/outputs/single-ingestion-output'
+import { PersonHogPersonWriteRepository } from '~/common/personhog/personhog-person-write-repository'
+import { PersonIdentity } from '~/common/personhog/persons'
 import { fetchDistinctIdValues } from '~/common/persons/repositories/test-helpers'
 import { PostgresUse } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
 import { UUIDT } from '~/common/utils/utils'
-import { PersonContext } from '~/ingestion/common/persons/person-context'
-import { PersonEventProcessor } from '~/ingestion/common/persons/person-event-processor'
+import { personIntent } from '~/ingestion/common/persons/person-intent'
 import { PersonMergeService } from '~/ingestion/common/persons/person-merge-service'
 import {
     PersonMergeCallFailedError,
     PersonMergeLimitExceededError,
     PersonMergeResult,
 } from '~/ingestion/common/persons/person-merge-types'
-import { PersonPropertyService } from '~/ingestion/common/persons/person-property-service'
-import { EventOps } from '~/ingestion/common/persons/person-update'
+import { PersonSession } from '~/ingestion/common/persons/person-session'
+import { EventOps, extractEventOps } from '~/ingestion/common/persons/person-update'
 import { uuidFromDistinctId } from '~/ingestion/common/persons/person-uuid'
-import { PersonhogPersonsStore } from '~/ingestion/common/persons/personhog-persons-store'
-import { BatchBoundPersonsStore } from '~/ingestion/common/persons/persons-store-for-batch'
-import { PipelineResultType, isOkResult } from '~/ingestion/framework/results'
+import { EventPipelineRunnerOptions } from '~/ingestion/common/steps/event-processing/event-pipeline-options'
+import { createProcessPersonsStep } from '~/ingestion/common/steps/event-processing/process-persons-step'
+import { PipelineResult, PipelineResultType, isOkResult, ok } from '~/ingestion/framework/results'
 import { PluginEvent, Properties } from '~/plugin-scaffold'
 import { ClickHousePerson, ClickHousePersonDistinctId2, InternalPerson, Team } from '~/types'
 
@@ -44,9 +45,20 @@ import { createOrganization, createTeam, fetchPostgresPersons, getTeam, insertRo
 jest.setTimeout(300_000)
 
 interface ContextOptions {
-    store?: PersonhogPersonsStore
+    store?: PersonSession
     team?: Team
-    updateIsIdentified?: boolean
+}
+
+const STEP_OPTIONS: EventPipelineRunnerOptions = {
+    SKIP_UPDATE_EVENT_AND_PROPERTIES_STEP: false,
+    PERSON_MERGE_FOLD_ENABLED: false,
+    PERSON_MERGE_FOLD_TEAM_ALLOWLIST: '',
+    PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS: false,
+    PERSON_MERGE_RESEND_WAIT_MS: 0,
+    PERSON_PROPERTIES_UPDATE_ALL: false,
+    FLAG_CALLED_PERSONLESS_DEFAULT_TEAMS: '',
+    FLAG_CALLED_PERSONLESS_EXCLUDED_TEAMS: '',
+    EXPERIMENT_EXPOSURE_DUPLICATION_TEAMS: '',
 }
 
 describe('PersonState.processEvent()', () => {
@@ -115,39 +127,89 @@ describe('PersonState.processEvent()', () => {
         await infra?.close()
     })
 
-    function personContext(event: Partial<PluginEvent>, options: ContextOptions = {}): PersonContext {
-        const team = options.team ?? mainTeam
-        const context = new PersonContext(
-            // The event uuid derives the merge op id, so every event carries one.
-            { team_id: team.id, properties: {}, uuid: new UUIDT().toString(), ...event } as PluginEvent,
-            team,
-            event.distinct_id!,
-            timestamp,
-            outputs,
-            new BatchBoundPersonsStore(options.store ?? stores.openStore(), 0),
-            false,
-            false
-        )
-        context.updateIsIdentified = options.updateIsIdentified ?? false
-        return context
+    function fullEvent(event: Partial<PluginEvent>, team: Team): PluginEvent {
+        // The event uuid derives the merge op id, so every event carries one.
+        return { team_id: team.id, properties: {}, uuid: new UUIDT().toString(), ...event } as PluginEvent
     }
 
-    const personPropertyService = (event: Partial<PluginEvent>, options?: ContextOptions): PersonPropertyService =>
-        new PersonPropertyService(personContext(event, options))
-
-    const personMergeService = (event: Partial<PluginEvent>, options?: ContextOptions): PersonMergeService =>
-        new PersonMergeService(personContext(event, options))
-
-    function personProcessor(
+    async function processEvent(
         event: Partial<PluginEvent>,
-        options: ContextOptions & { mergeService?: PersonMergeService } = {}
-    ): PersonEventProcessor {
-        const context = personContext(event, options)
-        return new PersonEventProcessor(
-            context,
-            new PersonPropertyService(context),
-            options.mergeService ?? new PersonMergeService(context)
+        options: ContextOptions = {}
+    ): Promise<PipelineResult<InternalPerson>> {
+        const team = options.team ?? mainTeam
+        const store = options.store ?? stores.openStore()
+        const result = await createProcessPersonsStep(
+            STEP_OPTIONS,
+            outputs
+        )({
+            normalizedEvent: fullEvent(event, team),
+            team,
+            timestamp,
+            personsStoreForBatch: store.forBatch(0),
+            mergeFold: { type: 'immediate' },
+        })
+        return isOkResult(result) ? ok(result.value.person as InternalPerson, result.sideEffects) : result
+    }
+
+    const personProcessor = (event: Partial<PluginEvent>, options: ContextOptions = {}) => ({
+        processEvent: () => processEvent(event, options),
+    })
+
+    async function applyEvent(event: Partial<PluginEvent>, options: ContextOptions = {}): Promise<InternalPerson> {
+        const result = await processEvent(event, options)
+        if (!isOkResult(result)) {
+            throw new Error(`expected the event to be processed, got ${result.type}`)
+        }
+        return result.value
+    }
+
+    const personPropertyService = (event: Partial<PluginEvent>, options: ContextOptions = {}) => ({
+        updateProperties: () => applyEvent(event, options),
+        handleUpdate: () => applyEvent(event, options),
+    })
+
+    /** The next identity resolve answers no person, as it does when another writer creates the person right after it. */
+    function missNextResolve(): void {
+        const real = PersonHogPersonWriteRepository.prototype.resolvePersonsByDistinctIds
+        jest.spyOn(PersonHogPersonWriteRepository.prototype, 'resolvePersonsByDistinctIds').mockImplementationOnce(
+            async function (this: PersonHogPersonWriteRepository, keys, callerTag) {
+                const answers = await real.call(this, keys, callerTag)
+                return answers.map((answer) => ({ ...answer, person: null }))
+            }
         )
+    }
+
+    function personMergeService(event: Partial<PluginEvent>, options: ContextOptions = {}): PersonMergeService {
+        const team = options.team ?? mainTeam
+        const store = options.store ?? stores.openStore()
+        const full = fullEvent(event, team)
+        return new PersonMergeService({
+            event: full,
+            team,
+            distinctId: String(full.distinct_id),
+            timestamp,
+            outputs,
+            batch: store.forBatch(0),
+            ops: extractEventOps(full),
+            identityEmitsMergeWarnings: false,
+            mergeResendWaitMs: 0,
+        })
+    }
+
+    async function identify(
+        event: Partial<PluginEvent>,
+        options: ContextOptions = {}
+    ): Promise<{ result: PersonMergeResult | null; identified: boolean }> {
+        const team = options.team ?? mainTeam
+        const intent = personIntent(fullEvent(event, team), timestamp, {
+            updateAllProperties: false,
+            lastSeenEnabled: false,
+        })
+        if (intent.kind !== 'merge') {
+            return { result: null, identified: false }
+        }
+        const result = await personMergeService(event, options).merge(intent.sourceDistinctId)
+        return { result, identified: true }
     }
 
     const seed = (
@@ -155,7 +217,10 @@ describe('PersonState.processEvent()', () => {
         options: Omit<SeedPersonOptions, 'teamId' | 'distinctId'> = {}
     ): Promise<InternalPerson> => stores.seedPerson({ teamId, distinctId, createdAt: timestamp, ...options })
 
-    function mergedPerson(result: PersonMergeResult): InternalPerson | undefined {
+    function mergedPerson(result: PersonMergeResult | null): PersonIdentity | undefined {
+        if (result === null) {
+            return undefined
+        }
         if (!result.success) {
             throw new Error(`Expected a successful merge result, got ${result.error}`)
         }
@@ -165,13 +230,12 @@ describe('PersonState.processEvent()', () => {
     async function handleIdentifyOrAlias(
         event: Partial<PluginEvent>,
         options: ContextOptions = {}
-    ): Promise<{ person: InternalPerson | undefined; mergeService: PersonMergeService }> {
+    ): Promise<{ person: InternalPerson | undefined; identified: boolean }> {
         const store = options.store ?? stores.openStore()
-        const mergeService = personMergeService(event, { ...options, store })
-        const result = await mergeService.handleIdentifyOrAlias()
-        const person = mergedPerson(result)
+        const { result, identified } = await identify(event, { ...options, store })
+        const person = mergedPerson(result) as InternalPerson | undefined
         await store.flush()
-        return { person, mergeService }
+        return { person, identified }
     }
 
     async function merge(
@@ -180,11 +244,21 @@ describe('PersonState.processEvent()', () => {
         options: ContextOptions = {}
     ): Promise<{ result: PersonMergeResult; mergeService: PersonMergeService }> {
         const store = options.store ?? stores.openStore()
-        const mergeService = personMergeService({}, { ...options, store })
-        const result = await mergeService.merge(sourceDistinctId, targetDistinctId, teamId, timestamp)
+        const mergeService = personMergeService(
+            { event: '$identify', distinct_id: targetDistinctId },
+            { ...options, store }
+        )
+        const result = await mergeService.merge(sourceDistinctId)
         await store.flush()
         return { result, mergeService }
     }
+
+    const applyOps = (store: PersonSession, distinctId: string, eventOps: EventOps): Promise<InternalPerson> =>
+        store.forBatch(0).apply(teamId, distinctId, eventOps, {
+            properties: {},
+            createdAtMs: timestamp.toMillis(),
+            isIdentified: false,
+        })
 
     const setOps = (set: Properties, unset: string[] = []): EventOps => ({
         set,
@@ -197,7 +271,7 @@ describe('PersonState.processEvent()', () => {
 
     /** The person PersonHog resolves the distinct id to now, read by a store with nothing cached. */
     const personInPersonhog = (distinctId: string): Promise<InternalPerson | null> =>
-        stores.openStore().fetchForUpdate(teamId, distinctId, 0)
+        stores.readPerson(teamId, distinctId)
 
     /** Waits for the PersonHog writer to bring the team's live persons in Postgres to exactly the expected set. */
     const waitForPersons = (...expected: Partial<Record<keyof InternalPerson, unknown>>[]): Promise<InternalPerson[]> =>
@@ -317,8 +391,6 @@ describe('PersonState.processEvent()', () => {
         it('creates person if they are new', async () => {
             const event_uuid = new UUIDT().toString()
             const store = stores.openStore()
-            const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
-            const applyEventOps = jest.spyOn(store, 'applyEventOps')
             const person = await personPropertyService(
                 {
                     event: '$pageview',
@@ -339,9 +411,6 @@ describe('PersonState.processEvent()', () => {
                 })
             )
 
-            expect(fetchForUpdate).toHaveBeenCalledTimes(1)
-            expect(applyEventOps).not.toHaveBeenCalled()
-
             const { uuid, properties, is_identified, created_at } = person
             await waitForPersons({ uuid, properties, is_identified, created_at })
             await waitForDistinctIds(newUserUuid, [newUserDistinctId])
@@ -351,8 +420,7 @@ describe('PersonState.processEvent()', () => {
             await seed(newUserDistinctId)
 
             const store = stores.openStore()
-            // The lookup misses, as it does when another writer creates the person right after it.
-            jest.spyOn(store, 'fetchForUpdate').mockResolvedValueOnce(null)
+            missNextResolve()
 
             const person = await personPropertyService(
                 { event: '$pageview', distinct_id: newUserDistinctId },
@@ -379,7 +447,7 @@ describe('PersonState.processEvent()', () => {
             await seed(newUserDistinctId, { properties: { b: 3, c: 4 } })
 
             const store = stores.openStore()
-            jest.spyOn(store, 'fetchForUpdate').mockResolvedValueOnce(null)
+            missNextResolve()
 
             const person = await personPropertyService(
                 {
@@ -413,8 +481,6 @@ describe('PersonState.processEvent()', () => {
 
         it('creates person with properties', async () => {
             const store = stores.openStore()
-            const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
-            const applyEventOps = jest.spyOn(store, 'applyEventOps')
             const person = await personPropertyService(
                 {
                     event: '$pageview',
@@ -435,9 +501,6 @@ describe('PersonState.processEvent()', () => {
                 is_identified: false,
             })
 
-            expect(fetchForUpdate).toHaveBeenCalledTimes(1)
-            expect(applyEventOps).not.toHaveBeenCalled()
-
             const { uuid, properties, is_identified, created_at } = person
             await waitForPersons({ uuid, properties, is_identified, created_at })
             await waitForDistinctIds(newUserUuid, [newUserDistinctId])
@@ -449,7 +512,6 @@ describe('PersonState.processEvent()', () => {
             await seed(newUserDistinctId, { properties: { b: 3, c: 4, toString: {} } })
 
             const store = stores.openStore()
-            const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
             const person = await personPropertyService(
                 {
                     event: '$pageview',
@@ -470,8 +532,6 @@ describe('PersonState.processEvent()', () => {
                 is_identified: false,
             })
 
-            expect(fetchForUpdate).toHaveBeenCalledTimes(1)
-
             await waitForPersons({
                 uuid: newUserUuid,
                 created_at: timestamp,
@@ -485,7 +545,6 @@ describe('PersonState.processEvent()', () => {
             await seed(newUserDistinctId, { properties: originalPersonProperties })
 
             const store = stores.openStore()
-            const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
             const person = await personPropertyService(
                 {
                     event: event,
@@ -507,8 +566,6 @@ describe('PersonState.processEvent()', () => {
                 is_identified: false,
             })
 
-            expect(fetchForUpdate).toHaveBeenCalledTimes(1)
-
             expect((await personInPersonhog(newUserDistinctId))?.properties).toEqual(originalPersonProperties)
             await waitForPersons({ uuid: newUserUuid, properties: originalPersonProperties, is_identified: false })
         })
@@ -517,7 +574,6 @@ describe('PersonState.processEvent()', () => {
             await seed(newUserDistinctId, { properties: { $current_url: 123 } })
 
             const store = stores.openStore()
-            const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
             const person = await personPropertyService(
                 {
                     event: '$pageview',
@@ -540,8 +596,6 @@ describe('PersonState.processEvent()', () => {
                 })
             )
 
-            expect(fetchForUpdate).toHaveBeenCalledTimes(1)
-
             expect((await personInPersonhog(newUserDistinctId))?.properties).toEqual({ $current_url: 123 })
             await waitForPersons({
                 uuid: newUserUuid,
@@ -555,7 +609,6 @@ describe('PersonState.processEvent()', () => {
             await seed(newUserDistinctId, { properties: { name: 'John' } })
 
             const store = stores.openStore()
-            const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
             const person = await personPropertyService(
                 {
                     event: '$pageview',
@@ -578,8 +631,6 @@ describe('PersonState.processEvent()', () => {
                 })
             )
 
-            expect(fetchForUpdate).toHaveBeenCalledTimes(1)
-
             await waitForPersons({
                 uuid: newUserUuid,
                 created_at: timestamp,
@@ -592,7 +643,6 @@ describe('PersonState.processEvent()', () => {
             await seed(newUserDistinctId)
 
             const store = stores.openStore()
-            const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
             const person = await personPropertyService(
                 {
                     event: '$pageview',
@@ -614,8 +664,6 @@ describe('PersonState.processEvent()', () => {
                     is_identified: false,
                 })
             )
-
-            expect(fetchForUpdate).toHaveBeenCalledTimes(1)
 
             // The key was undefined before, so it is written although its kind is filtered.
             await waitForPersons({
@@ -630,7 +678,6 @@ describe('PersonState.processEvent()', () => {
             await seed(newUserDistinctId, { properties: { $initial_current_url: 123 } })
 
             const store = stores.openStore()
-            const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
             const person = await personPropertyService(
                 {
                     event: '$pageview',
@@ -653,8 +700,6 @@ describe('PersonState.processEvent()', () => {
                 })
             )
 
-            expect(fetchForUpdate).toHaveBeenCalledTimes(1)
-
             await waitForPersons({
                 uuid: newUserUuid,
                 created_at: timestamp,
@@ -663,58 +708,11 @@ describe('PersonState.processEvent()', () => {
             })
         })
 
-        it('updating with cached person data shortcuts to update directly', async () => {
-            const personInitial = await seed(newUserDistinctId, { properties: { b: 3, c: 4 } })
-            const event = {
-                event: '$pageview',
-                distinct_id: newUserDistinctId,
-                properties: {
-                    $set_once: { c: 3, e: 4 },
-                    $set: { b: 4 },
-                },
-            }
-
-            const mergeService = personMergeService(event)
-            jest.spyOn(mergeService, 'handleIdentifyOrAlias').mockResolvedValue({
-                success: true,
-                person: personInitial,
-                warningAck: Promise.resolve(),
-            })
-
-            const store = stores.openStore()
-            const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
-            const result = await personProcessor(event, { store, mergeService }).processEvent()
-            await store.flush()
-
-            expect(result.type).toBe(PipelineResultType.OK)
-            if (isOkResult(result)) {
-                expect(result.value).toEqual(
-                    expect.objectContaining({
-                        id: expect.any(String),
-                        uuid: newUserUuid,
-                        properties: { b: 4, c: 4, e: 4 },
-                        created_at: timestamp,
-                        is_identified: false,
-                    })
-                )
-            }
-
-            expect(fetchForUpdate).not.toHaveBeenCalled()
-
-            await waitForPersons({
-                uuid: newUserUuid,
-                created_at: timestamp,
-                is_identified: false,
-                properties: { b: 4, c: 4, e: 4 },
-            })
-        })
-
         it('does not update person if not needed', async () => {
             await seed(newUserDistinctId, { properties: { b: 3, c: 4 } })
             const versionBefore = (await personInPersonhog(newUserDistinctId))!.version
 
             const store = stores.openStore()
-            const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
             const person = await personPropertyService(
                 {
                     event: '$pageview',
@@ -738,8 +736,6 @@ describe('PersonState.processEvent()', () => {
                 })
             )
 
-            expect(fetchForUpdate).toHaveBeenCalledTimes(1)
-
             const after = await personInPersonhog(newUserDistinctId)
             expect(after?.properties).toEqual({ b: 3, c: 4 })
             expect(after?.version).toBe(versionBefore)
@@ -751,11 +747,10 @@ describe('PersonState.processEvent()', () => {
             await seed(newUserDistinctId)
 
             const store = stores.openStore()
-            const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
-            const person = await personPropertyService(
-                { event: '$pageview', distinct_id: newUserDistinctId, properties: {} },
-                { store, updateIsIdentified: true }
-            ).updateProperties()
+            const person = await applyOps(store, newUserDistinctId, {
+                ...extractEventOps({ event: '$pageview', properties: {} } as PluginEvent),
+                isIdentified: true,
+            })
             await store.flush()
 
             expect(person).toEqual(
@@ -768,64 +763,7 @@ describe('PersonState.processEvent()', () => {
                 })
             )
 
-            expect(fetchForUpdate).toHaveBeenCalledTimes(1)
-
             await waitForPersons({ uuid: newUserUuid, created_at: timestamp, is_identified: true, properties: {} })
-        })
-
-        it('handles race condition when person provided has been merged', async () => {
-            // The person a merge handed back, deleted by another merge since.
-            const mergeDeletedPerson: InternalPerson = {
-                created_at: timestamp,
-                version: 0,
-                id: '0',
-                team_id: teamId,
-                properties: { a: 5, b: 7 },
-                is_user_id: 0,
-                is_identified: false,
-                uuid: uuidFromDistinctId(teamId, 'deleted-user'),
-                last_seen_at: null,
-            }
-            await seed(newUserDistinctId, {
-                properties: { a: 6, c: 8 },
-                isIdentified: true,
-                extraDistinctIds: [oldUserDistinctId],
-            })
-
-            const event = {
-                event: '$pageview',
-                distinct_id: newUserDistinctId,
-                properties: { $set: { a: 7, d: 9 } },
-            }
-            const mergeService = personMergeService(event)
-            jest.spyOn(mergeService, 'handleIdentifyOrAlias').mockResolvedValue({
-                success: true,
-                person: mergeDeletedPerson,
-                warningAck: Promise.resolve(),
-            })
-
-            const store = stores.openStore()
-            const result = await personProcessor(event, { store, mergeService }).processEvent()
-            await store.flush()
-
-            // The returned person is the one the merge handed back: the redirect happens at flush.
-            expect(result.type).toBe(PipelineResultType.OK)
-            if (isOkResult(result)) {
-                expect(result.value).toMatchObject({
-                    id: expect.any(String),
-                    uuid: mergeDeletedPerson.uuid,
-                    properties: { a: 7, b: 7, d: 9 },
-                    created_at: timestamp,
-                    is_identified: false,
-                })
-            }
-
-            await waitForPersons({
-                uuid: newUserUuid,
-                properties: { a: 7, c: 8, d: 9 },
-                created_at: timestamp,
-                is_identified: true,
-            })
         })
     })
 
@@ -878,7 +816,7 @@ describe('PersonState.processEvent()', () => {
         it(`sets the identified flag when both ids already share an unidentified person`, async () => {
             await seed(newUserDistinctId, { extraDistinctIds: [oldUserDistinctId] })
 
-            const { person, mergeService } = await handleIdentifyOrAlias({
+            const { person, identified } = await handleIdentifyOrAlias({
                 event: '$identify',
                 distinct_id: newUserDistinctId,
                 properties: {
@@ -893,7 +831,7 @@ describe('PersonState.processEvent()', () => {
                 created_at: timestamp,
                 is_identified: true,
             })
-            expect(mergeService.getUpdateIsIdentified()).toBeTruthy()
+            expect(identified).toBe(true)
 
             await waitForPersons({ uuid: newUserUuid, created_at: timestamp, is_identified: true, properties: {} })
         })
@@ -901,7 +839,7 @@ describe('PersonState.processEvent()', () => {
         it(`add distinct id and marks user is_identified when passed $anon_distinct_id person does not exists and distinct_id does`, async () => {
             await seed(newUserDistinctId)
 
-            const { person, mergeService } = await handleIdentifyOrAlias({
+            const { person, identified } = await handleIdentifyOrAlias({
                 event: '$identify',
                 distinct_id: newUserDistinctId,
                 properties: {
@@ -916,7 +854,7 @@ describe('PersonState.processEvent()', () => {
                 created_at: timestamp,
                 is_identified: true,
             })
-            expect(mergeService.getUpdateIsIdentified()).toBeTruthy()
+            expect(identified).toBe(true)
 
             await waitForPersons({ uuid: newUserUuid, created_at: timestamp, is_identified: true, properties: {} })
             await waitForDistinctIds(newUserUuid, [oldUserDistinctId, newUserDistinctId])
@@ -1006,7 +944,7 @@ describe('PersonState.processEvent()', () => {
         it(`add distinct id and marks user as is_identified when passed $anon_distinct_id person exists and distinct_id does not`, async () => {
             await seed(oldUserDistinctId)
 
-            const { person, mergeService } = await handleIdentifyOrAlias({
+            const { person, identified } = await handleIdentifyOrAlias({
                 event: '$identify',
                 distinct_id: newUserDistinctId,
                 properties: {
@@ -1021,7 +959,7 @@ describe('PersonState.processEvent()', () => {
                 created_at: timestamp,
                 is_identified: true,
             })
-            expect(mergeService.getUpdateIsIdentified()).toBeTruthy()
+            expect(identified).toBe(true)
 
             await waitForPersons({ uuid: oldUserUuid, created_at: timestamp, is_identified: true, properties: {} })
             await waitForDistinctIds(oldUserUuid, [oldUserDistinctId, newUserDistinctId])
@@ -1099,7 +1037,7 @@ describe('PersonState.processEvent()', () => {
             await seed(oldUserDistinctId, { isIdentified: true })
             await seed(newUserDistinctId, { createdAt: timestamp2 })
 
-            const { person, mergeService } = await handleIdentifyOrAlias({
+            const { person, identified } = await handleIdentifyOrAlias({
                 event: '$identify',
                 distinct_id: newUserDistinctId,
                 properties: {
@@ -1107,7 +1045,7 @@ describe('PersonState.processEvent()', () => {
                 },
             })
 
-            expect(mergeService.getUpdateIsIdentified()).toBeTruthy()
+            expect(identified).toBe(true)
             expect(person).toEqual(
                 expect.objectContaining({
                     id: expect.any(String),
@@ -1232,19 +1170,21 @@ describe('PersonState.processEvent()', () => {
 
             // Pod B holds the source's newer value, unflushed.
             const podB = stores.openStore()
-            const source = await podB.fetchForUpdate(teamId, oldUserDistinctId, 0)
-            await podB.applyEventOps(source!, setOps({ k: 'v2' }), oldUserDistinctId, 0)
+            await applyOps(podB, oldUserDistinctId, setOps({ k: 'v2' }))
 
             const podA = stores.openStore()
-            const mergeService = personMergeService(
-                {
-                    event: '$identify',
-                    distinct_id: newUserDistinctId,
-                    properties: { ...eventProperties, $anon_distinct_id: oldUserDistinctId },
-                },
-                { store: podA }
+            mergedPerson(
+                (
+                    await identify(
+                        {
+                            event: '$identify',
+                            distinct_id: newUserDistinctId,
+                            properties: { ...eventProperties, $anon_distinct_id: oldUserDistinctId },
+                        },
+                        { store: podA }
+                    )
+                ).result
             )
-            mergedPerson(await mergeService.handleIdentifyOrAlias())
 
             // Pod B's flush finds the source gone and re-targets; pod A's flush comes after.
             await podB.flush()
@@ -1265,9 +1205,8 @@ describe('PersonState.processEvent()', () => {
                 await seed(newUserDistinctId, { createdAt: timestamp2, properties: row })
 
                 const store = stores.openStore()
-                const target = await store.fetchForUpdate(teamId, newUserDistinctId, 0)
-                await store.applyEventOps(target!, setOps(set), newUserDistinctId, 0)
-                await store.applyEventOps(target!, setOps({}, ['k']), newUserDistinctId, 0)
+                await applyOps(store, newUserDistinctId, setOps(set))
+                await applyOps(store, newUserDistinctId, setOps({}, ['k']))
 
                 await handleIdentifyOrAlias(
                     {
@@ -1289,9 +1228,8 @@ describe('PersonState.processEvent()', () => {
 
             // A $set on the source, buffered in the store; PersonHog does not have it yet.
             const store = stores.openStore()
-            const source = await store.fetchForUpdate(teamId, oldUserDistinctId, 0)
             // `b` collides with the target's key: applied to the source before the merge, the target's value wins.
-            await store.applyEventOps(source!, setOps({ pending: 'yes', b: 'from-source' }), oldUserDistinctId, 0)
+            await applyOps(store, oldUserDistinctId, setOps({ pending: 'yes', b: 'from-source' }))
             expect((await personInPersonhog(oldUserDistinctId))?.properties).toEqual({ a: 1 })
 
             await handleIdentifyOrAlias(
@@ -1315,15 +1253,15 @@ describe('PersonState.processEvent()', () => {
 
             // oldest-anon into old-user, then old-user into new-user before anything flushes.
             const store = stores.openStore()
-            const first = await personMergeService(
+            const { result: first } = await identify(
                 {
                     event: '$identify',
                     distinct_id: oldUserDistinctId,
                     properties: { $anon_distinct_id: 'oldest-anon' },
                 },
                 { store }
-            ).handleIdentifyOrAlias()
-            expect(first.success).toBe(true)
+            )
+            expect(first?.success).toBe(true)
             await handleIdentifyOrAlias(
                 {
                     event: '$merge_dangerously',
@@ -1338,23 +1276,6 @@ describe('PersonState.processEvent()', () => {
     })
 
     describe('on $create_alias events', () => {
-        it.each([
-            ['$identify', { $anon_distinct_id: oldUserDistinctId }],
-            ['$create_alias', { alias: oldUserDistinctId }],
-            ['$merge_dangerously', { alias: oldUserDistinctId }],
-        ])('calls merge on %s as expected', async (event, properties) => {
-            const state = personMergeService({ event, distinct_id: newUserDistinctId, properties })
-            const mergeSpy = jest.spyOn(state, 'merge').mockResolvedValue({
-                success: true,
-                person: undefined,
-                warningAck: Promise.resolve(),
-            })
-
-            await state.handleIdentifyOrAlias()
-
-            expect(mergeSpy).toHaveBeenCalledWith(oldUserDistinctId, newUserDistinctId, teamId, timestamp)
-        })
-
         it.each([
             ['attaches a new id', []],
             ['names an id the person already has', ['alias-1']],
@@ -1414,70 +1335,6 @@ describe('PersonState.processEvent()', () => {
                 properties: {},
                 sourceUuid: oldUserUuid,
                 movedDistinctId: oldUserDistinctId,
-            })
-        })
-    })
-
-    describe('illegal aliasing', () => {
-        const illegalIds = [
-            '',
-            '   ',
-            'null',
-            'undefined',
-            '"undefined"',
-            '[object Object]',
-            '"[object Object]"',
-            '$posthog_cookieless',
-        ]
-
-        async function expectMergeStopped(event: Partial<PluginEvent>): Promise<void> {
-            const store = stores.openStore()
-            const mergePersons = jest.spyOn(store, 'mergePersons')
-
-            const { person } = await handleIdentifyOrAlias(event, { store })
-
-            expect(person).toEqual(undefined)
-            expect(mergePersons).not.toHaveBeenCalled()
-            expect(await fetchPostgresPersons(infra.postgres, teamId)).toHaveLength(0)
-        }
-
-        it.each(illegalIds)('stops $identify if current distinct_id is illegal: `%s`', async (illegalId: string) => {
-            await expectMergeStopped({
-                event: '$identify',
-                distinct_id: illegalId,
-                properties: {
-                    $anon_distinct_id: 'anonymous_id',
-                },
-            })
-        })
-
-        it.each(illegalIds)('stops $identify if $anon_distinct_id is illegal: `%s`', async (illegalId: string) => {
-            await expectMergeStopped({
-                event: '$identify',
-                distinct_id: 'some_distinct_id',
-                properties: {
-                    $anon_distinct_id: illegalId,
-                },
-            })
-        })
-
-        it('stops $create_alias if current distinct_id is illegal', async () => {
-            await expectMergeStopped({
-                event: '$create_alias',
-                distinct_id: 'false',
-                properties: {
-                    alias: 'some_distinct_id',
-                },
-            })
-        })
-
-        it('stops $create_alias if alias is illegal', async () => {
-            await expectMergeStopped({
-                event: '$create_alias',
-                distinct_id: 'some_distinct_id',
-                properties: {
-                    alias: 'null',
-                },
             })
         })
     })
@@ -1747,26 +1604,7 @@ describe('PersonState.processEvent()', () => {
             expect(warnings()).toEqual([])
         })
 
-        it(`retries merges up to retry limit if the merge call fails`, async () => {
-            await seed(firstUserDistinctId)
-            await seed(secondUserDistinctId)
-
-            const store = stores.openStore()
-            const error = new PersonMergeCallFailedError('testing', new Error('test'))
-            const mergePersons = jest.spyOn(store, 'mergePersons').mockRejectedValue(error)
-
-            await expect(
-                personMergeService({}, { store }).merge(secondUserDistinctId, firstUserDistinctId, teamId, timestamp)
-            ).rejects.toThrow(error)
-
-            expect(mergePersons).toHaveBeenCalledTimes(3)
-            await waitForPersons(
-                { uuid: firstUserUuid, properties: {}, created_at: timestamp, is_identified: false },
-                { uuid: secondUserUuid, properties: {}, created_at: timestamp, is_identified: false }
-            )
-        })
-
-        it(`handleIdentifyOrAlias does not throw on merge failure`, async () => {
+        it(`a merge call that keeps failing retries, then gives up without failing the event`, async () => {
             await seed(firstUserDistinctId)
             await seed(secondUserDistinctId)
 

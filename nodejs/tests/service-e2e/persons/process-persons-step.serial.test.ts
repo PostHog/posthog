@@ -14,8 +14,7 @@ import { normalizeEvent, normalizeProcessPerson } from '~/common/utils/event'
 import { parseJSON } from '~/common/utils/json-parse'
 import { UUIDT } from '~/common/utils/utils'
 import { MergeFoldPlan } from '~/ingestion/common/persons/person-merge-fold'
-import { PersonhogPersonsStore } from '~/ingestion/common/persons/personhog-persons-store'
-import { BatchBoundPersonsStore } from '~/ingestion/common/persons/persons-store-for-batch'
+import { PersonSession } from '~/ingestion/common/persons/person-session'
 import { EventPipelineRunnerOptions } from '~/ingestion/common/steps/event-processing/event-pipeline-options'
 import {
     ProcessPersonsInput,
@@ -42,7 +41,7 @@ describe('createProcessPersonsStep', () => {
     let team: Team
     let pluginEvent: PluginEvent
     let timestamp: DateTime
-    let personsStore: PersonhogPersonsStore
+    let personsStore: PersonSession
     let outputs: IngestionOutputs<IngestionWarningsOutput>
 
     const options: EventPipelineRunnerOptions = {
@@ -113,7 +112,7 @@ describe('createProcessPersonsStep', () => {
         normalizedEvent: pluginEvent,
         team,
         timestamp,
-        personsStoreForBatch: new BatchBoundPersonsStore(personsStore, 0),
+        personsStoreForBatch: personsStore.forBatch(0),
         mergeFold: { type: 'immediate' },
         ...overrides,
     })
@@ -262,7 +261,7 @@ describe('createProcessPersonsStep', () => {
         expect(result.type).toBe(PipelineResultType.OK)
         if (isOkResult(result)) {
             expect(result.value.person.force_upgrade).toBe(true)
-            expect(result.sideEffects.length).toBeGreaterThan(0)
+            expect(result.value.person).not.toBe(personlessPerson)
         }
 
         await personsStore.flush()
@@ -405,7 +404,7 @@ describe('createProcessPersonsStep', () => {
         expect(result.type).toBe(PipelineResultType.OK)
         await personsStore.flush()
         // Read from PersonHog, which holds a write before the Postgres row shows it.
-        const inPersonhog = await stores.openStore().fetchForUpdate(teamId, 'my_id', 0)
+        const inPersonhog = await stores.readPerson(teamId, 'my_id')
         expect(inPersonhog!.last_seen_at?.toISO() ?? null).toEqual(initialLastSeenAt?.toISO() ?? null)
     })
 
@@ -453,7 +452,7 @@ describe('createProcessPersonsStep', () => {
         const enabledTeam = (await getTeam(infra.postgres, enabledTeamId))!
 
         await stores.seedPerson({ teamId: enabledTeamId, distinctId: 'my_id' })
-        const before = await stores.openStore().fetchForUpdate(enabledTeamId, 'my_id', 0)
+        const before = await stores.readPerson(enabledTeamId, 'my_id')
 
         const futureTimestamp = DateTime.utc().plus({ hours: 2 }).toISO()!
         const laterEvent: PluginEvent = {
@@ -476,7 +475,7 @@ describe('createProcessPersonsStep', () => {
 
         expect(result.type).toBe(PipelineResultType.OK)
         await personsStore.flush()
-        const after = await stores.openStore().fetchForUpdate(enabledTeamId, 'my_id', 0)
+        const after = await stores.readPerson(enabledTeamId, 'my_id')
         expect(after!.last_seen_at?.toISO() ?? null).toEqual(before!.last_seen_at?.toISO() ?? null)
     })
 
@@ -607,8 +606,8 @@ describe('createProcessPersonsStep', () => {
             expect(plan.status).toBe('executed')
             await personsStore.flush()
             // Read from PersonHog first: both Postgres rows pass through earlier states on their way to the last one.
-            const foldedInPersonhog = await stores.openStore().fetchForUpdate(teamId, 'fold-user', 0)
-            const sequentialInPersonhog = await stores.openStore().fetchForUpdate(teamId, 'seq-user', 0)
+            const foldedInPersonhog = await stores.readPerson(teamId, 'fold-user')
+            const sequentialInPersonhog = await stores.readPerson(teamId, 'seq-user')
             expect(foldedInPersonhog!.properties).toEqual(sequentialInPersonhog!.properties)
             expect(foldedInPersonhog!.properties).toMatchObject({
                 t: 1,

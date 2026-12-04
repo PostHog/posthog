@@ -5,8 +5,8 @@ import {
     buildFlagCalledPersonlessMatcher,
     isFlagCalledPersonlessCandidate,
 } from '~/ingestion/common/persons/flag-called-personless'
+import { PersonBatch } from '~/ingestion/common/persons/person-session'
 import { uuidFromDistinctId } from '~/ingestion/common/persons/person-uuid'
-import { PersonsStoreForBatch } from '~/ingestion/common/persons/persons-store-for-batch'
 import {
     DEFAULT_FLAG_CALLED_PERSONLESS_DEFAULT_TEAMS,
     DEFAULT_FLAG_CALLED_PERSONLESS_EXCLUDED_TEAMS,
@@ -23,7 +23,7 @@ export type ProcessPersonlessInput = {
     processPerson: boolean
     processPersonExplicitlyTrue: boolean
     forceDisablePersonProcessing: boolean
-    personsStoreForBatch: PersonsStoreForBatch
+    personsStoreForBatch: PersonBatch
 }
 
 export type ProcessPersonlessOutput = {
@@ -80,7 +80,7 @@ export function createProcessPersonlessStep<TInput extends ProcessPersonlessInpu
         // Check if a real person exists for this distinct_id (from prefetch cache). An event
         // racing a merge may miss the person and stay propertyless; the merge's always-written
         // override re-points it.
-        const existingPerson = await personsStoreForBatch.fetchForChecking(team.id, distinctId)
+        const existingPerson = await personsStoreForBatch.observe(team.id, distinctId)
 
         if (existingPerson) {
             const person = existingPerson as Person
@@ -113,12 +113,12 @@ export function createProcessPersonlessStep<TInput extends ProcessPersonlessInpu
  */
 async function applyFeatureFlagCalledPersonlessDefault<TInput extends ProcessPersonlessInput>(
     input: TInput,
-    personsStore: PersonsStoreForBatch
+    personsStore: PersonBatch
 ): Promise<PipelineResult<TInput & ProcessPersonlessOutput>> {
     const { normalizedEvent, team } = input
     const distinctId = normalizedEvent.distinct_id
 
-    const existingPerson = await personsStore.fetchForChecking(team.id, distinctId)
+    const existingPerson = await personsStore.observe(team.id, distinctId)
 
     if (existingPerson) {
         // A person already exists for this distinct ID, so keep the event personful.

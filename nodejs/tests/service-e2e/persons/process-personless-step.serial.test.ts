@@ -2,8 +2,8 @@ import { DateTime } from 'luxon'
 
 import { defaultConfig } from '~/common/config/config'
 import { UUIDT } from '~/common/utils/utils'
-import { PersonhogPersonsStore } from '~/ingestion/common/persons/personhog-persons-store'
-import { BatchBoundPersonsStore } from '~/ingestion/common/persons/persons-store-for-batch'
+import { PersonSession } from '~/ingestion/common/persons/person-session'
+import { extractEventOps } from '~/ingestion/common/persons/person-update'
 import { createNormalizeEventStep } from '~/ingestion/common/steps/event-processing/normalize-event-step'
 import { createNormalizeProcessPersonFlagStep } from '~/ingestion/common/steps/event-processing/normalize-process-person-flag-step'
 import {
@@ -29,7 +29,7 @@ describe('createProcessPersonlessStep', () => {
     let team: Team
     let pluginEvent: PluginEvent
     let timestamp: DateTime
-    let personsStore: PersonhogPersonsStore
+    let personsStore: PersonSession
     let stores: PersonhogTestStores
 
     const createPerson = (createdAt: DateTime, properties: Properties): Promise<InternalPerson> =>
@@ -81,7 +81,7 @@ describe('createProcessPersonlessStep', () => {
         processPerson: false,
         processPersonExplicitlyTrue: false,
         forceDisablePersonProcessing: false,
-        personsStoreForBatch: new BatchBoundPersonsStore(personsStore, 0),
+        personsStoreForBatch: personsStore.forBatch(0),
         ...overrides,
     })
 
@@ -122,7 +122,7 @@ describe('createProcessPersonlessStep', () => {
         })
 
         it('keeps the event personful when it carries group keys', async () => {
-            const fetchForCheckingSpy = jest.spyOn(personsStore, 'fetchForChecking')
+            const observeSpy = jest.spyOn(personsStore, 'observe')
 
             const step = buildStep()
             const result = await step(
@@ -137,7 +137,7 @@ describe('createProcessPersonlessStep', () => {
                 expect(result.value.processPerson).toBe(true)
                 expect(result.value.personlessPerson).toBeUndefined()
             }
-            expect(fetchForCheckingSpy).not.toHaveBeenCalled()
+            expect(observeSpy).not.toHaveBeenCalled()
         })
 
         it('still defaults to personless when $groups is empty', async () => {
@@ -154,7 +154,7 @@ describe('createProcessPersonlessStep', () => {
         })
 
         it('keeps the event personful when the default is disabled via config', async () => {
-            const fetchForCheckingSpy = jest.spyOn(personsStore, 'fetchForChecking')
+            const observeSpy = jest.spyOn(personsStore, 'observe')
 
             const step = createProcessPersonlessStep('')
             const result = await step(createInput({ processPerson: true, normalizedEvent: flagCalledEvent() }))
@@ -164,11 +164,11 @@ describe('createProcessPersonlessStep', () => {
                 expect(result.value.processPerson).toBe(true)
                 expect(result.value.personlessPerson).toBeUndefined()
             }
-            expect(fetchForCheckingSpy).not.toHaveBeenCalled()
+            expect(observeSpy).not.toHaveBeenCalled()
         })
 
         it('keeps the event personful when the team is excluded', async () => {
-            const fetchForCheckingSpy = jest.spyOn(personsStore, 'fetchForChecking')
+            const observeSpy = jest.spyOn(personsStore, 'observe')
 
             const step = createProcessPersonlessStep('*', `${teamId}`)
             const result = await step(createInput({ processPerson: true, normalizedEvent: flagCalledEvent() }))
@@ -178,7 +178,7 @@ describe('createProcessPersonlessStep', () => {
                 expect(result.value.processPerson).toBe(true)
                 expect(result.value.personlessPerson).toBeUndefined()
             }
-            expect(fetchForCheckingSpy).not.toHaveBeenCalled()
+            expect(observeSpy).not.toHaveBeenCalled()
         })
 
         it('applies the default when the team is in the configured team list', async () => {
@@ -193,7 +193,7 @@ describe('createProcessPersonlessStep', () => {
         })
 
         it('keeps the event personful when $process_person_profile was explicitly true', async () => {
-            const fetchForCheckingSpy = jest.spyOn(personsStore, 'fetchForChecking')
+            const observeSpy = jest.spyOn(personsStore, 'observe')
 
             const step = buildStep()
             const result = await step(
@@ -209,7 +209,7 @@ describe('createProcessPersonlessStep', () => {
                 expect(result.value.processPerson).toBe(true)
                 expect(result.value.personlessPerson).toBeUndefined()
             }
-            expect(fetchForCheckingSpy).not.toHaveBeenCalled()
+            expect(observeSpy).not.toHaveBeenCalled()
         })
 
         it('defaults to personless when no person exists', async () => {
@@ -233,7 +233,7 @@ describe('createProcessPersonlessStep', () => {
         })
 
         it('takes the generic personless path, not the defaulting branch, when already force-disabled', async () => {
-            const fetchForCheckingSpy = jest.spyOn(personsStore, 'fetchForChecking')
+            const observeSpy = jest.spyOn(personsStore, 'observe')
 
             const step = buildStep()
             const result = await step(
@@ -244,7 +244,7 @@ describe('createProcessPersonlessStep', () => {
             if (isOkResult(result)) {
                 expect(result.value.personlessPerson).toBeDefined()
             }
-            expect(fetchForCheckingSpy).not.toHaveBeenCalled()
+            expect(observeSpy).not.toHaveBeenCalled()
         })
 
         // Pipes an event through the same normalization steps that precede the personless
@@ -266,7 +266,7 @@ describe('createProcessPersonlessStep', () => {
             if (!isOkResult(normalizeResult)) {
                 throw new Error('expected normalize event step to return ok')
             }
-            return { ...normalizeResult.value, personsStoreForBatch: new BatchBoundPersonsStore(personsStore, 0) }
+            return { ...normalizeResult.value, personsStoreForBatch: personsStore.forBatch(0) }
         }
 
         it('keeps an explicit-true event personful after normalization strips the property', async () => {
@@ -332,8 +332,14 @@ describe('createProcessPersonlessStep', () => {
 
         it('returns existing person with empty properties when person exists', async () => {
             const seeded = await createPerson(timestamp, { name: 'John' })
-            // A person the store has cached reaches the checking read with its properties.
-            const cached = await personsStore.fetchForUpdate(teamId, pluginEvent.distinct_id, 0)
+            // A person the session has read, properties and all, reaches the checking read.
+            const cached = await personsStore
+                .forBatch(0)
+                .apply(teamId, pluginEvent.distinct_id, extractEventOps(pluginEvent), {
+                    properties: {},
+                    createdAtMs: 0,
+                    isIdentified: false,
+                })
             expect(cached?.properties).toEqual({ name: 'John' })
 
             const step = buildStep()
@@ -403,7 +409,7 @@ describe('createProcessPersonlessStep', () => {
 
     describe('forceDisablePersonProcessing', () => {
         it('skips all DB operations and returns fake person immediately when true', async () => {
-            const fetchForCheckingSpy = jest.spyOn(personsStore, 'fetchForChecking')
+            const observeSpy = jest.spyOn(personsStore, 'observe')
 
             const step = buildStep()
             const result = await step(createInput({ forceDisablePersonProcessing: true }))
@@ -416,16 +422,16 @@ describe('createProcessPersonlessStep', () => {
                 expect(person.created_at.toISO()).toBe('1970-01-01T00:00:05.000Z')
             }
 
-            expect(fetchForCheckingSpy).not.toHaveBeenCalled()
+            expect(observeSpy).not.toHaveBeenCalled()
         })
 
         it('performs normal processing when false', async () => {
-            const fetchForCheckingSpy = jest.spyOn(personsStore, 'fetchForChecking')
+            const observeSpy = jest.spyOn(personsStore, 'observe')
 
             const step = buildStep()
             await step(createInput())
 
-            expect(fetchForCheckingSpy).toHaveBeenCalled()
+            expect(observeSpy).toHaveBeenCalled()
         })
 
         it('works with different distinct IDs', async () => {

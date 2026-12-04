@@ -1,4 +1,4 @@
-import { InternalPerson } from '~/types'
+import { PersonIdentity } from '~/common/personhog/persons'
 
 export abstract class PersonMergeError extends Error {
     constructor(message: string) {
@@ -55,9 +55,12 @@ export class PersonMergeUnsettledError extends PersonMergeError {}
 export type PersonMergeResult =
     | {
           success: true
-          person: InternalPerson | undefined
+          /** The survivor as the verdict named it; the persons step reads the person afresh. */
+          person: PersonIdentity | undefined
           /** Awaited at the end of the batch, so a warning never blocks the merge. */
           warningAck: Promise<unknown>
+          /** Identity wrote this event's $set, $set_once and identified flip to the survivor. */
+          eventOpsDelivered: boolean
       }
     | {
           success: false
@@ -65,8 +68,9 @@ export type PersonMergeResult =
       }
 
 export function mergeSuccess(
-    person: InternalPerson | undefined,
-    warningAck: Promise<unknown> = Promise.resolve()
+    person: PersonIdentity | undefined,
+    warningAck: Promise<unknown> = Promise.resolve(),
+    eventOpsDelivered = false
 ): PersonMergeResult {
-    return { success: true, person, warningAck }
+    return { success: true, person, warningAck, eventOpsDelivered }
 }

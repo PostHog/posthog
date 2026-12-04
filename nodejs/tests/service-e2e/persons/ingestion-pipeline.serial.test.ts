@@ -20,7 +20,7 @@ import { logger } from '~/common/utils/logger'
 import { UUIDT } from '~/common/utils/utils'
 import { COOKIELESS_MODE_FLAG_PROPERTY } from '~/ingestion/common/cookieless/cookieless-manager'
 import { BatchWritingGroupStore } from '~/ingestion/common/groups/batch-writing-group-store'
-import { PersonhogPersonsStore } from '~/ingestion/common/persons/personhog-persons-store'
+import { PersonSession } from '~/ingestion/common/persons/person-session'
 import { createPrepareEventStep } from '~/ingestion/common/steps/event-processing/prepare-event-step'
 import { createProcessGroupsStep } from '~/ingestion/common/steps/event-processing/process-groups-step'
 import { IngestionApiServerConfig } from '~/servers/ingestion-api-server'
@@ -1306,7 +1306,7 @@ describe('analytics ingestion pipeline', () => {
 
     describe('store flush behavior', () => {
         it('should flush stores exactly once per batch regardless of number of events', async () => {
-            const flushSpy = tracked(jest.spyOn(PersonhogPersonsStore.prototype, 'flush'))
+            const flushSpy = tracked(jest.spyOn(PersonSession.prototype, 'flush'))
             const groupFlushSpy = tracked(jest.spyOn(BatchWritingGroupStore.prototype, 'flush'))
 
             const events: PipelineEvent[] = [
@@ -1356,7 +1356,7 @@ describe('analytics ingestion pipeline', () => {
         it('should flush persons and group stores for each batch', async () => {
             const callOrder: string[] = []
 
-            tracked(jest.spyOn(PersonhogPersonsStore.prototype, 'flush')).mockImplementation(() => {
+            tracked(jest.spyOn(PersonSession.prototype, 'flush')).mockImplementation(() => {
                 callOrder.push('personsFlush')
                 return Promise.resolve()
             })
@@ -1423,7 +1423,7 @@ describe('analytics ingestion pipeline', () => {
 
     describe('stop()', () => {
         it('calls shutdown() on persons and group stores', async () => {
-            const personShutdownSpy = tracked(jest.spyOn(PersonhogPersonsStore.prototype, 'shutdown'))
+            const personShutdownSpy = tracked(jest.spyOn(PersonSession.prototype, 'shutdown'))
             const groupShutdownSpy = tracked(jest.spyOn(BatchWritingGroupStore.prototype, 'shutdown'))
 
             await ingester.stop()

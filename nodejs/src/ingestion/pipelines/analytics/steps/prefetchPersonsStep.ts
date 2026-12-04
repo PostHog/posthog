@@ -1,4 +1,5 @@
-import { PersonsStoreForBatch } from '~/ingestion/common/persons/persons-store-for-batch'
+import { decideProcessPerson } from '~/common/persons/person-utils'
+import { PersonBatch } from '~/ingestion/common/persons/person-session'
 import { PipelineResult, ok } from '~/ingestion/framework/results'
 import { EventHeaders, PipelineEvent, Team } from '~/types'
 
@@ -6,40 +7,35 @@ type PrefetchPersonsStepInput = {
     event: PipelineEvent
     team: Team
     headers: EventHeaders
-    personsStoreForBatch: PersonsStoreForBatch
+    personsStoreForBatch: PersonBatch
 }
 
 export function prefetchPersonsStep<T extends PrefetchPersonsStepInput>(enabled: boolean) {
     return function prefetchPersonsStep(events: T[]): Promise<PipelineResult<T>[]> {
         if (enabled && events.length > 0) {
-            // Events in a chunk may come from different Kafka batches (due to the feed primitive).
-            // Group by batch store so each store only receives entries it owns. Fire without
-            // awaiting — fetchForChecking/fetchForUpdate will wait on the pending promises if
-            // they need data that's still being fetched.
-            const entriesByStore = new Map<
-                PersonsStoreForBatch,
-                { teamId: number; distinctId: string; batchId: number }[]
-            >()
-
+            // Events in a chunk may come from different Kafka batches (due to the feed primitive), so each
+            // batch's view gets only its own events. Fired without awaiting: reads of a covered distinct id
+            // wait for it.
+            const keysByBatch = new Map<PersonBatch, { teamId: number; distinctId: string; needsDocument: boolean }[]>()
             for (const event of events) {
                 // A restricted event gets a placeholder person and never reads one.
                 if (event.headers.force_disable_person_processing) {
                     continue
                 }
-                let entries = entriesByStore.get(event.personsStoreForBatch)
-                if (!entries) {
-                    entries = []
-                    entriesByStore.set(event.personsStoreForBatch, entries)
+                let keys = keysByBatch.get(event.personsStoreForBatch)
+                if (!keys) {
+                    keys = []
+                    keysByBatch.set(event.personsStoreForBatch, keys)
                 }
-                entries.push({
+                keys.push({
                     teamId: event.team.id,
                     distinctId: event.event.distinct_id,
-                    batchId: event.personsStoreForBatch.batchId,
+                    // A personless event only needs to know whether a person exists, which identity answers.
+                    needsDocument: decideProcessPerson(event.event, event.headers).processPerson,
                 })
             }
-
-            for (const [store, entries] of entriesByStore) {
-                void store.prefetchPersons(entries)
+            for (const [batch, keys] of keysByBatch) {
+                batch.prefetch(keys)
             }
         }
         return Promise.resolve(events.map((event) => ok(event)))

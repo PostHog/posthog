@@ -3,9 +3,11 @@ import { DateTime } from 'luxon'
 
 import { PersonHogPersonWriteRepository } from '~/common/personhog/personhog-person-write-repository'
 import { PersonhogUnprocessablePersonError } from '~/common/personhog/persons'
-import { PersonhogPersonsStore } from '~/ingestion/common/persons/personhog-persons-store'
-import { BatchBoundPersonsStore } from '~/ingestion/common/persons/persons-store-for-batch'
-import { PipelineResultType } from '~/ingestion/framework/results'
+import { parseJSON } from '~/common/utils/json-parse'
+import { IngestionWarningLimiter } from '~/common/utils/token-bucket'
+import { FakePersonhog } from '~/ingestion/common/persons/_tests/fake-personhog'
+import { PersonSession } from '~/ingestion/common/persons/person-session'
+import { PipelineResultType, isOkResult } from '~/ingestion/framework/results'
 import { withStepRetry } from '~/ingestion/framework/retry'
 import { PluginEvent } from '~/plugin-scaffold'
 import { InternalPerson, Team } from '~/types'
@@ -46,7 +48,7 @@ describe('createProcessPersonsStep with the personhog store', () => {
     }
 
     let repository: jest.Mocked<PersonHogPersonWriteRepository>
-    let store: PersonhogPersonsStore
+    let store: PersonSession
 
     beforeEach(() => {
         repository = {
@@ -73,7 +75,7 @@ describe('createProcessPersonsStep with the personhog store', () => {
                 }))
             )
         ) as never
-        store = new PersonhogPersonsStore(repository)
+        store = new PersonSession(repository)
         jest.useFakeTimers()
     })
 
@@ -97,14 +99,15 @@ describe('createProcessPersonsStep with the personhog store', () => {
             timestamp: TIMESTAMP,
             ...event,
         }
+        const batch = store.forBatch(0)
         if (prefetch) {
-            await store.prefetchPersons([{ teamId: TEAM_ID, distinctId: DISTINCT_ID, batchId: 0 }])
+            batch.prefetch([{ teamId: TEAM_ID, distinctId: DISTINCT_ID, needsDocument: true }])
         }
         const input: ProcessPersonsInput = {
             normalizedEvent,
             team: { id: TEAM_ID } as Team,
             timestamp: DateTime.fromISO(TIMESTAMP),
-            personsStoreForBatch: new BatchBoundPersonsStore(store, 0),
+            personsStoreForBatch: batch,
             mergeFold: { type: 'immediate' },
         }
         const step = withStepRetry(
@@ -165,5 +168,102 @@ describe('createProcessPersonsStep with the personhog store', () => {
         )
 
         expect(result).toMatchObject({ type: PipelineResultType.DLQ, reason: 'Processing error - non-retriable' })
+    })
+})
+
+describe('createProcessPersonsStep with the person session', () => {
+    const TEAM_ID = 1
+    const team = { id: TEAM_ID, extra_settings: {} } as unknown as Team
+    const options: EventPipelineRunnerOptions = {
+        SKIP_UPDATE_EVENT_AND_PROPERTIES_STEP: false,
+        PERSON_MERGE_FOLD_ENABLED: false,
+        PERSON_MERGE_FOLD_TEAM_ALLOWLIST: '',
+        PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS: false,
+        PERSON_MERGE_RESEND_WAIT_MS: 0,
+        PERSON_PROPERTIES_UPDATE_ALL: false,
+        FLAG_CALLED_PERSONLESS_DEFAULT_TEAMS: '',
+        FLAG_CALLED_PERSONLESS_EXCLUDED_TEAMS: '',
+        EXPERIMENT_EXPOSURE_DUPLICATION_TEAMS: '',
+    }
+
+    let backend: FakePersonhog
+    let outputs: { queueMessages: jest.Mock }
+
+    beforeEach(() => {
+        backend = new FakePersonhog()
+        outputs = { queueMessages: jest.fn().mockResolvedValue(undefined) }
+        IngestionWarningLimiter.storage.buckets.clear()
+    })
+
+    const run = async (event: Partial<PluginEvent>, session = new PersonSession(backend)) => {
+        const result = await createProcessPersonsStep(
+            options,
+            outputs as never
+        )({
+            normalizedEvent: {
+                uuid: 'event-uuid',
+                team_id: TEAM_ID,
+                ip: null,
+                site_url: '',
+                now: '2026-11-01T10:00:00Z',
+                timestamp: '2026-11-01T10:00:00Z',
+                properties: {},
+                ...event,
+            } as PluginEvent,
+            team,
+            timestamp: DateTime.fromISO('2026-11-01T10:00:00Z', { zone: 'utc' }),
+            personsStoreForBatch: session.forBatch(0),
+            mergeFold: { type: 'immediate' },
+        })
+        await session.flush()
+        await Promise.all(isOkResult(result) ? result.sideEffects : [])
+        return result
+    }
+
+    const warned = (): string[] =>
+        outputs.queueMessages.mock.calls
+            .flat(3)
+            .filter((entry: any) => entry?.value)
+            .map((entry: any) => parseJSON(Buffer.from(entry.value).toString()).type)
+
+    it('writes nothing more after a merge whose properties identity already delivered', async () => {
+        backend.seed(TEAM_ID, ['user-1'])
+        backend.seed(TEAM_ID, ['anon-1'])
+
+        const result = await run({
+            event: '$identify',
+            distinct_id: 'user-1',
+            properties: { $anon_distinct_id: 'anon-1', $set: { plan: 'pro' } },
+        })
+
+        expect(result.type).toBe(PipelineResultType.OK)
+        expect(backend.calls.updatePersonProperties).toBe(0)
+        expect(backend.personOf(TEAM_ID, 'anon-1')).toMatchObject({ properties: { plan: 'pro' }, is_identified: true })
+    })
+
+    it('warns about an unmergeable id and applies the event without merging', async () => {
+        const result = await run({
+            event: '$identify',
+            distinct_id: 'user-1',
+            properties: { $anon_distinct_id: 'null', $set: { plan: 'pro' } },
+        })
+
+        expect(result.type).toBe(PipelineResultType.OK)
+        expect(backend.calls.mergePersons).toBe(0)
+        expect(warned()).toEqual(['cannot_merge_with_illegal_distinct_id'])
+        expect(backend.personOf(TEAM_ID, 'user-1')).toMatchObject({ properties: { plan: 'pro' }, is_identified: false })
+    })
+
+    it('dead-letters a merge whose source holds more distinct ids than one merge may move', async () => {
+        backend.seed(TEAM_ID, ['user-1'])
+        backend.seed(TEAM_ID, ['anon-1', 'anon-2'])
+
+        const result = await run(
+            { event: '$identify', distinct_id: 'user-1', properties: { $anon_distinct_id: 'anon-1' } },
+            new PersonSession(backend, { mergeMoveLimit: 1 })
+        )
+
+        expect(result).toMatchObject({ type: PipelineResultType.DLQ, reason: 'Merge limit exceeded' })
+        expect(backend.personOf(TEAM_ID, 'anon-1')?.uuid).not.toBe(backend.personOf(TEAM_ID, 'user-1')?.uuid)
     })
 })

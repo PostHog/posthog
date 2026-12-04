@@ -10,7 +10,7 @@ import { EventFiltersBatchAppMetrics } from '~/ingestion/common/event-filters/ba
 import { FeatureFlagCalledDedupService } from '~/ingestion/common/feature-flag-called-dedup/feature-flag-called-dedup-service'
 import { GroupStoreForBatch } from '~/ingestion/common/groups/group-store-for-batch'
 import { OverflowRedirectService } from '~/ingestion/common/overflow-redirect/overflow-redirect-service'
-import { PersonsStoreForBatch } from '~/ingestion/common/persons/persons-store-for-batch'
+import { PersonBatch } from '~/ingestion/common/persons/person-session'
 import { createApplyEventFiltersStep } from '~/ingestion/common/steps/event-filters-steps'
 import {
     createApplyCookielessProcessingStep,
@@ -36,7 +36,7 @@ export interface PostTeamPreprocessingSubpipelineInput {
     event: PluginEvent
     team: Team
     eventFiltersBatchAppMetrics: EventFiltersBatchAppMetrics
-    personsStoreForBatch: PersonsStoreForBatch
+    personsStoreForBatch: PersonBatch
     groupStoreForBatch: GroupStoreForBatch
 }
 

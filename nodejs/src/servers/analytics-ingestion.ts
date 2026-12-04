@@ -30,7 +30,7 @@ import { CookielessManager } from '~/ingestion/common/cookieless/cookieless-mana
 import { BatchWritingGroupStore } from '~/ingestion/common/groups/batch-writing-group-store'
 import { buildIngestionProducerRegistry } from '~/ingestion/common/outputs/producer-registry'
 import { ProducerName } from '~/ingestion/common/outputs/producers'
-import { PersonhogPersonsStore } from '~/ingestion/common/persons/personhog-persons-store'
+import { PersonSession } from '~/ingestion/common/persons/person-session'
 import {
     FlushBatchStoresOutputs,
     createGroupProducePromises,
@@ -83,7 +83,7 @@ export interface StartedAnalyticsIngestion {
 }
 
 export interface AnalyticsStores {
-    personsStore?: PersonhogPersonsStore
+    personsStore?: PersonSession
     personhogClientClosers: Array<() => void>
     groupStore?: BatchWritingGroupStore
     // Held so the shutdown drain can produce the ClickHouse messages a store flush returns.
@@ -333,8 +333,9 @@ export function createPersonhogPersonsStore(
         | 'PERSONHOG_STORE_FLUSH_TRANSIENT_RETRY_BUDGET_MS'
         | 'PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT'
         | 'PERSONHOG_SETTLE_SAME_PERSON_MERGES_TEAM_ALLOWLIST'
+        | 'PERSONHOG_STORE_ELIDE_UNCHANGED_PROPERTIES'
     >
-): { store: PersonhogPersonsStore; closers: Array<() => void> } {
+): { store: PersonSession; closers: Array<() => void> } {
     const missing = [
         ...(config.PERSONHOG_ADDR ? [] : ['PERSONHOG_ADDR']),
         ...(config.PERSONHOG_IDENTITY_ADDR ? [] : ['PERSONHOG_IDENTITY_ADDR']),
@@ -377,13 +378,14 @@ export function createPersonhogPersonsStore(
         'ingestion-persons-store',
         createCoalescer
     )
-    const store = new PersonhogPersonsStore(writeRepository, {
+    const store = new PersonSession(writeRepository, {
         maxConcurrentUpdates: config.PERSONHOG_STORE_MAX_CONCURRENT_UPDATES,
         flushTransientRetryBudgetMs: config.PERSONHOG_STORE_FLUSH_TRANSIENT_RETRY_BUDGET_MS,
         mergeMoveLimit: config.PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT,
         requestTimeoutMs: config.PERSONHOG_TIMEOUT_MS,
         mergeTimeoutMs: config.PERSONHOG_MERGE_TIMEOUT_MS,
         settleSamePersonMergesTeamAllowlist: config.PERSONHOG_SETTLE_SAME_PERSON_MERGES_TEAM_ALLOWLIST,
+        elideUnchangedProperties: config.PERSONHOG_STORE_ELIDE_UNCHANGED_PROPERTIES,
     })
     return { store, closers: [() => routerClient.close(), identityClients.close] }
 }

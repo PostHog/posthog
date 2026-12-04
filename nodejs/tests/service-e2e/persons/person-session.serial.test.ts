@@ -1,4 +1,4 @@
-// Serial e2e: the persons store against the real PersonHog services (identity, leader-mode router, leader,
+// Serial e2e: the person session against the real PersonHog services (identity, leader-mode router, leader,
 // writer), not a model, so this catches contract drift a Jest mock cannot: proto encoding, uuid derivation,
 // the merge saga's verdict vocabulary, and the identity repointing a merge leaves behind.
 import { Code, ConnectError } from '@connectrpc/connect'
@@ -8,10 +8,9 @@ import { defaultConfig } from '~/common/config/config'
 import { PersonHogPersonWriteRepository } from '~/common/personhog/personhog-person-write-repository'
 import { PostgresUse } from '~/common/utils/db/postgres'
 import { UUIDT } from '~/common/utils/utils'
+import { MergePersonsResult, PersonSession } from '~/ingestion/common/persons/person-session'
 import { extractEventOps } from '~/ingestion/common/persons/person-update'
 import { uuidFromDistinctId } from '~/ingestion/common/persons/person-uuid'
-import { PersonhogPersonsStore } from '~/ingestion/common/persons/personhog-persons-store'
-import { MergePersonsResult } from '~/ingestion/common/persons/persons-store'
 import { InternalPerson } from '~/types'
 
 import { waitForExpect } from '../../helpers/expectations'
@@ -22,11 +21,11 @@ import { createOrganization, createTeam } from '../../helpers/sql'
 
 jest.setTimeout(300_000)
 
-describe('PersonhogPersonsStore against the PersonHog services', () => {
+describe('PersonSession against the PersonHog services', () => {
     let stack: PersonhogTestStack
     let infra: IngestionTestInfra
     let stores: PersonhogTestStores
-    let store: PersonhogPersonsStore
+    let store: PersonSession
     let teamId: number
     let batchId = 0
 
@@ -45,20 +44,24 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
     const create = async (
         distinctId: string,
         properties: Record<string, unknown> = {},
-        options: { isIdentified?: boolean; through?: PersonhogPersonsStore } = {}
-    ): Promise<InternalPerson> => {
-        const result = await (options.through ?? store).createPerson(
-            {
-                teamId,
-                distinctId,
-                properties,
-                createdAt: DateTime.utc(),
-                isIdentified: options.isIdentified ?? false,
-            },
-            batchId
-        )
-        return result.person
-    }
+        options: { isIdentified?: boolean; through?: PersonSession } = {}
+    ): Promise<InternalPerson> =>
+        await (options.through ?? store).forBatch(batchId).apply(teamId, distinctId, ops({}), {
+            properties,
+            createdAtMs: DateTime.utc().toMillis(),
+            isIdentified: options.isIdentified ?? false,
+        })
+
+    const apply = async (
+        distinctId: string,
+        eventOps: ReturnType<typeof ops>,
+        through: PersonSession = store
+    ): Promise<InternalPerson> =>
+        await through.forBatch(batchId).apply(teamId, distinctId, eventOps, {
+            properties: {},
+            createdAtMs: DateTime.utc().toMillis(),
+            isIdentified: false,
+        })
 
     const runMerge = async (
         targetDistinctId: string,
@@ -71,7 +74,7 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
         } = {}
     ): Promise<{ result: MergePersonsResult; mergeOps: ReturnType<typeof ops> }> => {
         const mergeOps = ops({ $set: opts.set ?? {} }, '$identify')
-        const result = await store.mergePersons({
+        const result = await store.forBatch(batchId).merge({
             teamId,
             targetDistinctId,
             sources: sourceDistinctIds.map((distinctId, i) => ({
@@ -93,11 +96,11 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
         targetDistinctId: string
     ): Promise<void> => {
         if (result.survivor) {
-            await store.applyEventOps(result.survivor, mergeOps, targetDistinctId, batchId)
+            await apply(targetDistinctId, mergeOps)
         }
     }
 
-    const endBatch = async (...flushed: PersonhogPersonsStore[]): Promise<void> => {
+    const endBatch = async (...flushed: PersonSession[]): Promise<void> => {
         for (const each of flushed.length > 0 ? flushed : [store]) {
             await each.flush()
             each.releaseBatch(batchId)
@@ -106,8 +109,7 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
     }
 
     /** What PersonHog resolves the distinct id to, read by a store with nothing cached. */
-    const readFresh = (distinctId: string): Promise<InternalPerson | null> =>
-        stores.openStore().fetchForUpdate(teamId, distinctId, 0)
+    const readFresh = (distinctId: string): Promise<InternalPerson | null> => stores.readPerson(teamId, distinctId)
 
     /** Waits for the writer to bring the row behind the distinct id in the persons tables to the expected state. */
     const expectDurableRow = (
@@ -191,22 +193,19 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
         }
 
         /**
-         * The caller's retry of the event that failed. A create that finds the person already there applies
-         * nothing, so the caller applies the event's properties as an update, as the property service does.
+         * The caller's retry of the event that failed. A person found already there gets the event's
+         * properties as an update, as the persons step applies them.
          */
         const retryCreate = async (
             distinctId: string,
             set: Record<string, unknown>,
             operation: '$set' | '$set_once' = '$set'
-        ): Promise<boolean> => {
-            const result = await store.createPerson(
-                { teamId, distinctId, properties: set, createdAt: DateTime.utc(), isIdentified: false },
-                batchId
-            )
-            if (!result.created) {
-                await store.applyEventOps(result.person, ops({ [operation]: set }), distinctId, batchId)
-            }
-            return result.created
+        ): Promise<void> => {
+            await store.forBatch(batchId).apply(teamId, distinctId, ops({ [operation]: set }), {
+                properties: set,
+                createdAtMs: DateTime.utc().toMillis(),
+                isIdentified: false,
+            })
         }
 
         const retriableUnavailable = (): Error =>
@@ -221,11 +220,10 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
 
             await expect(create(distinctId, { plan: 'free' })).rejects.toThrow()
             // After identity committed, the retry finds the person; before, it creates it.
-            expect(await retryCreate(distinctId, { plan: 'free' })).toBe(!after)
+            await retryCreate(distinctId, { plan: 'free' })
             await endBatch()
 
-            const person = await store.fetchForUpdate(teamId, distinctId, batchId)
-            await store.applyEventOps(person!, ops({ $set: { visits: 2 } }, '$pageview'), distinctId, batchId)
+            await apply(distinctId, ops({ $set: { visits: 2 } }, '$pageview'))
             await endBatch()
 
             expect((await readFresh(distinctId))?.properties).toMatchObject({ plan: 'free', visits: 2 })
@@ -241,9 +239,8 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
 
             await expect(create(distinctId, { plan: 'free' })).rejects.toThrow()
             // Both values are set-once, so the one applied first wins.
-            expect(await retryCreate(distinctId, { plan: 'free' }, '$set_once')).toBe(false)
-            const person = await store.fetchForUpdate(teamId, distinctId, batchId)
-            await store.applyEventOps(person!, ops({ $set_once: { plan: 'pro' } }), distinctId, batchId)
+            await retryCreate(distinctId, { plan: 'free' }, '$set_once')
+            await apply(distinctId, ops({ $set_once: { plan: 'pro' } }))
             await endBatch()
 
             expect((await readFresh(distinctId))?.properties).toMatchObject({ plan: 'free' })
@@ -253,22 +250,9 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
     it('creation and updates read back through both read paths', async () => {
         const distinctId = 'reader'
         await create(distinctId, { plan: 'free', level: 1 })
-        const person = await store.fetchForUpdate(teamId, distinctId, batchId)
-        expect(person).not.toBeNull()
-        const afterSet = await store.applyEventOps(
-            person!,
-            ops({ $set: { plan: 'pro', level: 3 } }),
-            distinctId,
-            batchId
-        )
-        // $set_once must not beat the standing value and $unset must land; chained on the returned person, as
-        // the processor chains events.
-        await store.applyEventOps(
-            afterSet,
-            ops({ $set_once: { plan: 'ignored', fresh: 'kept' }, $unset: ['level'] }),
-            distinctId,
-            batchId
-        )
+        await apply(distinctId, ops({ $set: { plan: 'pro', level: 3 } }))
+        // $set_once must not beat the standing value and $unset must land.
+        await apply(distinctId, ops({ $set_once: { plan: 'ignored', fresh: 'kept' }, $unset: ['level'] }))
         await endBatch()
 
         // The durable row shows the writer applied the batch; the reads after it come from identity and the leader.
@@ -277,9 +261,9 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
             properties: { plan: 'pro', fresh: 'kept' },
             absentProperties: ['level'],
         })
-        const checked = await store.fetchForChecking(teamId, distinctId, batchId)
+        const checked = await store.forBatch(batchId).observe(teamId, distinctId)
         expect(checked?.uuid).toBe(uuidFromDistinctId(teamId, distinctId))
-        const reread = await store.fetchForUpdate(teamId, distinctId, batchId)
+        const reread = await apply(distinctId, ops({}))
         expect(reread?.uuid).toBe(uuidFromDistinctId(teamId, distinctId))
         expect(reread?.properties).toEqual({ plan: 'pro', fresh: 'kept' })
     })
@@ -424,22 +408,15 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
 
         // A buffered update on the source before the merge: the store drains the lane to the leader before the
         // saga runs, so it reaches the survivor and `shared` still settles to the target's value.
-        const sourcePerson = await store.fetchForUpdate(teamId, 'weave-source', batchId)
-        await store.applyEventOps(
-            sourcePerson!,
-            ops({ $set: { updated: 'pre-merge', shared: 'source-buffered' } }),
-            'weave-source',
-            batchId
-        )
+        await apply('weave-source', ops({ $set: { updated: 'pre-merge', shared: 'source-buffered' } }))
 
         const { result, mergeOps } = await runMerge('weave-target', ['weave-source'], { set: { mergedBy: 'event' } })
         expect(result.results[0]?.outcome).toBe('merged')
         await applyMergeFollowUp(result, mergeOps, 'weave-target')
 
         // A post-merge update addressed by the merged-away id, still in the same batch.
-        const viaOldId = await store.fetchForUpdate(teamId, 'weave-source', batchId)
-        expect(viaOldId?.uuid).toBe(uuidFromDistinctId(teamId, 'weave-target'))
-        await store.applyEventOps(viaOldId!, ops({ $set: { postMerge: 'yes' } }), 'weave-source', batchId)
+        const viaOldId = await apply('weave-source', ops({ $set: { postMerge: 'yes' } }))
+        expect(viaOldId.uuid).toBe(uuidFromDistinctId(teamId, 'weave-target'))
         await endBatch()
 
         const expected = {
@@ -468,11 +445,10 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
             // The other pod reads the source and holds an update to it, with a newer last-seen, while this pod
             // merges the source away. Its flush is redirected to the survivor.
             const other = stores.openStore()
-            const held = await other.fetchForUpdate(teamId, source, batchId)
-            expect(held?.uuid).toBe(uuidFromDistinctId(teamId, source))
             const otherOps = ops({ $set: { fromOtherPod: 'yes' } })
             otherOps.lastSeenAtMs = DateTime.utc().plus({ hours: 1 }).startOf('hour').toMillis()
-            await other.applyEventOps(held!, otherOps, source, batchId)
+            const held = await apply(source, otherOps, other)
+            expect(held.uuid).toBe(uuidFromDistinctId(teamId, source))
 
             const { result, mergeOps } = await runMerge(target, [source], { set: { mergedBy: 'this pod' } })
             expect(result.results[0]?.outcome).toBe('merged')

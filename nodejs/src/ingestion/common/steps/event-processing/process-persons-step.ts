@@ -3,17 +3,18 @@ import { DateTime } from 'luxon'
 import { IngestionWarningsOutput } from '~/common/outputs'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { PersonhogUnprocessablePersonError } from '~/common/personhog/persons'
+import { PersonPropertiesSizeViolationError } from '~/common/persons/repositories/person-repository'
 import { logger } from '~/common/utils/logger'
-import { PersonContext } from '~/ingestion/common/persons/person-context'
-import { PersonEventProcessor } from '~/ingestion/common/persons/person-event-processor'
+import { emitIngestionWarning } from '~/ingestion/common/ingestion-warnings'
+import { opsAfterMerge, personIntent } from '~/ingestion/common/persons/person-intent'
 import type { MergeFoldDecision } from '~/ingestion/common/persons/person-merge-fold'
-import { PersonMergeService } from '~/ingestion/common/persons/person-merge-service'
-import { PersonPropertyService } from '~/ingestion/common/persons/person-property-service'
-import { PersonsStoreForBatch } from '~/ingestion/common/persons/persons-store-for-batch'
-import { PipelineResult, drop, isOkResult, ok } from '~/ingestion/framework/results'
+import { PersonMergeService, mergeMoveLimitDroppedCounter } from '~/ingestion/common/persons/person-merge-service'
+import { PersonBatch, PersonCreation } from '~/ingestion/common/persons/person-session'
+import { uuidFromDistinctId } from '~/ingestion/common/persons/person-uuid'
+import { PipelineResult, dlq, drop, ok } from '~/ingestion/framework/results'
 import { ProcessingStep } from '~/ingestion/framework/steps'
 import { PluginEvent } from '~/plugin-scaffold'
-import { Person, Team } from '~/types'
+import { InternalPerson, Person, Team } from '~/types'
 
 import { EventPipelineRunnerOptions } from './event-pipeline-options'
 
@@ -28,7 +29,7 @@ export type ProcessPersonsInput = {
     team: Team
     timestamp: DateTime
     personlessPerson?: Person
-    personsStoreForBatch: PersonsStoreForBatch
+    personsStoreForBatch: PersonBatch
     /** The merge-fold planning decision for this event; `immediate` everywhere except planned $identify runs in the grouped analytics lane. */
     mergeFold: MergeFoldDecision
 }
@@ -37,50 +38,125 @@ export type ProcessPersonsOutput = {
     person: Person
 }
 
+function personCreation(event: PluginEvent, timestamp: DateTime, isIdentified: boolean): PersonCreation {
+    return {
+        properties: {
+            ...event.properties?.['$set_once'],
+            ...event.properties?.['$set'],
+            $creator_event_uuid: event.uuid,
+        },
+        createdAtMs: timestamp.toMillis(),
+        isIdentified,
+    }
+}
+
 export function createProcessPersonsStep<TInput extends ProcessPersonsInput>(
     options: EventPipelineRunnerOptions,
     outputs: IngestionOutputs<IngestionWarningsOutput>
 ): ProcessingStep<TInput, TInput & ProcessPersonsOutput> {
     return async function processPersonsStep(input: TInput): Promise<PipelineResult<TInput & ProcessPersonsOutput>> {
-        const { normalizedEvent, team, timestamp, personlessPerson, personsStoreForBatch } = input
+        const { normalizedEvent: event, team, timestamp, personlessPerson, personsStoreForBatch: batch } = input
 
         if (personlessPerson && !personlessPerson.force_upgrade) {
             return ok({ ...input, person: personlessPerson })
         }
 
-        const shouldUpdateLastSeenAt = team.extra_settings?.person_last_seen_at_enabled === true
+        const distinctId = String(event.distinct_id)
+        const intent = personIntent(event, timestamp, {
+            updateAllProperties: options.PERSON_PROPERTIES_UPDATE_ALL,
+            lastSeenEnabled: team.extra_settings?.person_last_seen_at_enabled === true,
+        })
+        const sideEffects: Promise<unknown>[] = []
+        let ops = intent.ops
 
-        const context = new PersonContext(
-            normalizedEvent,
-            team,
-            String(normalizedEvent.distinct_id),
-            timestamp,
-            outputs,
-            personsStoreForBatch,
-            options.PERSON_PROPERTIES_UPDATE_ALL,
-            shouldUpdateLastSeenAt,
-            input.mergeFold.type === 'planned' ? input.mergeFold.plan : undefined,
-            options.PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS,
-            options.PERSON_MERGE_RESEND_WAIT_MS
-        )
+        if (intent.kind === 'apply' && intent.illegalMerge) {
+            sideEffects.push(
+                emitIngestionWarning(outputs, team.id, {
+                    type: 'cannot_merge_with_illegal_distinct_id',
+                    details: { ...intent.illegalMerge, distinctId, eventUuid: event.uuid },
+                    pipelineStep: 'person-merge',
+                    alwaysSend: true,
+                })
+            )
+        }
 
-        const processor = new PersonEventProcessor(
-            context,
-            new PersonPropertyService(context),
-            new PersonMergeService(context)
-        )
-        let result: PipelineResult<Person>
+        if (intent.kind === 'merge') {
+            const merge = await new PersonMergeService({
+                event,
+                team,
+                distinctId,
+                timestamp,
+                outputs,
+                batch,
+                ops: intent.ops,
+                mergeFoldPlan: input.mergeFold.type === 'planned' ? input.mergeFold.plan : undefined,
+                identityEmitsMergeWarnings: options.PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS,
+                mergeResendWaitMs: options.PERSON_MERGE_RESEND_WAIT_MS,
+            }).merge(intent.sourceDistinctId)
+            if (!merge.success) {
+                // Redelivery would meet the same limit, so the event keeps its payload on the dead-letter queue for a replay.
+                logger.warn('🤔', 'merge exceeds the move limit; the event goes to the dead-letter queue', {
+                    team_id: team.id,
+                    distinct_id: distinctId,
+                    event_uuid: event.uuid,
+                })
+                mergeMoveLimitDroppedCounter.inc()
+                return dlq(
+                    'Merge limit exceeded',
+                    merge.error,
+                    [],
+                    [
+                        {
+                            type: 'merge_move_limit_exceeded',
+                            details: {
+                                distinctId,
+                                eventUuid: event.uuid,
+                                sourcePersonDistinctId: merge.error.sourceDistinctId,
+                                targetPersonDistinctId: distinctId,
+                                eventDropped: false,
+                            },
+                            pipelineStep: 'person-merge',
+                        },
+                    ]
+                )
+            }
+            sideEffects.push(merge.warningAck)
+            if (merge.eventOpsDelivered) {
+                ops = opsAfterMerge(ops)
+            }
+        }
+
+        let person: InternalPerson
         try {
-            result = await processor.processEvent()
+            person = await batch.apply(
+                team.id,
+                distinctId,
+                ops,
+                personCreation(event, timestamp, intent.ops.isIdentified === true)
+            )
         } catch (error) {
+            if (error instanceof PersonPropertiesSizeViolationError) {
+                await emitIngestionWarning(outputs, team.id, {
+                    type: 'person_properties_size_violation',
+                    details: {
+                        personId: uuidFromDistinctId(team.id, distinctId),
+                        distinctId,
+                        teamId: team.id,
+                        eventUuid: event.uuid,
+                        message: 'Person properties exceeds size limit and was rejected',
+                    },
+                    pipelineStep: 'person-store',
+                })
+                throw error
+            }
             if (!(error instanceof PersonhogUnprocessablePersonError)) {
                 throw error
             }
             logger.warn('🤔', 'stored person properties cannot be parsed; the event is dropped', {
                 team_id: error.teamId,
                 person_id: error.personId,
-                distinct_id: normalizedEvent.distinct_id,
-                event_uuid: normalizedEvent.uuid,
+                distinct_id: event.distinct_id,
+                event_uuid: event.uuid,
             })
             return drop(
                 'unprocessable_person',
@@ -89,26 +165,21 @@ export function createProcessPersonsStep<TInput extends ProcessPersonsInput>(
                     {
                         type: 'person_properties_depth_violation',
                         details: {
-                            distinctId: normalizedEvent.distinct_id,
-                            eventUuid: normalizedEvent.uuid,
+                            distinctId: event.distinct_id,
+                            eventUuid: event.uuid,
                             message: UNPROCESSABLE_PERSON_MESSAGE,
                         },
                         pipelineStep: 'person-store',
-                        key: String(normalizedEvent.distinct_id),
+                        key: String(event.distinct_id),
                     },
                 ]
             )
         }
 
-        if (!isOkResult(result)) {
-            return result
-        }
-
-        const person = result.value
+        const result: Person = person
         if (personlessPerson?.force_upgrade) {
-            person.force_upgrade = true
+            result.force_upgrade = true
         }
-
-        return ok({ ...input, person }, result.sideEffects)
+        return ok({ ...input, person: result }, sideEffects)
     }
 }

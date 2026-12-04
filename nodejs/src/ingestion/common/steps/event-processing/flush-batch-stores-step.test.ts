@@ -3,7 +3,7 @@ import { MessageSizeTooLarge } from '~/common/utils/db/error'
 import { BatchWritingGroupStore } from '~/ingestion/common/groups/batch-writing-group-store'
 import { GroupFlushResult } from '~/ingestion/common/groups/group-store.interface'
 import { emitIngestionWarning } from '~/ingestion/common/ingestion-warnings'
-import { PersonsStore } from '~/ingestion/common/persons/persons-store'
+import { PersonSession } from '~/ingestion/common/persons/person-session'
 import {
     batchStoreFlushCacheEntriesHistogram,
     batchStoreFlushDirtyEntriesHistogram,
@@ -40,7 +40,7 @@ jest.mock('~/ingestion/common/stores/metrics', () => ({
 }))
 
 describe('flush-batch-stores-step', () => {
-    let mockPersonsStore: jest.Mocked<PersonsStore>
+    let mockPersonsStore: jest.Mocked<PersonSession>
     let mockGroupStore: jest.Mocked<BatchWritingGroupStore>
     let mockOutputs: FlushBatchStoresOutputs
     let storesConfig: FlushBatchStoresStepConfig

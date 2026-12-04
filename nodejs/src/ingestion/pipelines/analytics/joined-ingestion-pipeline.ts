@@ -17,7 +17,7 @@ import { FlagEvaluationsService } from '~/ingestion/common/flag-evaluations/flag
 import { BatchWritingGroupStore } from '~/ingestion/common/groups/batch-writing-group-store'
 import { OverflowRedirectService } from '~/ingestion/common/overflow-redirect/overflow-redirect-service'
 import { createMergeFoldPlanningStep } from '~/ingestion/common/persons/person-merge-fold'
-import { PersonsStore } from '~/ingestion/common/persons/persons-store'
+import { PersonSession } from '~/ingestion/common/persons/person-session'
 import { createDenyEventsStep } from '~/ingestion/common/steps/deny-events'
 import {
     createEventFiltersBatchAppMetricsBeforeBatchStep,
@@ -79,7 +79,7 @@ export interface JoinedIngestionPipelineConfig {
 }
 
 export interface JoinedIngestionPipelineDeps {
-    personsStore: PersonsStore
+    personsStore: PersonSession
     groupStore: BatchWritingGroupStore
     hogTransformer: HogTransformer
     eventFilterManager: EventFilterManager

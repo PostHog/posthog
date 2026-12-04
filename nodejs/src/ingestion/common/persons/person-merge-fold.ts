@@ -1,9 +1,10 @@
 import { buildIntegerMatcher } from '~/common/config/config'
+import { PersonIdentity } from '~/common/personhog/persons'
 import { decideProcessPerson, isDistinctIdUnmergeable } from '~/common/persons/person-utils'
 import type { ChunkProcessingStep } from '~/ingestion/framework/base-chunk-pipeline'
 import { PipelineResult, ok } from '~/ingestion/framework/results'
 import { PluginEvent } from '~/plugin-scaffold'
-import { EventHeaders, InternalPerson, Team } from '~/types'
+import { EventHeaders, Team } from '~/types'
 
 /** One planned merge: an anon distinct_id to fold into the group's target distinct_id. */
 export interface MergeFoldPair {
@@ -29,7 +30,7 @@ export interface MergeFoldPlan {
     pairs: MergeFoldPair[]
     status: 'planned' | 'executed' | 'abandoned'
     /** The post-merge target person, set when the fold executes; later events in the run short-circuit to it. */
-    mergedPerson?: InternalPerson
+    mergedPerson?: PersonIdentity
 }
 
 export interface MergeFoldOptions {

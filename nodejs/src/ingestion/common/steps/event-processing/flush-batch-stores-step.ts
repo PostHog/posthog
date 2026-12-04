@@ -5,7 +5,7 @@ import { logger } from '~/common/utils/logger'
 import { BatchWritingGroupStore } from '~/ingestion/common/groups/batch-writing-group-store'
 import { GroupFlushResult } from '~/ingestion/common/groups/group-store.interface'
 import { emitIngestionWarning } from '~/ingestion/common/ingestion-warnings'
-import { PersonsStore } from '~/ingestion/common/persons/persons-store'
+import { PersonSession } from '~/ingestion/common/persons/person-session'
 import { BatchWritingStore } from '~/ingestion/common/stores/batch-writing-store'
 import {
     batchStoreFlushCacheEntriesHistogram,
@@ -23,7 +23,7 @@ import { ok } from '~/ingestion/framework/results'
 export type FlushBatchStoresOutputs = IngestionOutputs<GroupsOutput | IngestionWarningsOutput>
 
 export interface FlushBatchStoresStepConfig {
-    personsStore: PersonsStore
+    personsStore: PersonSession
     groupStore: BatchWritingGroupStore
     outputs: FlushBatchStoresOutputs
 }

@@ -9,7 +9,7 @@ import { TeamManager } from '~/common/utils/team-manager'
 import { FlagEvaluationsService } from '~/ingestion/common/flag-evaluations/flag-evaluations-service'
 import { GroupStoreForBatch } from '~/ingestion/common/groups/group-store-for-batch'
 import { WithMergeFoldDecision } from '~/ingestion/common/persons/person-merge-fold'
-import { PersonsStoreForBatch } from '~/ingestion/common/persons/persons-store-for-batch'
+import { PersonBatch } from '~/ingestion/common/persons/person-session'
 import { createCreateEventStep } from '~/ingestion/common/steps/event-processing/create-event-step'
 import { EmitEventStepOutput, createEmitEventStep } from '~/ingestion/common/steps/event-processing/emit-event-step'
 import { EventPipelineRunnerOptions } from '~/ingestion/common/steps/event-processing/event-pipeline-options'
@@ -52,7 +52,7 @@ export interface EventSubpipelineInput {
     event: PluginEvent
     team: Team
     headers: EventHeaders
-    personsStoreForBatch: PersonsStoreForBatch
+    personsStoreForBatch: PersonBatch
     groupStoreForBatch: GroupStoreForBatch
     eventUsageBatch: UsageRecordBatch
 }

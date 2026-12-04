@@ -172,6 +172,9 @@ export type IngestionConsumerConfig = {
     // to one person, without the identity MergePersons call. The event's person update still runs.
     // Comma-separated team IDs, or '*'; empty means none.
     PERSONHOG_SETTLE_SAME_PERSON_MERGES_TEAM_ALLOWLIST: string
+    // When true, the person session drops a $set to a value the person already holds, a $set_once of a
+    // key it has and an $unset of a key it lacks, judged against its last read plus its own unwritten ops.
+    PERSONHOG_STORE_ELIDE_UNCHANGED_PROPERTIES: boolean
     // Re-send budget per batch for merges refused at admission or failed with the leader
     // unavailable, measured from the batch's first re-send and shared by every merge and step retry in it. Keep it well under
     // CONSUMER_LOOP_STALL_THRESHOLD_MS, which the whole batch has to fit in.
@@ -341,6 +344,7 @@ export function getDefaultIngestionConsumerConfig(): IngestionConsumerConfig {
         PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: 10_000,
         PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS: false,
         PERSONHOG_SETTLE_SAME_PERSON_MERGES_TEAM_ALLOWLIST: '',
+        PERSONHOG_STORE_ELIDE_UNCHANGED_PROPERTIES: false,
         PERSON_MERGE_RESEND_WAIT_MS: 20_000,
         PERSON_MERGE_FOLD_ENABLED: false,
         PERSON_MERGE_FOLD_TEAM_ALLOWLIST: '*',

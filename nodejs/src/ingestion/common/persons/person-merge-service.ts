@@ -2,7 +2,8 @@ import { Code, ConnectError } from '@connectrpc/connect'
 import { DateTime } from 'luxon'
 import { Counter } from 'prom-client'
 
-import { isDistinctIdUnmergeable } from '~/common/persons/person-utils'
+import { IngestionWarningsOutput } from '~/common/outputs'
+import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { PersonClaimedByLifecycleOpError } from '~/common/persons/repositories/person-repository'
 import { timeoutGuard } from '~/common/utils/db/utils'
 import { logger } from '~/common/utils/logger'
@@ -10,8 +11,10 @@ import { captureException } from '~/common/utils/posthog'
 import { promiseRetry } from '~/common/utils/retries'
 import { sleep } from '~/common/utils/utils'
 import { emitIngestionWarning } from '~/ingestion/common/ingestion-warnings'
+import { PluginEvent } from '~/plugin-scaffold'
+import { Team } from '~/types'
 
-import { PersonContext } from './person-context'
+import type { MergeFoldPlan } from './person-merge-fold'
 import {
     PersonMergeCallFailedError,
     PersonMergeLimitExceededError,
@@ -21,9 +24,8 @@ import {
     PersonMergeUnsettledError,
     mergeSuccess,
 } from './person-merge-types'
-import { extractEventOps } from './person-update'
-import { MergeFoldAbortReason, MergePersonsRequest, MergePersonsResult } from './persons-store'
-import type { PersonsStoreForBatch } from './persons-store-for-batch'
+import { MergeFoldAbortReason, MergePersonsRequest, MergePersonsResult, PersonBatch } from './person-session'
+import { EventOps } from './person-update'
 
 export const mergeFinalFailuresCounter = new Counter({
     name: 'person_merge_final_failure_total',
@@ -82,7 +84,27 @@ const RESEND_FIRST_SLEEP_MS = 250
 const RESEND_MAX_SLEEP_MS = 2_000
 
 /** One wait budget per batch: merges for one distinct id run serially, so per-event budgets would add up past the stall threshold. */
-const batchResendDeadlines = new WeakMap<PersonsStoreForBatch, number>()
+const batchResendDeadlines = new WeakMap<PersonBatch, number>()
+
+export interface MergeContext {
+    event: PluginEvent
+    team: Team
+    distinctId: string
+    timestamp: DateTime
+    outputs: IngestionOutputs<IngestionWarningsOutput>
+    batch: PersonBatch
+    /** The event's ops; identity writes their $set and $set_once to the survivor. */
+    ops: EventOps
+    /** Fold plan shared by this event's consecutive $identify run; see person-merge-fold.ts. */
+    mergeFoldPlan?: MergeFoldPlan
+    /** The personhog identity service publishes the merge verdict warnings it settles, so this consumer must not. */
+    identityEmitsMergeWarnings: boolean
+    /** Per-batch wall-clock budget for re-sending merges the backend refused before they ran; 0 escalates at once. */
+    mergeResendWaitMs: number
+}
+
+/** Verdicts on which identity writes the event's $set, $set_once and identified flip to the survivor. */
+const DELIVERING_OUTCOMES = new Set(['merged', 'attached', 'noop_same_person', 'skipped_already_identified'])
 
 type ResendOutcome<E extends Error> =
     | { kind: 'recovered'; result: PersonMergeResult }
@@ -105,9 +127,12 @@ function foldAbandonReason(error: unknown): MergeFoldAbortReason {
     return 'error'
 }
 
-/** Handles identify, alias and merge events: the store runs the merge, this maps its verdicts onto results and warnings. */
+/**
+ * Runs the merge an identify, alias or merge event asks for and maps identity's verdict onto the
+ * event's result and warnings. The intent has already checked that the two ids are legal and differ.
+ */
 export class PersonMergeService {
-    constructor(private context: PersonContext) {}
+    constructor(private context: MergeContext) {}
 
     /**
      * Settled verdicts the identity service decides alone are its warnings
@@ -119,48 +144,18 @@ export class PersonMergeService {
         return this.context.identityEmitsMergeWarnings
     }
 
-    async handleIdentifyOrAlias(): Promise<PersonMergeResult> {
-        /**
-         * strategy:
-         *   - if the two distinct ids passed don't match and aren't illegal, then mark `is_identified` to be true for the `distinct_id` person
-         *   - if a person doesn't exist for either distinct id passed we create the person with both ids
-         *   - if only one person exists we add the other distinct id
-         *   - if the distinct ids belong to different already existing persons we try to merge them:
-         *     - the merge is blocked if the other distinct id (`anon_distinct_id` or `alias` event property) person has `is_identified` true.
-         *     - we merge into `distinct_id` person:
-         *       - both distinct ids used in the future will map to the person id that was associated with `distinct_id` before
-         *       - if person property was defined for both we'll use `distinct_id` person's property going forward
-         */
-        const timeout = timeoutGuard('Still running "handleIdentifyOrAlias". Timeout warning after 30 sec!')
+    async merge(sourceDistinctId: string): Promise<PersonMergeResult> {
+        const timeout = timeoutGuard('Still running "merge". Timeout warning after 30 sec!')
         try {
-            if (
-                ['$create_alias', '$merge_dangerously'].includes(this.context.event.event) &&
-                this.context.eventProperties['alias']
-            ) {
-                return await this.merge(
-                    String(this.context.eventProperties['alias']),
-                    this.context.distinctId,
-                    this.context.team.id,
-                    this.context.timestamp
-                )
-            } else if (
-                this.context.event.event === '$identify' &&
-                '$anon_distinct_id' in this.context.eventProperties
-            ) {
-                const anonDistinctId = String(this.context.eventProperties['$anon_distinct_id'])
-                // Only await the fold path when a plan exists: an extra microtask
-                // here measurably shifts event interleaving for plain merges.
-                const foldResult = this.context.mergeFoldPlan ? await this.tryFoldedMerge(anonDistinctId) : null
+            // Only await the fold path when a plan exists: an extra microtask
+            // here measurably shifts event interleaving for plain merges.
+            if (this.context.event.event === '$identify' && this.context.mergeFoldPlan) {
+                const foldResult = await this.tryFoldedMerge(sourceDistinctId)
                 if (foldResult !== null) {
                     return foldResult
                 }
-                return await this.merge(
-                    anonDistinctId,
-                    this.context.distinctId,
-                    this.context.team.id,
-                    this.context.timestamp
-                )
             }
+            return await this.mergePair(sourceDistinctId)
         } catch (e) {
             if (e instanceof PersonClaimedByLifecycleOpError) {
                 // Expected contention: another lifecycle op held a person
@@ -172,9 +167,7 @@ export class PersonMergeService {
                     details: {
                         distinctId: this.context.distinctId,
                         eventUuid: this.context.event.uuid,
-                        sourcePersonDistinctId: String(
-                            this.context.eventProperties['$anon_distinct_id'] ?? this.context.eventProperties['alias']
-                        ),
+                        sourcePersonDistinctId: sourceDistinctId,
                         targetPersonDistinctId: this.context.distinctId,
                     },
                     pipelineStep: 'person-merge',
@@ -202,122 +195,73 @@ export class PersonMergeService {
                     error: e instanceof Error ? e.constructor.name : 'unknown',
                 })
                 .inc()
-            if (e instanceof ConnectError) {
-                // A raw refusal is a designed verdict no redelivery can
-                // change: acked as a settled loss with the customer-visible
-                // warning rather than filling error tracking.
-                mergeSettledFailureCounter.inc()
-                logger.warn('🤔', 'merge refused deterministically; settled as lost', {
-                    team_id: this.context.team.id,
-                    distinctId: this.context.distinctId,
-                    event_name: this.context.event.event,
-                    error: String(e),
-                })
+            if (e instanceof ConnectError || e instanceof PersonMergeCallFailedError) {
+                // A raw refusal is a designed verdict no redelivery can change, and
+                // a no-verdict call already ran its bounded retries: either way the
+                // merge is acked as lost with the customer-visible warning.
+                const refused = e instanceof ConnectError
+                if (refused) {
+                    mergeSettledFailureCounter.inc()
+                }
+                logger.warn(
+                    '🤔',
+                    refused
+                        ? 'merge refused deterministically; settled as lost'
+                        : 'merge call failed through every retry; given up with a warning',
+                    {
+                        team_id: this.context.team.id,
+                        distinctId: this.context.distinctId,
+                        event_name: this.context.event.event,
+                        error: String(e),
+                    }
+                )
                 const warningAck = emitIngestionWarning(this.context.outputs, this.context.team.id, {
                     type: 'merge_settled_failure',
                     details: {
                         distinctId: this.context.distinctId,
                         eventUuid: this.context.event.uuid,
-                        sourcePersonDistinctId: String(
-                            this.context.eventProperties['$anon_distinct_id'] ?? this.context.eventProperties['alias']
-                        ),
+                        sourcePersonDistinctId: sourceDistinctId,
                         targetPersonDistinctId: this.context.distinctId,
-                        outcome: 'refused',
+                        outcome: refused ? 'refused' : 'call_failed',
                     },
                     pipelineStep: 'person-merge',
                 })
                 return mergeSuccess(undefined, warningAck)
-            } else if (e instanceof PersonMergeCallFailedError) {
-                // Bounded retries ran; give up with a warning.
-                logger.warn('🤔', 'merge call failed through every retry; given up with a warning', {
-                    team_id: this.context.team.id,
-                    distinctId: this.context.distinctId,
-                    event_name: this.context.event.event,
-                    error: String(e),
-                })
-                const warningAck = emitIngestionWarning(this.context.outputs, this.context.team.id, {
-                    type: 'merge_settled_failure',
-                    details: {
-                        distinctId: this.context.distinctId,
-                        eventUuid: this.context.event.uuid,
-                        sourcePersonDistinctId: String(
-                            this.context.eventProperties['$anon_distinct_id'] ?? this.context.eventProperties['alias']
-                        ),
-                        targetPersonDistinctId: this.context.distinctId,
-                        outcome: 'call_failed',
-                    },
-                    pipelineStep: 'person-merge',
-                })
-                return mergeSuccess(undefined, warningAck)
-            } else {
-                captureException(e, {
-                    tags: { team_id: this.context.team.id, pipeline_step: 'processPersonsStep' },
-                    extra: {
-                        location: 'handleIdentifyOrAlias',
-                        distinctId: this.context.distinctId,
-                        anonId: String(this.context.eventProperties['$anon_distinct_id']),
-                        alias: String(this.context.eventProperties['alias']),
-                    },
-                })
-                logger.error('handleIdentifyOrAlias failed', {
-                    error: e,
-                    team_id: this.context.team.id,
-                    distinctId: this.context.distinctId,
-                    event_name: this.context.event.event,
-                    anon_distinct_id: String(this.context.eventProperties['$anon_distinct_id']),
-                    alias: String(this.context.eventProperties['alias']),
-                })
             }
+            captureException(e, {
+                tags: { team_id: this.context.team.id, pipeline_step: 'processPersonsStep' },
+                extra: { location: 'merge', distinctId: this.context.distinctId, sourceDistinctId },
+            })
+            logger.error('merge failed', {
+                error: e,
+                team_id: this.context.team.id,
+                distinctId: this.context.distinctId,
+                event_name: this.context.event.event,
+                source_distinct_id: sourceDistinctId,
+            })
+            return mergeSuccess(undefined)
         } finally {
             clearTimeout(timeout)
         }
-        // For non-merge events or when no merge conditions are met, return success with no person
-        return mergeSuccess(undefined)
     }
 
-    public async merge(
-        otherPersonDistinctId: string,
-        mergeIntoDistinctId: string,
-        teamId: number,
-        timestamp: DateTime
-    ): Promise<PersonMergeResult> {
-        // No reason to alias person against itself. Done by posthog-node when updating user properties
-        if (mergeIntoDistinctId === otherPersonDistinctId) {
-            // Create a success result with undefined person to indicate no merge was needed
-            return mergeSuccess(undefined)
-        }
-        if (isDistinctIdUnmergeable(mergeIntoDistinctId)) {
-            const warningAck = this.emitIllegalDistinctIdWarning(
-                mergeIntoDistinctId,
-                otherPersonDistinctId,
-                this.context.event.uuid
-            )
-            return mergeSuccess(undefined, warningAck)
-        }
-        if (isDistinctIdUnmergeable(otherPersonDistinctId)) {
-            const warningAck = this.emitIllegalDistinctIdWarning(
-                otherPersonDistinctId,
-                mergeIntoDistinctId,
-                this.context.event.uuid
-            )
-            return mergeSuccess(undefined, warningAck)
-        }
-
-        this.context.updateIsIdentified = true
+    private async mergePair(otherPersonDistinctId: string): Promise<PersonMergeResult> {
+        const mergeIntoDistinctId = this.context.distinctId
+        const teamId = this.context.team.id
         const request = this.buildRequest(
             mergeIntoDistinctId,
             [{ distinctId: otherPersonDistinctId, eventUuid: this.context.event.uuid }],
-            timestamp
+            this.context.timestamp
         )
-        // The store owns the whole merge; retryable conflicts surface as
+        // The session owns the whole merge; retryable conflicts surface as
         // throws and each re-entry runs against fresh state. A
-        // raw ConnectError is a deterministic refusal the store
+        // raw ConnectError is a deterministic refusal the session
         // deliberately unwrapped; retrying re-runs the same comparison.
         // Mapping inside the retry lets an unsettled verdict re-present the
         // same op id, which the saga's conflict discard was built for.
         const attempt = async (): Promise<PersonMergeResult> =>
             this.mapSingleSourceResult(
-                await this.context.personStore.mergePersons(request),
+                await this.context.batch.merge(request),
                 otherPersonDistinctId,
                 mergeIntoDistinctId
             )
@@ -469,11 +413,11 @@ export class PersonMergeService {
     }
 
     private batchResendDeadline(): number {
-        const store = this.context.personStore
-        let deadline = batchResendDeadlines.get(store)
+        const batch = this.context.batch
+        let deadline = batchResendDeadlines.get(batch)
         if (deadline === undefined) {
             deadline = Date.now() + this.context.mergeResendWaitMs
-            batchResendDeadlines.set(store, deadline)
+            batchResendDeadlines.set(batch, deadline)
         }
         return deadline
     }
@@ -494,7 +438,7 @@ export class PersonMergeService {
             targetDistinctId,
             sources,
             triggerSourceDistinctId,
-            eventOps: extractEventOps(this.context.event, this.context.updateAllProperties),
+            eventOps: this.context.ops,
             eventUuid: this.context.event.uuid,
             allowIdentifiedSources: this.context.event.event === '$merge_dangerously',
             // Passed as the event stated it, pre-epoch values included:
@@ -524,18 +468,10 @@ export class PersonMergeService {
         }
 
         if (plan.status === 'executed') {
-            this.context.updateIsIdentified = true
+            // The fold carried the first event's ops, not this one's.
             return mergeSuccess(plan.mergedPerson)
         }
 
-        if (isDistinctIdUnmergeable(plan.targetDistinctId)) {
-            // The sequential path emits the per-event warning.
-            plan.status = 'abandoned'
-            mergeFoldFallbackCounter.labels({ reason: 'illegal_target' }).inc()
-            return null
-        }
-
-        this.context.updateIsIdentified = true
         const request = this.buildRequest(
             plan.targetDistinctId,
             plan.pairs.map((pair) => ({ distinctId: pair.anonDistinctId, eventUuid: pair.eventUuid })),
@@ -545,7 +481,7 @@ export class PersonMergeService {
 
         let result: MergePersonsResult
         try {
-            result = await this.context.personStore.mergePersons(request)
+            result = await this.context.batch.merge(request)
         } catch (error) {
             if (error instanceof PersonMergeResponseMismatchError) {
                 // A malformed response is not a fold-shaped failure the
@@ -622,10 +558,10 @@ export class PersonMergeService {
         const warningAck = this.emitFoldWarnings(result.results, request).catch((error) => {
             logger.warn('🤔', 'fold warning emission failed', { team_id: this.context.team.id, error })
         })
-        return mergeSuccess(result.survivor, warningAck)
+        return mergeSuccess(result.survivor ?? undefined, warningAck, result.identityAnswered)
     }
 
-    private abandonFold(plan: NonNullable<PersonContext['mergeFoldPlan']>, reason: MergeFoldAbortReason): void {
+    private abandonFold(plan: MergeFoldPlan, reason: MergeFoldAbortReason): void {
         plan.status = 'abandoned'
         mergeFoldFallbackCounter.labels({ reason }).inc()
     }
@@ -665,11 +601,13 @@ export class PersonMergeService {
         }
         const outcome = sourceResult.outcome
         const survivor = result.survivor ?? undefined
+        // An aborted saga whose target no longer resolves delivers to nobody and answers no survivor.
+        const delivered = result.identityAnswered && survivor !== undefined && DELIVERING_OUTCOMES.has(outcome)
         switch (outcome) {
             case 'merged':
             case 'attached':
             case 'noop_same_person':
-                return mergeSuccess(survivor)
+                return mergeSuccess(survivor, Promise.resolve(), delivered)
             case 'skipped_already_identified': {
                 const warningAck = this.identityOwnsVerdictWarnings()
                     ? Promise.resolve()
@@ -690,10 +628,10 @@ export class PersonMergeService {
                     'refused to merge an already identified user via an $identify or $create_alias call',
                     { team_id: this.context.team.id }
                 )
-                return mergeSuccess(survivor, warningAck)
+                return mergeSuccess(survivor, warningAck, delivered)
             }
             case 'skipped_illegal': {
-                // Both ids are pre-checked in merge(); the saga's own list
+                // personIntent refuses both ids first; the saga's own list
                 // can be wider, so honor its verdict with the same warning.
                 const warningAck = this.identityOwnsVerdictWarnings()
                     ? Promise.resolve()
@@ -889,13 +827,5 @@ export class PersonMergeService {
             pipelineStep: 'person-merge',
             alwaysSend: true,
         })
-    }
-
-    public getUpdateIsIdentified(): boolean {
-        return this.context.updateIsIdentified
-    }
-
-    getContext(): PersonContext {
-        return this.context
     }
 }

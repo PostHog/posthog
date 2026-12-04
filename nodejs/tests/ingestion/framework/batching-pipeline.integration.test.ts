@@ -5,7 +5,7 @@ import { parseJSON } from '~/common/utils/json-parse'
 import { PromiseScheduler } from '~/common/utils/promise-scheduler'
 import { BatchWritingGroupStore } from '~/ingestion/common/groups/batch-writing-group-store'
 import { GroupFlushResult } from '~/ingestion/common/groups/group-store.interface'
-import { PersonsStore } from '~/ingestion/common/persons/persons-store'
+import { PersonSession } from '~/ingestion/common/persons/person-session'
 import {
     FlushBatchStoresOutputs,
     createFlushBatchStoresStep,
@@ -169,7 +169,7 @@ function xoshiro128ss(a: number, b: number, c: number, d: number): () => number 
     }
 }
 
-/** Batch-scoped view of the fake store, mirroring BatchBoundPersonsStore. */
+/** Batch-scoped view of the fake store, mirroring PersonBatch. */
 class FakeStoreForBatch {
     constructor(
         private store: FakeBatchWritingStore,
@@ -379,7 +379,7 @@ class Harness {
                 after
                     .pipe(
                         createFlushBatchStoresStep({
-                            personsStore: this.personsStore as unknown as PersonsStore,
+                            personsStore: this.personsStore as unknown as PersonSession,
                             groupStore: this.groupStore as unknown as BatchWritingGroupStore,
                             outputs: this.outputs as unknown as FlushBatchStoresOutputs,
                         })
