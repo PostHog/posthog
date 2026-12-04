@@ -92,6 +92,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     INCOMPLETE_RUN_ERROR,
     IncompleteRunError,
     _refuse_incomplete_run,
+    complete_run,
     finalize_run,
     mark_job_completed,
     run_post_load_for_already_processed_batch,
@@ -2027,23 +2028,23 @@ class TestPostImportTrigger:
 
     @parameterized.expand(
         [
-            ("post_import_cdc_main_table", "post_import", "cdc", "incremental_merge", 1),
-            ("post_import_cdc_history_lane", "post_import", "cdc", "scd2_append", 0),
-            ("post_import_incremental_history_lane", "post_import", "incremental", "scd2_append", 0),
-            ("ducklake_cdc_main_table", "ducklake", "cdc", "incremental_merge", 1),
-            ("ducklake_cdc_history_lane", "ducklake", "cdc", "scd2_append", 0),
+            ("cdc_main_table", "cdc", "incremental_merge", True, 2),
+            ("history_beside_main_table", "cdc", "scd2_append", False, 0),
+            ("history_only_table", "cdc", "scd2_append", True, 2),
         ]
     )
     @patch("products.managed_warehouse.backend.facade.access.data_imports_registration_allowed", return_value=True)
     @patch("posthog.models.Team.objects")
     @patch("posthog.temporal.common.client.async_connect", new_callable=AsyncMock)
-    def test_only_a_history_lane_skips_the_triggers(
+    @patch(f"{_RUN_COMPLETION}.mark_job_completed")
+    def test_only_a_run_of_the_schemas_table_starts_registration_and_post_import(
         self,
         _case: str,
-        trigger: str,
         sync_type: str,
         cdc_write_mode: str,
+        is_schema_table: bool,
         expected_starts: int,
+        mock_mark_completed: MagicMock,
         mock_connect: AsyncMock,
         _mock_teams: MagicMock,
         _mock_allowed: MagicMock,
@@ -2051,19 +2052,15 @@ class TestPostImportTrigger:
         client = MagicMock()
         client.start_workflow = AsyncMock(return_value=None)
         mock_connect.return_value = client
-        signal = MagicMock()
-        signal.sync_type = sync_type
-        signal.cdc_write_mode = cdc_write_mode
-        signal.team_id = 1
-        signal.job_id = "job-1"
-        signal.schema_id = str(uuid.uuid4())
-        signal.source_id = "source-1"
+        signal = ExportSignalMessage.from_dict(
+            _message(
+                is_final_batch=True, schema_id=str(uuid.uuid4()), sync_type=sync_type, cdc_write_mode=cdc_write_mode
+            )
+        )
 
-        if trigger == "ducklake":
-            trigger_ducklake_register_data_imports(signal, "prepared/folder")
-        else:
-            trigger_post_import_workflow(signal)
+        complete_run(signal, PostLoadResult(queryable_folder="orders__query_1", is_schema_table=is_schema_table))
 
+        mock_mark_completed.assert_called_once()
         assert client.start_workflow.call_count == expected_starts
 
     @parameterized.expand(

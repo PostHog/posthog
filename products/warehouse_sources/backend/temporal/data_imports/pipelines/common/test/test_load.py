@@ -270,6 +270,34 @@ class TestPostLoadTableSize:
         assert register_companion.await_args.kwargs["live_size_mib"] == 3.0
 
 
+class TestPostLoadIsSchemaTable:
+    @parameterized.expand(
+        [
+            ("incremental", False, "consolidated", None, True),
+            ("cdc_snapshot", True, "consolidated", None, True),
+            ("cdc_main_table", True, "both", "incremental_merge", True),
+            ("cdc_companion_beside_main_table", True, "both", "scd2_append", False),
+            ("cdc_only_companion", True, "cdc_only", "scd2_append", True),
+            ("cdc_only_snapshot", True, "cdc_only", None, False),
+            ("incremental_history_only", False, "cdc_only", "scd2_append", True),
+        ]
+    )
+    @pytest.mark.asyncio
+    async def test_reports_whether_the_run_loaded_the_schemas_table(
+        self, _name: str, is_cdc: bool, cdc_table_mode: str, cdc_write_mode: str | None, expected: bool
+    ) -> None:
+        results: list[PostLoadResult] = []
+
+        await _run_post_load(
+            _make_schema(is_cdc=is_cdc, cdc_table_mode=cdc_table_mode),
+            _make_helper(),
+            cdc_write_mode=cdc_write_mode,
+            results=results,
+        )
+
+        assert [r.is_schema_table for r in results] == [expected]
+
+
 _STEP_PHASES = [
     "notify_revenue_analytics",
     "sync_revenue_analytics_views",

@@ -373,6 +373,10 @@ def complete_run(run_signal: ExportSignalMessage, post_load_result: PostLoadResu
     with post_load_phase("job_completion"):
         mark_job_completed(run_signal)
 
+    if not post_load_result.is_schema_table:
+        # Both steps serve the schema's own table, which another run of the schema loads.
+        return
+
     if post_load_result.queryable_folder:
         with post_load_phase("ducklake_trigger"):
             completion_triggers.trigger_ducklake_register_data_imports(run_signal, post_load_result.queryable_folder)

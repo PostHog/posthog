@@ -101,12 +101,6 @@ def trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, p
     instead. The child starts only when this consumer's `*_load` deployment has Temporal
     client env vars configured; without them the trigger is skipped (load still succeeds).
     """
-    if export_signal.cdc_write_mode == "scd2_append":
-        # Next to a main table, a history lane's folder is stale for registration, and its start
-        # would take the schema's one workflow id from the main lane. A history-only schema, whose
-        # table is the history table, stays out until the loader can tell the two apart.
-        return
-
     try:
         from posthog.temporal.common.client import async_connect
 
@@ -182,12 +176,6 @@ def trigger_post_import_workflow(export_signal: ExportSignalMessage, table_size_
     start only happens when this `*_load` deployment has Temporal client env vars
     configured; any failure is logged and captured without failing the load.
     """
-    if export_signal.cdc_write_mode == "scd2_append":
-        # Next to a main table, a history lane completes its own job while the steps read the main
-        # table, which the main lane's run covers. A history-only schema stays out until the loader
-        # can tell the two apart.
-        return
-
     try:
         from posthog.temporal.common.client import async_connect
 
