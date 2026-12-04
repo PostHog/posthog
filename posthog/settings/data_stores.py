@@ -958,7 +958,8 @@ CACHES.update(provisioning_caches(CACHES["default"], REDIS_URL))
 
 # Signs the auth codes, consent states and deep links in the provisioning cache, so a process that can write that
 # Redis cannot forge one. Comma-separated, newest first: the first key signs and every key verifies. Give each
-# environment its own value, and never reuse SECRET_KEY or ENCRYPTION_SALT_KEYS here.
+# environment its own value, and never reuse SECRET_KEY or ENCRYPTION_SALT_KEYS here. To rotate, add the new key
+# last and deploy everywhere before you move it first, or pods without it refuse the records it signs.
 PROVISIONING_CACHE_SIGNING_KEYS: list[str] = [
     key for key in get_list(os.getenv("PROVISIONING_CACHE_SIGNING_KEYS", "")) if key
 ]
