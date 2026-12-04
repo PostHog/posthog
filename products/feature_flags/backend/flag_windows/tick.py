@@ -18,7 +18,12 @@ from posthog.models import Team
 from posthog.utils import get_instance_region
 
 from products.feature_flags.backend.exposure_change import FlagExposureConfig
-from products.feature_flags.backend.flag_windows.history import exposure_config, flag_histories, owned_flag_ids
+from products.feature_flags.backend.flag_windows.history import (
+    FlagHistory,
+    exposure_config,
+    flag_histories,
+    owned_flag_ids,
+)
 from products.feature_flags.backend.flag_windows.life_cycle import (
     ClosedWindow,
     TickPlan,
@@ -104,22 +109,11 @@ def tick_team(team_id: int, now: datetime) -> TeamTick:
     histories = flag_histories(team_id, max(cursor.read_until - READ_OVERLAP, now - max_duration))
     rows = list(FlagObservationWindow.objects.for_team(team_id).exclude(state=FlagWindowState.CLOSED))
     flag_ids = {history.flag_id for history in histories} | {row.feature_flag_id for row in rows}
-    edit_ids = [
-        uuid.UUID(version.activity_log_id)
-        for history in histories
-        for version in history.versions
-        if version.activity_log_id is not None
-    ]
     plan = plan_tick(
         histories,
         [_tracked(row) for row in rows],
         current=_current_configs(team_id, {row.feature_flag_id for row in rows}),
-        known_edits=frozenset(
-            str(edit_id)
-            for edit_id in FlagObservationWindow.objects.for_team(team_id)
-            .filter(activity_log_id__in=edit_ids)
-            .values_list("activity_log_id", flat=True)
-        ),
+        known_edits=_known_edits(team_id, histories),
         excluded_flag_ids=_excluded_flag_ids(team_id, flag_ids),
         now=now,
         max_duration=max_duration,
@@ -183,6 +177,17 @@ def _tracked(row: FlagObservationWindow) -> TrackedWindow:
 def _current_configs(team_id: int, flag_ids: Iterable[int]) -> dict[int, FlagExposureConfig]:
     flags = FeatureFlag.objects_including_soft_deleted.filter(team_id=team_id, id__in=list(flag_ids))
     return {flag.id: exposure_config(flag) for flag in flags}
+
+
+def _known_edits(team_id: int, histories: Iterable[FlagHistory]) -> frozenset[str]:
+    edit_ids = [
+        uuid.UUID(version.activity_log_id)
+        for history in histories
+        for version in history.versions
+        if version.activity_log_id is not None
+    ]
+    known = FlagObservationWindow.objects.for_team(team_id).filter(activity_log_id__in=edit_ids)
+    return frozenset(str(edit_id) for edit_id in known.values_list("activity_log_id", flat=True))
 
 
 def _excluded_flag_ids(team_id: int, flag_ids: set[int]) -> frozenset[int]:
