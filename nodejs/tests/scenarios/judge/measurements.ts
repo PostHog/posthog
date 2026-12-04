@@ -8,12 +8,13 @@ import type { CdpRole, Named, Step } from '../cards'
 import type { Definition } from '../cards/definitions'
 import type { ObservationName } from '../environment/failover'
 import { ReplicaOf, nameOf } from '../environment/identity'
+import type { RoleExit } from '../environment/supervisor'
 import type { QueueCounts, WriterActivity, WriterBackends } from '../probe/cyclotron-probe'
 import type { VacuumRead, VacuumSettingsRead } from '../probe/vacuum-probe'
 import type { WriterSample } from '../probe/writer-probe'
 import type { ValveTimelineEntry } from '../valves/valves'
 import { CounterReading, counterDrift } from './drift'
-import { deliveryKey, unjudgedNoLossOf } from './invariants'
+import { deliveryKey, isThrottled, unjudgedNoLossOf } from './invariants'
 import type { JudgeEvidence } from './invariants'
 import type { IntakeAnswer, JournalEntry } from './judge'
 import { SCRAPE_GAP_MS, WORKER_OF } from './pickups'
@@ -55,7 +56,10 @@ export function readActivity(
     )
 }
 
+export type ReadSample = { at: number; bytes: number }
+
 export type Probed = {
+    reads?: ReadSample[]
     writer: WriterSample[]
     queue: QueueSample[]
     activity?: ActivitySample[]
@@ -88,6 +92,7 @@ export type MeasureEvidence = Omit<JudgeEvidence, 'janitorResets' | 'boundary'> 
         feedbackInFlight?: number
         unobserved: readonly string[]
         interrupted?: true
+        exits?: readonly RoleExit[]
     }
 
 export type MeasurementDefinition = Definition & {
@@ -147,6 +152,48 @@ export const roleCpuSeconds: MeasurementDefinition = {
                 ...(replicas.some((ofReplica) => lostCpu(ofReplica, missed)) ? { incomplete: true as const } : {}),
             }
         }),
+}
+
+export const roleRestarts: MeasurementDefinition = {
+    name: 'role_restarts',
+    params: z.object({}).strict(),
+    unit: 'restarts',
+    measure: ({ samples, exits = [] }) =>
+        [...byRole(samples).keys()].map((role) => ({
+            key: role,
+            value: exits.filter((exit) => exit.role === role).length,
+        })),
+}
+
+export const NOT_THROUGH_READ_PROXY =
+    'the read proxy took no sample before the window and after it, so the events consumer may have read past the edge'
+
+export function readBytesBetween(
+    reads: readonly ReadSample[] | undefined,
+    from: number,
+    to: number,
+    toLastSample = false
+): number | undefined {
+    const samples = reads ?? []
+    const start = samples.filter(({ at }) => at <= from).at(-1)
+    const end = toLastSample ? samples.at(-1) : samples.find(({ at }) => at >= to)
+    return start === undefined || end === undefined || end.at < to || end.at <= start.at
+        ? undefined
+        : end.bytes - start.bytes
+}
+
+export const pgReadBytes: MeasurementDefinition = {
+    name: 'pg_read_bytes',
+    params: z.object({}).strict(),
+    unit: 'bytes',
+    measure: ({ reads, drive }) => {
+        const bytes = readBytesBetween(reads, drive.startedAt, drive.endedAt)
+        return [
+            bytes === undefined
+                ? { value: null, censored: true, unmeasured: NOT_THROUGH_READ_PROXY }
+                : { value: bytes },
+        ]
+    },
 }
 
 export const maxOf = (values: readonly number[]): number =>
@@ -402,6 +449,41 @@ export const sesNotificationsLost: MeasurementDefinition = {
             { key: 'recorded', value: recorded, ...incomplete },
             { key: 'skipped', value: skipped, ...incomplete },
             { key: 'failed', value: failed, ...incomplete },
+        ]
+    },
+}
+
+function sesThrottlesByDelivery({ journal, truth }: MeasureEvidence): number[] {
+    const expected = new Set(
+        journal
+            .filter(({ answer }) => answer.accepted)
+            .flatMap(({ unitId, expect }) => expect.deliveries.map((actionId) => deliveryKey(unitId, actionId)))
+    )
+    const throttles = new Map<string, number>()
+    for (const record of truth) {
+        const { kind, unitId, actionId } = record
+        const key = unitId !== undefined && actionId !== undefined ? deliveryKey(unitId, actionId) : undefined
+        if (kind === 'ses.send' && key !== undefined && expected.has(key) && isThrottled(record)) {
+            throttles.set(key, (throttles.get(key) ?? 0) + 1)
+        }
+    }
+    return [...throttles.values()]
+}
+
+export const sesThrottledRequests: MeasurementDefinition = {
+    name: 'ses_throttled_requests',
+    params: z.object({}).strict(),
+    unit: 'requests',
+    measure: (evidence) => {
+        if (evidence.unread !== undefined) {
+            return truthUnread(evidence, evidence.unread)
+        }
+        const completeness = feedbackCompleteness(evidence)
+        const throttled = sesThrottlesByDelivery(evidence)
+        return [
+            { key: 'total', value: throttled.reduce((sum, throttles) => sum + throttles, 0), ...completeness },
+            { key: 'deliveries', value: throttled.length, ...completeness },
+            { key: 'max_per_delivery', value: throttled.length === 0 ? 0 : maxOf(throttled), ...completeness },
         ]
     },
 }
@@ -1347,10 +1429,13 @@ export const RECOVERY_MEASUREMENTS: MeasurementDefinition[] = [
 export const MEASUREMENTS: MeasurementDefinition[] = [
     roleCpuSeconds,
     roleRssMaxBytes,
+    roleRestarts,
+    pgReadBytes,
     deliveryLatencyMs,
     sesFeedbackMs,
     sesFeedbackPosts,
     sesNotificationsLost,
+    sesThrottledRequests,
     roleExitMs,
     leaseReclaimMs,
     resentInvocations,

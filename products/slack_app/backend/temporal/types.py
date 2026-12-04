@@ -391,6 +391,9 @@ class SlackAppProjectRouteInput(BaseModel):
     user_id: int
     slack_user_id: str
     thread_ts: str | None = None
+    channel: str | None = None
+    # An untagged question that started without the author's click. Only a project that answers it automatically can take it.
+    automatic_untagged_question: bool = False
 
 
 class SlackAppProjectRoute(BaseModel):
@@ -432,8 +435,9 @@ class PostHogCodeRepoCascadeOutcome:
     mention.
 
     `needs_repo_classified` marks an `agent_needed` outcome whose ask the cascade already
-    judged to need code, so the workflow skips its own needs-repo check. It defaults to
-    False, so histories recorded before it existed decode to that check.
+    judged to need code. The current workflow does not read it. Workflow code from before
+    the needs-repo classifier activity was removed reads it, and a False value makes that
+    code schedule the removed activity, so the cascade keeps setting it.
     """
 
     mode: Literal["auto", "no_repo", "agent_needed"]

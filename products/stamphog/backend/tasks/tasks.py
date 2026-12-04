@@ -7,16 +7,16 @@ a fresh ReviewRun, and kicks off the Temporal review workflow once the row commi
 """
 
 import re
-import math
 import hashlib
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any, cast
 
+from django.conf import settings
 from django.core.cache import cache
 from django.db import IntegrityError, router, transaction
 from django.db.models import Q, QuerySet
+from django.db.models.fields.json import KeyTransform
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
@@ -27,7 +27,6 @@ from celery import Task, shared_task
 from posthog.dataclasses import frozen
 from posthog.egress.github.transport import GitHubEgressBudgetExhausted, GitHubRateLimitError
 from posthog.egress.limiter.policies import Priority
-from posthog.models.instance_setting import get_instance_setting
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team import Team
 
@@ -52,7 +51,7 @@ from products.stamphog.backend.logic.approval_retention import (
     approved_diff_unchanged,
     base_merge_is_clean,
 )
-from products.stamphog.backend.logic.approvals import dismiss_stale_approvals_for_head
+from products.stamphog.backend.logic.approvals import DEFAULT_DISMISS_MESSAGE, dismiss_stale_approvals_for_head
 from products.stamphog.backend.logic.attestation_checks import AttestationCheck, all_reported, attestation_check
 from products.stamphog.backend.logic.audiences import ResolvedAudience, resolve_audiences
 from products.stamphog.backend.logic.bot_admission import admitted_bot_author
@@ -61,7 +60,17 @@ from products.stamphog.backend.logic.broadcast_requests import (
     OpenedBroadcastRequest,
     open_broadcast_request,
 )
+from products.stamphog.backend.logic.broadcast_settings import broadcast_channel
 from products.stamphog.backend.logic.decision_fingerprint import WITHHELD_RUN_OUTPUT_KEY
+from products.stamphog.backend.logic.follow_up import (
+    FOLLOW_UP_HISTORY_RUNS,
+    QUIET_FOLLOW_UPS_PER_PR,
+    FollowUp,
+    follow_up_after,
+    follow_up_origin,
+    person_decided,
+    quiet_misses,
+)
 from products.stamphog.backend.logic.github_client import StamphogGitHubClient
 from products.stamphog.backend.logic.installations import (
     delete_installation,
@@ -71,9 +80,9 @@ from products.stamphog.backend.logic.installations import (
 )
 from products.stamphog.backend.logic.merge_approval import approving_run_at_head
 from products.stamphog.backend.logic.rerun_evidence import evidence_fingerprint
-from products.stamphog.backend.logic.review_trigger import derive_review_trigger, is_silent_output
+from products.stamphog.backend.logic.review_trigger import FOLLOW_UP_OUTPUT_KEY, derive_review_trigger, is_silent_output
 from products.stamphog.backend.logic.reviewer import parse_reviewer_output
-from products.stamphog.backend.logic.routing.service import ROUTING_SAFETY_NET_SECONDS, RoutingBusy
+from products.stamphog.backend.logic.routing.service import ROUTING_SAFETY_NET_SECONDS, RoutingBusy, is_fork
 from products.stamphog.backend.logic.routing.triggers import (
     FinishedReview,
     ReviewPath,
@@ -120,6 +129,9 @@ RELEVANT_PR_ACTIONS = frozenset({"opened", "synchronize", "ready_for_review", "r
 # stamphog approval at the old head must still be retracted — the review workflow that normally does it
 # is skipped. `reopened` doesn't move the head itself but is included defensively.
 _HEAD_CHANGING_ACTIONS = frozenset({"synchronize", "reopened"})
+# Actions that can leave a PR at a head that no run covers. A draft's pushes start no review, so
+# marking it ready counts too.
+_FOLLOW_UP_ACTIONS = frozenset({"synchronize", "reopened", "ready_for_review"})
 
 
 def _is_base_retarget(payload: dict[str, Any]) -> bool:
@@ -128,28 +140,28 @@ def _is_base_retarget(payload: dict[str, Any]) -> bool:
 
 
 # Approval dismissal message for the LABEL-mode skip path. Unlike the workflow's dismissal, no re-review
-# follows here (the trigger label is absent), so the copy tells the author how to re-request one.
+# follows here (the trigger label is absent), so the copy tells the author how to request one.
 _LABEL_SKIP_DISMISS_MESSAGE = (
-    "New commits were pushed — dismissing the stamphog approval from an earlier head. "
-    "Re-add the trigger label to request a fresh review."
+    "New commits were pushed, so the auto-approval from an earlier commit is dismissed. "
+    "To request a fresh review, ask through the PostHog MCP or comment `@posthog stamp`."
 )
 
 _AUTHOR_SKIP_DISMISS_MESSAGE = (
-    "New commits were pushed — dismissing the stamphog approval from an earlier head. "
-    "The PR author no longer has write access to this repository, so stamphog will not re-review."
+    "New commits were pushed, so the auto-approval from an earlier commit is dismissed. "
+    "The PR author no longer has write access to this repository, so no new review runs."
 )
 
 _UNTRUSTED_SKIP_DISMISS_MESSAGE = (
-    "New commits were pushed — dismissing the stamphog approval from an earlier head. "
+    "New commits were pushed, so the auto-approval from an earlier commit is dismissed. "
     "This PR no longer qualifies for automatic review."
 )
 
 # Used when a self-driving PR is skipped only because its acting reviewer is not opted in.
 # The generic message above would wrongly suggest the author isn't trusted.
 _INBOX_OPT_OUT_DISMISS_MESSAGE = (
-    "New commits were pushed — dismissing the stamphog approval from an earlier head. "
-    "No reviewer currently has stamphog inbox reviews enabled for this self-driving PR, "
-    "so stamphog will not re-review."
+    "New commits were pushed, so the auto-approval from an earlier commit is dismissed. "
+    'No reviewer has "Auto-approve my Inbox PRs" turned on for this self-driving PR, '
+    "so no new review runs."
 )
 
 # Per-PR cooldown for label-triggered re-reviews, so removing/re-adding the trigger label can't spam
@@ -221,7 +233,7 @@ def _self_driving_pr_author_login() -> str | None:
     when the App slug isn't configured, so callers fail closed instead of trusting an identity they
     can't verify (the same posture as ``allow_any_bot=False`` on the approval writes).
     """
-    slug = get_instance_setting("GITHUB_APP_SLUG")
+    slug = settings.GITHUB_APP_SLUG
     return f"{slug}[bot]" if slug else None
 
 
@@ -410,6 +422,46 @@ def _review_mode_skip_reason(
     return None
 
 
+def _pr_runs(repo_config: StamphogRepoConfig, pr_number: int) -> QuerySet[ReviewRun]:
+    """The PR's runs, newest first. Writer-pinned, because every caller decides on them whether to start a run."""
+    return (
+        ReviewRun.objects.for_team(repo_config.team_id)
+        .using(router.db_for_write(ReviewRun))
+        .filter(pull_request__repo_config=repo_config, pull_request__pr_number=pr_number)
+        .order_by("-created_at")
+    )
+
+
+def _follow_up_of_request(repo_config: StamphogRepoConfig, pr: dict[str, Any], *, base_moved: bool) -> FollowUp | None:
+    """The follow-up review that this head gets because the PR's latest run answered a request, or None.
+
+    Raises on a DB or GitHub error, so the caller can retract the approval and retry.
+    """
+    pr_number: int = pr["number"]
+    if is_fork(pr, repo_config.repository):
+        return None
+    runs = _pr_runs(repo_config, pr_number)
+    latest = runs.first()
+    if latest is None:
+        return None
+    follow_up = follow_up_after(latest, head_sha=(pr.get("head") or {}).get("sha") or "", base_moved=base_moved)
+    if follow_up is None:
+        return None
+    if follow_up.origin == ReviewTrigger.REVIEWHOG_CLEAN and not repo_config.review_on_clean_external_review:
+        return None
+    if follow_up.silent:
+        # Without superseded runs, so that a burst of pushes cannot hide earlier misses from the cap.
+        history = runs.exclude(status=ReviewRunStatus.SUPERSEDED).values(
+            "status", "verdict", follow_up=KeyTransform(FOLLOW_UP_OUTPUT_KEY, "output")
+        )[:FOLLOW_UP_HISTORY_RUNS]
+        if quiet_misses(history) >= QUIET_FOLLOW_UPS_PER_PR:
+            return None
+    reviews = StamphogGitHubClient(repo_config.installation_id).get_pr_reviews(repo_config.repository, pr_number)
+    if person_decided(reviews, (pr.get("user") or {}).get("login") or ""):
+        return None
+    return follow_up
+
+
 def _resolve_repo_config(installation_id: str, repo: str) -> StamphogRepoConfig | None:
     """Resolve the (installation, repo) to its owning config, oldest-wins.
 
@@ -559,7 +611,7 @@ def _supersede_prior_runs(pr_obj: PullRequest) -> None:
 
 _BASE_RETARGET_DISMISS_MESSAGE = (
     "The PR was retargeted to a different base branch, so the approved diff is no longer what was "
-    "reviewed. Stamphog re-reviews automatically."
+    "reviewed. A new review runs automatically."
 )
 
 
@@ -738,7 +790,7 @@ def _approval_retention_on_label_skip(
 
 
 _BOT_AUTHOR_LABEL_MESSAGE = (
-    "stamphog does not review bot-authored pull requests, so the trigger label has been removed. "
+    "Auto-approval does not review bot-authored pull requests, so the trigger label has been removed. "
     "This change needs a human reviewer."
 )
 
@@ -789,21 +841,13 @@ def _clear_trigger_label_from_bot_pr(installation_id: str, repo: str, pr: dict[s
         logger.warning("stamphog_pr_event_bot_label_cleanup_failed", repo=repo, pr_number=pr_number, exc_info=True)
 
 
-def _label_cooldown_message(trigger_label: str, cooldown_ends_at: Any) -> str:
-    # A key armed before the expiry was stored holds True, which says nothing about when it ends.
-    if isinstance(cooldown_ends_at, bool) or not isinstance(cooldown_ends_at, int | float):
-        when = f"in up to {STAMPHOG_LABEL_REREVIEW_COOLDOWN_SECONDS // 60} minutes"
-    else:
-        # Rounded up so relabeling at the stated minute never lands inside the cooldown.
-        ends_at_seconds = math.ceil(cooldown_ends_at / 60) * 60
-        ends_at = datetime.fromtimestamp(ends_at_seconds, tz=UTC)
-        minutes_left = max(1, math.ceil((ends_at_seconds - timezone.now().timestamp()) / 60))
-        when = f"at {ends_at:%H:%M} UTC (in about {minutes_left} minute{'s' if minutes_left != 1 else ''})"
+def _label_cooldown_message(trigger_label: str) -> str:
     return (
-        f"**No review started.** stamphog started a review of this pull request less than "
+        f"**No review started.** A review of this pull request started less than "
         f"{STAMPHOG_LABEL_REREVIEW_COOLDOWN_SECONDS // 60} minutes ago, and a label can request at most one "
         f"review per {STAMPHOG_LABEL_REREVIEW_COOLDOWN_SECONDS // 60} minutes. "
-        f"The `{trigger_label}` label has been removed. Add it again {when} to request a fresh review."
+        f"The `{trigger_label}` label has been removed. To request another review, ask through the PostHog MCP "
+        "or comment `@posthog stamp`."
     )
 
 
@@ -837,7 +881,6 @@ def _reject_label_in_cooldown(repo_config: StamphogRepoConfig, pr: dict[str, Any
             .exists()
         ):
             return
-        cooldown_ends_at = cache.get(_label_cooldown_key(repo_config, pr_number))
         client = StamphogGitHubClient(repo_config.installation_id)
         client.remove_pr_label(repo_config.repository, pr_number, repo_config.trigger_label)
         # upsert_sticky_comment reads then creates, so overlapping deliveries could each post a comment.
@@ -846,9 +889,7 @@ def _reject_label_in_cooldown(repo_config: StamphogRepoConfig, pr: dict[str, Any
         client.upsert_sticky_comment(
             repo_config.repository,
             pr_number,
-            neutralize_active_markdown(
-                scrub_credentials(_label_cooldown_message(repo_config.trigger_label, cooldown_ends_at))
-            ),
+            neutralize_active_markdown(scrub_credentials(_label_cooldown_message(repo_config.trigger_label))),
         )
     except Exception:
         logger.warning(
@@ -894,6 +935,20 @@ def _retract_stale_approvals_on_skip(repo_config: StamphogRepoConfig, pr: dict[s
             dismissed=dismissed,
         )
         queue_routing_after_approval_retracted(repo_config, pr_number=pr_number)
+
+
+def _retract_before_follow_up_retry(repo_config: StamphogRepoConfig, pr: dict[str, Any], action: str) -> None:
+    """Retract a pushed PR's approval before a follow-up delivery retries.
+
+    A follow-up skips the skip path's retraction, so a retry series that runs out would otherwise leave
+    the approval standing. A failed retraction is only logged, because the retry tries it again.
+    """
+    if action not in _HEAD_CHANGING_ACTIONS:
+        return
+    try:
+        _retract_stale_approvals_on_skip(repo_config, pr, DEFAULT_DISMISS_MESSAGE)
+    except Exception:
+        logger.exception("stamphog_follow_up_retry_dismiss_failed", repo=repo_config.repository, pr_number=pr["number"])
 
 
 def _stamp_digest_audiences(team_id: int, pr_obj: PullRequest, audiences: list[ResolvedAudience]) -> None:
@@ -1365,6 +1420,17 @@ def _process_pull_request_event(payload: dict[str, Any], delivery_id: str) -> No
     # Inbox re-reviews bypass the per-repo review mode: the reviewer's opt-in is the gate, and the
     # bot author can't apply a LABEL-mode trigger label anyway. review_mode still governs human PRs.
     mode_skip_reason = None if carved_out else _review_mode_skip_reason(repo_config, action, payload, pr)
+    follow_up: FollowUp | None = None
+    if mode_skip_reason == "label_absent" and (action in _FOLLOW_UP_ACTIONS or base_retargeted):
+        try:
+            follow_up = _follow_up_of_request(repo_config, pr, base_moved=base_retargeted)
+        except Exception as e:
+            logger.exception("stamphog_pr_event_follow_up_check_failed", delivery_id=delivery_id, error=str(e))
+            _retract_before_follow_up_retry(repo_config, pr, action)
+            countdown = max(e.retry_after or 0, 60) if isinstance(e, GitHubRateLimitError) else None
+            raise cast(Any, process_pull_request_event).retry(exc=e, countdown=countdown)
+        if follow_up is not None:
+            mode_skip_reason = None
     if mode_skip_reason is not None:
         # Safety net before dropping the event: a LABEL-mode head change skipped for a missing trigger
         # label still invalidates any standing approval. Retract it before marking the delivery processed,
@@ -1401,9 +1467,13 @@ def _process_pull_request_event(payload: dict[str, Any], delivery_id: str) -> No
         # Honor GitHub's own backoff hint: the default 5s retry delay lands inside the same rate
         # window and burns the attempt budget without ever succeeding.
         logger.warning("stamphog_pr_event_author_permission_rate_limited", delivery_id=delivery_id)
+        if follow_up is not None:
+            _retract_before_follow_up_retry(repo_config, pr, action)
         raise cast(Any, process_pull_request_event).retry(exc=e, countdown=max(e.retry_after or 0, 60))
     except Exception as e:
         logger.exception("stamphog_pr_event_author_permission_failed", delivery_id=delivery_id, error=str(e))
+        if follow_up is not None:
+            _retract_before_follow_up_retry(repo_config, pr, action)
         raise cast(Any, process_pull_request_event).retry(exc=e)
     if author_below_write:
         # Same stale-approval hazard as the label skip: a head change that never reaches the workflow
@@ -1456,6 +1526,8 @@ def _process_pull_request_event(payload: dict[str, Any], delivery_id: str) -> No
             resumed = _resume_existing_delivery_run(delivery_id, team_id, repo)
         except Exception as e:
             logger.exception("stamphog_pr_event_restart_queued_run_failed", delivery_id=delivery_id, error=str(e))
+            if follow_up is not None:
+                _retract_before_follow_up_retry(repo_config, pr, action)
             raise cast(Any, process_pull_request_event).retry(exc=e)
         if resumed:
             _mark_pr_event_processed(delivery_id)
@@ -1535,8 +1607,11 @@ def _process_pull_request_event(payload: dict[str, Any], delivery_id: str) -> No
                 output={
                     **({"inbox_review": inbox_review} if inbox_review is not None else {}),
                     **({"bot_admission": bot_admission} if bot_admission is not None else {}),
+                    **(follow_up.as_output() if follow_up is not None else {}),
                     **withheld_output,
-                    "review_trigger": derive_review_trigger(
+                    "review_trigger": ReviewTrigger.FOLLOW_UP.value
+                    if follow_up is not None
+                    else derive_review_trigger(
                         has_inbox_review=inbox_review is not None,
                         has_bot_admission=bot_admission is not None,
                         review_mode=repo_config.review_mode,
@@ -1562,11 +1637,15 @@ def _process_pull_request_event(payload: dict[str, Any], delivery_id: str) -> No
                 _resume_existing_delivery_run(delivery_id, team_id, repo)
             except Exception as e:
                 logger.exception("stamphog_pr_event_restart_queued_run_failed", delivery_id=delivery_id, error=str(e))
+                if follow_up is not None:
+                    _retract_before_follow_up_retry(repo_config, pr, action)
                 raise cast(Any, process_pull_request_event).retry(exc=e)
             _mark_pr_event_processed(delivery_id)
         return
     except Exception as e:
         logger.exception("stamphog_pr_event_create_run_failed", repo=repo, pr_number=pr_number, error=str(e))
+        if follow_up is not None:
+            _retract_before_follow_up_retry(repo_config, pr, action)
         raise cast(Any, process_pull_request_event).retry(exc=e)
 
     # Arm the cooldown only once a label-triggered run actually queued, so a skipped or failed
@@ -1615,14 +1694,7 @@ _REUSABLE_WITHHELD_VERDICTS = frozenset({ReviewVerdict.REFUSED, ReviewVerdict.ES
 
 def _latest_run(repo_config: StamphogRepoConfig, pr_number: int) -> ReviewRun | None:
     """The PR's newest run. Writer-pinned, because every caller decides on it whether to start a run."""
-    return (
-        ReviewRun.objects.for_team(repo_config.team_id)
-        .using(router.db_for_write(ReviewRun))
-        .select_related("pull_request__repo_config")
-        .filter(pull_request__repo_config=repo_config, pull_request__pr_number=pr_number)
-        .order_by("-created_at")
-        .first()
-    )
+    return _pr_runs(repo_config, pr_number).select_related("pull_request__repo_config").first()
 
 
 def _reusable_withheld_run(repo_config: StamphogRepoConfig, pr: dict[str, Any]) -> ReviewRun | None:
@@ -1650,14 +1722,17 @@ def _withheld_run_output(repo_config: StamphogRepoConfig, pr: dict[str, Any]) ->
     return {WITHHELD_RUN_OUTPUT_KEY: str(withheld.id)} if withheld is not None else {}
 
 
-_UNPUBLISHED_SILENT_RUN = Q(
-    output__contains={"review_trigger": ReviewTrigger.REVIEWHOG_CLEAN.value}, verdict_posted_at__isnull=True
-)
+_UNPUBLISHED_SILENT_RUN = (
+    Q(output__contains={"review_trigger": ReviewTrigger.REVIEWHOG_CLEAN.value})
+    | Q(output__contains={FOLLOW_UP_OUTPUT_KEY: {"silent": True}})
+) & Q(verdict_posted_at__isnull=True)
 
 EVIDENCE_RERUN_OUTPUT_KEY = "evidence_rerun_of"
 _EVIDENCE_RERUNS_PER_HEAD = 3
 BROADCAST_REVISIT_OUTPUT_KEY = "broadcast_revisit_of"
 _BROADCAST_REVISITS_PER_HEAD = 3
+MIGRATION_GATE_REVISIT_OUTPUT_KEY = "migration_gate_revisit_of"
+_MIGRATION_GATE_REVISITS_PER_HEAD = 3
 _DELIVERED_STATUSES = (ReviewRunStatus.COMPLETED, ReviewRunStatus.GATED)
 
 
@@ -1677,6 +1752,19 @@ def _reruns_used(runs_at_head: QuerySet[ReviewRun], key: str) -> int:
         .exclude(status__in=(ReviewRunStatus.SUPERSEDED, ReviewRunStatus.FAILED))
         .count()
     )
+
+
+def _is_migrations_only_gate_denial(run: ReviewRun) -> bool:
+    """Whether ``run`` is a gate denial on migrations alone. A re-run of the `Migration risk` check at
+    the same head can lift that denial, so a request may review the head again."""
+    if run.status != ReviewRunStatus.GATED or run.verdict != ReviewVerdict.WAIT:
+        return False
+    gate_result = run.gate_result or {}
+    if not gate_result.get("gate_blocked"):
+        return False
+    if gate_result.get("final_verdict") not in ("REFUSED", "ESCALATE"):
+        return False
+    return (gate_result.get("classification") or {}).get("deny_categories") == ["migrations"]
 
 
 def _may_rerun_on_evidence(runs_at_head: QuerySet[ReviewRun], covering: ReviewRun) -> bool:
@@ -1727,6 +1815,7 @@ def _queue_review_at_head(
     output: dict[str, Any],
     revisit_wait: bool = False,
     revisit_engine_wait: bool = False,
+    revisit_migration_gate: bool = False,
     evidence: str | None = None,
     delivery_id: str = "",
     allow_broadcast: BroadcastRequestAsk | None = None,
@@ -1744,6 +1833,8 @@ def _queue_review_at_head(
     repeated requests collapse into one run. ``revisit_engine_wait`` does the same for an engine WAIT
     only, so a gate denial, stored as a GATED WAIT, still covers the head. It revisits a head at most
     ``_BROADCAST_REVISITS_PER_HEAD`` times, and a re-run that failed or was superseded does not count.
+    ``revisit_migration_gate`` does the same for a gate denial on migrations alone, at most
+    ``_MIGRATION_GATE_REVISITS_PER_HEAD`` times, and every other gate denial still covers the head.
 
     ``evidence`` is the caller's evidence fingerprint of the PR as it is now. When the newest run at
     this head is a delivered refusal, the head is reviewed again only for evidence that no finished
@@ -1791,6 +1882,13 @@ def _queue_review_at_head(
                 and _reruns_used(runs_at_head, BROADCAST_REVISIT_OUTPUT_KEY) < _BROADCAST_REVISITS_PER_HEAD
             ):
                 output = {**output, BROADCAST_REVISIT_OUTPUT_KEY: str(existing.id)}
+                existing = None
+            elif (
+                revisit_migration_gate
+                and _is_migrations_only_gate_denial(existing)
+                and _reruns_used(runs_at_head, MIGRATION_GATE_REVISIT_OUTPUT_KEY) < _MIGRATION_GATE_REVISITS_PER_HEAD
+            ):
+                output = {**output, MIGRATION_GATE_REVISIT_OUTPUT_KEY: str(existing.id)}
                 existing = None
         # A retarget changes the diff without moving the head, and in label mode no webhook run
         # replaces the old verdict. A run that reviewed another base branch does not cover this one.
@@ -2051,20 +2149,20 @@ def _label_request_notice(repo_config: StamphogRepoConfig, run: ReviewRun, *, ev
     push = "Push a new commit to get a fresh review."
     if run.status not in TERMINAL_STATUSES:
         return (
-            "**No new review started.** stamphog is already reviewing this commit, and its review appears "
+            "**No new review started.** This commit is already being reviewed, and the review appears "
             f"on this pull request when it finishes. {removed}"
         )
     if run.verdict == ReviewVerdict.APPROVED:
-        return f"**No new review started.** stamphog already approved this commit. {removed}"
+        return f"**No new review started.** This commit is already auto-approved. {removed}"
     if run.status != ReviewRunStatus.COMPLETED or run.verdict not in _REUSABLE_WITHHELD_VERDICTS:
         return (
-            "**No new review started.** stamphog already reviewed this commit, and a label does not repeat "
+            "**No new review started.** This commit was already reviewed, and a label does not repeat "
             f"that review. {removed} {push}"
         )
     if evidence_read_failed:
         return (
-            "**No new review started.** stamphog could not read the comments and reviews on this pull request "
-            f"from GitHub, so it could not check what changed since its last review. {removed} "
+            "**No new review started.** The comments and reviews on this pull request could not be read "
+            f"from GitHub, so there is no way to check what changed since the last review. {removed} "
             "Add it again in a few minutes."
         )
     runs_at_head = (
@@ -2074,13 +2172,14 @@ def _label_request_notice(repo_config: StamphogRepoConfig, run: ReviewRun, *, ev
     )
     if not _may_rerun_on_evidence(runs_at_head, run):
         return (
-            f"**No new review started.** stamphog reviews the same commit again at most "
+            f"**No new review started.** The same commit is reviewed again at most "
             f"{_EVIDENCE_RERUNS_PER_HEAD} times, and this commit reached that limit. {removed} {push}"
         )
     return (
-        "**No new review started.** stamphog found no new comments, reviews, resolved threads or description "
-        f"edits since its last review of this commit. {removed} To request another review, answer its findings, "
-        "edit the description or resolve review threads, then add the label again."
+        "**No new review started.** There are no new comments, reviews, resolved threads or description "
+        f"edits since the last review of this commit. {removed} To request another review, answer the review's "
+        "findings, edit the description or resolve review threads, then ask through the PostHog MCP or comment "
+        "`@posthog stamp`."
     )
 
 
@@ -2199,11 +2298,13 @@ def request_manual_review(
             f"Auto-approval is not connected and enabled for {repository} in this project. "
             "Connect the repository in the auto-approval settings and turn on reviews first.",
         )
-    if allow_broadcast is not None and not repo_config.broadcast_enabled:
+    channel = broadcast_channel(repo_config, using=router.db_for_write(StamphogRepoConfig))
+    if allow_broadcast is not None and channel is None:
         raise ReviewRequestRefusedError(
             ReviewRequestRefusal.BROADCAST_OFF,
-            "Broadcasting isn't turned on for this repository. A manager can turn it on through the API by "
-            "setting broadcast_enabled and a Slack channel in the repository's auto-approval config.",
+            "Broadcasting isn't turned on for this repository. A manager can turn it on for the whole project "
+            "with a Slack channel in the auto-approval project settings. A repository with broadcast_enabled "
+            "set to false stays out.",
         )
     repo = repo_config.repository
     try:
@@ -2250,6 +2351,8 @@ def request_manual_review(
         # out. The Broadcast request opens only on a verdict, so this ask reviews such a head again, at most
         # _BROADCAST_REVISITS_PER_HEAD times. A gate denial already opens the request.
         revisit_engine_wait=allow_broadcast is not None,
+        # The review on GitHub tells the author to ask again once the `Migration risk` check passes.
+        revisit_migration_gate=True,
         allow_broadcast=allow_broadcast,
     )
     if queued.run is None:
@@ -2274,7 +2377,7 @@ def request_manual_review(
         created=queued.created,
         broadcast_request=queued.allow_broadcast.request,
         broadcast_request_created=queued.allow_broadcast.created,
-        broadcast_request_channel_name=repo_config.broadcast_slack_channel_name,
+        broadcast_request_channel_name=channel.channel_name if channel is not None else "",
     )
 
 
@@ -2350,7 +2453,8 @@ def _rereview_waiting_run(
         return
     silent = is_silent_output(previous_output)
     # A manager may have turned the switch off since this run started, and the silent trigger checks it too.
-    if silent and not repo_config.review_on_clean_external_review:
+    started_by_clean_review = follow_up_origin(previous_output) == ReviewTrigger.REVIEWHOG_CLEAN
+    if started_by_clean_review and not repo_config.review_on_clean_external_review:
         return
     # The head is unchanged, so the admission the waiting run was created with still holds. The new
     # run's engine reads the policy again, so a bot the policy no longer names is refused there.
@@ -2359,12 +2463,14 @@ def _rereview_waiting_run(
     if current.refusal is not None:
         return
     pr = current.pr
-    # A silent run was created without the review mode gate, so its re-run skips that gate too.
-    bypasses_mode = bool(previous_output.get("manual_review")) or admitted or silent
+    # A silent run and a follow-up were created without the review mode gate, so their re-runs skip that gate too.
+    bypasses_mode = (
+        bool(previous_output.get("manual_review")) or admitted or silent or FOLLOW_UP_OUTPUT_KEY in previous_output
+    )
     if repo_config.review_mode == ReviewMode.LABEL and not bypasses_mode and not _pr_has_trigger_label(repo_config, pr):
         return
     output: dict[str, Any] = {wake: True}
-    for key in ("manual_review", "review_trigger", "bot_admission"):
+    for key in ("manual_review", "review_trigger", "bot_admission", FOLLOW_UP_OUTPUT_KEY):
         if key in previous_output:
             output[key] = previous_output[key]
     queued = _queue_review_at_head(repo_config, pr, head_sha, output=output, revisit_wait=True)

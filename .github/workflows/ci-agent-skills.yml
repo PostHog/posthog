@@ -26,12 +26,12 @@ jobs:
             skills: ${{ steps.filter.outputs.skills || 'true' }}
             lint: ${{ steps.filter.outputs.lint || 'true' }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: .github/actions/paths-filter
                   sparse-checkout-cone-mode: false
 
-            - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+            - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               id: app-token
               if: github.repository == 'PostHog/posthog' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
               with:
@@ -50,6 +50,7 @@ jobs:
                         - '.github/workflows/ci-agent-skills.yml'
                         - '.github/actions/setup-uv/**'
                         - 'services/mcp/schema/**'
+                        - 'services/mcp/src/generated/served-skills.json'
                         # check-skills zips products/*/skills/* via `hogli build:skills`
                         # (see build.py's affected-path map), so posthog_ai's frontend
                         # can't affect it. Scoped to posthog_ai, not
@@ -61,6 +62,7 @@ jobs:
                         - 'products/*/skills/**'
                         - 'products/posthog_ai/scripts/build_skills/**'
                         - 'services/mcp/schema/**'
+                        - 'services/mcp/src/generated/served-skills.json'
                         - '.github/workflows/ci-agent-skills.yml'
 
     lint-skills:
@@ -72,7 +74,7 @@ jobs:
         permissions:
             contents: read
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: |
                       /.github/actions/setup-uv/
@@ -82,6 +84,7 @@ jobs:
                       /products/posthog_ai/scripts/build_skills/
                       /products/*/skills/
                       /services/mcp/schema/
+                      /services/mcp/src/generated/served-skills.json
                   sparse-checkout-cone-mode: false
 
             - name: Install uv
@@ -111,7 +114,7 @@ jobs:
             DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
 
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   # Only PR schema keys need the merge base; master pushes use HEAD.
                   fetch-depth: ${{ github.event_name == 'pull_request' && 1000 || 1 }}
@@ -194,7 +197,7 @@ jobs:
             - name: Log in to Docker Hub
               continue-on-error: true
               if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
-              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
                   password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -209,14 +212,14 @@ jobs:
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
                   skip-token-revoke: true
 
             - name: Set up Python
-              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
               with:
                   python-version-file: 'pyproject.toml'
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
@@ -243,7 +246,7 @@ jobs:
 
             - name: Restore schema cache from master
               if: steps.schema-key.outputs.migrations_key != '' || steps.schema-key.outputs.key != ''
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: schema.sql.gz
                   # Prefer the shared content key; fall back to the exact merge-base SHA

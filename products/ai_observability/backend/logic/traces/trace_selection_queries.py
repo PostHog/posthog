@@ -55,7 +55,11 @@ AROUND_QUERY_SUFFIX = "_around"
 SEARCH_CANDIDATE_TRACE_LIMIT = 100_000
 AI_TRACE_EVENTS = (*TRACE_EVENT_NAMES, *FEEDBACK_EVENT_NAMES)
 _SELECTION_QUERY_SECONDS = 30
-_QUICK_FILTER_FACTS: dict[QuickFilter, str] = {"errors": "has_error", "feedback": "has_feedback"}
+_QUICK_FILTER_FACTS: dict[QuickFilter, str] = {
+    "errors": "has_error",
+    "feedback": "has_feedback",
+    "needs_review": "has_issue",
+}
 _QUERY_SCOPED_FILTER_TYPES = frozenset(cls.model_fields["type"].default for cls in QUERY_SCOPED_FILTERS)
 _VIRTUAL_PROPERTY_PREFIX = "$virt_"
 
@@ -65,6 +69,7 @@ class SelectionCounts:
     total: int
     errors: int
     feedback: int
+    needs_review: int
 
 
 @frozen
@@ -328,6 +333,15 @@ def period_membership(
     return query
 
 
+def matching_events_condition(team: Team, selection: TraceSelection) -> ast.Expr:
+    """The events that match the selection each on their own: AI trace events in the window's read bounds, under the
+    selection's test-account switch, support rule and event-level narrowing, that match every property filter and
+    every scope. A read that groups events by something other than the trace applies the filters and scopes with it."""
+    return _all(
+        [_event_condition(team, selection), *_property_filters(team, selection), *_trace_scope_events(selection)]
+    )
+
+
 def grouped_traces(team: Team, selection: TraceSelection, extra: dict[str, ast.Expr]) -> ast.SelectQuery:
     """One row per trace the selection holds, with `trace_id`, `first_timestamp`, `last_timestamp` and the `extra`
     per-trace aggregates. A trace belongs when it overlaps the window, so every read over it counts the same traces.
@@ -376,7 +390,7 @@ def load_trace_count(team: Team, user: User | None, selection: TraceSelection) -
     return count
 
 
-def _page_source(team: Team, selection: TraceSelection) -> ast.SelectQuery:
+def _page_source(team: Team, selection: TraceSelection, reviewed_trace_ids: frozenset[str]) -> ast.SelectQuery:
     if selection.session_id is not None:
         return grouped_traces(team, selection, {})
     return grouped_traces(
@@ -387,6 +401,11 @@ def _page_source(team: Team, selection: TraceSelection) -> ast.SelectQuery:
             "has_feedback": parse_expr(
                 "countIf(event IN {feedback_events}) > 0",
                 placeholders={"feedback_events": _events_in(FEEDBACK_EVENT_NAMES)},
+            ),
+            # Not named `needs_review`: the outer query's count alias of that name would shadow this column in ClickHouse.
+            "has_issue": parse_expr(
+                "has_error AND trace_id NOT IN {reviewed}",
+                placeholders={"reviewed": ast.Constant(value=sorted(reviewed_trace_ids))},
             ),
         },
     )
@@ -425,7 +444,11 @@ def _counted(selection: TraceSelection) -> bool:
 
 
 def _rows_after_query(
-    team: Team, selection: TraceSelection, after: TracePosition | None, take: int
+    team: Team,
+    selection: TraceSelection,
+    after: TracePosition | None,
+    take: int,
+    reviewed_trace_ids: frozenset[str],
 ) -> ast.SelectQuery | ast.SelectSetQuery:
     counted = _counted(selection)
     in_page = _quick_filter_fact(selection)
@@ -443,6 +466,7 @@ def _rows_after_query(
             {total} AS total,
             {errors} AS errors,
             {feedback} AS feedback,
+            {needs_review} AS needs_review,
             argMaxIf(tuple(trace_id, first_timestamp), {key}, {at_or_before_bound}) AS previous,
             countIf({at_or_before_bound}) > 0 AS has_previous
         FROM {traces}
@@ -455,13 +479,16 @@ def _rows_after_query(
             "total": parse_expr("count()") if counted else ast.Constant(value=None),
             "errors": parse_expr("countIf(has_error)") if counted else ast.Constant(value=None),
             "feedback": parse_expr("countIf(has_feedback)") if counted else ast.Constant(value=None),
+            "needs_review": parse_expr("countIf(has_issue)") if counted else ast.Constant(value=None),
             "at_or_before_bound": at_or_before_bound,
-            "traces": _page_source(team, selection),
+            "traces": _page_source(team, selection, reviewed_trace_ids),
         },
     )
 
 
-def _rows_before_query(team: Team, selection: TraceSelection, before: TracePosition, take: int) -> ast.SelectQuery:
+def _rows_before_query(
+    team: Team, selection: TraceSelection, before: TracePosition, take: int, reviewed_trace_ids: frozenset[str]
+) -> ast.SelectQuery:
     query = parse_select(
         """
         SELECT trace_id, first_timestamp
@@ -471,7 +498,7 @@ def _rows_before_query(team: Team, selection: TraceSelection, before: TracePosit
         LIMIT {take}
         """,
         placeholders={
-            "traces": _page_source(team, selection),
+            "traces": _page_source(team, selection, reviewed_trace_ids),
             "before_bound": _all(
                 [
                     *_quick_filter_fact(selection),
@@ -486,12 +513,12 @@ def _rows_before_query(team: Team, selection: TraceSelection, before: TracePosit
     return query
 
 
-def _keyed_traces(team: Team, selection: TraceSelection) -> ast.SelectQuery:
+def _keyed_traces(team: Team, selection: TraceSelection, reviewed_trace_ids: frozenset[str]) -> ast.SelectQuery:
     query = parse_select(
         "SELECT trace_id, first_timestamp, {sort_key_ms} AS sort_key FROM {traces} WHERE {quick_filter}",
         placeholders={
             "sort_key_ms": _sort_key_ms(selection),
-            "traces": _page_source(team, selection),
+            "traces": _page_source(team, selection, reviewed_trace_ids),
             "quick_filter": _all(_quick_filter_fact(selection)),
         },
     )
@@ -499,13 +526,15 @@ def _keyed_traces(team: Team, selection: TraceSelection) -> ast.SelectQuery:
     return query
 
 
-def _rows_around_query(team: Team, selection: TraceSelection, trace_id: str, takes: AroundTakes) -> ast.SelectQuery:
+def _rows_around_query(
+    team: Team, selection: TraceSelection, trace_id: str, takes: AroundTakes, reviewed_trace_ids: frozenset[str]
+) -> ast.SelectQuery:
     # The anchor's key is read first, so each side is a top-N read and no side sorts the whole selection. A missing
     # anchor has a null key, which leaves the before side empty.
     anchor = ast.Constant(value=trace_id)
     anchor_sort_key = parse_select(
         "SELECT sort_key FROM {keyed} WHERE trace_id = {anchor}",
-        placeholders={"keyed": _keyed_traces(team, selection), "anchor": anchor},
+        placeholders={"keyed": _keyed_traces(team, selection, reviewed_trace_ids), "anchor": anchor},
     )
     query = parse_select(
         """
@@ -530,7 +559,7 @@ def _rows_around_query(team: Team, selection: TraceSelection, trace_id: str, tak
         LIMIT {both_sides}
         """,
         placeholders={
-            "keyed": _keyed_traces(team, selection),
+            "keyed": _keyed_traces(team, selection, reviewed_trace_ids),
             "anchor_sort_key": anchor_sort_key,
             "anchor": anchor,
             "before": ast.Constant(value=takes.before),
@@ -601,38 +630,63 @@ def _position(trace_id: str, first_timestamp: datetime) -> TracePosition:
 
 
 def load_rows_after(
-    team: Team, user: User | None, selection: TraceSelection, *, after: TracePosition | None, take: int
+    team: Team,
+    user: User | None,
+    selection: TraceSelection,
+    *,
+    after: TracePosition | None,
+    take: int,
+    reviewed_trace_ids: frozenset[str] = frozenset(),
 ) -> SelectionRead:
     """Up to `take` of the selection's rows after `after` in its order, or from its first row, with the nearest row at
-    or before `after` and the selection's counts. One session's selection reads no counts."""
-    [[page, total, errors, feedback, (previous_id, previous_first), has_previous]] = execute_selection(
-        team, user, selection, _rows_after_query(team, selection, after, take), _query_name(selection)
+    or before `after` and the selection's counts. One session's selection reads no counts. Needs review, as a view and
+    as a count, leaves out the traces in `reviewed_trace_ids`."""
+    [[page, total, errors, feedback, needs_review, (previous_id, previous_first), has_previous]] = execute_selection(
+        team,
+        user,
+        selection,
+        _rows_after_query(team, selection, after, take, reviewed_trace_ids),
+        _query_name(selection),
     )
     return SelectionRead(
         rows=RowsAfter(
             positions=tuple(_position(trace_id, first_timestamp) for _, trace_id, first_timestamp in page),
             previous=_position(previous_id, previous_first) if has_previous else None,
         ),
-        counts=SelectionCounts(total=total, errors=errors, feedback=feedback) if _counted(selection) else None,
+        counts=SelectionCounts(total=total, errors=errors, feedback=feedback, needs_review=needs_review)
+        if _counted(selection)
+        else None,
     )
 
 
 def load_rows_before(
-    team: Team, user: User | None, selection: TraceSelection, *, before: TracePosition, take: int
+    team: Team,
+    user: User | None,
+    selection: TraceSelection,
+    *,
+    before: TracePosition,
+    take: int,
+    reviewed_trace_ids: frozenset[str] = frozenset(),
 ) -> RowsBefore:
     """Up to `take` of the selection's rows before `before` in its order, the nearest first."""
     results = execute_selection(
         team,
         user,
         selection,
-        _rows_before_query(team, selection, before, take),
+        _rows_before_query(team, selection, before, take, reviewed_trace_ids),
         _query_name(selection, BEFORE_QUERY_SUFFIX),
     )
     return RowsBefore(positions=tuple(_position(trace_id, first_timestamp) for trace_id, first_timestamp in results))
 
 
 def load_rows_around(
-    team: Team, user: User | None, selection: TraceSelection, *, trace_id: str, takes: AroundTakes
+    team: Team,
+    user: User | None,
+    selection: TraceSelection,
+    *,
+    trace_id: str,
+    takes: AroundTakes,
+    reviewed_trace_ids: frozenset[str] = frozenset(),
 ) -> RowsAround:
     """Up to `takes.before` of the selection's rows before the trace, the nearest first, and up to `takes.from_anchor`
     rows from the trace on, in one read that finds the trace by its id. Without the trace in the selection, the rows
@@ -641,7 +695,7 @@ def load_rows_around(
         team,
         user,
         selection,
-        _rows_around_query(team, selection, trace_id, takes),
+        _rows_around_query(team, selection, trace_id, takes, reviewed_trace_ids),
         _query_name(selection, AROUND_QUERY_SUFFIX),
     )
     # Rows arrive in no set order, so each side is put back in key order.

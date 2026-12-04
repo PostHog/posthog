@@ -140,13 +140,13 @@ def organization_events_retention(organization: Organization) -> OrganizationEve
 
 
 def _next_deletion(
-    setting: TeamEventsRetention | None, period_months: int, scheduled_pass_on: date | None
+    team_id: int, setting: TeamEventsRetention | None, period_months: int, scheduled_pass_on: date | None
 ) -> ScheduledEventsDeletion | None:
     pass_on = max(scheduled_pass_on, next_cleanup_on()) if scheduled_pass_on is not None else None
     deletes_on = next_cleanup_on() if setting is not None else pass_on
     if deletes_on is None:
         return None
-    months = deletion_months(setting, period_months if pass_on is not None and pass_on <= deletes_on else None)
+    months = deletion_months(team_id, setting, period_months if pass_on is not None and pass_on <= deletes_on else None)
     if months is None:
         return None
     deletes_before = whole_month_cutoff(datetime.combine(deletes_on, time()), months).date()
@@ -167,7 +167,9 @@ def project_events_retention(team: Team) -> ProjectEventsRetention:
     default_period_deletes = should_delete_past_default_period(team)
     return ProjectEventsRetention(
         project_months=project_months,
-        next_deletion=_next_deletion(setting, period_months, scheduled_pass_on if default_period_deletes else None),
+        next_deletion=_next_deletion(
+            team.id, setting, period_months, scheduled_pass_on if default_period_deletes else None
+        ),
         scheduled_pass_on=scheduled_pass_on,
         first_pass_on=next_pass_on(today),
         default_period_deletes=default_period_deletes,

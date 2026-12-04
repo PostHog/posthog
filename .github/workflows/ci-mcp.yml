@@ -5,9 +5,9 @@ on:
         branches: [master]
     pull_request:
         # Draft PRs run build + unit tests only; the integration tests (which boot
-        # the full PostHog backend and trigger on any non-pytest Python change) run
-        # when the PR is marked ready for review. The merge queue's trunk-merge/**
-        # run is the gate.
+        # the full PostHog backend) run when the PR is marked ready for review. The
+        # merge queue's trunk-merge/** run is the gate, and it is the only PR lane
+        # where a backend-only Python change starts the integration tests.
         # The `no-ci` label silences this workflow on a draft entirely (prototypes).
         # No labeled/unlabeled triggers here, so it takes effect from the next push.
         types: [opened, synchronize, reopened, ready_for_review]
@@ -34,7 +34,9 @@ permissions:
 env:
     # Keep SCHEMA_CACHE_EPOCH in sync with .depot/workflows/ci-backend.yml so schema cache keys match.
     SCHEMA_CACHE_EPOCH: v2
-    RUNS_ON_INTERNAL_PR: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false }}
+    # Bump to abandon every cached ClickHouse schema snapshot (see .github/scripts/clickhouse_schema_cache.py).
+    CH_SCHEMA_CACHE_EPOCH: v1
+    RUNS_ON_INTERNAL_PR: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     # Shared by the integration-tests build and warm-feature-flags-binary, and part of the binary's key.
     FEATURE_FLAGS_RUST_TOOLCHAIN: '1.91.1'
     # Debug assertions off: debug_assert! checks intentionally panic on data invariant
@@ -61,17 +63,23 @@ jobs:
         name: Determine need to run MCP checks
         outputs:
             mcp: ${{ steps.filter.outputs.mcp || 'true' }}
+            # The API lists at most 3000 files, and a rename expands to two paths. When the
+            # count disagrees with the pull request, the list may miss a backend file, so
+            # mcp-backend falls back to true and the queue run keeps the integration tests.
+            mcp-backend: >-
+                ${{ (steps.filter.outputs.mcp-backend || 'true') == 'true'
+                    || github.event.pull_request.changed_files == null
+                    || steps.filter.outputs.all_files_count == ''
+                    || steps.filter.outputs.all_files_count >= 3000
+                    || steps.filter.outputs.all_files_count != github.event.pull_request.changed_files }}
             mcp-typescript: ${{ steps.filter.outputs.mcp-typescript || 'true' }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: .github/actions/paths-filter
                   sparse-checkout-cone-mode: false
 
-            # MCP integration tests boot the full PostHog backend (Django web server,
-            # Celery worker, migrations, demo data), so the filter stays broad: any
-            # non-pytest Python change across the app triggers it.
-            - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+            - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               id: app-token
               if: github.repository == 'PostHog/posthog' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
               with:
@@ -90,22 +98,29 @@ jobs:
                   token: ${{ steps.app-token.outputs.token || github.token }}
                   reuse-checks: MCP Tests Pass
                   reuse-proof-checks: Build Package
-                  reuse-blocking-labels: ci-no-reuse
+                  # mcp-backend is in scope because the integration tests boot that backend
+                  # code: a push that changes it must not reuse an earlier green result.
+                  # all_files matches every path, so it stays out or reuse never fires.
+                  reuse-filters: |
+                      mcp
+                      mcp-backend
+                      mcp-typescript
+                  reuse-blocking-labels: |
+                      run-ci-mcp
+                      ci-no-reuse
                   reuse-disabled: ${{ vars.DISABLE_CI_REUSE }}
                   filters: |
+                      # Only its count is read, to detect a file list the API truncated.
+                      all_files:
+                        - '**'
                       mcp:
                         # MCP service and per-product tool/UI-app configs
                         - 'services/mcp/**'
                         - 'products/*/mcp/**'
                         # Bundled into the MCP server (parser recipe tools)
                         - 'packages/llm-normalizer/**'
-                        # MCP integration tests exercise the full PostHog backend
-                        - 'posthog/**/*.py'
                         # The personhog gRPC stubs the backend's person reads go through
                         - 'packages/personhog-proto/**'
-                        - 'ee/**/*.py'
-                        - 'common/**/*.py'
-                        - 'products/*/backend/**/*.py'
                         # Query schemas used by MCP analytics tools
                         - 'frontend/src/queries/schema.json'
                         # Widget catalog the notebook cell tools validate against
@@ -154,7 +169,22 @@ jobs:
                         # CI config
                         - '.github/workflows/ci-mcp.yml'
                         - '.github/actions/setup-uv/**'
+                        # The ClickHouse schema snapshot restored in the integration tests
+                        - '.github/scripts/clickhouse_schema_cache.py'
+                        - '.github/clickhouse-schema-cache/**'
                         - '.github/workflows/mcp-publish.yml'
+                      # Backend Python source that the integration tests boot (Django web
+                      # server, Celery worker, migrations, demo data). Build and unit tests
+                      # never read these files, so this filter starts only the integration
+                      # tests. On a pull request it starts them only in the merge queue run;
+                      # a regular pull request runs them when an `mcp` file changes. So a
+                      # backend change that breaks an MCP tool fails in the queue, not on its
+                      # pull request.
+                      mcp-backend:
+                        - 'posthog/**/*.py'
+                        - 'ee/**/*.py'
+                        - 'common/**/*.py'
+                        - 'products/*/backend/**/*.py'
                         # The integration tests drive a running Django server over HTTP and
                         # never import pytest modules, so exclude them. Narrow on purpose:
                         #  - modules, not whole test/ dirs: those also hold runtime code, such
@@ -164,10 +194,6 @@ jobs:
                         #    colocated-test convention. Under posthog/ that suffix names
                         #    production code this suite runs (ClickHouse migrations, UDF
                         #    scripts copied into ClickHouse during setup).
-                        #  - per-tree prefixes, because an exclude is tested against every file
-                        #    the filter sees, not just the include it sits next to: a bare
-                        #    '!**/conftest.py' would also veto tools/hogli/tests/conftest.py,
-                        #    which the tools/hogli/** include above covers.
                         - '!posthog/**/test_*.py'
                         - '!posthog/**/conftest.py'
                         - '!ee/**/test_*.py'
@@ -179,9 +205,9 @@ jobs:
                         - '!products/*/backend/**/conftest.py'
                       # Source outside services/mcp/ that the MCP build compiles: the quill
                       # packages the UI apps render with, the chart transforms and generated
-                      # API types those UI apps import, and the insight fixtures the tests
-                      # load. Directory-wide on purpose, so a relative import inside the
-                      # tree comes along.
+                      # API types those UI apps import, and the insight fixtures and docs
+                      # snippet builder the tests load. Directory-wide on purpose, so a
+                      # relative import inside the tree comes along.
                       #
                       # Its own filter because it reaches a different set of jobs: `build`
                       # (whose tsgo pass is stricter than the frontend tsconfig, so the
@@ -195,6 +221,7 @@ jobs:
                         - 'products/*/frontend/generated/**'
                         - 'products/webmcp/frontend/**'
                         - 'frontend/src/mocks/fixtures/**'
+                        - 'docs/onboarding/product-analytics/_snippets/**'
     build:
         name: Build Package
         runs-on: ubuntu-24.04
@@ -207,13 +234,13 @@ jobs:
 
         steps:
             - name: Checkout code
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
             - name: Mint setup-action GitHub token
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
@@ -269,7 +296,7 @@ jobs:
 
     unit-tests:
         name: Unit Tests
-        runs-on: depot-ubuntu-24.04-4
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
         timeout-minutes: 10
         needs: changes
         # Not on master push — master coverage comes from the hourly run (see `schedule`).
@@ -281,7 +308,7 @@ jobs:
             # trees MCP imports or reads at runtime. A test that reads a path outside this
             # list fails with ENOENT: add the path here.
             - name: Checkout code
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout-cone-mode: false
                   sparse-checkout: |
@@ -304,12 +331,13 @@ jobs:
                       /frontend/src/queries/
                       /frontend/src/taxonomy/
                       /frontend/src/mocks/fixtures/
+                      /docs/onboarding/product-analytics/_snippets/
 
             - name: Mint setup-action GitHub token
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
@@ -389,7 +417,7 @@ jobs:
             contents: read
             actions: read
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   persist-credentials: false
                   sparse-checkout: |
@@ -430,7 +458,7 @@ jobs:
 
             - name: Cache Rust dependencies
               if: steps.flags-binary-key.outputs.key != '' && steps.flags-binary.outputs.run-id == ''
-              uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+              uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
               with:
                   shared-key: 'v2-rust-mcp'
                   workspaces: rust
@@ -456,7 +484,7 @@ jobs:
     integration-tests:
         name: Integration Tests
         # GitHub's ref-isolated cache keeps the hourly lane on master-produced dumps.
-        runs-on: ${{ github.event_name == 'schedule' && 'ubuntu-24.04' || 'depot-ubuntu-24.04-4' }}
+        runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-24.04' || 'depot-ubuntu-24.04-4' }}
         needs: changes
         # Sized for a schema-cache miss (full migrate from scratch), not just a hit.
         timeout-minutes: 45
@@ -465,14 +493,27 @@ jobs:
             contents: read
             pull-requests: read
             actions: read
-        # Skipped on drafts: these boot the full PostHog backend and trigger on any
-        # non-pytest Python change, so they're the expensive half of this workflow.
-        # Build and unit tests still run on drafts; the `MCP Tests Pass` aggregator
-        # treats skipped as success, and the merge queue's trunk-merge/** run is the gate.
+        # Skipped on drafts: these boot the full PostHog backend, so they're the
+        # expensive half of this workflow. Build and unit tests still run on drafts;
+        # the `MCP Tests Pass` aggregator treats skipped as success, and the merge
+        # queue's trunk-merge/** run is the gate.
+        # A backend-only Python change (mcp-backend) starts them in the merge queue and
+        # on the hourly schedule. On a regular pull request it starts them only with the
+        # `run-ci-mcp` label, which lets an author check a fix after the queue ejects the
+        # pull request. The label takes effect on the next push, because the workflow has
+        # no `labeled` trigger and a re-run reads the labels of the original event.
         # Not on master push either — see the hourly `schedule` trigger.
         if: >-
-            needs.changes.outputs.mcp == 'true' && github.event_name != 'push'
+            github.event_name != 'push'
             && (github.event.pull_request.draft != true || startsWith(github.head_ref, 'trunk-merge/'))
+            && (
+            needs.changes.outputs.mcp == 'true'
+            || (needs.changes.outputs.mcp-backend == 'true' && (
+            github.event_name != 'pull_request'
+            || startsWith(github.head_ref, 'trunk-merge/')
+            || contains(github.event.pull_request.labels.*.name, 'run-ci-mcp')
+            ))
+            )
         env:
             OPT_OUT_CAPTURE: 1
             MCP_CATALOG_SYNC_ON_WORKER_READY: 0
@@ -494,7 +535,7 @@ jobs:
             DISABLE_SECURE_SSL_REDIRECT: 'True'
             CLICKHOUSE_LOGS_CLUSTER_SECURE: 'False'
             CELERY_METRICS_PORT: 8999
-            POSTHOG_FEATURE_FLAGS_FORCE_ENABLED: 'logs-alerting,dashboard-widgets,product-business-knowledge,billing-alerts'
+            POSTHOG_FEATURE_FLAGS_FORCE_ENABLED: 'logs-alerting,dashboard-widgets,billing-alerts'
             # Required for the feature_flags test_evaluation endpoint, which authenticates
             # historical-flag override requests to the Rust flags service. Any non-empty
             # value is fine for CI — the Rust service in the test stack accepts it.
@@ -509,7 +550,7 @@ jobs:
             OIDC_RSA_PRIVATE_KEY: ${{ vars.OIDC_RSA_FAKE_PRIVATE_KEY }}
 
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
             - name: Clean up data directories with container permissions
               run: |
@@ -534,16 +575,16 @@ jobs:
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
                   skip-token-revoke: true
 
             - name: Set up Python
-              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
               with:
-                  python-version: 3.14.7
+                  python-version: 3.14.10
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
 
             - name: Install uv
@@ -627,7 +668,7 @@ jobs:
 
             - name: Cache Rust dependencies
               if: steps.flags-binary.outputs.hit != 'true'
-              uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+              uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
               with:
                   shared-key: 'v2-rust-mcp'
                   workspaces: rust
@@ -655,7 +696,7 @@ jobs:
             - name: Log in to Docker Hub
               continue-on-error: true
               if: steps.dockerhub.outputs.available == 'true'
-              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
                   password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -663,14 +704,16 @@ jobs:
             - name: Start Docker services
               shell: bash
               env:
-                  COMPOSE_FILE: docker-compose.dev.yml:docker-compose.profiles.yml
+                  # The last file adds the backup disk that the ClickHouse schema snapshot uses.
+                  COMPOSE_FILE: docker-compose.dev.yml:docker-compose.profiles.yml:.github/clickhouse-schema-cache/docker-compose.yml
                   COMPOSE_PROFILES: temporal
               run: bin/ci-wait-for-docker launch --down
 
             - name: Wait for Docker services
               shell: bash
               env:
-                  COMPOSE_FILE: docker-compose.dev.yml:docker-compose.profiles.yml
+                  # The last file adds the backup disk that the ClickHouse schema snapshot uses.
+                  COMPOSE_FILE: docker-compose.dev.yml:docker-compose.profiles.yml:.github/clickhouse-schema-cache/docker-compose.yml
                   COMPOSE_PROFILES: temporal
               run: bin/ci-wait-for-docker wait temporal
 
@@ -753,7 +796,7 @@ jobs:
             - name: Restore schema cache from master
               id: schema-cache
               if: ${{ steps.schema-key.outputs.key != '' }}
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: schema.sql.gz
                   # Prefer the shared content key; fall back to the exact merge-base SHA key,
@@ -820,6 +863,82 @@ jobs:
                   DATABASE_URL="postgres://posthog:posthog@localhost:5432/posthog_persons" \
                     sqlx migrate run --source rust/persons_migrations/
 
+            # ClickHouse schema snapshot: restore the schema a full migrate built for the same
+            # migrations, and let migrate_clickhouse apply only what it lacks. The hourly master run
+            # migrates from scratch, proves a restore of the result reproduces it, and publishes it;
+            # PR runs only download it. Any miss or error falls back to the full migrate.
+            - name: Fingerprint ClickHouse migrations
+              id: ch-fingerprint
+              if: github.event_name == 'pull_request' || github.event_name == 'schedule'
+              continue-on-error: true
+              run: |
+                  mkdir -p .ci-clickhouse-schema
+                  image=$(docker compose -f docker-compose.dev.yml config --format json | jq -r '.services.clickhouse.image')
+                  # Django setup can print, so the digest is the last line.
+                  digest=$(python .github/scripts/clickhouse_schema_cache.py --database default fingerprint \
+                      --epoch "$CH_SCHEMA_CACHE_EPOCH" --image "$image" \
+                      --out .ci-clickhouse-schema/checkout.json | tail -n 1)
+                  if [[ ! "$digest" =~ ^[0-9a-f]{40}$ ]]; then
+                      echo "::warning::Could not fingerprint the ClickHouse migrations; migrating from scratch"
+                      exit 1
+                  fi
+                  echo "digest=$digest" >> "$GITHUB_OUTPUT"
+                  image_key=$(printf '%s' "$image" | sha1sum | cut -d ' ' -f 1)
+                  echo "artifact=clickhouse-schema-mcp-$CH_SCHEMA_CACHE_EPOCH-$image_key" >> "$GITHUB_OUTPUT"
+
+            - name: Restore ClickHouse schema snapshot
+              id: ch-cache
+              # A scheduled master run supplies the artifact; PR runs cannot publish into that run.
+              # The scheduled run itself migrates from scratch to refresh the snapshot.
+              if: steps.ch-fingerprint.outputs.digest != '' && github.event_name != 'schedule'
+              timeout-minutes: 4
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  ARTIFACT: ${{ steps.ch-fingerprint.outputs.artifact }}
+              run: |
+                  run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-mcp.yml \
+                      --branch master --event schedule --status success --limit 1 \
+                      --json databaseId --jq '.[0].databaseId // empty')
+                  if [ -z "$run_id" ]; then
+                      echo "::notice::No successful scheduled master run; migrating from scratch"
+                      exit 0
+                  fi
+                  if ! gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+                      --name "$ARTIFACT" --dir clickhouse-schema-snapshot; then
+                      rm -rf clickhouse-schema-snapshot
+                      echo "::notice::Snapshot artifact unavailable; migrating from scratch"
+                  fi
+
+            - name: Load ClickHouse schema snapshot
+              id: ch-load
+              if: steps.ch-fingerprint.outputs.digest != ''
+              run: |
+                  echo "restored=false" >> "$GITHUB_OUTPUT"
+                  if [ ! -f clickhouse-schema-snapshot/fingerprint.json ]; then
+                      echo "::notice::ClickHouse schema cache miss; migrate_clickhouse will build the schema from scratch"
+                      exit 0
+                  fi
+                  status=0
+                  python .github/scripts/clickhouse_schema_cache.py --database default load \
+                      --snapshot clickhouse-schema-snapshot --checkout .ci-clickhouse-schema/checkout.json || status=$?
+                  rm -rf clickhouse-schema-snapshot
+                  if [ "$status" = 0 ]; then
+                      echo "restored=true" >> "$GITHUB_OUTPUT"
+                  elif [ "$status" != 1 ]; then
+                      # Exit 1 is a plain miss. Anything else left ClickHouse in an unknown state.
+                      echo "::error::Could not reset ClickHouse after a failed schema restore"
+                      exit 1
+                  fi
+
+            - name: Snapshot ClickHouse before migrations
+              id: ch-before
+              if: >-
+                  steps.ch-fingerprint.outputs.digest != ''
+                  && github.event_name == 'schedule' && github.ref == 'refs/heads/master'
+              continue-on-error: true
+              run: python .github/scripts/clickhouse_schema_cache.py --database default snapshot --out .ci-clickhouse-schema/before.tsv
+
             # Three independent setups run together: the Rust build only produces the binary
             # that "Start Rust flags service" execs further down, and the migrations only need
             # the Docker services started above them.
@@ -846,8 +965,41 @@ jobs:
                   - name: Run Django migrations
                     run: python manage.py migrate --noinput --skip-checks
 
+                  # After a snapshot restore this applies only the migrations the snapshot lacks.
                   - name: Run ClickHouse migrations
-                    run: python manage.py migrate_clickhouse --skip-checks
+                    env:
+                        RESTORED: ${{ steps.ch-load.outputs.restored }}
+                    run: |
+                        if python manage.py migrate_clickhouse --skip-checks; then
+                            exit 0
+                        fi
+                        if [ "$RESTORED" != true ]; then
+                            exit 1
+                        fi
+                        echo "::warning::migrate_clickhouse failed on the restored snapshot; migrating from scratch"
+                        python .github/scripts/clickhouse_schema_cache.py --database default reset
+                        python manage.py migrate_clickhouse --skip-checks
+
+            - name: Build ClickHouse schema snapshot
+              # Fails only when the schema had to be rebuilt and that rebuild failed.
+              # Runs exactly when the before-snapshot ran and succeeded; that step carries the conditions.
+              if: steps.ch-before.outcome == 'success'
+              run: |
+                  python .github/scripts/clickhouse_schema_cache.py --database default save --checkout .ci-clickhouse-schema/checkout.json \
+                      --before .ci-clickhouse-schema/before.tsv --out clickhouse-schema-snapshot
+
+            - name: Publish ClickHouse schema snapshot
+              if: >-
+                  github.event_name == 'schedule' && github.ref == 'refs/heads/master'
+                  && hashFiles('clickhouse-schema-snapshot/fingerprint.json') != ''
+              continue-on-error: true
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+              with:
+                  name: ${{ steps.ch-fingerprint.outputs.artifact }}
+                  path: clickhouse-schema-snapshot
+                  retention-days: 2
+                  if-no-files-found: error
+                  include-hidden-files: true
 
             - name: Start Rust flags service
               working-directory: rust
@@ -888,7 +1040,8 @@ jobs:
             - name: Start personhog services
               shell: bash
               env:
-                  COMPOSE_FILE: docker-compose.dev.yml
+                  # Same ClickHouse definition as the launch step, so compose keeps its container.
+                  COMPOSE_FILE: docker-compose.dev.yml:.github/clickhouse-schema-cache/docker-compose.yml
                   COMPOSE_PROFILES: ingestion
               run: bin/ci-wait-for-docker launch personhog-replica personhog-router
 
@@ -1045,14 +1198,14 @@ jobs:
             - name: Get app token
               if: steps.check-patches.outputs.has-patches == 'true'
               id: app-token
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
 
             - name: Checkout
               if: steps.check-patches.outputs.has-patches == 'true'
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ github.event.pull_request.head.sha }}
                   repository: ${{ github.event.pull_request.head.repo.full_name }}
@@ -1077,7 +1230,7 @@ jobs:
     mcp_tests:
         needs: [changes, build, unit-tests, integration-tests, handle-snapshots]
         name: MCP Tests Pass
-        runs-on: ubuntu-24.04
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:
@@ -1090,7 +1243,7 @@ jobs:
                   fi
 
                   # Pass if no MCP changes detected (jobs were skipped)
-                  if [[ "${{ needs.changes.outputs.mcp }}" != "true" && "${{ needs.changes.outputs.mcp-typescript }}" != "true" ]]; then
+                  if [[ "${{ needs.changes.outputs.mcp }}" != "true" && "${{ needs.changes.outputs.mcp-backend }}" != "true" && "${{ needs.changes.outputs.mcp-typescript }}" != "true" ]]; then
                     echo "MCP checks were skipped (no relevant changes)."
                     exit 0
                   fi

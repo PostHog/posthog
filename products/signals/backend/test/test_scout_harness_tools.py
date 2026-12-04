@@ -41,7 +41,7 @@ from products.signals.backend.scout_harness.note_targets import (
     PIPELINE_AUDIENCE_IMPLEMENTATION,
     PIPELINE_AUDIENCE_REPORT_RESEARCH,
 )
-from products.signals.backend.scout_harness.prompt import FOLLOWUP_KEY_PREFIX
+from products.signals.backend.scout_harness.prompt import FOLLOWUP_KEY_PREFIX, MEMORY_UPKEEP_SCOUT
 from products.signals.backend.scout_harness.tools import (
     MAX_AUDITS_PER_RUN,
     MAX_EVIDENCE_ENTRIES,
@@ -52,6 +52,7 @@ from products.signals.backend.scout_harness.tools import (
     LighthouseAuditFailedError,
     LighthouseFleetBusyError,
     LighthouseUnavailableError,
+    ScratchpadForgetRefusedError,
     audits_remaining_for_run,
     emit_finding,
     enabled_team_ids,
@@ -829,6 +830,24 @@ class TestForget(BaseTest):
 
     def test_returns_false_when_key_missing(self) -> None:
         assert forget(team_id=self.team.id, key="never-existed") is False
+
+    @parameterized.expand(
+        [
+            ("memory_upkeep_scout", MEMORY_UPKEEP_SCOUT, True),
+            ("other_scout", "signals-scout-errors", False),
+        ]
+    )
+    def test_refuses_only_a_memory_upkeep_run(self, _name: str, skill_name: str, refused: bool) -> None:
+        run = _create_run(self.team, skill_name=skill_name)
+        remember(team_id=self.team.id, key="k", content="v")
+
+        if refused:
+            with pytest.raises(ScratchpadForgetRefusedError, match="expires_at"):
+                forget(team_id=self.team.id, key="k", changed_by_run_id=str(run.id))
+        else:
+            assert forget(team_id=self.team.id, key="k", changed_by_run_id=str(run.id)) is True
+
+        assert SignalScratchpad.objects.filter(team_id=self.team.id, key="k").exists() is refused
 
 
 class TestSearchScratchpad(BaseTest):

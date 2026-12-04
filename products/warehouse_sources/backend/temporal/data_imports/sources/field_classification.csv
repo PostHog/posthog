@@ -38,7 +38,7 @@ Algolia,application_id api_key region,,,index_name,,algolia
 Alguna,api_key,,,,,alguna
 Allegro,,,,,,allegro
 AlpacaBrokerAPI,,,,,,alpaca-broker-api
-AlphaVantage,api_key,,,symbols,,alpha-vantage
+AlphaVantage,api_key,,,symbols transcript_quarter index_symbols,,alpha-vantage
 AmazonAds,region client_id client_secret refresh_token,,,,,amazon-ads
 AmazonCloudWatch,aws_auth aws_region,aws_auth=role,,log_group_names metric_queries start_date,,amazon-cloud-watch
 AmazonEventBridge,,,,,,amazon-event-bridge
@@ -300,8 +300,8 @@ Codemagic,api_token,,,,,codemagic
 Codescene,api_token base_url,,,,,codescene
 Cody,instance_url access_token,,,,,cody
 Cohere,api_key,,,,,cohere
-CoinApi,api_key,,,exchange_rate_base_asset exchange_rate_quote_asset symbol_id period_id metric_id start_date,,coin-api
-CoinGecko,plan api_key,,,coin_ids start_date,,coin-gecko
+CoinApi,api_key,,,exchange_rate_base_asset exchange_rate_quote_asset symbol_id period_id metric_id exchange_id asset_id start_date,,coin-api
+CoinGecko,plan api_key,,,coin_ids exchange_ids start_date,,coin-gecko
 CoinMarketCap,api_key,,,,,coin-market-cap
 Collibra,,,,,,collibra
 Commercetools,region project_key client_id client_secret,,,,,commercetools
@@ -559,7 +559,7 @@ Gojiberry,,,,,,gojiberry
 Goldcast,access_key,,,,,goldcast
 Gong,access_key access_key_secret,,,,,gong
 GoogleAdManager,,,,,,google-ad-manager
-GoogleAdMob,,,,,,google-ad-mob
+GoogleAdMob,,google_admob_integration_id,publisher_id,start_date,,google-admob
 GoogleAdSense,,,,,,google-ad-sense
 GoogleAds,,google_ads_integration_id,customer_id is_mcc_account,start_date skip_removed_keywords,,google-ads
 GoogleAnalytics,,google_analytics_integration_id,property_id,custom_reports history_days,,google-analytics
@@ -602,6 +602,7 @@ HarnessCcm,,,,,,harness-ccm
 HarnessSei,,,,,,harness-sei
 Harvest,account_id access_token,,,,,harvest
 Harvey,api_key region,,,,,harvey
+Hasura,graphql_url admin_secret,,,,,hasura
 Hatchet,api_token host tenant_id,,,,,hatchet
 Healthchecks,api_key base_url,,,,,healthchecks
 Healthie,,,,,,healthie
@@ -777,7 +778,7 @@ Mailtrap,api_token,,,,,mailtrap
 Mantle,,,,,,mantle
 Manychat,,,,,,manychat
 Marketo,munchkin_id client_id client_secret,,,start_date,,marketo
-Marketstack,access_key,,,symbols cik_codes,,marketstack
+Marketstack,access_key,,,symbols cik_codes commodity_names,,marketstack
 Mastodon,,,,,,mastodon
 Matomo,host site_id api_token,,,,,matomo
 Maxio,subdomain api_key region,,,,,maxio
@@ -951,7 +952,7 @@ Partnerize,application_key user_api_key publisher_id,,,,,partnerize
 Patreon,,,,,,patreon
 Pax8,,,,,,pax8
 PayFit,api_key,,,,,pay-fit
-PayPal,,,,,,pay-pal
+PayPal,environment client_id client_secret,,,,,pay-pal
 Paychex,,,,,,paychex
 Paylocity,,,,,,paylocity
 Paymob,,,,,,paymob
@@ -1033,6 +1034,7 @@ QualysVmdr,api_server username password gateway_server,,,,,qualys-vmdr
 Quay,,,,,,quay
 QuickBooks,,,,,,quick-books
 Quo,api_key,,,,,quo
+R2DataCatalog,account_id bucket_name api_token catalog_uri,,,,,r2-data-catalog
 RB2B,,,,,,rb2b
 RDStationMarketing,,,,,,rd-station-marketing
 RKICovid,,,,history_days,,rki-covid
@@ -1091,6 +1093,7 @@ RunPod,api_key,,,,,run-pod
 SAPFieldglass,,,,,,sap-fieldglass
 SFTP,host port user auth_type,,,path file_pattern file_format csv_delimiter combine_files,,sftp
 SQLite,,,,,,sqlite
+SafeBase,api_key,,,,,safe-base
 SafetyCulture,api_token,,,,,safety-culture
 SageHR,subdomain api_key,,,,,sage-hr
 SageIntacct,client_id client_secret username,,,,,sage-intacct
@@ -1139,6 +1142,7 @@ Servicetrade,,,,,,servicetrade
 Sevalla,,,,,,sevalla
 Sevdesk,api_token,,,,,sevdesk
 SevenShifts,access_token company_id,,,,,seven-shifts
+ShapelessAI,api_key,,,,,shapelessai
 SharePoint,tenant_id client_id client_secret,,,site_urls import_files,,sharepoint
 Sharetribe,,,,,,sharetribe
 ShipStation,api_key api_secret,,,,,ship-station
@@ -1363,7 +1367,7 @@ Vultr,api_key,,,,,vultr
 WHMCS,,,,,,whmcs
 WPSOffice,,,,,,wps-office
 Waiteraid,,,,,,waiteraid
-WalmartMarketplace,,,,,,walmart-marketplace
+WalmartMarketplace,client_id client_secret,,,,,walmart-marketplace
 Wasabi,api_key,,,,,wasabi
 Watchmode,api_key,,,,,watchmode
 Waydev,api_key,,,,,waydev

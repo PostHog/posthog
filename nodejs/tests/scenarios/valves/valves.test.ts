@@ -22,7 +22,7 @@ import type { WriterSample } from '../probe/writer-probe'
 import { ProviderEdge, TruthPage, startProviderEdge } from '../provider-edge'
 import { EdgeProcess, startEdgeProcess } from '../provider-edge/process'
 import { Truth } from '../provider-edge/truth'
-import { ValveContext, createValves } from './valves'
+import { ValveContext, createValves, routingOf } from './valves'
 
 const EMAIL_WORKER = 'cdp-cyclotron-worker-email'
 const OUR_TEAM = 7
@@ -998,7 +998,13 @@ describe('valves', () => {
                     [200, undefined],
                 ],
             ],
-            [false, [[200, undefined]]],
+            [
+                false,
+                [
+                    [0, 'ses.ambiguous'],
+                    [200, undefined],
+                ],
+            ],
         ])(
             'drops the connection of the next SES send with ses.ambiguous accepted %s, recording only what SES took',
             async (accepted, sends) => {
@@ -1258,5 +1264,19 @@ describe('valves', () => {
         expect(applyReturnedAt! - Date.parse(intentAt!)).toBeGreaterThanOrEqual(95)
         expect(Date.parse(appliedAt!)).toBeGreaterThanOrEqual(applyReturnedAt!)
         expect(Date.parse(releasedAt!) - applyReturnedAt!).toBeGreaterThanOrEqual(195)
+    })
+})
+
+describe('routingOf', () => {
+    it.each([
+        ['a card that measures the bytes the reader sends', { measure: [{ name: 'pg_read_bytes', params: {} }] }, true],
+        [
+            'a card with a bar on the bytes the reader sends',
+            { bars: [{ name: 'pg_read_bytes_per_minute_under', params: { bytes: 1 } }] },
+            true,
+        ],
+        ['a card that reads neither', { measure: [{ name: 'role_restarts', params: {} }] }, false],
+    ])('routes the events consumer reads through the edge for %s', (_story, card, throughEdge) => {
+        expect(routingOf({ valves: [], measure: [], bars: [], ...card }).readerThroughEdge).toBe(throughEdge)
     })
 })

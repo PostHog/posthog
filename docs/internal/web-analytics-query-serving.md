@@ -11,15 +11,14 @@ Every strategy tags its ClickHouse queries with a `query_type` that lands in `sy
 Cheapest first.
 A request walks down this ladder and stops at the first tier whose conditions it satisfies.
 
-| Tier                                     | What it is                                                                                                                                         | Typical latency |
-| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
-| 0. Result cache                          | Django/HogQL cached response for the exact query fingerprint                                                                                       | ~ms             |
-| 1. Lazy precompute                       | Hourly UTC buckets (vitals: team-tz daily) on the aux cluster, built by background daily-UTC jobs, TTL-refreshed                                   | ~80–200ms       |
-| 2. Preaggregated tables (**deprecated**) | Daily preagg tables, modifier-gated; no new enrollments — retained only for the largest existing customers until lazy precompute fully replaces it | ~100ms–1s       |
-| 3. Live fast paths                       | Session-id-set (filtered) and no-join (unfiltered) shapes that avoid the full events↔sessions join                                                 | ~1–20s          |
-| 4. Full join                             | The original events↔sessions join; always works, slowest                                                                                           | ~5–60s          |
+| Tier               | What it is                                                                                                       | Typical latency |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------- | --------------- |
+| 0. Result cache    | Django/HogQL cached response for the exact query fingerprint                                                     | ~ms             |
+| 1. Lazy precompute | Hourly UTC buckets (vitals: team-tz daily) on the aux cluster, built by background daily-UTC jobs, TTL-refreshed | ~80–200ms       |
+| 2. Live fast paths | Session-id-set (filtered) and no-join (unfiltered) shapes that avoid the full events↔sessions join               | ~1–20s          |
+| 3. Full join       | The original events↔sessions join; always works, slowest                                                         | ~5–60s          |
 
-The preaggregated all-time range includes the hourly bucket containing the first event.
+The dimensional all-time range includes the hourly bucket containing the first event.
 Explicit date ranges keep their requested lower bounds.
 
 Result cache reads ignore unknown response fields so workers can read cache entries from newer deployments.
@@ -46,25 +45,44 @@ request
   │     expired within the SWR grace (default 4h) ──▶ serve stale + enqueue revalidation
   │ miss (NEVER builds inline — enqueues debounced background warm)
   ▼
-[2] Preaggregated tables (deprecated)
-  │   useWebAnalyticsPreAggregatedTables modifier + supported shape
-  │ not enrolled / unsupported
-  ▼
-[3] Session-id-set fast path (filtered queries)
+[2] Session-id-set fast path (filtered queries)
   │   team on WEB_ANALYTICS_SESSION_ID_SET_TEAM_IDS or the
   │     `web-analytics-session-id-set` rollout flag, filters events-evaluable;
   │   preflight selectivity query first (*_session_id_set_preflight)
   │ unfiltered / not allowlisted / preflight fails
   ▼
-[4] No-join fast path (unfiltered queries)
+[3] No-join fast path (unfiltered queries)
   │   no property filters, no conversion goal, no session-table fields;
   │   WEB_ANALYTICS_NO_JOIN_TEAM_IDS + rollout % (100% on Cloud)
   │   (stats table: any simple or first-pageview breakdown without bounce
   │     rate or session fields, filters and conversion goals included)
   │ needs session fields with filters
   ▼
-[5] Full events↔sessions join (unconditional fallback)
+[4] Full events↔sessions join (unconditional fallback)
+      session restriction: team on the `web-analytics-session-restriction` flag,
+        preflight (web_analytics_session_restriction_preflight) finds ≥ 2M sessions
+        in range and events matching ≤ half of them ──▶ the sessions side reads
+        only the matching sessions (also the two-phase channel query)
 ```
+
+**The session restriction** keeps results identical, because the join and the two-phase channel query read a session only for its matching events.
+It applies to the strategies in `SESSION_RESTRICTABLE_STRATEGIES` and to the overview join, and it runs on sessions v2 and v3.
+It costs one more scan of the matching events, so it helps teams whose sessions table also holds sessions without web events, such as server-side or AI events, and queries with a selective filter.
+The no-join shapes count sessions on their own and are never restricted.
+Queries with a conversion goal, or with an OR filter that mixes session and non-session branches, are never restricted either, because the pushdown keeps only an OR's session branches.
+The preflight counts only the filters the pushdown keeps (event properties), and counts sessions over each compared period's own range.
+Once the flag is on, the `web_analytics_sessions_restricted` query tag is `true` on a restricted read and `false` when the preflight or the query's shape declines. Reads with the flag off carry no tag.
+Whenever the preflight decides from counts, the read also carries its counts (`web_analytics_session_restriction_matching_sessions`, `web_analytics_session_restriction_sessions_in_range`) and its wall time (`web_analytics_session_restriction_preflight_ms`), so query_log can relate the speed-up to the share of sessions matched.
+The counts are cached in Redis for an hour per team, exact range bounds, compared range, event filters and sessions table.
+Reads that start together with the same key share one preflight: the first one counts and the others wait for its result.
+A read served from cached counts declines when they put the matching sessions over 80% of the 10M cap, because the range can have grown since the count.
+A read that waits 15 seconds without a result declines and carries `web_analytics_session_restriction_preflight_skipped: "count_in_flight"`.
+A read served that way carries `web_analytics_session_restriction_preflight_cached: true`.
+Each count of a range that ends within a day of now also stores the team's sessions per day for a day.
+When that estimate puts a range under half of the 2M minimum, the read skips the preflight, declines, and carries `web_analytics_session_restriction_preflight_skipped: "small_range"` and no counts.
+A count without event filters also stores the team's web sessions per day.
+When that estimate puts a read without event filters over 15M matching sessions, one and a half times the 10M cap, the read skips the preflight the same way and carries `"matching_over_cap"`.
+A read with an event filter always counts, because the filter can bring it under the cap.
 
 **Conversion goals on the overview** run ahead of this ladder as two independent reads: the goal-less overview (which climbs the ladder above for visitors) plus a scan of goal events only (`web_overview_conversion_goal_query`). The joined shape grouped every pageview session in range to count the goal, so its memory scaled with traffic; the split scales with conversions. Visitors therefore equal the goal-less visitors card, and a session with a goal event but no pageview or screenview no longer counts as a visitor. Legacy sessions v1 and queries with session or cohort filters keep the joined shape.
 
@@ -124,28 +142,26 @@ The `warehouse source connect completed` event records this label after the crea
 
 ### WebOverviewQuery (`web_overview.py`)
 
-| #   | Strategy                   | Conditions                                                                                                                                                         | Tag                                                    |
-| --- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------ |
-| 0   | Conversion-goal split      | Conversion goal + sessions v2/v3 + events-evaluable filters; visitors from the goal-less dispatch below, conversions from goal events                              | `web_overview_conversion_goal_query` (+ visitors' tag) |
-| 0b  | Dimensional                | Team in the dimensional writer list or `webQueryModifiers.useDimensionalTables` + tier-2 shape + no property access rules + READY dimensional jobs cover the range | `web_overview_dimensional_query`                       |
-| 1   | Lazy precompute            | Shared gate only — overview has no extra shape restrictions                                                                                                        | `web_overview_lazy_query`                              |
-| 2   | Preaggregated (deprecated) | Modifier on + no conversion goal                                                                                                                                   | `web_overview_preaggregated_query`                     |
-| 3   | Session-id-set             | Filtered + allowlisted + preflight passes (sets `sessionIdPushdown`)                                                                                               | `web_overview_session_id_set_query`                    |
-| 4   | No-join                    | Unfiltered, no conversion goal                                                                                                                                     | `web_overview_no_join_query`                           |
-| 5   | Full join                  | Fallback (conversion goals with legacy sessions v1, session filters, or cohort filters land here)                                                                  | `web_overview_query`                                   |
+| #   | Strategy              | Conditions                                                                                                                                                                 | Tag                                                    |
+| --- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| 0   | Conversion-goal split | Conversion goal + sessions v2/v3 + events-evaluable filters; visitors from the goal-less dispatch below, conversions from goal events                                      | `web_overview_conversion_goal_query` (+ visitors' tag) |
+| 0b  | Dimensional           | Team in the dimensional writer list or `webQueryModifiers.useDimensionalTables` + pre-aggregated shape + no property access rules + READY dimensional jobs cover the range | `web_overview_dimensional_query`                       |
+| 1   | Lazy precompute       | Shared gate only — overview has no extra shape restrictions                                                                                                                | `web_overview_lazy_query`                              |
+| 2   | Session-id-set        | Filtered + allowlisted + preflight passes (sets `sessionIdPushdown`)                                                                                                       | `web_overview_session_id_set_query`                    |
+| 3   | No-join               | Unfiltered, no conversion goal                                                                                                                                             | `web_overview_no_join_query`                           |
+| 4   | Full join             | Fallback (conversion goals with legacy sessions v1, session filters, or cohort filters land here)                                                                          | `web_overview_query`                                   |
 
 ### WebStatsTableQuery (`stats_table.py`) — three lazy families, tried in order
 
-| #   | Strategy                   | Conditions                                                                                                                                                                                                                     | Tag                                                                                                                  |
-| --- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| 0   | Dimensional                | Team in the dimensional writer list or `webQueryModifiers.useDimensionalTables` + tier-4 shape + no property access rules + READY dimensional jobs cover the range                                                             | `stats_table_dimensional*`                                                                                           |
-| 1   | Paths lazy                 | `breakdownBy` ∈ {Page, InitialPage} + `includeBounceRate`; rejects avg-time-on-page, scroll depth, unsupported orderBy; top-K 10,000 paths/day cap for high-cardinality teams                                                  | `web_stats_paths_lazy_query`                                                                                         |
-| 2   | Frustration lazy           | `breakdownBy` = FrustrationMetrics; rejects unsupported orderBy                                                                                                                                                                | `web_stats_frustration_lazy_query`                                                                                   |
-| 3   | Simple-breakdown lazy      | ~18 supported breakdowns (DeviceType, Browser, OS, Country, Region, City, Viewport, Timezone, Language, ExitPage, InitialChannelType, InitialReferringDomain/URL, InitialUTM\_\*); rejects bounce rate, avg time, scroll depth | `web_stats_lazy_query`                                                                                               |
-| 4   | Preaggregated (deprecated) | Modifier on + no avg-time-on-page + no conversion goal                                                                                                                                                                         | `stats_table_preaggregated*`                                                                                         |
-| 5   | Session-id-set             | Page breakdown ± avg time, filtered + allowlisted + preflight                                                                                                                                                                  | `stats_table_session_id_set_path_bounce[_and_avg_time]`                                                              |
-| 6   | No-join                    | Unfiltered path-bounce and path-bounce+avg-time; any simple or first-pageview breakdown without bounce rate or session fields (filters and conversion goals ride the single events scan)                                       | `stats_table_no_join_*`                                                                                              |
-| 7   | Full join                  | Fallback per shape                                                                                                                                                                                                             | `stats_table_path_bounce`, `stats_table_entry_bounce`, `stats_table_channel_type`, `stats_table_simple_breakdown`, … |
+| #   | Strategy              | Conditions                                                                                                                                                                                                                     | Tag                                                                                                                  |
+| --- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| 0   | Dimensional           | Team in the dimensional writer list or `webQueryModifiers.useDimensionalTables` + pre-aggregated shape + no property access rules + READY dimensional jobs cover the range                                                     | `stats_table_dimensional*`                                                                                           |
+| 1   | Paths lazy            | `breakdownBy` ∈ {Page, InitialPage} + `includeBounceRate`; rejects avg-time-on-page, scroll depth, unsupported orderBy; top-K 10,000 paths/day cap for high-cardinality teams                                                  | `web_stats_paths_lazy_query`                                                                                         |
+| 2   | Frustration lazy      | `breakdownBy` = FrustrationMetrics; rejects unsupported orderBy                                                                                                                                                                | `web_stats_frustration_lazy_query`                                                                                   |
+| 3   | Simple-breakdown lazy | ~18 supported breakdowns (DeviceType, Browser, OS, Country, Region, City, Viewport, Timezone, Language, ExitPage, InitialChannelType, InitialReferringDomain/URL, InitialUTM\_\*); rejects bounce rate, avg time, scroll depth | `web_stats_lazy_query`                                                                                               |
+| 4   | Session-id-set        | Page breakdown ± avg time, filtered + allowlisted + preflight                                                                                                                                                                  | `stats_table_session_id_set_path_bounce[_and_avg_time]`                                                              |
+| 5   | No-join               | Unfiltered path-bounce and path-bounce+avg-time; any simple or first-pageview breakdown without bounce rate or session fields (filters and conversion goals ride the single events scan)                                       | `stats_table_no_join_*`                                                                                              |
+| 6   | Full join             | Fallback per shape                                                                                                                                                                                                             | `stats_table_path_bounce`, `stats_table_entry_bounce`, `stats_table_channel_type`, `stats_table_simple_breakdown`, … |
 
 Both runners skip the dimensional tables when the rows cannot match the live result:
 
@@ -182,7 +198,7 @@ The dimensional tables subclass `EventsRetentionTable`, as `events` does. The pr
 
 `WebStatsTableQuery.includeTrafficMetrics` adds sessions and retains pageviews alongside conversion columns. Traffic visitors and sessions require a pageview or screenview; goal-only sessions contribute to conversions without increasing the traffic denominator. The option defaults to off, preserving existing callers.
 
-Queries with this option bypass the simple-breakdown and paths lazy caches and use the supported live or preaggregated execution path. Event and action conversion goals can carry property filters, which restrict conversions rather than traffic.
+Queries with this option bypass the simple-breakdown and paths lazy caches and use the supported live execution path. Event and action conversion goals can carry property filters, which restrict conversions rather than traffic.
 
 ### Goals, vitals, external clicks
 
@@ -250,8 +266,8 @@ The eager and demand jobs can still overlap if either pass runs long.
 | `WEB_ANALYTICS_SESSION_ID_SET_TEAM_IDS`                                      | Env allowlist            | Filtered fast path (live tier)                                                                                                            |
 | `web-analytics-session-id-set`                                               | Team rollout flag        | Filtered fast path enrollment without the env allowlist — either gate admits the team                                                     |
 | `WEB_ANALYTICS_NO_JOIN_TEAM_IDS` + rollout %                                 | Env + percentage         | Unfiltered fast path — 100% on Cloud                                                                                                      |
+| `web-analytics-session-restriction`                                          | Team rollout flag        | Live join reads restrict their sessions side to the sessions the events side matched, when the preflight finds it pays                    |
 | `useWebAnalyticsPrecompute`                                                  | Per-query field          | User opt-out switch (WebAnalyticsMenu toggle); explicit `false` always wins                                                               |
-| `useWebAnalyticsPreAggregatedTables`                                         | Query modifier           | Preaggregated-tables tier (deprecated — largest existing customers only, no new enrollments)                                              |
 | `webQueryModifiers.useDimensionalTables`                                     | Per-query field          | Browser toggle: `true` tries the dimensional tables (behind `web-analytics-query-modifiers`), `false` opts out of the writer-list default |
 | `DEFAULT_ROLLOUT_TEAM_IDS_BY_REGION` / `WEB_DIMENSIONAL_PRECOMPUTE_TEAM_IDS` | Code list + env override | Teams the dimensional writer fills; their tiles read the dimensional tables by default, falling back when the tables do not cover a query |
 | `web-analytics-dimensional-reads-disabled`                                   | Kill-switch flag         | Turns dimensional reads off for every team; the writer keeps filling the tables                                                           |
@@ -259,14 +275,15 @@ The eager and demand jobs can still overlap if either pass runs long.
 ## query_type tag reference
 
 Suffix conventions: `*_lazy_query` = bucket read (served from precompute), `*_lazy_insert` = bucket build (background only), `*_preflight` = selectivity probe.
+`web_analytics_session_restriction_preflight` is the session restriction's probe, shared by the overview and the stats table.
 
-| Family          | Precompute                                                                                                                             | Live tags                                                                                                                                                                                                                                                                                                                                       |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Overview        | `web_overview_lazy_query/insert`, `web_overview_preaggregated_query`, `web_overview_dimensional_query`                                 | `web_overview_conversion_goal_query`, `web_overview_no_join_query`, `web_overview_session_id_set_query` (+`_preflight`), `web_overview_query`                                                                                                                                                                                                   |
-| Stats table     | `web_stats_paths_lazy_*`, `web_stats_frustration_lazy_*`, `web_stats_lazy_*`, `stats_table_preaggregated*`, `stats_table_dimensional*` | `stats_table_no_join_*` (incl. `stats_table_no_join_first_pageview_attribution`), `stats_table_session_id_set_*` (+`_preflight`), `stats_table_path_bounce[_and_avg_time]`, `stats_table_entry_bounce`, `stats_table_channel_type`, `stats_table_first_pageview_attribution`, `stats_table_frustration_metrics`, `stats_table_simple_breakdown` |
-| Goals           | `web_goals_lazy_query/insert`                                                                                                          | `web_goals_query`                                                                                                                                                                                                                                                                                                                               |
-| Vitals          | `web_vitals_paths_lazy_query/insert`                                                                                                   | `web_vitals_path_breakdown_query`                                                                                                                                                                                                                                                                                                               |
-| External clicks | —                                                                                                                                      | `external_clicks_query`                                                                                                                                                                                                                                                                                                                         |
+| Family          | Precompute                                                                                               | Live tags                                                                                                                                                                                                                                                                                                                                       |
+| --------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Overview        | `web_overview_lazy_query/insert`, `web_overview_dimensional_query`                                       | `web_overview_conversion_goal_query`, `web_overview_no_join_query`, `web_overview_session_id_set_query` (+`_preflight`), `web_overview_query`                                                                                                                                                                                                   |
+| Stats table     | `web_stats_paths_lazy_*`, `web_stats_frustration_lazy_*`, `web_stats_lazy_*`, `stats_table_dimensional*` | `stats_table_no_join_*` (incl. `stats_table_no_join_first_pageview_attribution`), `stats_table_session_id_set_*` (+`_preflight`), `stats_table_path_bounce[_and_avg_time]`, `stats_table_entry_bounce`, `stats_table_channel_type`, `stats_table_first_pageview_attribution`, `stats_table_frustration_metrics`, `stats_table_simple_breakdown` |
+| Goals           | `web_goals_lazy_query/insert`                                                                            | `web_goals_query`                                                                                                                                                                                                                                                                                                                               |
+| Vitals          | `web_vitals_paths_lazy_query/insert`                                                                     | `web_vitals_path_breakdown_query`                                                                                                                                                                                                                                                                                                               |
+| External clicks | —                                                                                                        | `external_clicks_query`                                                                                                                                                                                                                                                                                                                         |
 
 ## Reading a slow tile
 

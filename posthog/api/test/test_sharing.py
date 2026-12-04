@@ -2213,8 +2213,8 @@ class TestSharingResourceEditChecks(APIBaseTest):
     def test_gate_fails_closed_for_a_resource_with_no_edit_check(self, _mock_user_access_control):
         sharing = Mock(spec=SharingConfiguration)
         for field_name in SharingConfiguration.shareable_resource_fields():
-            setattr(sharing, field_name, None)
-        sharing.interviewee_context = Mock()
+            setattr(sharing, f"{field_name}_id", None)
+        sharing.interviewee_context_id = 1
         sharing.team = self.team
 
         request = Mock(method="PATCH", data={})
@@ -2549,18 +2549,32 @@ class TestSharingPublishGate(APIBaseTest):
         assert "denied_warehouse_table" in str(response.json())
         assert not SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
 
-    def test_system_table_denial_blocks_publishing(self):
-        AccessControl.objects.create(team=self.team, resource="dashboard", access_level="none")
-        self.insight.query = {
-            "kind": "DataTableNode",
-            "source": {"kind": "HogQLQuery", "query": "SELECT id FROM system.dashboards"},
-        }
+    @parameterized.expand(
+        [
+            ("system_table_denied", "dashboard", "none", "SELECT id FROM system.dashboards", "system.dashboards"),
+            ("logs_denied", "logs", "none", "SELECT body FROM logs", "logs"),
+            ("logs_allowed", "logs", "viewer", "SELECT body FROM logs", None),
+            ("tracing_denied", "tracing", "none", "SELECT name FROM posthog.trace_spans", "posthog.trace_spans"),
+            ("tracing_allowed", "tracing", "viewer", "SELECT name FROM posthog.trace_spans", None),
+            ("metrics_denied", "metrics", "none", "SELECT * FROM posthog.metric_samples", "posthog.metric_samples"),
+            ("metrics_allowed", "metrics", "viewer", "SELECT * FROM posthog.metric_samples", None),
+        ]
+    )
+    def test_table_access_denial_blocks_publishing(
+        self, _name: str, resource: str, access_level: str, sql: str, denied_table: str | None
+    ):
+        AccessControl.objects.create(team=self.team, resource=resource, access_level=access_level)
+        self.insight.query = {"kind": "DataTableNode", "source": {"kind": "HogQLQuery", "query": sql}}
         self.insight.save()
 
         response = self._enable_sharing("insight")
 
-        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
-        assert "system.dashboards" in str(response.json())
+        if denied_table is None:
+            assert response.status_code == status.HTTP_200_OK, response.content
+        else:
+            assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+            assert denied_table in str(response.json())
+            assert not SharingConfiguration.objects.filter(team=self.team, enabled=True).exists()
 
     @parameterized.expand([("denied",), ("allowed",)])
     def test_runner_level_resource_access_gates_publishing(self, case: str):

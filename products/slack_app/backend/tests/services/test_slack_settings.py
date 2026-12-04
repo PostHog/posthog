@@ -4,8 +4,9 @@ from posthog.models.integration import Integration
 from posthog.models.organization import Organization
 from posthog.models.team.team import Team
 
-from products.slack_app.backend.models import SlackSettings, ThreadJoinMode, UntaggedFollowupMode
+from products.slack_app.backend.models import ChatGPTAppsMode, SlackSettings, ThreadJoinMode, UntaggedFollowupMode
 from products.slack_app.backend.services.slack_settings import (
+    resolve_chatgpt_apps_mode,
     resolve_thread_join_mode,
     resolve_untagged_followup_mode,
     resolve_untagged_question_mode,
@@ -113,3 +114,14 @@ class TestWorkspaceReplyDefaults:
         }[column]()
 
         assert resolved == expected
+
+    @pytest.mark.parametrize("personal", [None, "no_row"])
+    def test_chatgpt_apps_never_take_a_workspace_value(self, slack_setup, personal):
+        # The apps answer with the plan owner's data, so only the owner's own choice turns them on.
+        SlackSettings.objects.create(
+            slack_workspace_id="T_WS", slack_user_id=None, chatgpt_apps_mode=ChatGPTAppsMode.ALWAYS
+        )
+        if personal != "no_row":
+            SlackSettings.objects.create(slack_workspace_id="T_WS", slack_user_id="U001", chatgpt_apps_mode=personal)
+
+        assert resolve_chatgpt_apps_mode("T_WS", "U001") == ChatGPTAppsMode.OFF

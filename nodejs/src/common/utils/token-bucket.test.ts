@@ -176,5 +176,19 @@ describe('Limiter', () => {
             // Even though we are not advancing time, we are passing the time to use with now
             expect(limiter.consume(key, 1, now.valueOf() + 1000)).toEqual(true)
         })
+
+        it('drops refilled buckets and keeps the ones still limiting', () => {
+            const limiter = new Limiter(1, 1 / 3600)
+            limiter.storage.sweepThreshold = 2
+            const start = new Date('2023-02-08T08:00:00').valueOf()
+            const minute = 60_000
+
+            limiter.consume('refilled', 1, start)
+            limiter.consume('limiting', 1, start + 30 * minute)
+            limiter.consume('new', 1, start + 61 * minute)
+
+            expect([...limiter.storage.buckets.keys()]).toEqual(['limiting', 'new'])
+            expect(limiter.consume('limiting', 1, start + 62 * minute)).toEqual(false)
+        })
     })
 })

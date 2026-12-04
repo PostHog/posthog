@@ -31,11 +31,7 @@ from products.messaging.backend.provider_imports.base import (
 )
 from products.messaging.backend.services.customerio_client import CustomerIOAPIError, CustomerIOClient
 from products.messaging.backend.services.imported_data import code_email_keys
-from products.messaging.backend.services.message_templates import (
-    TRANSACTIONAL_EMAIL_API_FLAG,
-    create_template,
-    with_editor_design,
-)
+from products.messaging.backend.services.message_templates import create_template, with_editor_design
 from products.workflows.backend.facade.api import pick_default_email_sender
 from products.workflows.backend.facade.contracts import ImportOptions, SnippetRoom, TranslatedTransactionalEmail
 from products.workflows.backend.facade.workflow_imports import (
@@ -72,8 +68,6 @@ TRANSACTIONAL_STEP = ImportStepSpec(
         ("empty", "Messages with no content in Customer.io"),
         ("failed", "Messages that couldn't be made transactional"),
     ),
-    feature_flag=TRANSACTIONAL_EMAIL_API_FLAG,
-    hidden_note="Transactional messages stay in Customer.io until transactional email is on for this project.",
     next_steps=(
         "Change each transactional send in your app's code from Customer.io to PostHog's send API. Each imported "
         "transactional message above says what to send. The recipient and message data stay the same, and profile "

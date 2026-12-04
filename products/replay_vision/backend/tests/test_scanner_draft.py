@@ -788,7 +788,7 @@ class TestDraftScannerEndpoint(_VisionAPITestCase):
         resp = self._post()
 
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
-        assert "allow AI analysis" in resp.content.decode()
+        assert resp.json()["code"] == "ai_data_processing_not_approved"
 
     @patch(_CORE_MEMORY_FLAG_PATH, return_value=False)
     @patch(_GENERATE_PATH)

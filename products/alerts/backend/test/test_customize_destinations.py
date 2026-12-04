@@ -307,7 +307,7 @@ class TestCustomizeSourceDestination(BaseTest):
                 }
             chosen = last_encrypted if last_encrypted is not None and index == len(hog_functions) - 1 else encrypted
             if chosen is not None:
-                hog_function.encrypted_inputs = chosen
+                hog_function.encrypted_inputs = {**(hog_function.encrypted_inputs or {}), **chosen}
             hog_function.save(update_fields=["inputs", "encrypted_inputs"])
 
         with self.assertRaises(AlertDestinationValidationError):
@@ -329,7 +329,10 @@ class TestCustomizeSourceDestination(BaseTest):
         hog_function_ids = self._hog_functions(DestinationType.WEBHOOK)
         for hog_function in HogFunction.objects.filter(id__in=hog_function_ids):
             hog_function.inputs = {**(hog_function.inputs or {}), "headers": {"value": {"authorization": "old"}}}
-            hog_function.encrypted_inputs = {"secret_headers": {"value": {"Authorization": "new"}}}
+            hog_function.encrypted_inputs = {
+                **(hog_function.encrypted_inputs or {}),
+                "secret_headers": {"value": {"Authorization": "new"}},
+            }
             hog_function.save(update_fields=["inputs", "encrypted_inputs"])
 
         self._reset(hog_function_ids)

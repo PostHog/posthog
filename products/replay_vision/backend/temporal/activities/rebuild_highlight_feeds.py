@@ -3,10 +3,10 @@ import time
 from temporalio import activity
 
 from products.replay_vision.backend.highlight_builds import rebuild_changed_feeds
+from products.replay_vision.backend.highlight_rank import ANCHOR_VERSION
 from products.replay_vision.backend.temporal.constants import HIGHLIGHT_REBUILD_CLAIM_BUDGET
 from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.highlight_rebuild_types import RebuildHighlightFeedsResult
-from products.replay_vision.backend.watch_rank import ANCHOR_VERSION
 
 
 @activity.defn

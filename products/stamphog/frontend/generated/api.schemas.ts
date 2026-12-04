@@ -110,6 +110,35 @@ export interface PaginatedDigestRunListApi {
     results: DigestRunApi[]
 }
 
+export interface CodeReviewApprovalProjectSettingsApi {
+    /** Whether every repository of the project may send pull requests to broadcast_slack_channel_id for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. A repository with broadcast_enabled set to false stays out, and one set to true uses its own channel. Turning it on needs a channel. Defaults to false. */
+    broadcast_enabled?: boolean
+    /** Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests of the project's repositories that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set. */
+    broadcast_slack_channel_id?: string
+    /** Display name of the Slack channel in broadcast_slack_channel_id, without the '#'. Letters, digits, '-' and '_' only, up to 80 characters, like a Slack channel name. Shown in replies only, so a stale name does not change where requests go. */
+    broadcast_slack_channel_name?: string
+    /**
+     * When a manager last saved the settings. Null while the defaults apply.
+     * @nullable
+     */
+    updated_at?: string | null
+}
+
+export interface PatchedCodeReviewApprovalProjectSettingsWriteApi {
+    /** Whether every repository of the project may send pull requests to broadcast_slack_channel_id for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. A repository with broadcast_enabled set to false stays out, and one set to true uses its own channel. Turning it on needs a channel. Defaults to false. */
+    broadcast_enabled?: boolean
+    /**
+     * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests of the project's repositories that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
+     * @maxLength 64
+     */
+    broadcast_slack_channel_id?: string
+    /**
+     * Display name of the Slack channel in broadcast_slack_channel_id, without the '#'. Letters, digits, '-' and '_' only, up to 80 characters, like a Slack channel name. Shown in replies only, so a stale name does not change where requests go.
+     * @maxLength 255
+     */
+    broadcast_slack_channel_name?: string
+}
+
 /**
  * * `off` - Off
  * * `always` - Always
@@ -199,10 +228,10 @@ export interface CodeReviewApprovalPullRequestRoutingApi {
 }
 
 /**
- * * `pending` - Waiting for Stamphog
+ * * `pending` - Waiting for auto-approval
  * * `open` - Waiting for a person
  * * `approved` - Approved by a person
- * * `stamphog_approved` - Approved by Stamphog
+ * * `stamphog_approved` - Auto-approved
  * * `merged` - Merged
  * * `closed` - Closed
  */
@@ -261,10 +290,10 @@ export interface CodeReviewApprovalBroadcastRequestApi {
     readonly id: string
     /** 'pending' while auto-approval reviews the head, so nothing is posted yet. 'open' when auto-approval did not approve and the request waits for a person. 'approved' when a person approved the current head; a new push sets 'open' again. 'stamphog_approved' when auto-approval approved, so no person needs to look. 'merged' or 'closed' when the pull request merged or closed. Only 'pending', 'open' and 'approved' are active, and a pull request has at most one active request.
      *
-     * * `pending` - Waiting for Stamphog
+     * * `pending` - Waiting for auto-approval
      * * `open` - Waiting for a person
      * * `approved` - Approved by a person
-     * * `stamphog_approved` - Approved by Stamphog
+     * * `stamphog_approved` - Auto-approved
      * * `merged` - Merged
      * * `closed` - Closed */
     readonly status: BroadcastRequestStatusEnumApi
@@ -395,9 +424,12 @@ export interface CodeReviewApprovalRepositoryApi {
     readonly routing_fork_labels: CodeReviewApprovalRepositoryApiRoutingForkLabels
     /** Whether a clean PostHog Review run on a pull request that opened or was marked ready starts a silent auto-approval review of that head, whatever review_mode says. A silent review posts only an approval: any other verdict is stored and nothing is written to the pull request. Only for review_mode 'label' in a repository where PostHog Review runs automatic reviews: 'all' refuses it, and setting review_mode to 'all' turns it off. With routing_mode 'fallback', a head waits for that silent review before routing. Defaults to false. */
     readonly review_on_clean_external_review: boolean
-    /** Whether `stamp --allow-broadcast` and review requests with allow_broadcast set to true may ask people to review. When auto-approval does not approve the pull request, it posts the pull request to broadcast_slack_channel_id. Turning it on needs a channel. Defaults to false. */
-    readonly broadcast_enabled: boolean
-    /** Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set. */
+    /**
+     * Whether this repository's pull requests may go to a Slack channel for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. Null, the default, follows the project settings. True uses this repository's own broadcast_slack_channel_id instead and needs one. False keeps the repository out even when the project turns Broadcast on.
+     * @nullable
+     */
+    readonly broadcast_enabled: boolean | null
+    /** Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. Used only while broadcast_enabled is true. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set. */
     readonly broadcast_slack_channel_id: string
     /** Display name of the Slack channel in broadcast_slack_channel_id, without the '#'. Letters, digits, '-' and '_' only, up to 80 characters, like a Slack channel name. Shown in replies only, so a stale name does not change where requests go. */
     readonly broadcast_slack_channel_name: string
@@ -462,10 +494,13 @@ export interface CodeReviewApprovalRepositoryWriteApi {
     routing_fork_labels?: CodeReviewApprovalRepositoryWriteApiRoutingForkLabels
     /** Whether a clean PostHog Review run on a pull request that opened or was marked ready starts a silent auto-approval review of that head, whatever review_mode says. A silent review posts only an approval: any other verdict is stored and nothing is written to the pull request. Only for review_mode 'label' in a repository where PostHog Review runs automatic reviews: 'all' refuses it, and setting review_mode to 'all' turns it off. With routing_mode 'fallback', a head waits for that silent review before routing. Defaults to false. */
     review_on_clean_external_review?: boolean
-    /** Whether `stamp --allow-broadcast` and review requests with allow_broadcast set to true may ask people to review. When auto-approval does not approve the pull request, it posts the pull request to broadcast_slack_channel_id. Turning it on needs a channel. Defaults to false. */
-    broadcast_enabled?: boolean
     /**
-     * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
+     * Whether this repository's pull requests may go to a Slack channel for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. Null, the default, follows the project settings. True uses this repository's own broadcast_slack_channel_id instead and needs one. False keeps the repository out even when the project turns Broadcast on.
+     * @nullable
+     */
+    broadcast_enabled?: boolean | null
+    /**
+     * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. Used only while broadcast_enabled is true. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
      * @maxLength 64
      */
     broadcast_slack_channel_id?: string
@@ -519,10 +554,13 @@ export interface PatchedCodeReviewApprovalRepositoryWriteApi {
     routing_fork_labels?: PatchedCodeReviewApprovalRepositoryWriteApiRoutingForkLabels
     /** Whether a clean PostHog Review run on a pull request that opened or was marked ready starts a silent auto-approval review of that head, whatever review_mode says. A silent review posts only an approval: any other verdict is stored and nothing is written to the pull request. Only for review_mode 'label' in a repository where PostHog Review runs automatic reviews: 'all' refuses it, and setting review_mode to 'all' turns it off. With routing_mode 'fallback', a head waits for that silent review before routing. Defaults to false. */
     review_on_clean_external_review?: boolean
-    /** Whether `stamp --allow-broadcast` and review requests with allow_broadcast set to true may ask people to review. When auto-approval does not approve the pull request, it posts the pull request to broadcast_slack_channel_id. Turning it on needs a channel. Defaults to false. */
-    broadcast_enabled?: boolean
     /**
-     * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
+     * Whether this repository's pull requests may go to a Slack channel for people to review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted in the channel. Null, the default, follows the project settings. True uses this repository's own broadcast_slack_channel_id instead and needs one. False keeps the repository out even when the project turns Broadcast on.
+     * @nullable
+     */
+    broadcast_enabled?: boolean | null
+    /**
+     * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. Used only while broadcast_enabled is true. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
      * @maxLength 64
      */
     broadcast_slack_channel_id?: string
@@ -666,7 +704,7 @@ export interface CodeReviewApprovalRoutingPullRequestApi {
      * @nullable
      */
     summary?: string | null
-    /** Whether a standing stamphog approval (posted at the head, or kept there because the diff did not change) covers the head this routing run decided on. That is the head routing last decided on with latest_per_pr, which is usually but not always the merged head. */
+    /** Whether a standing auto-approval (posted at the head, or kept there because the diff did not change) covers the head this routing run decided on. That is the head routing last decided on with latest_per_pr, which is usually but not always the merged head. */
     auto_approved?: boolean
 }
 
@@ -1012,6 +1050,7 @@ export interface CodeReviewApprovalRoutingOwnerCountApi {
  * * `bot_admission` - Bot author
  * * `manual` - Manual
  * * `reviewhog_clean` - Clean PostHog Review
+ * * `follow_up` - Follow-up
  * * `label` - Label
  * * `all` - All
  */
@@ -1022,6 +1061,7 @@ export const ReviewTriggerEnumApi = {
     BotAdmission: 'bot_admission',
     Manual: 'manual',
     ReviewhogClean: 'reviewhog_clean',
+    FollowUp: 'follow_up',
     Label: 'label',
     All: 'all',
 } as const
@@ -1142,12 +1182,13 @@ export interface ReviewRunApi {
      * @nullable
      */
     readonly delivery_id: string | null
-    /** What caused this run to exist: self-driving inbox provenance, a manual request through the API, a clean PostHog Review run (a silent review that posts only an approval), the repo's trigger label, or the repo reviewing every PR event.
+    /** What caused this run to exist: self-driving inbox provenance, a manual request through the API, a clean PostHog Review run (a silent review that posts only an approval), a push to a PR whose earlier review someone asked for (silent after a refusal), the repo's trigger label, or the repo reviewing every PR event.
      *
      * * `self_driving` - Self-driving
      * * `bot_admission` - Bot author
      * * `manual` - Manual
      * * `reviewhog_clean` - Clean PostHog Review
+     * * `follow_up` - Follow-up
      * * `label` - Label
      * * `all` - All */
     readonly trigger: ReviewTriggerEnumApi
@@ -1446,7 +1487,7 @@ export type CodeReviewApprovalsRunsListParams = {
      */
     status?: string
     /**
-     * Filter by what caused the run. Leave it unset to include runs from every trigger. 'all' is not a wildcard: it matches only runs in repos that review every pull request event. The other values: 'label' (the repo's trigger label opted the PR in), 'manual' (someone requested the review through the API or MCP), 'reviewhog_clean' (a clean PostHog Review run started a silent review, which posts only an approval), 'self_driving' (auto-approval reviewed a bot-authored PR from the inbox), and 'bot_admission' (the repo policy names the bot that authored the PR).
+     * Filter by what caused the run. Leave it unset to include runs from every trigger. 'all' is not a wildcard: it matches only runs in repos that review every pull request event. The other values: 'label' (the repo's trigger label opted the PR in), 'manual' (someone requested the review through the API or MCP), 'reviewhog_clean' (a clean PostHog Review run started a silent review, which posts only an approval), 'follow_up' (a push to a PR whose earlier review someone asked for, silent after a refusal), 'self_driving' (auto-approval reviewed a bot-authored PR from the inbox), and 'bot_admission' (the repo policy names the bot that authored the PR).
      */
     trigger?: CodeReviewApprovalsRunsListTrigger
 }
@@ -1457,6 +1498,7 @@ export type CodeReviewApprovalsRunsListTrigger =
 export const CodeReviewApprovalsRunsListTrigger = {
     All: 'all',
     BotAdmission: 'bot_admission',
+    FollowUp: 'follow_up',
     Label: 'label',
     Manual: 'manual',
     ReviewhogClean: 'reviewhog_clean',

@@ -94,7 +94,6 @@ export interface WorkflowMetricsProps extends WorkflowLogicProps {
      * The step picker is hidden because it opens the workflow.
      */
     onEmailMetricClick?: (metric: EmailMetricName, range: { dateFrom: string; dateTo: string }) => void
-    onShowInvocations?: (searchParams: Record<string, string>) => void
     /** Shows email outcomes instead of run counts, since a transactional email is a single send. */
     transactional?: boolean
 }
@@ -198,13 +197,9 @@ function WorkflowRunMetrics(props: WorkflowMetricsProps): JSX.Element {
         if (!invocationSearchParams) {
             return
         }
-        if (props.onShowInvocations) {
-            props.onShowInvocations(invocationSearchParams)
-        } else {
-            router.actions.push(urls.workflow(props.id, 'invocations'), invocationSearchParams)
-        }
+        router.actions.push(urls.workflow(props.id, 'invocations'), invocationSearchParams)
     }
-    const outsideEditor = !!props.onEmailMetricClick || !!props.onShowInvocations
+    const outsideEditor = !!props.onEmailMetricClick
 
     // Reflect the selected step in the URL (?action=) so it survives refresh/share/back-forward. The
     // actual params.instanceId update is applied by workflowSceneLogic's urlToAction watching this.

@@ -20,7 +20,7 @@ from products.replay_vision.backend.core.constants import (
     APPLY_SCANNER_WORKFLOW_NAME,
     build_apply_scanner_workflow_id,
 )
-from products.replay_vision.backend.enqueue_claims import _scanner_key, _team_key, pending_enqueue_claims_for_team
+from products.replay_vision.backend.enqueue_claims import _scanner_key, _team_key, pending_enqueue_claims
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -72,6 +72,7 @@ class TestObserveAction(_VisionAPITestCase):
         for url, body in cases:
             resp = self.client.post(url, data=body, format="json")
             self.assertEqual(resp.status_code, 400, f"{url}: {resp.json()}")
+            self.assertEqual(resp.json()["code"], "ai_data_processing_not_approved", url)
         start_workflow.assert_not_called()
 
     def test_a_settled_session_returns_the_existing_observation_and_starts_nothing(
@@ -137,7 +138,7 @@ class TestObserveAction(_VisionAPITestCase):
         )
 
         assert outcome is WorkflowStartOutcome.ALREADY_RUNNING
-        assert pending_enqueue_claims_for_team(self.team.id) == expected_claims
+        assert pending_enqueue_claims(self.team.id)["team"] == expected_claims
 
     def test_stale_row_snapshot_self_corrects_after_claim(
         self, mock_sync_connect: MagicMock, mock_async_to_sync: MagicMock
@@ -155,10 +156,7 @@ class TestObserveAction(_VisionAPITestCase):
             status=ObservationStatus.PENDING,
         )
 
-        with (
-            patch("products.replay_vision.backend.scan_trigger.MAX_IN_FLIGHT_APPLIES_PER_TEAM", 1),
-            patch("products.replay_vision.backend.enqueue_claims.MAX_IN_FLIGHT_APPLIES_PER_TEAM", 1),
-        ):
+        with patch("products.replay_vision.backend.core.constants.MAX_IN_FLIGHT_APPLIES_PER_TEAM", 1):
             _, outcome = start_apply_scanner_workflow(
                 self.scanner,
                 "sess-stale",
@@ -448,7 +446,7 @@ class TestBulkObserveAction(_VisionAPITestCase):
         self._in_flight("running-1")
         self._in_flight("running-2")
 
-        with patch("products.replay_vision.backend.scanning.MAX_IN_FLIGHT_APPLIES_PER_SCANNER", 3):
+        with patch("products.replay_vision.backend.core.constants.MAX_IN_FLIGHT_APPLIES_PER_SCANNER", 3):
             resp = self.client.post(
                 self.bulk_url(str(self.scanner.id)), data={"session_ids": ["x", "y", "z"]}, format="json"
             )
@@ -750,6 +748,7 @@ class TestRetryActions(_VisionAPITestCase):
 
         resp = self.client.post(self.retry_url(str(observation.id)))
         self.assertEqual(resp.status_code, 400, resp.json())
+        self.assertEqual(resp.json()["code"], "ai_data_processing_not_approved")
         self.assertTrue(ReplayObservation.objects.filter(id=observation.id).exists())
         start_workflow.assert_not_called()
 

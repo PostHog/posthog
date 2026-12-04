@@ -5,7 +5,7 @@ from typing import Any, cast
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import status
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied, Throttled, ValidationError
+from rest_framework.exceptions import PermissionDenied, Throttled
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -16,8 +16,10 @@ from posthog.exceptions import QuotaLimitExceeded
 from posthog.models.user import User
 
 from products.authorization.backend.facade.enums import Action, ResourceType
+from products.replay_vision.backend.api.access import can_access_resource, require_recording_access
 from products.replay_vision.backend.api.errors import ReplayVisionErrorSerializer
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.consent import require_ai_consent
 from products.replay_vision.backend.core.metrics import record_scanner_limit_reached
 from products.replay_vision.backend.models.replay_observation import ObservationTrigger, ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
@@ -57,15 +59,10 @@ class ScanActionsMixin(viewset_base.ScannerViewSetBase):
         """Apply this scanner to one specific session, on demand. Returns 202 with the workflow handle."""
         scanner = self.get_object()
         user = cast(User, request.user)
-        # Observation output exposes recording contents, so observe requires session_recording read.
-        if not viewset_base.can_access_resource(self, ResourceType.SESSION_RECORDING, Action.VIEW):
-            raise PermissionDenied("Triggering an on-demand observation requires session_recording read access.")
+        require_recording_access(self, "Triggering an on-demand observation")
         # Every scan entrypoint gates this: create_observation fails closed on consent once the workflow
         # is already running, so without the check the caller gets a 202 for a scan that never happens.
-        if not self.team.organization.is_ai_data_processing_approved:
-            raise ValidationError(
-                "Your organization needs to allow AI analysis before you can run a Replay Vision scan."
-            )
+        require_ai_consent(self.team.id, "run a Replay Vision scan")
 
         try:
             org_state = check_observation_quota(self.team.organization_id, observation_credits_for_model(scanner.model))
@@ -145,16 +142,11 @@ class ScanActionsMixin(viewset_base.ScannerViewSetBase):
         """Apply this scanner to many sessions on demand. Starts as many as fit under the in-flight
         caps and monthly credit quota, reporting the rest as skipped rather than failing the batch."""
         scanner = self.get_object()
-        # Observation output exposes recording contents, so this requires session_recording read.
-        if not viewset_base.can_access_resource(self, ResourceType.SESSION_RECORDING, Action.VIEW):
-            raise PermissionDenied("Triggering on-demand observations requires session_recording read access.")
+        require_recording_access(self, "Triggering on-demand observations")
         # The scan sends recordings to an LLM, the same reason observe, inline_scan and retry gate on
         # this. Without it a batch was accepted and then silently scanned nothing, because
         # create_observation fails closed on consent once the workflow is already running.
-        if not self.team.organization.is_ai_data_processing_approved:
-            raise ValidationError(
-                "Your organization needs to allow AI analysis before you can run a Replay Vision scan."
-            )
+        require_ai_consent(self.team.id, "run a Replay Vision scan")
 
         body = action_schemas.BulkObserveRequestSerializer(data=request.data)
         body.is_valid(raise_exception=True)
@@ -226,16 +218,11 @@ class ScanActionsMixin(viewset_base.ScannerViewSetBase):
         # This action is `detail=False`, so the generic gate settles for editor access to any one
         # scanner and there is no object afterwards to narrow that against. An inline scan mints a
         # scanner and spends credits exactly as `create` does, so hold it to `create`'s bar.
-        if not viewset_base.can_access_resource(self, ResourceType.REPLAY_SCANNER, Action.EDIT):
+        if not can_access_resource(self, ResourceType.REPLAY_SCANNER, Action.EDIT):
             raise PermissionDenied("Running an inline scan requires edit access to this project's scanners.")
-        # Observation output exposes recording contents, so this requires session_recording read.
-        if not viewset_base.can_access_resource(self, ResourceType.SESSION_RECORDING, Action.VIEW):
-            raise PermissionDenied("Running an inline scan requires session_recording read access.")
+        require_recording_access(self, "Running an inline scan")
         # The scan sends recordings to an LLM, the same reason saving a scanner gates on this.
-        if not self.team.organization.is_ai_data_processing_approved:
-            raise ValidationError(
-                "Your organization needs to allow AI analysis before you can run a Replay Vision scan."
-            )
+        require_ai_consent(self.team.id, "run a Replay Vision scan")
 
         body = action_schemas.InlineScanRequestSerializer(data=request.data)
         body.is_valid(raise_exception=True)

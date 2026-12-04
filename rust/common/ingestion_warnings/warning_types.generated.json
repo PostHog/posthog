@@ -272,6 +272,12 @@
       "captureProduced": false
     },
     {
+      "type": "metric_label_high_cardinality",
+      "category": "event",
+      "severity": "info",
+      "captureProduced": false
+    },
+    {
       "type": "misrouted_event",
       "category": "event",
       "severity": "error",

@@ -1,6 +1,7 @@
 import { LemonTag, Tooltip } from '@posthog/lemon-ui'
 
 import { dayjs } from 'lib/dayjs'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 
 import type {
     ScoutDeprecationApi,
@@ -120,7 +121,7 @@ export function ScoutExemptionBadge({
 }): JSX.Element | null {
     if (config.scout_role === 'operational') {
         return (
-            <Tooltip title="Part of the self-driving system rather than this project's fleet. It checks whether shipped fixes held, so it keeps running and is never paused for being quiet.">
+            <Tooltip title="Part of the self-driving system rather than this project's fleet, so it keeps running and is never paused for being quiet.">
                 <LemonTag type="muted" size="small">
                     Operational
                 </LemonTag>
@@ -135,6 +136,24 @@ export function ScoutExemptionBadge({
         )
     }
     return null
+}
+
+/**
+ * A scout at its spend limit. The limit is not a pause, so the scout keeps its status and gains this
+ * tag. Nothing renders while the `scouts-spend-limit` flag is off.
+ */
+export function ScoutSpendLimitBadge({ config }: { config: SignalScoutConfig }): JSX.Element | null {
+    const spendLimitEnabled = useFeatureFlag('SCOUTS_SPEND_LIMIT')
+    if (!spendLimitEnabled || !config.spend_limit_reached) {
+        return null
+    }
+    return (
+        <Tooltip title="No runs start, including Run now, until earlier spend leaves the window or the limit is raised. The scout stays enabled.">
+            <LemonTag type="warning" size="small">
+                Spend limit reached
+            </LemonTag>
+        </Tooltip>
+    )
 }
 
 /** Canonical (PostHog-maintained) vs Custom (team-authored) scout badge. */

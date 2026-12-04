@@ -33,6 +33,7 @@ import structlog
 
 from posthog.models.scoping.manager import resolve_effective_team_id
 
+from ..logic.broadcast_settings import project_settings, save_project_settings
 from ..logic.change_summary import ReviewedSummary, split_clauses
 from ..logic.installations import reset_unverified_review_policy
 from ..logic.merge_approval import approved_at_head, retained_at_head
@@ -52,6 +53,7 @@ from ..models import (
     RoutingRun,
     RoutingRunOwner,
     StamphogInstallation,
+    StamphogProjectSettings,
     StamphogRepoConfig,
 )
 from . import contracts
@@ -294,8 +296,11 @@ _SILENT = Q(output__contains={"review_trigger": ReviewTrigger.REVIEWHOG_CLEAN.va
 # run, stamped LABEL, and a later review_mode change must not relabel older runs either.
 _STAMPED_LABEL = Q(output__contains={"review_trigger": ReviewTrigger.LABEL.value})
 _STAMPED_ALL = Q(output__contains={"review_trigger": ReviewTrigger.ALL.value})
+_STAMPED_FOLLOW_UP = Q(output__contains={"review_trigger": ReviewTrigger.FOLLOW_UP.value})
 # Stamps that _derive_trigger reads when the run has no provenance dict.
-_STAMPED_WITHOUT_PROVENANCE = frozenset({ReviewTrigger.REVIEWHOG_CLEAN, ReviewTrigger.LABEL, ReviewTrigger.ALL})
+_STAMPED_WITHOUT_PROVENANCE = frozenset(
+    {ReviewTrigger.REVIEWHOG_CLEAN, ReviewTrigger.FOLLOW_UP, ReviewTrigger.LABEL, ReviewTrigger.ALL}
+)
 
 # Preserves the caller's queryset type, so a team-scoped queryset stays team-scoped through the filter.
 _RunQS = TypeVar("_RunQS", bound=QuerySet)
@@ -345,12 +350,14 @@ def _filter_by_trigger(qs: _RunQS, trigger: str) -> _RunQS:
     provenance = _SELF_DRIVING | _BOT_ADMISSION | _MANUAL
     if trigger == ReviewTrigger.REVIEWHOG_CLEAN:
         return qs.exclude(provenance).filter(_SILENT)
+    if trigger == ReviewTrigger.FOLLOW_UP:
+        return qs.exclude(provenance).filter(_STAMPED_FOLLOW_UP)
     if trigger == ReviewTrigger.LABEL:
         unstamped_label = ~_STAMPED_ALL & Q(pull_request__repo_config__review_mode=ReviewMode.LABEL)
-        return qs.exclude(provenance | _SILENT).filter(_STAMPED_LABEL | unstamped_label)
+        return qs.exclude(provenance | _SILENT | _STAMPED_FOLLOW_UP).filter(_STAMPED_LABEL | unstamped_label)
     if trigger == ReviewTrigger.ALL:
         unstamped_all = ~_STAMPED_LABEL & Q(pull_request__repo_config__review_mode=ReviewMode.ALL)
-        return qs.exclude(provenance | _SILENT).filter(_STAMPED_ALL | unstamped_all)
+        return qs.exclude(provenance | _SILENT | _STAMPED_FOLLOW_UP).filter(_STAMPED_ALL | unstamped_all)
     return qs.none()
 
 
@@ -760,6 +767,38 @@ def update_repo_config(team_id: int, config_id: str, **fields: object) -> contra
         if was_enabled and not obj.enabled:
             _supersede_active_runs(team_id, obj)
     return _repo_config_to_dto(obj)
+
+
+def _project_settings_to_dto(obj: StamphogProjectSettings) -> contracts.ProjectSettingsDTO:
+    return contracts.ProjectSettingsDTO(
+        team_id=obj.team_id,
+        broadcast_enabled=obj.broadcast_enabled,
+        broadcast_slack_channel_id=obj.broadcast_slack_channel_id,
+        broadcast_slack_channel_name=obj.broadcast_slack_channel_name,
+        updated_at=obj.updated_at,
+    )
+
+
+def get_project_settings(team_id: int) -> contracts.ProjectSettingsDTO:
+    return _project_settings_to_dto(project_settings(team_id))
+
+
+def update_project_settings(
+    team_id: int,
+    *,
+    broadcast_enabled: bool | None = None,
+    broadcast_slack_channel_id: str | None = None,
+    broadcast_slack_channel_name: str | None = None,
+) -> contracts.ProjectSettingsDTO:
+    """Change the given project settings. A field left as None keeps its value."""
+    return _project_settings_to_dto(
+        save_project_settings(
+            team_id,
+            broadcast_enabled=broadcast_enabled,
+            broadcast_slack_channel_id=broadcast_slack_channel_id,
+            broadcast_slack_channel_name=broadcast_slack_channel_name,
+        )
+    )
 
 
 def disable_repo_config(team_id: int, config_id: str) -> None:

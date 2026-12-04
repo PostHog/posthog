@@ -4,7 +4,6 @@
 It replaces `posthog-cli` (in `cli/`), which keeps working until `hog` covers everything it does.
 
 `hog` is written in TypeScript and compiles to a single binary with [Bun](https://bun.sh).
-The first release is 0.1.0.
 
 ## Install
 
@@ -17,10 +16,23 @@ npx hog setup                                                 # run once without
 ```
 
 - The install script picks the build for your OS, processor and C library (glibc or musl), checks it against `SHA256SUMS`, and puts `hog` in `~/.local/bin`, with `hog-worker`, the program hog runs for `hog error-tracking`, next to it. It tells you when that folder isn't on your `PATH`.
-- `--version <version>` (or `HOG_VERSION`) installs another version, and `--dir <folder>` (or `HOG_INSTALL_DIR`) installs somewhere else: `curl -fsSL https://releases.posthog.com/hog/install.sh | sh -s -- --version 0.1.0`.
+- `--version <version>` (or `HOG_VERSION`) installs another version, and `--dir <folder>` (or `HOG_INSTALL_DIR`) installs somewhere else: `curl -fsSL https://releases.posthog.com/hog/install.sh | sh -s -- --version 1.0.0`.
 - Builds exist for macOS (Apple silicon and Intel), Linux (x64 and arm64, glibc and musl) and Windows (x64 and arm64).
 - On Alpine and other musl systems, hog needs `libstdc++` and `libgcc`. Install them first, as in `apk add libstdc++ libgcc`.
 - The npm package `hog` is a small launcher. npm, pnpm and bun install only the `@posthog/hog-<platform>` package with `hog` and `hog-worker` for your machine.
+
+### Shell completion
+
+`hog completion <shell>` prints a script that completes commands, options and their values when you press Tab, in bash, zsh and fish.
+Homebrew installs it for you. Otherwise, save it once:
+
+```bash
+echo 'eval "$(hog completion bash)"' >> ~/.bashrc                 # bash
+hog completion zsh > "${fpath[1]}/_hog"                          # zsh, or eval it in ~/.zshrc after compinit
+hog completion fish > ~/.config/fish/completions/hog.fish        # fish
+```
+
+The script asks hog for the suggestions on each Tab, so it stays current when hog updates.
 
 ### Updates
 
@@ -33,16 +45,23 @@ npx hog setup                                                 # run once without
 | npx, or a project dependency   | Changes nothing, and says which copy runs and how to update it                                                        |
 
 `--version <version>` installs that version instead of the latest one, except for Homebrew, which installs only the latest.
-`hog upgrade` refuses to run with `--skip-ssl-verification` or `HOG_SKIP_SSL_VERIFICATION`, because the manifest is the only check on what it installs.
-It downloads only over HTTPS, from `releases.posthog.com/hog/` (or the folder `HOG_RELEASES_URL` names) and PostHog's GitHub releases, and checks the size and checksum of each file against the manifest.
-On Windows, the running `hog.exe` can't be replaced, so hog renames it to `hog.old.exe` and the next run deletes it.
 
-hog reads the latest release from `https://releases.posthog.com/hog/latest/manifest.json` at most once a day, alongside the command it runs, and keeps the answer in hog's folder. After a failed request it waits an hour before it asks again. With TLS verification off it doesn't check at all.
+hog follows stable releases. `hog upgrade --channel beta` follows prereleases too, such as `1.2.0-beta.1`, and every stable release newer than them. `--channel stable` goes back.
 
-- A person at a terminal sees one line on stderr after the output when hog is a minor version or more behind, or when the latest release came out more than 30 days after this build. A few patch releases within a month show nothing.
+- hog remembers the channel in `channel.json` in hog's folder, for every later upgrade and update check. It's not a `posthog.json` setting, because one copy of hog serves every folder.
+- Going back to stable never installs an older version. hog stays on the prerelease until a newer stable release is out, or until you run `hog upgrade --version <version>`.
+- Homebrew gets only stable releases, so a Homebrew copy follows stable whatever the channel is.
+- On beta, npm, pnpm and bun install the exact version the beta manifest names, because npm's `beta` tag stays on the last prerelease when a newer stable release comes out.
+  `hog upgrade` refuses to run with `--skip-ssl-verification` or `HOG_SKIP_SSL_VERIFICATION`, because the manifest is the only check on what it installs.
+  It downloads only over HTTPS, from `releases.posthog.com/hog/` (or the folder `HOG_RELEASES_URL` names) and PostHog's GitHub releases, and checks the size and checksum of each file against the manifest.
+  On Windows, the running `hog.exe` can't be replaced, so hog renames it to `hog.old.exe` and the next run deletes it.
+
+hog reads the latest release from `https://releases.posthog.com/hog/latest/manifest.json`, or `hog/beta/manifest.json` on beta, at most once a day, alongside the command it runs, and keeps the answer in hog's folder. After a failed request it waits an hour before it asks again. With TLS verification off it doesn't check at all.
+
+- A person at a terminal sees one line on stderr after the output when hog is a minor version or more behind, when the latest release came out more than 30 days after this build, or when this build is a prerelease and any newer release is out. A few patch releases within a month show nothing.
 - Agents, pipes, `-o json`, CI, npx and runs from source never see that line.
 - `HOG_NO_UPDATE_CHECK=1` or `"cli": { "updateCheck": false }` in `posthog.json` stops every update request: no manifest, no notice and no `minimumVersion` warning. `hog setup` still checks, because setup needs the latest version.
-- `hog auth status` and `hog setup` give agents `hog: { version, latest, updateAvailable, command }`.
+- `hog auth status` and `hog setup` give agents `hog: { version, channel, latest, updateAvailable, command }`.
 - When a release has a problem bad enough to retire it, the manifest names a `minimumVersion`. Every hog below it warns on stderr on every command, for people and agents, unless update checks are off.
 - `hog setup` and `hog setup status` stop with `hog_outdated` when a newer release exists, even one patch newer, and the hint names the command for your install. Package managers can take a while to pick up a release, so for Homebrew, npm, pnpm and bun installs setup stops only once the release is a day old. They read the manifest fresh, accepting an answer up to 10 minutes old, and carry on when it can't be read.
 
@@ -108,46 +127,48 @@ Agents and pipes get the full help, with the exit codes.
 `hog` has no `exp` namespace.
 The commands `posthog-cli` keeps under `exp` (`query`, `endpoints`, `logs`, `tasks`, `schema`) are top-level commands in `hog`.
 
-| Command                                   | Status                                                                                                                            |
-| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `hog setup`, `hog setup status`           | Takes this folder from nothing to PostHog installed and events arriving, one step at a time. See [Setup](#setup).                 |
-| `hog auth login`                          | Logs in through the browser to one project, and names it in `posthog.json`. Agents finish with `hog auth login --wait`.           |
-| `hog auth add <scope...>`                 | Adds scopes to your login, approved in the browser. Agents finish with `hog auth add --wait`.                                     |
-| `hog auth status`, `hog whoami`           | Shows whether hog is logged in, whose key it is, which login it picked and why. Exits with code 1 without a working key.          |
-| `hog auth logout`                         | Removes the login commands in this folder use. `--all` removes every login.                                                       |
-| `hog auth migrate`                        | Moves the key `posthog-cli login` saved into hog's store, so you don't have to log in again.                                      |
-| `hog ci setup`                            | Asks an admin to trust this repository's CI jobs, so they use their OIDC token instead of a stored key.                           |
-| `hog query run <query>`                   | Runs a HogQL query. `-` reads the query from stdin. Agents get one JSON object with the columns, the rows and `hasMore`.          |
-| `hog query run --wait <query-id>`         | Waits for a query that ran past the minute agents and pipes wait. See [Slow queries](#slow-queries).                              |
-| `hog query check <query>`                 | Checks a query without running it. Exits with code 1 when the query has errors.                                                   |
-| `hog api groups`, `hog api tools [group]` | List the PostHog MCP tools by group, with the scopes the key is missing for each.                                                 |
-| `hog api search`, `info`, `schema`        | Find a tool, see what it does and the input it takes.                                                                             |
-| `hog api call <tool> [input]`             | Calls a tool with JSON input. `--dry-run` only checks the input, and destructive tools need `--confirm`.                          |
-| `hog api access`                          | Shows the key's scopes and the missing scopes that block the most tools.                                                          |
-| `hog api refresh`                         | Downloads the newest API tool catalog now. See [API tool catalog](#api-tool-catalog).                                             |
-| `hog skills list`, `read`, `add`          | List every PostHog agent skill, read one, or add skills to this repository in the folder your agent reads. See [Skills](#skills). |
-| `hog mcp add`                             | Connects PostHog's MCP server to your agent, with OAuth and no key in the file. See [MCP server](#mcp-server).                    |
-| `hog error-tracking inject [paths...]`    | Adds chunk IDs to JavaScript bundles and their sourcemaps. `hog et` is an alias for `hog error-tracking`.                         |
-| `hog error-tracking clone <from> <to>`    | Copies the chunk ID from Metro's map to the map Hermes composed, for React Native.                                                |
-| `hog error-tracking upload [paths...]`    | Uploads symbols for readable stack traces: JavaScript sourcemaps, Hermes maps, ProGuard mappings, dSYMs and ELF files.            |
-| `hog error-tracking process [paths...]`   | Runs `inject`, then `upload`. Use it in CI after the build.                                                                       |
-| `hog error-tracking release`              | Finds or creates the release for this build. `-o text` prints just its ID.                                                        |
-| `hog error-tracking download <id/ref>`    | Downloads a symbol set from PostHog and unpacks it.                                                                               |
-| `hog error-tracking extract <file>`       | Unpacks a symbol set file.                                                                                                        |
-| `hog endpoints list`, `get`, `open`       | List your endpoints a page at a time, show one, or open it in PostHog.                                                            |
-| `hog endpoints run [name]`                | Runs an endpoint, or the query in a local file with `--file`. `--var name=value` sets variables.                                  |
-| `hog endpoints pull`, `diff`, `push`      | Keep endpoints as YAML files: pull them, see how they differ, and push changes. `diff` exits with code 1 on drift.                |
-| `hog schema pull`                         | Generates a typed SDK (TypeScript, Go or Python) from your event definitions, and records it in `posthog.json`.                   |
-| `hog schema status`                       | Checks each generated SDK against PostHog. Exits with code 1 when one is missing or out of date.                                  |
-| `hog config check`, `hog config schema`   | Check `posthog.json` against its schema, or print the schema.                                                                     |
-| `hog commands`                            | Lists every command, its arguments, options and scopes.                                                                           |
-| `hog upgrade`                             | Updates hog. `--check` only reports, and `--version` picks a version. See [Updates](#updates).                                    |
-| `hog feedback [message]`                  | Sends feedback about hog or PostHog to the PostHog team. `-` reads it from stdin. See [Feedback](#feedback).                      |
+| Command                                   | Status                                                                                                                                      |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hog setup`, `hog setup status`           | Takes this folder from nothing to PostHog installed and events arriving, one step at a time. See [Setup](#setup).                           |
+| `hog auth login`                          | Logs in through the browser to one project, and names it in `posthog.json`. Agents finish with `hog auth login --wait`.                     |
+| `hog auth add <scope...>`                 | Adds scopes to your login, approved in the browser. Agents finish with `hog auth add --wait`.                                               |
+| `hog auth status`, `hog whoami`           | Shows whether hog is logged in, whose key it is, which login it picked and why. Exits with code 1 without a working key.                    |
+| `hog auth logout`                         | Removes the login commands in this folder use. `--all` removes every login.                                                                 |
+| `hog auth migrate`                        | Moves the key `posthog-cli login` saved into hog's store, so you don't have to log in again.                                                |
+| `hog ci setup`                            | Asks an admin to trust this repository's CI jobs, so they use their OIDC token instead of a stored key.                                     |
+| `hog query run <query>`                   | Runs a HogQL query. `-` reads the query from stdin. Agents get one JSON object with the columns, the rows and `hasMore`.                    |
+| `hog query run --wait <query-id>`         | Waits for a query that ran past the minute agents and pipes wait. See [Slow queries](#slow-queries).                                        |
+| `hog query check <query>`                 | Checks a query without running it. Exits with code 1 when the query has errors.                                                             |
+| `hog api groups`, `hog api tools [group]` | List the PostHog MCP tools by group, with the scopes the key is missing for each.                                                           |
+| `hog api search`, `info`, `schema`        | Find a tool, see what it does and the input it takes.                                                                                       |
+| `hog api call <tool> [input]`             | Calls a tool with JSON input. `--dry-run` only checks the input, and destructive tools need `--confirm`.                                    |
+| `hog api access`                          | Shows the key's scopes and the missing scopes that block the most tools.                                                                    |
+| `hog api refresh`                         | Downloads the newest API tool catalog now. See [API tool catalog](#api-tool-catalog).                                                       |
+| `hog skills list`, `read`, `add`          | List the PostHog agent skills hog serves, read one, or add skills to this repository in the folder your agent reads. See [Skills](#skills). |
+| `hog mcp add`                             | Connects PostHog's MCP server to your agent, with OAuth and no key in the file. See [MCP server](#mcp-server).                              |
+| `hog error-tracking inject [paths...]`    | Adds chunk IDs to JavaScript bundles and their sourcemaps. `hog et` is an alias for `hog error-tracking`.                                   |
+| `hog error-tracking clone <from> <to>`    | Copies the chunk ID from Metro's map to the map Hermes composed, for React Native.                                                          |
+| `hog error-tracking bundle [paths...]`    | Bundles Java and Kotlin source files, so PostHog can show the code around each JVM stack frame.                                             |
+| `hog error-tracking upload [paths...]`    | Uploads symbols for readable stack traces: JavaScript sourcemaps, Hermes maps, ProGuard mappings, dSYMs, ELF files and JVM bundles.         |
+| `hog error-tracking process [paths...]`   | Runs `inject` and `bundle`, then `upload`. Use it in CI after the build.                                                                    |
+| `hog error-tracking release`              | Finds or creates the release for this build. `-o text` prints just its ID.                                                                  |
+| `hog error-tracking download <id/ref>`    | Downloads a symbol set from PostHog and unpacks it.                                                                                         |
+| `hog error-tracking extract <file>`       | Unpacks a symbol set file.                                                                                                                  |
+| `hog endpoints list`, `get`, `open`       | List your endpoints a page at a time, show one, or open it in PostHog.                                                                      |
+| `hog endpoints run [name]`                | Runs an endpoint, or the query in a local file with `--file`. `--var name=value` sets variables.                                            |
+| `hog endpoints pull`, `diff`, `push`      | Keep endpoints as YAML files: pull them, see how they differ, and push changes. `diff` exits with code 1 on drift.                          |
+| `hog schema pull`                         | Generates a typed SDK (TypeScript, Go or Python) from your event definitions, and records it in `posthog.json`.                             |
+| `hog schema status`                       | Checks each generated SDK against PostHog. Exits with code 1 when one is missing or out of date.                                            |
+| `hog config check`, `hog config schema`   | Check `posthog.json` against its schema, or print the schema.                                                                               |
+| `hog commands`                            | Lists every command, its arguments, options and scopes.                                                                                     |
+| `hog completion <shell>`                  | Prints the Tab completion script for bash, zsh or fish. See [Shell completion](#shell-completion).                                          |
+| `hog upgrade`                             | Updates hog. `--check` only reports, `--version` picks a version, and `--channel` picks stable or beta. See [Updates](#updates).            |
+| `hog feedback [message]`                  | Sends feedback about hog or PostHog to the PostHog team. `-` reads it from stdin. See [Feedback](#feedback).                                |
 
 ## What's left
 
 The plan to replace posthog-cli with hog, and its calendar, is in the [posthog-cli deprecation RFC](https://github.com/PostHog/requests-for-comments-internal/pull/1378), which is internal to PostHog.
-[MIGRATING.md](MIGRATING.md) is the guide for moving from posthog-cli to hog, and lists the posthog-cli commands that don't come to hog.
+The [migration guide](https://posthog.com/docs/cli/migrating) moves a repository from posthog-cli to hog, and lists the posthog-cli commands that don't come to hog.
 
 ## Agents, people and pipes
 
@@ -161,7 +182,14 @@ The plan to replace posthog-cli with hog, and its calendar, is in the [posthog-c
 | A pipe or a script     | JSON                                      | Same as an agent                                                            |
 
 `-o text` or `-o json` overrides the default, and `--raw` prints a command's full result as JSON.
-Every error ends with the `hog feedback` command to report it, with `--area` set to the command that failed. Agents get it as `feedback` in the error JSON. Errors from `hog feedback` itself and a cancelled prompt don't have it.
+
+A person at a terminal with color also sees PostHog's colors:
+
+- `hog --version` starts with the logo's four colors. Scripts and pipes still get the version alone.
+- The spinners use them too: the colors rotate while hog waits for an approval, and a tiny bar chart moves while a query runs.
+- `hog` alone and the end of `hog setup` draw the logomark, 5 lines tall. It needs a terminal with millions of colors (`COLORTERM=truecolor`), and hog asks the terminal whether its background is dark or light (OSC 11, or `COLORFGBG` when it's set). A light terminal gets the full-color logomark, a dark one a cream version. A terminal that doesn't answer gets no logo.
+- `NO_COLOR` turns all of it off.
+  Every error ends with the `hog feedback` command to report it, with `--area` set to the command that failed. Agents get it as `feedback` in the error JSON. Errors from `hog feedback` itself and a cancelled prompt don't have it.
 
 The exit code says what happened, so a script or an agent can branch without reading stderr:
 
@@ -170,7 +198,7 @@ The exit code says what happened, so a script or an agent can branch without rea
 | 0    | The command worked                                                                                                                                                                            |
 | 1    | The command failed, or a check found problems: errors from `hog query check`, drift from `hog endpoints diff`, a stale SDK from `hog schema status`, or no working key from `hog auth status` |
 | 2    | A usage error, such as an unknown command or a missing or invalid option. Input an agent can pass as an option counts here                                                                    |
-| 3    | A person has to act before the command can go on: log in, approve in the browser, add a scope, or answer a question only they can. The hint or the output says what                           |
+| 3    | A person has to act before the command can go on: log in, approve in the browser, add a scope, let hog through a proxy, or answer a question only they can. The hint or the output says what  |
 | 4    | The work started and is still running. The output names the `--wait` command that resumes it                                                                                                  |
 | 130  | Cancelled with Ctrl-C at a prompt                                                                                                                                                             |
 
@@ -198,18 +226,19 @@ Agents get JSON: `{ step, status, code, next: { kind, command, read, instruction
 [src/setup/README.md](src/setup/README.md) draws the steps for a person alone and for a person with an agent.
 Setup runs only on the latest hog: it stops with `hog_outdated` and the update command when a newer release exists. See [Updates](#updates).
 
-| Step        | `hog setup`                                                                                                                                                                                                                                                                                                                                                                                                               | Done when                                    |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
-| `purpose`   | The agent works out what the project uses PostHog for from the conversation and the code, without asking, and passes it as `--reason` and the matching product ids as `--products a,b`. Without `--region`, setup uses the region of the latest hog login, or US Cloud.                                                                                                                                                   | The answers are stored                       |
-| `login`     | Starts a browser login to the chosen host, where new users can sign up, and returns `next.message` for the agent to send the person. The agent runs `hog setup` again without waiting for a reply, which waits up to 90 seconds for the approval and returns the same link while it is pending. When hog picked the region, the message offers the other one, and `--region` moves the login there before it is approved. | A login for this folder's host and project   |
-| `project`   | Names the project in `posthog.json`, tells PostHog which products were picked, and turns on session recording or exception capture when those were picked. A failure there only warns.                                                                                                                                                                                                                                    | Always, once it ran                          |
-| `agents-md` | Adds a note to `AGENTS.md`, and to `CLAUDE.md` when it doesn't import `AGENTS.md`, so a later session continues the setup.                                                                                                                                                                                                                                                                                                | Always, once it ran                          |
-| `install`   | Returns the project token and host, and the `hog skills read` commands for the install skill, its rules and the skill of each other product picked.                                                                                                                                                                                                                                                                       | Both files were read, and setup ran after it |
-| `review`    | Asks the agent to check its changes against the rules.                                                                                                                                                                                                                                                                                                                                                                    | `--reviewed`, or yes at the terminal         |
-| `verify`    | Looks for events PostHog received since the setup started. Exits with code 1 while there are none.                                                                                                                                                                                                                                                                                                                        | An event arrived                             |
-| `products`  | Lists the other products and the command that starts each, and the PostHog skills that could help later, which `hog skills add <skill...>` adds.                                                                                                                                                                                                                                                                          | `--products-ack`, or shown at the terminal   |
-| `mcp`       | Checks whether the agent running setup has PostHog's MCP server, and puts `{ agent, configured, command }` in `context.mcp`. Changes nothing.                                                                                                                                                                                                                                                                             | Never stops                                  |
-| `connected` | Rewrites the note in `AGENTS.md` with the commands for later PostHog work. An agent gets the wrap-up to send the person as `next.message`, in plain words, and the commands behind each offer in `context`. From then on `hog setup` shows a summary.                                                                                                                                                                     | Always                                       |
+| Step        | `hog setup`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Done when                                    |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
+| `purpose`   | The agent works out what the project uses PostHog for from the conversation and the code, without asking, and passes it as `--reason` and the matching product ids as `--products a,b`. Without `--region`, setup uses the region of the latest hog login, or US Cloud.                                                                                                                                                                                                                                                                                                                                                                                                        | The answers are stored                       |
+| `login`     | Starts a browser login to the chosen host, where new users can sign up, and returns `next.message` for the agent to send the person. The agent runs `hog setup` again without waiting for a reply, which waits up to 90 seconds (`next.waitSeconds`) for the approval and returns the same link while it is pending. `next.maxRunSeconds` is how long to give a run so it can save an approved login, and `next.maxRuns` how many runs in a row the agent makes before it hands the turn back. When hog picked the region, the message offers the other one, and `--region` moves the login there before it is approved.                                                       | A login for this folder's host and project   |
+| `project`   | Names the project in `posthog.json`, tells PostHog which products were picked, and turns on session recording or exception capture when those were picked. A failure there only warns.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Always, once it ran                          |
+| `agents-md` | Adds a note to `AGENTS.md`, and to `CLAUDE.md` when it doesn't import `AGENTS.md`, so a later session continues the setup.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Always, once it ran                          |
+| `install`   | Returns the project token and host, and the `hog skills read` commands for the install skill, its rules and the skill of each other product picked.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Both files were read, and setup ran after it |
+| `review`    | Asks the agent to check its changes against the rules. `--reviewed` counts only on a run that starts at this step, so passing it with the install doesn't skip the check.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | `--reviewed`, or yes at the terminal         |
+| `verify`    | Waits up to 30 seconds for events PostHog received since the setup started, and goes on without them. `context.events.status` is `found` or `none` when a count got an answer, and `failed`, with an `error`, when every count failed for a reason that can pass, such as a timeout. `hog setup status` at this step doesn't count, and gives `not_checked`.                                                                                                                                                                                                                                                                                                                   | Always, once it ran                          |
+| `sources`   | Looks in the folder's manifests, `.env*` key names (never their values) and templates for tools whose data PostHog can import, such as Stripe or Supabase, using the tool catalog PostHog serves at `/api/wizard/tool_catalog/`. Puts `{ kind, label, mode, signal, url }` for each in `context.sources`, where `url` opens the source's connect page, and the page that lists them all in `context.sourcesIndexUrl`. PostHog builds both links. When it can't, as an older self-hosted PostHog, `url` opens the new-source page. A catalog that can't load only warns. A self-hosted PostHog's catalog comes only from that instance, and without one the step finds nothing. | Never stops                                  |
+| `products`  | Lists the other products and the command that starts each, and the PostHog skills that could help later, which `hog skills add <skill...>` adds.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `--products-ack`, or shown at the terminal   |
+| `mcp`       | Checks whether the agent running setup has PostHog's MCP server, and puts `{ agent, configured, command }` in `context.mcp`. Changes nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Never stops                                  |
+| `connected` | Rewrites the note in `AGENTS.md` with the commands for later PostHog work. An agent gets the wrap-up to send the person as `next.message`, in plain words, with a link for each data source in `context.sources`, and the commands behind each offer in `context`. From then on `hog setup` shows a summary.                                                                                                                                                                                                                                                                                                                                                                   | Always                                       |
 
 The setup belongs to the folder of the closest `posthog.json`, or to the working folder when there is none, so each app in a monorepo has its own.
 The answers, the start time, the skill files `hog skills read` served in that folder and the finished steps live in `~/.posthog/setup/`, one file per folder. Everything else is checked on each run.
@@ -240,7 +269,7 @@ To work on the catalog locally, run hog against your dev stack with `--host http
 PostHog's agent skills are the step-by-step guides agents follow for PostHog tasks. `hog skills` alone shows the commands, and none of them needs a login.
 
 ```bash
-hog skills list                                   # every skill
+hog skills list                                   # every skill hog serves
 hog skills search session replay                  # find skills by keywords
 hog skills read instrument-integration            # read a skill and list its files
 hog skills read instrument-integration --file references/COMMANDMENTS.md
@@ -250,6 +279,9 @@ hog skills add instrument-integration             # copy it into this repository
 
 Each `hog skills read` reads one skill, or one file in it with `--file`. A file too large to show whole comes back as an outline of its headings with line numbers, to read in parts with `--lines`. A skill name works with or without its `posthog:` prefix, and commands in the skill text name the hog commands.
 hog downloads the latest PostHog product skills and the latest context-mill release, the same assets the MCP server serves, every time it runs.
+hog serves a product skill or a context-mill skill whose header sets `metadata.audience` to `customer`. It leaves out the rest, such as `scout` and `internal` skills.
+hog reads each header from the bundle it downloads, so a newly published skill shows up without a hog upgrade.
+hog can't evaluate feature flags, so it leaves out skills that need one, and skills limited to one consumer.
 It saves them in `~/.posthog/skills/` (`HOG_HOME` moves the folder), and serves that copy only when a download fails, saying when the copy was saved. Project skills are only available through the MCP server.
 
 `hog skills add <skill...>` copies skills into the repository, so later agent sessions find them without hog.
@@ -325,16 +357,18 @@ hog reads only the `HOG_` names. posthog-cli's `POSTHOG_CLI_` variables, `POSTHO
 hog sends usage events to PostHog, so the team can see who uses which commands and where they fail.
 
 - `posthog cli command run`, once per command, the same event posthog-cli sends: the command, exit code, duration, the names of the options passed, the detected agent, the CI provider and runner (such as GitHub Actions on Depot or Blacksmith), the OS, and counts from the result, such as rows returned or endpoints pushed.
+- `$mcp_tool_call`, once per `hog api call`, the event posthog-cli and PostHog's MCP server send for a tool call, so per-tool analytics count all three: the tool, its category, the duration, and whether it failed, with an error class and PostHog's error code. It never carries the input or the answer.
 - `$exception` when a command fails, with the error code, message, hint and HTTP status. A message can name a file, or quote part of a query or an API answer.
 - `error_tracking_cli_sourcemaps_upload_started`, `_finished` and `_endpoint_fallback`, as in posthog-cli.
 - `cli notice shown`, once for each notice hog shows, with its ID and level, where it came from and whether it was a GitHub Actions annotation.
-- `hog setup started`, with what the project uses PostHog for, the products picked and the region, `hog setup step completed` with the step, and `hog setup completed`. An agent writes the reason from the conversation and the code, and a person types it at the prompt, which says that hog sends it. With telemetry off, hog keeps it on your machine only.
+- `hog setup started`, with what the project uses PostHog for, the products picked and the region, `hog setup step completed` with the step, and `hog setup completed`. The sources step sends the Wizard's `wizard: warehouse sources detected`, with the count, kinds and modes of the data warehouse sources it found, or `wizard: tool catalog unavailable` when no host served the catalog, so the sources both find count together. It also records the scan in the project, as the Wizard does, with the tools it found, the package names, `.env*` key names and script hosts that matched, the files they are in, and a hash of the repository's `origin` URL and the folder's path. PostHog uses it to offer those sources in the app. An agent writes the reason from the conversation and the code, and a person types it at the prompt, which says that hog sends it. With telemetry off, hog keeps it on your machine only.
 
 With a PostHog Cloud key, events belong to your PostHog user, organization and project, the same ones the web app uses.
 hog looks them up once per key with `/api/users/@me/` and `/api/projects/<id>/`, and keeps the answer in `~/.posthog/hog-telemetry-identity.json` for 30 days.
 A CI job that uses its OIDC token counts as its workload instead: events carry an ID hashed from the provider and the repository, the provider's name and your organization, and no person.
 Without a key, with a self-hosted PostHog, or with a key that can't read those, events belong to a random ID in `~/.posthog/hog-telemetry-id`.
 Usage events never carry argument or option values or API keys, except the setup answer above.
+`hog api call` adds the name of the tool it ran, also when the call fails.
 When you log in, hog ties the random ID's earlier events to your PostHog user, so what you did before logging in, such as the first `hog setup` answers, counts with your sign-up.
 `hog skills read` adds the names of the PostHog skills it served, how it read them, and whether each release came from the network or the saved copy. A name counts only once it matched a published skill, so the event never carries what you typed, such as a skill that doesn't exist. `hog skills search` adds only how many skills it found, never the keywords.
 
@@ -388,6 +422,7 @@ posthog-cli rewrites `posthog.json` with only `languages` when it pulls, so it d
 - a `.txt` file is a ProGuard or R8 mapping when its content parses as one
 - a `.dSYM` folder is an Apple debug symbol bundle, and hog uploads each architecture in it separately
 - any other file is an ELF or Mach-O binary when its first bytes say so. hog uploads it when it has debug info and a build ID or UUID, and lists why it skipped the others
+- a `.jvmbundle` file is a JVM source bundle that `hog error-tracking bundle` wrote
 
 Without paths, the commands read `errorTracking.sources` from `posthog.json`, where `ignore` globs skip files. Each folder there must be inside the project. Pass a folder outside it on the command line.
 `upload` and `process` take `-` to read the paths from stdin, one per line, so a build tool can pass every file it wrote.
@@ -400,6 +435,20 @@ JavaScript releases work in two modes, as in posthog-cli:
 - `symbol-set` puts the release in the sourcemap, and gives a bundle a new random chunk ID when its release changes.
 
 Release names and versions default to Git or supported CI metadata when omitted. Without that metadata, incomplete coordinates do not stop a build: `hog error-tracking release` returns `null`, and JavaScript and Hermes symbols can upload without a release. Symbol-set uploads warn when they cannot associate the symbols with a release. Pass both `--release-name` and `--release-version` to associate them in a Git-free build. Git read failures needed to complete the coordinates and release API failures still stop the command.
+
+Java and Kotlin source files upload as one bundle, so PostHog can show the code around each JVM stack frame.
+hog never detects a source folder, so it uploads source code only from a folder of the `jvm` kind: pass `--kind jvm`, or set `"kind": "jvm"` on the source in `posthog.json`.
+
+- `bundle` keys each file by the package it declares, because Kotlin allows a folder that doesn't match the package. It skips hidden folders, `node_modules`, test source sets such as `src/test` and `src/jvmTest`, and `build`, `target` and `out` folders next to a build file or `src` folder. Two different files with the same package and file name are left out with a warning, because a stack frame can't tell them apart.
+- The bundle ID comes from the files alone, so the same sources give the same ID in every build, checkout folder and release, and an unchanged bundle uploads nothing. The bundle uploads without a release.
+- `--meta-out <folder>` writes `posthog-meta.properties` after a successful upload, with the bundle ID as `io.posthog.proguard.mapid` and the release ID as `io.posthog.release.id`. Package it on the classpath, and the PostHog server SDK sends both with each exception. hog removes the file from an earlier run first, so a failed upload never leaves an old ID behind. A dry run leaves the file as it is.
+
+```bash
+hog error-tracking bundle src/main/java src/main/kotlin --output-dir build/posthog
+hog error-tracking upload build/posthog --meta-out build/generated/posthog
+# or both in one step
+hog error-tracking process src/main/java src/main/kotlin --kind jvm --meta-out build/generated/posthog
+```
 
 React Native with Hermes takes three steps, because the Hermes build runs between them:
 
@@ -585,14 +634,16 @@ Merging the release pull request runs the workflow again, which:
 A release takes two merges, the change and then the release pull request, and one approval.
 
 - Re-run the failed jobs to finish a release that stopped. Files under a version never change: once a version's upload is complete, a rerun reuses its files instead of signing again. An upload that stopped halfway starts over. GitHub, npm and the formula skip what they already have.
-- Every release is the latest, prereleases included. A rerun of an older version never moves `hog/latest/manifest.json`, npm's `latest` tag or the formula back, and a manifest the workflow can't read stops the release instead.
+- A stable release moves `hog/latest/manifest.json`, npm's `latest` tag, the install scripts and the formula. A prerelease moves only `hog/beta/manifest.json` and npm's `beta` tag. Either moves the beta manifest when it's the newest release of any kind. A rerun of an older version never moves any of them back, and a manifest the workflow can't read stops the release instead.
+- To release prereleases, run `sampo pre enter beta --package npm/hog` in `hog/` and merge that change. It turns the version into `<version>-beta` without a release. From then on each release is a prerelease, such as `1.2.0-beta` and then `1.2.0-beta.1`, and sampo moves the changesets it uses to `.sampo/prerelease/`.
+- To go back to stable releases, run `sampo pre exit --package npm/hog`, then set `version` in `hog/package.json` to the last stable release before you merge. The next release applies every change since that release, so `1.2.0-beta.1` ends in `1.2.0`. Without that edit, sampo applies the prerelease changes again on top of `1.2.0` and releases a later version, such as `1.3.0`.
 - Changesets that merge while a release pull request waits start the next release when it merges.
 - To retire a broken release, set `minimumVersion` in `release/minimum-version.json`. The next release carries it in its manifest.
 - To send a message to installed hogs, such as an end of support, add a notice to `CLI_NOTICES` in `posthog/cli_notices.py`, as [Notices](#notices) describes.
-- Don't run `sampo publish` or push `hog/v*` tags by hand. The one exception comes before the first release: the approval check starts at the tag of the version in `hog/package.json`, so a maintainer tags the commit where the first release's check starts as `hog/v0.0.0`. The check runs as that tag has it, so the tag must be on a commit with `hog/release/check-approvers.sh`.
+- Don't run `sampo publish` or push `hog/v*` tags by hand.
 
 ```bash
-bun release/compile.ts --version 0.1.0 --target darwin-arm64   # a release build for this machine
-release/build-worker.sh --version 0.1.0 --target darwin-arm64  # its hog-worker, built in Docker
+bun release/compile.ts --version 1.0.0 --target darwin-arm64   # a release build for this machine
+release/build-worker.sh --version 1.0.0 --target darwin-arm64  # its hog-worker, built in Docker
 bun test release/                                              # the install script and launcher tests
 ```

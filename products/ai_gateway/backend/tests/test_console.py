@@ -1,11 +1,24 @@
 import re
+from datetime import UTC, date, datetime
+from html import unescape
+from typing import Any
 
+import time_machine
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
 from parameterized import parameterized
 
-from posthog.llm.gateway_internal_client import AIGatewayInternalError, AIGatewayNotConfigured, LedgerEntry, Wallet
+from posthog.llm.gateway_internal_client import (
+    AIGatewayInternalError,
+    AIGatewayNotConfigured,
+    LedgerEntry,
+    OrgProductSpend,
+    OrgSpend,
+    PricingPolicy,
+    Wallet,
+)
+from posthog.models.team import Team
 
 from products.ai_gateway.backend.facade.contracts import TeamCreditAdded, TeamCreditRefused
 
@@ -16,24 +29,27 @@ class TestAIGatewayConsole(BaseTest):
         self.user.is_staff = True
         self.user.save()
         self.client.force_login(self.user)
+        control_plane = patch("products.ai_gateway.backend.logic.feature_enabled_or_false", return_value=True)
+        self.control_plane_flag = control_plane.start()
+        self.addCleanup(control_plane.stop)
 
     def test_the_team_page_links_to_the_wallet_tool(self) -> None:
-        content = self.client.get(f"/admin/console/teams/{self.team.pk}/").content.decode()
+        content = self.client.get(f"/admin/console/projects/{self.team.pk}/").content.decode()
 
-        assert f"/admin/console/teams/{self.team.pk}/tools/ai-gateway-wallet/" in content
+        assert f"/admin/console/projects/{self.team.pk}/tools/ai-gateway-wallet/" in content
 
     @patch("products.ai_gateway.backend.facade.api.add_team_credit")
     def test_a_double_submitted_credit_form_reuses_its_idempotency_key(self, add_credit: MagicMock) -> None:
         add_credit.return_value = TeamCreditAdded(
             entry_id="entry-1", amount_usd="25", balance_usd="25", duplicate=False
         )
-        form = self.client.get(f"/admin/console/teams/{self.team.pk}/ai-gateway/add-credit/").content.decode()
+        form = self.client.get(f"/admin/console/projects/{self.team.pk}/ai-gateway/add-credit/").content.decode()
         nonce = re.search(r'name="form_nonce" value="([^"]+)"', form)
         assert nonce is not None
 
         for _ in range(2):
             self.client.post(
-                f"/admin/console/teams/{self.team.pk}/ai-gateway/add-credit/",
+                f"/admin/console/projects/{self.team.pk}/ai-gateway/add-credit/",
                 {"amount_usd": "25", "reason": "Outage goodwill", "form_nonce": nonce.group(1)},
             )
 
@@ -72,11 +88,236 @@ class TestAIGatewayConsole(BaseTest):
         ) as get_wallet:
             response = self.client.get(f"/admin/posthog/team/{self.team.pk}/ai-gateway-wallet/", follow=True)
 
-        assert response.redirect_chain == [(f"/admin/console/teams/{self.team.pk}/tools/ai-gateway-wallet/", 302)]
+        assert response.redirect_chain == [(f"/admin/console/projects/{self.team.pk}/tools/ai-gateway-wallet/", 302)]
         get_wallet.assert_called_once_with(self.team.pk)
         content = response.content.decode()
         for text in expected:
             assert text in content
+
+    def test_the_organization_page_counts_enrolled_teams_and_links_to_the_wallet(self) -> None:
+        self.team.llm_gateway_enabled_at = datetime(2026, 1, 1, tzinfo=UTC)
+        self.team.save()
+        Team.objects.create(organization=self.organization, name="Never enrolled")
+        revoked = Team.objects.create(organization=self.organization, name="Revoked")
+        Team.objects.filter(pk=revoked.pk).update(
+            llm_gateway_enabled_at=datetime(2026, 1, 1, tzinfo=UTC),
+            llm_gateway_revoked_at=datetime(2026, 2, 1, tzinfo=UTC),
+        )
+
+        content = self.client.get(f"/admin/console/organizations/{self.organization.pk}/").content.decode()
+
+        assert "1 of 3 teams enrolled" in content
+        assert self._organization_wallet_url() in content
+
+    def test_the_organization_wallet_without_an_organization_links_to_the_search(self) -> None:
+        with patch("posthog.llm.gateway_internal_client.get_org_spend") as get_org_spend:
+            content = self.client.get("/admin/console/tools/ai-gateway-organization-wallet/").content.decode()
+
+        assert "Open an organization&#x27;s wallet" in content
+        assert 'href="/admin/console/"' in content
+        assert "Find an organization" in content
+        get_org_spend.assert_not_called()
+
+    def test_the_organization_wallet_refuses_a_period_it_does_not_offer(self) -> None:
+        with patch("posthog.llm.gateway_internal_client.get_org_spend") as get_org_spend:
+            content = self.client.get(self._organization_wallet_url(), {"period": "all-time"}).content.decode()
+
+        assert "Select a valid choice" in content
+        get_org_spend.assert_not_called()
+
+    @time_machine.travel("2026-03-15T12:00:00Z", tick=False)
+    def test_the_organization_wallet_reads_an_empty_period_as_the_last_30_days(self) -> None:
+        spend = OrgSpend(balance_usd="0", spend_usd="0", free_usd="0", products=[], truncated=False)
+        with patch("posthog.llm.gateway_internal_client.get_org_spend", return_value=spend) as get_org_spend:
+            self.client.get(self._organization_wallet_url(), {"period": ""})
+
+        get_org_spend.assert_called_once_with(str(self.organization.pk), date(2026, 2, 14), date(2026, 3, 16))
+
+    def test_the_organization_wallet_is_closed_to_staff_without_the_control_plane_flag(self) -> None:
+        self.control_plane_flag.return_value = False
+        with patch("posthog.llm.gateway_internal_client.get_org_spend") as get_org_spend:
+            content = self.client.get(self._organization_wallet_url()).content.decode()
+
+        assert "not turned on for your account" in content
+        assert self.control_plane_flag.call_args.args[:2] == ("ai-gateway-control-plane", str(self.user.distinct_id))
+        get_org_spend.assert_not_called()
+
+    def _organization_wallet_url(self) -> str:
+        return f"/admin/console/organizations/{self.organization.pk}/tools/ai-gateway-organization-wallet/"
+
+    @parameterized.expand(
+        [
+            ("no_period", {}, date(2026, 2, 14), date(2026, 3, 16), "Feb 14, 2026 to Mar 15, 2026"),
+            (
+                "this_month",
+                {"period": "this-month"},
+                date(2026, 3, 1),
+                date(2026, 3, 16),
+                "Mar 1, 2026 to Mar 15, 2026",
+            ),
+            ("last_month", {"period": "last-month"}, date(2026, 2, 1), date(2026, 3, 1), "Feb 1, 2026 to Feb 28, 2026"),
+        ]
+    )
+    @time_machine.travel("2026-03-15T12:00:00Z", tick=False)
+    def test_the_organization_wallet_shows_balance_and_spend_by_product(
+        self, _name: str, query: dict[str, str], start: date, end: date, days: str
+    ) -> None:
+        spend = OrgSpend(
+            balance_usd="-1234.500000",
+            spend_usd="80.250000",
+            free_usd="5.000000",
+            products=[
+                OrgProductSpend(product="posthog_code", spend_usd="80.000000", free_usd="5.000000"),
+                OrgProductSpend(product="signals", spend_usd="0.004000", free_usd="0.000000"),
+            ],
+            truncated=True,
+        )
+        with patch("posthog.llm.gateway_internal_client.get_org_spend", return_value=spend) as get_org_spend:
+            content = self.client.get(self._organization_wallet_url(), query).content.decode()
+
+        get_org_spend.assert_called_once_with(str(self.organization.pk), start, end)
+        for text in [
+            days,
+            "-$1,234.50",
+            "$80.25",
+            # posthog_code: charged, free allocation, and list cost as their sum.
+            "$80.00",
+            "$5.00",
+            "$85.00",
+            # signals: charged under one cent.
+            "&lt;$0.01",
+            "2 products with the most spend",
+        ]:
+            assert text in content, text
+
+    @parameterized.expand(
+        [
+            ("not_configured", AIGatewayNotConfigured(), "not configured in this region"),
+            ("spend_read_fails", AIGatewayInternalError("boom"), "The wallet is unavailable: boom"),
+            (
+                "amount_is_not_a_number",
+                OrgSpend(balance_usd="lots", spend_usd="0", free_usd="0", products=[], truncated=False),
+                "balance_usd is not a decimal",
+            ),
+        ]
+    )
+    def test_the_organization_wallet_says_why_it_is_unavailable(
+        self, _name: str, spend: OrgSpend | Exception, expected: str
+    ) -> None:
+        with patch("posthog.llm.gateway_internal_client.get_org_spend", side_effect=[spend]):
+            response = self.client.get(self._organization_wallet_url())
+
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert expected in content
+        assert "Back to the organization" in content
+
+    PRODUCTS_URL = "/admin/console/tools/ai-gateway-products/"
+
+    @staticmethod
+    def _table_rows(content: str) -> list[list[str]]:
+        body = content.split("<tbody", 1)[1].split("</tbody>", 1)[0]
+        return [
+            [unescape(re.sub(r"<[^>]+>", "", cell)).strip() for cell in re.findall(r"<td.*?</td>", row, re.S)]
+            for row in re.findall(r"<tr.*?</tr>", body, re.S)
+        ]
+
+    @time_machine.travel("2026-03-15T12:00:00Z", tick=False)
+    def test_the_products_tool_shows_rule_price_and_cost_by_product(self) -> None:
+        policies = [
+            PricingPolicy(product="alpha_product", kind="percentage", rate_bps=0),
+            PricingPolicy(product="beta_product", kind="percentage", rate_bps=250),
+        ]
+        usage = [
+            {"keys": {"product": "alpha_product"}, "requests": 12, "charged_usd": "42.18", "list_usd": "50"},
+            {"keys": {"product": None}, "requests": 3, "charged_usd": "0", "list_usd": "3.5"},
+            {"keys": {"product": "gamma_product"}, "requests": 40, "charged_usd": "1100.004", "list_usd": "0.004"},
+        ]
+        with (
+            patch("posthog.llm.gateway_internal_client.get_pricing_policies", return_value=policies),
+            patch("posthog.llm.gateway_internal_client.get_usage_report_rows", return_value=usage) as get_rows,
+        ):
+            content = self.client.get(self.PRODUCTS_URL, {"period": "last-month"}).content.decode()
+
+        get_rows.assert_called_once_with(
+            {"group_by": "product", "from": "2026-02-01T00:00:00Z", "to": "2026-03-01T00:00:00Z"}
+        )
+        assert self._table_rows(content) == [
+            ["gamma_product", "None", "$1,100.00", "<$0.01"],
+            ["alpha_product", "Cost + 0%", "$42.18", "$50.00"],
+            ["beta_product", "Cost + 2.5%", "$0.00", "$0.00"],
+            ["unattributed", "None", "$0.00", "$3.50"],
+        ]
+        assert "Feb 1, 2026 to Feb 28, 2026" in content
+        # The totals over every row: price, then cost.
+        assert "$1,142.18" in content
+        assert "$53.50" in content
+
+    def test_the_products_tool_is_closed_to_staff_without_the_control_plane_flag(self) -> None:
+        self.control_plane_flag.return_value = False
+        with (
+            patch("posthog.llm.gateway_internal_client.get_pricing_policies") as get_policies,
+            patch("posthog.llm.gateway_internal_client.get_usage_report_rows") as get_rows,
+        ):
+            content = self.client.get(self.PRODUCTS_URL).content.decode()
+
+        assert "not turned on for your account" in content
+        assert self.control_plane_flag.call_args.args[:2] == ("ai-gateway-control-plane", str(self.user.distinct_id))
+        get_policies.assert_not_called()
+        get_rows.assert_not_called()
+
+    @parameterized.expand(
+        [
+            ("not_configured", AIGatewayNotConfigured(), [], "not configured in this region"),
+            (
+                "policies_read_fails",
+                AIGatewayInternalError("policies down"),
+                [],
+                "The products report is unavailable: policies down",
+            ),
+            (
+                "usage_read_fails",
+                [],
+                AIGatewayInternalError("usage down"),
+                "The products report is unavailable: usage down",
+            ),
+            (
+                "amount_is_not_a_number",
+                [],
+                [{"keys": {"product": "alpha_product"}, "charged_usd": "lots", "list_usd": "0"}],
+                "charged_usd is not a decimal",
+            ),
+            (
+                "amount_is_not_finite",
+                [],
+                [{"keys": {"product": "alpha_product"}, "charged_usd": "0", "list_usd": "NaN"}],
+                "list_usd is not a decimal",
+            ),
+            (
+                "row_has_no_product_key",
+                [],
+                [{"keys": {}, "charged_usd": "1", "list_usd": "1"}],
+                "usage report row had no product key",
+            ),
+        ]
+    )
+    def test_the_products_tool_says_why_it_is_unavailable(
+        self,
+        _name: str,
+        policies: list[PricingPolicy] | Exception,
+        usage: list[dict[str, Any]] | Exception,
+        expected: str,
+    ) -> None:
+        with (
+            patch("posthog.llm.gateway_internal_client.get_pricing_policies", side_effect=[policies]),
+            patch("posthog.llm.gateway_internal_client.get_usage_report_rows", side_effect=[usage]),
+        ):
+            response = self.client.get(self.PRODUCTS_URL)
+
+        assert response.status_code == 200
+        content = response.content.decode()
+        assert expected in content
+        assert "<tbody" not in content
 
     @patch(
         "products.ai_gateway.backend.facade.api.add_team_credit",
@@ -84,7 +325,7 @@ class TestAIGatewayConsole(BaseTest):
     )
     def test_a_failed_operation_shows_the_form_again_with_what_staff_typed(self, _add_credit: MagicMock) -> None:
         response = self.client.post(
-            f"/admin/console/teams/{self.team.pk}/ai-gateway/add-credit/",
+            f"/admin/console/projects/{self.team.pk}/ai-gateway/add-credit/",
             {"amount_usd": "25", "reason": "Outage goodwill"},
         )
 

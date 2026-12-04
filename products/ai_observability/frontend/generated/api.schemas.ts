@@ -219,6 +219,51 @@ export interface _ErrorResponseApi {
     detail: string
 }
 
+export type LatestClusterRunStatusApi = (typeof LatestClusterRunStatusApi)[keyof typeof LatestClusterRunStatusApi]
+
+export const LatestClusterRunStatusApi = {
+    NotSetUp: 'not_set_up',
+    NoRun: 'no_run',
+    Ok: 'ok',
+} as const
+
+export interface TopClusterApi {
+    /** The cluster's id within its run. */
+    id: number
+    /** The cluster's title, written when the run labelled its clusters. */
+    title: string
+    /** How many items the run placed in the cluster. */
+    size: number
+    /** The cluster's size over the items the run analysed, from 0 to 1. Outliers count among the items analysed, so the shares of a run's clusters can add up to less than 1. Zero when the run analysed no items. */
+    share: number
+}
+
+export interface ClusterRunSummaryApi {
+    /** The run's id, as the clusters page reads it. */
+    id: string
+    /** The name of the clustering job the run belongs to. */
+    jobName: string
+    /** When the run finished and recorded its clusters. */
+    ranAt: string
+    /** The start of the time window the run analysed. */
+    windowStart: string
+    /** The end of the time window the run analysed. */
+    windowEnd: string
+    /** The length of the time window the run analysed, in whole days, at least 1. */
+    windowDays: number
+    /** How many items the run analysed, outliers included. */
+    itemsAnalysed: number
+    /** The run's 4 largest clusters, largest first, without outliers. Fewer when the run found fewer. */
+    clusters: TopClusterApi[]
+}
+
+export interface LatestClusterRunApi {
+    /** `not_set_up` when no scheduled run can come: clustering is off, the organization has not approved AI data processing, or the project has no enabled traces job. `no_run` when scheduled runs can come and none has landed in the last 90 days. `ok` when a run is shown. */
+    status: LatestClusterRunStatusApi
+    /** The newest scheduled run of one enabled traces job: the default traces job when it has a run, else the oldest enabled traces job that has one. Null unless the status is `ok`. */
+    run: ClusterRunSummaryApi | null
+}
+
 export type TraceMetricChangeToneApi = (typeof TraceMetricChangeToneApi)[keyof typeof TraceMetricChangeToneApi]
 
 export const TraceMetricChangeToneApi = {
@@ -294,6 +339,8 @@ export interface ErrorListApi {
     counts: ErrorListCountsApi
     /** The start of each hour or day of the date range in the project's time zone, oldest first. */
     bucketStarts: string[]
+    /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+    lastBucketPartial: boolean
     /** Whether the project captured no error from 30 days before the date range to its end. Sent on the first page only, and false on the others. */
     nothingCaptured: boolean
     /** The order the errors are sorted by: the one the request asked for, or occurrences when it asked for none. */
@@ -312,6 +359,8 @@ export interface ErrorGroupDetailApi {
     item: ErrorListItemApi
     /** The start of each hour or day of the date range in the project's time zone, oldest first. */
     bucketStarts: string[]
+    /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+    lastBucketPartial: boolean
     /** The occurrences in each bucket of the period of the same length before the date range, one per bucket of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is left out. Empty when the range has no previous period. */
     previousSeries: number[]
 }
@@ -657,6 +706,17 @@ export interface ExperimentScoreApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -700,6 +760,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -1919,6 +1984,104 @@ export interface OfflineHistoryPageApi {
     results: OfflineHistoryPointApi[]
 }
 
+export interface TracePersonApi {
+    distinctId: string
+    label: string
+}
+
+/**
+ * A person with AI events in range. Every field reads only their events in range that match the property filters
+ * and scopes. Whether they are new comes from the first seen sub-resource.
+ */
+export interface PersonListItemApi {
+    /** The person's UUID. */
+    id: string
+    /** The latest identified distinct id among the person's events in range, or their latest anonymous one when they are anonymous, labeled by the project's display name properties, else by the distinct id. An anonymous person is labeled Anonymous and the first 8 characters of their distinct id. */
+    person: TracePersonApi
+    /** Whether every event of the person in range has the trace id as its distinct id, which is what an SDK sends when no user was identified. */
+    anonymous: boolean
+    /** How many sessions the person's events in range carry. */
+    sessionCount: number
+    /** How many traces have an event of the person in range. */
+    traceCount: number
+    /** The summed cost in USD of the person's own events in range. A trace shared with other people adds only the person's events. Null when none of their events reports a cost. */
+    cost: number | null
+    /** The time of the person's earliest event in range. */
+    firstSeenInRange: string
+    /** The time of the person's latest event in range. */
+    lastSeen: string
+}
+
+export interface PersonListCountsApi {
+    /** How many people in range are anonymous, whether or not they are listed. */
+    anonymous: number
+}
+
+export type PeopleOrderApi = (typeof PeopleOrderApi)[keyof typeof PeopleOrderApi]
+
+export const PeopleOrderApi = {
+    LastSeen: 'last_seen',
+    Cost: 'cost',
+} as const
+
+export interface PersonListApi {
+    /** How many people the list holds across every page, only new ones in the new view. */
+    count: number
+    /** A page of people in the requested order. */
+    results: PersonListItemApi[]
+    /** How many people in range are anonymous, the same on every page and in the new people view. The number of new people is its own sub-resource, because only it and the new people view read the lookback. */
+    counts: PersonListCountsApi
+    /** How many days before the range starts a person's AI activity makes them not new, the same for the new people view and the new people count. */
+    lookbackDays: number
+    /** Whether the people in range are all anonymous, so hiding anonymous people lists nobody until users are identified. False while a person search, the new people view, a scope or a property filter narrows the list. */
+    needsIdentification: boolean
+    /** The order the people are sorted by: the one the request asked for, or last seen when it asked for none. */
+    order: PeopleOrderApi
+    /** URL of the next page, or null on the last page. */
+    next: string | null
+    /** URL of the previous page, or null on the first page. */
+    previous: string | null
+}
+
+export interface PeopleFirstSeenRequestApi {
+    /** Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago. */
+    date_from?: string
+    /** End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now. */
+    date_to?: string
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null
+    /**
+     * The UUIDs of the people on a page of the list, from 1 to 100. Items come back in this order, once per person.
+     * @minItems 1
+     * @maxItems 100
+     */
+    person_ids: string[]
+}
+
+export interface PersonFirstSeenApi {
+    /** The person's UUID. */
+    personId: string
+    /** The time of the person's earliest AI event from the checked date to the end of the range, whatever day it falls on. Null when they have none there. */
+    firstSeen: string | null
+    /** Whether the person has no AI activity in the 30 days before the range starts, under the test-account filter only. */
+    isNew: boolean
+}
+
+export interface PersonFirstSeenListApi {
+    /** One item per requested person, once each, in the order first requested. */
+    items: PersonFirstSeenApi[]
+    /** The lookback bound: the date 30 days before the range starts. Nothing before it was read, so a person first seen on it may have been active earlier. */
+    checkedFrom: string
+}
+
+export interface PeopleNewCountApi {
+    /** How many of the people the list shows have no AI activity in the 30 days before the range starts, under the test-account filter only. The new people view lists them. */
+    count: number
+}
+
 export interface TraceNodeStatsApi {
     costUsd: number | null
     inputTokens: number | null
@@ -2044,11 +2207,6 @@ export interface SessionPageRequestApi {
     session_ids: string[]
 }
 
-export interface TracePersonApi {
-    distinctId: string
-    label: string
-}
-
 export interface SessionPersonItemApi {
     /** The session the person belongs to. */
     sessionId: string
@@ -2151,6 +2309,8 @@ export interface ToolListApi {
     counts: ToolListCountsApi
     /** The start of each hour or day of the date range in the project's time zone, oldest first. */
     bucketStarts: string[]
+    /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+    lastBucketPartial: boolean
     /** Whether no generation called a tool from 30 days before the date range to its end. Sent on the first page only, and false on the others. */
     nothingCaptured: boolean
     /** The order the tools are sorted by: the one the request asked for, or calls when it asked for none. */
@@ -2162,6 +2322,8 @@ export interface ToolGroupDetailApi {
     item: ToolListItemApi
     /** The start of each hour or day of the date range in the project's time zone, oldest first. */
     bucketStarts: string[]
+    /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+    lastBucketPartial: boolean
     /** The calls in each bucket of the period of the same length before the date range, one per bucket of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is left out. Empty when the range has no previous period. */
     previousSeries: number[]
 }
@@ -2252,6 +2414,8 @@ export interface TraceListCountsApi {
     errors: number
     /** How many of them have user feedback. */
     feedback: number
+    /** How many of them have an error and have no saved human review. */
+    needsReview: number
 }
 
 export interface TraceListApi {
@@ -2284,6 +2448,27 @@ export interface TraceClusterApi {
 export interface TraceClustersApi {
     /** The clusters that list the trace: for each clustering job, the newest scheduled run that lists it. Manual runs are left out. Clusters come before outliers, then newest first. */
     clusters: TraceClusterApi[]
+}
+
+export interface DistributedTraceLinkApi {
+    /** The distributed trace, as lowercase hex. Tracing stores at least one span of it. */
+    traceId: string
+}
+
+export interface StepDistributedTraceLinkApi {
+    /** The tree node of the step: its event uuid. */
+    nodeId: string
+    /** The distributed trace, as lowercase hex. Tracing stores at least one span of it. */
+    traceId: string
+    /** The step's span in that trace, as lowercase hex. Null when the step sent no valid span id. */
+    spanId: string | null
+}
+
+export interface TraceDistributedTracesApi {
+    /** The distributed trace the AI trace as a whole links to: its own id when Tracing stores it, else its trace event's, else the earliest step's that Tracing stores. Null when none holds spans or the viewer cannot view Tracing. */
+    trace: DistributedTraceLinkApi | null
+    /** One link per step whose distributed trace Tracing stores, in time order. At most 20 distinct traces are checked per AI trace: the AI trace's own, its trace event's, then its steps' by time. */
+    steps: StepDistributedTraceLinkApi[]
 }
 
 export type TraceEvaluationResultOutcomeEnumApi =
@@ -2983,6 +3168,8 @@ export interface TraceMetricsApi {
     bucketSize: TraceMetricBucketSizeApi
     /** The start of each hour or day of the date range in the project's time zone, oldest first, with no gaps. */
     bucketStarts: string[]
+    /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+    lastBucketPartial: boolean
     /** One tile for each metric. */
     tiles: TraceMetricTileApi[]
 }
@@ -4604,24 +4791,31 @@ export interface PatchedEvaluationApi {
 }
 
 /**
- * Null when the evaluation has no passing rule, or the run was not graded by it.
+ * not_applicable when the evaluator found the run does not apply. Null when the evaluation has no passing rule, or the run was not graded by it.
  */
 export type EvaluationRunApiOutcome = (typeof EvaluationRunApiOutcome)[keyof typeof EvaluationRunApiOutcome] | null
 
 export const EvaluationRunApiOutcome = {
     Passed: 'passed',
     Failed: 'failed',
+    NotApplicable: 'not_applicable',
 } as const
 
 export interface EvaluationRunApi {
     timestamp: string
-    /** Null when the evaluation has no passing rule, or the run was not graded by it. */
+    /** not_applicable when the evaluator found the run does not apply. Null when the evaluation has no passing rule, or the run was not graded by it. */
     outcome: EvaluationRunApiOutcome
     /** The evaluator's reasoning, cut to about 1,000 characters. */
     reasoning: string | null
     /** The generation the run graded. Null for trace and session runs. */
     targetEventId: string | null
     traceId: string | null
+    /** The score a numeric run gave. Null for other runs. */
+    score: number | null
+    /** The category keys a categorical run chose. Empty for other runs. */
+    categories: string[]
+    /** The label a sentiment run gave. Null for other runs. */
+    sentiment: string | null
 }
 
 export interface EvaluationRunsApi {
@@ -4772,6 +4966,8 @@ export interface EvaluationResultApi {
     bucketStatus: BucketStatusEnumApi[]
     /** Key of the category a categorical evaluation's trend follows. */
     trackedCategory: string | null
+    /** Position in the default urgency order: errored, then worse by how much worse, then silent, then running evaluations by graded volume, then disabled ones and ones without results. 0 is the most urgent. */
+    urgencyRank: number
 }
 
 /**
@@ -4811,6 +5007,17 @@ export interface PassRateOverviewApi {
     medianComparison: PeriodComparisonApi | null
 }
 
+/**
+ * How many evaluations in the scope need attention, before the attention filter applies.
+ */
+export interface AttentionCountsApi {
+    /** Evaluations with at least one attention reason. */
+    needsAttention: number
+    errored: number
+    silent: number
+    worse: number
+}
+
 export interface EvaluationsOverviewApi {
     /** Start of the period, in the project's timezone. */
     start: string
@@ -4823,10 +5030,12 @@ export interface EvaluationsOverviewApi {
     interval: EvaluationsOverviewIntervalEnumApi
     /** Start of each bucket, in the project's timezone. Every series is aligned with it. The first bucket can start before `start`. */
     buckets: string[]
+    /** The evaluations in the scope, only those that match the attention filter when one is set. */
     evaluations: EvaluationResultApi[]
-    /** Totals over every evaluation's results in the period, paused ones included. */
+    /** Totals over the listed evaluations' results in the period, paused ones included. */
     totals: OverviewTotalsApi
     passRateOverview: PassRateOverviewApi
+    attentionCounts: AttentionCountsApi
 }
 
 export type PreviewConditionApiPropertiesItem = { [key: string]: unknown }
@@ -5352,7 +5561,6 @@ export interface ClusteringConfigSetEventFiltersApi {
 /**
  * * `trace` - trace
  * * `generation` - generation
- * * `evaluation` - evaluation
  */
 export type ClusteringAnalysisLevelEnumApi =
     (typeof ClusteringAnalysisLevelEnumApi)[keyof typeof ClusteringAnalysisLevelEnumApi]
@@ -5360,7 +5568,6 @@ export type ClusteringAnalysisLevelEnumApi =
 export const ClusteringAnalysisLevelEnumApi = {
     Trace: 'trace',
     Generation: 'generation',
-    Evaluation: 'evaluation',
 } as const
 
 export type ClusteringJobApiEventFiltersItem = { [key: string]: unknown }
@@ -5515,7 +5722,7 @@ export interface ClusteringRunRequestApi {
      */
     kmeans_max_k?: number
     /**
-     * Optional label/tag for the clustering run (used as suffix in run_id for tracking experiments)
+     * Optional label/tag for the clustering run, used as the suffix of its run_id. Defaults to `manual`.
      * @maxLength 50
      */
     run_label?: string
@@ -7876,6 +8083,164 @@ export const AiObservabilityOfflineScorersHistoryListTagMatch = {
     All: 'all',
 } as const
 
+export type AiObservabilityPeopleListParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null
+    /**
+     * Lists only people whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number
+    /**
+     * Whether to list anonymous people, whose events carry the trace id as their distinct id.
+     */
+    include_anonymous?: boolean
+    /**
+     * How many people a page holds, from 1 to 100. Defaults to 50.
+     * @minimum 1
+     * @maximum 100
+     */
+    limit?: number
+    /**
+     * How many people to skip before the page starts, from 0 to 10000. Defaults to 0.
+     * @minimum 0
+     * @maximum 10000
+     */
+    offset?: number
+    /**
+     * last_seen lists the most recently seen people first, and cost lists the people whose events cost the most first, with unknown costs last. Ties go by person id. Defaults to last seen.
+     *
+     * * `last_seen` - Last seen
+     * * `cost` - Cost
+     * @minLength 1
+     */
+    order?: AiObservabilityPeopleListOrder
+    /**
+     * Lists only the person with this UUID.
+     */
+    person_id?: string
+    /**
+     * Text to look for in the distinct ids of each person's AI events in the date range and in their display name properties, ignoring case. Leading and trailing spaces are ignored, and a blank value searches nothing.
+     * @maxLength 1000
+     */
+    person_search?: string
+    /**
+     * Up to 50 property filters as a JSON-encoded list. A person is listed when one of their events in range matches every filter, and their row counts only such events. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string
+    /**
+     * Lists only people with no AI activity in the 30 days before the range starts, a slower read. The response's count follows the view, and its counts field does not.
+     *
+     * * `new` - New
+     * @minLength 1
+     */
+    view?: AiObservabilityPeopleListView
+}
+
+export type AiObservabilityPeopleListOrder =
+    (typeof AiObservabilityPeopleListOrder)[keyof typeof AiObservabilityPeopleListOrder]
+
+export const AiObservabilityPeopleListOrder = {
+    LastSeen: 'last_seen',
+    Cost: 'cost',
+} as const
+
+export type AiObservabilityPeopleListView =
+    (typeof AiObservabilityPeopleListView)[keyof typeof AiObservabilityPeopleListView]
+
+export const AiObservabilityPeopleListView = {
+    New: 'new',
+} as const
+
+export type AiObservabilityPeopleRetrieveParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null
+    /**
+     * Up to 50 property filters as a JSON-encoded list. The person's row counts only their events that match every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string
+}
+
+export type AiObservabilityPeopleNewCountRetrieveParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null
+    /**
+     * Lists only people whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number
+    /**
+     * Whether to list anonymous people, whose events carry the trace id as their distinct id.
+     */
+    include_anonymous?: boolean
+    /**
+     * Lists only the person with this UUID.
+     */
+    person_id?: string
+    /**
+     * Text to look for in the distinct ids of each person's AI events in the date range and in their display name properties, ignoring case. Leading and trailing spaces are ignored, and a blank value searches nothing.
+     * @maxLength 1000
+     */
+    person_search?: string
+    /**
+     * Up to 50 property filters as a JSON-encoded list. A person is listed when one of their events in range matches every filter, and their row counts only such events. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string
+}
+
 export type AiObservabilitySessionsListParams = {
     /**
      * The nextCursor of the previous page, to read the page after it. Leave it out for the first page.
@@ -8223,10 +8588,11 @@ export type AiObservabilityTracesListParams = {
      */
     tool?: string
     /**
-     * Lists only traces with an error, or only traces with user feedback. The counts ignore it.
+     * `errors` lists only traces with an error, `feedback` only traces with user feedback, and `needs_review` only traces that errored and have no saved human review. The counts ignore it.
      *
      * * `errors` - errors
      * * `feedback` - feedback
+     * * `needs_review` - needs_review
      * @minLength 1
      */
     view?: AiObservabilityTracesListView
@@ -8238,6 +8604,7 @@ export type AiObservabilityTracesListView =
 export const AiObservabilityTracesListView = {
     Errors: 'errors',
     Feedback: 'feedback',
+    NeedsReview: 'needs_review',
 } as const
 
 export type AiObservabilityTracesClustersRetrieveParams = {
@@ -8245,6 +8612,13 @@ export type AiObservabilityTracesClustersRetrieveParams = {
      * When the trace started, as the trace resource's createdAt. Bounds which clustering runs are read.
      */
     created_at: string
+}
+
+export type AiObservabilityTracesDistributedTracesRetrieveParams = {
+    /**
+     * When the trace happened, as carried by links into it. Lets a trace older than the AI events retention load from the shared events table.
+     */
+    timestamp_hint?: string
 }
 
 export type AiObservabilityTracesExportsContentRetrieveParams = {
@@ -8603,11 +8977,13 @@ export type EvaluationsBackfillsListParams = {
 
 export type EvaluationsRunsRetrieveParams = {
     /**
-     * Start of the period: a date for the whole day in the project's timezone, or an ISO 8601 datetime. Defaults to 13 days before `date_to`.
+     * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
+     * @minLength 1
      */
     date_from?: string
     /**
-     * End of the period: a date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * End of the period: a date or a relative date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * @minLength 1
      */
     date_to?: string
     /**
@@ -8617,10 +8993,11 @@ export type EvaluationsRunsRetrieveParams = {
      */
     limit?: number
     /**
-     * Only runs with this outcome under the evaluation's passing rule. Without it, every graded run, including scored, categorized and sentiment runs. An evaluation without a passing rule rejects this filter with a 400.
+     * Only runs with this outcome. passed and failed follow the evaluation's passing rule, and an evaluation without one rejects them with a 400. not_applicable is the runs the evaluator found do not apply, for any evaluation. Without it, every graded run, including scored, categorized and sentiment runs, and no not applicable runs.
      *
      * * `passed` - Passed
      * * `failed` - Failed
+     * * `not_applicable` - Not applicable
      * @minLength 1
      */
     outcome?: EvaluationsRunsRetrieveOutcome
@@ -8636,15 +9013,18 @@ export type EvaluationsRunsRetrieveOutcome =
 export const EvaluationsRunsRetrieveOutcome = {
     Passed: 'passed',
     Failed: 'failed',
+    NotApplicable: 'not_applicable',
 } as const
 
 export type EvaluationsScoreDistributionRetrieveParams = {
     /**
-     * Start of the period: a date for the whole day in the project's timezone, or an ISO 8601 datetime. Defaults to 13 days before `date_to`.
+     * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
+     * @minLength 1
      */
     date_from?: string
     /**
-     * End of the period: a date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * End of the period: a date or a relative date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * @minLength 1
      */
     date_to?: string
     /**
@@ -8655,11 +9035,23 @@ export type EvaluationsScoreDistributionRetrieveParams = {
 
 export type EvaluationsOverviewRetrieveParams = {
     /**
-     * Start of the period: a date for the whole day in the project's timezone, or an ISO 8601 datetime. Defaults to 13 days before `date_to`.
+     * Only the evaluations that need attention: any for at least one reason, or errored, silent (no results in the period) or worse (results got worse than the previous period). The totals cover only those evaluations, and the attention counts still cover the whole scope.
+     *
+     * * `any` - Any
+     * * `errored` - Errored
+     * * `silent` - Silent
+     * * `worse` - Worse
+     * @minLength 1
+     */
+    attention?: EvaluationsOverviewRetrieveAttention
+    /**
+     * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
+     * @minLength 1
      */
     date_from?: string
     /**
-     * End of the period: a date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * End of the period: a date or a relative date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * @minLength 1
      */
     date_to?: string
     /**
@@ -8671,6 +9063,16 @@ export type EvaluationsOverviewRetrieveParams = {
      */
     refresh?: boolean
 }
+
+export type EvaluationsOverviewRetrieveAttention =
+    (typeof EvaluationsOverviewRetrieveAttention)[keyof typeof EvaluationsOverviewRetrieveAttention]
+
+export const EvaluationsOverviewRetrieveAttention = {
+    Any: 'any',
+    Errored: 'errored',
+    Silent: 'silent',
+    Worse: 'worse',
+} as const
 
 export type LlmAnalyticsClusteringJobsListParams = {
     /**

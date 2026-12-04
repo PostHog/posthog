@@ -104,6 +104,9 @@ It reads a run's outcome only when `verdict_posted_at` is set, or `may_publish()
 Every read that decides what the message shows, or whether to post it, is writer-pinned.
 A broadcast ask reviews a head whose newest run is a delivered engine WAIT again at most `_BROADCAST_REVISITS_PER_HEAD` times, so repeated asks cannot start an unbounded series of LLM reviews.
 A stamphog approval ends a request only while GitHub still shows it, because a maintainer dismissing it by hand updates nothing in the product DB.
+The channel a request goes to comes from `logic/broadcast_settings.py` only: the project channel (`StamphogProjectSettings`) while the repo config's `broadcast_enabled` is null, the repo's own channel when it is true, and none when it is false.
+Every gate, post, freeze and link match reads it through `broadcast_channel` or `broadcasting_to`, never from the repo config's fields, or a repository that follows the project reads as having no Broadcast.
+The project channel takes the `manager` level, because it reaches every repository of the project, including one an editor adds later.
 A request from a pull request link posted in the Broadcast channel (`requested_via=slack_link`) starts no review and waits for none. A run that has not decided reads as OPEN, so the only stamphog outcome that changes the request is an approval.
 
 ## Sandbox credentials and egress
@@ -200,6 +203,8 @@ The engine reads the stamped login as `admitted_bot`, checks it against `POLICY.
 An attestation pins its publisher through `publisher_files` or through an `issuer` manifest, never both, and one that does neither never counts for a bot, because a job of any PR could post it.
 Neither does a `sibling_files` companion, because the publisher did not name it.
 That proof is the PR's independent assurance (`assurance.every_file_proven`), and the reviewer prompt carries a provenance block for the admitted bot, because its bot-author rule would otherwise refuse the PR.
+With every file proven, that block leaves the content to the proof and asks the reviewer only for what no proof sees, so an attestation named for a bot is the approval decision for the content of its paths.
+A bot's `attestations` limit is either absent, which counts every pinned attestation, or a non-empty list. The engine refuses an empty list at policy load, and the server admits no bot from such an entry.
 A pending pinned attestation that could cover every unproven file turns that gate into a WAIT, and the check-run wake carries the `bot_admission` stamp into the re-run, because the refetched PR fails the bot pre-filter on its own.
 Removing the policy entry is enough to stop reviews.
 The next delivery skips and dismisses the standing approval, and the engine refuses a woken re-run.
@@ -248,6 +253,7 @@ A refusal writes nothing to GitHub and creates no run, so it cannot leave or rem
 
 A request for a head whose covering run is a completed refusal or escalation reviews that head again only on new evidence (`logic/rerun_evidence.py`).
 A gate denial is stored as a GATED WAIT, so it is never re-run this way.
+A gate denial on migrations alone (`_is_migrations_only_gate_denial`) is the exception: the head is reviewed again up to `_MIGRATION_GATE_REVISITS_PER_HEAD` times, without new evidence, because a re-run of the `Migration risk` check can lift it. Every other gate denial covers the head.
 The evidence is the title, the body, and what people with a trusted association wrote in reviews, the discussion and unresolved threads, plus resolving or reopening a thread, a bot's finding included.
 Bots never count otherwise, stamphog's own verdicts and machine users included, so a verdict posted after the context read, or a new bot finding, cannot unlock a re-run.
 Unlike `decision_fingerprint`, the hash leaves out the engine and the policy, so a deploy never re-rolls a refusal.
@@ -297,6 +303,16 @@ A stored APPROVE never reaches `post_verdict` from here: a silent approval was p
 A WAIT is never reused, because a WAIT can end with time alone (a reviewer bot's 👀 ages out) and the fingerprint cannot see that.
 A field added to the engine context belongs in the fingerprint, or a stale verdict gets published over the new input.
 
+## Follow-ups (a request lasts across pushes)
+
+In label mode a push without the trigger label skips the review, unless the PR's latest run answered a request (`logic/follow_up.py`). Then the push runs the main path as a `follow_up` run, which bypasses `review_mode` and nothing else.
+
+- A follow-up skips the skip path's retraction, so every retry on its way calls `_retract_before_follow_up_retry` first. A new retry site in that path needs the same call, or a retry series that runs out leaves the approval standing.
+- `follow_up.silent` makes a run silent through `is_silent_output`. Every SQL filter for unpublished silent runs (`_UNPUBLISHED_SILENT_RUN`) matches that key as well as the `reviewhog_clean` stamp.
+- `follow_up.origin` keeps the trigger that started the chain. A chain that a clean PostHog Review started stops when `review_on_clean_external_review` is off, on a push and on a WAIT wake.
+- A fork head never gets a follow-up, because a person without write access to the base repository can push to a fork.
+- `QUIET_FOLLOW_UPS_PER_PR` bounds the silent follow-ups in a row that ended without an approval, because nobody sees what they cost.
+
 ## External review evidence
 
 - `facade/review_evidence.py` is a registry of providers that stamphog owns. A product that reviews PRs and depends on stamphog (today review_hog, as PostHog Review) registers one at app-ready, for the same dependency-cycle reason as `inbox_hooks.py`. Stamphog never imports a provider's product.
@@ -333,7 +349,8 @@ A field added to the engine context belongs in the fingerprint, or a stale verdi
   and its review policy (`review_mode`, `trigger_label`, `review_on_clean_external_review`, `broadcast_enabled`,
   `broadcast_slack_channel_id`, `broadcast_slack_channel_name`) resets to the model defaults: all of those
   fields were set by someone who never proved GitHub access, so a pre-selected review mode, label or Broadcast
-  channel would otherwise go live the moment someone enables the row. `add_repository` resets a placeholder's
+  channel would otherwise go live the moment someone enables the row. A `broadcast_enabled: false` survives the reset,
+  because it only narrows Broadcast and the default would join the project channel. `add_repository` resets a placeholder's
   policy the same way when it binds one. Reinstall rebinds keep settings — those
   were configured under a verified binding. Such a row is also kept out of the digest candidates:
   a blank installation can fetch no routing file, and every candidate is read, so leaving it in let
@@ -384,6 +401,8 @@ The engine's git has no credential, so every object it reads must arrive in `_cl
 Test clone changes with `GIT_NO_LAZY_FETCH=1`, because a public repository hides that failure.
 
 The server's pre-check (`refuse_on_pre_gates`, `backend/logic/engine_pregate.py`) runs `review_local.py --pregate` in a child process on the worker, in a temporary tree with the run's effective trusted policy and the PR head's `AGENT_APPROVALS.md` files.
+The effective trusted policy includes the root `.gitattributes`, read from the default branch as a git blob like an issuer manifest and stored in `run.output["policy_files"]`, and the sandbox payload wipes the PR head's copy.
+Its `linguist-generated` marks decide which files the size gate skips, so the sandbox, the pre-check and the attestation must all read that one copy.
 It never imports the engine: the engine's bare module names and its import-time policy load would bind to the worker's own checkout.
 Its fast verdict (a gate refusal, or the pending-migration WAIT) may only be one the sandbox review would also reach, because nothing re-reviews it.
 Every input the sandbox reads from its checkout must reach the tree too, or finality must not depend on it: the folder files decide the size gate, and the manifest scripts scan still needs git, so a dependency manifest keeps the pending-migration case undecided.

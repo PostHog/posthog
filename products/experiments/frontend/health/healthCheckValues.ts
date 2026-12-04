@@ -34,6 +34,7 @@ export const HANDLING_LABELS: Record<string, string> = {
 
 const TEST_LABELS: Record<NonNullable<HealthCheckRule['test']>, string> = {
     chi_squared: 'Chi-squared, exposed users against the planned split',
+    welch: "Welch's test, each variant's mean before exposure against the control's",
 }
 
 function numberValue(values: HealthCheckValues | undefined, key: string): number | null {
@@ -50,8 +51,12 @@ export function formatHealthPercentage(percentage: number): string {
     return percentage > 0 && percentage < 0.1 ? 'less than 0.1%' : `${Number(percentage.toFixed(1))}%`
 }
 
+export function formatHealthPValue(pValue: number): string {
+    return `${Number(pValue.toPrecision(2))}`
+}
+
 function formatPValue(pValue: number): string {
-    return `p = ${Number(pValue.toPrecision(2))}`
+    return `p = ${formatHealthPValue(pValue)}`
 }
 
 export function formatHours(hours: number): string {
@@ -116,6 +121,30 @@ function invalidMetricsReading(values: HealthCheckValues | undefined): HealthRea
         return null
     }
     return reading("Metrics whose query doesn't compile", `${formatCount(invalidCount)} of ${formatCount(metricCount)}`)
+}
+
+function confidenceLevelReading(values: HealthCheckValues | undefined): HealthReading | null {
+    const level = numberValue(values, 'confidence_level_percentage')
+    const method = values?.stats_method
+    if (level === null) {
+        return null
+    }
+    const levelText = formatHealthPercentage(level)
+    return reading(
+        'Confidence level',
+        typeof method === 'string' ? `${levelText}, ${capitalizeFirstLetter(method)}` : levelText
+    )
+}
+
+function secondaryMetricsReading(values: HealthCheckValues | undefined): HealthReading | null {
+    const count = numberValue(values, 'secondary_metric_count')
+    const significant = numberValue(values, 'significant_secondary_metric_count')
+    if (count === null) {
+        return null
+    }
+    return significant === null
+        ? reading('Secondary metrics', formatCount(count))
+        : reading('Significant secondary metrics', `${formatCount(significant)} of ${formatCount(count)}`)
 }
 
 function textReading(label: string, values: HealthCheckValues | undefined, key: string): HealthReading | null {
@@ -239,7 +268,8 @@ export function healthCheckReadings(values: HealthCheckValues | undefined, units
             'Primary metrics',
             primaryMetrics === null || waitingMetrics !== null ? null : formatCount(primaryMetrics)
         ),
-        numberReading('Secondary metrics', values, 'secondary_metric_count', formatCount),
+        confidenceLevelReading(values),
+        secondaryMetricsReading(values),
         calculatedMetricsReading(values),
         numberReading('Metrics whose calculation failed', values, 'failed_metric_count', formatCount),
         invalidMetricsReading(values),
@@ -271,6 +301,12 @@ export function healthCheckReadings(values: HealthCheckValues | undefined, units
         billingLimitReading('Feature flags billing limit', values, 'feature_flags_billing_limit_reached'),
         timeReading('Limited until', values, 'feature_flags_billing_limit_ends_at', true),
         reading('Metric', typeof values?.metric_name === 'string' ? values.metric_name : null),
+        numberReading(
+            'Compared before first exposure',
+            values,
+            'pre_exposure_days',
+            (days) => `${formatCount(days)} days`
+        ),
         sampleReading(values, units),
         timeReading('Significant since', values, 'significant_since_at', true),
         numberReading('Release conditions that force a variant', values, 'forced_condition_count', formatCount),
@@ -299,6 +335,7 @@ function warnsWhen(rule: HealthCheckRule, units: string): string {
     const threshold = rule.threshold
     switch (rule.value) {
         case 'p_value':
+        case 'pre_exposure_p_value':
             return `p is ${rule.warns} ${threshold}`
         case 'multiple_variant_percentage':
             return `${comparative(rule, 'More', 'Less')} than ${formatHealthPercentage(threshold)} of exposed ${units} are in more than one variant`

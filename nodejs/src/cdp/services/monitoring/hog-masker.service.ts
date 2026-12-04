@@ -18,6 +18,7 @@ const REDIS_KEY_TOKENS = `${BASE_REDIS_KEY}/mask`
 const MASKER_MAX_TTL_HOG_FUNCTION = 60 * 60 * 24
 const MASKER_MAX_TTL_HOG_FLOW = 60 * 60 * 24 * 365 * 3 // 3 years
 const MASKER_MIN_TTL = 1
+const RELEASE_UNLESS_EXPIRED = `if redis.call('EXISTS', KEYS[1]) == 1 then return redis.call('INCRBY', KEYS[1], -tonumber(ARGV[1])) end`
 
 type MaskContext = {
     hogFunctionId: string
@@ -215,7 +216,12 @@ export class HogMaskerService {
                 }
                 return store.usePipeline({ name, failOpen: true }, (pipeline) => {
                     released.forEach(({ hogFunctionId, hash, increment }) => {
-                        pipeline.incrby(`${REDIS_KEY_TOKENS}/${hogFunctionId}/${hash}`, -increment)
+                        pipeline.eval(
+                            RELEASE_UNLESS_EXPIRED,
+                            1,
+                            `${REDIS_KEY_TOKENS}/${hogFunctionId}/${hash}`,
+                            increment
+                        )
                     })
                 })
             }

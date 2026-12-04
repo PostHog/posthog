@@ -2,20 +2,25 @@
 
 Who may change what:
 - Personal settings: the person, for the Slack user they linked in this workspace.
-- Workspace settings: the person who installed Slack, or a project admin.
-- Channel settings: anyone who can open the project.
+- Workspace settings: the person who last connected Slack, a Slack admin or owner they linked, or a project admin.
+- Channel settings: anyone who can open the project. The question mode overrides each person's own choice, so only
+  people who are a project admin, or who connected Slack, in every project of the organization in this workspace can
+  change it. On a channel with a mode that answers, the same people change the task instructions, because the
+  classifier reads them to decide which messages to pick up.
 """
 
 import re
+from collections.abc import Iterable, Mapping
 from typing import Any
 from uuid import UUID
 
+from django.db import transaction
 from django.db.models import Q
 
 from posthog.models import User
 from posthog.models.user_integration import UserIntegration
 
-from products.slack_app.backend.analytics import capture_slack_event
+from products.slack_app.backend.analytics import SettingScope, capture_setting_changed
 from products.slack_app.backend.facade.enums import SlackChannelQuestionMode, SlackReplyDefault
 from products.slack_app.backend.facade.types import (
     UNSET,
@@ -31,15 +36,13 @@ from products.slack_app.backend.facade.types import (
     SlackWorkspaceSettings,
     WorkspaceSettingsError,
 )
-from products.slack_app.backend.feature_flags import (
-    is_slack_app_byos_enabled,
-    is_slack_app_chatgpt_apps_setting_enabled,
-)
+from products.slack_app.backend.feature_flags import is_slack_app_byos_enabled
 from products.slack_app.backend.logic.feature_tips.state import parse_state, set_tips_enabled
-from products.slack_app.backend.logic.workspace_setup import can_change_workspace_settings
+from products.slack_app.backend.logic.workspace_setup import is_installer_or_project_admin, is_linked_slack_admin
 from products.slack_app.backend.models import (
     ChannelWelcomeMode,
     ChatGPTAppsMode,
+    SlackChannel,
     SlackChannelSettings as SlackChannelSettingsRow,
     SlackSettings as SlackSettingsRow,
     ThreadJoinMode,
@@ -57,7 +60,6 @@ from products.slack_app.backend.services.reaction_settings import (
     with_every_kind,
 )
 from products.slack_app.backend.services.slack_settings import (
-    chatgpt_apps_mode_from_stored,
     mode_from_stored,
     resolve_external_channels_enabled,
     set_auto_model_choice,
@@ -78,8 +80,6 @@ SLACK_CHANNEL_ID = re.compile(r"^[CG][A-Z0-9]{2,30}$")
 REPOSITORY = re.compile(r"^[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+$")
 # Every Slack message reads the channel rows, and the settings page lists them all on one page.
 MAX_CHANNEL_SETTINGS = 200
-# pinned: analytics event name and property values, renaming breaks dashboards
-SETTING_CHANGED_EVENT = "slack app setting changed"
 
 
 def _workspace_id(integration: WorkspaceIntegration) -> str:
@@ -101,15 +101,28 @@ def _can_change_workspace_row(integration: WorkspaceIntegration, user: User) -> 
     """The workspace settings live on one row for the Slack workspace, which several organizations can connect to.
 
     So the person needs the install's own permission in each of those organizations. Otherwise an admin of one
-    organization could undo a restriction another organization chose.
+    organization could undo a restriction another organization chose. A Slack admin or owner counts only in the
+    organizations where they can open a project, because Slack gives them no rights in PostHog.
     """
-    if not can_change_workspace_settings(integration, user):
+    candidates = workspace_integrations(_workspace_id(integration))
+    if is_installer_or_project_admin(integration, user) and _allowed_in_every_organization(candidates, user):
+        return True
+    if not is_linked_slack_admin(integration, user):
         return False
+    return _allowed_in_every_organization(candidates, user, open_projects=accessible_candidates(candidates, user=user))
+
+
+def _allowed_in_every_organization(
+    candidates: list[WorkspaceIntegration], user: User, *, open_projects: Iterable[WorkspaceIntegration] = ()
+) -> bool:
+    open_ids = {candidate.id for candidate in open_projects}
     allowed_by_organization: dict[UUID, bool] = {}
-    for candidate in workspace_integrations(_workspace_id(integration)):
+    for candidate in candidates:
         organization_id = candidate.team.organization_id
         if not allowed_by_organization.get(organization_id):
-            allowed_by_organization[organization_id] = can_change_workspace_settings(candidate, user)
+            allowed_by_organization[organization_id] = candidate.id in open_ids or is_installer_or_project_admin(
+                candidate, user
+            )
     return all(allowed_by_organization.values())
 
 
@@ -128,7 +141,6 @@ _SETTINGS_COLUMNS = (
     "thread_join_mode",
     "auto_model_choice",
     "feature_tips",
-    "chatgpt_apps_enabled",
     "channel_welcome_mode",
     "chatgpt_apps_mode",
 )
@@ -203,7 +215,12 @@ def _personal_settings(
         auto_model_choice=bool(personal_row.get("auto_model_choice")),
         feature_tips_enabled=parse_state(personal_row.get("feature_tips")).opted_out_at is None,
         chatgpt_apps_mode=(
-            chatgpt_apps_mode_from_stored(personal_row).value
+            mode_from_stored(
+                personal_row.get("chatgpt_apps_mode"),
+                ChatGPTAppsMode,
+                unset=ChatGPTAppsMode.OFF,
+                unknown=ChatGPTAppsMode.OFF,
+            ).value
             if slack_user_id and _chatgpt_plan_runs_slack_tasks(integration, user)
             else None
         ),
@@ -213,11 +230,8 @@ def _personal_settings(
 def _chatgpt_plan_runs_slack_tasks(integration: WorkspaceIntegration, user: User) -> bool:
     from products.tasks.backend.facade import api as tasks_facade  # noqa: PLC0415 — keeps tasks off this import path
 
-    # The plan check reads one row, so it runs before the two flag calls.
-    return (
-        tasks_facade.can_bill_plan_unattended(user, "codex")
-        and is_slack_app_chatgpt_apps_setting_enabled(integration, user.distinct_id)
-        and is_slack_app_byos_enabled(integration, user.distinct_id)
+    return tasks_facade.can_bill_plan_unattended(user, "codex") and is_slack_app_byos_enabled(
+        integration, user.distinct_id
     )
 
 
@@ -260,8 +274,9 @@ def update_workspace_settings(
 ) -> None:
     if not _can_change_workspace_row(integration, user):
         raise WorkspaceSettingsError(
-            "Only the person who installed Slack or a project admin can change these settings. When several "
-            "PostHog organizations use this Slack workspace, you need that access in each of them."
+            "Only the person who last connected Slack, a Slack admin or owner, or a project admin can change these "
+            "settings. When several PostHog organizations use this Slack workspace, you need that access in each "
+            "of them."
         )
     slack_workspace_id = _workspace_id(integration)
     if reactions is not None:
@@ -389,14 +404,29 @@ def _organization_id(integration: WorkspaceIntegration) -> UUID:
     return integration.team.organization_id
 
 
-def _channel_settings(row: SlackChannelSettingsRow) -> SlackChannelSettings:
+def _approvals(slack_workspace_id: str, slack_channel_ids: list[str]) -> dict[str, SlackChannel]:
+    # Approval is workspace-scoped, so it can come from a member of another organization in the workspace.
+    rows = SlackChannel.objects.filter(
+        slack_workspace_id=slack_workspace_id, slack_channel_id__in=slack_channel_ids, approved_at__isnull=False
+    ).select_related("approved_by")
+    return {row.slack_channel_id: row for row in rows}
+
+
+def _approver_name(approval: SlackChannel | None) -> str | None:
+    return approval.approved_by.first_name or None if approval and approval.approved_by else None
+
+
+def _channel_settings(row: SlackChannelSettingsRow, approval: SlackChannel | None) -> SlackChannelSettings:
     return SlackChannelSettings(
         slack_channel_id=row.slack_channel_id,
         default_integration_id=read_integration_id(row.default_integration_id),
         default_repository=row.default_repository,
         untagged_question_mode=row.untagged_question_mode,
+        task_instructions=row.task_instructions,
         updated_by_name=row.updated_by.first_name or None if row.updated_by else None,
         updated_at=row.updated_at,
+        approved_at=approval.approved_at if approval else None,
+        approved_by_name=_approver_name(approval),
     )
 
 
@@ -415,14 +445,90 @@ def list_repository_options(integration: WorkspaceIntegration, user: User) -> Sl
 
 def list_channel_settings(integration: WorkspaceIntegration) -> tuple[SlackChannelSettings, ...]:
     """The channel settings of the install's organization. Other organizations in the workspace keep their own."""
-    rows = (
+    slack_workspace_id = _workspace_id(integration)
+    rows = list(
         SlackChannelSettingsRow.objects.filter(
-            slack_workspace_id=_workspace_id(integration), organization_id=_organization_id(integration)
+            slack_workspace_id=slack_workspace_id, organization_id=_organization_id(integration)
         )
         .select_related("updated_by")
         .order_by("slack_channel_id")
     )
-    return tuple(_channel_settings(row) for row in rows)
+    approvals = _approvals(slack_workspace_id, [row.slack_channel_id for row in rows])
+    return tuple(_channel_settings(row, approvals.get(row.slack_channel_id)) for row in rows)
+
+
+# Modes that answer untagged messages. With one of these, the channel replaces each author's own choice.
+_ANSWERING_MODES = frozenset({UntaggedFollowupMode.AUTO.value, UntaggedFollowupMode.ASK.value})
+
+
+def _can_change_question_mode(integration: WorkspaceIntegration, user: User) -> bool:
+    """The channel row covers every project of the organization in this workspace, so the person needs the right in
+    each of them, as ``_can_change_workspace_row`` does across organizations."""
+    organization_id = _organization_id(integration)
+    return all(
+        is_installer_or_project_admin(candidate, user)
+        for candidate in workspace_integrations(_workspace_id(integration))
+        if candidate.team.organization_id == organization_id
+    )
+
+
+def _check_protected_channel_changes(
+    integration: WorkspaceIntegration,
+    user: User,
+    *,
+    stored: Mapping[str, object],
+    task_instructions: str | None,
+    untagged_question_mode: str | None,
+    from_agent_task: bool,
+) -> None:
+    instructions_changed = task_instructions != stored["task_instructions"]
+    mode_changed = untagged_question_mode != stored["untagged_question_mode"]
+    # Every later task in the channel follows the instructions, so a task must not change them: text that a task
+    # read would otherwise become a standing instruction for other people's tasks.
+    if from_agent_task and instructions_changed:
+        raise SlackSettingsInvalid("Change the task instructions in PostHog. A task can't change them.")
+    # The same rule as the instructions: text that a task read must not turn on answers to everyone's messages.
+    if from_agent_task and mode_changed:
+        raise SlackSettingsInvalid(
+            "Change how PostHog answers questions in PostHog. A task cannot change this setting."
+        )
+    answering = untagged_question_mode in _ANSWERING_MODES or stored["untagged_question_mode"] in _ANSWERING_MODES
+    if (mode_changed or (instructions_changed and answering)) and not _can_change_question_mode(integration, user):
+        raise WorkspaceSettingsError(
+            "Only a project admin or the person who connected Slack can change how PostHog answers questions "
+            "in a channel. In a channel that answers questions, only they can change the task instructions."
+        )
+
+
+def _save_channel_row(user: User, lookup: dict[str, Any], settings: dict[str, str | None]) -> SlackChannelSettings:
+    """Write the settings, or remove the row when every setting is clear."""
+    slack_workspace_id, slack_channel_id = lookup["slack_workspace_id"], lookup["slack_channel_id"]
+    approval = _approvals(slack_workspace_id, [slack_channel_id]).get(slack_channel_id)
+    if all(value is None for value in settings.values()):
+        SlackChannelSettingsRow.objects.filter(**lookup).delete()
+        return SlackChannelSettings(
+            slack_channel_id=slack_channel_id,
+            default_integration_id=None,
+            default_repository=None,
+            untagged_question_mode=None,
+            task_instructions=None,
+            updated_by_name=None,
+            updated_at=None,
+            approved_at=approval.approved_at if approval else None,
+            approved_by_name=_approver_name(approval),
+        )
+    if (
+        not SlackChannelSettingsRow.objects.filter(**lookup).exists()
+        and SlackChannelSettingsRow.objects.filter(
+            slack_workspace_id=slack_workspace_id, organization_id=lookup["organization_id"]
+        ).count()
+        >= MAX_CHANNEL_SETTINGS
+    ):
+        raise SlackSettingsInvalid(
+            f"Up to {MAX_CHANNEL_SETTINGS} channels can have their own settings. Remove one to add another."
+        )
+    row, _ = SlackChannelSettingsRow.objects.update_or_create(**lookup, defaults={**settings, "updated_by": user})
+    return _channel_settings(row, approval)
 
 
 def update_channel_settings(
@@ -433,6 +539,8 @@ def update_channel_settings(
     default_integration_id: int | None,
     default_repository: str | None,
     untagged_question_mode: SlackChannelQuestionMode | None,
+    task_instructions: str | None,
+    from_agent_task: bool = False,
 ) -> SlackChannelSettings:
     """Replace the organization's settings for one channel. Clearing every setting removes the row."""
     if not SLACK_CHANNEL_ID.match(slack_channel_id):
@@ -450,43 +558,37 @@ def update_channel_settings(
     repository = default_repository.strip() if default_repository else None
     if repository is not None and not REPOSITORY.match(repository):
         raise SlackSettingsInvalid("Enter the repository as owner/name.")
+    instructions = task_instructions or None
+    settings: dict[str, str | None] = {
+        "default_integration_id": store_integration_id(default_integration_id),
+        "default_repository": repository,
+        "untagged_question_mode": untagged_question_mode.value if untagged_question_mode else None,
+        "task_instructions": instructions,
+    }
 
     lookup: dict[str, Any] = {
         "slack_workspace_id": slack_workspace_id,
         "slack_channel_id": slack_channel_id,
         "organization_id": organization_id,
     }
-    if default_integration_id is None and repository is None and untagged_question_mode is None:
-        SlackChannelSettingsRow.objects.filter(**lookup).delete()
-        result = SlackChannelSettings(
-            slack_channel_id=slack_channel_id,
-            default_integration_id=None,
-            default_repository=None,
-            untagged_question_mode=None,
-            updated_by_name=None,
-            updated_at=None,
+    # The lock holds the checked values until the write, so a member's save cannot undo an admin's change made
+    # between the check and the write.
+    with transaction.atomic():
+        stored = (
+            SlackChannelSettingsRow.objects.select_for_update()
+            .filter(**lookup)
+            .values("task_instructions", "untagged_question_mode")
+            .first()
         )
-    else:
-        if (
-            not SlackChannelSettingsRow.objects.filter(**lookup).exists()
-            and SlackChannelSettingsRow.objects.filter(
-                slack_workspace_id=slack_workspace_id, organization_id=organization_id
-            ).count()
-            >= MAX_CHANNEL_SETTINGS
-        ):
-            raise SlackSettingsInvalid(
-                f"Up to {MAX_CHANNEL_SETTINGS} channels can have their own settings. Remove one to add another."
-            )
-        row, _ = SlackChannelSettingsRow.objects.update_or_create(
-            **lookup,
-            defaults={
-                "default_integration_id": store_integration_id(default_integration_id),
-                "default_repository": repository,
-                "untagged_question_mode": untagged_question_mode.value if untagged_question_mode else None,
-                "updated_by": user,
-            },
+        _check_protected_channel_changes(
+            integration,
+            user,
+            stored=stored or {"task_instructions": None, "untagged_question_mode": None},
+            task_instructions=instructions,
+            untagged_question_mode=settings["untagged_question_mode"],
+            from_agent_task=from_agent_task,
         )
-        result = _channel_settings(row)
+        result = _save_channel_row(user, lookup, settings)
     _capture_change(
         integration,
         user,
@@ -495,6 +597,7 @@ def update_channel_settings(
         has_default_project=default_integration_id is not None,
         has_default_repository=repository is not None,
         untagged_question_mode=untagged_question_mode.value if untagged_question_mode else None,
+        has_task_instructions=instructions is not None,
     )
     return result
 
@@ -503,11 +606,11 @@ def _capture_change(
     integration: WorkspaceIntegration,
     user: User,
     *,
-    scope: str,
+    scope: SettingScope,
     setting: str,
     reactions: ReactionSettings | None = None,
     **props: Any,
 ) -> None:
     if reactions is not None:
         props["changed_reactions"] = sorted(kind.value for kind in reactions)
-    capture_slack_event(integration, SETTING_CHANGED_EVENT, posthog_user=user, scope=scope, setting=setting, **props)
+    capture_setting_changed(integration, posthog_user=user, scope=scope, setting=setting, source="web", **props)

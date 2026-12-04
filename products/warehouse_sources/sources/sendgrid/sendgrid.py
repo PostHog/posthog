@@ -1,16 +1,26 @@
+import io
+import re
+import csv
+import gzip
+import socket
 import logging
+import tempfile
+import itertools
+import threading
+import contextlib
 import dataclasses
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Optional
-from urllib.parse import parse_qs, quote, urlencode, urlparse
+from typing import IO, Any, Optional, cast
+from urllib.parse import parse_qs, quote, urlencode, urlparse, urlsplit
 
-from requests import Request, Response
+from requests import Request, RequestException, Response
 
 from products.warehouse_sources.sources.sdk import (
     BasePaginator,
     ClientConfig,
     EndpointResource,
+    JobStatus,
     JSONResponsePaginator,
     OffsetPaginator,
     Resource,
@@ -20,10 +30,19 @@ from products.warehouse_sources.sources.sdk import (
     SourceResponse,
     build_dependent_resource,
     make_tracked_session,
+    normalize_column_name,
+    parse_datetime_value,
+    poll_until_done,
+    raise_for_retryable_status,
+    redact_request_urls,
     rest_api_resource,
     validate_via_probe,
+    vendor_retry,
 )
 from products.warehouse_sources.sources.sendgrid.settings import (
+    CONTACTS_EXPORT_BATCH_SIZE,
+    CONTACTS_EXPORT_POLL_BUDGET_SECONDS,
+    CONTACTS_EXPORT_POLL_INTERVAL_SECONDS,
     MESSAGE_ACTIVITY_BACKFILL_DAYS,
     SENDGRID_ENDPOINTS,
     SendGridEndpointConfig,
@@ -32,6 +51,18 @@ from products.warehouse_sources.sources.sendgrid.settings import (
 logger = logging.getLogger(__name__)
 
 SENDGRID_BASE_URL = "https://api.sendgrid.com/v3"
+
+EXPORT_REQUEST_TIMEOUT_SECONDS = 30
+EXPORT_DOWNLOAD_TIMEOUT_SECONDS = 300
+# A slow file host must not hold the worker past this, also while it keeps sending bytes.
+EXPORT_DOWNLOAD_BUDGET_SECONDS = 30 * 60
+EXPORT_DOWNLOAD_CHUNK_BYTES = 64 * 1024
+# SendGrid splits a larger export into several files, so each download needs at most this much disk.
+EXPORT_MAX_FILE_SIZE_MB = 500
+# A pre-signed file URL that expired, or whose object is gone, answers with one of these.
+_EXPIRED_FILE_STATUSES = frozenset({400, 403, 404, 410})
+_EXPORT_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
+_GZIP_MAGIC = b"\x1f\x8b"
 
 
 @dataclasses.dataclass(frozen=False)
@@ -50,6 +81,18 @@ class SendGridResumeConfig:
     # Fan-out progress in the shape the shared dependent-resource paginator emits
     # (`{"completed": [...], "current": ..., "child_state": ...}`).
     fanout_state: Optional[dict[str, Any]] = None
+    # Contacts export job in progress (export pagination), and how many rows of its files are
+    # already written, so a resumed sync reads the same export instead of starting a new one.
+    export_id: Optional[str] = None
+    export_rows_done: int = 0
+
+
+class SendGridExportError(Exception):
+    pass
+
+
+class SendGridExportUnusableError(SendGridExportError):
+    """The export cannot be read any more, so only a new export can work."""
 
 
 def _get_headers(api_key: str) -> dict[str, str]:
@@ -473,6 +516,238 @@ def _fanout_resource(
     return resource
 
 
+@dataclasses.dataclass(frozen=True)
+class SendGridExportFiles:
+    urls: list[str]
+    contact_count: Optional[int]
+
+
+class SendGridContactsExportClient:
+    def __init__(self, api_key: str) -> None:
+        # Export status bodies carry signed file URLs, so they stay out of sample capture.
+        self.session = make_tracked_session(headers=_get_headers(api_key), redact_values=(api_key,), capture=False)
+
+    def __enter__(self) -> "SendGridContactsExportClient":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.session.close()
+
+    @vendor_retry()
+    def create_export(self) -> str:
+        url = f"{SENDGRID_BASE_URL}/marketing/contacts/exports"
+        # Without `list_ids` or `segment_ids` the export holds every contact. SendGrid emails the account
+        # when an export completes unless the request turns that off.
+        body = {"file_type": "csv", "notifications": {"email": False}, "max_file_size": EXPORT_MAX_FILE_SIZE_MB}
+        response = self.session.post(url, json=body, timeout=EXPORT_REQUEST_TIMEOUT_SECONDS, allow_redirects=False)
+        raise_for_retryable_status(response, vendor="SendGrid", url=url)
+        response.raise_for_status()
+        payload = response.json()
+        export_id = payload.get("id") if isinstance(payload, dict) else None
+        if not isinstance(export_id, str) or not _EXPORT_ID_PATTERN.fullmatch(export_id):
+            raise SendGridExportError("SendGrid returned no ID for the contacts export")
+        return export_id
+
+    def export_status(self, export_id: str) -> JobStatus[SendGridExportFiles]:
+        url = f"{SENDGRID_BASE_URL}/marketing/contacts/exports/{quote(export_id, safe='')}"
+        response = self.session.get(url, timeout=EXPORT_REQUEST_TIMEOUT_SECONDS, allow_redirects=False)
+        if response.status_code == 404:
+            return JobStatus(failed=True, message="not found")
+        response.raise_for_status()
+        job = response.json()
+        status = str(job.get("status") or "") if isinstance(job, dict) else ""
+        if status == "ready":
+            expires_at = parse_datetime_value(job.get("expires_at"))
+            if expires_at is not None and expires_at <= datetime.now(UTC):
+                return JobStatus(failed=True, message="expired")
+            return JobStatus(done=True, result=_export_files(job))
+        if status == "failure":
+            return JobStatus(failed=True, message=str(job.get("message") or status))
+        return JobStatus(message=status or "pending")
+
+    def wait_for_export(self, export_id: str, safe_point: Callable[[], None]) -> SendGridExportFiles:
+        return poll_until_done(
+            lambda: self.export_status(export_id),
+            interval=CONTACTS_EXPORT_POLL_INTERVAL_SECONDS,
+            budget_seconds=CONTACTS_EXPORT_POLL_BUDGET_SECONDS,
+            safe_point=safe_point,
+            failed_error=lambda status: SendGridExportUnusableError(
+                f"SendGrid contacts export {export_id} cannot be read: {status.message}."
+            ),
+            timeout_error=lambda status: SendGridExportError(
+                f"SendGrid contacts export {export_id} is still {status.message} after the polling budget"
+            ),
+        )
+
+
+def _export_files(job: dict[str, Any]) -> SendGridExportFiles:
+    count = job.get("contact_count")
+    contact_count = count if isinstance(count, int) and not isinstance(count, bool) else None
+    urls = job.get("urls") or []
+    if not isinstance(urls, list) or not all(
+        isinstance(url, str) and urlsplit(url).scheme.lower() == "https" for url in urls
+    ):
+        raise SendGridExportError("SendGrid returned a contacts export file URL that is not HTTPS")
+    if not urls and contact_count != 0:
+        raise SendGridExportUnusableError("SendGrid marked the contacts export ready without download URLs.")
+    # A resumed sync counts rows across the files, so it must read them in the same order.
+    return SendGridExportFiles(urls=sorted(urls, key=lambda url: urlsplit(url).path), contact_count=contact_count)
+
+
+def _abort_download(download: Response, tripped: threading.Event) -> None:
+    # The read timeout applies to each socket read, so a host that keeps sending a few bytes never
+    # trips it. Shutting the socket down ends the read that is in progress.
+    tripped.set()
+    connection = getattr(download.raw, "_connection", None) or getattr(download.raw, "connection", None)
+    sock = getattr(connection, "sock", None)
+    if sock is not None:
+        with contextlib.suppress(OSError):
+            sock.shutdown(socket.SHUT_RDWR)
+    with contextlib.suppress(Exception):
+        download.close()
+
+
+def _download_export_file(url: str, file: IO[bytes], safe_point: Callable[[], None]) -> None:
+    tripped = threading.Event()
+    # The file sits on a pre-signed storage URL, so the download must not carry the API key, and its
+    # URL stays out of the request logs in every serialized form.
+    with make_tracked_session(redact_values=(url,), capture=False) as session, redact_request_urls():
+        try:
+            with session.get(url, stream=True, timeout=EXPORT_DOWNLOAD_TIMEOUT_SECONDS) as download:
+                if download.status_code in _EXPIRED_FILE_STATUSES:
+                    raise SendGridExportUnusableError(
+                        f"The SendGrid contacts export file has expired (HTTP {download.status_code})."
+                    )
+                download.raise_for_status()
+                watchdog = threading.Timer(EXPORT_DOWNLOAD_BUDGET_SECONDS, _abort_download, (download, tripped))
+                watchdog.daemon = True
+                watchdog.start()
+                try:
+                    for chunk in download.iter_content(chunk_size=EXPORT_DOWNLOAD_CHUNK_BYTES):
+                        file.write(chunk)
+                        safe_point()
+                finally:
+                    watchdog.cancel()
+        except RequestException as error:
+            if tripped.is_set():
+                raise SendGridExportError("The SendGrid contacts export download took longer than 30 minutes") from None
+            # The exception text holds the signed URL, so it must not reach logs or job errors.
+            status = error.response.status_code if error.response is not None else None
+            reason = f"HTTP {status}" if status is not None else type(error).__name__
+            raise SendGridExportError(f"The SendGrid contacts export download failed ({reason})") from None
+        if tripped.is_set():
+            raise SendGridExportError("The SendGrid contacts export download took longer than 30 minutes")
+
+
+def _column_names(header: list[str]) -> list[str]:
+    columns: list[str] = []
+    seen: dict[str, int] = {}
+    for name in (normalize_column_name(cell) for cell in header):
+        seen[name] = seen.get(name, 0) + 1
+        columns.append(name if seen[name] == 1 else f"{name}_{seen[name]}")
+    return columns
+
+
+def _iter_export_file(url: str, header: list[str], safe_point: Callable[[], None]) -> Iterator[dict[str, Any]]:
+    """Yield the contacts of one export file. `header` holds the header of the first file, because
+    SendGrid does not say whether each file of a split export repeats it."""
+    with tempfile.TemporaryFile() as file:
+        _download_export_file(url, file, safe_point)
+        file.seek(0)
+        compressed = file.read(2) == _GZIP_MAGIC
+        file.seek(0)
+        binary = cast(IO[bytes], gzip.GzipFile(fileobj=file)) if compressed else file
+        try:
+            reader = csv.reader(io.TextIOWrapper(binary, encoding="utf-8-sig", newline=""), strict=True)
+            first = [cell.strip() for cell in next(reader, [])]
+            if not first:
+                return
+            if not header:
+                header[:] = first
+            columns = _column_names(header)
+            if "contact_id" not in columns:
+                raise SendGridExportError("The SendGrid contacts export has no CONTACT_ID column")
+            for row in reader if first == header else itertools.chain([first], reader):
+                if not row:
+                    continue
+                if len(row) != len(columns):
+                    raise SendGridExportError(
+                        f"A SendGrid contacts export row has {len(row)} values, but the header has {len(columns)}"
+                    )
+                yield _contact_row(dict(zip(columns, row)))
+        except (csv.Error, EOFError, gzip.BadGzipFile, UnicodeDecodeError) as error:
+            raise SendGridExportError(f"The SendGrid contacts export file cannot be read: {error}") from None
+
+
+def _contact_row(row: dict[str, Any]) -> dict[str, Any]:
+    if not row.get("contact_id"):
+        raise SendGridExportError("The SendGrid contacts export has a row without a contact_id")
+    return {key: None if value == "" else value for key, value in row.items()}
+
+
+def _export_batches(
+    client: SendGridContactsExportClient,
+    manager: ResumableSourceManager[SendGridResumeConfig],
+    export_id: Optional[str],
+    rows_done: int,
+) -> Iterator[tuple[SendGridResumeConfig, list[dict[str, Any]]]]:
+    if export_id is None:
+        export_id = client.create_export()
+        rows_done = 0
+        # Nothing is yielded yet, so the commit covers no unwritten rows, and a retry reuses the job.
+        with manager.committing():
+            manager.save_state(SendGridResumeConfig(export_id=export_id))
+    elif not _EXPORT_ID_PATTERN.fullmatch(export_id):
+        raise ValueError(f"SendGrid resume state contains an unexpected export ID: {export_id!r}")
+    export = client.wait_for_export(export_id, manager.safe_point)
+
+    index = 0
+    header: list[str] = []
+    batch: list[dict[str, Any]] = []
+    for url in export.urls:
+        for row in _iter_export_file(url, header, manager.safe_point):
+            index += 1
+            if index <= rows_done:
+                continue
+            batch.append(row)
+            if len(batch) >= CONTACTS_EXPORT_BATCH_SIZE:
+                yield SendGridResumeConfig(export_id=export_id, export_rows_done=index), batch
+                batch = []
+    if batch:
+        yield SendGridResumeConfig(export_id=export_id, export_rows_done=index), batch
+    if export.contact_count is not None and index != export.contact_count:
+        raise SendGridExportUnusableError(
+            f"The SendGrid contacts export holds {index} contacts, but SendGrid counts {export.contact_count}."
+        )
+
+
+def _contacts_export_rows(
+    api_key: str, manager: ResumableSourceManager[SendGridResumeConfig]
+) -> Iterator[list[dict[str, Any]]]:
+    resume = manager.load_state() if manager.can_resume() else None
+    export_id = resume.export_id if resume is not None else None
+    rows_done = resume.export_rows_done if resume is not None and export_id is not None else 0
+
+    with SendGridContactsExportClient(api_key) as client:
+        try:
+            # The last batch waits for the count check, so a short export never completes a sync.
+            held: Optional[tuple[SendGridResumeConfig, list[dict[str, Any]]]] = None
+            for item in _export_batches(client, manager, export_id, rows_done):
+                if held is not None:
+                    manager.save_state(held[0])
+                    yield held[1]
+                held = item
+            if held is not None:
+                manager.save_state(held[0])
+                yield held[1]
+        except SendGridExportUnusableError as error:
+            # A resumed attempt appends to the table, so the rows of a new export would sit next to the
+            # rows already loaded from this one. Dropping the saved state makes the next attempt replace
+            # the table and start a new export.
+            manager.clear_state()
+            raise SendGridExportError(f"{error} The next attempt starts a new export.") from error
+
+
 def _source_response(endpoint: str, config: SendGridEndpointConfig, resource: Any) -> SourceResponse:
     return SourceResponse(
         name=endpoint,
@@ -498,6 +773,9 @@ def sendgrid_source(
     incremental_field: Optional[str] = None,
 ) -> SourceResponse:
     config = SENDGRID_ENDPOINTS[endpoint]
+
+    if config.pagination == "export":
+        return _source_response(endpoint, config, _contacts_export_rows(api_key, resumable_source_manager))
 
     if config.fanout is not None:
         return _source_response(

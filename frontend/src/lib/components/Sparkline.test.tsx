@@ -53,6 +53,14 @@ describe('Sparkline', () => {
         expect(tooltip.rows()).toEqual(['volume'])
     })
 
+    it('lets a width in className replace the default width', () => {
+        const days = Array.from({ length: 30 }, (_, i) => i % 7)
+        renderSparkline({ data: days, className: 'h-6 w-20' })
+        const wrapper = document.querySelector('.h-6')!
+        expect(wrapper).toHaveClass('w-20')
+        expect(wrapper).not.toHaveClass('w-64')
+    })
+
     it('shows a skeleton instead of a chart while loading', () => {
         renderSparkline({ data: DATA, labels: LABELS, loading: true })
         expect(document.querySelector('canvas')).toBeNull()

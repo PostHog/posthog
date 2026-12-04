@@ -23,15 +23,15 @@
 
     /* Without an outline the tile is hard to find while editing, so it shows one on hover. */
     .TileGrid--editable .TileGrid__tile:hover > &,
-    .TileGrid--editable .TileGrid__tile:hover > .TileContextMenu__trigger > & {
+    .TileGrid--editable .TileGrid__tile:hover > .ActionContextMenu__trigger > & {
         box-shadow: 0 0 0 1px var(--color-border-primary);
     }
 }
 
 .dash-ContentTile__float-toolbar {
     position: absolute;
-    top: 4px;
-    right: 4px;
+    top: 0.75rem;
+    right: 0.75rem;
     z-index: 1;
 }
 
@@ -86,6 +86,17 @@
 }
 
 /* A long description would take the chart's room, so it stops at two lines. Its `title` holds the rest. */
+.dash-ContentTile__footer {
+    display: flex;
+    flex-shrink: 0;
+    gap: 0.5rem;
+    align-items: center;
+    min-width: 0;
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+    color: var(--color-text-secondary);
+}
+
 .dash-ContentTile__description {
     display: -webkit-box;
 
@@ -101,4 +112,60 @@
     .dash-ContentTile--interactive-only {
         visibility: hidden;
     }
+}
+
+.dash-ContentTile__title {
+    display: flex;
+    gap: 0.25rem;
+    align-items: center;
+    min-width: 0;
+}
+
+.dash-ContentTile__title-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dash-ContentTile__body {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.dash-ContentTile__warning-icon {
+    display: inline-flex;
+    flex-shrink: 0;
+    color: var(--danger);
+}
+
+.dash-ContentTile__warning {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    width: 20rem;
+    max-height: min(24rem, var(--available-height));
+    padding: 0.75rem;
+    overflow-y: auto;
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+}
+
+.dash-ContentTile__warning-title {
+    font-weight: 500;
+}
+
+.dash-ContentTile__warning-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+    padding: 0;
+    margin: 0;
+    list-style: none;
+}
+
+.dash-ContentTile__warning-detail {
+    color: var(--muted-foreground);
 }

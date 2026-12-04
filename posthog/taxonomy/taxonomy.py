@@ -319,7 +319,7 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
         },
         "Application opened": {
             "label": "Application opened",
-            "description": "When a user opens the mobile app either for the first time or from the foreground.",
+            "description": "When a user opens the mobile app, either at launch or on a return from the background. `from_background` is `true` for a return from the background.",
         },
         "Application backgrounded": {
             "label": "Application backgrounded",
@@ -335,7 +335,7 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
         },
         "Application became active": {
             "label": "Application became active",
-            "description": "When a user puts the mobile app in the foreground.",
+            "description": "When a user brings the mobile app back to the foreground. Sent by posthog-react-native before 5.0; 5.0 and the native SDKs send `Application Opened` with `from_background: true` instead.",
         },
         "Deep link opened": {
             "label": "Deep link opened",
@@ -2083,7 +2083,7 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
         },
         "from_background": {
             "label": "From background",
-            "description": "Whether the app was opened for the first time or from the background.",
+            "description": "Whether `Application Opened` was a return from the background (`true`) or a launch (`false`).",
             "examples": ["true", "false"],
         },
         "url": {
@@ -2662,6 +2662,11 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
             "label": "AI Evaluation Provider (LLM)",
             "description": "The LLM provider used as the judge (e.g., openai, anthropic, gemini).",
             "examples": ["openai", "anthropic", "gemini"],
+        },
+        "$ai_evaluation_judge_method": {
+            "label": "AI evaluation judge method",
+            "description": "How the judge ran: decision for a decision model, llm for a chat completion. Set on completed judge calls.",
+            "examples": ["decision", "llm"],
         },
         "$ai_evaluation_allows_na": {
             "label": "AI Evaluation Allows N/A (LLM)",

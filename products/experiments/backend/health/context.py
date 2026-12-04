@@ -53,7 +53,7 @@ from products.experiments.backend.hogql_queries.exposure_query_logic import (
     get_exposure_event_and_property,
     normalize_to_exposure_criteria,
 )
-from products.experiments.backend.logic.result_stats import MetricResultStats
+from products.experiments.backend.logic.result_stats import MetricResultStats, StatsMethod
 from products.experiments.backend.metric_calculation.results import SignificanceHistory
 from products.experiments.backend.metric_resolution import MetricRole, saved_metric_link_role, saved_metric_links
 from products.experiments.backend.metric_utils import get_default_metric_title
@@ -311,6 +311,26 @@ class ExperimentOnFlag:
 
 
 @frozen
+class PreExposureVariant:
+    """One variant's primary metric in the CUPED lookback before each user's first exposure, from the stored result."""
+
+    key: str
+    number_of_samples: int
+    sum: float
+    sum_squares: float
+    # Percentage points that CUPED's adjustment adds to the variant's difference from the control, as the results page
+    # shows it. None for the control, and when the adjustment can't be computed.
+    cuped_shift: float | None = None
+
+
+@frozen
+class PreExposure:
+    lookback_days: int
+    baseline: PreExposureVariant
+    variants: tuple[PreExposureVariant, ...]
+
+
+@frozen
 class PrimaryMetric:
     """The experiment's first primary metric, which its running-time estimate sizes, with its stored result."""
 
@@ -328,6 +348,13 @@ class PrimaryMetric:
     exposures: int | None = None
     # Since when the stored results show each variant that `result` shows as significant. None without a stored result.
     significance: SignificanceHistory | None = None
+    # Whether the analysis uses the Frequentist method with sequential testing, from the experiment or the project
+    # default. Its significance stays valid however often someone looks, so a result can be acted on before the
+    # planned sample.
+    sequential_testing: bool = False
+    result_from_earlier_settings: bool = False
+    # None when the stored result has no CUPED covariate.
+    pre_exposure: PreExposure | None = None
 
     @property
     def data_until(self) -> datetime | None:
@@ -343,6 +370,25 @@ class PrimaryMetric:
         if self.target.current_sample_size is not None:
             return self.target.current_sample_size
         return self.result.number_of_samples
+
+
+@frozen
+class SecondaryMetric:
+    name: str
+    # The current stored result, as for `PrimaryMetric.result`. None when no completed result is stored for the metric,
+    # which also happens for a while during a recalculation.
+    result: MetricResultStats | None
+    result_from_earlier_settings: bool = False
+
+
+@frozen
+class SecondaryMetrics:
+    """The secondary metrics that the experiment calculates, in the order of the results page, and the level at which
+    their results are significant."""
+
+    metrics: tuple[SecondaryMetric, ...]
+    method: StatsMethod
+    confidence_level: float
 
 
 @frozen
@@ -511,6 +557,9 @@ class ZeroMetric:
     has_filters: bool
     # Of `events`, those that the project last received before launch, by the time of the last one.
     stopped_events: Mapping[str, datetime]
+    # Of `events`, those that the project first received after the end of the calculation's data, which the zero
+    # therefore can't count.
+    events_after_data: tuple[str, ...]
 
 
 @frozen
@@ -752,6 +801,9 @@ class HealthContext:
     # None when not loaded, unknown, or the experiment calculates no primary metric. Only the health endpoints load it,
     # and only for a launched experiment.
     primary_metric: PrimaryMetric | None
+    # None when not loaded or unknown. Only the health endpoints load it, and only for a running experiment that isn't
+    # archived.
+    secondary_metrics: SecondaryMetrics | None
     only_count_matured_users: bool
     # In the order of the results page. None when not loaded or when a metric doesn't parse. Only the health endpoints
     # load it, and only for a launched experiment that hasn't ended, isn't archived and has `only_count_matured_users`
@@ -767,6 +819,8 @@ class HealthContext:
     # None when not loaded or unknown. Only the health endpoints load it, and only when no metric of the latest
     # calculation completed and a failed query read the events.
     exposure_filters_without_column: tuple[ExposureFilterWithoutColumn, ...] | None
+    # The kill switch `SECONDARY_SIGNIFICANCE_DISABLED_FLAG` is on, so the secondary metrics aren't loaded.
+    secondary_significance_disabled: bool = False
 
 
 def parse_flag_state(
@@ -1065,7 +1119,7 @@ def _limit_end(score: float | None) -> datetime | None:
 def _other_experiments_on_flag(experiment: Experiment) -> tuple[ExperimentOnFlag, ...]:
     others = (
         live_experiments_for_flag(experiment.feature_flag_id)
-        .filter(team_id=experiment.team_id)
+        .for_team(experiment.team_id)
         .exclude(id=experiment.id)
         .values_list("start_date", "end_date", "archived", named=True)
     )
@@ -1411,6 +1465,7 @@ def load_health_context(
         condition_set_traffic=None,
         pause_history=None,
         primary_metric=None,
+        secondary_metrics=None,
         only_count_matured_users=experiment.only_count_matured_users,
         primary_metric_windows=None,
         excluded_variant_keys=frozenset(experiment.excluded_variants or []),

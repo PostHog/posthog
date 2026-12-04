@@ -16,10 +16,11 @@ export interface TodayRailTileProps extends Omit<React.HTMLAttributes<HTMLElemen
     onClick?: (event: React.MouseEvent<HTMLElement>) => void
     dataAttr: string
     severity?: TodayRailSeverity
+    iconOnly?: boolean
 }
 
 export const TodayRailTile = forwardRef<HTMLElement, TodayRailTileProps>(function TodayRailTile(
-    { label, icon, active, to, onClick, dataAttr, severity = 'none', ...props },
+    { label, icon, active, to, onClick, dataAttr, severity = 'none', iconOnly = false, ...props },
     ref
 ): JSX.Element {
     const indicator = SEVERITY_INDICATOR[severity]
@@ -50,8 +51,8 @@ export const TodayRailTile = forwardRef<HTMLElement, TodayRailTileProps>(functio
             <span
                 data-today-rail-active={active || undefined}
                 className={cn(
-                    'relative flex size-10 items-center justify-center rounded-md [&_svg]:size-5',
-                    TODAY_RAIL_SHORT_ICON_CLASS,
+                    'relative flex items-center justify-center rounded-md',
+                    iconOnly ? 'size-8 [&_svg]:size-4' : cn('size-10 [&_svg]:size-5', TODAY_RAIL_SHORT_ICON_CLASS),
                     'group-focus-visible:ring-2 group-focus-visible:ring-[var(--ring)]',
                     active ? 'bg-[var(--fill-selected)]' : 'group-hover:bg-[var(--fill-hover)]'
                 )}
@@ -67,7 +68,7 @@ export const TodayRailTile = forwardRef<HTMLElement, TodayRailTileProps>(functio
                     />
                 )}
             </span>
-            <span className="max-w-full truncate px-0.5 text-[10px] leading-3 font-medium">{label}</span>
+            {!iconOnly && <span className="max-w-full truncate px-0.5 text-[10px] leading-3 font-medium">{label}</span>}
         </LinkPrimitive>
     )
 })

@@ -57,6 +57,9 @@ const ERROR_FILTER_ALLOW_LIST = [
     'loadOfflineHistoryPrimaryPage',
     'loadOfflineHistoryComparisonPage',
     'loadPreflight', // Gracefully handled if it fails
+    'loadWarehouseOverviewHealthIssues', // The warehouse overview renders its own retry state
+    'loadWarehouseOverviewRecentRuns', // The warehouse overview renders its own retry state
+    'loadWarehouseOverviewJobStats', // The warehouse overview renders its own retry state
     'loadUser', // App won't load (unless loading from shared dashboards)
     'loadFunnels', // Special error handling on insights
     'authenticate', // Special error handling on login
@@ -139,6 +142,20 @@ const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
     fetchMatchingCounts: 'products.tracing.frontend.tracingDataLogic', // The matching-count label is hidden when the count fails
     loadPreview: 'products.metrics.frontend.components.metricVariableEditorLogic', // The variable editor shows the error under the preview
     loadSiteSnapshot: 'products.surveys.draftReview.surveySiteSnapshotLogic', // The preview falls back to its generic frame
+    // The warehouse console pages render each failure inline with a retry, and the running list and workload poll every 10 to 15 seconds
+    loadRunning: 'products.data_warehouse.frontend.scenes.WarehouseQueriesScene.warehouseQueriesLogic',
+    loadHistory: 'products.data_warehouse.frontend.scenes.WarehouseQueriesScene.warehouseQueriesLogic',
+    loadMoreHistory: 'products.data_warehouse.frontend.scenes.WarehouseQueriesScene.warehouseQueriesLogic',
+    loadOverviewUsage: 'products.data_warehouse.frontend.scenes.WarehouseOverviewScene.warehouseConsoleOverviewLogic',
+    loadWorkload: 'products.data_warehouse.frontend.scenes.WarehouseOverviewScene.warehouseConsoleOverviewLogic',
+    loadUsage: 'products.data_warehouse.frontend.scenes.WarehouseUsageScene.warehouseUsageLogic',
+    loadSettings: 'products.data_warehouse.frontend.scenes.WarehouseUsageScene.warehouseUsageLogic',
+    loadStorage: 'products.data_warehouse.frontend.scenes.WarehouseStorageScene.warehouseStorageLogic',
+    loadLogins: 'products.data_warehouse.frontend.scenes.WarehouseAccessScene.warehouseLoginsLogic',
+    // The console Performance tab and the warehouse data pages show each failure inline with a retry, and both poll
+    loadMonitoringSeries: 'scenes.data-warehouse.scene.managedWarehouseTrinoMonitoringLogic',
+    loadMonitoringSnapshot: 'scenes.data-warehouse.scene.managedWarehouseTrinoMonitoringLogic',
+    loadManagedWarehouseDataStatus: 'scenes.data-warehouse.scene.managedWarehouseDataStatusLogic',
     // The prompts view shows its own error
     loadAeoPrompts: 'products.webAnalytics.contentAutopilot.contentAutopilotPromptsLogic',
     // The AI visibility filter bar shows a retry in place of the topic filter
@@ -148,6 +165,9 @@ const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
     loadAeoPromptStats: 'products.webAnalytics.contentAutopilot.contentAutopilotPromptDetailLogic',
     loadAeoPromptLatestChecks: 'products.webAnalytics.contentAutopilot.contentAutopilotPromptDetailLogic',
     loadAeoPromptChecks: 'products.webAnalytics.contentAutopilot.contentAutopilotPromptDetailLogic',
+    // The brand page shows its own not-found and error states, and leaves out the picker when the brands don't load
+    loadDetail: 'products.webAnalytics.contentAutopilot.contentAutopilotBrandDetailLogic',
+    loadPickerBrands: 'products.webAnalytics.contentAutopilot.contentAutopilotBrandDetailLogic',
     // llmProviderKeysLogic toasts each of these failures itself, or shows a rejected field under its input
     loadProviderKeys: 'products.ai_observability.settings.llmProviderKeysLogic',
     loadEvaluationConfig: 'products.ai_observability.settings.llmProviderKeysLogic',
@@ -163,36 +183,57 @@ const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
     // The trace view's Summary mode shows the error
     loadSummary: 'products.ai_observability.frontend.redesign.trace.traceSummaryLogic',
     requestSummary: 'products.ai_observability.frontend.redesign.trace.traceSummaryLogic',
-    loadDistributedTraceId: 'products.ai_observability.frontend.redesign.trace.traceDistributedTraceLogic', // The trace header shows no link when the read fails
+    loadDistributedTraces: 'products.ai_observability.frontend.redesign.trace.traceDistributedTraceLogic', // The trace view shows no distributed trace links when the read fails
     loadTracePullRequest: 'products.ai_observability.frontend.redesign.trace.traceGitPullRequestLogic', // The trace view's git chip stays plain when the read fails
     loadTracesPage: 'products.ai_observability.frontend.redesign.traces.tracesListLogic', // The traces list shows the error, or toasts its own when rows stay on screen
     loadMetrics: 'products.ai_observability.frontend.redesign.home.homeLogic', // Home shows the error, or the range banner
     loadDashboardId: 'products.ai_observability.frontend.redesign.home.homeLogic', // Home hides the dashboard link
+    loadExpensivePeoplePage: 'products.ai_observability.frontend.redesign.home.homeLogic', // Home's most expensive users section shows the error with a retry
+    loadToReview: 'products.ai_observability.frontend.redesign.home.homeToReviewLogic', // Home's To review section shows the error with a retry, or its no access message
+    loadEvalsToInspect: 'products.ai_observability.frontend.redesign.home.homeEvalsLogic', // Home's Evals to inspect section shows the error with a retry, or its no access message
+    loadLatestClusterRun: 'products.ai_observability.frontend.redesign.home.homeTopicsLogic', // Home's Top topics section shows the error with a retry, or its no access message
     loadSessionsPage: 'products.ai_observability.frontend.redesign.sessions.sessionsListLogic', // The sessions list shows the error, or toasts its own when rows stay on screen
     loadErrorsPage: 'products.ai_observability.frontend.redesign.errors.errorsListLogic', // The errors list shows the error or the range banner, or toasts its own when rows stay on screen
     loadErrorNewCount: 'products.ai_observability.frontend.redesign.errors.errorNewCountLogic', // The New chip shows a failure mark
-    loadErrorDetail: 'products.ai_observability.frontend.redesign.errors.errorDrawerLogic', // The error drawer shows the failure with a retry
+    loadEntityDetail: 'products.ai_observability.frontend.redesign.diagnostics.diagnosticsDrawerLogic', // The error and tool drawers show the failure with a retry, or the range too long message
     loadErrorRecentTraces: 'products.ai_observability.frontend.redesign.errors.errorDrawerLogic', // The error drawer shows the failure with a retry
     loadToolsPage: 'products.ai_observability.frontend.redesign.tools.toolsListLogic', // The tools list shows the error or the range banner, or toasts its own when rows stay on screen
-    loadToolDetail: 'products.ai_observability.frontend.redesign.tools.toolDrawerLogic', // The tool drawer shows the failure with a retry
     loadToolRecentFailures: 'products.ai_observability.frontend.redesign.tools.toolDrawerLogic', // The tool drawer shows the failure with a retry
     loadToolRecentCalls: 'products.ai_observability.frontend.redesign.tools.toolDrawerLogic', // The tool drawer shows the failure with a retry
+    loadPeoplePage: 'products.ai_observability.frontend.redesign.people.peopleListLogic', // The people list shows the error, or toasts its own when rows stay on screen
+    loadPeopleNewCount: 'products.ai_observability.frontend.redesign.people.peopleNewCountLogic', // The New chip shows a failure mark
+    loadPersonDetail: 'products.ai_observability.frontend.redesign.people.personDrawerLogic', // The person drawer shows the failure with a retry
+    loadPersonRecentTraces: 'products.ai_observability.frontend.redesign.people.personDrawerLogic', // The person drawer shows the failure with a retry
+    loadPersonRecentSessions: 'products.ai_observability.frontend.redesign.people.personDrawerLogic', // The person drawer shows the failure with a retry
     loadConversationPage: 'products.ai_observability.frontend.redesign.sessions.sessionConversationLogic', // The conversation shows the error in place, with a retry
     loadTraceStepItem: 'scenes.ai-observability.saveToDatasetButtonLogic', // The add to dataset dropdown shows the error with a retry
     // Setup mode polls these every few seconds and shows its own retry text, so a toast per poll would stack up
     loadRecentCalls: 'products.mcp_analytics.frontend.setupMode.mcpSetupModeLogic',
     loadServerTools: 'products.mcp_analytics.frontend.setupMode.mcpSetupModeLogic',
+    // The CI cost tile shows its own retry, and a pull request the source lacks already fails the whole page
+    loadPrCost: 'products.engineering_analytics.frontend.scenes.pullRequestDetailLogic',
     // The submission page shows its own retry, and the floating request card stays hidden when the read fails
     loadSubmission: 'products.agent_transcripts.frontend.agentTranscriptSubmissionLogic',
     // The logic toasts every failure itself, including network errors that have no HTTP status
     setIssueSummariesEnabled:
         'products.error_tracking.scenes.ErrorTrackingConfigurationScene.ai_features.aiFeaturesSettingsLogic',
+    loadAutoResolveSettings:
+        'products.error_tracking.scenes.ErrorTrackingConfigurationScene.auto_resolve.autoResolveSettingsLogic',
 }
 
 // A keyed logic's path ends with its key, so match the owner path as a prefix.
-function isOwnedByLogic(owners: Record<string, string>, actionKey: string, logicPath: string): boolean {
-    const ownerPath = owners[actionKey]
-    return !!ownerPath && (logicPath === ownerPath || logicPath.startsWith(`${ownerPath}.`))
+function isOwnedByLogic(
+    owners: Record<string, string | readonly string[]>,
+    actionKey: string,
+    logicPath: string
+): boolean {
+    const ownerPaths = owners[actionKey]
+    if (!ownerPaths) {
+        return false
+    }
+    return (typeof ownerPaths === 'string' ? [ownerPaths] : ownerPaths).some(
+        (ownerPath) => logicPath === ownerPath || logicPath.startsWith(`${ownerPath}.`)
+    )
 }
 
 function isErrorSelfHandledByLogic(actionKey: string, logicPath: string): boolean {
@@ -234,10 +275,10 @@ const NOT_FOUND_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string> = {
     loadWorkflow: 'products.workflows.frontend.Workflows.workflowLogic',
     loadBroadcast: 'products.workflows.frontend.Broadcasts.broadcastWizardLogic',
     loadMetric: 'products.data_catalog.frontend.dataCatalogMetricSceneLogic',
-    // The error drawer says the error has no occurrences in the selected range
-    loadErrorDetail: 'products.ai_observability.frontend.redesign.errors.errorDrawerLogic',
-    // The tool drawer says the tool has no calls in the selected range
-    loadToolDetail: 'products.ai_observability.frontend.redesign.tools.toolDrawerLogic',
+    // The error and tool drawers say the error has no occurrences, or the tool no calls, in the selected range
+    loadEntityDetail: 'products.ai_observability.frontend.redesign.diagnostics.diagnosticsDrawerLogic',
+    // The AI visibility brand page says the brand isn't in the catalog
+    loadDetail: 'products.webAnalytics.contentAutopilot.contentAutopilotBrandDetailLogic',
 }
 
 function isNotFoundSelfHandled(error: any, actionKey: string, logicPath: string): boolean {
@@ -270,7 +311,7 @@ Actions whose owning logic shows the server message of a validation 400, in a to
 400 is a response to user input, such as a malformed CSV, so it is not reported as an exception.
 Every other failure on these actions goes through the generic handling below.
 */
-const VALIDATION_ERROR_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string> = {
+const VALIDATION_ERROR_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string | readonly string[]> = {
     updateTable: 'products.dataWarehouse.selfManagedSourceLogic',
     setEnabled: 'scenes.subscriptions.subscriptionSceneLogic', // Toasts the refusal, or offers to take ownership
     // Shows the rejected field under its input, or toasts the rejection
@@ -282,6 +323,11 @@ const VALIDATION_ERROR_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string> = {
     loadSamples: 'products.ai_observability.frontend.evaluations.evaluationPreviewLogic',
     testRows: 'products.ai_observability.frontend.evaluations.evaluationPreviewLogic',
     runValidate: 'products.autoresearch.autoresearchNewLogic', // Shows why the server refused the model definition
+    // Toasts why the source rejected the request, such as a database the user must make reachable
+    loadSchemaIncrementalFields: [
+        'products.dataWarehouse.schemaSceneLogic',
+        'products.dataWarehouse.syncMethodModalLogic',
+    ],
 }
 
 /*

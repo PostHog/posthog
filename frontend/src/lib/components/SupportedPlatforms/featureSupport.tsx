@@ -142,6 +142,18 @@ export const FEATURE_SUPPORT: Record<Feature, PlatformSupportConfig> = {
     },
     sessionReplayMasking: {
         web: { version: '1.227.0' },
+        android: { version: '4.2.0' },
+        ios: { version: '4.2.0' },
+        flutter: { version: '6.3.0' },
+        reactNative: {
+            version: '4.88.4',
+            note: (
+                <>
+                    Requires <code>@posthog/react-native-plugin</code> 3.0.0 or later
+                </>
+            ),
+        },
+        kmp: { version: '1.2.0' },
     },
     autocapture: {
         web: { version: '1.0.0' },
