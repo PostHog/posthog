@@ -591,6 +591,9 @@ def workflow_body(action_id: str, subject: str) -> dict[str, Any]:
 
 
 def django_shell(code: str) -> str:
+    shared = shared_databases({**os.environ, **SANDBOX_ENV})
+    if shared:
+        raise ControlError(f"{'; '.join(shared)}. Run this command with the settings the run was launched with.")
     result = subprocess.run(
         ["python", "manage.py", "shell", "-c", code],
         cwd=REPO_ROOT,
@@ -885,11 +888,17 @@ def standin_mode(mode: str, token: str) -> tuple[int, Any]:
 
 
 def revoke_api_keys(state: dict[str, Any], own: bool) -> None:
+    user = f"User.objects.filter(id={int(state['user_id'])}, email={state['user_email']!r})"
     keys = f"PersonalAPIKey.objects.filter(user_id={int(state['user_id'])}, user__email={state['user_email']!r})"
     counts = django_shell(
-        f"from posthog.models import PersonalAPIKey; print({keys}.delete()[0], {keys}.count())"
+        f"from posthog.models import PersonalAPIKey, User; print({user}.count(), {keys}.delete()[0], {keys}.count())"
     ).splitlines()[-1]
-    revoked, left = counts.split()
+    users, revoked, left = counts.split()
+    if users != "1":
+        raise ControlError(
+            f"the seeded user {state['user_email']} is not in the database `manage.py` reached, so the env "
+            "differs from the launch's"
+        )
     print(f"API keys of the seeded user revoked: {revoked}, left: {left}")
     if left != "0":
         raise ControlError(f"{left} API keys of the seeded user are still in the database")
