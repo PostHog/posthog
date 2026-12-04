@@ -1,7 +1,7 @@
 import { useValues } from 'kea'
 import { type CSSProperties, useRef } from 'react'
 
-import { IconCopy, IconEllipsis, IconExternal, IconTrash } from '@posthog/icons'
+import { IconCopy, IconExternal, IconTrash } from '@posthog/icons'
 import {
     Badge,
     Button,
@@ -10,10 +10,6 @@ import {
     CardContent,
     CardHeader,
     CardTitle,
-    DropdownMenu,
-    DropdownMenuContent,
-    DropdownMenuItem,
-    DropdownMenuTrigger,
     Select,
     SelectContent,
     SelectItem,
@@ -174,34 +170,20 @@ export function QuillTicketSidebar({ ticketId, sendDisabledReason, className }: 
                                 {sidebar.ticketUpdating ? <Spinner className="size-3 text-muted-foreground" /> : null}
                             </CardTitle>
                             <CardAction>
-                                <DropdownMenu>
-                                    <DropdownMenuTrigger
-                                        render={
-                                            <Button
-                                                size="icon-sm"
-                                                aria-label="More ticket actions"
-                                                tooltip="More ticket actions"
-                                                data-attr="ticket-more-menu"
-                                            />
-                                        }
-                                    >
-                                        <IconEllipsis />
-                                    </DropdownMenuTrigger>
-                                    <DropdownMenuContent align="end">
-                                        <DropdownMenuItem
-                                            variant="destructive"
-                                            disabledReason={
-                                                sidebar.deleteDisabledReason ??
-                                                (sidebar.ticketDeleting ? 'Deleting ticket…' : undefined)
-                                            }
-                                            onClick={() => sidebar.deleteTicket()}
-                                            data-attr="ticket-delete"
-                                        >
-                                            <IconTrash />
-                                            Delete ticket
-                                        </DropdownMenuItem>
-                                    </DropdownMenuContent>
-                                </DropdownMenu>
+                                <Button
+                                    size="icon-sm"
+                                    variant="destructive"
+                                    aria-label="Delete ticket"
+                                    tooltip="Delete ticket"
+                                    disabledReason={
+                                        sidebar.deleteDisabledReason ??
+                                        (sidebar.ticketDeleting ? 'Deleting ticket…' : undefined)
+                                    }
+                                    onClick={() => sidebar.deleteTicket()}
+                                    data-attr="ticket-delete"
+                                >
+                                    <IconTrash />
+                                </Button>
                             </CardAction>
                         </CardHeader>
                         <CardContent>
