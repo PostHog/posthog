@@ -79,6 +79,7 @@ from products.experiments.backend.test.utils import (
 )
 from products.experiments.backend.timeseries_backfill import backfill_experiment_timeseries
 from products.feature_flags.backend.facade.api import set_flag_active, update_flag
+from products.feature_flags.backend.models.evaluation_context import EvaluationContext, FeatureFlagEvaluationContext
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.surveys.backend.models import Survey
 from products.warehouse_sources.backend.facade.models import (
@@ -3092,6 +3093,35 @@ class TestExperimentService(APIBaseTest):
         calculation_config = get_metric_calculation_config(Experiment.objects.get(pk=launched.pk), "m1")
         assert calculation_config is not None
         assert launch_fingerprint == calculation_config.calculation_key()
+
+    @parameterized.expand(
+        [
+            ("launch", lambda service, experiment, request: service.launch_experiment(experiment, request=request)),
+            (
+                "resume",
+                lambda service, experiment, request: (
+                    service.launch_experiment(experiment),
+                    service.pause_experiment(experiment),
+                    service.resume_experiment(experiment, request=request),
+                ),
+            ),
+        ]
+    )
+    def test_turning_flag_on_with_post_request_when_team_requires_evaluation_contexts(self, _name, action):
+        # Launch and resume flip the flag with the real POST request; that must not read as a flag create.
+        experiment = self._create_launchable_experiment(feature_flag_key=f"contexts-required-{_name}-flag")
+        ctx = EvaluationContext.objects.create(name="production", team=self.team)
+        FeatureFlagEvaluationContext.objects.create(feature_flag=experiment.feature_flag, evaluation_context=ctx)
+        self.team.require_evaluation_contexts = True
+        self.team.save()
+
+        with patch(
+            "products.feature_flags.backend.api.feature_flag.EvaluationTagsChecker.is_enabled", return_value=True
+        ):
+            action(self._service(), experiment, self._make_request())
+
+        experiment.feature_flag.refresh_from_db()
+        assert experiment.feature_flag.active is True
 
     def test_launch_experiment_already_running_raises(self):
         experiment = self._create_launchable_experiment(name="Already Running", feature_flag_key="already-running-flag")

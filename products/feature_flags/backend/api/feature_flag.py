@@ -4283,12 +4283,10 @@ def apply_encrypted_payload_response_form(request: Any, feature_flag_data: dict)
 class FlagLifecycleWriteRequest(ServiceRequest):
     """The request a flag lifecycle action hands to the flag facade.
 
-    The actions are POST but they perform an update, and two things in the write path branch on
-    the method. ``FeatureFlagSerializer.validate`` runs create-only validation on POST, so a team
-    with ``require_evaluation_contexts`` set would get "at least one evaluation context is
-    required to create a new feature flag" from a state flip. The approval gate's resource-id
-    extraction returns None for POST, so pending change requests for different flags collide and
-    the second one is dropped as a duplicate. Reporting the write as the PATCH it is fixes both.
+    The actions are POST but they perform an update, and the write path still branches on the
+    method in places. The approval gate's resource-id extraction returns None for POST, so pending
+    change requests for different flags collide and the second one is dropped as a duplicate.
+    Reporting the write as the PATCH it is avoids that.
 
     ``data`` stays empty whatever the caller sent. The serializer reads ``version``
     and ``original_flag`` off the request, so a body echoed back from an earlier read could
