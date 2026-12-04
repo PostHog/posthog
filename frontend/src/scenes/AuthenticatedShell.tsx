@@ -39,6 +39,9 @@ const AgentTranscriptRequest = lazyWithRetry(() =>
         ({ AgentTranscriptRequest }) => ({ default: AgentTranscriptRequest })
     )
 )
+const SupportBookingPopup = lazyWithRetry(() =>
+    import('~/layout/support/SupportBookingPopup').then(({ SupportBookingPopup }) => ({ default: SupportBookingPopup }))
+)
 const importCommand = (): Promise<typeof import('lib/components/Command/Command')> =>
     import('lib/components/Command/Command')
 const Command = lazyWithRetry(() => importCommand().then(({ Command }) => ({ default: Command })))
@@ -64,7 +67,7 @@ export default function AuthenticatedShell({ children }: { children: React.React
     useSetupHighlight()
 
     const { sceneConfig } = useValues(sceneLogic)
-    const { featureFlags } = useValues(featureFlagLogic)
+    const { featureFlags, receivedFeatureFlags } = useValues(featureFlagLogic)
     const { hasOpenedCommand } = useValues(commandLogic)
     useEffect(() => (isEmbeddedPageFrame() ? undefined : runWhenIdle(() => preloadCommand())), [])
 
@@ -111,6 +114,13 @@ export default function AuthenticatedShell({ children }: { children: React.React
                     <PostHogErrorBoundary fallback={<></>}>
                         <Suspense fallback={null}>
                             <AgentTranscriptRequest />
+                        </Suspense>
+                    </PostHogErrorBoundary>
+                )}
+                {receivedFeatureFlags && featureFlags[FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_POPUP_ENABLED] === true && (
+                    <PostHogErrorBoundary fallback={<></>}>
+                        <Suspense fallback={null}>
+                            <SupportBookingPopup />
                         </Suspense>
                     </PostHogErrorBoundary>
                 )}

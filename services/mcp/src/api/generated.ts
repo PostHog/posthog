@@ -131339,6 +131339,11 @@ export namespace Schemas {
       email_types: SupabaseEmailType[];
     }
 
+    export interface SupportBookingPopupClaim {
+      /** Whether this request claimed the organization's one popup display. */
+      claimed: boolean;
+    }
+
     /**
      * A support ticket linked to an account, sourced from the conversations product (read-only).
      */

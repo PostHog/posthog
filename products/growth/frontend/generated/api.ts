@@ -33,6 +33,7 @@ import type {
     ScoringSaveRequestApi,
     SdkHealthReportApi,
     SdkHealthReportRetrieveParams,
+    SupportBookingPopupClaimApi,
 } from './api.schemas'
 
 export const getGrowthAiEnrichmentActivateCreateUrl = () => {
@@ -299,6 +300,23 @@ export const productPushCampaignActiveRetrieve = async (
     return apiMutator<ProductPushCampaignApi | void>(getProductPushCampaignActiveRetrieveUrl(organizationId, params), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getSupportBookingPopupClaimCreateUrl = (organizationId: string) => {
+    return `/api/organizations/${organizationId}/support_booking_popup/claim/`
+}
+
+/**
+ * Claim the one-time booking popup display for an eligible organization.
+ */
+export const supportBookingPopupClaimCreate = async (
+    organizationId: string,
+    options?: RequestInit
+): Promise<SupportBookingPopupClaimApi> => {
+    return apiMutator<SupportBookingPopupClaimApi>(getSupportBookingPopupClaimCreateUrl(organizationId), {
+        ...options,
+        method: 'POST',
     })
 }
 

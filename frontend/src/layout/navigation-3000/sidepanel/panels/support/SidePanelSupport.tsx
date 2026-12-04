@@ -2,7 +2,7 @@ import { useActions, useMountedLogic, useValues } from 'kea'
 import React from 'react'
 
 import { IconExpand45, IconFeatures, IconHelmet, IconMap, IconWarning } from '@posthog/icons'
-import { LemonBanner, LemonButton, Link, Tooltip } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, Link } from '@posthog/lemon-ui'
 
 import { incidentStatusLogic } from 'lib/components/HelpMenu/incidentStatusLogic'
 import { DEFAULT_PAID_RESPONSE_TIME, getSupportPlanRows } from 'lib/components/Support/supportResponseTime'
@@ -14,7 +14,7 @@ import { preflightLogic } from 'lib/logic/preflightLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
-import { SupportBookingCard } from '~/layout/support/SupportBookingCard'
+import { LemonSupportBookingCard } from '~/layout/support/SupportBookingCard'
 import { ProductKey } from '~/queries/schema/schema-general'
 import { BillingPlan, BillingType, SidePanelTab } from '~/types'
 
@@ -275,28 +275,7 @@ export function SidePanelSupport(): JSX.Element {
                     )}
 
                     {isCloudOrDev && isBillingLoaded && (!showTickets || view === 'list') && (
-                        <SupportBookingCard
-                            className="mb-6"
-                            renderProfile={(trigger, content) => (
-                                <Tooltip title={content} openOnClick interactive>
-                                    {trigger}
-                                </Tooltip>
-                            )}
-                            renderAction={(href, onClick) => (
-                                <LemonButton
-                                    type="secondary"
-                                    fullWidth
-                                    center
-                                    to={href}
-                                    targetBlank
-                                    aria-label="Book a call (opens in a new tab)"
-                                    data-attr="onboarding-booking-link"
-                                    onClick={onClick}
-                                >
-                                    Book a call
-                                </LemonButton>
-                            )}
-                        />
+                        <LemonSupportBookingCard className="mb-6" />
                     )}
 
                     {/* Community forum */}

@@ -378,6 +378,11 @@ export interface ProductPushCampaignApi {
     readonly ends_at: string | null
 }
 
+export interface SupportBookingPopupClaimApi {
+    /** Whether this request claimed the organization's one popup display. */
+    claimed: boolean
+}
+
 /**
  * * `high` - high
  * * `medium` - medium

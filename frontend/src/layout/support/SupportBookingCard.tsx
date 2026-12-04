@@ -3,6 +3,8 @@ import { useValues } from 'kea'
 import posthog from 'posthog-js'
 import { type ReactElement, type ReactNode, useEffect, useId } from 'react'
 
+import { LemonButton, Tooltip } from '@posthog/lemon-ui'
+
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
@@ -38,24 +40,65 @@ const team = [
     },
 ]
 
+export const SUPPORT_BOOKING_TITLE = 'Talk to the PostHog team'
+
+type BookingPlacement = 'support_panel' | 'popup'
+
+export function LemonSupportBookingCard({
+    className,
+    placement = 'support_panel',
+}: {
+    className?: string
+    placement?: BookingPlacement
+}): JSX.Element {
+    return (
+        <SupportBookingCard
+            className={className}
+            placement={placement}
+            renderProfile={(trigger, content) => (
+                <Tooltip title={content} openOnClick interactive>
+                    {trigger}
+                </Tooltip>
+            )}
+            renderAction={(href, onClick) => (
+                <LemonButton
+                    type={placement === 'popup' ? 'primary' : 'secondary'}
+                    fullWidth
+                    center
+                    to={href}
+                    targetBlank
+                    aria-label="Book a call (opens in a new tab)"
+                    data-attr="onboarding-booking-link"
+                    onClick={onClick}
+                >
+                    Book a call
+                </LemonButton>
+            )}
+        />
+    )
+}
+
 export function SupportBookingCard({
     className,
+    placement = 'support_panel',
     renderAction,
     renderProfile,
 }: {
     className?: string
+    placement?: BookingPlacement
     renderAction: (href: string, onClick: () => void) => ReactNode
     renderProfile: (trigger: ReactElement, content: ReactNode) => ReactNode
 }): JSX.Element | null {
     const { featureFlags } = useValues(featureFlagLogic)
-    const visible = featureFlags[FEATURE_FLAGS.SHOW_ONBOARDING_BOOKING_LINK] === 'test'
+    const isPopup = placement === 'popup'
+    const visible = isPopup || featureFlags[FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_SUPPORT_SIDEBAR_ENABLED] === 'test'
     const profileBioId = useId()
 
     useEffect(() => {
         if (visible) {
-            posthog.capture('onboarding booking link shown', { placement: 'support_panel' })
+            posthog.capture('onboarding booking link shown', { placement })
         }
-    }, [visible])
+    }, [placement, visible])
 
     if (!visible) {
         return null
@@ -63,7 +106,11 @@ export function SupportBookingCard({
 
     return (
         <section
-            className={clsx('flex flex-col gap-3 rounded-lg border border-primary bg-surface-secondary p-3', className)}
+            className={clsx(
+                'flex flex-col gap-3',
+                !isPopup && 'rounded-lg border border-primary bg-surface-secondary p-3',
+                className
+            )}
         >
             <ul className="isolate m-0 flex list-none -space-x-2 p-0">
                 {team.map(({ name, portrait, background, bio }, index) => (
@@ -93,13 +140,13 @@ export function SupportBookingCard({
                 ))}
             </ul>
             <div>
-                <h3 className="m-0 text-sm font-semibold">Talk to the PostHog team</h3>
-                <p className="m-0 mt-1 text-xs text-secondary">
+                {!isPopup && <h3 className="m-0 text-sm font-semibold">{SUPPORT_BOOKING_TITLE}</h3>}
+                <p className={clsx('m-0 text-secondary', isPopup ? 'text-sm' : 'mt-1 text-xs')}>
                     Get advice on what to track and how to get more out of the data you already collect.
                 </p>
             </div>
             {renderAction('https://calendly.com/posthog-onboarding-team', () =>
-                posthog.capture('onboarding-book-call-clicked', { placement: 'support_panel' })
+                posthog.capture('onboarding-book-call-clicked', { placement })
             )}
         </section>
     )

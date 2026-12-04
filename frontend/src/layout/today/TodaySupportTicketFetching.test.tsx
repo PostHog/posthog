@@ -92,14 +92,18 @@ describe('support ticket fetching', () => {
         const bookingLinkLabel = 'Book a call (opens in a new tab)'
         const eventProperties = { placement: 'support_panel' }
         const capture = jest.spyOn(posthog, 'capture')
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.SHOW_ONBOARDING_BOOKING_LINK]: 'control' })
+        featureFlagLogic.actions.setFeatureFlags([], {
+            [FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_SUPPORT_SIDEBAR_ENABLED]: 'control',
+        })
         const { findByText, getByLabelText, queryByLabelText, unmount } = render(<Surface />)
         await findByText('Chat with PostHog AI')
         expect(queryByLabelText(bookingLinkLabel)).toBeNull()
         expect(capture).not.toHaveBeenCalledWith('onboarding booking link shown', eventProperties)
 
         act(() => {
-            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.SHOW_ONBOARDING_BOOKING_LINK]: 'test' })
+            featureFlagLogic.actions.setFeatureFlags([], {
+                [FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_SUPPORT_SIDEBAR_ENABLED]: 'test',
+            })
         })
         const link = getByLabelText(bookingLinkLabel)
         expect(link.getAttribute('href')).toBe('https://calendly.com/posthog-onboarding-team')
@@ -117,7 +121,9 @@ describe('support ticket fetching', () => {
         ['the Today panel', TodaySupportPanel],
         ['the classic side panel', SidePanelSupport],
     ])('shows the focused teammate’s bio in %s', async (_case, Surface) => {
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.SHOW_ONBOARDING_BOOKING_LINK]: 'test' })
+        featureFlagLogic.actions.setFeatureFlags([], {
+            [FEATURE_FLAGS.ONBOARDING_BOOKING_CALL_SUPPORT_SIDEBAR_ENABLED]: 'test',
+        })
         const { findByLabelText, findByRole, unmount } = render(<Surface />)
         await act(async () => {
             await expectLogic(preflightLogic).toFinishAllListeners()
