@@ -9,12 +9,12 @@ import { dayjs } from 'lib/dayjs'
 
 import type { DataFrame } from '../../../../query/queryTypes'
 import { PanelHostContext } from '../../../core/panelHostContext'
-import { latestValue, splitPrevious } from '../../data/frameShapes'
+import { averageValue, latestValue, splitPrevious } from '../../data/frameShapes'
 import { timeSeriesFromFrames } from '../../data/timeSeriesFrames'
 import { formatMetricValue, type MetricOptions, thresholdColor } from './metricSpec'
 import { useElementSize } from './useElementSize'
 
-/** The latest value of the first frame as a metric card, over a sparkline of the whole range when the frame has timestamps. */
+/** The latest or average value of the first frame as a metric card, over a sparkline of the whole range when the frame has timestamps. */
 export function MetricViz({ frames, options }: { frames: DataFrame[]; options: MetricOptions }): JSX.Element {
     const theme = useResolvedChartTheme()
     const { timezone } = useContext(PanelHostContext)
@@ -22,8 +22,8 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
     const { thresholds } = options
     const { current, compared, change } = splitPrevious(frames)
     const first = current.slice(0, 1)
-    const latest = latestValue(first)
-    if (latest === null) {
+    const value = (options.summary === 'average' ? averageValue : latestValue)(first)
+    if (value === null) {
         return <span className="MetricViz__empty">-</span>
     }
     const { labels, series } = timeSeriesFromFrames(first)
@@ -33,7 +33,7 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
     const trend = data.length > 1
     return (
         <Metric
-            value={latest}
+            value={value}
             data={trend ? data : undefined}
             labels={trend ? labels.filter((_, index) => Number.isFinite(series[0].data[index])) : undefined}
             formatLabel={(label) => formatTimeLabel(label, first[0]?.meta?.interval, timezone)}
