@@ -45,8 +45,11 @@ const {
     PutObjectCommand,
     HeadObjectCommand,
     CreateBucketCommand,
+    DeleteObjectCommand,
 } = require('@aws-sdk/client-s3')
+const { createHash } = require('crypto')
 const { existsSync, readFileSync, writeFileSync } = require('fs')
+const { Transform, pipeline } = require('stream')
 
 // Service configurations
 const SERVICES = {
@@ -351,6 +354,7 @@ async function createS3Client(endpoint, accessKeyId, secretAccessKey) {
         forcePathStyle: true,
         // By default the SDK checksums every upload. Over plain HTTP it reads a streamed body into
         // memory to do that, which brings back the whole-object buffering that streaming avoids.
+        // copyObject checks each copy against an MD5 it takes while streaming instead.
         requestChecksumCalculation: 'WHEN_REQUIRED',
         responseChecksumValidation: 'WHEN_REQUIRED',
     })
@@ -449,16 +453,44 @@ async function copyObject(sourceClient, destClient, bucket, key) {
 
     // Stream the body into the upload, so memory stays flat however large the object is. A
     // stream needs its length up front, and GetObject always reports it.
+    const md5 = createHash('md5')
+    const body = new Transform({
+        transform(chunk, _encoding, callback) {
+            md5.update(chunk)
+            callback(null, chunk)
+        },
+    })
+    pipeline(response.Body, body, () => {})
     const putCommand = new PutObjectCommand({
         Bucket: bucket,
         Key: key,
-        Body: response.Body,
+        Body: body,
         ContentLength: response.ContentLength,
         ContentType: response.ContentType || 'application/octet-stream',
+        ContentEncoding: response.ContentEncoding,
+        ContentDisposition: response.ContentDisposition,
+        ContentLanguage: response.ContentLanguage,
+        CacheControl: response.CacheControl,
+        Metadata: response.Metadata,
     })
-    await destClient.send(putCommand)
+    const put = await destClient.send(putCommand)
+
+    const read = md5.digest('hex')
+    const stored = plainMd5(put.ETag)
+    const source = plainMd5(response.ETag)
+    if (stored !== read || (source && source !== read)) {
+        // Remove the bad copy, so a retry with --skip-existing copies the object again.
+        await destClient.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }))
+        throw new Error(`Copy of ${key} does not match its source (read ${read}, stored ${stored}, source ${source})`)
+    }
 
     return { size: response.ContentLength }
+}
+
+// A single-part upload's ETag is the object's MD5. A multipart one is not, so it returns null.
+function plainMd5(etag) {
+    const value = (etag || '').replace(/"/g, '')
+    return /^[0-9a-f]{32}$/.test(value) ? value : null
 }
 
 async function listAllObjectsWithMetadata(client, bucket, prefix) {
