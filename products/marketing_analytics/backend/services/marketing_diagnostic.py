@@ -14,6 +14,7 @@ from typing import Any, Literal, cast
 import structlog
 from asgiref.sync import sync_to_async
 
+from posthog.dataclasses import frozen
 from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.sync import database_sync_to_async
@@ -96,7 +97,7 @@ class IntegrationDiagnostic:
     recommended_actions: list[RecommendedAction] = field(default_factory=list)
 
 
-@dataclass
+@frozen
 class MarketingDiagnosticResponse:
     integrations: list[IntegrationDiagnostic] = field(default_factory=list)
     overall_status: OverallStatus = "no_sources"

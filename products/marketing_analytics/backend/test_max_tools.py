@@ -300,13 +300,15 @@ class TestResolveLookbackDays(BaseTest):
 
 @time_machine.travel("2025-06-15", tick=False)
 class TestFormatDiagnosticForLlm(SimpleTestCase):
-    def _make_minimal_response(self, *, overall_status="healthy", summary="All good"):
+    def _make_minimal_response(
+        self, *, overall_status="healthy", summary="All good", conversion_goals=None, recommended_actions=None
+    ):
         return MarketingDiagnosticResponse(
             integrations=[],
             overall_status=overall_status,
             summary=summary,
-            conversion_goals=None,
-            recommended_actions=[],
+            conversion_goals=conversion_goals,
+            recommended_actions=recommended_actions or [],
         )
 
     def test_contains_overall_status_and_summary(self):
@@ -378,10 +380,11 @@ class TestFormatDiagnosticForLlm(SimpleTestCase):
         assert "days ago" in result
 
     def test_recommended_actions_included(self):
-        response = self._make_minimal_response()
-        response.recommended_actions = [
-            RecommendedAction(title="Fix sync", detail="Reconnect.", severity="error", target_tool=None)
-        ]
+        response = self._make_minimal_response(
+            recommended_actions=[
+                RecommendedAction(title="Fix sync", detail="Reconnect.", severity="error", target_tool=None)
+            ]
+        )
         result = _format_diagnostic_for_llm(response)
         assert "Fix sync" in result
 
@@ -392,8 +395,7 @@ class TestFormatDiagnosticForLlm(SimpleTestCase):
             attribution_mode="last_touch",
             has_misconfigured=False,
         )
-        response = self._make_minimal_response()
-        response.conversion_goals = goals_resp
+        response = self._make_minimal_response(conversion_goals=goals_resp)
         result = _format_diagnostic_for_llm(response)
         assert "Conversion goals" in result
         assert "Purchase" in result
