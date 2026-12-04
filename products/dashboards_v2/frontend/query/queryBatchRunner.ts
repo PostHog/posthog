@@ -5,7 +5,11 @@ import { PropertyOperator } from '~/types'
 import { getDashboardV2QueryBatchCreateUrl } from 'products/dashboards/frontend/generated/api'
 import type { QueryBatchRequestApi } from 'products/dashboards/frontend/generated/api.schemas'
 
-import { analyticsBreakdownFilter, analyticsPropertyFilters } from '../filters/analytics/analyticsPropertyFilters'
+import {
+    analyticsBreakdownFilter,
+    analyticsCompareFilter,
+    analyticsPropertyFilters,
+} from '../filters/analytics/analyticsPropertyFilters'
 import { appliedVariables } from '../filters/variable/variableFilterSpec'
 import { type Frame, type QueryBatchLine, readNdjson } from './queryBatchLines'
 import { QueryBatchTimer, startBoardLoad } from './queryBatchTiming'
@@ -58,7 +62,11 @@ function batchTarget(request: QueryRequest, index: number): QueryBatchRequestApi
     // Without a time, the endpoint runs a query node over its own saved range, as a v1 insight tile does.
     const target: QueryBatchRequestApi['queries'][number]['target'] =
         query.language === 'query'
-            ? { refId, language: 'query', query: JSON.stringify(withBreakdown(query.query, request.filters ?? [])) }
+            ? {
+                  refId,
+                  language: 'query',
+                  query: JSON.stringify(withDashboardFilters(query.query, request.filters ?? [])),
+              }
             : { refId, language: query.language, query: query.query }
     const properties = batchProperties(request)
     const variables = appliedVariables(request.filters ?? [], target.query)
@@ -70,12 +78,22 @@ function batchTarget(request: QueryRequest, index: number): QueryBatchRequestApi
     }
 }
 
-// The endpoint applies a target's `filters` as v1 dashboard filters, which replace a Trends, Funnels or Retention
-// query's own breakdown.
-function withBreakdown(node: unknown, filters: NonNullable<QueryRequest['filters']>): unknown {
+// The endpoint applies a target's `filters` as v1 dashboard filters: a breakdown replaces a Trends, Funnels or Retention
+// query's own, and a compare reaches every query kind that takes a `compareFilter`.
+function withDashboardFilters(node: unknown, filters: NonNullable<QueryRequest['filters']>): unknown {
     const { kind, source } = node as { kind?: string; source?: { kind?: string } }
     const breakdown = analyticsBreakdownFilter(filters, source?.kind ?? kind ?? '')
-    return breakdown ? { query: node, filters: { breakdown_filter: breakdown } } : node
+    const compare = analyticsCompareFilter(filters)
+    if (!breakdown && !compare) {
+        return node
+    }
+    return {
+        query: node,
+        filters: {
+            ...(breakdown ? { breakdown_filter: breakdown } : {}),
+            ...(compare ? { compareFilter: compare } : {}),
+        },
+    }
 }
 
 const MAX_PROPERTY_VALUES = 100

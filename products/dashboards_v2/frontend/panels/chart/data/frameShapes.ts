@@ -79,6 +79,31 @@ export function latestValue(frames: DataFrame[]): number | null {
     return finite(frames[0] ? fieldValues(frames[0], 'number') : []).at(-1) ?? null
 }
 
+/**
+ * The frames of the current period, and the percent change of the first one's total over the range from its previous
+ * period's, when the query compares. The first frame because that is the one the number cards show. Totals rather than
+ * latest points, so an unfinished last bucket doesn't read as a drop. `change` is null when it can't be computed, such
+ * as from a previous total of 0.
+ */
+export function splitPrevious(frames: DataFrame[]): { current: DataFrame[]; compared: boolean; change: number | null } {
+    const current = frames.filter((frame) => !frame.meta?.previous)
+    const previous = frames.filter((frame) => frame.meta?.previous)
+    if (previous.length === 0) {
+        return { current, compared: false, change: null }
+    }
+    const total = (frame: DataFrame | undefined): number => (frame ? sum(fieldValues(frame, 'number')) : 0)
+    const first = current[0]
+    const repeat =
+        previous.find((frame) => frame.refId === first?.refId && frame.name === `${first?.name} (previous)`) ??
+        previous.find((frame) => frame.refId === first?.refId)
+    const before = total(repeat)
+    return {
+        current,
+        compared: true,
+        change: repeat && before ? ((total(first) - before) / Math.abs(before)) * 100 : null,
+    }
+}
+
 export function heatmapFromFrames(frames: DataFrame[]): { xLabels: string[]; yLabels: string[]; cells: number[][] } {
     const { labels, series } = timeSeriesFromFrames(frames.slice(0, MAX_CATEGORIES))
     return {
@@ -88,12 +113,24 @@ export function heatmapFromFrames(frames: DataFrame[]): { xLabels: string[]; yLa
     }
 }
 
+function plotsOverTime(frames: DataFrame[]): boolean {
+    return frames.some((frame) => fieldsOf(frame, 'number').length < 2)
+}
+
+/** Whether `scatterFromFrames` has nothing to plot the numbers against: no times and no second number. */
+export function hasNoScatterAxis(frames: DataFrame[]): boolean {
+    const overTime = plotsOverTime(frames)
+    return frames.every(
+        (frame) => (overTime ? fieldValues(frame, 'time') : fieldsOf(frame, 'number')[1].values).length === 0
+    )
+}
+
 /**
  * One series per frame. When every frame has two number fields, each plots the first against the second. Otherwise
  * each plots its number against time, in milliseconds.
  */
 export function scatterFromFrames(frames: DataFrame[]): { series: ScatterSeries[]; overTime: boolean } {
-    const overTime = frames.some((frame) => fieldsOf(frame, 'number').length < 2)
+    const overTime = plotsOverTime(frames)
     const series = frames.map((frame, index) => {
         const [first, second] = fieldsOf(frame, 'number')
         const xs = overTime ? fieldValues(frame, 'time').map((time) => timeOf(String(time))) : first.values

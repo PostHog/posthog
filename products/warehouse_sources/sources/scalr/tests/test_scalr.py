@@ -250,18 +250,129 @@ def test_run_phases_come_from_included_runs_on_every_page(
     assert all(request.param("include") == include for request in result.requests)
 
 
-def test_tags_walk_every_page_sorted_by_name_without_account_filter(config: ScalrSourceConfig) -> None:
+@pytest.mark.parametrize(
+    ("endpoint", "resource_type", "path", "sort", "account"),
+    [
+        ("tags", "tags", "/api/iacp/v3/tags", "name", None),
+        ("account_users", "account-users", "/api/iacp/v3/account-users", "created-at", ("acc-example",)),
+        ("resource_usages", "tf-resource-usages", "/api/iacp/v3/reports/resources", "name", None),
+    ],
+)
+def test_list_walks_every_page_with_its_sort_and_account_filter(
+    config: ScalrSourceConfig,
+    endpoint: str,
+    resource_type: str,
+    path: str,
+    sort: str,
+    account: tuple[str, ...] | None,
+) -> None:
     result = SourceDriver(ScalrSource(), config).run(
-        "tags", [page("tags", "tag-1", 2), page("tags", "tag-2", 3), page("tags", None, None)]
+        endpoint, [page(resource_type, "row-1", 2), page(resource_type, "row-2", 3), page(resource_type, None, None)]
     )
 
     assert result.raised is None
-    assert [row["id"] for row in result.rows] == ["tag-1", "tag-2"]
-    assert [request.path for request in result.requests] == ["/api/iacp/v3/tags"] * 3
+    assert [row["id"] for row in result.rows] == ["row-1", "row-2"]
+    assert [request.path for request in result.requests] == [path] * 3
     assert [request.param("page[number]") for request in result.requests] == ["1", "2", "3"]
     for request in result.requests:
-        assert request.query["sort"] == ("name",)
+        assert request.query["sort"] == (sort,)
+        assert request.query.get("filter[account]") == account
+        assert request.headers["accept"] == "application/vnd.api+json"
+
+
+@pytest.mark.parametrize(
+    ("last_login_at", "expected"),
+    [("2025-01-03T04:05:06Z", datetime(2025, 1, 3, 4, 5, 6, tzinfo=UTC)), (None, None)],
+)
+def test_account_user_last_login_is_a_timestamp(
+    config: ScalrSourceConfig, last_login_at: str | None, expected: datetime | None
+) -> None:
+    body = {
+        "data": [
+            {
+                "id": "au-1",
+                "type": "account-users",
+                "attributes": {"status": "Active", "last-login-at": last_login_at},
+            }
+        ],
+        "meta": {"pagination": {"next-page": None}},
+    }
+
+    result = SourceDriver(ScalrSource(), config).run("account_users", [response(body)])
+
+    assert result.raised is None
+    assert [(row["id"], row["status"], row["last_login_at"]) for row in result.rows] == [("au-1", "Active", expected)]
+
+
+def drift(workspace_id: str | None, last_check_at: str | None = "2025-01-01T00:00:00Z") -> dict[str, Any]:
+    return {
+        "workspace-id": workspace_id,
+        "workspace-name": "example-workspace",
+        "environment-id": "env-1",
+        "environment-name": "production",
+        "drift-report-id": "dr-1",
+        "drifted-resources-count": 2,
+        "status": "awaiting_manual_action",
+        "last-check-at": last_check_at,
+        "next-check-at": "2025-01-02T00:00:00Z",
+    }
+
+
+def test_drifted_workspaces_fan_out_over_environments(config: ScalrSourceConfig) -> None:
+    drift_pages = {
+        "env-1": [
+            response({"data": [drift("ws-1")], "meta": {"pagination": {"next-page": 2}}}),
+            response({"data": [drift("ws-2", None)], "meta": {"pagination": {"next-page": None}}}),
+        ],
+        "env-2": [response({"errors": [{"status": "404"}]}, 404)],
+        "env-3": [response({"data": [], "meta": {"pagination": {"next-page": None}}})],
+    }
+
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        if request.path.endswith("/environments"):
+            return response(
+                {
+                    "data": [{"id": env, "type": "environments", "attributes": {}} for env in drift_pages],
+                    "meta": {"pagination": {"next-page": None}},
+                }
+            )
+        return drift_pages[request.path.split("/")[-2]].pop(0)
+
+    result = SourceDriver(ScalrSource(), config).run("drifted_workspaces", respond)
+
+    assert result.raised is None
+    assert [(row["workspace_id"], row["last_check_at"]) for row in result.rows] == [
+        ("ws-1", datetime(2025, 1, 1, tzinfo=UTC)),
+        ("ws-2", None),
+    ]
+    assert result.rows[0]["drifted_resources_count"] == 2
+    assert result.rows[0]["next_check_at"] == datetime(2025, 1, 2, tzinfo=UTC)
+    assert [(request.path, request.param("page[number]")) for request in result.requests] == [
+        ("/api/iacp/v3/environments", "1"),
+        ("/api/iacp/v3/reports/environments/env-1/drifted-workspaces", "1"),
+        ("/api/iacp/v3/reports/environments/env-1/drifted-workspaces", "2"),
+        ("/api/iacp/v3/reports/environments/env-2/drifted-workspaces", "1"),
+        ("/api/iacp/v3/reports/environments/env-3/drifted-workspaces", "1"),
+    ]
+    assert result.requests[0].param("filter[account]") == "acc-example"
+    assert {request.headers["accept"] for request in result.requests} == {"application/vnd.api+json, application/json"}
+    for request in result.requests[1:]:
+        assert request.param("format") == "json"
+        assert request.param("sort") == "workspace-name"
         assert "filter[account]" not in request.query
+
+
+@pytest.mark.parametrize("workspace_id", [None, ""])
+def test_drifted_workspace_without_workspace_id_fails(config: ScalrSourceConfig, workspace_id: str | None) -> None:
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        if request.path.endswith("/environments"):
+            return page("environments", "env-1", None)
+        return response({"data": [drift(workspace_id)], "meta": {"pagination": {"next-page": None}}})
+
+    result = SourceDriver(ScalrSource(), config).run("drifted_workspaces", respond)
+
+    assert isinstance(result.raised, ValueError)
+    assert "without a workspace ID" in str(result.raised)
 
 
 def test_state_versions_fan_out_over_workspaces_without_state_secrets(config: ScalrSourceConfig) -> None:

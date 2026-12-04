@@ -105,7 +105,7 @@ dependencies = [
     "paramiko~=3.5.1",
     "pillow==13.0.0",
     "protobuf~=6.33.6",
-    "posthoganalytics==8.11.1",
+    "posthoganalytics==8.12.3",
     "polars==1.44.2",
     "psycopg2-binary==2.9.13",
     "psycopg[binary]==3.2.13",
@@ -116,7 +116,7 @@ dependencies = [
     "pyjwt~=2.15.1",
     "pymssql==2.4.6",
     "pymysql==1.1.1",
-    "pymongo==4.17.0",
+    "pymongo==4.20.2",
     "pyroscope-io~=1.2.5",
     "croniter~=6.0.0",
     "python-dateutil~=2.9.0",
@@ -297,8 +297,7 @@ dev = [
     "types-pytz==2026.4.0.20260926",
     "types-pyyaml==6.0.12.20261030",
     "types-redis==4.6.0.20241004",
-    # >= 2.31.0.7 versions of types-requests require urllib>=2, which is incompatible with our dependencies
-    "types-requests==2.31.0.6",
+    "types-requests==2.33.0.20261030",
     "types-retry==0.9.9.20260408",
     "types-tzlocal~=5.1.0.1",
     "pywatchman~=4.0",
@@ -313,10 +312,10 @@ sentiment = [
     "torch~=2.10.0",
 ]
 # Only Dockerfile.aeo installs this, next to `sentiment`. The AI visibility aspect sentiment model ships only a
-# SentencePiece vocabulary, and the image bake converts it to a fast tokenizer. Later releases need protobuf 7, which
-# the lock does not allow, and 0.2.0 has no Python 3.14 wheel, so the image builds it from source.
+# SentencePiece vocabulary, and the image bake converts it to a fast tokenizer. 0.2.3 and later need protobuf 7, which
+# the lock does not allow. Releases before 0.2.1 carry CVE-2026-1260.
 aeo-sentiment = [
-    "sentencepiece==0.2.0",
+    "sentencepiece==0.2.2",
 ]
 # The inbox ranking multi-head network (products/signals/dags/inbox_ranking/multihead/). Only
 # Dockerfile.dagster-ml installs it. torch comes from the CPU wheel index, see [tool.uv.sources].

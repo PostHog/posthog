@@ -111,7 +111,9 @@ import {
 import {
     SlackRecipientMode,
     TEMPLATE_ID_BY_MODE,
+    droppedSlackSettings,
     savesOutput,
+    slackRecipientMode,
     switchSlackStep,
 } from './hogflows/steps/slackRecipientMode'
 import { getTemplatingError } from './hogflows/steps/templatingError'
@@ -5965,16 +5967,44 @@ export const workflowLogic = kea<workflowLogicType>([
             if (!step || !isFunctionAction(step)) {
                 return
             }
+            const currentMode = slackRecipientMode(step.config.template_id)
+            if (!currentMode || currentMode === mode) {
+                return
+            }
             if (savesOutput(step.output_variable)) {
                 lemonToast.error(
                     'This step saves its result to a variable. Remove it under Output variables before you switch.'
                 )
                 return
             }
-            if (!values.hogFunctionTemplatesById[TEMPLATE_ID_BY_MODE[mode]]) {
+            const sourceSchema = values.hogFunctionTemplatesById[step.config.template_id]?.inputs_schema
+            const target = values.hogFunctionTemplatesById[TEMPLATE_ID_BY_MODE[mode]]
+            if (!sourceSchema || !target) {
                 return
             }
-            actions.setWorkflowAction(actionId, switchSlackStep(step, mode))
+            const targetSchema = target.inputs_schema ?? []
+            const dropped = droppedSlackSettings(step, sourceSchema)
+            if (dropped.length === 0) {
+                actions.setWorkflowAction(actionId, switchSlackStep(step, mode, targetSchema))
+                return
+            }
+            LemonDialog.open({
+                title: 'Switch Slack recipient?',
+                description: `Switching removes ${dropped.join(', ')} from this step. The workspace and plain text message stay.`,
+                primaryButton: {
+                    children: 'Switch',
+                    onClick: () => {
+                        // A reload from another editor's save can still replace the step, so ask again after it.
+                        const current = values.workflow.actions.find((action) => action.id === actionId)
+                        if (!values.isSyncingExternalEdit && objectsEqual(current, step)) {
+                            actions.setWorkflowAction(actionId, switchSlackStep(step, mode, targetSchema))
+                        } else {
+                            actions.switchSlackRecipientMode(actionId, mode)
+                        }
+                    },
+                },
+                secondaryButton: { children: 'Cancel' },
+            })
         },
         setWorkflowAction: async ({ actionId, action }) => {
             if (values.isViewOnly) {
