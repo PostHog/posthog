@@ -60,6 +60,7 @@ class SeriesValuesShadowRequest:
     live_cached: bool | None
     live_duration_ms: int | None
     not_served_reason: str | None = None
+    partly_served: bool = False
     threshold: SeriesValuesShadowThreshold | None = None
 
 

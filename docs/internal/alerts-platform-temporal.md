@@ -635,18 +635,22 @@ The alert code does what that decision says.
 A check is served only when the flag is on for its project and the flag's payload lists every filter kind its query uses.
 The payload also gives `settled_hours`, for example `{"kinds": ["event_name"], "settled_hours": 6}`.
 A stored day is read only when it was built at least that many hours after it ended.
-A check whose range holds a day built sooner runs on events, with the reason `not_settled`.
+A check reads the stored days from the start of its range up to the first day that is missing or was built sooner, and reads the rest from events.
+It then records `partly_served`, and `not_served_reason` says why the rest was not stored: `not_ready` or `not_settled`.
+Where `alerts-series-values-precompute` is on for the project, a partly served check still starts a comparison, because the comparison is what builds the missing days.
+That comparison records `served` and counts no buckets, because its reference already holds the stored days the check read.
+With the flag off no comparison starts, so turning the flag off stops every comparison and its build.
 A check whose range reaches today reads the day that ended at the last midnight UTC.
-That day ended less than 24 hours ago, so a value of 24 or more serves no such check.
+That day ended less than 24 hours ago, so a value of 24 or more always leaves it on events.
 With a lower value, a comparison must first rebuild that day at least `settled_hours` after midnight UTC.
-The check can then be served until the next midnight UTC.
+The check can then be served for its whole range until the next midnight UTC.
 A payload without `kinds` or without `settled_hours` serves nothing.
 Do not add `event_property_filters` to `kinds` yet.
 A stored count keeps the property types it was built with, so after a property's type changes it can differ from the count on events.
 Serving that kind is safe once a stored count's identity covers the types of the properties it filters on.
 Serving never builds stored values.
 Only a comparison builds them, so keep `alerts-series-values-precompute` on wherever serving is on.
-A served check is not compared.
+A check served for its whole range is not compared.
 It records the outcome `served` on the comparison event.
 A check that was not served although serving is on records the reason in `not_served_reason`.
 A check answered from the serving cache records the outcome of the check that filled the cache.
@@ -660,7 +664,8 @@ Served results are cached apart from results on events, so turning the flag off 
 A served check reads a stored day as it was last built.
 Events that arrive after that build are missing from the count until the day is rebuilt.
 Events deleted after that build stay in the count until then.
-Choose `settled_hours` from how late events arrive, and keep it below 24.
+Choose `settled_hours` from how late events arrive.
+With 24 or more, a check whose range reaches today is never served for its whole range, so it is still compared.
 
 1. Copy one internal team with `--team-id`, then a small sample with `--sample-percent`, for example 5. The sample is chosen by alert id, so a rerun copies the same alerts and a larger percentage only adds alerts.
 2. Watch the parallel run's ClickHouse cost in `query_log`: its `client_query_id` starts with `alerts-platform-insight:`.

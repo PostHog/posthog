@@ -199,6 +199,12 @@ class _JobRange:
 
 
 @frozen
+class _StoredHours:
+    job_ids: list[str]
+    until: datetime
+
+
+@frozen
 class _CountQuery:
     """The count query that Trends generates for one series, reduced to what the rewrite needs."""
 
@@ -387,9 +393,14 @@ class SeriesValuesRewrite:
     build_on_miss: bool = True
     features: set[Feature] = field(default_factory=set)
     declined: list[Blocker] = field(default_factory=list)
+    unstored: list[Blocker] = field(default_factory=list)
     # One entry per rewritten count query: whether its values were built for this call.
     built: list[bool] = field(default_factory=list)
     raised: bool = False
+
+    def __post_init__(self) -> None:
+        if self.settled_seconds is not None and self.build_on_miss:
+            raise ValueError("settled_seconds applies only to a rewrite that does not build")
 
     @property
     def reads_stored_values(self) -> bool:
@@ -433,13 +444,13 @@ class _Rewriter(CloningVisitor):
         blocker = self._blocker(query, team, stored_until)
         if blocker is not None:
             return self._decline(blocker, cloned)
-        jobs = self._build(query, team, stored_until)
-        if isinstance(jobs, Blocker):
-            return self._decline(jobs, cloned)
-        stored = query.stored_select(jobs, stored_until)
+        stored_hours = self._build(query, team, stored_until)
+        if isinstance(stored_hours, Blocker):
+            return self._decline(stored_hours, cloned)
+        stored = query.stored_select(stored_hours.job_ids, stored_hours.until)
         if self.request.mode == "stored_only":
             return stored
-        return query.union_with_live(stored, cloned, stored_until)
+        return query.union_with_live(stored, cloned, stored_hours.until)
 
     def _decline(self, blocker: Blocker, node: ast.SelectQuery) -> ast.SelectQuery:
         self.request.declined.append(blocker)
@@ -475,7 +486,7 @@ class _Rewriter(CloningVisitor):
         known = [deadline for deadline in deadlines if deadline is not None]
         return min(known) if known else None
 
-    def _build(self, query: _CountQuery, team: Team, stored_until: datetime) -> list[str] | Blocker:
+    def _build(self, query: _CountQuery, team: Team, stored_until: datetime) -> _StoredHours | Blocker:
         """Makes sure the stored hours exist. Returns the jobs that hold them, or why they are not ready."""
         # The series of one query run in parallel. Once one of them is declined the whole call is, so the
         # others start no build.
@@ -527,15 +538,24 @@ class _Rewriter(CloningVisitor):
             raise SeriesValuesBuildError("\n".join(result.errors))
         # A job can expire while the executor collects its result. A day that no returned job covers would
         # read as zero.
-        if not result.ready or not result.job_ids or not _covers(result.served_windows, jobs):
-            return Blocker.NOT_READY
-        settled_seconds = self.request.settled_seconds
-        if settled_seconds is not None and not _settled(result.served_windows, settled_seconds):
-            return Blocker.NOT_SETTLED
+        if self.request.build_on_miss:
+            if not result.ready or not result.job_ids or not _covers(result.served_windows, jobs):
+                return Blocker.NOT_READY
+            stored = _StoredHours(job_ids=[str(job_id) for job_id in result.job_ids], until=stored_until)
+        else:
+            prefix, stopped_by = _stored_prefix(
+                result.served_windows if result.ready else result.ready_windows, jobs, self.request.settled_seconds
+            )
+            until = min(stored_until, max((window.end for window in prefix), default=jobs.start))
+            if until <= query.lower:
+                return stopped_by or Blocker.NOT_READY
+            if until < stored_until and stopped_by is not None:
+                self.request.unstored.append(stopped_by)
+            stored = _StoredHours(job_ids=[str(window.job_id) for window in prefix], until=until)
         self.count_queries += 1
         self.request.features.update(query.features)
         self.request.built.append(result.freshly_built)
-        return [str(job_id) for job_id in result.job_ids]
+        return stored
 
 
 @contextmanager
@@ -667,11 +687,24 @@ def _covers(windows: tuple[ServedWindow, ...], jobs: _JobRange) -> bool:
     return covered_until >= jobs.end
 
 
-def _settled(windows: tuple[ServedWindow, ...], seconds: float) -> bool:
-    return all(
-        window.computed_at is not None and window.computed_at >= window.end + timedelta(seconds=seconds)
-        for window in windows
-    )
+def _stored_prefix(
+    windows: tuple[ServedWindow, ...], jobs: _JobRange, settled_seconds: float | None
+) -> tuple[list[ServedWindow], Blocker | None]:
+    prefix: list[ServedWindow] = []
+    covered_until = jobs.start
+    for window in sorted(windows, key=lambda window: window.start):
+        if covered_until >= jobs.end:
+            break
+        if window.start > covered_until:
+            return prefix, Blocker.NOT_READY
+        settled = settled_seconds is None or (
+            window.computed_at is not None and window.computed_at >= window.end + timedelta(seconds=settled_seconds)
+        )
+        if not settled:
+            return prefix, Blocker.NOT_SETTLED
+        prefix.append(window)
+        covered_until = max(covered_until, window.end)
+    return prefix, None if covered_until >= jobs.end else Blocker.NOT_READY
 
 
 def _insert_database(team: Team) -> Database:
