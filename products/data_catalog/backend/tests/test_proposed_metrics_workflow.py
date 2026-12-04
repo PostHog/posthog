@@ -42,6 +42,8 @@ from products.data_catalog.backend.temporal.proposed_metrics.workflows import (
     _TEAM_CONCURRENCY,
     RUN_FINISHED_METRIC,
     TEAMS_METRIC,
+    TOOK_NO_TEAM,
+    TOOK_TEAMS,
     DataCatalogProposedMetricsWorkflow,
 )
 from products.data_catalog.backend.temporal.schedule import (
@@ -140,7 +142,7 @@ async def scheduled_environment(environment: WorkflowEnvironment) -> WorkflowEnv
                 "failed_error_types": {"ServerException": 1},
             },
             {
-                (RUN_FINISHED_METRIC, "schedule", "True"): 1,
+                (RUN_FINISHED_METRIC, "schedule", TOOK_TEAMS): 1,
                 (TEAMS_METRIC, "schedule", "suggested"): 1,
                 (TEAMS_METRIC, "schedule", "skipped"): 1,
                 (TEAMS_METRIC, "schedule", "failed"): 1,
@@ -170,7 +172,7 @@ async def scheduled_environment(environment: WorkflowEnvironment) -> WorkflowEnv
                 "failed_error_types": {"ServerException": 1},
             },
             {
-                (RUN_FINISHED_METRIC, "schedule", "True"): 1,
+                (RUN_FINISHED_METRIC, "schedule", TOOK_TEAMS): 1,
                 (TEAMS_METRIC, "schedule", "suggested"): 1,
                 (TEAMS_METRIC, "schedule", "skipped"): 1,
                 (TEAMS_METRIC, "schedule", "failed"): 1,
@@ -202,10 +204,8 @@ async def scheduled_environment(environment: WorkflowEnvironment) -> WorkflowEnv
                 "failed_error_types": {},
             },
             {
-                (RUN_FINISHED_METRIC, "manual", "True"): 1,
+                (RUN_FINISHED_METRIC, "manual", TOOK_TEAMS): 1,
                 (TEAMS_METRIC, "manual", "suggested"): 1,
-                (TEAMS_METRIC, "manual", "skipped"): 0,
-                (TEAMS_METRIC, "manual", "failed"): 0,
             },
         ),
     ],
@@ -223,7 +223,6 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
 ) -> None:
     windows: set[tuple[datetime, datetime]] = set()
     teams_run: list[int] = []
-    counted_before_teams: dict[tuple[str, ...], int] = {}
     cutoffs: list[datetime] = []
     capture = _Capture()
 
@@ -241,8 +240,6 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
     @activity.defn(name="data-catalog-proposed-metrics-suggest-for-team")
     async def suggest(input: SuggestTeamInput) -> SuggestionRun:
         windows.add((input.window_start, input.window_end))
-        if not teams_run:
-            counted_before_teams.update(_counted(sdk_metrics))
         teams_run.append(input.team_id)
         if input.team_id == 1:
             raise ApplicationError("ClickHouse refused the query.", type="ServerException", non_retryable=True)
@@ -279,11 +276,6 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eli
         {"event": RUN_FINISHED_EVENT, "region": "EU", "$process_person_profile": False, **reported}
     ]
     assert _counted(sdk_metrics) == counted
-    # The run counter gets no zero, because the alert for a missing run fires when that series does not exist.
-    started_by = reported["started_by"]
-    assert counted_before_teams == {
-        (TEAMS_METRIC, started_by, outcome): 0 for outcome in ("suggested", "skipped", "failed")
-    }
 
 
 @pytest.mark.asyncio
@@ -342,12 +334,7 @@ async def test_a_proposed_metrics_run_with_no_eligible_team_reports_even_when_th
         }
     ]
     # A scheduled run that took no team alerts through this counter, also when the event is lost.
-    assert _counted(sdk_metrics) == {
-        (RUN_FINISHED_METRIC, "schedule", "False"): 1,
-        (TEAMS_METRIC, "schedule", "suggested"): 0,
-        (TEAMS_METRIC, "schedule", "skipped"): 0,
-        (TEAMS_METRIC, "schedule", "failed"): 0,
-    }
+    assert _counted(sdk_metrics) == {(RUN_FINISHED_METRIC, "schedule", TOOK_NO_TEAM): 1}
 
 
 @pytest.mark.asyncio
@@ -453,8 +440,8 @@ async def test_an_unreadable_compute_list_fails_the_run_instead_of_taking_no_tea
 
 @pytest.mark.parametrize("teams,peak", [(_TEAM_CONCURRENCY + 2, _TEAM_CONCURRENCY), (2, 2)])
 @pytest.mark.asyncio
-async def test_a_proposed_metrics_run_holds_at_most_the_bound_of_teams_at_once(
-    environment: WorkflowEnvironment, teams: int, peak: int
+async def test_a_proposed_metrics_run_holds_at_most_the_bound_of_teams_at_once_and_counts_each_one(
+    environment: WorkflowEnvironment, sdk_metrics: MetricBuffer, teams: int, peak: int
 ) -> None:
     @activity.defn(name="data-catalog-proposed-metrics-delete-expired")
     async def delete_expired(input: DeleteExpiredInput) -> int:
@@ -501,6 +488,9 @@ async def test_a_proposed_metrics_run_holds_at_most_the_bound_of_teams_at_once(
             open_steps.discard(event.activity_task_completed_event_attributes.scheduled_event_id)
 
     assert (result["suggested"], max(peaks)) == (teams, peak)
+    # One add for all teams at the end would be lost on a worker that took the run over after a deploy.
+    team_counts = [update.value for update in sdk_metrics.retrieve_updates() if update.metric.name == TEAMS_METRIC]
+    assert team_counts == [1] * teams
 
 
 def _schedule_client(description: MagicMock) -> MagicMock:
