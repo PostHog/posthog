@@ -39,7 +39,8 @@
         "scripts/**/*.ts",
         "tests/**/*.ts",
         "worker-configuration.d.ts",
-        "../../products/*/mcp/tools/**/*.ts"
+        "../../products/*/mcp/tools/**/*.ts",
+        "../../products/*/mcp/guidance/**/*.ts"
     ],
     "exclude": ["node_modules", "dist", "src/ui-apps/lib/storybook/**", "src/**/*.stories.tsx"]
 }

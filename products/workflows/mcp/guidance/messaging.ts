@@ -1,5 +1,6 @@
-import type { GuidanceCall } from '../../../../services/mcp/src/hono/guidance/engine'
-import type { GuidanceRule } from '../../../../services/mcp/src/hono/guidance/rule-schema'
+import type { GuidanceCall } from '@/hono/guidance/engine'
+import type { GuidanceRule } from '@/hono/guidance/rule-schema'
+
 import { areaFlag } from '../messagingPlacements'
 
 function createsStaticCohort({ args }: GuidanceCall): boolean {
