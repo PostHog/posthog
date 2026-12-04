@@ -53,6 +53,7 @@ from products.data_catalog.backend.logic.usage_snapshots import UsageWindow
 from products.data_catalog.backend.logic.usage_uncovered import DRAFT_MODEL, HumanShape, ProposalDraft
 from products.data_catalog.backend.models import MetricSuggestion
 from products.data_catalog.backend.temporal.proposed_metrics.types import ProposedMetricsInput
+from products.data_catalog.backend.tests.threads import on_test_thread
 from products.product_analytics.backend.facade.models import Insight
 
 _WEEKLY_RUN = RunHolder(step="weekly-run", attempt=1)
@@ -104,11 +105,6 @@ class _Drafter:
         reply = next(reply for marker, reply in _DRAFTS.items() if marker in prompt)
         content = json.dumps({"description": "d", **reply})
         return SimpleNamespace(content=[SimpleNamespace(type="text", text=content)])
-
-
-def _on_test_thread(function: Any, thread_sensitive: bool = False) -> Any:
-    # The test's transaction is visible only on the test thread's database connection.
-    return sync_to_async(function, thread_sensitive=True)
 
 
 _REMOTE_CONFIG = "products.data_catalog.backend.logic.proposed_metrics_gate.posthoganalytics.get_remote_config_payload"
@@ -176,15 +172,15 @@ class TestSuggestMetricsForTeam(BaseTest):
             return fetch
 
         with (
-            patch.object(metric_suggestions, "database_sync_to_async", _on_test_thread),
-            patch.object(usage_uncovered, "database_sync_to_async", _on_test_thread),
+            patch.object(metric_suggestions, "database_sync_to_async", on_test_thread),
+            patch.object(usage_uncovered, "database_sync_to_async", on_test_thread),
             patch.object(usage_uncovered, "fetch_human_shape_pages", read("human_shapes", iter([shapes]))),
             patch.object(usage_uncovered, "fetch_shape_sources", read("shape_sources", [])),
             patch.object(metric_suggestions, "fetch_agent_runs", read("agent_runs", agent_runs)),
             patch.object(metric_suggestions, "build_async_anthropic_client", opened),
             override_settings(CLOUD_DEPLOYMENT="US"),
             patch(_REMOTE_CONFIG, side_effect=lambda _key: {"organization_ids": list(self.listed)}),
-            patch.object(definition_check, "database_sync_to_async", _on_test_thread),
+            patch.object(definition_check, "database_sync_to_async", on_test_thread),
             patch.object(definition_check, "execute_hogql_query", clickhouse or _clickhouse()),
         ):
             yield

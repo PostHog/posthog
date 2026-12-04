@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase
 
-from asgiref.sync import async_to_sync, sync_to_async
+from asgiref.sync import async_to_sync
 from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
 
@@ -32,7 +32,9 @@ from products.data_catalog.backend.logic.definition_check import (
     check_definitions,
     check_outcome,
 )
+from products.data_catalog.backend.tests.threads import on_test_thread
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+from products.data_tools.backend.facade.models import DataWarehouseExpression
 
 
 class TestCheckOutcome(SimpleTestCase):
@@ -79,15 +81,40 @@ class TestCheckOutcome(SimpleTestCase):
         assert check_outcome(error) == expected
 
 
-def _on_test_thread(function: Any, thread_sensitive: bool = False) -> Any:
-    # The test's transaction is visible only on the test thread's database connection.
-    return sync_to_async(function, thread_sensitive=True)
-
-
 class TestCheckDefinitions(BaseTest):
-    def test_a_definition_that_names_a_missing_table_or_column_fails_before_it_reaches_clickhouse(self) -> None:
+    def _check(self, definitions: dict[str, str]) -> tuple[dict[str, DefinitionCheck], list[dict[str, Any]], int]:
+        """The check of each definition, the queries that reached execution, and the number of heartbeats."""
         runs: list[dict[str, Any]] = []
         heartbeats: list[None] = []
+
+        def run(**kwargs: Any) -> HogQLQueryResponse:
+            runs.append(kwargs)
+            return HogQLQueryResponse(results=[])
+
+        with (
+            patch.object(definition_check, "database_sync_to_async", on_test_thread),
+            patch.object(definition_check, "execute_hogql_query", run),
+        ):
+            checks = async_to_sync(check_definitions)(
+                team=self.team, definitions=definitions, heartbeat=lambda: heartbeats.append(None)
+            )
+        return checks, runs, len(heartbeats)
+
+    def test_a_definition_that_names_a_missing_table_or_column_fails_and_does_not_run(self) -> None:
+        checks, runs, _heartbeats = self._check(
+            {
+                "missing_table": "SELECT count() FROM invented_signups WHERE plan = 'team'",
+                "missing_column": "SELECT count() FROM events WHERE invented_seats = '5'",
+            }
+        )
+
+        assert checks == {
+            "missing_table": DefinitionCheck(outcome=CheckOutcome.FAILED, error_type="QueryError"),
+            "missing_column": DefinitionCheck(outcome=CheckOutcome.FAILED, error_type="QueryError"),
+        }
+        assert [run["query"].to_hogql() for run in runs] == []
+
+    def test_a_definition_that_calls_a_model_passes_and_does_not_run(self) -> None:
         embedding = "embedText('annual plan', 'text-embedding-3-small-1536')"
         DataWarehouseSavedQuery.objects.create(
             team=self.team,
@@ -95,64 +122,58 @@ class TestCheckDefinitions(BaseTest):
             query={"kind": "HogQLQuery", "query": f"SELECT cosineDistance({embedding}, [1.0]) AS distance FROM events"},
             columns={"distance": {"hogql": "FloatDatabaseField", "clickhouse": "Float64", "valid": True}},
         )
-
-        def run(**kwargs: Any) -> HogQLQueryResponse:
-            runs.append(kwargs)
-            return HogQLQueryResponse(results=[])
-
-        with (
-            patch.object(definition_check, "database_sync_to_async", _on_test_thread),
-            patch.object(definition_check, "execute_hogql_query", run),
-        ):
-            checks = async_to_sync(check_definitions)(
-                team=self.team,
-                definitions={
-                    "missing_table": "SELECT count() FROM invented_signups WHERE plan = 'team'",
-                    "missing_column": "SELECT count() FROM events WHERE invented_seats = '5'",
-                    "high_limit": "SELECT count() FROM events WHERE properties.plan = 'pro' LIMIT 500",
-                    "decision_call": "SELECT jev(event, 'Is this a purchase?') AS purchase FROM events",
-                    "embedding_call": f"SELECT length({embedding}) AS size FROM events",
-                    "embedding_call_in_a_view": "SELECT avg(distance) FROM plan_distances",
-                    "ties": "SELECT event FROM events ORDER BY event LIMIT 5 WITH TIES",
-                    "negative_limit": "SELECT distinct_id FROM events LIMIT -5",
-                    "negative_limit_by": "SELECT event, distinct_id FROM events LIMIT -2 BY event LIMIT 3",
-                },
-                heartbeat=lambda: heartbeats.append(None),
+        for name, expression in (("plan_embedding", embedding), ("plan_size", "length(plan_embedding)")):
+            DataWarehouseExpression.objects.for_team(self.team.id).create(
+                team=self.team, table_name="events", field_name=name, expression=expression
             )
-
-        assert checks == {
-            "missing_table": DefinitionCheck(outcome=CheckOutcome.FAILED, error_type="QueryError"),
-            "missing_column": DefinitionCheck(outcome=CheckOutcome.FAILED, error_type="QueryError"),
-            "high_limit": DefinitionCheck(outcome=CheckOutcome.PASSED),
-            "decision_call": DefinitionCheck(outcome=CheckOutcome.PASSED),
-            "embedding_call": DefinitionCheck(outcome=CheckOutcome.PASSED),
-            "embedding_call_in_a_view": DefinitionCheck(outcome=CheckOutcome.PASSED),
-            "ties": DefinitionCheck(outcome=CheckOutcome.PASSED),
-            "negative_limit": DefinitionCheck(outcome=CheckOutcome.PASSED),
-            "negative_limit_by": DefinitionCheck(outcome=CheckOutcome.PASSED),
+        definitions = {
+            "decision_call": "SELECT jev(event, 'Is this a purchase?') AS purchase FROM events",
+            "embedding_call": f"SELECT length({embedding}) AS size FROM events",
+            "in_a_saved_view": "SELECT avg(distance) FROM plan_distances",
+            "in_a_saved_expression": "SELECT sum(length(plan_embedding)) FROM events",
+            "in_a_nested_saved_expression": "SELECT sum(plan_size) FROM events",
         }
-        [sent] = [run for run in runs if "properties.plan" in run["query"].to_hogql()]
-        [ties] = [run for run in runs if "ORDER BY" in run["query"].to_hogql()]
-        assert (ties["query"].limit.value, ties["query"].limit_with_ties) == (5, None)
-        [negative] = [run for run in runs if run["query"].to_hogql().startswith("SELECT distinct_id")]
-        [negative_by] = [run for run in runs if run["query"].to_hogql().startswith("SELECT event, distinct_id")]
-        assert (
-            negative["query"].limit.value,
-            negative_by["query"].limit_by.n.value,
-            negative_by["query"].limit.value,
-        ) == (
-            10,
-            10,
-            3,
+
+        checks, runs, _heartbeats = self._check(definitions)
+
+        assert checks == {name: DefinitionCheck(outcome=CheckOutcome.PASSED) for name in definitions}
+        assert [run["query"].to_hogql() for run in runs] == []
+
+    @parameterized.expand(
+        [
+            ("high_limit", "SELECT event FROM events LIMIT 500", 10),
+            ("no_limit", "SELECT event FROM events", 10),
+            ("negative_limit", "SELECT event FROM events LIMIT -5", 10),
+            ("low_limit_with_ties", "SELECT event FROM events ORDER BY event LIMIT 5 WITH TIES", 5),
+            ("low_percentage", "SELECT event FROM events LIMIT 5 %", 5),
+            ("high_percentage", "SELECT event FROM events LIMIT 50 %", 10),
+        ]
+    )
+    def test_the_check_reads_at_most_ten_rows(self, _name: str, definition: str, expected: int) -> None:
+        _checks, [run], _heartbeats = self._check({"draft": definition})
+
+        query = run["query"]
+        assert (query.limit.value, bool(query.limit_with_ties), bool(query.limit_percent)) == (expected, False, False)
+
+    def test_the_check_caps_a_negative_limit_by(self) -> None:
+        _checks, [run], _heartbeats = self._check(
+            {"draft": "SELECT event, distinct_id FROM events LIMIT -2 BY event LIMIT 3"}
         )
-        # The definitions that call a model, directly or through a view, do not run.
-        assert len(runs) == 4
-        assert (sent["query"].limit.value, sent["workload"], sent["team"]) == (10, Workload.OFFLINE, self.team)
-        # The check runs with the time limit of a person's metric run, not a shorter one of its own.
+
+        assert (run["query"].limit_by.n.value, run["query"].limit.value) == (10, 3)
+
+    def test_the_check_runs_offline_with_the_time_limit_of_a_person_and_a_byte_limit(self) -> None:
+        definitions = {"pro": "SELECT count() FROM events WHERE event = 'a'", "team": "SELECT count() FROM events"}
+
+        checks, runs, heartbeats = self._check(definitions)
+
+        assert checks == {name: DefinitionCheck(outcome=CheckOutcome.PASSED) for name in definitions}
+        run = runs[0]
+        assert (run["workload"], run["team"]) == (Workload.OFFLINE, self.team)
         assert (
-            sent["settings"].max_execution_time,
-            sent["settings"].timeout_overflow_mode,
-            sent["settings"].max_result_bytes,
-            sent["settings"].result_overflow_mode,
+            run["settings"].max_execution_time,
+            run["settings"].timeout_overflow_mode,
+            run["settings"].max_result_bytes,
+            run["settings"].result_overflow_mode,
         ) == (HogQLGlobalSettings().max_execution_time, "throw", definition_check._CHECK_RESULT_BYTES, "throw")
-        assert len(heartbeats) == 10
+        assert heartbeats >= len(definitions)

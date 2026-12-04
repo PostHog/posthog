@@ -475,9 +475,9 @@ def checked_drafts(
     """The new drafts to store after their definition checks.
 
     A draft that passed, or ran out of time or memory, is stored as it is. A draft whose definition failed, or that has
-    no definition because its SQL did not parse, is stored as noise. A later run then reuses that verdict and spends no model call
-    on the measure until the draft model changes. A draft whose check was inconclusive is left out, so a later run
-    drafts its measure again. A draft with no check, such as a noise verdict, stays as it is.
+    no definition because its SQL did not parse, is stored as noise. A later run then reuses that verdict and spends no
+    model call on the measure until the draft model changes. A draft whose check was inconclusive is left out, so a
+    later run drafts its measure again. A draft with no check, such as a noise verdict, stays as it is.
     """
     kept: dict[str, ProposalDraft | None] = {}
     for digest, draft in drafts.items():
@@ -491,7 +491,9 @@ def checked_drafts(
     return kept
 
 
-def _log_checks(team_id: int, checks: Iterable[DefinitionCheck]) -> None:
+def _log_checks(team_id: int, checks: Iterable[DefinitionCheck], *, unparsed: int) -> None:
+    if unparsed:
+        logger.info("data_catalog_proposed_metrics_definitions_unparsed", team_id=team_id, count=unparsed)
     for check in checks:
         if check.outcome == CheckOutcome.FAILED:
             logger.info("data_catalog_proposed_metrics_definition_failed", team_id=team_id, error_type=check.error_type)
@@ -577,7 +579,8 @@ async def _suggest_metrics_for_team(
         definitions={digest: draft.definition for digest, draft in new_drafts.items() if draft and draft.definition},
         heartbeat=heartbeat,
     )
-    _log_checks(team_id, checks.values())
+    unparsed = sum(draft is not None and not draft.definition for draft in new_drafts.values())
+    _log_checks(team_id, checks.values(), unparsed=unparsed)
     kept = checked_drafts(new_drafts, checks)
     unchecked = len(new_drafts) - len(kept)
     drafts = {**{digest: draft for digest, draft in checked.items() if digest in stored}, **kept}
@@ -618,13 +621,13 @@ async def _suggest_metrics_for_team(
         renewed=[group.fingerprint_digest for group in candidates],
         reused=stored.keys(),
     )
+    failed_checks = sum(check.outcome == CheckOutcome.FAILED for check in checks.values())
     return SuggestionRun(
         skipped=False,
         drafted=len(new_drafts),
         proposals=len(proposals),
         draft_failures=drafted.failed,
-        definition_failures=sum(check.outcome == CheckOutcome.FAILED for check in checks.values())
-        + sum(draft is not None and not draft.definition for draft in new_drafts.values()),
+        definition_failures=failed_checks + unparsed,
         definitions_unchecked=unchecked,
         definitions_slow=sum(check.outcome == CheckOutcome.SLOW for check in checks.values()),
     )
