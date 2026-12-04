@@ -49,7 +49,8 @@ class PostHogSCIMGroup(SCIMGroup):
             RoleMembership.objects.valid_for_authorization()
             .filter(user__in=User.objects.humans())
             .select_related("user")
-            .only("role_id", "user_id", "user__email")
+            # User.from_db reads is_active while loading the related user.
+            .only("role_id", "user_id", "user__email", "user__is_active")
         )
 
     @classmethod

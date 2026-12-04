@@ -853,44 +853,57 @@ class TestSCIMGroupsAPI(APILicensedTest):
         return [Role.objects.create(name=f"PagGroup{i}", organization=self.organization) for i in range(count)]
 
     def test_groups_list_pagination_with_count(self) -> None:
-        first_role, second_role, *_ = sorted(self._create_groups(5), key=lambda role: role.id)
+        first_role, second_role, third_role, *_ = sorted(self._create_groups(5), key=lambda role: role.id)
         RoleMembership.objects.create(role=first_role, user=self.user)
+        second_member = User.objects.create_and_join(self.organization, "second-member@example.com", None)
+        RoleMembership.objects.create(role=second_role, user=second_member)
 
         service_account = User.objects.create_and_join(
             self.organization, "deploys@example.com", None, type=UserType.SERVICE_ACCOUNT
         )
-        RoleMembership.objects.create(role=second_role, user=service_account)
+        RoleMembership.objects.create(role=third_role, user=service_account)
 
         other_org = Organization.objects.create(name="Other Org")
         other_user = User.objects.create_and_join(other_org, "member@example.org", None)
         RoleMembership.objects.create(
-            role=second_role,
+            role=third_role,
             user=other_user,
             organization_member=OrganizationMembership.objects.get(user=other_user, organization=other_org),
         )
 
         self.config.scim_token_digest = hash_key_value(self.plain_token)
         self.config.save(update_fields=["scim_token_digest"])
-        with CaptureQueriesContext(connection) as queries:
-            response = self.client.get("/scim/v2/Groups", {"count": "2"})
+        url = "/scim/v2/Groups"
+        assert self.client.get(url, {"count": "0"}).status_code == status.HTTP_200_OK
 
+        with CaptureQueriesContext(connection) as small_page_queries:
+            small_page = self.client.get(url, {"count": "1"})
+        with CaptureQueriesContext(connection) as larger_page_queries:
+            response = self.client.get(url, {"count": "3"})
+
+        assert small_page.status_code == status.HTTP_200_OK
         assert response.status_code == status.HTTP_200_OK
         data = response.json()
         assert data["totalResults"] == 5
-        assert data["itemsPerPage"] == 2
+        assert data["itemsPerPage"] == 3
         assert data["startIndex"] == 1
-        assert [group["id"] for group in data["Resources"]] == [str(first_role.id), str(second_role.id)]
-        assert [group["members"] for group in data["Resources"]] == [
+        assert [group["id"] for group in data["Resources"]] == [
+            str(first_role.id),
+            str(second_role.id),
+            str(third_role.id),
+        ]
+        members = [
             [
                 {
-                    "value": str(self.user.id),
-                    "$ref": f"/scim/v2/{self.config.scim_slug}/Users/{self.user.id}",
-                    "display": self.user.email,
+                    "value": str(user.id),
+                    "$ref": f"/scim/v2/{self.config.scim_slug}/Users/{user.id}",
+                    "display": user.email,
                 }
-            ],
-            [],
+            ]
+            for user in (self.user, second_member)
         ]
-        assert sum(f'FROM "{RoleMembership._meta.db_table}"' in query["sql"] for query in queries) == 1
+        assert [group["members"] for group in data["Resources"]] == [*members, []]
+        assert len(larger_page_queries) == len(small_page_queries)
 
     def test_groups_list_pagination_with_start_index(self):
         self._create_groups(5)
