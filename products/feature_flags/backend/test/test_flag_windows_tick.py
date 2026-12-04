@@ -41,8 +41,8 @@ def _filters(rollout: int) -> dict[str, Any]:
 
 
 class _FlagEdits(BaseTest):
-    def _flag(self, rollout: int, **fields: Any) -> FeatureFlag:
-        flag = FeatureFlag.objects.create(team=self.team, key="new-checkout", filters=_filters(rollout), **fields)
+    def _flag(self, rollout: int, key: str = "new-checkout", **fields: Any) -> FeatureFlag:
+        flag = FeatureFlag.objects.create(team=self.team, key=key, filters=_filters(rollout), **fields)
         # Creating the row logs an entry of its own, now.
         ActivityLog.objects.filter(team_id=self.team.pk, item_id=str(flag.pk)).delete()
         return flag
@@ -225,6 +225,28 @@ class TestScoreTeam(_FlagEdits):
 
         window = self._window()
         assert (score.failed, window.state, window.scored_until) == (1, "open", None)
+
+    def test_a_window_whose_queries_run_out_of_time_leaves_the_other_windows_of_its_chunk(self) -> None:
+        other = self._flag(10, key="new-search")
+        self._edit(other, 10, 25, EDITED_AT + timedelta(minutes=90))
+        tick_team(self.team.pk, EDITED_AT + 2 * HOUR)
+        slow = str(
+            FlagObservationWindow.objects.for_team(self.team.pk).get(feature_flag_id=self.flag.pk).activity_log_id
+        )
+
+        def read(_team: Team, edits: list[Any], _start: datetime, _end: datetime) -> dict[str, WindowData]:
+            if any(edit.id == slow for edit in edits):
+                raise ClickHouseQueryTimeOut("timeout")
+            return {edit.id: _window_data(0) for edit in edits}
+
+        with patch("products.feature_flags.backend.flag_windows.scoring.read_window_data", side_effect=read):
+            score_team(self.team.pk, SCORED_AT)
+
+        scored = {
+            window.feature_flag_id: window.scored_until
+            for window in FlagObservationWindow.objects.for_team(self.team.pk)
+        }
+        assert scored == {self.flag.pk: None, other.pk: EDITED_AT + 13 * HOUR}
 
     def test_starts_no_query_after_its_budget(self) -> None:
         clock = [0.0]

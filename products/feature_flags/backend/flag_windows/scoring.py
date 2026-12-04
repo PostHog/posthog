@@ -193,17 +193,28 @@ def _read_data(team: Team, edits: Sequence[WatchedEdit], until: datetime, deadli
     data: dict[str, WindowData] = {}
     for day, day_edits in sorted(by_day.items()):
         for chunk in chunks(day_edits, EDITS_PER_QUERY):
-            if monotonic() >= deadline:
-                return data
-            try:
-                data |= read_window_data(team, chunk, day, until)
-            except _QUERY_FAILURES as error:
-                logger.warning(
-                    "flag_windows.score_counts_failed",
-                    team_id=team.pk,
-                    windows=len(chunk),
-                    error_type=type(error).__name__,
-                )
+            data |= _read_chunk(team, chunk, day, until, deadline)
+    return data
+
+
+def _read_chunk(
+    team: Team, chunk: Sequence[WatchedEdit], day: datetime, until: datetime, deadline: float
+) -> dict[str, WindowData]:
+    if monotonic() >= deadline:
+        return {}
+    try:
+        return read_window_data(team, chunk, day, until)
+    except _QUERY_FAILURES as error:
+        logger.warning(
+            "flag_windows.score_counts_failed", team_id=team.pk, windows=len(chunk), error_type=type(error).__name__
+        )
+    if len(chunk) == 1:
+        return {}
+    # The filters or the flag calls of one edit can make the queries of its whole chunk too slow, so each edit of the
+    # chunk gets its own queries, and only the slow edit waits for the next tick.
+    data: dict[str, WindowData] = {}
+    for edit in chunk:
+        data |= _read_chunk(team, [edit], day, until, deadline)
     return data
 
 
