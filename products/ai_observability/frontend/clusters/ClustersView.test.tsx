@@ -200,7 +200,10 @@ describe('cluster setup and jobs', () => {
         })
         router.actions.push(`/ai-observability/clusters/${first.run_id}`)
         render(<ClustersView />)
-        expect(await screen.findByRole('link', { name: first.groups[0].title })).toBeVisible()
+        expect(await screen.findByText(first.groups[0].title)).toHaveAttribute(
+            'href',
+            expect.stringContaining(first.run_id)
+        )
         expect(await screen.findByText('100%')).toBeVisible()
         act(() => router.actions.push(`/ai-observability/clusters/${second.run_id}`))
         expect(await screen.findByText('Only group totals are available for this date.')).toBeVisible()
