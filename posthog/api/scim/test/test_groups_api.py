@@ -1,4 +1,5 @@
 import uuid
+from collections.abc import Callable
 
 from unittest.mock import patch
 
@@ -907,10 +908,11 @@ class TestSCIMGroupsAPI(APILicensedTest):
         assert [group["members"] for group in data["Resources"]] == [*members, []]
         assert len(larger_page_queries) == len(small_page_queries)
 
-    def test_groups_list_keeps_members_across_query_batches(self) -> None:
+    def test_groups_list_reads_a_split_roster_from_one_snapshot(self) -> None:
         first_role, second_role = sorted(self._create_groups(2), key=lambda role: role.id)
         second_member = User.objects.create_and_join(self.organization, "second-member@example.com", None)
         third_member = User.objects.create_and_join(self.organization, "third-member@example.com", None)
+        replacement = User.objects.create_and_join(self.organization, "replacement@example.com", None)
         role_members = {
             first_role.id: (self.user, second_member, third_member),
             second_role.id: (self.user, second_member),
@@ -919,18 +921,33 @@ class TestSCIMGroupsAPI(APILicensedTest):
             [RoleMembership(role_id=role_id, user=user) for role_id, users in role_members.items() for user in users]
         )
 
+        membership_query = f'FROM "{RoleMembership._meta.db_table}"'
+        replaced = False
+
+        def replace_member_after_first_read(
+            execute: Callable[..., object], sql: str, params: object, many: bool, context: object
+        ) -> object:
+            nonlocal replaced
+            result = execute(sql, params, many, context)
+            if not replaced and membership_query in sql:
+                replaced = True
+                RoleMembership.objects.filter(role=first_role, user=self.user).update(user=replacement)
+            return result
+
         with (
             patch("posthog.api.scim.group.MEMBERSHIP_QUERY_BATCH_SIZE", 2),
             CaptureQueriesContext(connection) as queries,
+            connection.execute_wrapper(replace_member_after_first_read),
         ):
             response = self.client.get(f"/scim/v2/{self.config.scim_slug}/Groups")
 
         assert response.status_code == status.HTTP_200_OK
+        role_members[first_role.id] = (second_member, third_member, replacement)
         assert {
             group["id"]: sorted(member["value"] for member in group["members"])
             for group in response.json()["Resources"]
         } == {str(role_id): sorted(str(user.id) for user in users) for role_id, users in role_members.items()}
-        assert sum(f'FROM "{RoleMembership._meta.db_table}"' in query["sql"] for query in queries) == 3
+        assert sum(membership_query in query["sql"] for query in queries) == 3
 
     def test_groups_list_pagination_with_start_index(self):
         self._create_groups(5)
