@@ -2,6 +2,7 @@ import posthog, { BeforeSendFn, PostHogConfig } from 'posthog-js'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { redactAIObservabilityUrls } from 'lib/utils/aiObservabilityUrlRedaction'
+import { redactDashboardV2Urls } from 'lib/utils/dashboardV2UrlRedaction'
 import { redactDestinationSecretsInReplay } from 'lib/utils/destinationSecretRedaction'
 import { inStorybook } from 'lib/utils/dom'
 import { isEmbeddedPageFrame } from 'lib/utils/embeddedPageFrame'
@@ -16,13 +17,12 @@ import { redactMetricVariableUrls } from 'lib/utils/metricVariableUrlRedaction'
 import { networkMetricName } from 'lib/utils/networkMetricName'
 import { isOAuthMode } from 'lib/utils/oauthClient'
 import { identifyInstanceInPostHog, identifyUserInPostHog } from 'lib/utils/posthogIdentity'
+import { redactSensitiveUrls } from 'lib/utils/sensitiveUrlRedaction'
 import { consumeMobileHandoff, installMobileHandoff } from 'lib/utils/webMobileHandoff'
 
 import { dropWebMCPToolErrors } from 'products/webmcp/frontend/webmcpToolError'
 
 import { startDetachedElementTracking } from './detachedElementTracker'
-
-export const SDK_DEFAULTS_DATE = '2026-05-30'
 
 const suppressPassiveTelemetryLastSeen: BeforeSendFn = (event) => {
     if (
@@ -173,7 +173,9 @@ export function loadPostHogJS(): void {
                 dropWebMCPToolErrors,
                 redactMetricVariableUrls,
                 redactAIObservabilityUrls,
+                redactDashboardV2Urls,
                 redactDestinationSecretsInReplay,
+                redactSensitiveUrls,
                 suppressPassiveTelemetryLastSeen,
                 // A page in a frame counts its own pageviews, so its events say so and analysis can filter them.
                 // `register` would persist the property in storage the main window shares, so it is stamped per event.
@@ -298,10 +300,6 @@ export function loadPostHogJS(): void {
         })
 
         posthog.onFeatureFlags((_flags, variants, context) => {
-            if (context?.errorsLoading === false) {
-                window.POSTHOG_FEATURE_FLAGS_LOADED = true
-            }
-
             if (!context?.errorsLoading) {
                 writeLastSeenFeatureFlags({ distinctId: posthog.get_distinct_id(), featureFlags: variants })
             }

@@ -1,9 +1,11 @@
+import './TableViz.css'
+
 import { useMemo } from 'react'
 
 import { DataTable, type DataTableProps } from '@posthog/quill-components'
 
 import type { DataFrame } from '../../../../query/queryTypes'
-import { categoriesFromFrames } from '../../data/frameShapes'
+import { categoriesFromFrames, largestFirst } from '../../data/frameShapes'
 import type { NoOptions } from '../../vizTypes'
 
 type Row = Record<string, unknown>
@@ -31,7 +33,7 @@ function tableFromFrames(frames: DataFrame[]): { columns: ColumnDef<Row>[]; rows
     // Series results are summed per series. A query's own table, even one of only numbers, keeps its columns.
     if (!first || (!hasField('string') && (hasField('time') || frames.length > 1))) {
         // Every category, not only the largest a chart draws, so the shares add up to the whole.
-        const categories = categoriesFromFrames(frames, Infinity).sort((a, b) => b.data[0] - a.data[0])
+        const categories = largestFirst(categoriesFromFrames(frames, Infinity))
         const total = categories.reduce((sum, category) => sum + category.data[0], 0)
         return {
             columns: [
@@ -78,6 +80,14 @@ function seriesHeader(frames: DataFrame[]): string {
 export function TableViz({ frames }: { frames: DataFrame[]; options: NoOptions }): JSX.Element {
     const { columns, rows } = useMemo(() => tableFromFrames(frames), [frames])
     return (
-        <DataTable columns={columns} data={rows} size="sm" fullWidth pageSize={PAGE_SIZE} className="min-h-0 flex-1" />
+        <DataTable
+            columns={columns}
+            data={rows}
+            size="sm"
+            fullWidth
+            stickyHeader
+            pageSize={PAGE_SIZE}
+            className="TableViz"
+        />
     )
 }

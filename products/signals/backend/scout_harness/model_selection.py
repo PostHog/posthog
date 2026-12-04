@@ -217,11 +217,19 @@ def scout_model_config_enabled(team: Team) -> bool:
     UI inside child environments must list their ids too. Fails closed on a flag-read error: an
     unhonored pin just means the default resolution chain, never a broken run.
     """
+    return project_flag_enabled(SCOUTS_MODEL_CONFIG_FLAG, team)
+
+
+def project_flag_enabled(flag_key: str, team: Team) -> bool:
+    """Whether a boolean flag is on for this team's project. Shared by the per-scout dogfood gates.
+
+    Fails closed on a flag-read error, so a gated setting is ignored and never breaks a run.
+    """
     try:
         canonical_team_id = team.parent_team_id or team.id
         return (
             posthoganalytics.feature_enabled(
-                SCOUTS_MODEL_CONFIG_FLAG,
+                flag_key,
                 str(team.uuid),
                 groups={"project": str(team.uuid)},
                 group_properties={"project": {"id": canonical_team_id, "uuid": str(team.uuid)}},

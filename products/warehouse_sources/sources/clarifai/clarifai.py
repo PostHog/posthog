@@ -14,12 +14,14 @@ from products.warehouse_sources.sources.clarifai.settings import (
     HOST_ERROR,
     PERMISSION_ERROR,
     RESOURCE_ERROR,
+    ApiLevel,
     ClarifaiEndpointConfig,
 )
 from products.warehouse_sources.sources.sdk import (
     UNKNOWN_RESOURCE_PREFIX,
     ClientConfig,
     DependentEndpointConfig,
+    Endpoint,
     EndpointResource,
     PaginatorConfig,
     Resource,
@@ -51,7 +53,34 @@ def _add_input_id(row: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
-ROW_MAPS = {"dataset_inputs": _add_input_id}
+def _drop_cluster_keys(value: Any, is_cluster: bool = False) -> None:
+    # A compute cluster carries the API key it uses for requests, wherever it is nested.
+    if isinstance(value, dict):
+        if is_cluster:
+            value.pop("key", None)
+        for name, child in value.items():
+            _drop_cluster_keys(child, name == "compute_cluster")
+    elif isinstance(value, list):
+        for item in value:
+            _drop_cluster_keys(item)
+
+
+def _scrub_cluster_row(row: dict[str, Any]) -> dict[str, Any]:
+    _drop_cluster_keys(row, is_cluster=True)
+    return row
+
+
+def _scrub_nested_clusters(row: dict[str, Any]) -> dict[str, Any]:
+    _drop_cluster_keys(row)
+    return row
+
+
+ROW_MAPS = {
+    "dataset_inputs": _add_input_id,
+    "compute_clusters": _scrub_cluster_row,
+    "nodepools": _scrub_nested_clusters,
+    "deployments": _scrub_nested_clusters,
+}
 
 
 class ClarifaiAPIError(ValueError):
@@ -91,7 +120,8 @@ class ClarifaiClient(ValidateDatabaseHostMixin):
                 )
         self.config = config
         self.team_id = team_id
-        self.user_base_url = f"{host}/{api_version}/users/{config.user_id}/"
+        self.root_base_url = f"{host}/{api_version}/"
+        self.user_base_url = f"{self.root_base_url}users/{config.user_id}/"
         self.base_url = f"{self.user_base_url}apps/{config.app_id}/"
 
     @staticmethod
@@ -120,12 +150,12 @@ class ClarifaiClient(ValidateDatabaseHostMixin):
             )
         raise ValueError("Clarifai returned an unsuccessful response. Check the API status and try again.")
 
-    def client_config(self, *, probe: bool = False, user_level: bool = False) -> ClientConfig:
+    def client_config(self, *, probe: bool = False, level: ApiLevel = "app") -> ClientConfig:
         session = make_tracked_session(redact_values=(self.config.personal_access_token,), allow_redirects=False)
         # Clarifai reports API failures in the JSON status, including responses with HTTP 200.
         session.hooks["response"].append(self.check_response)
         return {
-            "base_url": self.user_base_url if user_level else self.base_url,
+            "base_url": {"root": self.root_base_url, "user": self.user_base_url}.get(level, self.base_url),
             "auth": {
                 "type": "api_key",
                 "name": "Authorization",
@@ -155,18 +185,17 @@ class ClarifaiClient(ValidateDatabaseHostMixin):
         # A child list needs a parent ID, so the probe checks the top-level list instead.
         while config.fanout is not None:
             config = self.endpoint_config(config.fanout.parent_name)
+        page_params = {"page": 1, "per_page": 1 if probe else config.page_size} if config.paginated else {}
+        list_endpoint: Endpoint = {
+            "path": config.path,
+            "data_selector": config.data_selector,
+            "params": {**page_params, **config.params},
+        }
+        if not config.paginated:
+            list_endpoint["paginator"] = "single_page"
         return {
-            "client": self.client_config(probe=probe, user_level=config.user_level),
-            "resources": [
-                {
-                    "name": config.name,
-                    "endpoint": {
-                        "path": config.path,
-                        "data_selector": config.data_selector,
-                        "params": {"page": 1, "per_page": 1 if probe else config.page_size, **config.params},
-                    },
-                }
-            ],
+            "client": self.client_config(probe=probe, level=config.level),
+            "resources": [{"name": config.name, "endpoint": list_endpoint}],
         }
 
     def own_app_rows(self, row: dict[str, Any]) -> dict[str, Any] | list[dict[str, Any]]:
@@ -261,7 +290,7 @@ class ClarifaiClient(ValidateDatabaseHostMixin):
                     endpoint_configs=CLARIFAI_ENDPOINTS,
                     child_endpoint=endpoint,
                     fanout=config.fanout,
-                    client_config=self.client_config(),
+                    client_config=self.client_config(level=parent.level),
                     path_format_values={},
                     team_id=self.team_id,
                     job_id=job_id,

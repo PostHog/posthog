@@ -10,6 +10,7 @@ from typing import Any, TypeVar, cast
 
 from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex, OpClass
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import IntegrityError, connection, models, transaction
 from django.db.models.fields.json import KeyTextTransform
@@ -312,6 +313,9 @@ class SignalTeamConfig(ModelActivityMixin, UUIDModel):
     # Opt-out of anomaly scoring (see anomaly_scores/queue.py). The `anomaly-scoring` flag payload
     # still decides which projects are enrolled, so turning this on cannot enroll a project.
     anomaly_scoring_enabled = models.BooleanField(default=True, db_default=True)
+    # Days without activity before the inactivity sweep closes a report, and 0 for never. Null means
+    # the team never chose, which `auto_close_after_days` in report_auto_close.py resolves.
+    auto_close_inactive_reports_after_days = models.PositiveSmallIntegerField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -3231,6 +3235,16 @@ class SignalScoutConfig(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
         # The query failed, so the scout ran as if it had no pre-check.
         ERROR = "error", "Error"
 
+    class SpendLimitWindow(models.TextChoices):
+        """The rolling window `spend_limit_usd` covers: the trailing 24 hours, 7 days, or 30 days.
+
+        Rolling rather than calendar windows, so a limit has no time zone or month boundary.
+        """
+
+        DAY = "day", "Day"
+        WEEK = "week", "Week"
+        MONTH = "month", "Month"
+
     # The `status` side of the `enabled` dual-write: a scout in one of these statuses is
     # scheduled by the coordinator. `pending_pause` still runs; the warning is not a pause.
     RUNNABLE_STATUSES = (Status.ACTIVE, Status.PENDING_PAUSE)
@@ -3485,6 +3499,12 @@ class SignalScoutConfig(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
     # ceiling by `message_routes.resolve_scout_message_cap`, so a stored value above it is clamped.
     # Gated in the config API like the routes, because it widens how often the scout interrupts people.
     max_messages_per_day = models.SmallIntegerField(null=True, blank=True)
+    # Optional cap on what this scout spends in a rolling window, in USD. Soft: it is checked before a
+    # run starts and never during one, so a scout can go over by the cost of one run. Set together
+    # with `spend_limit_window` or not at all, which the config API enforces. Read through
+    # `scout_harness/spend_limits.py`, shared by the coordinator and the off-schedule run gates.
+    spend_limit_usd = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    spend_limit_window = models.CharField(max_length=10, choices=SpendLimitWindow.choices, null=True, blank=True)
     # Opt-in guard on the lifecycle fields (`enabled`, `emit`, deletion, and this flag). Off by
     # default, so the fleet keeps the plain `signal_scout:write` bar. On, only the scout's
     # resolved acting user or a project admin may pause, resume, switch to dry run, or delete it
@@ -3585,6 +3605,15 @@ class SignalScoutConfig(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
                 | models.Q(status__in=["active", "paused_by_user"], pause_reason__isnull=True),
             ),
         ]
+
+    def clean(self) -> None:
+        # Django admin saves through the model form and not the config API, so the pair rule the
+        # update serializer enforces is repeated here. Half a pair reads as "no limit" at run time.
+        super().clean()
+        if (self.spend_limit_usd is None) != (self.spend_limit_window is None):
+            raise DjangoValidationError("Set spend_limit_usd and spend_limit_window together, or clear both.")
+        if self.spend_limit_usd is not None and self.spend_limit_usd <= 0:
+            raise DjangoValidationError({"spend_limit_usd": "The spend limit must be more than zero."})
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         """Keep the `enabled` / `status` pair consistent for writers that only set one side.

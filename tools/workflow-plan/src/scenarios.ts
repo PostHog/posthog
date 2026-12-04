@@ -29,7 +29,11 @@ export interface PullRequestOptions {
     action?: PullRequestAction
     /** The label the `labeled` / `unlabeled` event carries. */
     label?: string
+    author?: string
 }
+
+/** The Trunk app opens the merge queue's pull requests, and no person can take a login with brackets. */
+const TRUNK_APP_LOGIN = 'trunk-io[bot]'
 
 function repositoryPayload(fullName: string): JsonValue {
     const [owner, name] = fullName.split('/')
@@ -68,8 +72,9 @@ export function pullRequest(options: PullRequestOptions = {}): Context {
         headRef = 'feat/example',
         action = 'synchronize',
         label,
+        author = 'octocat',
     } = options
-    const actor = 'octocat'
+    const actor = author
     const number = 1
     const headRepository = fork ? FORK_REPOSITORY : REPOSITORY
     const event: Record<string, JsonValue> = {
@@ -106,7 +111,7 @@ export function pullRequest(options: PullRequestOptions = {}): Context {
 
 /** The Trunk merge queue tests a `trunk-merge/**` branch through a draft pull request. */
 export function mergeQueue(options: Omit<PullRequestOptions, 'headRef' | 'draft'> = {}): Context {
-    return pullRequest({ ...options, draft: true, headRef: 'trunk-merge/abc123' })
+    return pullRequest({ ...options, draft: true, headRef: 'trunk-merge/abc123', author: TRUNK_APP_LOGIN })
 }
 
 function branchContext(eventName: string, actor: string, branch: string = DEFAULT_BRANCH): Context {

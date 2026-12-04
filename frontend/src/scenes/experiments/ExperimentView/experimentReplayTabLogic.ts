@@ -75,6 +75,7 @@ import {
     isFunnelMode,
     parseExperimentRecordingsDeepLink,
 } from 'products/experiments/frontend/components/ExperimentView/experimentRecordingsDeepLink'
+import { getDefaultMetricTitle } from 'products/experiments/frontend/components/MetricsView/shared/utils'
 import { getExperimentStatus, hasEnded, isLaunched } from 'products/experiments/frontend/experimentStatus'
 import { resolveFilterTestAccounts } from 'products/experiments/frontend/exposureContract'
 import {
@@ -91,11 +92,6 @@ import type {
     ExperimentSessionEventDeltaResponseApi,
     ExperimentWatchCardApi,
 } from 'products/experiments/frontend/generated/api.schemas'
-import { visionScannersList } from 'products/replay_vision/frontend/generated/api'
-import type { ScannerTypeEnumApi } from 'products/replay_vision/frontend/generated/api.schemas'
-
-import type { ExperimentIdType } from '../../../types'
-import { getDefaultMetricTitle } from '../MetricsView/shared/utils'
 import {
     type ExperimentSavedMetric,
     getExperimentVariants,
@@ -105,7 +101,11 @@ import {
     getMetricSourceEventNames,
     getMetricUnlinkableReason,
     isUnlinkableEventFilter,
-} from '../utils'
+} from 'products/experiments/frontend/utils'
+import { visionScannersList } from 'products/replay_vision/frontend/generated/api'
+import type { ScannerTypeEnumApi } from 'products/replay_vision/frontend/generated/api.schemas'
+
+import type { ExperimentIdType } from '../../../types'
 import { viewRecordingsLinkabilityLogic } from '../viewRecordingsLinkabilityLogic'
 
 function reportExperimentRecordingsTabViewed(
@@ -302,6 +302,7 @@ const RETENTION_PERIOD_DAYS: Record<SessionRecordingRetentionPeriod, number> = {
     legacy: 30,
     '30d': 30,
     '90d': 90,
+    '6m': 180,
     '1y': 365,
     '5y': 365 * 5,
 }

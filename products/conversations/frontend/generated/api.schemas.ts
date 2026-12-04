@@ -40,6 +40,191 @@ export interface AIReplyPlaybookApi {
     readonly max_chars: number
 }
 
+export interface ConfigIdApi {
+    /** Email channel ID. */
+    config_id: string
+}
+
+export interface EmailConfirmForwardingResponseApi {
+    /** Whether the operation succeeded. */
+    readonly ok: boolean
+    /** Authenticated Google forwarding confirmation URL. Opening it does not verify forwarding to PostHog. */
+    readonly confirmation_url: string
+}
+
+export interface EmailChannelErrorApi {
+    /** Reason the request failed. */
+    readonly error: string
+}
+
+/**
+ * * `support` - Support
+ * * `customer_communication` - Customer communication
+ */
+export type EmailChannelKindEnumApi = (typeof EmailChannelKindEnumApi)[keyof typeof EmailChannelKindEnumApi]
+
+export const EmailChannelKindEnumApi = {
+    Support: 'support',
+    CustomerCommunication: 'customer_communication',
+} as const
+
+export interface EmailConnectApi {
+    /** Email address that receives forwarded mail and sends replies. */
+    from_email: string
+    /**
+     * Display name used for outbound email.
+     * @maxLength 255
+     */
+    from_name: string
+    /** Whether the address handles support or customer communication.
+     *
+     * * `support` - Support
+     * * `customer_communication` - Customer communication */
+    kind?: EmailChannelKindEnumApi
+    /**
+     * Organization member who owns a customer communication channel. Must be omitted for support.
+     * @nullable
+     */
+    owner_id?: number | null
+}
+
+export interface EmailDnsRecordApi {
+    /** DNS record type. */
+    record_type?: string
+    /** DNS record hostname. */
+    name?: string
+    /** DNS record value. */
+    value?: string
+    /** Mailgun verification status. */
+    valid?: string
+}
+
+export interface EmailDnsRecordsApi {
+    /** DNS records required for outbound sending. */
+    sending_dns_records?: EmailDnsRecordApi[]
+}
+
+/**
+ * * `pending_confirmation` - Pending confirmation
+ * * `active` - Active
+ * * `confirmation_expired` - Confirmation expired
+ */
+export type EmailChannelConnectionStatusEnumApi =
+    (typeof EmailChannelConnectionStatusEnumApi)[keyof typeof EmailChannelConnectionStatusEnumApi]
+
+export const EmailChannelConnectionStatusEnumApi = {
+    PendingConfirmation: 'pending_confirmation',
+    Active: 'active',
+    ConfirmationExpired: 'confirmation_expired',
+} as const
+
+export interface EmailChannelConfigApi {
+    /** Email channel ID. */
+    readonly id: string
+    /** Whether the channel handles support or customer communication.
+     *
+     * * `support` - Support
+     * * `customer_communication` - Customer communication */
+    readonly kind: EmailChannelKindEnumApi
+    /**
+     * User who owns a customer communication channel, or null for support.
+     * @nullable
+     */
+    readonly owner_id: number | null
+    /** Sender and forwarding source email address. */
+    readonly from_email: string
+    /** Outbound sender display name. */
+    readonly from_name: string
+    /** Sender name for replies a person writes, with `{author_first_name}`. Blank uses the display name. */
+    readonly sender_name_template: string
+    /**
+     * PostHog address to configure as a forwarding destination.
+     * @nullable
+     */
+    readonly forwarding_address: string | null
+    /** Sending domain registered with Mailgun. */
+    readonly domain: string
+    /** Whether Mailgun verified the domain. */
+    readonly domain_verified: boolean
+    /** DNS records required to verify the sending domain. */
+    readonly dns_records: EmailDnsRecordsApi | null
+    /** Exact sender address trusted to supply the customer in X-PostHog-Requester or Reply-To. */
+    readonly trusted_relay_sender: string
+    /** Whether this support channel is the team's fallback sender. */
+    readonly is_default: boolean
+    /** Whether forwarding setup is pending, active, or expired.
+     *
+     * * `pending_confirmation` - Pending confirmation
+     * * `active` - Active
+     * * `confirmation_expired` - Confirmation expired */
+    readonly connection_status: EmailChannelConnectionStatusEnumApi
+    /**
+     * When the pending forwarding setup expires.
+     * @nullable
+     */
+    readonly setup_expires_at: string | null
+    /** Whether an authenticated forwarding confirmation is ready for the owner. */
+    readonly confirmation_available: boolean
+}
+
+export interface EmailConnectResponseApi {
+    /** Whether the channel was connected. */
+    readonly ok: boolean
+    /** Connected email channel. */
+    readonly config: EmailChannelConfigApi
+}
+
+export interface EmailChannelOperationResponseApi {
+    /** Whether the operation succeeded. */
+    readonly ok: boolean
+}
+
+export interface EmailSendTestResponseApi {
+    /** Whether the operation succeeded. */
+    readonly ok: boolean
+    /** Address that received the test email. */
+    readonly sent_to: string
+}
+
+export interface EmailSetDisplayNameApi {
+    /** Email channel ID. */
+    config_id: string
+    /**
+     * Display name used for outbound email.
+     * @maxLength 255
+     */
+    from_name: string
+}
+
+export interface EmailSetSenderNameTemplateApi {
+    /** Email channel ID. */
+    config_id: string
+    /**
+     * Sender name for replies a person writes. Must contain `{author_first_name}`, which becomes the first name of the person who replied, for example `{author_first_name} at Acme`. Replies no person wrote use the channel display name. Leave blank to use the channel display name for every reply.
+     * @maxLength 255
+     */
+    sender_name_template: string
+}
+
+export interface EmailSetTrustedRelayApi {
+    /** Email channel ID. */
+    config_id: string
+    /** Exact sender address of a trusted email relay. Leave blank to disable relay requester recovery. */
+    trusted_relay_sender: string
+}
+
+export interface EmailStatusResponseApi {
+    /** Connected email channels. */
+    readonly configs: readonly EmailChannelConfigApi[]
+}
+
+export interface EmailVerifyDomainResponseApi {
+    /** Whether Mailgun verified the domain. */
+    readonly domain_verified: boolean
+    /** DNS records required to verify the domain. */
+    readonly dns_records: EmailDnsRecordsApi
+}
+
 export type IntercomImportJobRegionEnumApi =
     (typeof IntercomImportJobRegionEnumApi)[keyof typeof IntercomImportJobRegionEnumApi]
 
@@ -147,6 +332,17 @@ export const TicketMacroVisibilityEnumApi = {
 } as const
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -190,6 +386,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -479,6 +680,23 @@ export interface TicketAssignmentApi {
     readonly role: TicketAssignmentApiRole
 }
 
+export type LastMessageFromEnumApi = (typeof LastMessageFromEnumApi)[keyof typeof LastMessageFromEnumApi]
+
+export const LastMessageFromEnumApi = {
+    Customer: 'customer',
+    Teammate: 'teammate',
+    Ai: 'ai',
+    Workflow: 'workflow',
+} as const
+
+export type AiHandoffReasonEnumApi = (typeof AiHandoffReasonEnumApi)[keyof typeof AiHandoffReasonEnumApi]
+
+export const AiHandoffReasonEnumApi = {
+    ReplyReady: 'reply_ready',
+    QuestionReady: 'question_ready',
+    NeedsAnswer: 'needs_answer',
+} as const
+
 export type TicketPersonApiProperties = { [key: string]: unknown }
 
 /**
@@ -548,6 +766,20 @@ export interface TicketApi {
     readonly last_message_at: string | null
     /** @nullable */
     readonly last_message_text: string | null
+    /** Who wrote the latest customer-visible message: customer, teammate, ai, or workflow. Private notes are skipped. Null when the ticket has no public messages. */
+    readonly last_message_from: LastMessageFromEnumApi | null
+    /**
+     * User ID of the teammate who wrote the latest customer-visible message. Null otherwise.
+     * @nullable
+     */
+    readonly last_message_author_id: number | null
+    /** What the finished AI run asks of a teammate: reply_ready (a drafted reply to review and send), question_ready (a drafted clarifying question), or needs_answer (the AI could not draft a reply). Null when the AI has not finished, or when its reply went to the customer. */
+    readonly ai_handoff_reason: AiHandoffReasonEnumApi | null
+    /**
+     * First characters of the latest private AI note on the ticket. Only set on list requests that pass `ai_handoff`. Null otherwise.
+     * @nullable
+     */
+    readonly ai_note_preview: string | null
     readonly unread_team_count: number
     readonly unread_customer_count: number
     /** @nullable */
@@ -655,6 +887,19 @@ export interface RoleTicketAssigneeRequestApi {
 export type TicketAssigneeRequestApi = UserTicketAssigneeRequestApi | RoleTicketAssigneeRequestApi
 
 /**
+ * * `add` - add
+ * * `remove` - remove
+ * * `set` - set
+ */
+export type BulkUpdateTagsActionEnumApi = (typeof BulkUpdateTagsActionEnumApi)[keyof typeof BulkUpdateTagsActionEnumApi]
+
+export const BulkUpdateTagsActionEnumApi = {
+    Add: 'add',
+    Remove: 'remove',
+    Set: 'set',
+} as const
+
+/**
  * Fields accepted when updating a ticket.
  */
 export interface TicketUpdateRequestApi {
@@ -694,8 +939,17 @@ export interface TicketUpdateRequestApi {
      * @nullable
      */
     snoozed_until?: string | null
-    /** Tag names to set on the ticket. The list replaces the ticket's current tags. A request can add up to 100 new tags. */
+    /**
+     * Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags.
+     * @items.maxLength 255
+     */
     tags?: string[]
+    /** How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.
+     *
+     * * `add` - add
+     * * `remove` - remove
+     * * `set` - set */
+    tags_mode?: BulkUpdateTagsActionEnumApi
 }
 
 /**
@@ -738,8 +992,17 @@ export interface PatchedTicketUpdateRequestApi {
      * @nullable
      */
     snoozed_until?: string | null
-    /** Tag names to set on the ticket. The list replaces the ticket's current tags. A request can add up to 100 new tags. */
+    /**
+     * Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags.
+     * @items.maxLength 255
+     */
     tags?: string[]
+    /** How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.
+     *
+     * * `add` - add
+     * * `remove` - remove
+     * * `set` - set */
+    tags_mode?: BulkUpdateTagsActionEnumApi
 }
 
 /**
@@ -850,6 +1113,122 @@ export interface TicketAttachmentApi {
 }
 
 /**
+ * * `github` - GitHub
+ * * `gitlab` - GitLab
+ * * `linear` - Linear
+ * * `jira` - Jira
+ */
+export type TicketExternalReferenceProviderEnumApi =
+    (typeof TicketExternalReferenceProviderEnumApi)[keyof typeof TicketExternalReferenceProviderEnumApi]
+
+export const TicketExternalReferenceProviderEnumApi = {
+    Github: 'github',
+    Gitlab: 'gitlab',
+    Linear: 'linear',
+    Jira: 'jira',
+} as const
+
+export interface TicketExternalReferenceApi {
+    /** UUID of the link between the ticket and the issue. */
+    readonly id: string
+    /** The tracker the issue is in.
+     *
+     * * `github` - GitHub
+     * * `gitlab` - GitLab
+     * * `linear` - Linear
+     * * `jira` - Jira */
+    readonly provider: TicketExternalReferenceProviderEnumApi
+    /** The issue's identifier in the tracker, such as 'repo#123', 'ENG-42' or 'PROJ-7'. */
+    readonly external_id: string
+    /** Link to the issue in the tracker. */
+    readonly url: string
+    /** The issue title when it was linked. Can be empty. */
+    readonly title: string
+    /** When the issue was linked to the ticket. */
+    readonly created_at: string
+}
+
+export interface ExternalIssueCreateConfigApi {
+    /**
+     * Title (Jira: summary) of the new issue.
+     * @maxLength 500
+     */
+    title: string
+    /**
+     * GitHub and GitLab: the issue body in markdown. A link back to the ticket is added to it.
+     * @maxLength 20000
+     */
+    body?: string
+    /**
+     * Linear and Jira: the issue description. Jira gets a link back to the ticket in it; Linear gets the link as an attachment.
+     * @maxLength 20000
+     */
+    description?: string
+    /**
+     * GitHub only: the repository name to create the issue in, without the owner.
+     * @maxLength 100
+     */
+    repository?: string
+    /**
+     * Linear only: the ID of the Linear team.
+     * @maxLength 100
+     */
+    team_id?: string
+    /**
+     * Jira only: the key of the Jira project.
+     * @maxLength 100
+     */
+    project_key?: string
+}
+
+export interface ExternalIssueIdentifiersApi {
+    /**
+     * GitHub only: the repository name, without the owner.
+     * @maxLength 100
+     */
+    repository?: string
+    /**
+     * GitHub only: the issue number.
+     * @minimum 1
+     */
+    number?: number
+    /**
+     * GitLab only: the issue's number in the project (iid).
+     * @minimum 1
+     */
+    issue_id?: number
+    /**
+     * Linear only: the issue identifier, such as 'ENG-42'.
+     * @maxLength 100
+     */
+    id?: string
+    /**
+     * Jira only: the issue key, such as 'PROJ-7'.
+     * @maxLength 100
+     */
+    key?: string
+}
+
+export interface TicketExternalReferenceCreateRequestApi {
+    /** ID of the project's GitHub, GitLab, Linear or Jira integration to use. */
+    integration_id: number
+    /** Create a new issue with these fields. Send either new_issue or existing_issue, not both. */
+    new_issue?: ExternalIssueCreateConfigApi
+    /** Link an issue that already exists, identified by these fields. Send either new_issue or existing_issue, not both. */
+    existing_issue?: ExternalIssueIdentifiersApi
+    /**
+     * With existing_issue: the issue title to show on the ticket.
+     * @maxLength 500
+     */
+    title?: string
+}
+
+export interface TicketExternalReferenceErrorApi {
+    /** Why the request failed. */
+    detail: string
+}
+
+/**
  * * `customer_message` - Customer message
  * * `sent_reply` - Sent reply
  * * `internal_note` - Internal note
@@ -954,6 +1333,34 @@ export interface TicketReplyRequestApi {
     rich_content?: unknown
 }
 
+export interface TicketAiHandoffCountsResponseApi {
+    /**
+     * Tickets the AI agent has handed to a teammate and that nobody has replied to since.
+     * @minimum 0
+     */
+    total: number
+    /**
+     * Handoffs with a drafted reply to review and send.
+     * @minimum 0
+     */
+    reply_ready: number
+    /**
+     * Handoffs with a drafted clarifying question to review and send.
+     * @minimum 0
+     */
+    question_ready: number
+    /**
+     * Handoffs where the AI agent could not draft a reply.
+     * @minimum 0
+     */
+    needs_answer: number
+    /**
+     * New or open tickets the AI agent is still working on.
+     * @minimum 0
+     */
+    in_progress: number
+}
+
 export interface BulkUpdateStatusRequestApi {
     /**
      * List of ticket UUIDs to update.
@@ -976,19 +1383,6 @@ export interface BulkUpdateStatusResponseApi {
     /** UUIDs of the tickets whose status changed. */
     ids: string[]
 }
-
-/**
- * * `add` - add
- * * `remove` - remove
- * * `set` - set
- */
-export type BulkUpdateTagsActionEnumApi = (typeof BulkUpdateTagsActionEnumApi)[keyof typeof BulkUpdateTagsActionEnumApi]
-
-export const BulkUpdateTagsActionEnumApi = {
-    Add: 'add',
-    Remove: 'remove',
-    Set: 'set',
-} as const
 
 /**
  * Variant of ``BulkUpdateTagsRequestSerializer`` for resources keyed by UUID (e.g. event definitions).
@@ -1074,12 +1468,42 @@ export interface ComposeTicketResponseApi {
     ticket_number: number
 }
 
+export interface ExternalIssueSearchResultApi {
+    /** The issue's identifier in the tracker. */
+    id: string
+    /** The issue title. */
+    title: string
+    /** Link to the issue in the tracker. */
+    url: string
+    /** Pass this as existing_issue to link the issue. */
+    external_context: ExternalIssueIdentifiersApi
+}
+
+export interface ExternalIssueSearchResponseApi {
+    /** Matching issues, best match first. */
+    results: ExternalIssueSearchResultApi[]
+}
+
 export interface SetupTestTicketApi {
     /**
      * First customer message of the test ticket. Defaults to a short sample message.
      * @maxLength 5000
      */
     message?: string
+}
+
+export interface TicketTagApi {
+    /** Tag name, as it appears on tickets. */
+    name: string
+}
+
+export interface PaginatedTicketTagListApi {
+    count: number
+    /** @nullable */
+    next?: string | null
+    /** @nullable */
+    previous?: string | null
+    results: TicketTagApi[]
 }
 
 export interface TicketUnreadCountResponseApi {
@@ -1376,6 +1800,25 @@ export interface ZendeskImportErrorApi {
     detail: string
 }
 
+export type ConversationsEmailStatusRetrieveParams = {
+    /**
+     * Email channel kind to return. Defaults to support channels.
+     *
+     * * `support` - Support
+     * * `customer_communication` - Customer communication
+     * @minLength 1
+     */
+    kind?: ConversationsEmailStatusRetrieveKind
+}
+
+export type ConversationsEmailStatusRetrieveKind =
+    (typeof ConversationsEmailStatusRetrieveKind)[keyof typeof ConversationsEmailStatusRetrieveKind]
+
+export const ConversationsEmailStatusRetrieveKind = {
+    Support: 'support',
+    CustomerCommunication: 'customer_communication',
+} as const
+
 export type ConversationsMacrosListParams = {
     /**
      * Number of results to return per page.
@@ -1388,6 +1831,10 @@ export type ConversationsMacrosListParams = {
 }
 
 export type ConversationsTicketsListParams = {
+    /**
+     * Return only tickets the AI agent has handed to a teammate: the AI run is finished, the ticket is new or open, and no teammate has replied publicly since the run. Accepts a single reason or a comma-separated list. Valid values: `reply_ready`, `question_ready`, `needs_answer`.
+     */
+    ai_handoff?: string
     /**
      * Filter by AI triage outcome. Accepts a single value or a comma-separated list. Valid values: `persisted`, `suggested`, `escalated_with_findings`, `escalated_with_best`, `escalated_no_reply`, `skipped_unactionable`, `skipped_team_replied`, `skipped_channel_excluded`, `blocked_unsafe`, `blocked_unsafe_reply`, `clarified`, `suggested_clarification`, `in_progress`.
      */
@@ -1519,6 +1966,70 @@ export type ConversationsTicketsMessagesListParams = {
      * The initial index from which to return the results.
      */
     offset?: number
+}
+
+export type ConversationsTicketsAiHandoffCountsRetrieveParams = {
+    /**
+     * Filter by assignee. Accepts a single value or a comma-separated list (matches any, max 100 entries). Each entry is `unassigned` (no assignee), `me` (the requesting user), `user:<user_id>`, or `role:<role_uuid>`, e.g. `assignee=unassigned,user:123`.
+     */
+    assignee?: string
+    /**
+     * Filter by the channel the ticket originated from.
+     */
+    channel_source?: ConversationsTicketsAiHandoffCountsRetrieveChannelSource
+    /**
+     * Filter by priority. Accepts a single value or a comma-separated list (e.g. `medium,high`). Valid values: `low`, `medium`, `high`, `critical`.
+     */
+    priority?: string
+    /**
+     * Free-text search. A numeric value (optionally prefixed with `#`) matches a ticket number exactly; otherwise matches against the customer's name or email, the email subject, or message content (case-insensitive, partial match).
+     */
+    search?: string
+}
+
+export type ConversationsTicketsAiHandoffCountsRetrieveChannelSource =
+    (typeof ConversationsTicketsAiHandoffCountsRetrieveChannelSource)[keyof typeof ConversationsTicketsAiHandoffCountsRetrieveChannelSource]
+
+export const ConversationsTicketsAiHandoffCountsRetrieveChannelSource = {
+    Email: 'email',
+    Github: 'github',
+    Slack: 'slack',
+    Teams: 'teams',
+    Widget: 'widget',
+} as const
+
+export type ConversationsTicketsExternalIssueSearchRetrieveParams = {
+    /**
+     * ID of the integration to search.
+     */
+    integration_id: number
+    /**
+     * GitHub only, and required there: the repository name to search, without the owner.
+     * @minLength 1
+     * @maxLength 100
+     */
+    repository?: string
+    /**
+     * Text or issue identifier to search for.
+     * @maxLength 200
+     */
+    search?: string
+}
+
+export type ConversationsTicketsTagsListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 1000
+     */
+    limit?: number
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number
+    /**
+     * Only return tags whose name contains this text (case-insensitive).
+     */
+    search?: string
 }
 
 export type ConversationsViewsListParams = {

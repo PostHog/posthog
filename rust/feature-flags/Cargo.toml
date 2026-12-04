@@ -19,6 +19,7 @@ chrono = { workspace = true, features = ["serde"] }
 chrono-tz = { workspace = true }
 clap = { workspace = true, optional = true }
 common-cookieless = { path = "../common/cookieless" }
+common-log-redaction = { path = "../common/log-redaction" }
 common-database = { path = "../common/database" }
 common-kafka = { path = "../common/kafka", optional = true }
 common-redis = { path = "../common/redis" }
