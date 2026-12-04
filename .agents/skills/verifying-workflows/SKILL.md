@@ -23,7 +23,7 @@ Nothing else may hold ports 8000, 6738, 6760 or 4566: stop another stack with `h
 .agents/skills/verifying-workflows/scripts/control launch
 ```
 
-`launch` does four things. It refuses to start when the ports are taken, or when `DATABASE_URL`, `CYCLOTRON_NODE_DATABASE_URL` or `PGHOST` names a host other than the local dev databases, since the run's email-sandbox worker takes every job in its queue.
+`launch` does four things. It refuses to start when the ports are taken, or when a database or ClickHouse variable, such as `DATABASE_URL`, `PERSONS_DATABASE_URL`, `PGHOST` or `CLICKHOUSE_HOST`, names a host other than the local dev stack, since the run's email-sandbox worker takes every job in its queue.
 
 1. Writes this run's phrocs config with `hogli dev:apply workflows debug_tools` into `~/.local/state/verify-workflows/runs/<run id>/phrocs.yaml`. The `workflows` intent brings Django, the CDP API, the `cdp_workflows` Node worker and Cyclotron; `debug_tools` brings maildev.
 2. Adds two units: `ses-standin` (`scripts/ses_standin.py` on port 4566) and `email-sandbox-worker` (Node in `cdp-cyclotron-worker-email-sandbox` mode on port 6760, since push-api holds 6750). No hogli intent starts the email-sandbox worker, and dev has no SES, so without these two the test sender skips or fails.
@@ -72,7 +72,7 @@ $C delivery restore
 `send` posts to `hog_flows/<id>/invocations` with `mock_async_functions: false`, the call behind the editor's Test tab.
 It sends the workflow as the editor's Test tab does, with any staged draft applied and the variable defaults as variables, and changes only the subject, so each send has a unique subject.
 `send` exits 0 whenever the API answers 200, even when the step did not send: it prints the step's status, its reason and the SES message id.
-`check` checks the last send, or `--send <n>`, by its SES message id, or, when the API reply carried no id, by its subject among the acceptances SES logged after the send. A send whose API call failed is `NOT_SUBMITTED` without a lookup. It waits up to 30 seconds (`--wait`) for the mail and exits 0 `DELIVERED`, 1 `SUBMITTED_NOT_DELIVERED` or 2 `NOT_SUBMITTED`.
+`check` checks the last send, or `--send <n>`, by its SES message id, or, when the API reply carried no id, by its subject among the acceptances SES logged within the send's own timeout window. That finds a send whose API call timed out but still went out, and never a later send with the same subject. It waits up to 30 seconds (`--wait`) for the mail and exits 0 `DELIVERED`, 1 `SUBMITTED_NOT_DELIVERED` or 2 `NOT_SUBMITTED`.
 Exit 1 is the expected result with delivery broken: in a `set -e` script, write `$C check || test $? -eq 1`.
 On `NOT_SUBMITTED`, match the printed reason in the test sender's Gotchas.
 For a send made outside `control`, such as from the browser, `check --subject <subject>` finds its one SES acceptance by subject instead; it takes no `--send`.

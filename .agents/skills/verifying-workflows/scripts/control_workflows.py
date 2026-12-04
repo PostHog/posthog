@@ -9,6 +9,7 @@ Run it through `scripts/control`, which puts it in the repository's Flox environ
 from __future__ import annotations
 
 import os
+import re
 import sys
 import copy
 import json
@@ -23,7 +24,7 @@ import argparse
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -62,8 +63,11 @@ SANDBOX_ENV = {
     "WORKFLOWS_SANDBOX_EMAIL_TEST_URL": SANDBOX_WORKER,
     "UV_THREADPOOL_SIZE": "64",
 }
-LOCAL_DATABASE_HOSTS = {"localhost", "127.0.0.1", "::1", "db"}
-DATABASE_ENV = ("DATABASE_URL", "CYCLOTRON_NODE_DATABASE_URL", "PGHOST")
+LOCAL_DATABASE_HOSTS = {"localhost", "127.0.0.1", "::1", "db", "clickhouse"}
+DATABASE_ENV = re.compile(
+    r"PGHOST|POSTHOG_POSTGRES_\w*HOST|CLICKHOUSE_\w*HOST|\w*DATABASE_URL|\w*_DB_(READER|WRITER)_URL"
+)
+INVOCATION_TIMEOUT_S = 120
 HTTP = requests.Session()
 HTTP.trust_env = False
 
@@ -208,13 +212,18 @@ def extra_procs() -> dict[str, Any]:
     }
 
 
+def database_host(value: str) -> str | None:
+    if "://" in value:
+        return urlsplit(value).hostname
+    return value.rsplit(":", 1)[0] if value.count(":") == 1 else value
+
+
 def shared_databases() -> list[str]:
     shared = []
-    for name in DATABASE_ENV:
-        value = os.environ.get(name)
-        if not value:
+    for name, value in sorted(os.environ.items()):
+        if not value or not DATABASE_ENV.fullmatch(name):
             continue
-        host = value if name == "PGHOST" else urlsplit(value).hostname
+        host = database_host(value)
         if host not in LOCAL_DATABASE_HOSTS:
             shared.append(f"{name} points at {host}")
     return shared
@@ -589,7 +598,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         f"{DJANGO}/api/projects/{team}/hog_flows/{state['workflow_id']}/invocations/",
         payload,
         state["api_key"],
-        timeout=120,
+        timeout=INVOCATION_TIMEOUT_S,
     )
     send_id = len(state["sends"]) + 1
     exec_result = body.get("execResult") if isinstance(body, dict) else None
@@ -646,14 +655,18 @@ def select_send(args: argparse.Namespace, sends: list[dict[str, Any]]) -> dict[s
     return send
 
 
-def acceptances_for(message_id: str | None, subject: str, since: str | None) -> list[dict[str, Any]]:
+def acceptances_for(
+    message_id: str | None, subject: str, since: str | None, until: str | None = None
+) -> list[dict[str, Any]]:
     records = standin_records()
     if message_id:
         return [record for record in records if record["message_id"] == message_id]
     matches = [
         record
         for record in records
-        if record["subject"] == subject and (since is None or record["received_at"] >= since)
+        if record["subject"] == subject
+        and (since is None or record["received_at"] >= since)
+        and (until is None or record["received_at"] <= until)
     ]
     if len(matches) > 1:
         raise ControlError(
@@ -670,11 +683,13 @@ def cmd_check(args: argparse.Namespace) -> int:
     subject = send["subject"] if send else args.subject
     message_id = send.get("message_id") if send else None
     since = send.get("sent_at") if send else None
-    submitted = send is None or send.get("status") == 200
+    until = (
+        (datetime.fromisoformat(since) + timedelta(seconds=INVOCATION_TIMEOUT_S + 10)).isoformat() if since else None
+    )
 
     deadline = time.monotonic() + args.wait
     while True:
-        accepted = acceptances_for(message_id, subject, since) if submitted else []
+        accepted = acceptances_for(message_id, subject, since, until)
         message_ids = {record["message_id"] for record in accepted}
         delivered = [message for message in maildev_messages() if ses_message_id(message) in message_ids]
         if delivered or time.monotonic() >= deadline:
