@@ -5,7 +5,6 @@ import {
     cardActions,
     checksFirstEvent,
     checkStep,
-    FIRST_EVENT_CHECK_INTERVAL_MS,
     FIRST_EVENT_CHECK_LIMIT_MS,
     FirstEventWatch,
 } from '@/ui-apps/apps/get-started-card'
@@ -14,7 +13,7 @@ const ISSUED_AT = '2026-12-01T12:00:00.000Z'
 
 type WatchStep = 'hide' | 'show' | 'first event arrives' | 'check again' | `wait ${number} min`
 
-async function watchCard(steps: WatchStep[]): Promise<{ checks: number; outcomes: string[] }> {
+async function watchCard(steps: WatchStep[], builtMinutesAgo = 0): Promise<{ checks: number; outcomes: string[] }> {
     let hidden = false
     let hasEvents = false
     let checks = 0
@@ -31,7 +30,7 @@ async function watchCard(steps: WatchStep[]): Promise<{ checks: number; outcomes
         },
         7
     )
-    watch.start(Date.now() + FIRST_EVENT_CHECK_LIMIT_MS, FIRST_EVENT_CHECK_INTERVAL_MS)
+    watch.start(Date.now() - builtMinutesAgo * 60_000)
     for (const step of steps) {
         if (step === 'hide' || step === 'show') {
             hidden = step === 'hide'
@@ -39,7 +38,7 @@ async function watchCard(steps: WatchStep[]): Promise<{ checks: number; outcomes
         } else if (step === 'first event arrives') {
             hasEvents = true
         } else if (step === 'check again') {
-            watch.start(Date.now() + FIRST_EVENT_CHECK_LIMIT_MS, 0)
+            watch.checkAgain()
         } else {
             await vi.advanceTimersByTimeAsync(Number(step.split(' ')[1]) * 60_000)
         }
@@ -149,7 +148,14 @@ describe('get-started card', () => {
             vi.useRealTimers()
         })
 
-        it.each<{ case: string; steps: WatchStep[]; checks: number; outcomes: string[] }>([
+        it.each<{ case: string; builtMinutesAgo?: number; steps: WatchStep[]; checks: number; outcomes: string[] }>([
+            {
+                case: 'a card shown 25 minutes after the server built it',
+                builtMinutesAgo: 25,
+                steps: ['wait 10 min'],
+                checks: 4,
+                outcomes: ['stopped: time_limit'],
+            },
             {
                 case: 'a tab hidden past the check window, shown after the first event',
                 steps: ['hide', 'wait 60 min', 'first event arrives', 'show'],
@@ -180,8 +186,8 @@ describe('get-started card', () => {
                 checks: 30,
                 outcomes: ['stopped: time_limit', 'first event, after waiting: true'],
             },
-        ])('checks for $case', async ({ steps, checks, outcomes }) => {
-            expect(await watchCard(steps)).toEqual({ checks, outcomes })
+        ])('checks for $case', async ({ builtMinutesAgo, steps, checks, outcomes }) => {
+            expect(await watchCard(steps, builtMinutesAgo)).toEqual({ checks, outcomes })
         })
     })
 })

@@ -31,7 +31,7 @@ export type CheckAnswer =
     | { card: Pick<GetStartedCardData, 'project_id' | 'has_events'> | null; isError?: boolean }
     | { error: unknown }
 
-export const FIRST_EVENT_CHECK_INTERVAL_MS = 60_000
+const FIRST_EVENT_CHECK_INTERVAL_MS = 60_000
 export const FIRST_EVENT_CHECK_LIMIT_MS = 30 * 60_000
 const MAX_FAILED_CHECKS = 3
 
@@ -78,7 +78,7 @@ export function checkStep(
         : { state: 'checking', failures: failures + 1 }
 }
 
-export interface FirstEventWatchHost {
+interface FirstEventWatchHost {
     check: () => Promise<CheckAnswer>
     isHidden: () => boolean
     onFirstEvent: (afterWaiting: boolean) => void
@@ -107,16 +107,12 @@ export class FirstEventWatch {
         private readonly projectId: number
     ) {}
 
-    start(deadline: number, firstDelayMs: number): void {
-        const now = Date.now()
-        this.status = {
-            state: 'checking',
-            failures: 0,
-            deadline,
-            nextCheckAt: now + firstDelayMs,
-            hiddenSince: this.host.isHidden() ? now : null,
-        }
-        this.schedule()
+    start(issuedAt: number): void {
+        this.beginChecks(issuedAt + FIRST_EVENT_CHECK_LIMIT_MS, FIRST_EVENT_CHECK_INTERVAL_MS)
+    }
+
+    checkAgain(): void {
+        this.beginChecks(Date.now() + FIRST_EVENT_CHECK_LIMIT_MS, 0)
     }
 
     visibilityChanged(): void {
@@ -152,6 +148,18 @@ export class FirstEventWatch {
         clearTimeout(this.timer)
     }
 
+    private beginChecks(deadline: number, firstDelayMs: number): void {
+        const now = Date.now()
+        this.status = {
+            state: 'checking',
+            failures: 0,
+            deadline,
+            nextCheckAt: now + firstDelayMs,
+            hiddenSince: this.host.isHidden() ? now : null,
+        }
+        this.schedule()
+    }
+
     private schedule(): void {
         clearTimeout(this.timer)
         const status = this.status
@@ -162,7 +170,7 @@ export class FirstEventWatch {
     }
 
     private async check(): Promise<void> {
-        if (this.calling || this.disposed) {
+        if (this.calling) {
             return
         }
         if (this.status.state === 'checking' && Date.now() >= this.status.deadline) {

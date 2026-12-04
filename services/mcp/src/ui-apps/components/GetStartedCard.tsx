@@ -23,8 +23,6 @@ import {
     type CheckAnswer,
     checksFirstEvent,
     type CheckStopReason,
-    FIRST_EVENT_CHECK_INTERVAL_MS,
-    FIRST_EVENT_CHECK_LIMIT_MS,
     firstEventCheckCall,
     FirstEventWatch,
     type GetStartedCardData,
@@ -125,19 +123,19 @@ export function GetStartedCard({
         [track]
     )
 
-    const startChecks = useFirstEventWatch({
+    const restartChecks = useFirstEventWatch({
         app,
         projectId: initial.project_id,
         conversationId: initial.conversation_id,
-        initialDeadline:
-            initialCheck.state === 'checking' ? Date.parse(initial.issued_at) + FIRST_EVENT_CHECK_LIMIT_MS : null,
+        issuedAt: Date.parse(initial.issued_at),
+        checksAtMount: initialCheck.state === 'checking',
         onFirstEvent,
         onStop,
     })
 
     const checkAgain = (): void => {
         setCheck({ state: 'checking' })
-        startChecks(Date.now() + FIRST_EVENT_CHECK_LIMIT_MS, 0)
+        restartChecks()
         track('mcp_ui_app_get_started_action_clicked', { action: 'check_again' })
     }
 
@@ -306,17 +304,19 @@ function useFirstEventWatch({
     app,
     projectId,
     conversationId,
-    initialDeadline,
+    issuedAt,
+    checksAtMount,
     onFirstEvent,
     onStop,
 }: {
     app: App | null
     projectId: number
     conversationId: string | null
-    initialDeadline: number | null
+    issuedAt: number
+    checksAtMount: boolean
     onFirstEvent: (afterWaiting: boolean) => void
     onStop: (reason: CheckStopReason) => void
-}): (deadline: number, firstDelayMs: number) => void {
+}): () => void {
     const watchRef = useRef<FirstEventWatch | null>(null)
 
     useEffect(() => {
@@ -333,8 +333,8 @@ function useFirstEventWatch({
             projectId
         )
         watchRef.current = watch
-        if (initialDeadline !== null) {
-            watch.start(initialDeadline, FIRST_EVENT_CHECK_INTERVAL_MS)
+        if (checksAtMount) {
+            watch.start(issuedAt)
         }
         const onVisibilityChange = (): void => watch.visibilityChanged()
         document.addEventListener('visibilitychange', onVisibilityChange)
@@ -343,9 +343,9 @@ function useFirstEventWatch({
             watch.dispose()
             watchRef.current = null
         }
-    }, [app, projectId, conversationId, initialDeadline, onFirstEvent, onStop])
+    }, [app, projectId, conversationId, issuedAt, checksAtMount, onFirstEvent, onStop])
 
-    return useCallback((deadline: number, firstDelayMs: number) => watchRef.current?.start(deadline, firstDelayMs), [])
+    return useCallback(() => watchRef.current?.checkAgain(), [])
 }
 
 async function checkFirstEvent(app: App, conversationId: string | null): Promise<CheckAnswer> {
