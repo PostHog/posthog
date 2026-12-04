@@ -1594,20 +1594,33 @@ def check_board_spec(spec: dict[str, JsonValue]) -> None:
     board_specs_api.check_storable(spec)
 
 
-def create_board(team_id: int, user_id: int, spec: dict[str, JsonValue]) -> contracts.BoardDetail:
-    """Save a document as a new native board at version 1, upgraded to the current schema. Raises `BoardSpecInvalid`."""
-    return v2_boards.create_board(team_id, user_id, spec)
+def create_board(
+    team_id: int, user_id: int, spec: dict[str, JsonValue], *, can_access: Callable[[str], bool]
+) -> contracts.BoardDetail:
+    """Save a document as a new native board at version 1, upgraded to the current schema. Raises `BoardSpecInvalid`.
+
+    `can_access(resource)` says whether the user may view a product, such as `session_recording`. A save that
+    adds or changes a tile of a product they can't view raises `BoardPanelAccessDenied`.
+    """
+    return v2_boards.create_board(team_id, user_id, spec, can_access=can_access)
 
 
 def update_board(
-    team_id: int, uid: str, user_id: int, spec: dict[str, JsonValue], base_version: int | None, message: str = ""
+    team_id: int,
+    uid: str,
+    user_id: int,
+    spec: dict[str, JsonValue],
+    base_version: int | None,
+    message: str = "",
+    *,
+    can_access: Callable[[str], bool],
 ) -> contracts.BoardDetail:
     """Replace a board's document and add 1 to its version.
 
-    Raises `BoardVersionConflict` when `base_version` is given and the board is at another version, and
-    `BoardReadOnly` for a board that is not native.
+    Raises `BoardVersionConflict` when `base_version` is given and the board is at another version,
+    `BoardReadOnly` for a board that is not native, and `BoardPanelAccessDenied` as `create_board` does.
     """
-    return v2_boards.update_board(team_id, uid, user_id, spec, base_version, message)
+    return v2_boards.update_board(team_id, uid, user_id, spec, base_version, message, can_access=can_access)
 
 
 def list_board_versions(team_id: int, uid: str, page: PageRequest) -> Page[contracts.BoardVersionSummary]:
@@ -1616,13 +1629,20 @@ def list_board_versions(team_id: int, uid: str, page: PageRequest) -> Page[contr
 
 
 def restore_board(
-    team_id: int, uid: str, user_id: int, version: int, base_version: int | None
+    team_id: int,
+    uid: str,
+    user_id: int,
+    version: int,
+    base_version: int | None,
+    *,
+    can_access: Callable[[str], bool],
 ) -> contracts.BoardDetail:
     """Save an earlier version's document as the board's next version. History is never rewritten.
 
-    Raises `BoardVersionNotFound`, `BoardVersionConflict` and `BoardReadOnly` as `update_board` does.
+    Raises `BoardVersionNotFound`, `BoardVersionConflict`, `BoardReadOnly` and `BoardPanelAccessDenied` as
+    `update_board` does.
     """
-    return v2_boards.restore_board(team_id, uid, user_id, version, base_version)
+    return v2_boards.restore_board(team_id, uid, user_id, version, base_version, can_access=can_access)
 
 
 def delete_board(team_id: int, uid: str, user_id: int) -> None:

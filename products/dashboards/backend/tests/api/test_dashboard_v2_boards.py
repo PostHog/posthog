@@ -101,7 +101,7 @@ class TestDashboardV2Boards(APIBaseTest):
     def test_a_save_outside_a_request_is_logged(self) -> None:
         uid = self._create(_board("First")).json()["uid"]
 
-        api.update_board(self.team.pk, uid, self.user.pk, _board("Second"), base_version=1)
+        api.update_board(self.team.pk, uid, self.user.pk, _board("Second"), base_version=1, can_access=lambda _: True)
 
         rows = ActivityLog.objects.filter(team_id=self.team.pk, scope="Dashboard", activity="updated")
         assert [row.user for row in rows] == [self.user]
@@ -259,6 +259,29 @@ class TestDashboardV2Boards(APIBaseTest):
 
         assert [row["title"] for row in self.client.get(self._url()).json()["results"]] == ["Granted"]
         assert self.client.get(self._url(granted["uid"])).status_code == status.HTTP_200_OK
+
+    def test_without_replay_access_a_member_cannot_add_a_recordings_tile_but_can_edit_around_one(self) -> None:
+        recordings = {"type": "session_recordings", "config": {"query": {"kind": "RecordingsQuery"}}}
+        tile = {"id": "rec", "place": {"x": 0, "y": 0, "w": 6, "h": 10}, "panel": recordings}
+        board = self._create(_board(tabs=[{"id": "main", "title": "Main", "tiles": [tile]}])).json()
+        member = self._member()
+        AccessControl.objects.create(team=self.team, resource="session_recording", access_level="none")
+        self.client.force_login(member)
+
+        added = self._create(_board(tabs=[{"id": "main", "title": "Main", "tiles": [tile]}]))
+        changed_tile = {**tile, "panel": {**recordings, "config": {"query": {"kind": "RecordingsQuery", "limit": 50}}}}
+        changed = self.client.put(
+            self._url(board["uid"]),
+            {"spec": {**board["spec"], "tabs": [{"id": "main", "title": "Main", "tiles": [changed_tile]}]}},
+            format="json",
+        )
+        renamed = self.client.put(
+            self._url(board["uid"]), {"spec": {**board["spec"], "title": "Renamed"}}, format="json"
+        )
+
+        assert added.status_code == status.HTTP_403_FORBIDDEN
+        assert changed.status_code == status.HTTP_403_FORBIDDEN
+        assert renamed.status_code == status.HTTP_200_OK
 
     def test_endpoints_are_not_found_without_the_flag(self) -> None:
         uid = self._create(_board()).json()["uid"]

@@ -5,6 +5,7 @@ can read, or is over `MAX_BOARD_SPEC_BYTES`. The scene validates each tile when 
 saves and shows as an error tile instead of blocking the whole board.
 """
 
+from collections.abc import Callable
 from typing import Any
 from uuid import UUID
 
@@ -19,6 +20,7 @@ from products.dashboards.backend.facade.contracts import (
     BoardDetail,
     BoardListAccess,
     BoardNotFound,
+    BoardPanelAccessDenied,
     BoardReadOnly,
     BoardSummary,
     BoardUidTaken,
@@ -32,6 +34,40 @@ from products.dashboards.backend.models.dashboard_v2_board import DashboardV2Boa
 # Each version holds a whole document of up to `MAX_BOARD_SPEC_BYTES`, so history is capped per board to keep its
 # storage bounded however often the board is saved or restored.
 MAX_BOARD_VERSIONS = 50
+
+# Panel types that show one product's data, and the access resource that gates them, as v1 widgets' registry does.
+PANEL_PRODUCT_ACCESS = {"session_recordings": "session_recording"}
+
+CanAccess = Callable[[str], bool]
+
+
+def _gated_panels(node: Any) -> list[tuple[Any, dict[str, Any]]]:
+    # Tiles nest inside sections, so the whole document is walked.
+    found: list[tuple[Any, dict[str, Any]]] = []
+    if isinstance(node, dict):
+        panel = node.get("panel")
+        if isinstance(panel, dict) and panel.get("type") in PANEL_PRODUCT_ACCESS:
+            found.append((node.get("id"), panel))
+        for value in node.values():
+            found.extend(_gated_panels(value))
+    elif isinstance(node, list):
+        for value in node:
+            found.extend(_gated_panels(value))
+    return found
+
+
+def _check_panel_access(old_spec: Any, new_spec: Any, can_access: CanAccess) -> None:
+    """Refuse a save that adds or changes a gated tile the user can't access. Tiles they leave alone keep saving."""
+    old = _gated_panels(old_spec)
+    for tile in _gated_panels(new_spec):
+        product = PANEL_PRODUCT_ACCESS[tile[1]["type"]]
+        if tile not in old and not can_access(product):
+            # Deferred: the widget catalog imports the dashboards facade, which imports this module.
+            from products.dashboards.backend.widget_catalog import (  # noqa: PLC0415
+                get_widget_product_access_denied_message,
+            )
+
+            raise BoardPanelAccessDenied(product, get_widget_product_access_denied_message(product))
 
 
 def _live(team_id: int):
@@ -124,8 +160,9 @@ def _record_version(board: DashboardV2Board, user_id: int | None, message: str) 
     ).delete()
 
 
-def create_board(team_id: int, user_id: int, spec: dict[str, Any]) -> BoardDetail:
+def create_board(team_id: int, user_id: int, spec: dict[str, Any], *, can_access: CanAccess) -> BoardDetail:
     spec = prepare(spec)
+    _check_panel_access(None, spec, can_access)
     with transaction.atomic():
         board = DashboardV2Board.objects.for_team(team_id).create(
             team_id=team_id,
@@ -141,22 +178,34 @@ def create_board(team_id: int, user_id: int, spec: dict[str, Any]) -> BoardDetai
 
 
 def update_board(
-    team_id: int, uid: str, user_id: int, spec: dict[str, Any], base_version: int | None, message: str = ""
+    team_id: int,
+    uid: str,
+    user_id: int,
+    spec: dict[str, Any],
+    base_version: int | None,
+    message: str = "",
+    *,
+    can_access: CanAccess,
 ) -> BoardDetail:
     spec = prepare(spec)
     with transaction.atomic():
         board = _locked_native(team_id, uid)
+        _check_panel_access(board.spec, spec, can_access)
         _save(board, user_id, spec, base_version, message)
     return _detail(board)
 
 
-def restore_board(team_id: int, uid: str, user_id: int, version: int, base_version: int | None) -> BoardDetail:
+def restore_board(
+    team_id: int, uid: str, user_id: int, version: int, base_version: int | None, *, can_access: CanAccess
+) -> BoardDetail:
     with transaction.atomic():
         board = _locked_native(team_id, uid)
         old = DashboardV2BoardVersion.objects.for_team(team_id).filter(board=board, version=version).first()
         if old is None:
             raise BoardVersionNotFound(version)
-        _save(board, user_id, prepare(old.spec), base_version, f"Restored version {version}")
+        restored = prepare(old.spec)
+        _check_panel_access(board.spec, restored, can_access)
+        _save(board, user_id, restored, base_version, f"Restored version {version}")
     return _detail(board)
 
 

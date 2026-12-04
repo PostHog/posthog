@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import Any, cast
 
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_field
@@ -12,14 +13,17 @@ from posthog.api.utils import action
 from posthog.exceptions import Conflict
 from posthog.models.user import User
 from posthog.permissions import dashboard_v2_enabled, is_service_auth
+from posthog.scopes.catalog import APIScopeObject
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.board_specs.backend.facade.contracts import MAX_BOARD_SPEC_BYTES, BoardSpecInvalid
 from products.dashboards.backend.facade import api
 from products.dashboards.backend.facade.contracts import (
     BoardDetail,
     BoardListAccess,
     BoardNotFound,
+    BoardPanelAccessDenied,
     BoardReadOnly,
     BoardSummary,
     BoardUidTaken,
@@ -123,7 +127,18 @@ class BoardUpdateSerializer(BoardCreateSerializer):
 
 _NOT_FOUND = OpenApiResponse(description="No live board in this project has this uid, or dashboards v2 is off.")
 _INVALID = OpenApiResponse(description="The document's schema version is unknown, or it is over the size limit.")
+_NO_PRODUCT_ACCESS = OpenApiResponse(
+    description="The document adds or changes a tile of a product you can't view, such as session recordings."
+)
 _READ_ONLY = OpenApiResponse(description="The board is built in or managed from code, so it cannot change here.")
+
+
+def _can_access(access: UserAccessControl) -> Callable[[str], bool]:
+    return lambda resource: access.check_access_level_for_resource(cast(APIScopeObject, resource), "viewer")
+
+
+def _panel_denied(error: BoardPanelAccessDenied) -> exceptions.PermissionDenied:
+    return exceptions.PermissionDenied(error.message)
 
 
 def _conflict(error: BoardVersionConflict) -> Conflict:
@@ -195,14 +210,26 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
     @validated_request(
         request_serializer=BoardCreateSerializer,
-        responses={201: OpenApiResponse(response=BoardDetailSerializer), 400: _INVALID, 404: _NOT_FOUND},
+        responses={
+            201: OpenApiResponse(response=BoardDetailSerializer),
+            400: _INVALID,
+            403: _NO_PRODUCT_ACCESS,
+            404: _NOT_FOUND,
+        },
     )
     def create(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         """Save a document as a new board at version 1."""
         try:
-            board = api.create_board(self.team_id, cast(User, request.user).id, request.validated_data["spec"])
+            board = api.create_board(
+                self.team_id,
+                cast(User, request.user).id,
+                request.validated_data["spec"],
+                can_access=_can_access(self.user_access_control),
+            )
         except BoardSpecInvalid as error:
             raise exceptions.ValidationError({"spec": str(error)}, code="invalid_spec")
+        except BoardPanelAccessDenied as error:
+            raise _panel_denied(error)
         return Response(BoardDetailSerializer(board).data, status=status.HTTP_201_CREATED)
 
     @extend_schema(responses={200: BoardDetailSerializer, 404: _NOT_FOUND})
@@ -231,9 +258,12 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 request.validated_data["spec"],
                 request.validated_data.get("base_version"),
                 request.validated_data.get("message", ""),
+                can_access=_can_access(self.user_access_control),
             )
         except BoardSpecInvalid as error:
             raise exceptions.ValidationError({"spec": str(error)}, code="invalid_spec")
+        except BoardPanelAccessDenied as error:
+            raise _panel_denied(error)
         except BoardNotFound:
             raise exceptions.NotFound()
         except BoardReadOnly:
@@ -276,9 +306,12 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 cast(User, request.user).id,
                 request.validated_data["version"],
                 request.validated_data.get("base_version"),
+                can_access=_can_access(self.user_access_control),
             )
         except (BoardNotFound, BoardVersionNotFound):
             raise exceptions.NotFound()
+        except BoardPanelAccessDenied as error:
+            raise _panel_denied(error)
         except BoardReadOnly:
             raise exceptions.PermissionDenied("This board is read-only.")
         except BoardVersionConflict as error:
