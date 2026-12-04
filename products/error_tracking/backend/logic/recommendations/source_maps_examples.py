@@ -250,8 +250,8 @@ def _exceptions_containing(team: Team, user: User, raw_ids_per_example: list[lis
     with tags_context(
         product=Product.ERROR_TRACKING, feature=Feature.QUERY, team_id=team.id, name="source_maps_examples"
     ):
-        # Every frame ID on an event is in `$exception_list`, so the scan searches the JSON text of that one property.
-        # multiSearchAllPositions rejects a Nullable string, so an event without the property searches an empty one.
+        # Frame IDs appear only in `$exception_list` and the fingerprint record. The record keeps them when a
+        # transformation removes the list after Cymbal, so the scan searches the JSON text of both properties.
         # It runs only when someone opens the examples, never in the hourly sweep.
         response = execute_hogql_query(
             query="""
@@ -266,7 +266,10 @@ def _exceptions_containing(team: Team, user: User, raw_ids_per_example: list[lis
                     arrayFilter(
                         (example, position) -> position > 0,
                         {needle_examples},
-                        multiSearchAllPositions(ifNull(properties.$exception_list, ''), {needles})
+                        multiSearchAllPositions(
+                            concat(properties.$exception_list, properties.$exception_fingerprint_record),
+                            {needles}
+                        )
                     )
                 ) AS example_index
                 WHERE event = '$exception' AND timestamp >= {since}
