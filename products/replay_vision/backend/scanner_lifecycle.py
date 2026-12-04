@@ -57,17 +57,15 @@ def delete_scanner(scanner: ReplayScanner) -> dict[str, Any]:
     return properties
 
 
-def delete_scanner_scouts(scanner: ReplayScanner) -> int:
-    """Retire every scout recorded against the scanner and return how many were removed.
+def delete_scanner_scouts(scanner: ReplayScanner) -> None:
+    """Retire every scout recorded against the scanner.
 
     Signals runs a scout on schedule whether or not its source still exists, so a scout left behind
     keeps spending credits on a scanner nobody can see.
     """
     # Scouts live on the canonical team, so their skills are archived there too.
     team = scanner.team.parent_team or scanner.team
-    return sum(
+    for scout in signals_facade.scouts_for_source(scanner.team_id, SCOUT_SOURCE_PRODUCT, str(scanner.id)):
         signals_facade.delete_scout_for_source(
             team=team, source_product=SCOUT_SOURCE_PRODUCT, config_id=scout.config_id
         )
-        for scout in signals_facade.scouts_for_source(scanner.team_id, SCOUT_SOURCE_PRODUCT, str(scanner.id))
-    )
