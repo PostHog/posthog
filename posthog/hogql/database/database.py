@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from functools import cache, lru_cache, partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, Optional, Union, cast
+from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
@@ -210,7 +211,6 @@ if TYPE_CHECKING:
         HogQLQueryModifiers,
     )
 
-    from posthog.hogql_queries.access_controlled_resources import _WarehouseCatalog
     from posthog.models import User
     from posthog.models.team.team import Team
     from posthog.shared_link_user import SharedLinkUser
@@ -945,197 +945,6 @@ def record_read_scopes(scopes: Collection[str]) -> None:
 
 def is_collecting_read_scopes() -> bool:
     return _read_posthog_table_scopes.get() is not None
-
-
-def materialized_view_read_scopes(
-    table: S3Table, team: Team, lookups: _WarehouseCatalog | None = None
-) -> frozenset[str]:
-    """The resources gating `posthog.*` tables that a materialized view's definition reads, at any depth.
-
-    The materialized copy holds those rows but resolves as a plain S3 table, so it is gated on what its
-    definition reads instead. It fails closed on every gated resource when the walk can't read the definition,
-    or when it or a view it reads changed after the copy was built, since the copy may hold what the old one read.
-    `lookups` comes from `warehouse_lookups` and shares name lookups between the views one query reads.
-    """
-    if table.saved_query_id is None:
-        return frozenset()
-    # Deferred: posthog.schema is heavy, and the walk imports hogql back.
-    from posthog.schema import HogQLQuery  # noqa: PLC0415
-
-    from posthog.hogql_queries.access_controlled_resources import (  # noqa: PLC0415
-        queried_access_controlled_resources,
-        warehouse_lookups,
-    )
-
-    gated_tables = access_controlled_posthog_tables()
-    gated = frozenset(gated_tables.values()) | frozenset(PRODUCT_RESOURCE_TABLES)
-    # A backing table read under its own name carries the view's id but not its definition.
-    definition = table.saved_query_sql or _saved_query_definition(table.saved_query_id, team.pk)
-    if definition is None:
-        return gated
-    catalog = (lookups or warehouse_lookups(team.pk)).for_next_fingerprint()
-    scopes = queried_access_controlled_resources(HogQLQuery(query=definition), team, _catalog=catalog)
-    if scopes is None:
-        return gated
-    definitions = [definition]
-    for name in catalog.walked_views:
-        view_query = catalog.view_queries.get(name)
-        if isinstance(view_query, dict) and isinstance(view_query.get("query"), str):
-            definitions.append(view_query["query"])
-    # The root product tables carry no access scope, so name them too: a join can reach them as well.
-    product_tables = frozenset(name for names in PRODUCT_RESOURCE_TABLES.values() for name in names)
-    if _reads_tables_the_walk_cannot_name(
-        definitions, catalog.read_names, frozenset(gated_tables) | product_tables, team.pk
-    ):
-        return gated
-    if _definition_changed_since_materialized(table.saved_query_id, catalog.read_names, team.pk):
-        return gated
-    # The root `logs` tables carry no access scope of their own, so the walk can't map them to a resource.
-    read_products = {
-        resource for resource, names in PRODUCT_RESOURCE_TABLES.items() if not catalog.read_names.isdisjoint(names)
-    }
-    return frozenset((scopes & gated) | read_products)
-
-
-def _saved_query_definition(saved_query_id: str, team_id: int) -> str | None:
-    from products.data_modeling.backend.facade.api import get_saved_query_sql  # noqa: PLC0415
-
-    return get_saved_query_sql(team_id, saved_query_id)
-
-
-def _name_key(name: str) -> str:
-    """Use a case-insensitive leaf key for conservative matching across namespaces."""
-    return name.rsplit(".", 1)[-1].lower()
-
-
-def _reads_tables_the_walk_cannot_name(
-    definitions: Sequence[str], read_names: Collection[str], gated_tables: frozenset[str], team_id: int
-) -> bool:
-    """True when a definition may read a table that appears nowhere in its text, which the name walk misses.
-
-    Table-position query tags and stored-filter calls expand only at resolution. Warehouse joins add lazy fields,
-    so a definition can read a chain of joined tables or views without naming them.
-    """
-    from posthog.hogql.errors import BaseHogQLError  # noqa: PLC0415
-    from posthog.hogql.metadata import ExpandingCallFinder  # noqa: PLC0415
-    from posthog.hogql.parser import parse_select  # noqa: PLC0415
-
-    from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
-    from products.data_tools.backend.facade.models import DataWarehouseJoin  # noqa: PLC0415
-    from products.warehouse_sources.backend.facade.api import all_queryable_table_keys  # noqa: PLC0415
-
-    class _TagTableFinder(ExpandingCallFinder):
-        def visit_join_expr(self, node: ast.JoinExpr) -> None:
-            if isinstance(node.table, ast.HogQLXTag):
-                self.found = True
-            super().visit_join_expr(node)
-
-    for definition in definitions:
-        finder = _TagTableFinder()
-        try:
-            finder.visit(parse_select(definition))
-        except BaseHogQLError:
-            return True
-        if finder.found:
-            return True
-
-    # A synced table answers to its stored name and its dotted name, and a join on either applies to both.
-    aliases: dict[str, set[str]] = defaultdict(set)
-    for names in all_queryable_table_keys(team_id).values():
-        keys = {_name_key(names.row_name), _name_key(names.queryable_key)}
-        for key in keys:
-            aliases[key] |= keys
-
-    def forms(name: str) -> set[str]:
-        key = _name_key(name)
-        return {key} | aliases.get(key, set())
-
-    joins: dict[str, set[str]] = defaultdict(set)
-    for source, target in (
-        DataWarehouseJoin.objects.filter(team_id=team_id)
-        .exclude(deleted=True)
-        .values_list("source_table_name", "joining_table_name")
-    ):
-        sources = forms(source)
-        # The schema build mirrors a join from `persons` onto `events`, so a read of `events` reaches it too.
-        if _root_table_name(source) == "persons":
-            sources |= forms("events")
-        for key in sources:
-            joins[key] |= forms(target)
-    gated = {_name_key(name) for name in gated_tables}
-    frontier = {key for name in set(read_names) | gated_tables for key in forms(name)}
-    reached: set[str] = set()
-    joined: set[str] = set()
-    while frontier:
-        name = frontier.pop()
-        reached.add(name)
-        targets = joins.get(name, set())
-        if targets & gated:
-            return True
-        joined |= targets
-        frontier |= targets - reached
-    if not joined:
-        return False
-    # A joined view can read a gated table itself, so it fails closed instead of being walked too.
-    return any(
-        _name_key(name) in joined
-        for name in DataWarehouseSavedQuery.objects.filter(team_id=team_id)
-        .exclude(deleted=True)
-        .values_list("name", flat=True)
-    )
-
-
-def _definition_changed_since_materialized(saved_query_id: str, view_names: Collection[str], team_id: int) -> bool:
-    """True when the view or a view its definition names was edited, created or deleted after its copy's build began."""
-    from django.db.models import Max  # noqa: PLC0415
-    from django.db.models.functions import Greatest  # noqa: PLC0415
-
-    from products.data_modeling.backend.facade.models import (  # noqa: PLC0415
-        DataModelingJob,
-        DataModelingJobEngine,
-        DataModelingJobStatus,
-        DataWarehouseSavedQuery,
-    )
-
-    built_at = (
-        DataModelingJob.objects.filter(
-            team_id=team_id,
-            saved_query_id=saved_query_id,
-            status=DataModelingJobStatus.COMPLETED,
-            # Other engines build their own copy and leave the ClickHouse one as it was.
-            engine=DataModelingJobEngine.CLICKHOUSE,
-        )
-        .order_by("-last_run_at")
-        .values_list("created_at", flat=True)
-        .first()
-    )
-    root = (
-        DataWarehouseSavedQuery.objects.filter(team_id=team_id, id=saved_query_id)
-        .values_list("query_updated_at", "last_run_at")
-        .first()
-    )
-    if root is None:
-        return True
-    query_updated_at, last_run_at = root
-    if built_at is None and not DataModelingJob.objects.filter(team_id=team_id, saved_query_id=saved_query_id).exists():
-        # Views built before jobs were recorded only have the view's own timestamp. Once jobs exist,
-        # `last_run_at` may come from another engine's run, which left this copy as it was.
-        built_at = last_run_at
-    if built_at is None:
-        return True
-    if query_updated_at is not None and query_updated_at > built_at:
-        return True
-    names = {name.removeprefix("models.") for name in view_names} | set(view_names)
-    if not names:
-        return False
-    # Deleted rows count too: a view removed after the build no longer shows what the copy read through it.
-    # Soft deletion moves the name to `deleted_name`.
-    latest_upstream_change = (
-        DataWarehouseSavedQuery.objects.filter(Q(name__in=names) | Q(deleted_name__in=names), team_id=team_id)
-        .exclude(id=saved_query_id)
-        .aggregate(latest=Max(Greatest("created_at", "query_updated_at", "deleted_at")))["latest"]
-    )
-    return latest_upstream_change is not None and latest_upstream_change > built_at
 
 
 _credential_denied_scopes: ContextVar[frozenset[str]] = ContextVar("credential_denied_scopes", default=frozenset())
@@ -4030,15 +3839,28 @@ def get_data_warehouse_table_name(source: ExternalDataSource | None, table_name:
     if source is None:
         return table_name
 
-    if source.access_method == ExternalDataSourceAccessMethod.DIRECT:
+    return queryable_warehouse_table_name(
+        table_name,
+        source_id=source.pk,
+        source_type=source.source_type,
+        prefix=source.prefix,
+        access_method=source.access_method,
+    )
+
+
+def queryable_warehouse_table_name(
+    table_name: str, *, source_id: UUID, source_type: str, prefix: str | None, access_method: str | None
+) -> str:
+    """`get_data_warehouse_table_name` for a caller that read the source's columns as values, not as a model."""
+    if access_method == ExternalDataSourceAccessMethod.DIRECT:
         return table_name
 
-    source_type = source.source_type.lower()
-    prefix = (source.prefix or "").strip("_").lower()
-    table_name_stripped = _strip_external_source_prefix(source, table_name)
+    source_type = source_type.lower()
+    clean_prefix = (prefix or "").strip("_").lower()
+    table_name_stripped = _strip_external_source_prefix(table_name, source_id, source_type, prefix)
 
-    if prefix:
-        return f"{source_type}.{prefix}.{table_name_stripped}".lower()
+    if clean_prefix:
+        return f"{source_type}.{clean_prefix}.{table_name_stripped}".lower()
 
     return f"{source_type}.{table_name_stripped}".lower()
 
@@ -4463,14 +4285,14 @@ def _root_table_name(table_name: str) -> str:
     return name if prefix == "posthog" and name in ROOT_TABLES__DO_NOT_ADD_ANY_MORE else table_name
 
 
-def _strip_external_source_prefix(source: ExternalDataSource, table_name: str) -> str:
-    source_type = source.source_type.lower()
-    raw_prefix = (source.prefix or "").lower()
+def _strip_external_source_prefix(table_name: str, source_id: UUID, source_type: str, source_prefix: str | None) -> str:
+    source_type = source_type.lower()
+    raw_prefix = (source_prefix or "").lower()
     prefix = raw_prefix.strip("_")
 
     table_name_stripped = table_name
     known_prefixes = [
-        f"{source_type}_{source.pk.hex}_",
+        f"{source_type}_{source_id.hex}_",
         f"{raw_prefix}{source_type}_" if raw_prefix else None,
         f"{prefix}_{source_type}_" if prefix else None,
         f"{prefix}{source_type}_" if prefix else None,

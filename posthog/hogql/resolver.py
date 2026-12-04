@@ -16,7 +16,6 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import (
     Database,
     is_collecting_read_scopes,
-    materialized_view_read_scopes,
     record_posthog_table_read,
     record_read_scopes,
 )
@@ -3378,12 +3377,14 @@ class Resolver(CloningVisitor):
             return
         scopes = self.context.materialized_view_read_scopes.get(table.saved_query_id)
         if scopes is None:
+            from posthog.hogql_queries.access_controlled_resources import (  # noqa: PLC0415
+                materialized_view_read_scopes,
+                warehouse_lookups,
+            )
             from posthog.models import Team  # noqa: PLC0415
 
             team = self.context.team or Team.objects.get(id=self.context.team_id)
             if self.context.materialized_view_lookups is None:
-                from posthog.hogql_queries.access_controlled_resources import warehouse_lookups  # noqa: PLC0415
-
                 self.context.materialized_view_lookups = warehouse_lookups(team.pk)
             scopes = materialized_view_read_scopes(table, team, self.context.materialized_view_lookups)
             self.context.materialized_view_read_scopes[table.saved_query_id] = scopes
