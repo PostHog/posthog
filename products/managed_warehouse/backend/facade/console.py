@@ -27,6 +27,7 @@ from products.managed_warehouse.backend.logic.console_access import is_console_e
 from products.managed_warehouse.backend.logic.console_labels import SQL_EDITOR_PRINCIPAL
 
 __all__ = [
+    "create_full_access_login",
     "create_project_login",
     "delete_login",
     "estimate_managed_trino_query",
@@ -70,6 +71,7 @@ def list_query_history(
     team_id: int | None = None,
     limit: int | None = None,
     cursor: str | None = None,
+    include_internal: bool = False,
 ) -> QueryHistoryPage:
     return console_queries.list_query_history(
         organization_id,
@@ -81,6 +83,7 @@ def list_query_history(
         team_id=team_id,
         limit=limit,
         cursor=cursor,
+        include_internal=include_internal,
     )
 
 
@@ -125,6 +128,10 @@ def create_project_login(
     return console_logins.create_project_login(
         organization_id, team_id=team_id, mode=mode, acting_user_id=acting_user_id
     )
+
+
+def create_full_access_login(organization_id: str, *, username: str, acting_user_id: int) -> WarehouseLoginCredential:
+    return console_logins.create_full_access_login(organization_id, username=username, acting_user_id=acting_user_id)
 
 
 def rotate_login(organization_id: str, username: str, *, acting_user_id: int) -> WarehouseLoginCredential:

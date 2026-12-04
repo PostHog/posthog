@@ -1,0 +1,45 @@
+.ChartPanel__note {
+    margin: 0;
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+}
+
+.ChartPanel__failures {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    color: var(--danger);
+}
+
+.ChartPanel__ignored {
+    overflow: hidden;
+    color: var(--muted-foreground);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ChartPanel__frame {
+    position: relative;
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    width: 100%;
+    min-height: 0;
+    transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+    transition-duration: 150ms;
+    transition-property: opacity;
+
+    @media (prefers-reduced-motion: reduce) {
+        transition: none;
+    }
+}
+
+.ChartPanel__frame--refreshing {
+    opacity: 0.5;
+}
+
+/* Wraps a chart only to carry the zoom marker class, so it must not change the layout. */
+.ChartPanel__zoom-wrapper {
+    display: contents;
+}

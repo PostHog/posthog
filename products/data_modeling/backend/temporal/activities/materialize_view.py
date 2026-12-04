@@ -129,12 +129,13 @@ from products.data_modeling.backend.temporal.activities.incremental_write import
 )
 from products.data_modeling.backend.temporal.activities.utils import (
     bind_data_modeling_log_context,
+    retire_orphaned_endpoint_saved_query,
     strip_hostname_from_error,
 )
 from products.data_quality.backend.facade import api as data_quality_facade
 from products.data_quality.backend.facade.contracts import QUALITY_AUDIT_SKIP, QualityAuditMode
 from products.data_warehouse.backend.facade.api import delta_proxy_storage_options, ensure_bucket_exists, get_s3_client
-from products.endpoints.backend.facade.temporal import prepare_executable_query
+from products.endpoints.backend.facade.temporal import OrphanedEndpointSavedQueryError, prepare_executable_query
 from products.warehouse_sources.backend.facade.hooks import saved_query_binding
 from products.warehouse_sources.backend.facade.pipelines import CDPProducer
 from products.warehouse_sources.backend.facade.temporal import AccountPropertyRowSink, PersonPropertyRowSink
@@ -908,7 +909,10 @@ def _get_matview_input_objects(
         .get(id=node.saved_query.id, team_id=inputs.team_id)
     )
     if saved_query.origin == DataWarehouseSavedQuery.Origin.ENDPOINT:
-        prepare_executable_query(saved_query)
+        try:
+            prepare_executable_query(saved_query)
+        except OrphanedEndpointSavedQueryError as e:
+            retire_orphaned_endpoint_saved_query(saved_query, e)
 
     job = DataModelingJob.objects.get(id=inputs.job_id, team_id=inputs.team_id)
     return MatviewInputObjects(team=team, node=node, saved_query=saved_query, job=job)

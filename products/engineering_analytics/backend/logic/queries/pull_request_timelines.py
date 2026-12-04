@@ -509,21 +509,18 @@ class PullRequestTimelinesQuery:
         return pushes
 
     def _query_gate_attempts(self, pr_numbers: list[int]) -> dict[int, list[GateAttempt]]:
-        gate_from = self._date_from - GATE_RUN_LOOKBACK
+        placeholders: dict[str, ast.Expr] = {"pr_numbers": ast.Constant(value=pr_numbers)}
+        gate_attempts = gate_attempts_sql(
+            self._curated,
+            gate_from=self._date_from - GATE_RUN_LOOKBACK,
+            pull_request_filter="pr.number IN {pr_numbers}",
+            placeholders=placeholders,
+        )
         rows = self._curated.run_paged(
-            gate_attempts_sql(
-                runs_source=self._curated.run_source(started_floor=True, since=gate_from),
-                pull_requests_source=self._curated.pr_source(),
-                pull_request_filter="pr.number IN {pr_numbers}",
-                decisive_failure_conclusions_sql=DECISIVE_FAILURE_CONCLUSIONS_SQL,
-            ),
+            gate_attempts,
             page_key=(("pr_number", 0), ("attempt", 1)),
             query_type="engineering_analytics.pull_request_timelines_gate_attempts",
-            placeholders={
-                "pr_numbers": ast.Constant(value=pr_numbers),
-                "gate_from": ast.Constant(value=gate_from),
-                "run_started_floor": run_started_floor_constant(gate_from),
-            },
+            placeholders=placeholders,
         )
         gates: dict[int, list[GateAttempt]] = defaultdict(list)
         for number, attempt, started_at, completed_at, unfinished, failed, _merged_at in rows:

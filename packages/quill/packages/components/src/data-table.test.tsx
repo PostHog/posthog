@@ -40,12 +40,15 @@ describe('DataTable', () => {
 
     it('activates a row from non-interactive content', () => {
         const onRowClick = jest.fn()
+        const onRowAuxClick = jest.fn()
         const columns: ColumnDef<TestRow>[] = [{ accessorKey: 'name', header: 'Name' }]
-        render(<DataTable columns={columns} data={data} onRowClick={onRowClick} />)
+        render(<DataTable columns={columns} data={data} onRowClick={onRowClick} onRowAuxClick={onRowAuxClick} />)
 
-        fireEvent.click(screen.getByText('Ada'))
+        fireEvent.click(screen.getByText('Ada'), { metaKey: true })
+        fireEvent(screen.getByText('Ada'), new MouseEvent('auxclick', { bubbles: true, button: 1 }))
 
-        expect(onRowClick).toHaveBeenCalledWith(data[0])
+        expect(onRowClick).toHaveBeenCalledWith(data[0], expect.objectContaining({ metaKey: true }))
+        expect(onRowAuxClick).toHaveBeenCalledWith(data[0], expect.objectContaining({ button: 1 }))
     })
 
     it('shows a selection made from a cell on the row', () => {

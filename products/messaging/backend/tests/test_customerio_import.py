@@ -490,7 +490,6 @@ class TestCustomerIOContacts(ClickhouseTestMixin, _CustomerIOTestCase):
         assert not Cohort.objects.filter(team=self.team).exists()
 
 
-PROVIDER_FLAGS_PATH = "products.messaging.backend.facade.provider_imports.feature_enabled_or_false"
 TRANSACTIONAL_MESSAGES = [
     {"id": 1, "name": "All uncategorized email messages", "send_to_unsubscribed": True},
     {"id": 7, "name": "Password reset", "send_to_unsubscribed": True, "link_tracking": False},
@@ -604,8 +603,7 @@ class TestCustomerIOTransactionalMessages(APIBaseTest):
         assert progress["status"] == "failed"
         assert not MessageTemplate.objects.filter(team_id=self.team.id).exists()
 
-    @patch(PROVIDER_FLAGS_PATH, return_value=True)
-    def test_restricted_property_access_refuses_the_step(self, _flags: MagicMock) -> None:
+    def test_restricted_property_access_refuses_the_step(self) -> None:
         self._verified_sender()
         set_member_property_access(team=self.team, membership=self.organization_membership, access="restricted")
 
@@ -615,19 +613,4 @@ class TestCustomerIOTransactionalMessages(APIBaseTest):
         )
 
         assert response.status_code == 403
-        assert not MessageTemplate.objects.filter(team_id=self.team.id).exists()
-
-    @patch(PROVIDER_FLAGS_PATH, return_value=False)
-    def test_transactional_email_off_hides_the_step_and_refuses_it(self, _flags: MagicMock) -> None:
-        self._verified_sender()
-        url = f"/api/projects/{self.team.id}/messaging_provider_imports/"
-
-        providers = self.client.get(f"{url}providers/").json()
-        response = self.client.post(url, {"provider": "customerio", "steps": ["transactional"], "api_key": "app-key"})
-
-        customerio = next(provider for provider in providers if provider["key"] == "customerio")
-        assert "transactional" not in [step["key"] for step in customerio["steps"]]
-        assert "Transactional messages stay in Customer.io" in customerio["not_imported"]
-        assert not any("transactional send" in step for step in customerio["next_steps"])
-        assert response.status_code == 400
         assert not MessageTemplate.objects.filter(team_id=self.team.id).exists()

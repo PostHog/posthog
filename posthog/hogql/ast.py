@@ -1419,10 +1419,26 @@ class SelectSetQuery(Expr):
         )
 
 
-@dataclass(kw_only=True, slots=True)
+SAMPLE_RATIO_ERROR = "SAMPLE takes a number or a fraction of two numbers, such as SAMPLE 0.1 or SAMPLE 1/10"
+
+
+def _is_number_constant(node: object) -> bool:
+    return isinstance(node, Constant) and isinstance(node.value, int | float) and not isinstance(node.value, bool)
+
+
+@dataclass(kw_only=True, slots=True, frozen=False)
 class RatioExpr(Expr):
     left: Constant
     right: Optional[Constant] = None
+
+    def __post_init__(self) -> None:
+        if not self.holds_only_numbers():
+            raise ValueError(SAMPLE_RATIO_ERROR)
+
+    def holds_only_numbers(self) -> bool:
+        # The SQL printer writes the two operands into the query text with only a `/` between them, so an operand
+        # that is not a number would become part of the SQL around it.
+        return _is_number_constant(self.left) and (self.right is None or _is_number_constant(self.right))
 
 
 @dataclass(kw_only=True, slots=True, frozen=False)

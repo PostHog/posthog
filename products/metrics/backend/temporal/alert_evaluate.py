@@ -18,14 +18,8 @@ if TYPE_CHECKING:
 with workflow.unsafe.imports_passed_through():
     from posthog.temporal.common.utils import close_db_connections
 
-    from products.alerts_platform.backend.facade.contracts import (
-        RECORD_OUTCOMES_ACTIVITY,
-        SourceBatchEvaluation,
-        SourceEvaluationInputs,
-        SourceOutcomeInputs,
-    )
-    from products.alerts_platform.backend.facade.payload import outcome_chunks
-    from products.alerts_platform.backend.facade.temporal import start_deliveries
+    from products.alerts_platform.backend.facade.contracts import SourceBatchEvaluation, SourceEvaluationInputs
+    from products.alerts_platform.backend.facade.temporal import record_and_start_deliveries, wait_for_start_offset
 
 WORKFLOW_NAME = "metrics-alert-evaluate"
 
@@ -33,8 +27,6 @@ WORKFLOW_NAME = "metrics-alert-evaluate"
 # queries before the activity times out.
 EVALUATE_START_TO_CLOSE = dt.timedelta(seconds=40)
 EVALUATE_SCHEDULE_TO_CLOSE = dt.timedelta(seconds=60)
-RECORD_START_TO_CLOSE = dt.timedelta(seconds=8)
-RECORD_SCHEDULE_TO_CLOSE = dt.timedelta(seconds=12)
 
 
 @activity.defn
@@ -45,8 +37,9 @@ def evaluate_metrics_alerts_activity(inputs: SourceEvaluationInputs) -> SourceBa
     # sandbox, which refuses a Django model import.
     from products.metrics.backend.alerts.evaluation import evaluate_metrics_alert_batch  # noqa: PLC0415
 
+    key = inputs.batch_key
     return evaluate_metrics_alert_batch(
-        inputs.batch_key.team_id, inputs.batch_key.slot, dt.datetime.fromisoformat(inputs.cutoff)
+        key.team_id, key.slot, dt.datetime.fromisoformat(inputs.cutoff), chunk=key.chunk, chunks=key.chunks
     )
 
 
@@ -58,6 +51,7 @@ class MetricsAlertEvaluateWorkflow(PostHogWorkflow):
 
     @workflow.run
     async def run(self, inputs: SourceEvaluationInputs) -> int:
+        await wait_for_start_offset(inputs)
         # One attempt. The evaluation writes nothing, so a lost attempt leaves the checks due and
         # the next tick reads them again.
         evaluation = await workflow.execute_activity(
@@ -67,21 +61,7 @@ class MetricsAlertEvaluateWorkflow(PostHogWorkflow):
             schedule_to_close_timeout=EVALUATE_SCHEDULE_TO_CLOSE,
             retry_policy=RetryPolicy(maximum_attempts=1),
         )
-        started = 0
-        for chunk in outcome_chunks(evaluation.outcomes):
-            await workflow.execute_activity(
-                RECORD_OUTCOMES_ACTIVITY,
-                SourceOutcomeInputs(team_id=inputs.batch_key.team_id, cutoff=inputs.cutoff, outcomes=chunk),
-                start_to_close_timeout=RECORD_START_TO_CLOSE,
-                schedule_to_close_timeout=RECORD_SCHEDULE_TO_CLOSE,
-                retry_policy=RetryPolicy(maximum_attempts=3),
-            )
-            # Started only after the record, because a delivery reads the history row the record writes.
-            recorded = {str(outcome.configuration_id) for outcome in chunk}
-            started += await start_deliveries(
-                [delivery for delivery in evaluation.deliveries if delivery.configuration_id in recorded]
-            )
-        return started
+        return await record_and_start_deliveries(inputs, evaluation)
 
 
 METRICS_ALERT_EVALUATION_WORKFLOWS = [MetricsAlertEvaluateWorkflow]
