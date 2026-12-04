@@ -451,7 +451,7 @@ class TestTelemetrySender:
         assert properties["outcome"] == "blocked"
         assert properties["actor"] == "agent"
         assert properties["agent"] == "codex"
-        assert len(str(properties["session_key"])) == 16
+        assert len(str(properties["worktree_branch_key"])) == 16
 
     # pytest's parametrize, because parameterized does not pass pytest fixtures.
     @pytest.mark.parametrize("left_behind", [None, b"", b"0123"], ids=["no_key_yet", "empty_key", "short_key"])
@@ -468,7 +468,7 @@ class TestTelemetrySender:
         assert len(fingerprint) == 12
         assert not self.RAW_FINGERPRINT.startswith(fingerprint)
         assert second["fingerprints"] == first["fingerprints"]
-        assert second["session_key"] == first["session_key"]
+        assert second["worktree_branch_key"] == first["worktree_branch_key"]
         assert len(key_file.read_bytes()) == hoglint_shadow.TELEMETRY_KEY_LENGTH
 
 

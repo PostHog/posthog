@@ -967,7 +967,7 @@ def keyed(key: bytes, text: str, length: int) -> str:
     return hmac.new(key, text.encode(), hashlib.sha256).hexdigest()[:length]
 
 
-def session_key(key: bytes) -> str:
+def worktree_branch_key(key: bytes) -> str:
     """Groups the runs of one worktree and branch, because one person can run several agents in
     parallel under one anonymous id."""
     return keyed(key, f"{git_text('rev-parse', '--show-toplevel')}\0{git_text('branch', '--show-current')}", 16)
@@ -999,7 +999,7 @@ def send_telemetry() -> int:
         properties.update(
             fingerprints=[keyed(key, fingerprint, 12) for fingerprint in properties.get("fingerprints", [])],
             hoglint_version=installed_version("hoglint"),
-            session_key=session_key(key),
+            worktree_branch_key=worktree_branch_key(key),
             os=platform.system(),
             **invocation_identity_properties(),
         )
