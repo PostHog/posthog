@@ -100,7 +100,7 @@ describe('scoutDetailLogic', () => {
 
     beforeEach(() => {
         initKeaTests()
-        mockRunsList.mockReset()
+        mockRunsList.mockReset().mockResolvedValue([])
         mockRecentPerScout.mockReset()
         mockRecentEmissions.mockReset().mockResolvedValue([])
         mockEmissions.mockReset().mockImplementation(async (_, runId) => [emissionFor(runId)])
@@ -148,6 +148,23 @@ describe('scoutDetailLogic', () => {
             page: 2,
             filter: 'all',
         })
+    })
+
+    it.each([
+        ['a new scout with no runs', [] as SignalScoutRunSummary[], [] as SignalScoutRunSummary[], false],
+        ['a window with nothing below it', makeRuns('window', 3, 1), [], false],
+        ['a window past the staleness guard', makeRuns('window', 3, 1), [makeRun('stale', 2000)], true],
+    ])('offers older history to %s only when a run sits below the window', async (_, window, below, expected) => {
+        mockRunsList.mockResolvedValue(below)
+        await mountWith(window)
+
+        const oldest = window[window.length - 1]
+        expect(mockRunsList).toHaveBeenCalledWith(expect.any(String), {
+            skill_name: SKILL,
+            limit: 1,
+            ...(oldest ? { date_to: oldest.created_at, before_id: oldest.run_id } : {}),
+        })
+        expect(logic.values.olderHistoryMayExist).toEqual({ runs: expected, reports: expected, signals: expected })
     })
 
     it('asks older pages for the open filter pill, and drops them when the pill changes', async () => {
@@ -213,12 +230,16 @@ describe('scoutDetailLogic', () => {
         const reportIds = Array.from({ length: 55 }, (_, index) => `r-${index}`)
         await mountWith([makeRun('window-edit', 1, { edited_report_ids: reportIds })])
         expect(getReport).toHaveBeenCalledTimes(50)
+        expect(logic.values.olderHistoryMayExist.reports).toBe(true)
 
         await expectLogic(logic, () => logic.actions.loadOlder('reports')).toDispatchActions([
             'loadOlderReportsSuccess',
         ])
 
-        expect(mockRunsList).not.toHaveBeenCalled()
+        expect(mockRunsList).not.toHaveBeenCalledWith(
+            expect.any(String),
+            expect.objectContaining({ touched_report: true })
+        )
         expect(getReport.mock.calls.slice(50).map(([id]) => id)).toEqual(reportIds.slice(50))
         expect(logic.values.reportRows).toHaveLength(55)
         expect(logic.values.olderReports.exhausted).toBe(false)
@@ -227,12 +248,13 @@ describe('scoutDetailLogic', () => {
     it('fetches findings of window runs past the emitted-run cap before it pages older runs', async () => {
         const emittingWindow = makeRuns('window', 55, 1).map((run) => ({ ...run, emitted_count: 1 }))
         await mountWith(emittingWindow)
+        expect(logic.values.olderHistoryMayExist.signals).toBe(true)
 
         await expectLogic(logic, () => logic.actions.loadOlder('signals')).toDispatchActions([
             'loadOlderSignalsSuccess',
         ])
 
-        expect(mockRunsList).not.toHaveBeenCalled()
+        expect(mockRunsList).not.toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ emitted: true }))
         expect(logic.values.emissionRows.map(({ run }) => run.run_id)).toEqual(emittingWindow.map((run) => run.run_id))
     })
 
