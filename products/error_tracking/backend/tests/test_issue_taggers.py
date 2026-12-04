@@ -1,7 +1,7 @@
 import uuid
 import threading
 import dataclasses
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
 from typing import ClassVar, cast
 
@@ -40,6 +40,7 @@ from products.error_tracking.backend.logic.severity_inference import SEVERITY_IN
 from products.error_tracking.backend.models import ErrorTrackingIssue, ErrorTrackingIssueTag, ErrorTrackingIssueTagRule
 from products.error_tracking.backend.temporal.lifecycle.event_properties import IssueCreatedEventNotFoundError
 from products.error_tracking.backend.temporal.lifecycle.issue_created.activities import (
+    SEVERITY_INFERENCE_MAX_TOKENS,
     infer_issue_created_severity_activity,
     tag_issue_created_activity,
     tag_issue_created_merge_target_activity,
@@ -152,6 +153,25 @@ def _answer_every_question(severity: str) -> Callable[[DecisionRequest], Decisio
         )
 
     return decide
+
+
+# The severity activity reads the whole event, so its reads are recorded here. A Mapping and not a dict subclass,
+# because dict's own `in`, `items` and `copy` read keys without a call to `__getitem__`.
+class _RecordingProperties(Mapping[str, object]):
+    def __init__(self, properties: dict[str, object]) -> None:
+        self._properties = properties
+        self.read: set[str] = set()
+
+    def __getitem__(self, key: str) -> object:
+        self.read.add(key)
+        return self._properties[key]
+
+    def __iter__(self) -> Iterator[str]:
+        self.read.update(self._properties)
+        return iter(self._properties)
+
+    def __len__(self) -> int:
+        return len(self._properties)
 
 
 class TestJevTagger(SimpleTestCase):
@@ -275,6 +295,10 @@ class TestJevTagger(SimpleTestCase):
         )
         assert logger.info.call_args_list == ([below_threshold] if logged else [])
         decide.assert_not_called()
+
+    def test_renders_as_much_stack_trace_as_the_severity_request(self) -> None:
+        # A tag gets its answer from the severity request or from the tagger's own, so both must read the same text.
+        assert jev.TAG_STATE_MAX_TOKENS == SEVERITY_INFERENCE_MAX_TOKENS
 
     def test_does_not_apply_and_reads_no_database_with_the_jev_flag_off(self) -> None:
         with patch.object(team_flags, "feature_enabled_or_false", new=_flags_on(ISSUE_TAGS_FLAG)):
@@ -565,6 +589,20 @@ class TestSeverityActivityTagQuestions(BaseTest):
             model="jev-model", answers=(JevTagAnswer(key=self.card_declined.key, question_version=1, probability=0.9),)
         )
 
+    def test_builds_the_request_with_tag_questions_only_from_the_properties_that_hide_a_jev_tag(self) -> None:
+        properties = _RecordingProperties(
+            {**EVENT_PROPERTIES, "$current_url": "https://shop.example.com/pay", "$lib": "web", "plan": "scale"}
+        )
+
+        with (
+            patch(f"{ACTIVITIES}.fetch_event_properties", return_value=properties),
+            patch(SEVERITY_DECIDE, side_effect=_answer_every_question("critical")) as decide,
+        ):
+            infer_issue_created_severity_activity(self._inputs())
+
+        assert list(decide.call_args.args[0].questions) == ["severity", self.card_declined.key, self.timed_out.key]
+        assert properties.read <= JEV_STATE_PROPERTIES
+
     @parameterized.expand(
         [
             ("with_the_jev_flag_off", {SEVERITY_INFERENCE_FLAG, ISSUE_TAGS_FLAG}, 1, None),
@@ -574,7 +612,7 @@ class TestSeverityActivityTagQuestions(BaseTest):
                 "when_the_rules_read_fails",
                 {SEVERITY_INFERENCE_FLAG, ISSUE_TAGS_FLAG, JEV_ISSUE_TAGS_FLAG},
                 1,
-                OperationalError("connection lost"),
+                OperationalError(f"connection lost while reading {CARD_DECLINED}"),
             ),
         ]
     )
@@ -592,6 +630,7 @@ class TestSeverityActivityTagQuestions(BaseTest):
             patch(f"{ACTIVITIES}.current_activity_attempt", return_value=attempt),
             rules_read,
             patch(SEVERITY_DECIDE, side_effect=_answer_every_question("critical")) as decide,
+            patch(f"{ACTIVITIES}.logger") as logger,
             CaptureQueriesContext(connection) as queries,
         ):
             result = infer_issue_created_severity_activity(self._inputs())
@@ -599,10 +638,17 @@ class TestSeverityActivityTagQuestions(BaseTest):
         assert [list(request_call.args[0].questions) for request_call in decide.call_args_list] == [["severity"]]
         assert result == IssueSeverityInferenceResult(resolved=True, stored_severity="critical")
         assert not [query for query in queries.captured_queries if "errortrackingissuetagrule" in query["sql"]]
+        rules_unavailable = call(
+            "error_tracking_severity_inference_tag_questions_unavailable",
+            team_id=self.team.id,
+            issue_id=str(self.issue.id),
+            error_type="OperationalError",
+        )
+        assert logger.warning.call_args_list == ([rules_unavailable] if rules_read_error else [])
 
     @parameterized.expand(
         [
-            ("with_a_client_error", DecisionGatewayError(422, "bad request")),
+            ("with_a_client_error", DecisionGatewayError(422, f"cannot answer: {CARD_DECLINED}")),
             ("with_an_answer_it_cannot_read", DecisionGatewayError(200, "decision response has an unreadable answer")),
         ]
     )
@@ -615,7 +661,10 @@ class TestSeverityActivityTagQuestions(BaseTest):
             input_tokens=10,
         )
 
-        with patch(SEVERITY_DECIDE, side_effect=[rejection, severity_alone]) as decide:
+        with (
+            patch(SEVERITY_DECIDE, side_effect=[rejection, severity_alone]) as decide,
+            patch(f"{ACTIVITIES}.logger") as logger,
+        ):
             result = infer_issue_created_severity_activity(self._inputs())
 
         assert [list(request_call.args[0].questions) for request_call in decide.call_args_list] == [
@@ -625,6 +674,12 @@ class TestSeverityActivityTagQuestions(BaseTest):
         assert result == IssueSeverityInferenceResult(resolved=True, stored_severity="critical")
         self.issue.refresh_from_db()
         assert self.issue.severity == "critical"
+        logger.warning.assert_called_once_with(
+            "error_tracking_severity_inference_tag_questions_rejected",
+            team_id=self.team.id,
+            issue_id=str(self.issue.id),
+            status_code=rejection.status_code,
+        )
 
     @parameterized.expand(
         [
