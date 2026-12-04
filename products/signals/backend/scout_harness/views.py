@@ -77,6 +77,7 @@ from posthog.temporal.common.client import sync_connect
 from posthog.temporal.oauth import SCOUT_DEFAULT_WRITE_SCOPES, SCOUT_GRANTABLE_WRITE_SCOPES
 
 from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.consistency import fresh_authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.signals.backend.activity_summary.search import (
@@ -3579,8 +3580,11 @@ def _assert_scout_author_or_admin(
     denial: str,
 ) -> None:
     user = cast(User, request.user)
-    if authorization.check(resource=Resource.project(team.id), action=Action.EDIT, subject=Subject(user_id=user.pk)):
-        return
+    with fresh_authorization():
+        if authorization.check(
+            resource=Resource.project(team.id), action=Action.EDIT, subject=Subject(user_id=user.pk)
+        ):
+            return
     if resolve_scout_acting_user_id(team, skill_name, config) == user.pk:
         return
     raise exceptions.PermissionDenied(denial)

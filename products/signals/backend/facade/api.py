@@ -33,6 +33,7 @@ from posthog.temporal.common.client import async_connect
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.consistency import fresh_authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.signals.backend.activity_logging import log_source_configs_disabled
@@ -2067,10 +2068,11 @@ def _may_grant_scout_scopes(
         resolve_scout_acting_user_id,
     )
 
-    if authorization.check(
-        resource=Resource.project(team.id), action=Action.EDIT, subject=Subject(user_id=acting_user.pk)
-    ):
-        return True
+    with fresh_authorization():
+        if authorization.check(
+            resource=Resource.project(team.id), action=Action.EDIT, subject=Subject(user_id=acting_user.pk)
+        ):
+            return True
     acting_user_id = resolve_scout_acting_user_id(team, skill_name, config)
     # A new config records the requester as its enabler, so without a skill author its runs act as them.
     if config is None and acting_user_id is None:
