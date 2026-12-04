@@ -255,6 +255,7 @@ function ReportContent({ reportId, from, link }: ReportScreenProps): ReactElemen
     // biome-ignore lint/correctness/useExhaustiveDependencies: a completion belongs to its original report, project and focus lifetime.
     useLayoutEffect(() => {
         setOverlay((current) => (current === 'ai_action' ? 'none' : current))
+        setAiAction(undefined)
         return () => {
             aiActionEpoch.current++
         }
