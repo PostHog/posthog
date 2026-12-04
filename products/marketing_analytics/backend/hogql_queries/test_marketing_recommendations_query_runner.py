@@ -444,6 +444,36 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
 
     @parameterized.expand(
         [
+            ("ad_approval_not_synced", False, True, None),
+            ("ad_group_status_not_synced", True, False, (PolicyAds(campaign_id="1", disapproved=1, limited=0),)),
+        ]
+    )
+    def test_policy_ads_tolerate_missing_columns(
+        self, _name: str, has_approval: bool, has_ad_group_status: bool, expected: tuple[PolicyAds, ...] | None
+    ) -> None:
+        ad_columns = {"ad_group_id": "Int64", "campaign_id": "Int64", "ad_group_ad_status": "String"}
+        ad_row = "13,1,ENABLED"
+        if has_approval:
+            ad_columns["ad_group_ad_policy_summary_approval_status"] = "String"
+            ad_row += ",DISAPPROVED"
+        ad_group_columns = {"ad_group_id": "Int64", "ad_group_name": "String"}
+        ad_group_row = "13,Dental"
+        if has_ad_group_status:
+            ad_group_columns["ad_group_status"] = "String"
+            ad_group_row += ",ENABLED"
+        source = MarketingAnalyticsRecommendationsSource(
+            sourceType="GoogleAds",
+            adTable=self._table("ad", ad_columns, ",".join(ad_columns) + f"\n{ad_row}\n"),
+            adGroupTable=self._table("ad_group", ad_group_columns, ",".join(ad_group_columns) + f"\n{ad_group_row}\n"),
+        )
+        runner = MarketingAnalyticsRecommendationsQueryRunner(
+            query=MarketingAnalyticsRecommendationsQuery(), team=self.team, user=self.user
+        )
+
+        assert runner._policy_ads(source) == expected
+
+    @parameterized.expand(
+        [
             ("primary_actions_by_default", None, BOTH_SPLITS, "alpha", 100.0, "target_cpa", []),
             ("selected_secondary_action", [SIGNUP], BOTH_SPLITS, "beta", 200.0, "account", []),
             ("no_split_tables", [SIGNUP], (), "alpha", 100.0, "target_cpa", ["conversion_action_tables_not_synced"]),

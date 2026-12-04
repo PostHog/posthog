@@ -1199,6 +1199,7 @@ class TestMarketingRecommendations(SimpleTestCase):
         [
             ("search_with_only_paused_flagged_ads", "SEARCH", ("HAS_ADS_LIMITED_BY_POLICY",), False),
             ("performance_max_reports_asset_groups", "PERFORMANCE_MAX", ("HAS_ASSET_GROUPS_DISAPPROVED",), True),
+            ("shopping_can_flag_products_without_ads", "SHOPPING", ("HAS_ADS_LIMITED_BY_POLICY",), True),
         ]
     )
     def test_policy_limited_needs_a_flagged_ad_that_can_serve(

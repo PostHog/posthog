@@ -1996,7 +1996,9 @@ class _Recommender:
 
     def _has_serving_policy_issue(self, campaign: CampaignStats) -> bool:
         # Google keeps the policy reason while a paused ad, or an ad in a paused ad group, is flagged.
-        if self.inputs.policy_ads is None or campaign.channel_type == "PERFORMANCE_MAX":
+        # Only Search is checked against its ads. Other channels keep the reason until verified, since some carry
+        # policy issues outside ads (asset groups, Merchant Center products).
+        if self.inputs.policy_ads is None or campaign.channel_type != "SEARCH":
             return True
         return campaign.id in self.policy_ads
 

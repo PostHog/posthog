@@ -986,7 +986,11 @@ class MarketingAnalyticsRecommendationsQueryRunner(
         ]
 
     def _policy_ads(self, source: MarketingAnalyticsRecommendationsSource) -> tuple[PolicyAds, ...] | None:
-        if not source.adTable or not self._readable(source.adTable):
+        if (
+            not source.adTable
+            or not self._readable(source.adTable)
+            or not self._has_field(source.adTable, "ad_group_ad_policy_summary_approval_status")
+        ):
             return None
         # Counted in the query, so the row limit on the ad list never cuts a campaign's totals.
         rows = self._select(
@@ -1041,7 +1045,12 @@ class MarketingAnalyticsRecommendationsQueryRunner(
         ]
 
     def _in_enabled_ad_group(self, source: MarketingAnalyticsRecommendationsSource) -> ast.Expr:
-        if not source.adGroupTable or not self._readable(source.adGroupTable):
+        if (
+            not source.adGroupTable
+            or not self._readable(source.adGroupTable)
+            or not self._has_field(source.adGroupTable, "ad_group_id")
+            or not self._has_field(source.adGroupTable, "ad_group_status")
+        ):
             return ast.Constant(value=True)
         # Ad groups sync apart from ads, so an ad group missing from the table still counts as enabled.
         return parse_expr(
