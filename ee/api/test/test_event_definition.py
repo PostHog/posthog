@@ -867,7 +867,8 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
 
         assert not EventDefinition.objects.filter(name="half_created_event", team=self.demo_team).exists()
 
-    def test_create_event_definition_with_description(self):
+    @patch("posthoganalytics.capture")
+    def test_create_event_definition_with_description(self, mock_capture):
         """Test creating an event definition with enterprise fields"""
         License.objects.create(key="test_key", plan="enterprise", valid_until=datetime(2500, 1, 19, 3, 14, 7))
 
@@ -899,6 +900,16 @@ class TestEventDefinitionEnterpriseAPI(APIBaseTest):
             scope="EventDefinition", activity="created", item_id=str(event_def.id)
         ).first()
         assert activity_log is not None
+
+        created_captures = [
+            c.kwargs["properties"]
+            for c in mock_capture.call_args_list
+            if c.kwargs["event"] == "event definition created"
+        ]
+        assert len(created_captures) == 1
+        assert created_captures[0]["name"] == "conversion_event"
+        assert created_captures[0]["is_custom_event"] is True
+        assert "access_method" in created_captures[0]
 
     def test_create_event_definition_with_verified(self):
         """Test creating a verified event definition"""
