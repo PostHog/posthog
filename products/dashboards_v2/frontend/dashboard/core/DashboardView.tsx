@@ -366,7 +366,11 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
         )
         return { ...rawFilters, values: validFilterValues(picked, savedFilters ?? [], rawFilters.kinds) }
     }, [rawFilters, savedFilters, canLockFilters])
-    const panelHost = useMemo(() => ({ refresh: refresh.count, timing, timezone }), [refresh.count, timing, timezone])
+    const syncTooltips = props.dashboard.hoverTooltips === 'all'
+    const panelHost = useMemo(
+        () => ({ refresh: refresh.count, timing, timezone, syncTooltips }),
+        [refresh.count, timing, timezone, syncTooltips]
+    )
 
     const { activeTab, isAbleTo, history } = state
     const filterValues = filters?.values
