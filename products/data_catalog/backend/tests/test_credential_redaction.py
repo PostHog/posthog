@@ -13,8 +13,16 @@ class TestRedactCredentials(SimpleTestCase):
         [
             ("posthog_personal_key", "phx_" + _LETTERS, REDACTED),
             ("posthog_project_secret", "phs_" + _LETTERS, REDACTED),
+            ("posthog_heatmap_secret", "phh_" + _LETTERS, REDACTED),
             ("github_token", "ghp_" + _LETTERS, REDACTED),
             ("github_fine_grained_token", "github_pat_" + _LETTERS, REDACTED),
+            ("gitlab_token", "glpat-" + _LETTERS, REDACTED),
+            ("google_api_key", "AIza" + "Fake0" * 7, REDACTED),
+            (
+                "private_key",
+                "-----BEGIN RSA " + f"PRIVATE KEY-----\n{_LETTERS}\n-----END RSA " + "PRIVATE KEY-----",
+                REDACTED,
+            ),
             ("aws_access_key_id", "AKIA" + "FAKE0123" * 2, REDACTED),
             ("slack_token", "xoxb-" + _LETTERS, REDACTED),
             ("stripe_key", "sk_" + "live_" + _LETTERS, REDACTED),

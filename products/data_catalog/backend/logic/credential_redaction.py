@@ -7,6 +7,7 @@ password stays. The formats follow the Signals product's list, which its facade 
 import re
 
 from posthog.models.utils import (
+    HEATMAP_SCREENSHOT_SECRET_PREFIX,
     OAUTH_ACCESS_TOKEN_PREFIX,
     OAUTH_REFRESH_TOKEN_PREFIX,
     PERSONAL_API_KEY_PREFIX,
@@ -19,6 +20,7 @@ REDACTED = "[redacted]"
 _POSTHOG_SECRET_PREFIXES = (
     PERSONAL_API_KEY_PREFIX,
     SECRET_API_TOKEN_PREFIX,
+    HEATMAP_SCREENSHOT_SECRET_PREFIX,
     OAUTH_ACCESS_TOKEN_PREFIX,
     OAUTH_REFRESH_TOKEN_PREFIX,
 )
@@ -29,12 +31,17 @@ _CREDENTIAL = re.compile(
             r"\b(?:" + "|".join(re.escape(prefix) for prefix in _POSTHOG_SECRET_PREFIXES) + r")[A-Za-z0-9]{16,}\b",
             r"\bgh[psour]_[A-Za-z0-9]{20,}\b",
             r"\bgithub_pat_[A-Za-z0-9_]{20,}\b",
+            r"\bglpat-[A-Za-z0-9_-]{20,}",
+            # Google.
+            r"\bAIza[A-Za-z0-9_-]{35}(?![\w-])",
             r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b",
             r"\bxox[abeoprs]-[A-Za-z0-9-]{10,}",
             # Stripe. The mode is part of the prefix, because `sk_` also starts the name of a surrogate key column.
             r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}\b",
             # OpenAI, and the services that copy its format.
             r"\bsk-[A-Za-z0-9_-]{20,}",
+            # A private key, up to the end of the string literal that holds it.
+            r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[^'\"]*",
             # A JWT. The lookbehind starts one scan for each run of token characters, so a long run stays cheap.
             r"(?<![\w-])eyJ[\w-]+\.eyJ[\w-]+\.[\w-]*",
         )
