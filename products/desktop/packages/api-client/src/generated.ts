@@ -6499,6 +6499,21 @@ export namespace Schemas {
      */
     export type CookielessServerHashModeEnum = 0 | 1 | 2;
     /**
+     * * `feature_flags` - feature_flags
+     * * `experiments` - experiments
+     * * `surveys` - surveys
+     * * `early_access_features` - early_access_features
+     * * `web_experiments` - web_experiments
+     * * `product_tours` - product_tours
+     */
+    export type CreationContextEnum =
+        | "feature_flags"
+        | "experiments"
+        | "surveys"
+        | "early_access_features"
+        | "web_experiments"
+        | "product_tours";
+    /**
      * * `default` - Default
      * * `template` - Template
      * * `duplicate` - Duplicate
@@ -12859,21 +12874,6 @@ export namespace Schemas {
         feature_flag_rule_id: string | null;
     };
     /**
-     * * `feature_flags` - feature_flags
-     * * `experiments` - experiments
-     * * `surveys` - surveys
-     * * `early_access_features` - early_access_features
-     * * `web_experiments` - web_experiments
-     * * `product_tours` - product_tours
-     */
-    export type FeatureFlagCreationContextEnum =
-        | "feature_flags"
-        | "experiments"
-        | "surveys"
-        | "early_access_features"
-        | "web_experiments"
-        | "product_tours";
-    /**
      * * `conditions` - Release conditions
      * * `payloads` - Payloads
      */
@@ -13012,9 +13012,7 @@ export namespace Schemas {
         /**
          * Serializer mixin that handles tags for objects.
          */
-        creation_context?:
-            | (FeatureFlagCreationContextEnum & unknown)
-            | undefined;
+        creation_context?: (CreationContextEnum & unknown) | undefined;
         /**
          * Serializer mixin that handles tags for objects.
          */
@@ -13117,6 +13115,10 @@ export namespace Schemas {
         ensure_experience_continuity: boolean | null;
         evaluation_runtime: EvaluationRuntimeEnum | NullEnum;
         bucketing_identifier: BucketingIdentifierEnum | NullEnum;
+        replicate_to: Array<number>;
+        replicated_parts: Array<FeatureFlagReplicatedPartEnum>;
+        take_over_existing_flags: boolean;
+        condition_ids: Array<string | null> | null;
     }>;
     export type FeatureFlagRolloutSummary = {
         /**
