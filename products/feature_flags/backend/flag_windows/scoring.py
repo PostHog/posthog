@@ -24,6 +24,7 @@ from time import monotonic
 from typing import Any
 
 from django.db import transaction
+from django.db.models import Q
 
 import structlog
 from pydantic import TypeAdapter
@@ -182,8 +183,11 @@ def _store(row: FlagObservationWindow, outcome: TickOutcome, until: datetime, no
     elif outcome.state == WindowState.CLOSED:
         fields |= {"state": FlagWindowState.CLOSED, "close_reason": outcome.close_reason, "closed_at": now}
     # The row was read before the ClickHouse queries. A score that outlives its activity timeout keeps running in its
-    # thread, so the next life cycle tick can close the window first. The state filter keeps that close.
-    FlagObservationWindow.objects.for_team(row.team_id).filter(pk=row.pk, state=FlagWindowState.OPEN).update(**fields)
+    # thread, so the next life cycle tick can close the window first, and the next score can store a later hour. The
+    # filters keep that close and that later score.
+    FlagObservationWindow.objects.for_team(row.team_id).filter(
+        Q(scored_until__isnull=True) | Q(scored_until__lt=until), pk=row.pk, state=FlagWindowState.OPEN
+    ).update(**fields)
 
 
 def _read_data(team: Team, edits: Sequence[WatchedEdit], until: datetime, deadline: float) -> dict[str, WindowData]:
