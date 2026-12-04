@@ -1,3 +1,5 @@
+import { waitFor } from '@testing-library/react'
+
 import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 
@@ -161,7 +163,7 @@ describe('featureFlagDeleteOptions', () => {
         jest.restoreAllMocks()
     })
 
-    it('sends no row version for a v1 flag, offers Undo, leaves a stale 409 to the error toast and shows a gated delete as an approval', () => {
+    it('sends no row version for a v1 flag, offers Undo, leaves a stale 409 to the error toast and shows a gated delete as an approval', async () => {
         const reload = jest.fn()
         const options = featureFlagDeleteOptions({ filters: { groups: [] }, version: 4 }, reload)
 
@@ -171,7 +173,7 @@ describe('featureFlagDeleteOptions', () => {
         expect(reload).not.toHaveBeenCalled()
         expect(options.handleError(approvalRequired)).toBe(true)
         expect(lemonToast.error).not.toHaveBeenCalled()
-        expect(lemonToast.info).toHaveBeenCalledTimes(1)
+        await waitFor(() => expect(lemonToast.info).toHaveBeenCalledTimes(1))
     })
 
     it('sends the row version for a v2 flag, offers no Undo and reloads on a stale row version', () => {

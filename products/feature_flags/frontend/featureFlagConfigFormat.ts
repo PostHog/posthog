@@ -3,7 +3,6 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
 import { isObject } from 'lib/utils/guards'
-import { showApprovalRequiredToast } from 'scenes/approvals/ApprovalRequiredBanner'
 
 import {
     FeatureFlagConfig,
@@ -84,7 +83,9 @@ function showDeleteApprovalRequired(error: any): boolean {
     if (!isApprovalRequiredError(error)) {
         return false
     }
-    showApprovalRequiredToast(error.data.change_request_id, 'delete this flag', error.data.code)
+    void import('scenes/approvals/ApprovalRequiredBanner').then(({ showApprovalRequiredToast }) =>
+        showApprovalRequiredToast(error.data.change_request_id, 'delete this flag', error.data.code)
+    )
     return true
 }
 

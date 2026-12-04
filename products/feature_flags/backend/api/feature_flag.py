@@ -2110,7 +2110,6 @@ class FeatureFlagSerializer(
         if flag is None or attrs.get("deleted") is not True:
             return
 
-        # Check for linked early access features
         if flag.features.exists():
             raise exceptions.ValidationError(
                 "Cannot delete a feature flag that is in use with early access features. Please delete the early access feature before deleting the flag."
@@ -2126,7 +2125,6 @@ class FeatureFlagSerializer(
                 f"Cannot delete a feature flag that is linked to running experiment(s): {experiment_names}. Please stop the experiment(s) before deleting the flag."
             )
 
-        # Check for other flags that depend on this flag
         raise_if_flag_has_dependents(flag, action="delete")
 
         # Asks the database rather than reading `is_used_in_replay_settings`. That field is
