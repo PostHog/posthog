@@ -259,18 +259,18 @@ def _decision_error_skip_reason(inputs: IssueCreatedWorkflowInputs, error: Excep
     raise error
 
 
-# The request that holds tag questions and the severity-only request that follows a rejection share one activity
-# attempt. Their time limits add up to less than the attempt's start-to-close timeout, so the severity-only request
-# can always finish. When the first request runs out of time, the retry asks for the severity alone, and it fits in
-# what is left of the activity's schedule-to-close timeout.
+# The request that holds tag questions and the severity-only request that can follow it share one activity attempt.
+# Their time limits add up to less than the attempt's start-to-close timeout, so the severity-only request can always
+# finish. When the first request runs out of time, the retry asks for the severity alone, and it fits in what is left
+# of the activity's schedule-to-close timeout.
 TAG_QUESTIONS_REQUEST_TIMEOUT_SECONDS = 10.0
-SEVERITY_AFTER_REJECTION_TIMEOUT_SECONDS = 20.0
+SEVERITY_FALLBACK_TIMEOUT_SECONDS = 20.0
 
 
 @frozen
 class _SeverityDecision:
     severity: ChoiceAnswer | None
-    # None when the request held no tag question.
+    # None when no request that held tag questions was answered.
     jev_tag_answers: JevTagAnswers | None
 
 
@@ -298,35 +298,40 @@ def _decide_severity(inputs: IssueCreatedWorkflowInputs, state: str) -> _Severit
     """Ask the decision model for the severity, with the team's tag questions in the same request.
 
     A tag question must not cost the issue its severity. So when the gateway rejects the request that held tag
-    questions, ask again for the severity alone. A transient failure raises, and Temporal retries the activity.
+    questions, or its answer names no severity, ask again for the severity alone. A transient failure raises, and
+    Temporal retries the activity.
     """
     definitions = _severity_request_tag_definitions(inputs)
-    if definitions:
-        try:
-            result = ask_severity(
-                inputs.team_id,
-                state,
-                extra_questions=build_jev_questions(definitions),
-                timeout_seconds=TAG_QUESTIONS_REQUEST_TIMEOUT_SECONDS,
-            )
-        except DecisionGatewayError as error:
-            if error.status_code == 429 or error.status_code >= 500:
-                raise
-            logger.warning(
-                "error_tracking_severity_inference_tag_questions_rejected",
-                team_id=inputs.team_id,
-                issue_id=inputs.issue_id,
-                status_code=error.status_code,
-            )
-        else:
-            return _SeverityDecision(
-                severity=read_severity(inputs.team_id, result),
-                jev_tag_answers=read_jev_answers(inputs.team_id, definitions, result),
-            )
-        result = ask_severity(inputs.team_id, state, timeout_seconds=SEVERITY_AFTER_REJECTION_TIMEOUT_SECONDS)
+    if not definitions:
+        return _SeverityDecision(
+            severity=read_severity(inputs.team_id, ask_severity(inputs.team_id, state)), jev_tag_answers=None
+        )
+    jev_tag_answers = None
+    try:
+        result = ask_severity(
+            inputs.team_id,
+            state,
+            extra_questions=build_jev_questions(definitions),
+            timeout_seconds=TAG_QUESTIONS_REQUEST_TIMEOUT_SECONDS,
+        )
+    except DecisionGatewayError as error:
+        if error.status_code == 429 or error.status_code >= 500:
+            # The retry error is reported to error tracking with its cause. The gateway's response body can quote
+            # the request, which holds the team's tag questions, so the cause keeps the status and drops the body.
+            raise DecisionGatewayError(error.status_code, "response to a request with tag questions") from None
+        logger.warning(
+            "error_tracking_severity_inference_tag_questions_rejected",
+            team_id=inputs.team_id,
+            issue_id=inputs.issue_id,
+            status_code=error.status_code,
+        )
     else:
-        result = ask_severity(inputs.team_id, state)
-    return _SeverityDecision(severity=read_severity(inputs.team_id, result), jev_tag_answers=None)
+        jev_tag_answers = read_jev_answers(inputs.team_id, definitions, result)
+        severity = read_severity(inputs.team_id, result)
+        if severity is not None:
+            return _SeverityDecision(severity=severity, jev_tag_answers=jev_tag_answers)
+    result = ask_severity(inputs.team_id, state, timeout_seconds=SEVERITY_FALLBACK_TIMEOUT_SECONDS)
+    return _SeverityDecision(severity=read_severity(inputs.team_id, result), jev_tag_answers=jev_tag_answers)
 
 
 def _apply_severity_answer(

@@ -315,6 +315,18 @@ class TestJevTagger(SimpleTestCase):
         assert logger.info.call_args_list == ([below_threshold] if logged else [])
         decide.assert_not_called()
 
+    def test_a_probability_outside_0_to_1_does_not_stop_the_other_tags(self) -> None:
+        decision = _decision(
+            {"blocks_checkout": NoulAnswer(probability=1.01), "retries_itself": NoulAnswer(probability=0.9)}
+        )
+
+        with patch(DECIDE, return_value=decision):
+            answers = JevTagger().answer(self._context(), [BLOCKS_CHECKOUT, RETRIES_ITSELF])
+
+        assert answers == {
+            "retries_itself": TagAnswer(value=True, probability=0.9, model="jev-model", question_version=1, set_by=None)
+        }
+
     def test_does_not_apply_and_reads_no_database_with_the_jev_flag_off(self) -> None:
         with patch.object(team_flags, "feature_enabled_or_false", new=_flags_on(ISSUE_TAGS_FLAG)):
             assert not JevTagger().applies(team_id=1)
@@ -522,11 +534,6 @@ class TestSeverityActivityTagQuestions(BaseTest):
                 IssueSeverityInferenceResult(resolved=True, stored_severity="critical"),
             ),
             ("and_keeps_the_severity", "high", IssueSeverityInferenceResult(resolved=True, stored_severity="high")),
-            (
-                "and_gets_no_severity",
-                "catastrophic",
-                IssueSeverityInferenceResult(skipped_reason=SeverityInferenceSkipReason.UNEXPECTED_ANSWER),
-            ),
         ]
     )
     def test_asks_the_tag_questions_in_the_severity_request_and_returns_their_answers(
@@ -557,8 +564,44 @@ class TestSeverityActivityTagQuestions(BaseTest):
             ),
         )
         self.issue.refresh_from_db()
-        assert self.issue.severity == (severity_result.stored_severity or "high")
+        assert self.issue.severity == severity_result.stored_severity
         assert not ErrorTrackingIssueTag.objects.for_team(self.team.id).filter(issue=self.issue).exists()
+
+    @parameterized.expand(
+        [
+            ("and_gets_one", "critical", IssueSeverityInferenceResult(resolved=True, stored_severity="critical")),
+            (
+                "and_gets_none_again",
+                "catastrophic",
+                IssueSeverityInferenceResult(skipped_reason=SeverityInferenceSkipReason.UNEXPECTED_ANSWER),
+            ),
+        ]
+    )
+    def test_asks_for_the_severity_alone_when_the_shared_answer_names_no_severity(
+        self, _name: str, severity_alone: str, severity_result: IssueSeverityInferenceResult
+    ) -> None:
+        def decide(request: DecisionRequest, *, timeout_seconds: float | None = None) -> DecisionResult:
+            severity = "catastrophic" if len(request.questions) > 1 else severity_alone
+            return _answer_every_question(severity)(request)
+
+        with patch(SEVERITY_DECIDE, side_effect=decide) as decide_mock:
+            result = infer_issue_created_severity_activity(self._inputs())
+
+        assert [list(request_call.args[0].questions) for request_call in decide_mock.call_args_list] == [
+            ["severity", self.card_declined.key, self.timed_out.key],
+            ["severity"],
+        ]
+        assert [request_call.kwargs["timeout_seconds"] for request_call in decide_mock.call_args_list] == [10.0, 20.0]
+        assert result == dataclasses.replace(
+            severity_result,
+            jev_tag_answers=JevTagAnswers(
+                model="jev-model",
+                answers=(
+                    JevTagAnswer(key=self.card_declined.key, question_version=1, probability=0.9),
+                    JevTagAnswer(key=self.timed_out.key, question_version=3, probability=0.1),
+                ),
+            ),
+        )
 
     def test_the_tag_activity_stores_the_tags_of_the_severity_request_without_a_model_call(self) -> None:
         with patch(SEVERITY_DECIDE, side_effect=_answer_every_question("critical")):
@@ -678,8 +721,8 @@ class TestSeverityActivityTagQuestions(BaseTest):
 
     @parameterized.expand(
         [
-            ("rate_limited", DecisionGatewayError(429, "rate limited")),
-            ("gateway_down", DecisionGatewayError(503, "unavailable")),
+            ("rate_limited", DecisionGatewayError(429, f"rate limited: {CARD_DECLINED}")),
+            ("gateway_down", DecisionGatewayError(503, f"unavailable: {CARD_DECLINED}")),
             ("unreachable", DecisionGatewayUnreachableError("timeout")),
         ]
     )
@@ -692,6 +735,13 @@ class TestSeverityActivityTagQuestions(BaseTest):
 
         assert raised.exception.type == SEVERITY_INFERENCE_UNAVAILABLE_ERROR_TYPE
         assert decide.call_count == 1
+        # Error tracking gets the retry error with its causes, and a gateway response can quote a tag question.
+        reported: list[BaseException] = []
+        error: BaseException | None = raised.exception
+        while error is not None:
+            reported.append(error)
+            error = error.__cause__ if error.__suppress_context__ else error.__context__
+        assert not [error for error in reported if CARD_DECLINED in str(error)]
 
     @classmethod
     def _rule(cls, label: str, *, order_key: int, **fields: object) -> ErrorTrackingIssueTagRule:

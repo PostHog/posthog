@@ -20,11 +20,15 @@ def build_jev_questions(definitions: Sequence[IssueTagDefinition]) -> dict[str, 
 
 
 def read_jev_answers(team_id: int, definitions: Sequence[IssueTagDefinition], result: DecisionResult) -> JevTagAnswers:
-    """The model's answers to the questions of `build_jev_questions`. A tag without a yes/no answer is left out."""
+    """The model's answers to the questions of `build_jev_questions`.
+
+    A tag without a yes/no answer, or with a probability outside 0 to 1, is left out. A stored answer refuses such a
+    probability, so one bad answer would otherwise stop the tags of the valid answers beside it.
+    """
     answers = []
     for definition in definitions:
         answer = result.answers.get(definition.key)
-        if not isinstance(answer, NoulAnswer):
+        if not isinstance(answer, NoulAnswer) or not 0 <= answer.probability <= 1:
             logger.warning(
                 "error_tracking_jev_tagger_unexpected_answer", team_id=team_id, key=definition.key, answer=repr(answer)
             )
