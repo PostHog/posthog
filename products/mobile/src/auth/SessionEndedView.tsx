@@ -15,7 +15,7 @@ import { Pressable44 } from '@/ui/Pressable44'
 import { createStyles, useColors } from '@/ui/theme'
 import { radii, type } from '@/ui/tokens'
 
-import { AccountNeedsSignInError, type StoredAccount, useAuthStore } from './authStore'
+import { AccountNeedsSignInError, AccountUnavailableError, type StoredAccount, useAuthStore } from './authStore'
 import { SignInFrame } from './SignInFrame'
 
 interface SessionEndedViewProps {
@@ -40,29 +40,35 @@ export function SessionEndedView({ account, onSignInAgain }: SessionEndedViewPro
         track('mobile_session_ended_shown', { account_count: accounts.length, other_accounts: others.length })
     }, [account.key])
 
-    // The store removes only this account. While signed out no account is active, so this switches to the next one.
+    // The store removes only this account, and while signed out no account is active. This switches to the next one
+    // first: removing the account ends this screen, so a failed switch could not show its error here afterwards.
     const signOut = useAsyncAction(async () => {
         setSignOutError(null)
         const left = accountLabel(account, accounts)
         try {
-            await useAuthStore.getState().signOutAccount(account.key)
             const tried = new Set([account.key])
             let next = nextAccountAfterSignOut(useAuthStore.getState().accounts, account.key)
+            let switched = false
             while (next && !tried.has(next.key)) {
                 tried.add(next.key)
                 try {
                     await useAuthStore.getState().switchAccount(next.key, { from: 'sign_out' })
+                    switched = true
                     break
                 } catch (error) {
-                    if (!(error instanceof AccountNeedsSignInError)) {
+                    if (!(error instanceof AccountNeedsSignInError || error instanceof AccountUnavailableError)) {
                         throw error
                     }
-                    // The store marked it as needing a sign-in, so the next candidate is another account.
-                    next = nextAccountAfterSignOut(useAuthStore.getState().accounts, account.key)
+                    // That account cannot be used now, so the next candidate is another account.
+                    next = nextAccountAfterSignOut(
+                        useAuthStore.getState().accounts.filter((candidate) => !tried.has(candidate.key)),
+                        account.key
+                    )
                 }
             }
+            await useAuthStore.getState().signOutAccount(account.key)
             const { activeAccountKey, status } = useAuthStore.getState()
-            if (next && activeAccountKey === next.key && status === 'signed_in') {
+            if (switched && next && activeAccountKey === next.key && status === 'signed_in') {
                 postAccountNotice({ kind: 'signed_out', left })
             }
         } catch (error) {
