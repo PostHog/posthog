@@ -606,13 +606,6 @@ class TeamAndOrgViewSetMixin(_GenericViewSet):
             # The reason being, that if we filter out here already, we can't load the object which is required for checking access controls for it
             return queryset
 
-        # Service credentials (TST, PSAK) authenticate as synthetic users UserAccessControl
-        # can't evaluate (a `created_by=<synthetic user>` filter would raise). They're gated
-        # by API scope + project membership, and their scopes grant project-wide access —
-        # mirroring the service-auth short-circuit in AccessControlPermission.
-        if is_service_auth(self.request):
-            return queryset
-
         # NOTE: Half implemented - for admins, they may want to include listing of results that are not accessible (like private resources)
         include_all_if_admin = self.request.GET.get("admin_include_all") == "true"
 
@@ -629,16 +622,21 @@ class TeamAndOrgViewSetMixin(_GenericViewSet):
             include_all_if_admin = True
 
         access = self.user_access_control
+        team_lookup = self.filter_rewrite_rules.get("team_id")
         # A list outside a project reads organization-wide rules, and some models the SDK cannot filter
         # yet, so those lists stay on the current filter.
         if (
             access.team is None
             or not (self._is_team_view or self._is_project_view)
-            or not can_filter_queryset(queryset.model)
+            or not can_filter_queryset(queryset.model, team_lookup=team_lookup)
         ):
+            # The current filter cannot read a project secret key, which authenticates as a synthetic user.
+            # Its scopes give project-wide access, as in AccessControlPermission, so its list keeps every row.
+            if is_service_auth(self.request):
+                return queryset
             return access.filter_queryset_by_access_level(queryset, include_all_if_admin=include_all_if_admin)
         return filter_visible_project_objects(
-            queryset, team_id=access.team.id, include_all_if_admin=include_all_if_admin
+            queryset, team_id=access.team.id, include_all_if_admin=include_all_if_admin, team_lookup=team_lookup
         )
 
     def dangerously_get_object(self) -> Any:

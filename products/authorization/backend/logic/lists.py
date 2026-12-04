@@ -6,6 +6,10 @@ from django.core.exceptions import ValidationError
 from django.db.models import ForeignKey
 
 from posthog.models import Organization, User
+from posthog.scopes.catalog import translate_renamed_scopes
+from posthog.scopes.checks import scopes_covered_by_legacy_fallback, scopes_not_covered
+from posthog.scopes.exposure import INTERNAL_API_SCOPE_OBJECTS
+from posthog.synthetic_user import SyntheticUser
 
 from products.access_control.backend.facade.object_names import display_model
 from products.access_control.backend.facade.user_access_control import (
@@ -84,6 +88,9 @@ def _list_project_objects(
     session: Session, resource: Resource, action: Action, subject: Subject | None, creator_exempt: bool
 ) -> ObjectIds:
     principal = _principal(session, subject)
+    if (key := _project_secret_key(principal)) is not None:
+        _list_access(session, resource, None)  # Raises on a resource that no list takes, as for a user.
+        return _list_for_project_secret_key(key, resource)
     access = _list_access(session, resource, principal)
     if access is None:
         return _NOTHING
@@ -112,6 +119,28 @@ def _list_project_objects(
         creator_exempt=exempt,
         creator_user_id=principal.pk if exempt else None,
     )
+
+
+def _project_secret_key(principal: Any) -> Any | None:
+    """The project secret API key that a service principal acts for, or None for any other principal."""
+    return getattr(principal, "project_secret_api_key", None) if isinstance(principal, SyntheticUser) else None
+
+
+def _list_for_project_secret_key(key: Any, resource: Resource) -> ObjectIds:
+    """A project secret API key reads every row of its own project, for each type its scopes let it read.
+
+    Its scopes give project-wide access and skip the object rules, as the views that accept the key apply them.
+    """
+    if key.team_id != resource.project_id:
+        return _NOTHING
+    held = translate_renamed_scopes(key.scopes or [])
+    scope = _scope(resource.type)
+    required = f"{scope}:read"
+    if "*" in held and scope not in INTERNAL_API_SCOPE_OBJECTS:
+        return _EVERYTHING
+    if not scopes_not_covered(held, [required]) or scopes_covered_by_legacy_fallback(held, [required]):
+        return _EVERYTHING
+    return _NOTHING
 
 
 def _rows_the_parent_hides(access: UserAccessControl, resource: Resource, subject: Subject | None) -> frozenset[str]:
