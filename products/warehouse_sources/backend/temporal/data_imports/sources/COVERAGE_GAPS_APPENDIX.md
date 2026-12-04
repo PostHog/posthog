@@ -14063,7 +14063,7 @@ Note: Only 3 static tables against a GraphQL Query type with 114 root fields plu
 
 ## Spacelift — gaps
 
-Today (12): `audit_trail_entries`, `contexts`, `managed_entities`, `module_versions`, `modules`, `policies`, `policy_evaluation_records`, `run_changes`, `runs`, `spaces`, `stacks`, `worker_pools`
+Today (15): `audit_trail_entries`, `blueprints`, `contexts`, `managed_entities`, `module_versions`, `modules`, `policies`, `policy_evaluation_records`, `run_changes`, `runs`, `spaces`, `stack_dependencies`, `stacks`, `worker_pools`, `workers`
 
 Diffed against: <https://docs.spacelift.io/integrations/api>
 
@@ -14071,10 +14071,10 @@ Diffed against: <https://docs.spacelift.io/integrations/api>
 - [x] `run.changesV (per-run resource changes)` — add/change/delete deltas per resource for each run - the core IaC change metric; runs are synced but their change breakdown is not (high)
 - [x] `searchEvaluationRecords` — policy evaluation records per run; joins to the policies table we already sync and shows which decisions actually fired (high)
 - [x] `searchModuleVersions` — module registry version history with test results and consumers; modules are synced but their versions are not (high)
-- [ ] `workerPool.workers (and busyWorkers)` — individual worker state and utilization behind the worker_pools already synced; capacity and queueing analysis (medium)
-- [ ] `stack.dependsOn / isDependedOnBy` — stack dependency graph edges; needed to model blast radius and deployment ordering (medium)
-- [ ] `stack.tasks` — one-off tasks executed against a stack, a run class not covered by the runs table (medium)
-- [ ] `searchBlueprints` — blueprint definitions and their instantiation counts; shows stack provisioning patterns (medium)
+- [x] `workerPool.workers (and busyWorkers)` — individual worker state and utilization behind the worker_pools already synced; capacity and queueing analysis (medium)
+- [x] `stack.dependsOn / isDependedOnBy` — stack dependency graph edges; needed to model blast radius and deployment ordering (medium)
+- [ ] `stack.tasks` — one-off tasks executed against a stack, a run class not covered by the runs table (medium) Skipped: searchRuns already returns tasks (type TASK), so the runs table covers them.
+- [x] `searchBlueprints` — blueprint definitions and their instantiation counts; shows stack provisioning patterns (medium)
 - [ ] `searchTemplates (and template deployments/versions)` — template catalog and deployment records, the newer provisioning surface (medium)
 - [ ] `stack.attachedContexts / attachedPolicies` — attachment join tables linking stacks to the contexts and policies already synced (medium)
 - [ ] `users (spacelift_user)` — account users and their space/role assignments; lets runs and audit entries be attributed to people (medium)
