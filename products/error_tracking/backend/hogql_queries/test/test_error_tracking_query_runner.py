@@ -40,6 +40,7 @@ from posthog.schema import (
 )
 
 from posthog.hogql import ast
+from posthog.hogql.editor_assist_metrics import HOGQL_DATABASE_BUILD_TOTAL
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.client import sync_execute
@@ -110,6 +111,15 @@ class _TagRow:
     value: bool | None
     version: int = 1
     is_deleted: bool = False
+
+
+def _database_builds() -> float:
+    return sum(
+        sample.value
+        for metric in HOGQL_DATABASE_BUILD_TOTAL.collect()
+        for sample in metric.samples
+        if sample.name.endswith("_total")
+    )
 
 
 class TestErrorTrackingQueryRunner(ClickhouseTestMixin, NonAtomicBaseTestKeepIdentities):
@@ -411,6 +421,15 @@ class TestErrorTrackingQueryRunner(ClickhouseTestMixin, NonAtomicBaseTestKeepIde
             ErrorTrackingQueryRunner.parse_relative_date_from("-1d", ZoneInfo("America/Los_Angeles")),
             datetime(2022, 1, 9, 0, 0, 0, tzinfo=ZoneInfo("America/Los_Angeles")),
         )
+
+    @time_machine.travel("2022-01-10T12:11:00", tick=False)
+    def test_event_fetch_reuses_the_list_query_database(self) -> None:
+        builds_before = _database_builds()
+
+        results = self._calculate(withFirstEvent=True)["results"]
+
+        self.assertIsNotNone(results[0]["first_event"])
+        self.assertEqual(_database_builds() - builds_before, 1)
 
     def test_event_fetching_defaults_off(self):
         runner = ErrorTrackingQueryRunner(
