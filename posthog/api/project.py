@@ -136,12 +136,6 @@ from posthog.project_creation_limits import (
     organization_project_limit_reached,
 )
 from posthog.scopes.catalog import APIScopeObjectOrNotSupported
-from posthog.session_recordings.data_retention import (
-    VALID_RETENTION_PERIODS,
-    parse_feature_to_entitlement,
-    retention_violates_entitlement,
-    validate_retention_period,
-)
 from posthog.user_permissions import UserPermissions, UserPermissionsSerializerMixin
 from posthog.utils import get_instance_realm, get_ip_address, get_week_start_for_country_code
 
@@ -162,6 +156,7 @@ from products.authorization.backend.presentation.querysets import filter_visible
 from products.dashboards.backend.facade import api as dashboards_api
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
 from products.feature_flags.backend.facade.flags import events_lack_new_flag_calls
+from products.feature_flags.backend.facade.replication import remove_replication_links_of_teams
 from products.feature_flags.backend.models import TeamFeatureFlagDefaultsConfig
 from products.feature_flags.backend.models.evaluation_context import (
     EvaluationContext,
@@ -174,6 +169,12 @@ from products.notifications.backend.facade.api import (
     NotificationType,
     TargetType,
     create_notification,
+)
+from products.session_replay.backend.data_retention import (
+    VALID_RETENTION_PERIODS,
+    parse_feature_to_entitlement,
+    retention_violates_entitlement,
+    validate_retention_period,
 )
 
 logger = structlog.get_logger(__name__)
@@ -2282,6 +2283,8 @@ class ProjectViewSet(
             )
             teams = list(project.teams.all())
             was_impersonated = is_impersonated(request)
+            # Links require both projects in one organization, so the move ends the replication.
+            remove_replication_links_of_teams([team.pk for team in teams], user=user, was_impersonated=was_impersonated)
             project_change = Change(
                 type="Project",
                 action="changed",

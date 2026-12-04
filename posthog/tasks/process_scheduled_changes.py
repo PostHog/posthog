@@ -42,6 +42,9 @@ SCHEDULED_CHANGE_MISSED_EXECUTIONS = Counter(
 )
 
 
+_PERMANENT_DRF_ERROR_CODES = frozenset({"cohort_does_not_exist", "restricted_property", "cohort_access_denied"})
+
+
 def _drf_error_codes(codes: object) -> Iterator[str]:
     if isinstance(codes, str):
         yield codes
@@ -92,9 +95,10 @@ def is_unrecoverable_error(exception: Exception) -> bool:
     if any(indicator in error_message for indicator in permanent_error_indicators):
         return True
 
-    # The flag API rejects a release condition on a missing or deleted cohort, or on a cohort the
-    # schedule's creator can't view, with these codes.
-    if isinstance(exception, DRFValidationError) and not {"cohort_does_not_exist", "cohort_access_denied"}.isdisjoint(
+    # The flag API rejects a release condition on a missing or deleted cohort with cohort_does_not_exist. It rejects
+    # a change that the property access rules of the scheduling member forbid with restricted_property. It rejects a
+    # release condition on a cohort the scheduling member can't view with cohort_access_denied.
+    if isinstance(exception, DRFValidationError) and not _PERMANENT_DRF_ERROR_CODES.isdisjoint(
         _drf_error_codes(exception.get_codes())
     ):
         return True

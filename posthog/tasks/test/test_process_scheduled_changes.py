@@ -24,8 +24,11 @@ from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.team import Team
 from posthog.tasks.process_scheduled_changes import process_scheduled_changes, resolve_schedule_timezone
 
-from products.access_control.backend.facade.testing import create_access_control
+from products.access_control.backend.facade.contracts import PropertyAccessLevel
+from products.access_control.backend.facade.testing import create_access_control, create_property_access_control
 from products.cohorts.backend.models.cohort import Cohort
+from products.event_definitions.backend.facade.enums import PropertyDefinitionType, PropertyType
+from products.event_definitions.backend.facade.testing import create_property_definition
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.scheduled_change import ScheduledChange
 
@@ -197,13 +200,29 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
             ("deleted_cohort", "unrecoverable", "has been deleted"),
             ("disabled_dependency", "recoverable", "depends on disabled flags"),
             ("added_hidden_cohort", "unrecoverable", "don't have access to cohort"),
+            ("restricted_property", "unrecoverable", "don't have access to (salary)"),
         ]
     )
     def test_scheduled_enable_rejected_by_the_flag_api(
         self, rejection: str, classification: str, expected_error: str
     ) -> None:
         payload: dict[str, Any] = {"operation": "update_status", "value": True}
-        if rejection == "deleted_cohort":
+        if rejection == "restricted_property":
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
+            ]
+            self.organization.save()
+            salary = create_property_definition(
+                team_id=self.team.pk,
+                name="salary",
+                type=PropertyDefinitionType.PERSON,
+                property_type=PropertyType.String,
+            )
+            create_property_access_control(
+                team_id=self.team.pk, property_definition_id=salary.id, access_level=PropertyAccessLevel.NONE.value
+            )
+            prop = {"key": "salary", "type": "person", "value": "100000", "operator": "gt"}
+        elif rejection == "deleted_cohort":
             cohort = Cohort.objects.create(team=self.team, name="Retired cohort", deleted=True)
             prop = {"key": "id", "type": "cohort", "value": cohort.id}
         elif rejection == "added_hidden_cohort":
