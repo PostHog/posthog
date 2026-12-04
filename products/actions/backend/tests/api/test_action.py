@@ -1187,6 +1187,7 @@ class TestActionPropertyAccessControl(APIBaseTest):
             ("hidden_person_property", [SALARY], 400),
             ("sql_expression", [{"key": "1 = 1", "type": "hogql"}], 400),
             ("readable_person_property", [PLAN], 201),
+            ("unparseable_step_filter", [{"key": "$ip", "type": "event", "operator": "exact"}], 400),
         ]
     )
     def test_create_action_with_step_filters(self, _name, properties, expected):
@@ -1230,6 +1231,34 @@ class TestActionPropertyAccessControl(APIBaseTest):
         response = self.client.patch(f"/api/projects/{self.team.id}/actions/{action.id}/", data, format="json")
 
         assert response.status_code == expected, response.json()
+        if expected == 400:
+            assert response.json()["code"] == "restricted_property"
+
+    @parameterized.expand(
+        [("without_cohort_read", ["action:write"], False), ("with_cohort_read", ["action:write", "cohort:read"], True)]
+    )
+    def test_refusal_names_a_cohort_only_to_a_token_that_can_read_cohorts(self, _name, scopes, names_shown):
+        earners = Cohort.objects.create(
+            team=self.team,
+            name="earners",
+            filters={"properties": {"type": "AND", "values": [{"type": "AND", "values": [self.SALARY]}]}},
+        )
+        key = self.create_personal_api_key_with_scopes(scopes)
+        self.client.logout()
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/actions/",
+            {
+                "name": "visits",
+                "steps": [{"event": "$pageview", "properties": [{"key": "id", "type": "cohort", "value": earners.pk}]}],
+            },
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {key}",
+        )
+
+        assert response.json()["code"] == "restricted_property", response.json()
+        assert f"ID {earners.pk}" in response.json()["detail"]
+        assert ("earners" in response.json()["detail"]) == names_shown
 
     def test_edit_clean_action_to_filter_on_a_cohort_with_hidden_criteria(self):
         action = Action.objects.create(team=self.team, name="visits", steps_json=[{"event": "$pageview"}])

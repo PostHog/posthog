@@ -158,12 +158,11 @@ def _cohort_pre_restore(context: RestoreContext, cohort: Any) -> None:
 
     from posthog.api.cohort import (  # noqa: PLC0415 — keeps the cohort API off the import path
         QUERY_COHORT_REFUSAL,
-        _token_can_read,
         restricts_any_property,
         unreadable_criteria_refusal,
         validate_cohort_restorable,
     )
-    from posthog.permissions import request_subject  # noqa: PLC0415
+    from posthog.permissions import request_subject, scopes_caller_lacks  # noqa: PLC0415
     from posthog.utils import safe_int  # noqa: PLC0415
 
     request = context.request
@@ -177,7 +176,7 @@ def _cohort_pre_restore(context: RestoreContext, cohort: Any) -> None:
             stored_filters=criteria,
             team=cohort.team,
             user=context.user,
-            can_read_resource=lambda resource: request is None or _token_can_read(request, resource),
+            can_read_resource=lambda resource: not scopes_caller_lacks(request, [f"{resource}:read"]),
         )
         if refusal:
             raise ValidationError(detail=refusal, code="restricted_property")

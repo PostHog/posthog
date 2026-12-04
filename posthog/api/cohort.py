@@ -1643,6 +1643,11 @@ def _own_criteria_refusal(
             "Remove them, or ask someone with access to add them."
         )
     if _uses_unchecked_filter(candidate):
+        if _uses_unchecked_filter(_flat_properties(stored_filters)):
+            return (
+                "This cohort's criteria use a filter that can read any property, such as a SQL expression, and some "
+                "properties are hidden from you. Ask someone with access to change its criteria."
+            )
         return (
             "Some properties are hidden from you, so cohort criteria can't use SQL expression filters or other "
             "filters that can read any property. Remove that filter, or ask someone with access to add it."
@@ -1655,6 +1660,8 @@ def _referenced_criteria_refusal(
     restricted: RestrictedPropertyNames,
     user: User,
     can_read_resource: Callable[[str], bool],
+    *,
+    already_used: Callable[[_ReferencedDefinition], bool] = lambda _definition: False,
 ) -> str | None:
     keys = _unreadable_property_keys(definition.properties, restricted)
     if not keys and not definition.unparseable and not _uses_unchecked_filter(definition.properties):
@@ -1679,6 +1686,8 @@ def _referenced_criteria_refusal(
     else:
         what = "a filter that can read any property, such as a SQL expression"
     label = definition.label(can_view=can_view)
+    if already_used(definition):
+        return f"{label} uses {what}, and this cohort's criteria include it. Ask someone with access to change them."
     return f"{label} uses {what}, so this cohort can't use it. Remove that criterion, or ask someone with access to add it."
 
 
@@ -1766,8 +1775,24 @@ def unreadable_criteria_refusal(
             "Some properties are hidden from you, so cohort criteria can't include a criterion that can't be "
             "checked for them. Fix or remove that criterion, or ask someone with access to add it."
         )
+    stored_references: set[tuple[str, int]] | None = None
+
+    def already_used(definition: _ReferencedDefinition) -> bool:
+        nonlocal stored_references
+        if stored_references is None:
+            stored_references = {
+                (stored.resource, stored.pk) for stored in _referenced_criteria(_flat_properties(stored_filters), team)
+            }
+        return (definition.resource, definition.pk) in stored_references
+
     for definition in _referenced_criteria(candidate, team):
-        if refusal := _referenced_criteria_refusal(definition, restricted, cast(User, user), can_read_resource):
+        if refusal := _referenced_criteria_refusal(
+            definition,
+            restricted,
+            cast(User, user),
+            can_read_resource,
+            already_used=already_used,
+        ):
             return refusal
     return None
 
@@ -2816,7 +2841,8 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
         """
         instance = self.instance
         # Flipping a static cohort to dynamic, or restoring a deleted cohort, activates its saved definition.
-        reactivating = self._reactivates_static_cohort(attrs) or (
+        reactivating_static = self._reactivates_static_cohort(attrs)
+        reactivating = reactivating_static or (
             instance is not None and instance.deleted and attrs.get("deleted") is False
         )
         # A query can read any property, and the cohort it fills runs it with no user.
@@ -2840,7 +2866,7 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             return
         # Static criteria run once, when the cohort is created. The editor resends them on every save.
         # DRF reads an is_static that a form leaves out as false, so a save that makes the cohort dynamic is checked.
-        if instance is not None and not reactivating and self._cohort_will_be_static():
+        if instance is not None and not reactivating_static and self._cohort_will_be_static():
             return
 
         candidate_filters = self._filters_that_run(attrs)

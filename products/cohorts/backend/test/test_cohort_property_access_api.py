@@ -345,6 +345,37 @@ class TestCohortPropertyAccessControl(APIBaseTest):
 
         self._assert_refused(response, "'visitors'")
 
+    def test_include_an_action_whose_step_filter_the_check_cannot_parse(self):
+        self._restrict("$ip", PropertyDefinition.Type.EVENT)
+        action = create_action(
+            team_id=self.team.pk,
+            name="ip visits",
+            steps_json=[{"event": "$pageview", "properties": [{"key": "$ip", "type": "event", "operator": "exact"}]}],
+        )
+
+        response = self._create(_filters(_on_action(action.id)))
+
+        self._assert_refused(response, "'ip visits'", "can't be checked")
+
+    @parameterized.expand(
+        [
+            ("stored_sql_expression", lambda _team: _behavioral([{"key": "1 = 1", "type": "hogql"}])),
+            (
+                "stored_reference_to_a_cohort_with_hidden_criteria",
+                lambda team: _includes(Cohort.objects.create(team=team, name="earners", filters=_filters(SALARY))),
+            ),
+        ]
+    )
+    def test_member_edits_another_criterion_next_to_a_stored_one_they_cannot_check(self, _name, make_criterion):
+        self._restrict("salary", PropertyDefinition.Type.PERSON)
+        stored = make_criterion(self.team)
+        cohort = Cohort.objects.create(team=self.team, name="probe", filters=_filters(stored, PLAN))
+
+        response = self._patch(cohort, {"filters": _filters(stored, {**PLAN, "value": "free"})})
+
+        self._assert_refused(response, "Ask someone with access to change")
+        self.assertNotIn("add it", response.json()["detail"])
+
     @parameterized.expand(
         [("delete_resending_the_query", {"deleted": True}), ("rename_resending_the_query", {"name": "renamed"})]
     )
@@ -391,6 +422,7 @@ class TestCohortPropertyAccessControl(APIBaseTest):
         )
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+        self.assertIn("built from a query", str(response.json()))
         cohort.refresh_from_db()
         self.assertTrue(cohort.deleted)
 
@@ -577,28 +609,38 @@ class TestCohortPropertyAccessControl(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("restricted_criterion", "salary", PropertyDefinition.Type.PERSON, "salary", _filters(SALARY)),
+            ("restricted_criterion", "salary", PropertyDefinition.Type.PERSON, "salary", {"filters": _filters(SALARY)}),
+            (
+                "legacy_groups_with_a_restricted_criterion",
+                "salary",
+                PropertyDefinition.Type.PERSON,
+                "salary",
+                {"groups": [{"properties": [SALARY]}]},
+            ),
+            ("readable_criterion", "salary", PropertyDefinition.Type.PERSON, None, {"filters": _filters(PLAN)}),
             (
                 "unparseable_criterion_next_to_a_parseable_one",
                 "$ip",
                 PropertyDefinition.Type.EVENT,
                 "can't be checked",
-                _filters(
-                    {
-                        **_behavioral([{"key": "$ip", "type": "event", "value": "10.0.0.1", "operator": "exact"}]),
-                        "value": "performed_event_multiple",
-                        "operator": "gt",
-                    },
-                    PLAN,
-                ),
+                {
+                    "filters": _filters(
+                        {
+                            **_behavioral([{"key": "$ip", "type": "event", "value": "10.0.0.1", "operator": "exact"}]),
+                            "value": "performed_event_multiple",
+                            "operator": "gt",
+                        },
+                        PLAN,
+                    )
+                },
             ),
         ]
     )
-    def test_file_system_undo_delete_refuses_a_cohort_with_restricted_criteria(
+    def test_file_system_undo_delete_checks_the_cohort_criteria(
         self, _name, restricted_name, restricted_type, expected_detail, stored
     ):
         self._restrict(restricted_name, restricted_type)
-        cohort = Cohort.objects.create(team=self.team, name="earners", filters=stored, deleted=True)
+        cohort = Cohort.objects.create(team=self.team, name="earners", deleted=True, **stored)
 
         response = self.client.post(
             f"/api/projects/{self.team.id}/file_system/undo_delete/",
@@ -606,21 +648,33 @@ class TestCohortPropertyAccessControl(APIBaseTest):
             format="json",
         )
 
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
-        self.assertIn(expected_detail, str(response.json()))
         cohort.refresh_from_db()
-        self.assertTrue(cohort.deleted)
+        if expected_detail is None:
+            self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+            self.assertFalse(cohort.deleted)
+        else:
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+            self.assertIn(expected_detail, str(response.json()))
+            self.assertTrue(cohort.deleted)
 
     @parameterized.expand(
         [
-            ("restore_with_restricted_criteria", _filters(SALARY, PLAN), {}, 400),
-            ("restore_resending_restricted_criteria", _filters(SALARY, PLAN), {"filters": _filters(SALARY, PLAN)}, 400),
-            ("restore_with_readable_criteria", _filters(PLAN), {}, 200),
+            ("restore_with_restricted_criteria", _filters(SALARY, PLAN), False, {}, 400),
+            (
+                "restore_resending_restricted_criteria",
+                _filters(SALARY, PLAN),
+                False,
+                {"filters": _filters(SALARY, PLAN)},
+                400,
+            ),
+            ("restore_with_readable_criteria", _filters(PLAN), False, {}, 200),
+            ("restore_a_static_cohort_with_restricted_criteria", _filters(SALARY, PLAN), True, {}, 200),
+            ("restore_a_static_cohort_as_dynamic", _filters(SALARY, PLAN), True, {"is_static": False}, 400),
         ]
     )
-    def test_member_restores_a_deleted_cohort(self, _name, stored, extra, expected):
+    def test_member_restores_a_deleted_cohort(self, _name, stored, is_static, extra, expected):
         self._restrict("salary", PropertyDefinition.Type.PERSON)
-        cohort = Cohort.objects.create(team=self.team, name="cohort", filters=stored, deleted=True)
+        cohort = Cohort.objects.create(team=self.team, name="cohort", filters=stored, is_static=is_static, deleted=True)
 
         response = self._patch(cohort, {"deleted": False, **extra})
 

@@ -15,6 +15,7 @@ from posthog.test.base import (
     snapshot_clickhouse_insert_cohortpeople_queries,
 )
 
+from parameterized import parameterized
 from rest_framework.exceptions import ValidationError
 
 from posthog.hogql.constants import MAX_SELECT_COHORT_CALCULATION_LIMIT
@@ -22,6 +23,7 @@ from posthog.hogql.constants import MAX_SELECT_COHORT_CALCULATION_LIMIT
 from posthog.clickhouse.client import sync_execute
 from posthog.constants import AvailableFeature
 from posthog.models.team import Team
+from posthog.tasks.calculate_cohort import insert_cohort_from_filters
 from posthog.test.persons import create_person, delete_person, update_person
 
 from products.access_control.backend.facade.contracts import PropertyAccessLevel
@@ -193,7 +195,8 @@ class TestCohort(ClickhouseTestMixin, BaseTest):
         results = self._get_cohortpeople(cohort1)
         self.assertEqual(len(results), 2)
 
-    def test_cohortpeople_reads_person_property_hidden_by_default_access_rule(self):
+    @parameterized.expand([("dynamic", False), ("static", True)])
+    def test_cohort_reads_person_property_hidden_by_default_access_rule(self, _name, is_static):
         self.organization.available_product_features = [
             {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
         ]
@@ -215,9 +218,13 @@ class TestCohort(ClickhouseTestMixin, BaseTest):
                 }
             },
             name="example.com staff",
+            is_static=is_static,
         )
 
-        cohort.calculate_people_ch(pending_version=0)
+        if is_static:
+            insert_cohort_from_filters(cohort.id, team_id=self.team.pk)
+        else:
+            cohort.calculate_people_ch(pending_version=0)
 
         assert get_person_ids_by_cohort_id(self.team.pk, cohort.pk) == [str(staff.uuid)]
 

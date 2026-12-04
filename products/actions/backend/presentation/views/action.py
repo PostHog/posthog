@@ -46,7 +46,7 @@ from posthog.models import User
 from posthog.models.event.event import MAX_SELECTOR_LENGTH, Selector, SelectorTooLongError
 from posthog.models.property.util import build_selector_regex
 from posthog.models.tag import tagify_filter
-from posthog.permissions import is_service_auth
+from posthog.permissions import is_service_auth, scopes_caller_lacks
 from posthog.resource_limits import LimitKey, check_count_limit
 from posthog.taxonomy.hidden_events import HIDDEN_EVENT_REASON, added_hidden_event
 
@@ -387,7 +387,7 @@ class ActionSerializer(UserAccessControlSerializerMixin, serializers.Serializer)
                     code="permission_denied",
                 )
             # Imported here: posthog.api.cohort imports this product's facade.
-            from posthog.api.cohort import _token_can_read, action_steps_refusal  # noqa: PLC0415
+            from posthog.api.cohort import action_steps_refusal  # noqa: PLC0415
 
             new_steps = [contracts.ActionStep(**step) for step in attrs["steps"]]
             # An unchanged resave passes, so an action that already reads a hidden property can still be renamed.
@@ -396,7 +396,9 @@ class ActionSerializer(UserAccessControlSerializerMixin, serializers.Serializer)
                     new_steps,
                     team=self.context["get_team"](),
                     user=self.context["request"].user,
-                    can_read_resource=lambda resource: _token_can_read(self.context["request"], resource),
+                    can_read_resource=lambda resource: (
+                        not scopes_caller_lacks(self.context["request"], [f"{resource}:read"])
+                    ),
                 )
                 if refusal:
                     raise serializers.ValidationError({"steps": refusal}, code="restricted_property")
