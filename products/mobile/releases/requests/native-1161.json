@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "id": "native-1161",
+  "kind": "native",
+  "runtimeVersion": "1.16.1",
+  "previousRelease": "ota-1160-inbox-chat-20261201",
+  "notes": "On Android, receive a PostHog notification and check that the status bar shows the hedgehog instead of a filled circle."
+}
