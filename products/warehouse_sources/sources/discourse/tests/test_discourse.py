@@ -327,7 +327,7 @@ class TestUserBadges:
         ]
 
     def test_resumes_the_member_listing_at_the_saved_page(self) -> None:
-        state = {"parent": {"page": 3}, "completed": [], "current": None, "child_state": None}
+        state: dict[str, Any] = {"parent": {"page": 3}, "completed": [], "current": None, "child_state": None}
         result = _driver().run(
             "user_badges",
             [
