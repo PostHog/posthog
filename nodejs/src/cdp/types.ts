@@ -589,6 +589,9 @@ export type HogFlowInvocationContext = {
     // Set by the transactional email API, which skips the trigger pipeline. The email worker counts the run as
     // `triggered` and clears this flag, so a rescheduled run does not count again.
     triggerMetricPending?: boolean
+    // Set by the transactional push API. A captured event can carry the push event's name, so the name alone doesn't
+    // tell the worker that the run came from the API.
+    transactionalPush?: true
     // ISO time the API accepted a transactional email send. It lives in the state so that it travels with the job
     // through Kafka, the queue and every reschedule, and the send's wait counts from it.
     acceptedAt?: string
