@@ -318,9 +318,9 @@ def add_recording_to_playlist(*, team_id: int, playlist: Playlist, session_id: s
     playlists.add_recording(team_id=team_id, playlist=playlist, session_id=session_id)
 
 
-def remove_recording_from_playlist(*, playlist: Playlist, session_id: str) -> None:
+def remove_recording_from_playlist(*, team_id: int, playlist: Playlist, session_id: str) -> None:
     """Unpin a recording from a saved playlist the caller read for this team."""
-    playlists.remove_recording(playlist=playlist, session_id=session_id)
+    playlists.remove_recording(team_id=team_id, playlist=playlist, session_id=session_id)
 
 
 def add_recordings_to_playlist(*, team_id: int, playlist: Playlist, session_ids: list[str]) -> int:
@@ -328,9 +328,9 @@ def add_recordings_to_playlist(*, team_id: int, playlist: Playlist, session_ids:
     return playlists.add_recordings(team_id=team_id, playlist=playlist, session_ids=session_ids)
 
 
-def remove_recordings_from_playlist(*, playlist: Playlist, session_ids: list[str]) -> int:
+def remove_recordings_from_playlist(*, team_id: int, playlist: Playlist, session_ids: list[str]) -> int:
     """Unpin recordings from a saved playlist. Returns how many were pinned before."""
-    return playlists.remove_recordings(playlist=playlist, session_ids=session_ids)
+    return playlists.remove_recordings(team_id=team_id, playlist=playlist, session_ids=session_ids)
 
 
 def mark_playlist_viewed(

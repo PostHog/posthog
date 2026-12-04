@@ -121,11 +121,14 @@ class SessionRecordingPlaylistSerializer(serializers.Serializer):
         return playlist.recordings_counts
 
     def validate_filters(self, value: Any) -> Any:
-        order = value.get("order") if isinstance(value, dict) else None
+        # The counting job reads saved filters as an object, so any other JSON fails on every run it is picked for.
+        if not isinstance(value, dict):
+            raise ValidationError("Filters must be an object.")
+        order = value.get("order")
         # Saved filters are parsed into a RecordingsQuery on every server-side read, so an order it rejects breaks the playlist.
         if order is not None and (not isinstance(order, str) or order not in {o.value for o in RecordingOrder}):
             raise ValidationError(f"{order!r} is not a sort order recordings support.")
-        experiment_exposure = value.get("experiment_exposure") if isinstance(value, dict) else None
+        experiment_exposure = value.get("experiment_exposure")
         experiment_id = experiment_exposure.get("experiment_id") if isinstance(experiment_exposure, dict) else None
         if isinstance(experiment_id, int):
             # Deferred: the experiments facade package imports posthog.api on init, which
@@ -402,7 +405,7 @@ class SessionRecordingPlaylistViewSet(
             api.add_recording_to_playlist(team_id=self.team.id, playlist=playlist, session_id=session_recording_id)
             return Response({"success": True})
 
-        api.remove_recording_from_playlist(playlist=playlist, session_id=session_recording_id)
+        api.remove_recording_from_playlist(team_id=self.team.id, playlist=playlist, session_id=session_recording_id)
         return Response({"success": True})
 
     @extend_schema(exclude=True)
@@ -446,7 +449,9 @@ class SessionRecordingPlaylistViewSet(
     ) -> Response:
         playlist = self.get_object()
         session_recording_ids = _session_recording_ids(request)
-        deleted_count = api.remove_recordings_from_playlist(playlist=playlist, session_ids=session_recording_ids)
+        deleted_count = api.remove_recordings_from_playlist(
+            team_id=self.team.id, playlist=playlist, session_ids=session_recording_ids
+        )
         return Response(
             {"success": True, "deleted_count": deleted_count, "total_requested": len(session_recording_ids)}
         )

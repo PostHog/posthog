@@ -124,6 +124,7 @@ def _playlist_type(value: str | None) -> PlaylistType | None:
 def _to_contract(playlist: SessionRecordingPlaylist) -> Playlist:
     return Playlist(
         id=playlist.id,
+        team_id=playlist.team_id,
         short_id=playlist.short_id,
         name=playlist.name,
         derived_name=playlist.derived_name,
@@ -144,6 +145,7 @@ def _to_contract(playlist: SessionRecordingPlaylist) -> Playlist:
 def _synthetic_contract(synthetic_def: SyntheticPlaylistDefinition) -> Playlist:
     return Playlist(
         id=synthetic_def.id,
+        team_id=None,
         short_id=synthetic_def.short_id,
         name=synthetic_def.name,
         derived_name=None,
@@ -167,6 +169,7 @@ def _with_counts(
 ) -> PlaylistWithCounts:
     return PlaylistWithCounts(
         id=playlist.id,
+        team_id=playlist.team_id,
         short_id=playlist.short_id,
         name=playlist.name,
         derived_name=playlist.derived_name,
@@ -620,7 +623,14 @@ def playlist_recordings(
     )
 
 
+def _require_project(playlist: Playlist, team_id: int) -> None:
+    # Item and viewed writes key on the playlist id alone, so a playlist read for another project must not reach them.
+    if playlist.team_id != team_id:
+        raise PlaylistNotFoundError(playlist.short_id)
+
+
 def add_recording(*, team_id: int, playlist: Playlist, session_id: str) -> None:
+    _require_project(playlist, team_id)
     recording, _ = SessionRecording.objects.get_or_create(
         session_id=session_id,
         team_id=team_id,
@@ -632,12 +642,14 @@ def add_recording(*, team_id: int, playlist: Playlist, session_id: str) -> None:
         queue_pinned_recording_metadata([recording], team_id)
 
 
-def remove_recording(*, playlist: Playlist, session_id: str) -> None:
+def remove_recording(*, team_id: int, playlist: Playlist, session_id: str) -> None:
+    _require_project(playlist, team_id)
     playlist_item = SessionRecordingPlaylistItem.objects.get(playlist_id=playlist.id, recording=session_id)
     playlist_item.delete()
 
 
 def add_recordings(*, team_id: int, playlist: Playlist, session_ids: list[str]) -> int:
+    _require_project(playlist, team_id)
     added_count = 0
     pinned_recordings: list[SessionRecording] = []
     for session_recording_id in session_ids:
@@ -673,7 +685,8 @@ def add_recordings(*, team_id: int, playlist: Playlist, session_ids: list[str]) 
     return added_count
 
 
-def remove_recordings(*, playlist: Playlist, session_ids: list[str]) -> int:
+def remove_recordings(*, team_id: int, playlist: Playlist, session_ids: list[str]) -> int:
+    _require_project(playlist, team_id)
     deleted_count = 0
     for session_recording_id in session_ids:
         try:
@@ -697,6 +710,7 @@ def remove_recordings(*, playlist: Playlist, session_ids: list[str]) -> int:
 def mark_playlist_viewed(
     *, team_id: int, user_id: int, playlist: Playlist, viewed_at: datetime
 ) -> PlaylistFileSystemEntry:
+    _require_project(playlist, team_id)
     # only create if it doesn't exist
     try:
         with transaction.atomic():

@@ -396,6 +396,8 @@ class PlaylistUser:
 @frozen
 class Playlist:
     id: int
+    # None for a built-in collection, which belongs to no project.
+    team_id: int | None
     short_id: str
     name: str | None
     derived_name: str | None

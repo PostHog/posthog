@@ -32,7 +32,8 @@ from posthog.settings import (
 from products.access_control.backend.models.access_control import AccessControl
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
-from products.session_replay.backend.facade.contracts import PLAYLIST_COUNT_REDIS_PREFIX
+from products.session_replay.backend.facade import api as session_replay_api
+from products.session_replay.backend.facade.contracts import PLAYLIST_COUNT_REDIS_PREFIX, PlaylistNotFoundError
 from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.logic.playlist_counts import (
     MAX_SAVED_FILTER_SESSION_IDS_PER_PLAYLIST,
@@ -318,25 +319,60 @@ class TestSessionRecordingPlaylist(APIBaseTest, QueryMatchingTest):
                 "saved_filters_with_no_filters",
                 {"type": "filters"},
                 "You must provide a valid filters when creating a saved filter",
+                None,
             ],
             [
                 "collection_with_filters",
                 {"type": "collection", "filters": {"events": [{"id": "test"}]}},
                 "You cannot create a collection with filters",
+                None,
+            ],
+            [
+                "saved_filters_that_are_not_an_object",
+                {"type": "filters", "filters": [{"id": "test"}]},
+                "Filters must be an object.",
+                "filters",
             ],
         ]
     )
-    def test_rejects_invalid_filter_combinations(self, _name: str, playlist_data: dict, expected_error: str) -> None:
+    def test_rejects_invalid_filter_combinations(
+        self, _name: str, playlist_data: dict, expected_error: str, expected_attr: str | None
+    ) -> None:
         self._create_playlist(
             playlist_data,
             status.HTTP_400_BAD_REQUEST,
             expected_response_json={
-                "attr": None,
+                "attr": expected_attr,
                 "code": "invalid_input",
                 "detail": expected_error,
                 "type": "validation_error",
             },
         )
+
+    @parameterized.expand(
+        [
+            (
+                "pin",
+                lambda playlist, team_id: session_replay_api.add_recording_to_playlist(
+                    team_id=team_id, playlist=playlist, session_id="s1"
+                ),
+            ),
+            (
+                "unpin",
+                lambda playlist, team_id: session_replay_api.remove_recordings_from_playlist(
+                    team_id=team_id, playlist=playlist, session_ids=["s1"]
+                ),
+            ),
+        ]
+    )
+    def test_item_writes_refuse_a_playlist_of_another_project(self, _name: str, write) -> None:
+        other_team = Team.objects.create(organization=self.organization)
+        short_id = self._create_playlist({"name": "other", "type": "collection"}).json()["short_id"]
+        playlist = session_replay_api.get_playlist(team_id=self.team.id, short_id=short_id)
+
+        with self.assertRaises(PlaylistNotFoundError):
+            write(playlist, other_team.id)
+        assert not SessionRecordingPlaylistItem.objects.exists()
 
     def test_can_create_many_playlists_without_n_plus_1(self):
         with self.assertNumQueries(11 * 50 + 1):
