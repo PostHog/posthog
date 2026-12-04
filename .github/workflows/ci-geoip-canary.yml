@@ -51,6 +51,7 @@ jobs:
                       /bin/download-mmdb
                       /bin/fix-rdkafka-paths
                       /common/hogvm/typescript/
+                      /common/log-scrubbing/
                       /common/replay-headless/
                       /common/replay-shared/
                       /frontend/jest.quarantine.ts

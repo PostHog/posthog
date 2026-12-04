@@ -5,6 +5,7 @@ from posthog.hogql.visitor import CloningVisitor, TraversingVisitor, clone_expr
 
 from posthog.dataclasses import frozen
 
+_FILTER_JOIN_MATCH = "__hogql_filter_join_match"
 _SUPPORTED_ANY_JOIN_TYPES = {
     "ANY INNER JOIN": "INNER JOIN",
     "LEFT ANY JOIN": "LEFT JOIN",
@@ -153,7 +154,8 @@ class TrinoAnyJoinLowerer(CloningVisitor):
         source.next_join = None
         join.table = ast.SelectQuery(
             select=[
-                ast.Alias(alias=name, expr=ast.Field(chain=[alias, name])) for name in dict.fromkeys(names) if name
+                *(ast.Alias(alias=name, expr=ast.Field(chain=[alias, name])) for name in dict.fromkeys(names) if name),
+                ast.Alias(alias=_FILTER_JOIN_MATCH, expr=ast.Constant(value=1)),
             ],
             select_from=source,
             distinct=True,
@@ -164,7 +166,7 @@ class TrinoAnyJoinLowerer(CloningVisitor):
         join.table_final = None
         join.sample = None
         if "ANTI" in (join.join_type or "").split():
-            predicate = ast.Call(name="isNull", args=[ast.Field(chain=[alias, str(names[0])])])
+            predicate = ast.Call(name="isNull", args=[ast.Field(chain=[alias, _FILTER_JOIN_MATCH])])
             query.where = ast.And(exprs=[query.where, predicate]) if query.where is not None else predicate
             join.join_type = "LEFT JOIN"
         else:
