@@ -58,6 +58,12 @@ export function isTelemetryInsight(insight: InsightModel): boolean {
     return !(query as MetricsQuery).clauses?.some((clause) => clause.metricName?.startsWith(DERIVED_METRIC_PREFIX))
 }
 
+/** Metrics panels, which the bulk refresh limit on analytics insights does not cover. */
+export function isMetricsInsight(insight: InsightModel | undefined): boolean {
+    const kind = insight?.query?.kind
+    return kind === NodeKind.MetricsQuery || kind === NodeKind.MetricsHistogramQuery
+}
+
 interface OffscreenTileSplit<T extends DashboardTile> {
     tilesToRefresh: T[]
     deferredTileIds: number[]
@@ -119,6 +125,22 @@ export function deferOffscreenTiles<T extends DashboardTile>(
     })
     logic.actions.setDeferredTileIds(deferredTileIds, refresh.forceRefresh, refresh.settings)
     return tilesToRefresh
+}
+
+/** The tiles an automatic refresh queries now, without changing which tiles wait to scroll into view. */
+export function tilesInViewForAutoRefresh<T extends DashboardTile>(
+    logic: BuiltLogic<dashboardV2LogicType>,
+    tiles: T[],
+    onDashboardPage: boolean
+): T[] {
+    return splitOffscreenTiles(tiles, {
+        isInitialLoad: false,
+        forceRefresh: true,
+        isAutomatic: true,
+        onDashboardPage,
+        tilesInView: new Set(logic.values.tilesInView),
+        visibilityReported: logic.values.tileVisibilityReported,
+    }).tilesToRefresh
 }
 
 type InsightTile = DashboardTile & { insight: InsightModel }
@@ -458,9 +480,11 @@ export interface dashboardV2LogicActions {
     refreshDeferredTiles: (
         tileIds: number[],
         forceRefresh: boolean,
-        settings: DashboardSettings | null
+        settings: DashboardSettings | null,
+        isAutomatic: boolean
     ) => {
         forceRefresh: boolean
+        isAutomatic: boolean
         settings: DashboardSettings | null
         tileIds: number[]
     }
@@ -521,10 +545,16 @@ export const dashboardV2Logic = kea<dashboardV2LogicType>([
         ) => ({ tileIds, forceRefresh, settings }),
         setTileInView: (tileId: number, inView: boolean) => ({ tileId, inView }),
         loadDeferredTiles: (tileIds: number[]) => ({ tileIds }),
-        refreshDeferredTiles: (tileIds: number[], forceRefresh: boolean, settings: DashboardSettings | null) => ({
+        refreshDeferredTiles: (
+            tileIds: number[],
+            forceRefresh: boolean,
+            settings: DashboardSettings | null,
+            isAutomatic: boolean
+        ) => ({
             tileIds,
             forceRefresh,
             settings,
+            isAutomatic,
         }),
     })),
 
@@ -595,7 +625,7 @@ export const dashboardV2Logic = kea<dashboardV2LogicType>([
                 forceRefresh,
                 settings
             )
-            actions.refreshDeferredTiles(deferred, forceRefresh, settings)
+            actions.refreshDeferredTiles(deferred, forceRefresh, settings, false)
         },
     })),
 ])

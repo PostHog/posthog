@@ -4780,9 +4780,16 @@ describe('dashboardLogic', () => {
             })
 
             it.each([
-                ['a manual refresh', (): void => logic.actions.triggerDashboardRefresh()],
+                [
+                    'a manual refresh',
+                    NodeKind.MetricsQuery,
+                    undefined,
+                    (): void => logic.actions.triggerDashboardRefresh(),
+                ],
                 [
                     'a 15s auto refresh',
+                    NodeKind.MetricsHistogramQuery,
+                    false,
                     (): void => {
                         const interval = jest.spyOn(window, 'setInterval')
                         logic.actions.setAutoRefresh(true, 15)
@@ -4790,38 +4797,44 @@ describe('dashboardLogic', () => {
                         interval.mockRestore()
                     },
                 ],
-            ])('%s inside the bulk refresh limit reloads only metrics panels', async (_case, refresh) => {
-                await expectLogic(logic).toFinishAllListeners()
-                const [metricsTile, analyticsTile] = logic.values.insightTiles
-                for (const tile of [metricsTile, analyticsTile]) {
-                    dashboardsModel.actions.updateDashboardInsight(
-                        {
-                            ...tile.insight!,
-                            last_refresh: now().toISOString(),
-                            query:
-                                tile === metricsTile ? ({ kind: NodeKind.MetricsQuery } as any) : tile.insight!.query,
-                        },
-                        undefined,
-                        5
-                    )
-                }
-                logic.actions.updateDashboardLastRefresh(now())
-                await expectLogic(logic).toFinishAllListeners()
-                const refreshInsight = jest
-                    .spyOn(dashboardUtils, 'getInsightWithRetry')
-                    .mockImplementation(async (_teamId, insight) => insight)
+            ])(
+                '%s inside the bulk refresh limit reloads only metrics panels',
+                async (_case, kind, updatesLastSeen, refresh) => {
+                    await expectLogic(logic).toFinishAllListeners()
+                    const [metricsTile, analyticsTile] = logic.values.insightTiles
+                    for (const tile of [metricsTile, analyticsTile]) {
+                        dashboardsModel.actions.updateDashboardInsight(
+                            {
+                                ...tile.insight!,
+                                last_refresh: now().toISOString(),
+                                query: tile === metricsTile ? ({ kind } as any) : tile.insight!.query,
+                            },
+                            undefined,
+                            5
+                        )
+                    }
+                    logic.actions.updateDashboardLastRefresh(now())
+                    await expectLogic(logic).toFinishAllListeners()
+                    const refreshInsight = jest
+                        .spyOn(dashboardUtils, 'getInsightWithRetry')
+                        .mockImplementation(async (_teamId, insight) => insight)
+                    const capture = jest.spyOn(posthog, 'capture').mockClear()
 
-                try {
-                    await expectLogic(logic, refresh).toFinishAllListeners()
+                    try {
+                        await expectLogic(logic, refresh).toFinishAllListeners()
 
-                    expect(refreshInsight.mock.calls.map((call) => [call[1].short_id, call[4]])).toEqual([
-                        [metricsTile.insight!.short_id, 'force_blocking'],
-                    ])
-                } finally {
-                    logic.actions.setAutoRefresh(false, 15)
-                    refreshInsight.mockRestore()
+                        const refreshed = capture.mock.calls.find(([event]) => event === 'dashboard insight refreshed')
+                        expect(refreshed?.[1]?.$update_person_last_seen_at).toBe(updatesLastSeen)
+
+                        expect(refreshInsight.mock.calls.map((call) => [call[1].short_id, call[4]])).toEqual([
+                            [metricsTile.insight!.short_id, 'force_blocking'],
+                        ])
+                    } finally {
+                        logic.actions.setAutoRefresh(false, 15)
+                        refreshInsight.mockRestore()
+                    }
                 }
-            })
+            )
 
             it('manual refresh reloads all insights', async () => {
                 const dashboard = dashboards[5]

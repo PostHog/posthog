@@ -89,7 +89,6 @@ import { variableDataLogic } from '~/queries/nodes/DataVisualization/Components/
 import { Variable } from '~/queries/nodes/DataVisualization/types'
 import { filterVariablesReferencedInQuery } from '~/queries/nodes/InsightViz/queryUtils'
 import { DataVisualizationRenderer, InsightVizRenderer } from '~/queries/Query/queryNodeRenderers'
-import { isMetricsQuery } from '~/queries/schema/node-guards'
 import {
     BreakdownFilter,
     CompareFilter,
@@ -235,9 +234,11 @@ import {
 } from './dashboardUtils'
 import {
     deferOffscreenTiles,
+    isMetricsInsight,
     isTelemetryInsight,
     dashboardV2Logic,
     loadScrolledInTiles,
+    tilesInViewForAutoRefresh,
     omitsTileResultsOnLoad,
     refreshThroughBoardStream,
     telemetryTileLoadQueue,
@@ -1045,9 +1046,11 @@ export interface dashboardLogicActions {
     refreshDeferredTiles: (
         tileIds: number[],
         forceRefresh: boolean,
-        settings: DashboardSettings | null
+        settings: DashboardSettings | null,
+        isAutomatic: boolean
     ) => {
         forceRefresh: boolean
+        isAutomatic: boolean
         settings: DashboardSettings | null
         tileIds: number[]
     } // dashboardV2Logic
@@ -4515,14 +4518,13 @@ export const dashboardLogic = kea<dashboardLogicType>([
         ],
         hasAnalyticsInsights: [
             (s) => [s.insightTiles],
-            (insightTiles: DashboardTile[]): boolean =>
-                insightTiles.some((tile) => !isMetricsQuery(tile.insight?.query)),
+            (insightTiles: DashboardTile[]): boolean => insightTiles.some((tile) => !isMetricsInsight(tile.insight)),
         ],
         openMetricsTileIds: [
             (s) => [s.insightTiles, s.collapsedTileIds],
             (insightTiles: DashboardTile[], collapsedTileIds: Set<number>): number[] =>
                 insightTiles
-                    .filter((tile) => isMetricsQuery(tile.insight?.query) && !collapsedTileIds.has(tile.id))
+                    .filter((tile) => isMetricsInsight(tile.insight) && !collapsedTileIds.has(tile.id))
                     .map((tile) => tile.id),
         ],
         textTiles: [(s) => [s.tiles], (tiles: DashboardTile[]) => tiles.filter((t) => !!t.text)],
@@ -5920,7 +5922,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
         triggerDashboardRefresh: ({ isAutomatic }) => {
             // The bulk refresh limit covers analytics insights only, so metrics panels still refresh.
             if (!isAutomatic && values.blockRefresh && values.openMetricsTileIds.length > 0) {
-                actions.refreshDeferredTiles(values.openMetricsTileIds, true, null)
+                actions.refreshDeferredTiles(values.openMetricsTileIds, true, null, false)
                 return
             }
             // The refresh loads every open widget again, and an older load must not land over the new one.
@@ -6701,7 +6703,10 @@ export const dashboardLogic = kea<dashboardLogicType>([
             cache.removedTileGroupKeys = new Set([...(cache.removedTileGroupKeys ?? []), groupKey])
             actions.setTileGroups(groups)
         },
-        refreshDeferredTiles: async ({ tileIds, forceRefresh, settings: deferredSettings }, breakpoint) => {
+        refreshDeferredTiles: async (
+            { tileIds, forceRefresh, settings: deferredSettings, isAutomatic },
+            breakpoint
+        ) => {
             const settings = deferredSettings ?? values.settingsForRefresh
             const tiles = (values.insightTiles || []).filter(
                 (tile): tile is DashboardTile & { insight: InsightModel } => !!tile.insight && tileIds.includes(tile.id)
@@ -6732,6 +6737,7 @@ export const dashboardLogic = kea<dashboardLogicType>([
                 variables: settings.variables,
                 urlFilters: values.urlFilters,
                 forceRefresh,
+                isAutomatic,
                 settings,
                 signal: cache.abortController.signal,
                 ...insightTileQueues(cache, values.dashboardV2Enabled),
@@ -7140,8 +7146,29 @@ export const dashboardLogic = kea<dashboardLogicType>([
                             sinceEverythingRefreshed + intervalMs / 2 >= insightIntervalMs
                         ) {
                             refreshEverything()
-                        } else if (!values.itemsLoading && values.openMetricsTileIds.length > 0) {
-                            actions.refreshDeferredTiles(values.openMetricsTileIds, true, null)
+                        } else {
+                            const { refreshStatus } = values
+                            const idle = values.insightTiles.filter((tile) => {
+                                const status = refreshStatus[tile.insight!.short_id]
+                                return (
+                                    values.openMetricsTileIds.includes(tile.id) && !status?.loading && !status?.queued
+                                )
+                            })
+                            const tiles = values.dashboardV2Enabled
+                                ? tilesInViewForAutoRefresh(
+                                      dashboardV2Logic(props),
+                                      idle,
+                                      values.placement === DashboardPlacement.Dashboard && !isSharedView()
+                                  )
+                                : idle
+                            if (tiles.length > 0) {
+                                actions.refreshDeferredTiles(
+                                    tiles.map((tile) => tile.id),
+                                    true,
+                                    null,
+                                    true
+                                )
+                            }
                         }
                     }, intervalMs)
                     return () => clearInterval(intervalId)
