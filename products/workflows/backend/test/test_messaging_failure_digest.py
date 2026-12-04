@@ -356,6 +356,19 @@ class TestMessagingFailureDigest(BaseTest):
         assert send_a_day_with(3, day=5) == one
         assert len(self.emails_to_admin()) == 3
 
+    def test_a_digest_the_broker_did_not_take_is_sent_on_the_next_run(self) -> None:
+        self.report("Welcome")
+        self.clock.move_to("2026-12-03T15:07:00Z")
+        with patch("posthog.email._send_email.apply_async", side_effect=ConnectionError("broker down")):
+            self.run_sender()
+        assert self.emails_to_admin() == []
+
+        self.clock.move_to("2026-12-03T16:07:00Z")
+        self.run_sender()
+
+        [body] = self.emails_to_admin()
+        assert "Workflow 'Welcome' is failing" in body
+
     def test_a_run_that_reaches_a_person_after_midnight_counts_as_that_days_email(self) -> None:
         self.report("Welcome")
         self.clock.move_to("2026-12-03T16:00:00Z")
