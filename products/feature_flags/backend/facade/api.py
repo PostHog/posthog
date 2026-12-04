@@ -52,11 +52,7 @@ from products.feature_flags.backend.facade.config import ConfigFormatError, dete
 from products.feature_flags.backend.facade.filters import set_feature_enrollment
 from products.feature_flags.backend.facade.flag_windows import FlagWindow, FlagWindowVerdictInput
 from products.feature_flags.backend.flag_status import ROLLOUT_PARTIAL, FeatureFlagStatusChecker
-from products.feature_flags.backend.flag_windows.judgment import (
-    MAX_WINDOWS_PER_RUN as MAX_WINDOWS_PER_RUN,
-    record_verdict,
-    suspicious_windows,
-)
+from products.feature_flags.backend.flag_windows.judgment import record_verdict, suspicious_windows
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.ownership import MINTED_OWNER_CONTEXT_KEY, flag_owner_kind
 from products.feature_flags.backend.request_usage import (
@@ -503,12 +499,10 @@ def flags_rolling_out_created_by(*, team: Team, user_id: int, limit: int) -> lis
     return found
 
 
-def suspicious_flag_windows(
-    team_id: int, *, access_control: UserAccessControl | None, limit: int = MAX_WINDOWS_PER_RUN
-) -> list[FlagWindow]:
-    """The suspicious observation windows of the team, oldest first, for the flag rollback scout. Only the windows of
-    the flags that `access_control` lets the caller read."""
-    return suspicious_windows(team_id, access_control, limit)
+def suspicious_flag_windows(team_id: int, *, access_control: UserAccessControl | None) -> list[FlagWindow]:
+    """The oldest suspicious observation windows of the team, as many as one run of the flag rollback scout judges. Only
+    the windows of the flags that `access_control` lets the caller read."""
+    return suspicious_windows(team_id, access_control)
 
 
 def record_flag_window_verdict(

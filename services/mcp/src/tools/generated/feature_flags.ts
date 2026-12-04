@@ -1052,22 +1052,16 @@ const featureFlagsUserBlastRadiusCreate = (): ToolBase<
     },
 })
 
-const FlagWindowsListSchema = () => {
-    const FlagWindowsListQueryParams = orvalSchemas.FlagWindowsListQueryParams()
-    return FlagWindowsListQueryParams
-}
+const FlagWindowsListSchema = () => z.object({})
 
 const flagWindowsList = (): ToolBase<ReturnType<typeof FlagWindowsListSchema>, Schemas.FlagWindowList> => ({
     name: 'flag-windows-list',
     schema: FlagWindowsListSchema(),
-    handler: async (context: Context, params: z.infer<ReturnType<typeof FlagWindowsListSchema>>) => {
+    handler: async (context: Context, _params: z.infer<ReturnType<typeof FlagWindowsListSchema>>) => {
         const projectId = await context.stateManager.getProjectId()
         const result = await context.api.request<Schemas.FlagWindowList>({
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/flag_windows/`,
-            query: {
-                limit: params.limit,
-            },
         })
         return result
     },

@@ -27,14 +27,12 @@ from products.feature_flags.backend.models.observation_window import FlagObserva
 MAX_WINDOWS_PER_RUN = 5
 
 
-def suspicious_windows(
-    team_id: int, access_control: UserAccessControl | None, limit: int = MAX_WINDOWS_PER_RUN
-) -> list[FlagWindow]:
+def suspicious_windows(team_id: int, access_control: UserAccessControl | None) -> list[FlagWindow]:
     rows = (
         _visible_windows(team_id, access_control)
         .filter(state=FlagWindowState.SUSPICIOUS)
         .select_related("feature_flag")
-        .order_by("suspicious_at", "edited_at")[:limit]
+        .order_by("suspicious_at", "edited_at")[:MAX_WINDOWS_PER_RUN]
     )
     return [_window(row) for row in rows]
 

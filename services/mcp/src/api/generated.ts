@@ -155000,15 +155000,6 @@ export namespace Schemas {
     key?: string;
     };
 
-    export type FlagWindowsListParams = {
-    /**
-     * The most windows to return, oldest first. Judge these, and leave the rest for a later run.
-     * @minimum 1
-     * @maximum 20
-     */
-    limit?: number;
-    };
-
     export type GroupsListParams = {
     /**
      * Pagination cursor returned in the `next` URL of a previous response

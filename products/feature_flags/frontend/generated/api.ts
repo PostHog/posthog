@@ -59,7 +59,6 @@ import type {
     FlagWindowApi,
     FlagWindowListApi,
     FlagWindowVerdictApi,
-    FlagWindowsListParams,
     MyFlagsResponseApi,
     OrgFeatureFlagsKeysParams,
     OrganizationFeatureFlagKeysResponseApi,
@@ -1564,32 +1563,16 @@ export const flagValueValuesRetrieve = async (
     })
 }
 
-export const getFlagWindowsListUrl = (projectId: string, params?: FlagWindowsListParams) => {
-    const normalizedParams = new URLSearchParams()
-
-    Object.entries(params || {}).forEach(([key, value]) => {
-        if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : String(value))
-        }
-    })
-
-    const stringifiedParams = normalizedParams.toString()
-
-    return stringifiedParams.length > 0
-        ? `/api/projects/${projectId}/flag_windows/?${stringifiedParams}`
-        : `/api/projects/${projectId}/flag_windows/`
+export const getFlagWindowsListUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/flag_windows/`
 }
 
 /**
  * The flag edits whose errors look suspicious and wait for a verdict, oldest first.
  * @summary List suspicious flag windows
  */
-export const flagWindowsList = async (
-    projectId: string,
-    params?: FlagWindowsListParams,
-    options?: RequestInit
-): Promise<FlagWindowListApi> => {
-    return apiMutator<FlagWindowListApi>(getFlagWindowsListUrl(projectId, params), {
+export const flagWindowsList = async (projectId: string, options?: RequestInit): Promise<FlagWindowListApi> => {
+    return apiMutator<FlagWindowListApi>(getFlagWindowsListUrl(projectId), {
         ...options,
         method: 'GET',
     })

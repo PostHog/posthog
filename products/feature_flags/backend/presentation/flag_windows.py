@@ -6,7 +6,6 @@ is not a scout.
 """
 
 import uuid
-from typing import cast
 
 from django.utils import timezone
 
@@ -25,11 +24,7 @@ from posthog.exceptions import Conflict
 from posthog.permissions import is_scout_sandbox_request, is_service_auth
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.feature_flags.backend.facade.api import (
-    MAX_WINDOWS_PER_RUN,
-    record_flag_window_verdict,
-    suspicious_flag_windows,
-)
+from products.feature_flags.backend.facade.api import record_flag_window_verdict, suspicious_flag_windows
 from products.feature_flags.backend.facade.enums import FlagWindowReversibility, FlagWindowVerdict
 from products.feature_flags.backend.facade.flag_windows import (
     FlagWindowNotFound,
@@ -66,15 +61,6 @@ class FlagWindowSerializer(serializers.Serializer):
     config_after = FlagWindowConfigSerializer(help_text="The flag after the edit.")
 
 
-class FlagWindowListQuerySerializer(serializers.Serializer):
-    limit = serializers.IntegerField(
-        min_value=1,
-        max_value=20,
-        default=MAX_WINDOWS_PER_RUN,
-        help_text="The most windows to return, oldest first. Judge these, and leave the rest for a later run.",
-    )
-
-
 @extend_schema_serializer(many=False)
 class FlagWindowListSerializer(serializers.Serializer):
     results = FlagWindowSerializer(many=True, help_text="The suspicious windows, oldest first.")
@@ -109,17 +95,12 @@ class FlagWindowViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object = "feature_flag"
 
     @validated_request(
-        query_serializer=FlagWindowListQuerySerializer,
         responses={200: OpenApiResponse(response=FlagWindowListSerializer)},
         summary="List suspicious flag windows",
         description="The flag edits whose errors look suspicious and wait for a verdict, oldest first.",
     )
     def list(self, request: ValidatedRequest, *args: object, **kwargs: object) -> Response:
-        windows = suspicious_flag_windows(
-            self.team_id,
-            access_control=self._access_control(request),
-            limit=cast(int, request.validated_query_data["limit"]),
-        )
+        windows = suspicious_flag_windows(self.team_id, access_control=self._access_control(request))
         return Response(FlagWindowListSerializer({"results": windows}).data)
 
     @validated_request(
