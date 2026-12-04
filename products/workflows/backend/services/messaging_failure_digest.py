@@ -53,8 +53,9 @@ def send_due_digests(now: datetime) -> int:
                 claimed = MessagingFailureDigest.objects.filter(
                     user_id=user_id, id__in=[digest.id for digest in digests]
                 )
+                # Claimed before the send, so the only write after the broker takes the email is the commit.
+                claimed.update(sent_at=now)
                 if _send_digest(user_id, digests):
-                    claimed.update(sent_at=now)
                     sent += 1
                 else:
                     # Nothing in them is still wanted. Deleting them keeps the day's one email free for a later digest.

@@ -435,7 +435,10 @@ def _open_digest(user: User, now: datetime) -> MessagingFailureDigest:
     digest_date = digest_date_for(now)
     while True:
         created, _ = MessagingFailureDigest.objects.get_or_create(user=user, digest_date=digest_date)
-        digest = MessagingFailureDigest.objects.select_for_update().get(pk=created.pk)
+        digest = MessagingFailureDigest.objects.select_for_update().filter(user=user, pk=created.pk).first()
+        if digest is None:
+            # The sender deleted it as empty between the lookup and the lock, so look it up again.
+            continue
         if digest.sent_at is None:
             return digest
         digest_date += timedelta(days=1)

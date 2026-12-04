@@ -155,12 +155,12 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
 
     @parameterized.expand(
         [
-            ("a webhook the run continues past", "function", 1),
-            ("a wait whose cohort lookup can end the run", "wait_until_condition", 2),
+            ("a webhook the run continues past", "function", 0, 1),
+            ("a wait whose cohort lookup ends the run", "wait_until_condition", 8, 2),
         ]
     )
     def test_a_step_error_changes_the_notice_only_when_it_can_end_the_run(
-        self, _name: str, step_type: str, notices: int
+        self, _name: str, step_type: str, failed_runs: int, notices: int
     ) -> None:
         flow = self.flow(
             "Welcome",
@@ -180,6 +180,8 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
         sweep_failing_workflows(timezone.now())
 
         self.metric(flow, "failed", 8, step="second_step")
+        if failed_runs:
+            self.metric(flow, "failed", failed_runs)
         sweep_failing_workflows(timezone.now())
 
         assert MessagingNotice.objects.for_team(self.team.id).filter(resource_id=str(flow.id)).count() == notices
