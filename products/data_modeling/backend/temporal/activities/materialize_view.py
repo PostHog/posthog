@@ -129,9 +129,9 @@ from products.data_modeling.backend.temporal.activities.incremental_write import
 )
 from products.data_modeling.backend.temporal.activities.utils import (
     bind_data_modeling_log_context,
+    built_through_error,
     strip_hostname_from_error,
 )
-from products.data_modeling.backend.temporal.activities.utils import built_through_error
 from products.data_quality.backend.facade import api as data_quality_facade
 from products.data_quality.backend.facade.contracts import QUALITY_AUDIT_SKIP, QualityAuditMode
 from products.data_warehouse.backend.facade.api import delta_proxy_storage_options, ensure_bucket_exists, get_s3_client
