@@ -15,6 +15,7 @@ class TestRedactCredentials(SimpleTestCase):
             ("posthog_project_secret", "phs_" + _LETTERS, REDACTED),
             ("posthog_heatmap_secret", "phh_" + _LETTERS, REDACTED),
             ("github_token", "ghp_" + _LETTERS, REDACTED),
+            ("github_installation_token", f"ghs_123456_eyJ{_LETTERS}.eyJ{_LETTERS}.{_LETTERS}-_x", REDACTED),
             ("github_fine_grained_token", "github_pat_" + _LETTERS, REDACTED),
             ("gitlab_token", "glpat-" + _LETTERS, REDACTED),
             ("google_api_key", "AIza" + "Fake0" * 7, REDACTED),
