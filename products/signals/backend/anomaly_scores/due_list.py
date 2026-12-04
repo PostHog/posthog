@@ -39,6 +39,7 @@ from products.signals.backend.anomaly_scores.queue import (
 )
 from products.signals.backend.anomaly_scores.selection import insight_usage
 from products.signals.backend.anomaly_scores.state import current_version, no_retrain_trigger, score_ready_rows
+from products.signals.backend.anomaly_scores.watched import store_watched_set
 from products.signals.backend.models import AnomalyScoringDueInsight, AnomalyScoringState
 
 logger = structlog.get_logger(__name__)
@@ -132,6 +133,7 @@ def seed_watermarks(
 
 def refresh_team(config: AnomalyScoringConfig, team: Team, now: datetime.datetime) -> TeamRefresh:
     insights = active_insights([team.id], config.intervals, now, config.active_window_days)
+    store_watched_set(team.id, config, insights)
     by_id = {insight.insight_id: insight for insight in insights}
     scope = AnomalyScoringDueInsight.all_teams.filter(team_id=team.id)
     removed, _ = scope.exclude(insight_id__in=list(by_id)).delete()

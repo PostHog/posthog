@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react'
+
 type MenuActionBase = {
     /**
      * Stable, so a panel type's `menuActions` or a host's `tileActions`, `tilePlacementActions` and `dashboardActions` can
@@ -8,6 +10,7 @@ type MenuActionBase = {
      */
     key: string
     label: string
+    icon?: ReactNode
     dataAttr: string
     disabledReason: string | null
     destructive?: boolean

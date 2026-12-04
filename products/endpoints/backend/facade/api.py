@@ -25,8 +25,10 @@ runners) that must stay off the ``django.setup()`` path.
 """
 
 import importlib
+from collections.abc import Iterable
 from datetime import datetime
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 from products.endpoints.backend import rate_limit
 from products.endpoints.backend.logic.rate_limit_signal import EndpointRateLimitReason, record_endpoint_rate_limited
@@ -135,6 +137,15 @@ def get_last_execution_times(team_id: int, names: list[str]) -> list[tuple[str, 
     return [(name, ts) for name, ts in rows if ts is not None]
 
 
+def saved_query_ids_with_endpoint_version(saved_query_ids: Iterable[UUID]) -> set[UUID]:
+    """The given saved query ids that an endpoint version materializes into."""
+    return set(
+        EndpointVersion.objects.filter(saved_query_id__in=list(saved_query_ids)).values_list(
+            "saved_query_id", flat=True
+        )
+    )
+
+
 def is_materialization_ready(team_id: int, endpoint_name: str, version: int | None = None) -> bool:
     """Whether the targeted version (current when ``version`` is None) is ready for materialized execution."""
     return rate_limit.check_materialization_ready(team_id, endpoint_name, version)
@@ -169,6 +180,7 @@ __all__ = [
     "is_materialized_request",
     "list_endpoints",
     "record_throttled_request",
+    "saved_query_ids_with_endpoint_version",
     "transform_materialized_insight_response",
     "validate_bucket_overrides",
     "validate_endpoint_request",

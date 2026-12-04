@@ -45,7 +45,7 @@ from posthog.helpers.impersonation import is_impersonated
 from posthog.hogql_queries.query_runner import ExecutionMode, shared_insights_execution_mode
 from posthog.hogql_queries.refresh_policy import ComputeSurface
 from posthog.ip_restrictions import ip_restrictions_exempt
-from posthog.models import SessionRecording, SharePassword, SharingConfiguration, Team
+from posthog.models import SharePassword, SharingConfiguration, Team
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.models.resource_transfer.visitors.insight import InsightVisitor
 from posthog.models.user import User
@@ -56,7 +56,6 @@ from posthog.rate_limit import (
     SustainedRateThrottle,
 )
 from posthog.scopes.catalog import APIScopeObject
-from posthog.session_recordings.session_recording_api import SessionRecordingSerializer
 from posthog.shared_link_user import SharedLinkUser
 from posthog.user_permissions import UserPermissions
 from posthog.utils import get_ip_address, get_persisted_feature_flags_for_app_context, render_template
@@ -93,6 +92,8 @@ from products.notebooks.backend.presentation.views.notebook import NotebookSeria
 from products.product_analytics.backend.facade.api import insight_variables_for_team, record_insight_view
 from products.product_analytics.backend.facade.models import Insight
 from products.product_analytics.backend.presentation.insight import InsightSerializer
+from products.session_replay.backend.api.session_recording_api import SessionRecordingSerializer
+from products.session_replay.backend.models import SessionRecording
 
 logger = structlog.get_logger(__name__)
 

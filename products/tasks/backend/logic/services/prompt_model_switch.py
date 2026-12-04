@@ -32,6 +32,7 @@ from products.tasks.backend.logic.services.model_catalogue import (
     TASK_RUN_GATEWAY_PRODUCT,
     available_model_choices,
     filter_unsupported_effort,
+    find_model_choice,
     runtime_adapter_for,
 )
 from products.tasks.backend.logic.services.run_actor import get_actor_distinct_id
@@ -154,7 +155,8 @@ def with_prompt_model_switch(
     if override is None:
         return selection
     if override.model:
-        runtime_adapter = runtime_adapter_for(override.model)
+        offered = find_model_choice(override.model, available_model_choices(TASK_RUN_GATEWAY_PRODUCT))
+        runtime_adapter = offered.runtime_adapter if offered else runtime_adapter_for(override.model)
         switched = replace(
             selection,
             runtime_adapter=runtime_adapter,

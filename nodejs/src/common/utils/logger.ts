@@ -5,6 +5,7 @@ import type { LogLevel } from '~/types'
 
 import { SENSITIVE_KAFKA_KEYS } from '../kafka/sensitive-keys'
 import { isProdEnv, isTestEnv } from './env-utils'
+import { scrubLogFields, scrubLogText } from './scrub-url-for-logs'
 
 // Read from env directly instead of defaultConfig: that module throws at import when
 // Postgres env vars are missing, and entrypoints without them (e.g. the recording
@@ -35,9 +36,11 @@ export class Logger {
     private transport?: ReturnType<typeof pino.transport>
     private isShutdown: boolean = false
 
-    constructor(name: string) {
+    constructor(name: string, destination?: pino.DestinationStream) {
         this.prefix = `[${name.toUpperCase()}]`
-        if (isProdEnv()) {
+        if (destination) {
+            this.pino = pino({ level: logLevel, redact: KAFKA_LOG_REDACTION }, destination)
+        } else if (isProdEnv()) {
             this.pino = pino({
                 // By default pino will log the level number. So we can easily unify
                 // the log structure with other parts of the app e.g. the web
@@ -73,7 +76,7 @@ export class Logger {
 
     private _log(level: LogLevel, ...args: any[]) {
         // Prevent logging after shutdown to avoid "worker has exited" errors
-        if (this.isShutdown || !this.pino) {
+        if (this.isShutdown || !this.pino || !this.pino.isLevelEnabled(level)) {
             return
         }
 
@@ -87,12 +90,12 @@ export class Logger {
             args.pop()
         }
 
-        const msg = `${this.prefix} ${args.join(' ')}`
+        const msg = scrubLogText(`${this.prefix} ${args.join(' ')}`)
 
         try {
             this.pino[level]({
                 ...activeTraceContext(),
-                ...(extra || {}),
+                ...(extra ? scrubLogFields(extra) : {}),
                 msg,
             })
         } catch (error) {
