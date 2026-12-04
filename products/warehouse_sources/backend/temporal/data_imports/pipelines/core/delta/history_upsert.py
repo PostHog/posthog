@@ -299,6 +299,7 @@ async def finalize(
                     await _apply(
                         functools.partial(_read_chunk, half.path), half.footprint, chunks, last=last and is_last_half
                     )
+                    half.path.unlink()
             return
         staged_rows += rows
         calls += 1
@@ -485,8 +486,9 @@ def _split_by_key(
     """Write one call's rows into two local files that hold disjoint keys. None when the rows share one key bucket.
 
     Hashed after the decimal alignment, as `_spill_chunks` does, so two values that become one table key stay
-    together.
+    together. Raises `HistoryChunkTooLargeError` once the halves bring the free disk below half of what was free.
     """
+    free_floor = _free_bytes(directory) // 2
     data = align_incoming_decimals_to_delta(load(), history_schema).combine_chunks()
     if data.num_rows == 0:
         return None
@@ -505,6 +507,10 @@ def _split_by_key(
         path = directory / f"half-{index}.arrow"
         with pa.ipc.new_file(str(path), half.schema, options=options) as writer:
             writer.write_table(half)
+        if _free_bytes(directory) < free_floor:
+            raise HistoryChunkTooLargeError(
+                f"Splitting a history call needs more than half the free local disk ({free_floor} bytes)"
+            )
         written.append(
             _KeyHalf(path=path, footprint=sum(_footprint(batch, narrow_columns) for batch in half.to_batches()))
         )
