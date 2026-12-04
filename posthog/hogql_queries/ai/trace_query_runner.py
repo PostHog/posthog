@@ -1,9 +1,11 @@
+import sys
 from datetime import datetime, timedelta
 from functools import cached_property
 from typing import Any, Optional, cast
 
 from posthog.schema import (
     CachedTraceQueryResponse,
+    HogQLQueryResponse,
     IntervalType,
     LLMTrace,
     LLMTraceEvent,
@@ -16,7 +18,7 @@ from posthog.hogql import ast
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.property import property_to_expr
 
-from posthog.hogql_queries.ai.ai_table_resolver import query_ai_events
+from posthog.hogql_queries.ai.ai_table_resolver import EventsTableRead, query_ai_events
 from posthog.hogql_queries.ai.sentiment_evaluations import (
     EMPTY_SENTIMENT_EVALUATION_LOOKUP,
     SentimentEvaluationLookup,
@@ -50,6 +52,8 @@ TRACE_FIELDS_MAPPING: dict[str, str] = {
     "trace_name": "traceName",
     "sentiment": "sentiment",
 }
+
+EVENT_ONLY_COLUMNS = frozenset({"properties", "input", "output", "output_choices", "tools"})
 
 
 class TraceQueryDateRange(QueryDateRange):
@@ -107,7 +111,7 @@ class TraceQueryRunner(AnalyticsQueryRunner[TraceQueryResponse]):
         self._posthog_tables_only = posthog_tables_only
         self._bypass_property_access_control = bypass_property_access_control
 
-    def _calculate(self):
+    def _calculate(self) -> TraceQueryResponse:
         query_result = query_ai_events(
             query=self._build_query(),
             placeholders={"filter_conditions": self._get_where_clause(include_timestamp_bounds=False)},
@@ -116,6 +120,7 @@ class TraceQueryRunner(AnalyticsQueryRunner[TraceQueryResponse]):
             query_type=NodeKind.TRACE_QUERY,
             fall_back_to_events=True,
             fallback_placeholders={"filter_conditions": self._get_where_clause()},
+            events_fallback=self._read_events_table,
             timings=self.timings,
             modifiers=self.modifiers,
             limit_context=self.limit_context,
@@ -303,6 +308,54 @@ class TraceQueryRunner(AnalyticsQueryRunner[TraceQueryResponse]):
             """,
             placeholders={"take": ast.Constant(value=take)},
         )
+
+    def _read_events_table(self, read: EventsTableRead) -> HogQLQueryResponse:
+        """Read the trace from the shared events table, in the shape of the result of `_build_query`.
+
+        The JSON events table rejects an aggregate over the whole properties column, so the totals
+        come from the trace query without its events, and the events come from a read of plain rows.
+        """
+        totals = read(self._build_totals_query())
+        if not totals.results:
+            return totals
+        # The rows query sets its own limit, and the limit context would cut the events of a long trace.
+        rows = read(self._build_events_query(), limit_top_select=False)
+        events = [tuple(row) for row in rows.results]
+        events_index = (totals.columns or []).index("events")
+        return totals.model_copy(
+            update={"results": [[*row[:events_index], events, *row[events_index + 1 :]] for row in totals.results]}
+        )
+
+    def _build_totals_query(self) -> ast.SelectQuery:
+        query = self._build_query()
+        # The column stays, empty, so the response keeps the same columns. `_read_events_table` fills it.
+        events = next(item for item in query.select if isinstance(item, ast.Alias) and item.alias == "events")
+        events.expr = ast.Array(exprs=[])
+        deduped = cast(ast.SelectQuery, cast(ast.JoinExpr, query.select_from).table)
+        deduped.select = [
+            column for column in deduped.select if cast(ast.Field, column).chain[0] not in EVENT_ONLY_COLUMNS
+        ]
+        return query
+
+    def _build_events_query(self) -> ast.SelectQuery:
+        # The same events, order and deduplication as the events column of `_build_query`.
+        query = cast(
+            ast.SelectQuery,
+            parse_select(
+                """
+                SELECT uuid, event, timestamp, properties,
+                       input, output, output_choices, input_state, output_state, tools
+                FROM posthog.ai_events AS ai_events
+                WHERE event IN ('$ai_span', '$ai_generation', '$ai_embedding', '$ai_metric', '$ai_feedback')
+                  AND {filter_conditions}
+                ORDER BY timestamp, uuid
+                LIMIT 1 BY uuid
+                """
+            ),
+        )
+        events_limit = self.query.eventsLimit
+        query.limit = ast.Constant(value=sys.maxsize if events_limit is None else events_limit + 1)
+        return query
 
     def get_cache_payload(self) -> dict[str, Any]:
         payload = {
