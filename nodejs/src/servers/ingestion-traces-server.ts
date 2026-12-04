@@ -1,7 +1,7 @@
 import { defaultConfig, overrideConfigWithEnv } from '~/common/config/config'
 import { createPosthogRedisConnectionConfig } from '~/common/config/redis-pools'
 import { KafkaProducerRegistry } from '~/common/outputs/kafka-producer-registry'
-import { QuotaLimiting } from '~/common/services/quota-limiting.service'
+import { createQuotaLimiting } from '~/common/services/quota-limiting.service'
 import { UsageIngestionConfig, createUsageIngestionClient, usageReportTeamMatcher } from '~/common/usage-ingestion'
 import { UsageRecordBatch } from '~/common/usage-ingestion/usage-record-batch'
 import { PostgresRouter } from '~/common/utils/db/postgres'
@@ -65,6 +65,7 @@ export class IngestionTracesServer implements NodeServer {
 
     private postgres?: PostgresRouter
     private posthogRedisPool?: RedisPool
+    private quotaLimitingCopyPool?: RedisPool
     private producerRegistry?: KafkaProducerRegistry<LogsProducerName>
 
     constructor(config: Partial<IngestionTracesServerConfig> = {}) {
@@ -109,7 +110,8 @@ export class IngestionTracesServer implements NodeServer {
         logger.info('👍', 'PostHog Redis ready')
 
         const teamManager = new TeamManager(this.postgres)
-        const quotaLimiting = new QuotaLimiting(this.posthogRedisPool, teamManager)
+        const quotaLimiting = createQuotaLimiting(this.config, this.posthogRedisPool, teamManager)
+        this.quotaLimitingCopyPool = quotaLimiting.copy?.pool
 
         // Span-based metric rules share the log rules table + OTLP emitter; the traces
         // consumer filters to `source=spans`. Inert without a traces export URL.
@@ -161,7 +163,7 @@ export class IngestionTracesServer implements NodeServer {
     private getCleanupResources(): CleanupResources {
         return {
             kafkaProducers: [],
-            redisPools: [this.posthogRedisPool].filter(Boolean) as RedisPool[],
+            redisPools: [this.posthogRedisPool, this.quotaLimitingCopyPool].filter(Boolean) as RedisPool[],
             postgres: this.postgres,
             additionalCleanup: async () => {
                 await this.producerRegistry?.disconnectAll()
