@@ -256,6 +256,18 @@ _GSSAPI_AUTH_UNSUPPORTED_MARKER = "must be installed to use GSSAPI authenticatio
 # string choice the user must change, not a transient failure that a retry could clear.
 _MONGO_AWS_AUTH_UNSUPPORTED_MARKER = "MONGODB-AWS authentication requires pymongo-auth-aws"
 
+# The ConfigurationError markers that `validate_credentials` answers with its own message, checked in
+# this order.
+_CONFIGURATION_ERROR_MESSAGES: tuple[tuple[str, str], ...] = (
+    (_SRV_DNS_NAME_NOT_FOUND_MARKER, _MONGO_HOST_UNRESOLVED_MESSAGE),
+    (_SRV_NO_ANSWER_MARKER, _MONGO_SRV_RECORD_MISSING_MESSAGE),
+    (_SERVER_TOO_OLD_MARKER, _MONGO_SERVER_TOO_OLD_MESSAGE),
+    ("must be escaped according to RFC 3986", _MONGO_UNESCAPED_CREDENTIALS_MESSAGE),
+    (_PERCENT_ENCODED_HOST_MARKER, _MONGO_PERCENT_ENCODED_HOST_MESSAGE),
+    (_GSSAPI_AUTH_UNSUPPORTED_MARKER, _MONGO_GSSAPI_UNSUPPORTED_MESSAGE),
+    (_MONGO_AWS_AUTH_UNSUPPORTED_MARKER, _MONGO_AWS_AUTH_UNSUPPORTED_MESSAGE),
+)
+
 
 @SourceRegistry.register
 class MongoDBSource(ResumableSource[MongoDBSourceConfig, MongoResumeConfig], ValidateDatabaseHostMixin):
@@ -663,20 +675,9 @@ class MongoDBSource(ResumableSource[MongoDBSourceConfig, MongoResumeConfig], Val
             # so don't report them to error tracking as noise. Any other ConfigurationError is
             # unexpected, so capture it and fall back to a generic message.
             message = str(e)
-            if _SRV_DNS_NAME_NOT_FOUND_MARKER in message:
-                return False, _MONGO_HOST_UNRESOLVED_MESSAGE
-            if _SRV_NO_ANSWER_MARKER in message:
-                return False, _MONGO_SRV_RECORD_MISSING_MESSAGE
-            if _SERVER_TOO_OLD_MARKER in message:
-                return False, _MONGO_SERVER_TOO_OLD_MESSAGE
-            if "must be escaped according to RFC 3986" in message:
-                return False, _MONGO_UNESCAPED_CREDENTIALS_MESSAGE
-            if _PERCENT_ENCODED_HOST_MARKER in message:
-                return False, _MONGO_PERCENT_ENCODED_HOST_MESSAGE
-            if _GSSAPI_AUTH_UNSUPPORTED_MARKER in message:
-                return False, _MONGO_GSSAPI_UNSUPPORTED_MESSAGE
-            if _MONGO_AWS_AUTH_UNSUPPORTED_MARKER in message:
-                return False, _MONGO_AWS_AUTH_UNSUPPORTED_MESSAGE
+            for marker, user_message in _CONFIGURATION_ERROR_MESSAGES:
+                if marker in message:
+                    return False, user_message
             capture_exception(e)
             return False, _MONGO_CONNECT_FAILED_MESSAGE
         except ProtocolError as e:
