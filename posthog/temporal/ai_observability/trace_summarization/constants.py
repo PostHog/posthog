@@ -31,9 +31,8 @@ MAX_RAW_TRACE_SIZE = 5_000_000
 # from ever reaching the CPU-intensive formatting activity.
 MAX_TRACE_EVENTS_LIMIT = 50
 
-# A stricter raw trace size limit (in characters) than MAX_RAW_TRACE_SIZE, for callers
-# that pass it as max_raw_trace_size. Formatting a trace in the 2-5M range is still
-# CPU-intensive enough to block a worker for minutes.
+# A stricter max_raw_trace_size than MAX_RAW_TRACE_SIZE: formatting a trace of
+# 2-5M characters still blocks a worker for minutes.
 MAX_TRACE_PROPERTIES_SIZE = 2_000_000
 
 # AI event types used in trace queries (sampling and fetching).

@@ -130,8 +130,8 @@ async def sample_items_in_window_activity(inputs: BatchSummarizationInputs) -> l
             # with the trace's first_timestamp for navigation.
             # We query all AI event types to get accurate trace_first_timestamp,
             # but use argMaxIf to only pick generation UUIDs.
-            # Also filters by event count to prevent oversized traces from
-            # reaching the CPU-intensive formatting activity.
+            # Also filters by event count to prevent
+            # oversized traces from reaching the CPU-intensive formatting activity.
             generations_query = parse_select(
                 """
                 SELECT
