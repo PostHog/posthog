@@ -1,6 +1,3 @@
-// Core person properties that should be preserved during trimming
-const CORE_PERSON_PROPERTIES = new Set(['email', 'name'])
-
 // Properties automatically mapped from events to persons
 const EVENT_TO_PERSON_PROPERTIES = new Set([
     // mobile params
@@ -61,93 +58,10 @@ const CAMPAIGN_PROPERTIES = new Set([
     'bfcid', // freebuff
 ])
 
-// Session and page tracking properties
-const SESSION_PROPERTIES = new Set(['$session_id', '$window_id', '$pageview_id', '$host'])
-
-// Identity and device tracking properties
-const IDENTITY_PROPERTIES = new Set(['$user_id', '$device_id', '$anon_distinct_id'])
-
-// Initial/first-touch properties
-const INITIAL_PROPERTIES = new Set([
-    '$initial_referrer',
-    '$initial_referring_domain',
-    '$initial_utm_source',
-    '$initial_utm_medium',
-    '$initial_utm_campaign',
-    '$initial_utm_content',
-    '$initial_utm_term',
-])
-
-const DERIVED_CAMPAIGN_PROPERTIES = new Set(['$fbc'])
-
-// Combined set of all properties that should be protected from trimming
-const ALL_PROTECTED_PROPERTIES = new Set([
-    ...CORE_PERSON_PROPERTIES,
-    ...EVENT_TO_PERSON_PROPERTIES,
-    ...CAMPAIGN_PROPERTIES,
-    ...DERIVED_CAMPAIGN_PROPERTIES,
-    ...SESSION_PROPERTIES,
-    ...IDENTITY_PROPERTIES,
-    ...INITIAL_PROPERTIES,
-])
-
-/**
- * Determines if a property can be trimmed during person property size remediation.
- * Protected properties (core, campaign, event-mapped, etc.) should not be trimmed.
- */
-export function canTrimProperty(propertyName: string): boolean {
-    return !ALL_PROTECTED_PROPERTIES.has(propertyName)
-}
-
-/**
- * Determines if a property is a core person property (email, name).
- */
-export function isCorePersonProperty(propertyName: string): boolean {
-    return CORE_PERSON_PROPERTIES.has(propertyName)
-}
-
-/**
- * Determines if a property is automatically mapped from events to persons.
- */
-export function isEventToPersonProperty(propertyName: string): boolean {
-    return EVENT_TO_PERSON_PROPERTIES.has(propertyName)
-}
-
-/**
- * Determines if a property is a campaign/UTM tracking property.
- */
-export function isCampaignProperty(propertyName: string): boolean {
-    return CAMPAIGN_PROPERTIES.has(propertyName)
-}
-
-/**
- * Determines if a property is a session tracking property.
- */
-export function isSessionProperty(propertyName: string): boolean {
-    return SESSION_PROPERTIES.has(propertyName)
-}
-
-/**
- * Determines if a property is an identity tracking property.
- */
-export function isIdentityProperty(propertyName: string): boolean {
-    return IDENTITY_PROPERTIES.has(propertyName)
-}
-
-/**
- * Determines if a property is an initial/first-touch property.
- */
-export function isInitialProperty(propertyName: string): boolean {
-    return INITIAL_PROPERTIES.has(propertyName)
-}
-
 export const eventToPersonProperties = new Set([...EVENT_TO_PERSON_PROPERTIES, ...CAMPAIGN_PROPERTIES])
 
 export const initialCampaignParams = new Set(
     Array.from(CAMPAIGN_PROPERTIES, (key) => `$initial_${key.replace('$', '')}`)
-)
-export const initialEventToPersonProperties = new Set(
-    Array.from(eventToPersonProperties, (key) => `$initial_${key.replace('$', '')}`)
 )
 
 /**
@@ -206,10 +120,6 @@ export const FILTERED_PERSON_UPDATE_PROPERTIES = new Set([
 /**
  * Determines if a property key should be filtered out from triggering person updates.
  * These are properties that change frequently but aren't valuable enough to update the person record for.
- *
- * This is the single source of truth for property filtering logic, used by both:
- * - Event-level processing (computeEventPropertyUpdates in person-update.ts)
- * - Batch-level processing (getPersonUpdateOutcome in batch-writing-person-store.ts)
  */
 export function isFilteredPersonUpdateProperty(key: string): boolean {
     return FILTERED_PERSON_UPDATE_PROPERTIES.has(key)

@@ -133,7 +133,7 @@ class TestPageNumberPagination:
 
 
 class TestTokenPagination:
-    def test_chains_tokens_and_drops_window_filter_on_subsequent_requests(self) -> None:
+    def test_follow_up_pages_send_the_full_query_with_the_token(self) -> None:
         page1 = _response({"events": [{"id": "a"}], "next_page_token": "tok2"})
         page2 = _response({"events": [{"id": "b"}], "next_page_token": None})
         # audit_trail_events fans out over two regions; give each region a single terminal page after
@@ -142,11 +142,63 @@ class TestTokenPagination:
 
         result = _drive("audit_trail_events", [page1, page2, region2])
 
+        assert result.raised is None
         assert [row["id"] for row in result.rows] == ["a", "b"]
-        # First request carries the recorded_after window; the token follow-up must not (the token
-        # already encodes it server-side).
-        assert "recorded_after" in result.queries[0]
-        assert result.queries[1] == {"page_size": (str(PAGE_SIZE),), "page_token": ("tok2",)}
+        assert "page_token" not in result.queries[0]
+        # Scaleway rejects a token-only follow-up: organization_id must come with every page.
+        assert result.queries[1] == {**result.queries[0], "page_token": ("tok2",)}
+        assert result.queries[1]["organization_id"] == ("org-123",)
+        assert result.saved_states[0] == ScalewayResumeConfig(scope_index=0, page_token="tok2", scope_key="fr-par")
+
+    @parameterized.expand(
+        [
+            # (name, status, whether the failing token came from a fresh page or the saved state)
+            ("fresh_token_400", 400, None),
+            ("resumed_token_403", 403, "tok2"),
+        ]
+    )
+    def test_other_token_failures_still_raise(self, _name: str, status: int, resume_token: str | None) -> None:
+        if resume_token is None:
+            responses = [
+                _response({"events": [{"id": "a"}], "next_page_token": "tok2"}),
+                _response({"message": "bad request"}, status=status),
+            ]
+            resume = None
+        else:
+            responses = [_response({"message": "forbidden"}, status=status)]
+            resume = ScalewayResumeConfig(scope_index=0, page_token=resume_token, scope_key="fr-par")
+
+        result = _drive("audit_trail_events", responses, resume)
+
+        assert isinstance(result.raised, requests.HTTPError)
+        assert result.raised.response.status_code == status
+        assert len(result.requests) == len(responses)
+
+    def test_clears_resume_state_and_raises_when_a_resumed_page_token_is_rejected(self) -> None:
+        rejected = _response({}, status=400)
+        resume = ScalewayResumeConfig(scope_index=0, page_token="stale-tok", scope_key="fr-par")
+
+        result = _drive("audit_trail_events", [rejected], resume)
+
+        # A resumed full refresh appends instead of merging on the primary key, so retrying in
+        # place here would duplicate already-loaded rows. The saved cursor is dropped instead,
+        # so the next attempt is not a resume and overwrites the table cleanly.
+        assert isinstance(result.raised, requests.HTTPError)
+        assert result.final_state is None
+        assert len(result.requests) == 1
+
+    def test_a_fresh_token_rejected_mid_run_raises_without_clearing_state(self) -> None:
+        page1 = _response({"events": [{"id": "a"}], "next_page_token": "tok2"})
+        page2 = _response({"events": [{"id": "b"}], "next_page_token": "tok3"})
+        rejected = _response({}, status=400)
+
+        result = _drive("audit_trail_events", [page1, page2, rejected])
+
+        # Only a *resumed* cursor is treated as possibly stale. A token obtained earlier in this
+        # same run is not: rejecting it must raise normally and leave the saved cursor alone.
+        assert isinstance(result.raised, requests.HTTPError)
+        assert len(result.requests) == 3
+        assert result.final_state == ScalewayResumeConfig(scope_index=0, page_token="tok2", scope_key="fr-par")
 
 
 class TestFanOut:

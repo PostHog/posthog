@@ -5,9 +5,12 @@ import posthoganalytics
 from asgiref.sync import async_to_sync
 from prometheus_client import Counter
 
-from products.session_replay.backend.facade.contracts import RecordingBlock
+from products.session_replay.backend.facade.contracts import (
+    RecordingApiConfigurationError,
+    RecordingBlock,
+    RecordingDeletedError,
+)
 from products.session_replay.backend.models.session_recording import SessionRecording
-from products.session_replay.backend.recordings.errors import RecordingApiConfigurationError, RecordingDeletedError
 from products.session_replay.backend.recordings.recording_api_client import recording_api_client
 
 logger = structlog.get_logger(__name__)

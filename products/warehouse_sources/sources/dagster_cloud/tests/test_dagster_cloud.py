@@ -178,6 +178,17 @@ class TestPagination:
         assert isinstance(result.raised, Exception)
         assert "PythonError" in str(result.raised)
 
+    def test_graphql_error_on_bad_status_surfaces_message(self) -> None:
+        # A query that fails schema validation can come back on a 4xx status with the real error
+        # in the body; the generic "400 Client Error" fallback must not swallow it.
+        result = _driver().run(
+            "runs",
+            [ScriptedResponse(status=400, json={"errors": [{"message": 'Cannot query field "bogus" on type "Run".'}]})],
+        )
+
+        assert isinstance(result.raised, Exception)
+        assert "Cannot query field" in str(result.raised)
+
     def test_incremental_runs_send_server_filter(self) -> None:
         # The whole point of incremental: the watermark must reach the API as a server-side filter,
         # not be applied client-side after fetching everything.
@@ -357,6 +368,41 @@ class TestRepositoryFanOut:
 
         assert result.raised is None
         assert [row["name"] for row in result.rows] == ["s"]
+
+    def test_corrupted_instigator_state_is_skipped(self) -> None:
+        # Dagster+ can carry its own corrupted instigator state for one repository; that
+        # repository's instigationStatesOrError then fails forever on Dagster's side, not ours,
+        # so the sync must skip it rather than fail the whole table.
+        result = _driver().run(
+            "instigation_states",
+            _route(
+                {
+                    "Repositories": _repositories_response([("r1", "repo_a", "loc_a"), ("r2", "repo_b", "loc_b")]),
+                    "RepositoryInstigationStates": [
+                        _gql_response(
+                            "instigationStatesOrError",
+                            {
+                                "__typename": "PythonError",
+                                "message": (
+                                    "dagster._core.errors.DagsterInvariantViolationError: "
+                                    "Invalid serialized InstigatorID: abc123"
+                                ),
+                            },
+                        ),
+                        _gql_response(
+                            "instigationStatesOrError",
+                            {
+                                "__typename": "InstigationStates",
+                                "results": [{"id": "c", "selectorId": "s", "name": "daily"}],
+                            },
+                        ),
+                    ],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert [row["name"] for row in result.rows] == ["daily"]
 
     def test_resume_skips_finished_parents(self) -> None:
         result = _driver().run(
