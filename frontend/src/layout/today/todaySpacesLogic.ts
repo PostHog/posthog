@@ -292,15 +292,6 @@ export interface todaySpacesLogicActions {
         lower: TodayWorkSectionId
         upper: TodayWorkSectionId
     }
-    workItemOpened: (
-        kind: TodayWorkItemKind,
-        section: TodayWorkSectionId,
-        newTab: boolean
-    ) => {
-        kind: TodayWorkItemKind
-        section: TodayWorkSectionId
-        newTab: boolean
-    }
     setPhoneSection: (section: TodayWorkSectionId) => {
         section: TodayWorkSectionId
     }
@@ -340,6 +331,15 @@ export interface todaySpacesLogicActions {
     }
     touchMenuOpened: (menu: TodayTouchMenu) => {
         menu: TodayTouchMenu
+    }
+    workItemOpened: (
+        kind: TodayWorkItemKind,
+        section: TodayWorkSectionId,
+        newTab: boolean
+    ) => {
+        kind: TodayWorkItemKind
+        newTab: boolean
+        section: TodayWorkSectionId
     }
 }
 
