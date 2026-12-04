@@ -27,6 +27,7 @@ describe('importNextActions', () => {
         items: ImportStepItemApi[]
         domainSenders: ImportedDomainSender[]
         domainStatuses: Record<number, EmailDomainStatusApi> | null
+        domainStatusesLoading?: boolean
         hasVerifiedSender: boolean | null
         expected: { key: string; to: string }[]
     }>([
@@ -69,6 +70,15 @@ describe('importNextActions', () => {
             expected: [],
         },
         {
+            name: 'waits for a domain whose status is still loading, beside statuses from an earlier run',
+            items: [],
+            domainSenders: [{ domain: 'news.example.com', integrationId: 4 }],
+            domainStatuses: { 9: status(true) },
+            domainStatusesLoading: true,
+            hasVerifiedSender: false,
+            expected: [],
+        },
+        {
             name: 'skips a domain whose status could not be read',
             items: [],
             domainSenders: [
@@ -87,14 +97,18 @@ describe('importNextActions', () => {
             hasVerifiedSender: null,
             expected: [],
         },
-    ])('$name', ({ items, domainSenders, domainStatuses, hasVerifiedSender, expected }) => {
-        const actions = importNextActions({
-            run: runWithItems(items),
-            domainSenders,
-            domainStatuses,
-            hasVerifiedSender,
-        })
+    ])(
+        '$name',
+        ({ items, domainSenders, domainStatuses, domainStatusesLoading = false, hasVerifiedSender, expected }) => {
+            const actions = importNextActions({
+                run: runWithItems(items),
+                domainSenders,
+                domainStatuses,
+                domainStatusesLoading,
+                hasVerifiedSender,
+            })
 
-        expect(actions.map(({ key, to }) => ({ key, to }))).toEqual(expected)
-    })
+            expect(actions.map(({ key, to }) => ({ key, to }))).toEqual(expected)
+        }
+    )
 })

@@ -21,6 +21,7 @@ export interface providerImportBannerLogicValues {
     importProviders: ImportProviderOptionApi[] | null // providerImportLogic
     importRuns: ProviderImportRunApi[] | null // providerImportLogic
     isImportModalOpen: boolean // providerImportLogic
+    selectedProvider: ImportProviderOptionApi | null // providerImportLogic
     activeImportRuns: ProviderImportRunApi[]
     finishedImportRunIds: string[]
     finishedImportRuns: ProviderImportRunApi[]
@@ -73,7 +74,7 @@ export type providerImportBannerLogicType = MakeLogicType<
 export const providerImportBannerLogic = kea<providerImportBannerLogicType>([
     path(['products', 'workflows', 'providerImportBannerLogic']),
     connect(() => ({
-        values: [providerImportLogic, ['importRuns', 'isImportModalOpen', 'importProviders']],
+        values: [providerImportLogic, ['importRuns', 'isImportModalOpen', 'importProviders', 'selectedProvider']],
         actions: [
             providerImportLogic,
             ['loadImportRuns', 'importRunFinished', 'setRunBannerMounted', 'openImportModal', 'selectProvider'],
@@ -113,7 +114,8 @@ export const providerImportBannerLogic = kea<providerImportBannerLogicType>([
             }
         }
         return {
-            openImportModal: ({ providerKey }) => dismissRunsOf(providerKey),
+            // With one tool, the window opens on it without a provider key.
+            openImportModal: ({ providerKey }) => dismissRunsOf(providerKey ?? values.selectedProvider?.key ?? null),
             selectProvider: ({ providerKey }) => dismissRunsOf(providerKey),
         }
     }),

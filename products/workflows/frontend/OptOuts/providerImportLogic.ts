@@ -399,6 +399,7 @@ export interface providerImportLogicMeta {
             latestImportRun: ProviderImportRunApi | null,
             importedDomainSenders: ImportedDomainSender[],
             importedDomainStatuses: Record<number, EmailDomainStatusApi> | null,
+            importedDomainStatusesLoading: boolean,
             hasVerifiedSender: boolean | null
         ) => ImportNextAction[]
         importSettings: (
@@ -779,15 +780,28 @@ export const providerImportLogic = kea<providerImportLogicType>([
                       ),
         ],
         importNextActions: [
-            (s) => [s.latestImportRun, s.importedDomainSenders, s.importedDomainStatuses, s.hasVerifiedSender],
+            (s) => [
+                s.latestImportRun,
+                s.importedDomainSenders,
+                s.importedDomainStatuses,
+                s.importedDomainStatusesLoading,
+                s.hasVerifiedSender,
+            ],
             (
                 latestImportRun: ProviderImportRunApi | null,
                 domainSenders: ImportedDomainSender[],
                 domainStatuses: Record<number, EmailDomainStatusApi> | null,
+                domainStatusesLoading: boolean,
                 hasVerifiedSender: boolean | null
             ): ImportNextAction[] =>
                 latestImportRun && !isActive(latestImportRun)
-                    ? importNextActions({ run: latestImportRun, domainSenders, domainStatuses, hasVerifiedSender })
+                    ? importNextActions({
+                          run: latestImportRun,
+                          domainSenders,
+                          domainStatuses,
+                          domainStatusesLoading,
+                          hasVerifiedSender,
+                      })
                     : [],
         ],
         importSettings: [

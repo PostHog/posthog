@@ -24,11 +24,13 @@ export function importNextActions({
     run,
     domainSenders,
     domainStatuses,
+    domainStatusesLoading,
     hasVerifiedSender,
 }: {
     run: ProviderImportRunApi
     domainSenders: ImportedDomainSender[]
     domainStatuses: Record<number, EmailDomainStatusApi> | null
+    domainStatusesLoading: boolean
     /** `null` while the project's senders are still loading. */
     hasVerifiedSender: boolean | null
 }): ImportNextAction[] {
@@ -42,7 +44,10 @@ export function importNextActions({
     const actions: ImportNextAction[] = []
     // Until the statuses load, a verified domain can't be told from one that still needs work. A domain whose status
     // read failed, such as one deleted since the import, gets no action.
-    if (domainSenders.length === 0 || domainStatuses !== null) {
+    const statusesPending =
+        domainSenders.some(({ integrationId }) => !domainStatuses?.[integrationId]) &&
+        (domainStatuses === null || domainStatusesLoading)
+    if (!statusesPending) {
         const unverifiedSenders = domainSenders.filter(
             ({ integrationId }) => domainStatuses?.[integrationId] && !domainStatuses[integrationId].verified
         )

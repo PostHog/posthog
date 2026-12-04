@@ -127,6 +127,7 @@ describe('providerImportLogic', () => {
         customerIOLogic.unmount()
         logic.unmount()
         jest.useRealTimers()
+        jest.restoreAllMocks()
     })
 
     it('holds the start until a setting with no default is chosen, then sends it with the defaults', async () => {
@@ -355,7 +356,6 @@ describe('providerImportLogic', () => {
 
         logic.actions.selectProvider('customerio')
         expect(banner.values.finishedImportRuns).toEqual([])
-        toastSuccess.mockRestore()
         banner.unmount()
     })
 
@@ -384,7 +384,6 @@ describe('providerImportLogic', () => {
         expect(toastSuccess).toHaveBeenCalledWith('Customer.io import finished.')
         logic.actions.closeImportModal()
         expect(banner.values.finishedImportRuns).toEqual([])
-        toastSuccess.mockRestore()
         banner.unmount()
     })
 
