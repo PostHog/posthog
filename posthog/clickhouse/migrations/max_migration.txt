@@ -1,1 +1,1 @@
-0402_series_values_preaggregated_events_read
+0403_sessions_exclude_mcp_ai_events
