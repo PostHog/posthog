@@ -906,6 +906,8 @@ def _access_controlled_posthog_table_types() -> Mapping[type, APIScopeObject]:
 READ_SCOPE_QUERY_STATUS_LABEL_PREFIX = "read-scope:"
 # On every status a worker that records read scopes completes, so a status without it predates them.
 READ_SCOPES_RECORDED_QUERY_STATUS_LABEL = "read-scopes-recorded"
+# Also on those statuses once `system.*` reads are recorded, so a result stored before then is judged from its query.
+SYSTEM_READS_RECORDED_QUERY_STATUS_LABEL = "system-reads-recorded"
 
 _read_posthog_table_scopes: ContextVar[set[str] | None] = ContextVar("read_posthog_table_scopes", default=None)
 
@@ -934,6 +936,58 @@ def record_posthog_table_read(table: Table) -> None:
     # A cached result is checked against these on read, because its cache key may not show the table.
     if scope := _access_controlled_posthog_table_types().get(type(table)):
         record_read_scopes([scope])
+    elif isinstance(table, PostgresTable | ScopedLazyTable) and table.access_scope is not None:
+        record_read_scopes(system_table_read_names(table))
+
+
+# A `system.*` table is recorded by its own name, not its resource. One resource gates both product and
+# system tables, and an object grant keeps some of a resource's system tables queryable but not others.
+SYSTEM_TABLE_READ_PREFIX = "system."
+
+
+def system_table_read_names(table: PostgresTable | ScopedLazyTable) -> list[str]:
+    """What a read of this scoped system table records: its name, or every table under its resource if unknown."""
+    tables = _scoped_system_tables()
+    names = [name for name, candidate in tables.items() if candidate is table] or [
+        name for name, candidate in tables.items() if candidate == table
+    ]
+    if names:
+        return [f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in names]
+    # Fails closed: a reader denied any table under the resource is denied the stored result.
+    return sorted(system_table_reads_under({cast(str, table.access_scope)}))
+
+
+def all_system_table_reads() -> set[str]:
+    """What reads of every scoped system table record, for a stored result whose reads are unknown."""
+    return {f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in _scoped_system_tables()}
+
+
+def system_table_reads(table_names: Collection[str]) -> set[str]:
+    """The scoped `system.<name>` tables among these qualified table names, as a read of each records."""
+    return {
+        name
+        for name in table_names
+        if name.startswith(SYSTEM_TABLE_READ_PREFIX)
+        and name.removeprefix(SYSTEM_TABLE_READ_PREFIX) in _scoped_system_tables()
+    }
+
+
+def copyable_system_table_reads() -> frozenset[str]:
+    """The system tables a materialized copy can hold: a build reads only the allowlisted ones."""
+    from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES  # noqa: PLC0415
+
+    return frozenset(
+        system_table_reads({f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in DATA_MODELING_ALLOWED_SYSTEM_TABLES})
+    )
+
+
+def system_table_reads_under(scopes: Collection[str]) -> set[str]:
+    """What reads of every scoped system table under these resources record."""
+    return {
+        f"{SYSTEM_TABLE_READ_PREFIX}{name}"
+        for name, table in _scoped_system_tables().items()
+        if table.access_scope in scopes
+    }
 
 
 def record_read_scopes(scopes: Collection[str]) -> None:
@@ -968,7 +1022,8 @@ def materialized_view_read_scopes(
     )
 
     gated_tables = access_controlled_posthog_tables()
-    gated = frozenset(gated_tables.values()) | frozenset(PRODUCT_RESOURCE_TABLES)
+    copyable_system_reads = copyable_system_table_reads()
+    gated = frozenset(gated_tables.values()) | frozenset(PRODUCT_RESOURCE_TABLES) | copyable_system_reads
     # A backing table read under its own name carries the view's id but not its definition.
     definition = table.saved_query_sql or _saved_query_definition(table.saved_query_id, team.pk)
     if definition is None:
@@ -985,7 +1040,11 @@ def materialized_view_read_scopes(
     # The root product tables carry no access scope, so name them too: a join can reach them as well.
     product_tables = frozenset(name for names in PRODUCT_RESOURCE_TABLES.values() for name in names)
     if _reads_tables_the_walk_cannot_name(
-        definitions, catalog.read_names, frozenset(gated_tables) | product_tables, team.pk
+        # A warehouse join can reach a system table no definition names.
+        definitions,
+        catalog.read_names,
+        frozenset(gated_tables) | product_tables | copyable_system_reads,
+        team.pk,
     ):
         return gated
     if _definition_changed_since_materialized(table.saved_query_id, catalog.read_names, team.pk):
@@ -994,7 +1053,12 @@ def materialized_view_read_scopes(
     read_products = {
         resource for resource, names in PRODUCT_RESOURCE_TABLES.items() if not catalog.read_names.isdisjoint(names)
     }
-    return frozenset((scopes & gated) | read_products)
+    # A lazy field or a table's row rules can read system tables the definition never names, such as the tickets
+    # behind `system.accounts`, so every copyable table under a resource the walk found counts as read.
+    system_reads = (
+        system_table_reads(catalog.system_read_names) | system_table_reads_under(scopes)
+    ) & copyable_system_reads
+    return frozenset((scopes & gated) | read_products | system_reads)
 
 
 def _saved_query_definition(saved_query_id: str, team_id: int) -> str | None:
@@ -1085,18 +1149,20 @@ def _reads_tables_the_walk_cannot_name(
     )
 
 
-def _definition_changed_since_materialized(saved_query_id: str, view_names: Collection[str], team_id: int) -> bool:
-    """True when the view or a view its definition names was edited, created or deleted after its copy's build began."""
-    from django.db.models import Max  # noqa: PLC0415
-    from django.db.models.functions import Greatest  # noqa: PLC0415
+def _clickhouse_copy_built_at(
+    saved_query_id: str, team_id: int, last_run_at: Optional[datetime], *, finished_before: Optional[datetime] = None
+) -> Optional[datetime]:
+    """When the build of a view's ClickHouse copy began, or None when it has none.
 
+    With `finished_before`, the build whose copy was current then, as a downstream build begun at that time read it.
+    """
     from products.data_modeling.backend.facade.models import (  # noqa: PLC0415
         DataModelingJob,
         DataModelingJobEngine,
         DataModelingJobStatus,
-        DataWarehouseSavedQuery,
     )
 
+    finished_filter = {"last_run_at__lt": finished_before} if finished_before is not None else {}
     built_at = (
         DataModelingJob.objects.filter(
             team_id=team_id,
@@ -1104,11 +1170,27 @@ def _definition_changed_since_materialized(saved_query_id: str, view_names: Coll
             status=DataModelingJobStatus.COMPLETED,
             # Other engines build their own copy and leave the ClickHouse one as it was.
             engine=DataModelingJobEngine.CLICKHOUSE,
+            **finished_filter,
         )
         .order_by("-last_run_at")
         .values_list("created_at", flat=True)
         .first()
     )
+    if built_at is None and not DataModelingJob.objects.filter(team_id=team_id, saved_query_id=saved_query_id).exists():
+        # Views built before jobs were recorded only have the view's own timestamp. Once jobs exist,
+        # `last_run_at` may come from another engine's run, which left this copy as it was.
+        return last_run_at
+    return built_at
+
+
+def _definition_changed_since_materialized(saved_query_id: str, view_names: Collection[str], team_id: int) -> bool:
+    """True when the view or a view its definition names was edited, created or deleted after its copy's build began."""
+    from django.db.models import Max  # noqa: PLC0415
+    from django.db.models.functions import Greatest  # noqa: PLC0415
+
+    from products.data_modeling.backend.facade.api import materialized_upstreams  # noqa: PLC0415
+    from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
+
     root = (
         DataWarehouseSavedQuery.objects.filter(team_id=team_id, id=saved_query_id)
         .values_list("query_updated_at", "last_run_at")
@@ -1117,10 +1199,7 @@ def _definition_changed_since_materialized(saved_query_id: str, view_names: Coll
     if root is None:
         return True
     query_updated_at, last_run_at = root
-    if built_at is None and not DataModelingJob.objects.filter(team_id=team_id, saved_query_id=saved_query_id).exists():
-        # Views built before jobs were recorded only have the view's own timestamp. Once jobs exist,
-        # `last_run_at` may come from another engine's run, which left this copy as it was.
-        built_at = last_run_at
+    built_at = _clickhouse_copy_built_at(saved_query_id, team_id, last_run_at)
     if built_at is None:
         return True
     if query_updated_at is not None and query_updated_at > built_at:
@@ -1128,6 +1207,18 @@ def _definition_changed_since_materialized(saved_query_id: str, view_names: Coll
     names = {name.removeprefix("models.") for name in view_names} | set(view_names)
     if not names:
         return False
+    # A materialized upstream is read through its own copy, which holds what its definition read at its build. The
+    # copy this build read is the one current when it began: a later refresh of the upstream doesn't change it.
+    for upstream in materialized_upstreams(team_id, names, exclude_saved_query_id=saved_query_id):
+        upstream_built_at = _clickhouse_copy_built_at(
+            upstream.saved_query_id, team_id, upstream.last_run_at, finished_before=built_at
+        )
+        if (
+            upstream_built_at is not None
+            and upstream.query_updated_at is not None
+            and upstream.query_updated_at > upstream_built_at
+        ):
+            return True
     # Deleted rows count too: a view removed after the build no longer shows what the copy read through it.
     # Soft deletion moves the name to `deleted_name`.
     latest_upstream_change = (
@@ -1173,6 +1264,10 @@ def denied_posthog_table_scopes(
     """The resources gating product tables that this principal may not read, decided as create_for decides."""
     # The `posthog.*` tables need no entitlement, so the organization's entitlements are not read.
     warmed, denied = _compute_system_table_access_decision(team, user, user_access_control, unentitled=())
+    return _denied_product_scopes(team, warmed, denied)
+
+
+def _denied_product_scopes(team: Team, warmed: Optional[UserAccessControl], denied: set[str]) -> set[str]:
     scopes: set[str] = {scope for name, scope in access_controlled_posthog_tables().items() if name in denied}
     # The root product tables carry no access scope, so the decision above never names their products.
     # Same rule as _apply_product_table_access: a principal without a UserAccessControl keeps them.
@@ -1180,6 +1275,24 @@ def denied_posthog_table_scopes(
         scopes |= set(PRODUCT_RESOURCE_TABLES) - readable_product_resources(
             user_id=getattr(warmed.user, "pk", None), team_id=team.id, user_access_control=warmed
         )
+    return scopes
+
+
+def denied_read_scopes(
+    team: Team,
+    user: Optional[User | SyntheticUser | SharedLinkUser],
+    user_access_control: Optional[UserAccessControl] = None,
+) -> set[str]:
+    """`denied_posthog_table_scopes`, plus `system.<name>` for each scoped system table whose stored rows this
+    principal may not see.
+
+    For checking a stored result against what it was read from. An object grant keeps a system table for a live
+    query because the guard narrows its rows to the grant, but a stored result holds every row its submitter could
+    read, so here the table needs resource-level access. Entitlement-gated tables are denied once it lapses.
+    """
+    warmed, denied = _compute_system_table_access_decision(team, user, user_access_control, for_stored_rows=True)
+    scopes = _denied_product_scopes(team, warmed, denied)
+    scopes |= {f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in denied & set(_scoped_system_tables())}
     return scopes
 
 
@@ -1192,6 +1305,9 @@ def denied_table_name(scopes: Collection[str]) -> str:
     for resource, table_names in sorted(PRODUCT_RESOURCE_TABLES.items()):
         if resource in scopes:
             return table_names[0]
+    system_names = sorted(scope for scope in scopes if scope.startswith(SYSTEM_TABLE_READ_PREFIX))
+    if system_names:
+        return system_names[0]
     return min(scopes)
 
 
@@ -1245,12 +1361,17 @@ def _compute_system_table_access_decision(
     user_access_control: Optional[UserAccessControl] = None,
     allowed_system_tables: Collection[str] | None = None,
     unentitled: Collection[str] | None = None,
+    *,
+    for_stored_rows: bool = False,
 ) -> tuple[Optional[UserAccessControl], set[str]]:
     """Decide which scoped system tables to hide, doing the access-control I/O here so the build phase
     can apply the result without querying. Returns the warmed UserAccessControl (preloaded, so later
     reads are query-free) and the system-node table names to remove.
 
-    Pass user_access_control when it's already preloaded to reuse the instance and avoid an extra query."""
+    Pass user_access_control when it's already preloaded to reuse the instance and avoid an extra query.
+
+    `for_stored_rows` decides for rows stored from someone else's read, which no guard narrowed to this user's
+    object grants or blocked objects: a table needs resource-level access and no blocked objects under it."""
     # Lazy imports keep the Django ORM off this module's import path.
     from posthog.models.organization import OrganizationMembership  # noqa: PLC0415
     from posthog.shared_link_user import SharedLinkUser  # noqa: PLC0415
@@ -1317,13 +1438,22 @@ def _compute_system_table_access_decision(
     ]
 
     denied: set[str] = unentitled | credential_denied
+    team_id = team.id
     for name, access_scope, narrowable_to_grants in gated_tables:
         access = user_access_control.access_level_for_resource(access_scope)
         if access and access.access_level != NO_ACCESS_LEVEL:
+            scoped_table = scoped_tables.get(name)
+            if (
+                for_stored_rows
+                and narrowable_to_grants
+                and isinstance(scoped_table, PostgresTable)
+                and scoped_table.blocked_object_ids(user_access_control, team_id)
+            ):
+                denied.add(name)
             continue  # User has access, keep it
         # Keep the table only when the guard can actually narrow its rows to the grant, so a table
         # whose ids don't key those grants (resource_level_access_only) still fails closed.
-        if access_scope in allowlisted_scopes and narrowable_to_grants:
+        if access_scope in allowlisted_scopes and narrowable_to_grants and not for_stored_rows:
             continue
         denied.add(name)
 
@@ -1534,6 +1664,8 @@ class Database(BaseModel):
         self._denied_tables = set()
         self._denied_warehouse_table_ids = set()
         self._denied_saved_query_ids = set()
+        self._userless = False
+        self._stored_rows_denied_tables: Optional[set[str]] = None
         self._models_aliases = {}
         self._models_alias_nodes = {}
         self._connection_id = None
@@ -1594,6 +1726,24 @@ class Database(BaseModel):
             resource for resource, names in PRODUCT_RESOURCE_TABLES.items() if not self._denied_tables.isdisjoint(names)
         }
         return scopes
+
+    def denied_system_table_reads(self) -> set[str]:
+        """`system.<name>` for each scoped system table whose rows a copy of it may not show this database's principal.
+
+        Same rule as `denied_read_scopes`: a materialized copy's rows were not narrowed to this principal's grants.
+        """
+        # A userless run reads a copy as it reads product tables, and what it stores is gated on these reads later.
+        if self._userless:
+            return set()
+        names = {name.removeprefix(SYSTEM_TABLE_READ_PREFIX) for name in self._denied_tables}
+        access_control = self.user_access_control
+        if access_control is not None and access_control.team is not None:
+            if self._stored_rows_denied_tables is None:
+                self._stored_rows_denied_tables = _compute_system_table_access_decision(
+                    access_control.team, access_control.user, access_control, for_stored_rows=True
+                )[1]
+            names |= self._stored_rows_denied_tables
+        return {f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in names & set(_scoped_system_tables())}
 
     def is_table_access_denied(self, table_name: str | list[str]) -> bool:
         """True if access control denied this table when the HogQL database was built.
@@ -3298,6 +3448,7 @@ class Database(BaseModel):
 
         with timings.measure("filter_system_tables_for_user", emit_span=True):
             database._apply_system_table_access(sources.user_access_control, sources.denied_system_table_names)
+            database._userless = sources.user is None
             if not sources.is_billing_usage_records_enabled:
                 posthog_node = database.tables.children.get("posthog")
                 if posthog_node is not None:

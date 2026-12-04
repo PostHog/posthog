@@ -17,8 +17,14 @@ from django.utils import timezone
 
 import structlog
 
-from posthog.hogql.database.database import access_controlled_posthog_tables
+from posthog.hogql.database.database import (
+    SYSTEM_TABLE_READ_PREFIX,
+    access_controlled_posthog_tables,
+    all_system_table_reads,
+    system_table_denials,
+)
 
+from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.notebooks.backend.models import KernelRuntime, Notebook, NotebookNodeRun
@@ -106,6 +112,12 @@ def touch_run_progress(team_id: int, notebook_short_id: str, run_id: str) -> Non
         logger.warning("notebook_run_progress_touch_invalid_run_id", run_id=run_id, team_id=team_id)
 
 
+# Starts the read scopes of a kernel that records `system.*` reads, so an older kernel is held to every system table.
+KERNEL_SYSTEM_READS_MARKER = "system-reads-recorded"
+# On a run envelope whose read scopes include `system.*` reads; an older one is judged without trusting them.
+SYSTEM_READS_RECORDED_ENVELOPE_KEY = "system_reads_recorded"
+
+
 def record_kernel_read_scopes(team_id: int, run_id: str, read_scopes: set[str]) -> None:
     """Add what the data plane served `run_id` to its kernel's read scopes, before the rows leave.
 
@@ -150,19 +162,45 @@ def running_kernel_read_scopes(notebook: Notebook, user: User | None) -> list[st
     return kernel_read_scopes(notebook.team_id, runtime.id) if runtime else []
 
 
+def system_table_reads_open_to(team_id: int, user_id: int | None) -> set[str]:
+    """The `system.*` reads a run as this user could have made.
+
+    A kernel queries as its user, so a table that user can't query live never fed its rows. A run with no user
+    names none, as before system reads were recorded: every table would include ones that no member can read,
+    denying every member the output.
+    """
+    if user_id is None:
+        return set()
+    reads = all_system_table_reads()
+    user = User.objects.filter(id=user_id).first()
+    team = Team.objects.filter(id=team_id).first()
+    if user is None or team is None:
+        # A user deleted since the run can no longer show what they could read, so the run is held to every table.
+        return reads
+    # Bare names are the `system.*` tables; qualified ones are product tables.
+    denied = {f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in system_table_denials(team, user) if "." not in name}
+    return reads - denied
+
+
 def kernel_read_scopes(team_id: int, kernel_runtime_id: UUID | None) -> list[str]:
-    gated: list[str] = sorted(set(access_controlled_posthog_tables().values()))
+    gated = set(access_controlled_posthog_tables().values())
     if kernel_runtime_id is None:
         # Only dispatch names the kernel, so a callback for a run without one has unknown provenance.
-        return gated
+        return sorted(gated)
     rows = list(
         # nosemgrep: idor-lookup-without-user-and-team (internal data-plane path; a user filter would skip a kernel another user owns and lift its gate)
-        KernelRuntime.objects.filter(id=kernel_runtime_id, team_id=team_id).values_list("read_scopes", flat=True)[:1]
+        KernelRuntime.objects.filter(id=kernel_runtime_id, team_id=team_id).values_list("read_scopes", "user_id")[:1]
     )
-    if not rows or rows[0] is None:
-        # A kernel row that is gone, or that started before reads were recorded, may have held any gated rows.
-        return gated
-    return sorted(rows[0])
+    if not rows:
+        # A kernel row that is gone may have held any gated rows.
+        return sorted(gated)
+    recorded, user_id = rows[0]
+    if recorded is None:
+        # A kernel that started before reads were recorded may have held any rows its user could read.
+        return sorted(gated | system_table_reads_open_to(team_id, user_id))
+    if KERNEL_SYSTEM_READS_MARKER not in recorded:
+        return sorted(set(recorded) | system_table_reads_open_to(team_id, user_id))
+    return sorted(set(recorded) - {KERNEL_SYSTEM_READS_MARKER})
 
 
 def seconds_until_kernel_run_is_stale(run: NotebookNodeRun) -> float | None:
