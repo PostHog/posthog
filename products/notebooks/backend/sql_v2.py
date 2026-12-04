@@ -15,6 +15,7 @@ import hmac
 import time
 import uuid
 import hashlib
+from collections.abc import Callable
 from typing import Literal
 
 from django.conf import settings
@@ -412,6 +413,7 @@ def dispatch_sql_v2_run(
     output_name: str = "",
     inputs: list[dict] | None = None,
     variables: dict | None = None,
+    authorize: Callable[[KernelRuntime], None] | None = None,
 ) -> None:
     """Dispatch a run to the in-sandbox kernel-server with a single authed HTTP POST.
 
@@ -424,6 +426,8 @@ def dispatch_sql_v2_run(
     """
     runtime = ensure_sql_v2_server(notebook, user)
     assert runtime.server_url  # ensure_sql_v2_server always returns a runtime with a live server_url
+    if authorize is not None:
+        authorize(runtime)
     # Record which kernel took the run: the sandbox can't name it (its secret is a one-way
     # derivation of the runtime id, not the id), and letting it name one would let a sandbox
     # write over another kernel's state. So the backend decides here and the callback follows.

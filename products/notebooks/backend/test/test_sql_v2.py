@@ -10,6 +10,7 @@ import threading
 import urllib.error
 import email.message
 import urllib.request
+from dataclasses import replace
 from datetime import timedelta
 from http.server import ThreadingHTTPServer
 from types import SimpleNamespace
@@ -2109,6 +2110,34 @@ class TestSQLV2Activities(APIBaseTest):
         # Without it the kernel sends no heartbeat, and the watchdog fails any cell that runs past its budget.
         self.assertIn("/api/notebooks/sandbox/heartbeat/", payload["heartbeat_url"])
         self.assertEqual(self._reload(run).status, NotebookNodeRun.Status.RUNNING)
+
+    @parameterized.expand([("user_denied", "none", []), ("credential_denied", None, ["tracing"])])
+    @patch("products.notebooks.backend.sql_v2._server_version")
+    @patch("products.notebooks.backend.sql_v2.requests.post")
+    def test_dispatch_activity_withholds_code_from_a_kernel_holding_unreadable_data(
+        self, _name, access_level, credential_denied, mock_post, mock_version
+    ):
+        mock_version.return_value = kernel_package_bytes_and_hash()[1]
+        if access_level:
+            _set_tracing_access(self, access_level)
+        run = self._create_run()
+        run.credential_denied_scopes = credential_denied
+        run.save(update_fields=["credential_denied_scopes"])
+        KernelRuntime.objects.create(
+            team=self.team,
+            notebook=self.notebook,
+            notebook_short_id=self.notebook.short_id,
+            user=self.user,
+            status=KernelRuntime.Status.RUNNING,
+            backend=KernelRuntime.Backend.DOCKER,
+            sandbox_id="sbx-1",
+            server_url="http://localhost:12345",
+            server_connect_token="connect-tok",
+            read_scopes=["tracing"],
+        )
+        dispatch_sql_v2_run_activity(replace(self._run_input(run), node_type="python"))
+        mock_post.assert_not_called()
+        self.assertEqual(self._reload(run).status, NotebookNodeRun.Status.FAILED)
 
     def test_mark_failed_activity(self):
         run = self._create_run()
