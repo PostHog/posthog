@@ -377,8 +377,8 @@ class ObligationBuilder:
                 self.obligations.add(unit, "selected", [f"{self.config.units_subset_from} names {unit}"])
 
     def _cascade_selects_nothing(self) -> None:
-        """Turns every `unit_cascade` into `uncertain` when a trusted selector selects no test for a suite the cascade
-        reaches.
+        """Turns every `unit_cascade` into `uncertain` when a trusted selector selects no test in the `subset_needs`
+        variants of a suite the cascade reaches.
 
         A stage that defers `unit_cascade` lets the selector's subset stand in for the cascade. An empty subset says
         nothing about the cascade: the selector can answer `ok` without having followed any import, for example when
@@ -388,9 +388,11 @@ class ObligationBuilder:
             if "unit_cascade" not in self.obligations.kinds(suite.id):
                 continue
             selector = self._selector(suite.subset_from)
-            if selector is None or not selector.trusted() or selector.files(suite.variants):
+            if selector is None or not selector.trusted() or selector.files(suite.subset_needs):
                 continue
-            reason = f"{suite.subset_from} selects no {suite.id} test for a unit cascade"
+            reason = (
+                f"{suite.subset_from} selects no {suite.id} test in {', '.join(suite.subset_needs)} for a unit cascade"
+            )
             for target in self.obligations.targets:
                 self.obligations.convert(target, ("unit_cascade",), "uncertain", (reason,))
 

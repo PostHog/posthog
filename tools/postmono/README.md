@@ -55,6 +55,7 @@ The caller then runs everything.
 3. **Trust.** A selector that failed, or whose file is missing, turns `selected` and every kind its subset narrows into `uncertain`.
    A selector blind to cascades turns the three cascade kinds into `uncertain`.
    A trusted selector that selects no test for a suite with a `unit_cascade` turns every `unit_cascade` into `uncertain`, since an empty subset cannot stand in for the cascade.
+   A suite's `subset_needs` lists the variants that count here: a subset with no test in any of them is empty. It defaults to every variant, and each name must be a variant of the suite.
    A full-run request turns `outside_selector` and `test_cascade` into `selector_full`, and adds `selector_full` beside every `unit_cascade`.
    `selected` stays, so only a stage row can drop the subset.
 4. **Stage.** The stage's rows remove kinds per group (`units` or a suite id) and send them to a `later` stage.

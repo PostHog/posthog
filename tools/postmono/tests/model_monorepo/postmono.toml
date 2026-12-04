@@ -27,6 +27,8 @@ variants = ["fast", "slow"]
 subset_from = "chooser"
 empty_ok = ["shared/scripts/**"]
 empty_ok_beside = ["**/*.md"]
+# The slow variant only repeats fast tests under load, so a subset with only slow tests says nothing about a cascade.
+subset_needs = ["fast"]
 
 [shared]
 paths = ["shared/**", "templates/**"]

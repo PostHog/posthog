@@ -204,6 +204,8 @@ def deferred_parts(target: dict[str, Any]) -> list[tuple[str, str | None]]:
             "cannot defer",
         ),
         ('subset_from = "chooser"\nempty_ok', 'subset_from = "picker"\nempty_ok', "no selector evidence"),
+        ('subset_needs = ["fast"]', 'subset_needs = ["fast", "medium"]', "names medium, which is no variant"),
+        ('subset_needs = ["fast"]', "subset_needs = []", "subset_needs names no variant"),
         (
             'name = "gate"\n',
             'name = "gate"\n\n[[stages.after_full_pass]]\ngroups = ["core"]\nkinds = ["selector_full"]\nlater = "review"\n',
@@ -266,6 +268,8 @@ def deferred_parts(target: dict[str, Any]) -> list[tuple[str, str | None]]:
         "later-defers-again",
         "everything-defers",
         "unknown-selector",
+        "subset-needs-undeclared-variant",
+        "subset-needs-empty",
         "later-defers-again-after-full-pass",
         "later-defers-again-unless-shared",
         "later-defers-again-unless-triggered",

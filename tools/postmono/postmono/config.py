@@ -30,7 +30,7 @@ FULL_PASS_FACT = "full_pass"
 TOP_LEVEL_KEYS = ("admit", "units", "suites", "shared", "run_all", "inputs", "evidence", "stages")
 ADMIT_KEYS = ("paths", "start_only", "runtime", "joins", "joins_always", "joins_with_shared")
 UNITS_KEYS = ("glob", "tests", "models", "data", "tests_beside", "subset_from")
-SUITE_KEYS = ("variants", "subset_from", "empty_ok", "empty_ok_beside")
+SUITE_KEYS = ("variants", "subset_from", "empty_ok", "empty_ok_beside", "subset_needs")
 PATHS_KEYS = ("paths",)
 INPUT_KEYS = ("path", "units")
 EVIDENCE_KEYS = ("kind", "file", "triggers")
@@ -122,6 +122,8 @@ class Suite:
     subset_from: str | None
     empty_ok: GlobSet
     empty_ok_beside: GlobSet
+    # A subset with no test in any of these variants counts as empty.
+    subset_needs: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -313,12 +315,19 @@ class ConfigReader:
         variants = self._strings(table, "variants", where)
         if not variants:
             raise ConfigError(f"{where} has no variants")
+        subset_needs = self._strings(table, "subset_needs", where) if "subset_needs" in table else variants
+        if not subset_needs:
+            raise ConfigError(f"{where} subset_needs names no variant")
+        undeclared = sorted(set(subset_needs) - set(variants))
+        if undeclared:
+            raise ConfigError(f"{where} subset_needs names {', '.join(undeclared)}, which is no variant of the suite")
         return Suite(
             id=suite_id,
             variants=tuple(variants),
             subset_from=self._optional_name(table, "subset_from", where),
             empty_ok=GlobSet(self._globs(table, "empty_ok", where)),
             empty_ok_beside=GlobSet(self._globs(table, "empty_ok_beside", where)),
+            subset_needs=tuple(subset_needs),
         )
 
     def _input(self, table: dict[str, Any]) -> InputRule:

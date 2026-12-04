@@ -107,6 +107,22 @@
             }
         }
     },
+    "alpha_code_chooser_slow_only_review": {
+        "stage": "review",
+        "diff": ["M\tapps/alpha/api.py"],
+        "evidence": {
+            "chooser.json": {
+                "format": 1,
+                "status": "ok",
+                "full_run": [],
+                "units": [],
+                "sees_cascades": true,
+                "subset": {
+                    "slow": ["shared/test_core.py"]
+                }
+            }
+        }
+    },
     "alpha_code_review": {
         "stage": "review",
         "diff": ["M\tapps/alpha/api.py"]
