@@ -13970,7 +13970,7 @@
         "feature_flag": "platform-alerts-source-warehouse"
     },
     "platform-alerts-list": {
-        "description": "List the project's platform alerts. Use it to see which data warehouse sync failure alerts already exist before you create one, or to find an alert's ID. Filter with source_kind=warehouse_source for alerts on data warehouse sources and their tables, or source_kind=warehouse_destination for alerts on warehouse destinations. Each alert shows its name, enabled flag, source_config (which sources it watches), grouping, state (firing or not), and destination_types (where it notifies). An alert with an empty destination_types notifies nobody: add a destination with warehouse-alerts-destinations-create. Results are paginated with limit and offset.",
+        "description": "List the project's platform alerts. Use it to see which data warehouse sync failure alerts already exist before you create one, or to find an alert's ID. Filter with source_kind=warehouse_source for alerts on data warehouse sources and their tables, or source_kind=warehouse_destination for alerts on warehouse destinations. Add status=firing to list only the alerts that are firing now, or status=errored for the ones whose checks fail. Each alert shows its name, enabled flag, source_config (which sources it watches), grouping, state (firing or not), and destination_types (where it notifies). An alert with an empty destination_types notifies nobody: add a destination with warehouse-alerts-destinations-create. Results are paginated with limit and offset.",
         "category": "Alerts platform",
         "feature": "alerts_platform",
         "summary": "List sync failure alerts",
