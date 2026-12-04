@@ -115,8 +115,6 @@ export const TODAY_PEOPLE_ROWS = {
         paths: () => [urls.persons(), '/person'],
         enabled: always,
     },
-    // With customer-analytics-csp this is the Customer analytics accounts page. Without it, `peopleSidebarRows`
-    // points it at the account group type.
     accounts: {
         label: 'Accounts',
         icon: <IconBuilding />,
