@@ -15,11 +15,15 @@ from products.warehouse_sources.sources.coinmarketcap.coinmarketcap import (
     validate_credentials,
 )
 from products.warehouse_sources.sources.coinmarketcap.settings import (
+    CATEGORY_PAGE_SIZE,
     CMC_AI_BATCH_SIZE,
     CMC_AI_PAGE_SIZE,
+    FEAR_AND_GREED_PAGE_SIZE,
     HISTORICAL_BACKFILL_DAYS,
     HISTORICAL_BATCH_SIZE,
+    HISTORICAL_COIN_LIMIT,
     HISTORICAL_EXCHANGE_LIMIT,
+    MARKET_PAIRS_PER_COIN_LIMIT,
     PAGE_SIZE,
 )
 from products.warehouse_sources.sources.coinmarketcap.source import CoinMarketCapSource
@@ -56,6 +60,8 @@ class TestCoinMarketCapSourceResumeBehavior:
             ("liquidations_by_exchange_latest", "exchanges", PAGE_SIZE),
             # A 5000-row `limit` here would be rejected, and a 250-row page would read as the last one.
             ("cmc_ai_latest", "insights", CMC_AI_PAGE_SIZE),
+            # The history rejects any `limit` above 500.
+            ("fear_and_greed_historical", None, FEAR_AND_GREED_PAGE_SIZE),
         ],
     )
     def test_fresh_run_saves_start_after_each_non_terminal_page(
@@ -375,3 +381,132 @@ class TestBatchEndpointErrors:
 
         assert isinstance(result.raised, Exception)
         assert any(key in str(result.raised) for key in CoinMarketCapSource().get_non_retryable_errors())
+
+
+class TestFearAndGreedHistorical:
+    @pytest.mark.parametrize(
+        "timestamp",
+        [
+            # What the live API sends.
+            "1767225600",
+            # What the docs promise. Both must land on the same primary key.
+            "2026-01-01T00:00:00.000Z",
+        ],
+    )
+    def test_reads_the_timestamp_into_a_datetime(self, timestamp: str) -> None:
+        result = _driver().run(
+            "fear_and_greed_historical",
+            [_response({"data": [{"timestamp": timestamp, "value": 10, "value_classification": "Extreme fear"}]})],
+        )
+
+        assert result.paths == ["/v3/fear-and-greed/historical"]
+        assert [row["timestamp"] for row in result.rows] == [datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)]
+        assert result.raised is None
+
+
+class TestGetFanOutRows:
+    @staticmethod
+    def _pairs(parent: dict[str, Any], market_ids: range) -> dict[str, Any]:
+        return {"data": {**parent, "market_pairs": [{"market_id": market_id} for market_id in market_ids]}}
+
+    def test_exchange_pairs_page_each_exchange_and_stamp_its_identity(self) -> None:
+        exchange = {"id": 270, "name": "Binance", "slug": "binance"}
+        result = _driver().run(
+            "exchange_market_pairs_latest",
+            [
+                _response({"data": [{"id": 270}, {"id": 16}]}),
+                _response(self._pairs({"id": 16, "name": "Poloniex", "slug": "poloniex"}, range(1, 3))),
+                _response(self._pairs(exchange, range(PAGE_SIZE))),
+                _response(self._pairs(exchange, range(PAGE_SIZE, PAGE_SIZE + 1))),
+            ],
+        )
+
+        universe_call, *pair_calls = result.requests
+        assert universe_call.path == "/v1/exchange/listings/latest"
+        assert universe_call.param("limit") == str(HISTORICAL_EXCHANGE_LIMIT)
+        assert [(call.param("id"), call.param("start")) for call in pair_calls] == [
+            ("16", "1"),
+            ("270", "1"),
+            ("270", str(1 + PAGE_SIZE)),
+        ]
+        assert result.rows[0] == {
+            "market_id": 1,
+            "exchange_id": 16,
+            "exchange_name": "Poloniex",
+            "exchange_slug": "poloniex",
+        }
+        assert len(result.rows) == 2 + PAGE_SIZE + 1
+        assert result.saved_states == [
+            CoinMarketCapResumeConfig(last_parent_id="16"),
+            CoinMarketCapResumeConfig(last_parent_id="16", parent_id="270", start=1 + PAGE_SIZE),
+            CoinMarketCapResumeConfig(last_parent_id="270"),
+        ]
+        assert result.raised is None
+
+    def test_resume_skips_done_parents_and_continues_the_open_one(self) -> None:
+        exchange = {"id": 270, "name": "Binance", "slug": "binance"}
+        result = _driver().run(
+            "exchange_market_pairs_latest",
+            [
+                _response({"data": [{"id": 16}, {"id": 270}, {"id": 311}]}),
+                _response(self._pairs(exchange, range(1))),
+                _response(self._pairs({"id": 311}, range(0))),
+            ],
+            resume_state=CoinMarketCapResumeConfig(last_parent_id="16", parent_id="270", start=1 + PAGE_SIZE),
+        )
+
+        pair_calls = result.requests[1:]
+        assert [(call.param("id"), call.param("start")) for call in pair_calls] == [
+            ("270", str(1 + PAGE_SIZE)),
+            ("311", "1"),
+        ]
+        assert result.raised is None
+
+    def test_coin_pairs_read_one_page_per_coin(self) -> None:
+        # Market pairs bill per pair returned, so a full page must not lead to a second one.
+        bitcoin = {"id": 1, "name": "Bitcoin", "symbol": "BTC"}
+        result = _driver().run(
+            "cryptocurrency_market_pairs_latest",
+            [
+                _response({"data": [{"id": 1}]}),
+                _response(self._pairs(bitcoin, range(MARKET_PAIRS_PER_COIN_LIMIT))),
+            ],
+        )
+
+        universe_call, pair_call = result.requests
+        assert universe_call.path == "/v1/cryptocurrency/listings/latest"
+        assert universe_call.param("limit") == str(HISTORICAL_COIN_LIMIT)
+        assert pair_call.path == "/v2/cryptocurrency/market-pairs/latest"
+        assert pair_call.param("limit") == str(MARKET_PAIRS_PER_COIN_LIMIT)
+        assert len(result.rows) == MARKET_PAIRS_PER_COIN_LIMIT
+        assert result.rows[0] == {"market_id": 0, "crypto_id": 1, "crypto_name": "Bitcoin", "crypto_symbol": "BTC"}
+        assert result.raised is None
+
+    def test_category_coins_walk_every_category_by_its_string_id(self) -> None:
+        result = _driver().run(
+            "category_coins",
+            [
+                _response({"data": [{"id": "6051a82566fc1b42617d6dc6"}, {"id": "605e2ce9d41eae1066535f7c"}]}),
+                _response({"data": {"id": "6051a82566fc1b42617d6dc6", "name": "Memes", "coins": []}}),
+                _response(
+                    {
+                        "data": {
+                            "id": "605e2ce9d41eae1066535f7c",
+                            "name": "a16z Portfolio",
+                            "market_cap": 1.0,
+                            "coins": [{"id": 1, "name": "Bitcoin"}],
+                        }
+                    }
+                ),
+            ],
+        )
+
+        categories_call, *coin_calls = result.requests
+        assert categories_call.path == "/v1/cryptocurrency/categories"
+        # This endpoint rejects a `limit` above 1000.
+        assert [call.param("limit") for call in coin_calls] == [str(CATEGORY_PAGE_SIZE)] * 2
+        # The category's own `id`, `name` and statistics must not overwrite the coin's columns.
+        assert result.rows == [
+            {"id": 1, "name": "Bitcoin", "category_id": "605e2ce9d41eae1066535f7c", "category_name": "a16z Portfolio"}
+        ]
+        assert result.raised is None

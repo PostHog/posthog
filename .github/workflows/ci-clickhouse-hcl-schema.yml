@@ -42,14 +42,14 @@ jobs:
         continue-on-error: true
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: posthog/clickhouse/hcl
                   sparse-checkout-cone-mode: false
 
             - name: Log in to ghcr.io
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: docker/login-action@v4.1.0
+              uses: docker/login-action@v4.8.0
               with:
                   registry: ghcr.io
                   username: ${{ github.actor }}
@@ -95,7 +95,7 @@ jobs:
               # in both cases the gate reports skipped (with a summary), not red.
               if: env.HAS_GATE_CREDS == 'true'
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/create-github-app-token@v3.1.1
+              uses: actions/create-github-app-token@v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_HCL_COMPOSE_GATE_APP_ID }}
                   private-key: ${{ secrets.GH_APP_HCL_COMPOSE_GATE_PRIVATE_KEY }}

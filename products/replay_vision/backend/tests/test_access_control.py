@@ -12,7 +12,6 @@ from parameterized import parameterized
 from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership, PersonalAPIKey, User
 from posthog.models.utils import generate_random_token_personal, hash_key_value
-from posthog.session_recordings.models.session_recording import SessionRecording
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.exports.backend.models.exported_asset import ExportedAsset
@@ -28,9 +27,11 @@ from products.replay_vision.backend.models.replay_scanner_sweep_state import Rep
 from products.replay_vision.backend.tests.helpers import (
     _VisionAPITestCase,
     create_experiment,
+    mark_edited_and_swept,
     snapshot_for,
     update_experiment,
 )
+from products.session_replay.backend.models.session_recording import SessionRecording
 
 
 class _AccessControlTestCase(_VisionAPITestCase):
@@ -319,12 +320,9 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         scanner = self._create_scanner(name="targeted", experiment_targeting=targeting)
         # Swept since an edit a day ago and matched after it, so only a viewer shown no observations would read `no_matches`.
         ReplayObservation.objects.create(scanner=scanner, session_id="matched", scanner_snapshot=snapshot_for(scanner))
-        edited = timezone.now() - dt.timedelta(days=2)
-        ReplayScanner.objects.filter(id=scanner.id).update(
-            **state, created_at=edited - dt.timedelta(days=1), updated_at=edited, version_changed_at=edited
-        )
+        mark_edited_and_swept(scanner)
+        ReplayScanner.objects.filter(id=scanner.id).update(**state)
         ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
-            last_swept_at=timezone.now() - dt.timedelta(minutes=5),
             sweep_paused_until=timezone.now() + dt.timedelta(hours=1) if pause_reason else None,
             sweep_pause_reason=pause_reason,
         )

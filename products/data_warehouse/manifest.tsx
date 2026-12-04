@@ -64,6 +64,7 @@ export const manifest: ProductManifest = {
             import: () => import('./frontend/scenes/SourceConnectScene/SourceConnectScene'),
             projectBased: true,
             name: 'Connect data warehouse source',
+            layout: 'plain',
         },
         DataWarehouseMigrationConnect: {
             import: () => import('./frontend/scenes/MigrationConnectScene/MigrationConnectScene'),
@@ -140,7 +141,7 @@ export const manifest: ProductManifest = {
             name: 'Access',
             import: () => import('./frontend/scenes/WarehouseAccessScene/WarehouseAccessScene'),
             projectBased: true,
-            description: 'See the login that connects tools to your warehouse and reset its password.',
+            description: 'See and manage the logins that connect tools to your warehouse.',
             iconType: 'data_warehouse',
         },
         WarehouseConnect: {
@@ -188,6 +189,7 @@ export const manifest: ProductManifest = {
         '/data-management/sources/:id/:tab': ['DataWarehouseSource', 'dataWarehouseSource'],
         '/data-warehouse/new-source': ['DataWarehouseSourceNew', 'dataWarehouseSourceNew'],
         '/data-warehouse/connect': ['DataWarehouseSourceConnect', 'dataWarehouseSourceConnect'],
+        '/data-warehouse/connect/:kind': ['DataWarehouseSourceConnect', 'dataWarehouseSourceConnect'],
         '/data-warehouse/migrate/connect': ['DataWarehouseMigrationConnect', 'dataWarehouseMigrationConnect'],
         '/data-warehouse/connect-destination': ['WarehouseDestinationConnect', 'warehouseDestinationConnect'],
     },
@@ -270,8 +272,9 @@ export const manifest: ProductManifest = {
         warehouseDestinations: (): string => '/data-management/warehouse-destinations',
         warehouseDestination: (id: string): string =>
             `/data-management/warehouse-destinations?destination=${encodeURIComponent(id)}`,
+        // pinned: the connect_link API hands out these paths, so links from agents depend on them.
         dataWarehouseSourceConnect: (kind?: string): string =>
-            `/data-warehouse/connect${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`,
+            `/data-warehouse/connect${kind ? `/${encodeURIComponent(kind)}` : ''}`,
         dataWarehouseMigrationConnect: (): string => '/data-warehouse/migrate/connect',
         warehouseDestinationConnect: (kind?: string): string =>
             `/data-warehouse/connect-destination${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`,

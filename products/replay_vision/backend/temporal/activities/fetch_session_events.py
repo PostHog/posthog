@@ -10,8 +10,6 @@ from asgiref.sync import sync_to_async
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.models import Team
 from posthog.models.group_type_mapping import get_group_types_for_project
-from posthog.session_recordings.models.metadata import RecordingMetadata
-from posthog.session_recordings.queries.session_replay_events import SessionReplayEvents
 
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.queries.session_group_keys import (
@@ -45,6 +43,8 @@ from products.replay_vision.backend.temporal.types import (
     SessionIdentity,
     SessionMetadata,
 )
+from products.session_replay.backend.models.metadata import RecordingMetadata
+from products.session_replay.backend.queries.session_replay_events import SessionReplayEvents
 
 logger = structlog.get_logger(__name__)
 

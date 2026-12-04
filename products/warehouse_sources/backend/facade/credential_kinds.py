@@ -1150,6 +1150,7 @@ CREDENTIAL_KINDS: Mapping[str, str] = {
     "Sevalla": "sevalla",
     "Sevdesk": "sevdesk",
     "SevenShifts": "seven-shifts",
+    "ShapelessAI": "shapelessai",
     "SharePoint": "sharepoint",
     "Sharetribe": "sharetribe",
     "ShipStation": "ship-station",

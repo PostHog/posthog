@@ -25,6 +25,7 @@ from urllib3.exceptions import MaxRetryError, NewConnectionError, ProtocolError
 
 from posthog.constants import AvailableFeature
 from posthog.jwt import PosthogJwtAudience
+from posthog.models import User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.settings import CDP_API_URL
 
@@ -1330,6 +1331,22 @@ class TestSendCalendarAPI(APIBaseTest):
         if ids is not None:
             params["ids"] = ids
         return self.client.get(f"/api/projects/{self.team.id}/hog_flows/send_calendar/", params)
+
+    def test_calendar_omits_workflow_the_member_cannot_view(self) -> None:
+        self.organization.available_product_features = [{"key": AvailableFeature.ACCESS_CONTROL}]
+        self.organization.save(update_fields=["available_product_features"])
+        member = User.objects.create_and_join(self.organization, "reader@example.com", "testpass")
+        visible = self._flow("Visible broadcast", email=_email_step())
+        hidden = self._flow("Hidden broadcast", email=_email_step())
+        AccessControl.objects.create(
+            team=self.team, resource="hog_flow", resource_id=str(hidden.id), access_level="none"
+        )
+        self.client.force_login(member)
+
+        response = self._get()
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [row["id"] for row in response.json()] == [str(visible.id)]
 
     def test_ids_return_only_the_requested_flows(self):
         wanted = self._flow("Launch email", email=_email_step())

@@ -15,12 +15,15 @@ import {
     type BreakdownFilterValue,
     breakdownFilterSpec,
 } from '../breakdown/breakdownFilterSpec'
+import { CompareFilter } from '../compare/CompareFilter'
+import { COMPARE_FILTER_SPEC, type CompareFilterConfig, type CompareTo } from '../compare/compareFilterSpec'
 import { type FilterControlProps, type FilterDefinition, defineFilter } from '../filterDefinition'
 import { createPropertyFilter } from '../property/createPropertyFilter'
 import type { FeaturedProperty, PropertyValues } from '../property/propertyFilterSpec'
 import { createTimeFilter } from '../time/createTimeFilter'
 import { createVariableFilter } from '../variable/createVariableFilter'
 import type { VariableOptionsLoader } from '../variable/VariableFilter'
+import { PROPERTY_KINDS, loadPropertyValues, pickerVariant } from './propertySuggestions'
 
 /**
  * Recent values of an event property, most common first. Person properties get no suggestions, so they are typed. The
@@ -75,7 +78,16 @@ const PROPERTY_FILTER = createPropertyFilter({
         { key: '$device_type', label: 'Device type' },
         { key: '$geoip_country_name', label: 'Country' },
     ],
-    search: { label: 'More properties', load: searchProjectProperties },
+    search: {
+        label: 'More properties',
+        load: searchProjectProperties,
+        taxonomy: {
+            kinds: PROPERTY_KINDS,
+            variant: pickerVariant,
+            values: loadPropertyValues,
+            namespace: () => String(ApiConfig.getCurrentProjectId()),
+        },
+    },
     values: eventPropertyValues,
 })
 
@@ -111,6 +123,8 @@ const hogqlVariableOptions: VariableOptionsLoader = async ({ query }, signal) =>
     return [...new Set((response.results ?? []).map((row: unknown[]) => String(row[0])))]
 }
 
+const COMPARE_FILTER = defineFilter<CompareFilterConfig, CompareTo>({ ...COMPARE_FILTER_SPEC, Control: CompareFilter })
+
 const VARIABLE_FILTER = createVariableFilter({
     loadOptions: hogqlVariableOptions,
     queryHint: 'A HogQL query. Its first column holds the options.',
@@ -118,5 +132,5 @@ const VARIABLE_FILTER = createVariableFilter({
 
 /** Keep the result stable between renders: each call makes a new time filter control. */
 export function analyticsFilterKinds({ timezone }: { timezone?: string } = {}): FilterDefinition[] {
-    return [createTimeFilter({ timezone }), PROPERTY_FILTER, BREAKDOWN_FILTER, VARIABLE_FILTER]
+    return [createTimeFilter({ timezone }), PROPERTY_FILTER, BREAKDOWN_FILTER, COMPARE_FILTER, VARIABLE_FILTER]
 }

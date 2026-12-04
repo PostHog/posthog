@@ -3,7 +3,13 @@ import * as path from 'path'
 
 import { parseJSON } from '../../common/utils/json-parse'
 import { HogFunctionInvocationGlobalsWithInputs } from '../types'
-import { LiquidRenderBudget, LiquidRenderer } from './liquid'
+import {
+    LiquidCheckBudget,
+    LiquidCheckBudgetExceeded,
+    LiquidRenderBudget,
+    LiquidRenderer,
+    findLiquidTemplateError,
+} from './liquid'
 
 type PostmarkRenderCase = {
     name: string
@@ -131,6 +137,124 @@ describe('LiquidRenderer', () => {
                 { escapeHtml: !text }
             )
             expect(sameCharacters(result)).toEqual(sameCharacters(expected))
+        })
+    })
+
+    describe('findLiquidTemplateError', () => {
+        it.each([
+            ['a string', '{{ event.event', 'Liquid template error: output "{{ event.event" not closed'],
+            [
+                'a nested dictionary value',
+                { a: { b: '{% invalid %}' } },
+                'Liquid template error at "a.b": tag "invalid" not found',
+            ],
+            ['an array item', { list: ['ok', '{% if x %}'] }, 'Liquid template error at "list[1]":'],
+            ['a key that holds a dot', { 'a.b': { c: '{% if %}' } }, `Liquid template error at "['a.b'].c":`],
+            [
+                'an early leaf inside an array wider than the node budget',
+                ['{% invalid %}', ...Array(100_005).fill(0)],
+                'Liquid template error at "[0]": tag "invalid" not found',
+            ],
+            [
+                'a template over the parse length limit',
+                { body: `{{ x }}${'a'.repeat(5_000_001)}` },
+                'parse length limit exceeded',
+            ],
+            ['an unclosed tag ahead of a large email body', `{{ person.name ${'a'.repeat(300_000)}`, 'not closed'],
+            [
+                'a malformed statement inside a liquid block on line 4',
+                'line1\nline2\n{% liquid\n  (unfinished)\n%}',
+                'line:4, col:3',
+            ],
+        ])('names the broken leaf in %s', (_name, value, expected) => {
+            expect(findLiquidTemplateError(value)).toContain(expected)
+        })
+
+        it.each([
+            ['valid templates at any depth', { a: { b: ['{{ event.event }}', '{% if person %}x{% endif %}'] } }],
+            ['values that are not strings', { count: 3, flag: true, none: null, list: [1, null] }],
+            ['tags the email editor encoded', '{{ event.properties[&quot;$current_url&quot;] }}'],
+            [
+                'a liquid block with non-breaking space, Mongolian vowel separator blank lines, and a closing trim marker up to the statement limit',
+                `{% liquid\n${'assign x = 1\n'.repeat(9_999)}\u00A0\n\u180E\n-%}`,
+            ],
+            ['a raw block with literal braces beyond the tag limit', `{% raw %}${'{{x}}'.repeat(10_001)}{% endraw %}`],
+            [
+                'a commented-out liquid block with unfinished syntax',
+                '{% comment %}{% liquid\n  (unfinished)\n%}{% endcomment %}',
+            ],
+            [
+                'a raw block inside a liquid block containing literal liquid syntax',
+                '{% liquid\nraw\nliquid (sample)\nendraw\n%}',
+            ],
+            [
+                'a large email body whose bytes sit outside its Liquid tags',
+                `<img src="data:image/png;base64,${'A'.repeat(1_500_000)}" />{{ person.name }}`,
+            ],
+        ])('accepts %s', (_name, value) => {
+            expect(findLiquidTemplateError(value)).toBeUndefined()
+        })
+
+        it.each([
+            ['more leaves than one request may walk', { list: Array(100_001).fill('a') }],
+            [
+                'an object wider than one request may walk',
+                { wide: Object.fromEntries(Array.from({ length: 100_001 }, (_, i) => [`k${i}`, 1])) },
+            ],
+            ['more characters than one request may parse', { a: 'a'.repeat(3_000_000), b: 'b'.repeat(3_000_000) }],
+            ['more tags than one request may parse', { body: '{{x}}'.repeat(10_001) }],
+            [
+                'more liquid statements than one request may parse',
+                { body: `{% liquid\n${'assign x = 1\n'.repeat(10_001)}%}` },
+            ],
+            [
+                'tags split across values over the request tag budget',
+                { a: '{{x}}'.repeat(6_000), b: '{{x}}'.repeat(6_000) },
+            ],
+            ['a single output tag with too many expression tokens', { body: `{{ ${'a '.repeat(100_001)}}}` }],
+            ['an output tag with an oversized quoted string literal', { body: `{{ "${'a'.repeat(250_000)}" }}` }],
+            [
+                'an output tag hiding a closer in quotes before many tokens',
+                { body: `{{ "}}" ${'a '.repeat(100_001)}}}` },
+            ],
+            ['a single block tag over the tag content budget', { body: `{% assign x = ${'a '.repeat(100_001)}%}` }],
+            [
+                'active tags following an endraw tag with trailing arguments',
+                { body: `{% raw %}{% endraw extra %}${'{{x}}'.repeat(10_001)}` },
+            ],
+            [
+                'nested liquid statements on a single line beyond the tag limit',
+                { body: `{% liquid\n${'liquid '.repeat(10_000)}echo x\n%}` },
+            ],
+            [
+                'nested liquid statements whose rescanned arguments exceed the tag content budget',
+                { body: `{% liquid\n${'liquid '.repeat(4)}echo '${'a'.repeat(70_000)}'\n%}` },
+            ],
+            [
+                'include partial filename containing more tags than the request budget',
+                { body: `{% include '${'{{a}}'.repeat(10_001)}' %}` },
+            ],
+            [
+                'render partial filename containing more tags than the request budget',
+                { body: `{% render '${'{{a}}'.repeat(10_001)}' %}` },
+            ],
+            [
+                'layout partial filename containing more tags than the request budget',
+                { body: `{% layout '${'{{a}}'.repeat(10_001)}' %}` },
+            ],
+            [
+                'valid tags counted before a tokenizer error plus tags in another value',
+                { a: `${'{{x}}'.repeat(6_000)}{{ unclosed`, b: '{{x}}'.repeat(5_000) },
+            ],
+            [
+                'more unclosed tags across separate values than the request tag budget',
+                Object.fromEntries(Array.from({ length: 10_001 }, (_, i) => [`k${i}`, '{{'])),
+            ],
+        ])('stops on %s across the values that share a budget', (_name, value) => {
+            const budget = new LiquidCheckBudget()
+            expect(() => Object.values(value).forEach((v) => findLiquidTemplateError(v, budget))).toThrow(
+                LiquidCheckBudgetExceeded
+            )
         })
     })
 
@@ -569,6 +693,7 @@ describe('LiquidRenderer', () => {
             liquid: string
             variables: Record<string, unknown>
             expected: string
+            globals?: Record<string, unknown>
             collapse_whitespace?: boolean
         }[] = parseJSON(
             fs.readFileSync(
@@ -606,6 +731,7 @@ describe('LiquidRenderer', () => {
                 LiquidRenderer.renderWithHogFunctionGlobals(testCase.liquid, {
                     ...globals,
                     variables: testCase.variables,
+                    ...testCase.globals,
                 } as HogFunctionInvocationGlobalsWithInputs)
             )
             const expected = decodeEntities(testCase.expected)

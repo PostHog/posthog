@@ -189,9 +189,15 @@ def _frontmatter_value(page: Path, key: str) -> str | None:
 
 def _unique_channel_path(team_id: int, name: str, channel_id: str, taken: set[str]) -> str:
     slug = slugify(name) or channel_id
-    path = f"projects/{team_id}/spaces/{slug}.md"
-    if path in taken:
-        path = f"projects/{team_id}/spaces/{slug}-{channel_id[:8]}.md"
+    directory = f"projects/{team_id}/spaces"
+    candidates = [f"{directory}/{slug}.md", f"{directory}/{slug}-{channel_id[:8]}.md", f"{directory}/{channel_id}.md"]
+    if store.is_instruction_file_path(candidates[0]):
+        candidates.pop(0)
+    path = next((candidate for candidate in candidates if candidate not in taken), None)
+    suffix = 2
+    while path is None or path in taken:
+        path = f"{directory}/{channel_id}-{suffix}.md"
+        suffix += 1
     return path
 
 
