@@ -187,6 +187,8 @@ def _wrap_malformed_csv_row_error(err: ServerException) -> "CHQueryErrorMalforme
     )
 
 
+_FILE_READ_AFTER_EOF = "Attempt to read after eof: (in file/uri"
+
 _ARROW_PARQUET_READER_THRIFT_ERROR = "deserialize thrift"
 _PARQUET_V3_READER_THRIFT_ERROR = "Failed to parse Parquet Thrift metadata"
 _PARQUET_V3_READER_THRIFT_ERROR_CODES = ("INCORRECT_DATA", "CANNOT_EXTRACT_TABLE_STRUCTURE")
@@ -440,6 +442,10 @@ def wrap_clickhouse_query_error(err: Exception) -> Exception:
             return _wrap_s3_access_denied_error(err)
         return CHQueryErrorS3Error(f"S3 error occurred. ({raw_message})", code=err.code)
     elif name == "INCORRECT_DATA" and "Not a Parquet file" in raw_message and "(in file/uri" in raw_message:
+        return _wrap_storage_file_changed_error(err)
+    elif name == "ATTEMPT_TO_READ_AFTER_EOF" and _FILE_READ_AFTER_EOF in raw_message:
+        # The file is shorter than the size ClickHouse listed for it, so it was replaced or removed
+        # mid-read. A parse error on a value carries the same code, but not this file location.
         return _wrap_storage_file_changed_error(err)
     elif name == "INCORRECT_DATA" and "Expected end of line" in raw_message:
         # A bad row in a self-managed CSV file. Table validation reads only the first rows, so a later
