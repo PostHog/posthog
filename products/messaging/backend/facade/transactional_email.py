@@ -55,6 +55,7 @@ from products.messaging.backend.services.transactional_email import (
     send_transactional_email,
     sender_address_error,
     sync_transactional_workflow,
+    transactional_email_django_overhead,
     transactional_email_stage,
 )
 from products.messaging.backend.services.transactional_email_status import (
@@ -127,5 +128,6 @@ __all__ = [
     "send_transactional_push_batch",
     "sender_address_error",
     "sync_transactional_workflow",
+    "transactional_email_django_overhead",
     "transactional_email_stage",
 ]
