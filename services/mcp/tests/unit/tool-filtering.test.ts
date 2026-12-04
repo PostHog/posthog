@@ -1540,6 +1540,14 @@ describe('Tool Filtering - Combined query tools', () => {
         expect(roster(options)).toContain('test-trends')
     })
 
+    it('drops a combined tool when the caller excludes a wrapper it runs', () => {
+        expect(roster({ excludeTools: ['test-web-overview'] })).not.toContain('test-analytics')
+    })
+
+    it('keeps the other wrappers when the caller excludes one a combined tool runs', () => {
+        expect(roster({ excludeTools: ['test-web-overview'] })).toContain('test-trends')
+    })
+
     it('hides a wrapper while the combined tool that replaces it is listed', () => {
         expect(roster({})).not.toContain('test-trends')
     })

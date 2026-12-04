@@ -10,6 +10,7 @@ on:
             - '.github/actions/paths-filter/**'
             - 'services/mcp/src/cli/**'
             - 'services/mcp/src/tools/**'
+            - 'products/*/mcp/tools/**'
             - 'services/mcp/src/api/**'
             - 'services/mcp/schema/**'
             - 'services/mcp/scripts/build-cli*.ts'

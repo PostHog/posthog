@@ -386,7 +386,11 @@ function filterToolEntries(options: ToolFilterOptions | undefined, applyFlagGate
     }
 
     if (excludeTools?.length) {
-        entries = entries.filter(([toolName]) => !excludeTools.includes(toolName))
+        entries = entries.filter(
+            ([toolName, definition]) =>
+                !excludeTools.includes(toolName) &&
+                !(definition.combines ?? []).some((member) => excludeTools.includes(member))
+        )
     }
 
     if (scopes) {

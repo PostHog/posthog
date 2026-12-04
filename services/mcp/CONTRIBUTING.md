@@ -247,6 +247,7 @@ To compare layouts, put the combined tool behind a boolean `feature_flag`, and s
 
 The `features` and `tools` URL filters and an API key's `mcp_allowed_tools` judge a combined tool by what it runs.
 It passes a filter that admits it by its own name or feature, or that admits every wrapper it combines.
+Excluding any wrapper it combines (`excludeTools`) drops it too.
 A wrapper hidden behind the combined tool's flag stays listed when the combined tool is filtered out for the caller, so the caller keeps that query kind.
 Every query tool lists the kinds it runs in `_meta`, and core code that sends an agent or a UI app to a query kind, such as guidance rules and `explain-chart` redraws, picks the tool from the caller's roster with `queryToolFor` in `src/tools/query-tools.ts`.
 Hiding or renaming a wrapper therefore keeps those features working, as long as some tool in the roster runs the kind.
