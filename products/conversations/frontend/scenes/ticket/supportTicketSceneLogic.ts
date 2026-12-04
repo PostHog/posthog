@@ -1450,7 +1450,14 @@ export const supportTicketSceneLogic = kea<supportTicketSceneLogicType>([
                 // Start message polling using disposables pattern
                 cache.disposables.dispose('messagePolling')
                 cache.discussionPollTick = 0
+                let hasPolledBefore = false
                 cache.disposables.add(() => {
+                    // The plugin runs this setup again when a hidden tab becomes visible.
+                    // A message that arrived in between must not wait for the next tick.
+                    if (hasPolledBefore) {
+                        actions.loadMessages()
+                    }
+                    hasPolledBefore = true
                     const intervalId = setInterval(() => {
                         actions.loadMessages()
                         // A discussion is a slower conversation than the ticket itself, and a Slack
