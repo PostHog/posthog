@@ -47,8 +47,8 @@ const TRUNK_QUARANTINE: TrunkQuarantineDebtApi = {
         },
         {
             runner: 'pytest',
-            nodeid: 'posthog/session_recordings/test/test_snapshots.py::TestSnapshots::test_batching',
-            file: 'posthog/session_recordings/test/test_snapshots.py',
+            nodeid: 'products/session_replay/backend/tests/test_snapshots.py::TestSnapshots::test_batching',
+            file: 'products/session_replay/backend/tests/test_snapshots.py',
             owner_team: 'team-replay',
             status: 'flaky',
             quarantined_at: '2026-05-25T08:00:00Z',

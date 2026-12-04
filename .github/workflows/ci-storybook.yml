@@ -36,16 +36,22 @@ env:
     # npm's audit blocks the pnpm bootstrap. See .github/actions/pnpm-install for why.
     NPM_CONFIG_AUDIT: 'false'
     NPM_CONFIG_FUND: 'false'
+    # Jobs here that skip .github/actions/setup-pnpm still run turbo, so opt them out of its telemetry.
+    TURBO_TELEMETRY_DISABLED: '1'
     # Shard counts — change here to resize the matrix. CHROMIUM_SHARDS also caps narrowed PR runs.
     #
     # Chromium shards are sized from the timing manifest, not from a target wall. Each shard
     # pays about a minute of fixed setup (checkout, pnpm restore and install, artifact
-    # download), then divides the story time left over by its shard count and two Jest workers.
+    # download), then divides the story time left over by its shard count and its Jest workers.
     # At 28 shards the median shard spent 5.9 of its 7.8 minutes in the test runner (with slowest
     # shard around 9 minutes); at 40 the same story time spread over 40 shards puts the median
     # shard wall near 6.4 minutes (test runner ~4.2 minutes, slowest shard 8.1 minutes). The shards run
     # on GitHub-hosted runners, which are free for this public repository, so the extra shards
     # cost queue slots rather than money.
+    #
+    # Worker count follows the runner: STORYBOOK_MAX_WORKERS is 3 on the chromium shards, which
+    # get the 4-vCPU public-repo runner, and 2 on the WebKit and Firefox shards, which get a
+    # 2-vCPU Depot runner that two workers already saturate.
     #
     # WEBKIT_SHARDS and FIREFOX_SHARDS stay at 8: those shards run on 2-CPU Depot runners that
     # bill per minute, once a night.
@@ -73,7 +79,7 @@ jobs:
         steps:
             - name: Ask Trunk which jobs this diff needs
               continue-on-error: true
-              uses: trunk-io/dynamic-ci@5bfe63e878e3ec8bf14c0fa3b7e250685e668d75 # v0.1.6
+              uses: trunk-io/dynamic-ci@09739668b8d766d05e3dbf6f3eb0159da6597aaf # v0.1.12
               with:
                   token: ${{ secrets.TRUNK_API_TOKEN }}
 
@@ -83,7 +89,11 @@ jobs:
         permissions:
             contents: read
             pull-requests: read
-        runs-on: ubuntu-24.04
+        # Depot: every later job waits on this one, and a GitHub-hosted runner queued a
+        # median 78-104s (p90 up to 190s) for it. Forks get GitHub-hosted because this job
+        # runs the paths-filter action out of the checkout. See "Runners" in
+        # /authoring-ci-workflows.
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         # A draft PR labeled `no-ci` skips this workflow entirely (prototypes):
         # every other job needs this one, and the gates treat skipped as success.
@@ -121,6 +131,7 @@ jobs:
                 }}
             matrix: ${{ steps.matrix.outputs.matrix }}
             snapshots_baseline: ${{ steps.filter.outputs.snapshots_baseline }}
+            reused: ${{ steps.filter.outputs.reused }}
             # Trunk's merge queue opens its PR from trunk-merge/**. Scoped to same-repo
             # heads because github.head_ref is author-controlled: without the scope, any
             # contributor could opt out of the visual gates below by naming their branch
@@ -136,7 +147,7 @@ jobs:
             # pnpm-workspace.yaml + bin/frontend-exclude-filter) and by the local
             # ./.github/actions/paths-filter steps, which must exist on disk (on
             # pull_request events they still diff via the API, not the checkout).
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: |
                       .github/actions/paths-filter
@@ -144,7 +155,7 @@ jobs:
                       pnpm-workspace.yaml
                   sparse-checkout-cone-mode: false
 
-            - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+            - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               id: app-token
               if: github.repository == 'PostHog/posthog' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
               with:
@@ -162,7 +173,11 @@ jobs:
                       run-ci-frontend
                       ci-no-reuse
                   reuse-proof-checks: Build Storybook (depot-ubuntu-24.04)
-                  reuse-disabled: ${{ vars.DISABLE_CI_REUSE }}
+                  # vr-skip reads frontend == false as "no visual change" and posts a passing
+                  # Visual Review gate. After a reuse it only means "unchanged since a head where
+                  # this workflow passed", and with the commit status as the gate this workflow
+                  # passes with unapproved changes, so the new head would turn green unreviewed.
+                  reuse-disabled: ${{ vars.DISABLE_CI_REUSE == 'true' || vars.VISUAL_REVIEW_REPORT_NO_RUN == 'true' }}
                   filters: |
                       frontend:
                         - 'patches/jest-junit@16.0.0.patch'
@@ -193,7 +208,9 @@ jobs:
 
             - name: Detect Visual Review baseline-only push
               id: baseline_push
-              if: github.event_name == 'pull_request' && github.event.action == 'synchronize'
+              # With the commit status as the gate, Visual Review commits no baseline, and a
+              # bot push of the file alone must not turn a head with pending changes green.
+              if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && vars.VISUAL_REVIEW_REPORT_NO_RUN != 'true'
               env:
                   GH_TOKEN: ${{ github.token }}
                   REPO: ${{ github.repository }}
@@ -274,13 +291,13 @@ jobs:
         needs: changes
         if: needs.changes.outputs.frontend == 'true'
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ github.event.pull_request.head.sha || github.sha }}
                   repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
 
             - name: Install pnpm
-              uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6.0.8
+              uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
             - name: Fix node-gyp permissions
               run: find ~/setup-pnpm -name gyp_main.py -exec chmod +x {} +
@@ -289,7 +306,7 @@ jobs:
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
@@ -300,7 +317,7 @@ jobs:
             # may not contain it. Restore the store inline instead, sharing the same
             # pnpm-<os>-<lockhash> key as the action.
             - name: Set up Node.js
-              uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: .nvmrc
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
@@ -310,7 +327,7 @@ jobs:
               run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
 
             - name: Restore pnpm cache
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: ${{ steps.pnpm-store.outputs.path }}
                   key: pnpm-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
@@ -332,7 +349,7 @@ jobs:
             - name: Restore pnpm lockfile verdict
               id: pnpm-verdict
               if: steps.pnpm-cache.outputs.path != ''
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: ${{ steps.pnpm-cache.outputs.path }}/lockfile-verified.jsonl
                   key: pnpm-verdict-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json') }}
@@ -345,7 +362,7 @@ jobs:
             # from scratch, which dwarfs the rest of the build. The
             # pnpm lockfile hash ensures the cache is invalidated when deps change.
             - name: Restore Vite build cache
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: common/storybook/node_modules/.vite
                   key: storybook-vite-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
@@ -360,7 +377,7 @@ jobs:
 
             - name: Save Vite build cache
               if: github.ref == 'refs/heads/master'
-              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: common/storybook/node_modules/.vite
                   key: storybook-vite-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
@@ -383,7 +400,6 @@ jobs:
             # missing, so a failed upload costs one narrowing opportunity rather
             # than the build and the whole visual-regression matrix behind it.
             - name: Upload module-graph artifact
-              if: github.event_name == 'pull_request'
               continue-on-error: true
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               with:
@@ -394,7 +410,6 @@ jobs:
 
             # Consumed by check-baseline-removals, which needs only the story index.
             - name: Upload story index artifact
-              if: github.event_name == 'pull_request' && needs.changes.outputs.snapshots_baseline == 'true'
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               with:
                   name: storybook-index
@@ -419,7 +434,7 @@ jobs:
             && needs.select-stories.outputs.mode == 'selective'
         steps:
             # The checker comes from the base branch, so the PR under test cannot change its verdict.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ github.event.pull_request.base.ref }}
                   repository: ${{ github.event.pull_request.base.repo.full_name }}
@@ -429,7 +444,7 @@ jobs:
                       .github/scripts/check-snapshot-baseline-removals.mjs
                   sparse-checkout-cone-mode: false
 
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ github.event.pull_request.head.sha }}
                   repository: ${{ github.event.pull_request.head.repo.full_name }}
@@ -437,7 +452,7 @@ jobs:
                   sparse-checkout: frontend/snapshots.yml
                   sparse-checkout-cone-mode: false
 
-            - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: checker/.nvmrc
 
@@ -491,6 +506,9 @@ jobs:
 
     vr-setup:
         name: Create Visual Review run
+        # GitHub-hosted, not Depot: this job restores the VR CLI build from cache and runs it
+        # with VR_API_TOKEN. Depot Cache has no branch isolation, so a fork PR could plant
+        # that entry. GitHub's cache only lets a master run restore what master saved.
         runs-on: ubuntu-24.04
         # The VR CLI build dominates this job whenever the cache misses, and it then
         # downloads the whole dependency tree. vr-complete allows the same budget for the
@@ -513,7 +531,7 @@ jobs:
         steps:
             # Head checkout supplies the PR's snapshot baseline; the VR CLI itself is
             # built from the base branch below.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ github.event.pull_request.head.sha || github.sha }}
                   repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
@@ -528,7 +546,7 @@ jobs:
             # feed an old binary flags this workflow added (e.g. --partial), failing the
             # run. Pinning to base.ref keeps the CLI in lockstep with the workflow. The
             # tsconfig rootDir is the parent dir, so the generated types must come along.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ github.event.pull_request.base.ref || github.sha }}
                   path: vr-cli
@@ -541,14 +559,14 @@ jobs:
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
                   skip-token-revoke: true
 
             - name: Set up Node.js
-              uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: .nvmrc
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
@@ -561,7 +579,7 @@ jobs:
             # No restore-keys: a prefix match would hand the job a build of other source.
             - name: Restore VR CLI build
               id: restore-vr-cli
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: |
                       vr-cli/products/visual_review/cli/dist
@@ -592,7 +610,7 @@ jobs:
               # actions/cache builds the archive before it reserves the key. The shards save
               # their own version of this entry, see there.
               if: github.ref == 'refs/heads/master' && steps.restore-vr-cli.outputs.cache-hit != 'true'
-              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: |
                       vr-cli/products/visual_review/cli/dist
@@ -631,6 +649,128 @@ jobs:
                     $VR_PARTIAL)
                   echo "run_id=$RUN_ID" >> $GITHUB_OUTPUT
 
+    # A required commit status that never arrives blocks the PR. When change detection
+    # decides that a commit needs no visual run, this job tells Visual Review, which then
+    # posts a passing status for that commit. It reports nothing when a job before it
+    # failed or the run was cancelled, because then no decision was made.
+    # Not in the needs of the required gate: a failed report shows as this failed job and
+    # a missing status, and must not turn the gate red.
+    # Off until the repository variable is set, because the report only does something
+    # once the repo keeps its baselines in Visual Review.
+    # The job needs the changes job. When that job fails or times out, this one is skipped and
+    # no status arrives for the commit, so a re-run of the workflow is the repair.
+    vr-skip:
+        name: Report no Visual Review run needed
+        runs-on: ${{ startsWith(github.head_ref, 'trunk-merge/') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        timeout-minutes: 10
+        needs: [changes, build-storybook, select-stories]
+        # !cancelled() stops the skips of build-storybook and select-stories from
+        # cascading to this job. Each arm then requires the jobs it reads to have succeeded.
+        # After a reuse, frontend == false proves nothing about visuals: a missing status
+        # blocks the PR where people see it, and a green one would hide unapproved changes.
+        if: |
+            !cancelled()
+            && vars.VISUAL_REVIEW_REPORT_NO_RUN == 'true'
+            && github.repository == 'PostHog/posthog'
+            && github.event_name == 'pull_request'
+            && github.event.pull_request.head.repo.full_name == github.repository
+            && needs.changes.result == 'success'
+            && needs.changes.outputs.reused != 'true'
+            && (
+                needs.changes.outputs.frontend != 'true'
+                || (
+                    needs.build-storybook.result == 'success'
+                    && needs.select-stories.result == 'success'
+                    && needs.select-stories.outputs.should_run == 'false'
+                )
+            )
+        steps:
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+              with:
+                  ref: ${{ github.event.repository.default_branch }}
+                  sparse-checkout: frontend/snapshots.yml
+                  sparse-checkout-cone-mode: false
+
+            # The baseline file's config block names the API host, the team and the repo, as
+            # it does for the CLI. The job reads the default branch's copy, because the host
+            # receives the token and a pull request can change its own copy. Only connection
+            # errors are retried: on a 502 the backend already tried to post the status, and
+            # a re-run of this job is the repair. A 404 or 405 means a backend that does not
+            # have this call yet, so the job passes. The token goes to curl on stdin, so it
+            # never shows in the process list.
+            - name: Report no Visual Review run needed
+              env:
+                  VR_TOKEN: ${{ secrets.VR_API_TOKEN }}
+                  VR_BASELINE: frontend/snapshots.yml
+                  VR_RUN_TYPE: storybook
+                  VR_BRANCH: ${{ github.event.pull_request.head.ref }}
+                  VR_COMMIT: ${{ github.event.pull_request.head.sha }}
+                  VR_PR: ${{ github.event.pull_request.number }}
+              run: |
+                  set -euo pipefail
+                  if [ -z "$VR_TOKEN" ]; then
+                      echo "::notice::No token is available for this pull request, so no status was reported."
+                      exit 0
+                  fi
+                  api=$(yq '.config.api // ""' "$VR_BASELINE")
+                  team=$(yq '.config.team // ""' "$VR_BASELINE")
+                  repo=$(yq '.config.repo // ""' "$VR_BASELINE")
+                  if [ -z "$api" ] || [ -z "$team" ] || [ -z "$repo" ]; then
+                      echo "::error::$VR_BASELINE has no complete config block (api, team, repo)."
+                      exit 1
+                  fi
+                  url="${api%/}/api/projects/${team}/visual_review/runs/skip/"
+                  body=$(jq -cn \
+                      --arg repo_id "$repo" \
+                      --arg run_type "$VR_RUN_TYPE" \
+                      --arg commit_sha "$VR_COMMIT" \
+                      --arg branch "$VR_BRANCH" \
+                      --argjson pr_number "$VR_PR" \
+                      '{repo_id: $repo_id, run_type: $run_type, commit_sha: $commit_sha, branch: $branch, pr_number: $pr_number}')
+                  response="$RUNNER_TEMP/vr-skip-response.txt"
+                  status=""
+                  for attempt in 1 2 3; do
+                      if status=$(printf 'Authorization: Bearer %s\n' "$VR_TOKEN" | curl -sS \
+                          --connect-timeout 10 --max-time 30 \
+                          -H @- -H 'Content-Type: application/json' \
+                          --data "$body" -o "$response" -w '%{http_code}' "$url"); then
+                          break
+                      fi
+                      status=""
+                      if [ "$attempt" -lt 3 ]; then
+                          sleep $((attempt * 5))
+                      fi
+                  done
+                  case "$status" in
+                      200)
+                          jq -r '.detail' "$response"
+                          ;;
+                      404 | 405)
+                          # A deployed backend answers 404 only for a repo it does not know. That is a
+                          # wrong config, and passing on it would hide a status that never arrives.
+                          if [ "$(jq -r '.detail // empty' "$response" 2>/dev/null)" = 'Repo not found' ]; then
+                              echo "::error::Visual Review does not know the repo in $VR_BASELINE."
+                              exit 1
+                          fi
+                          echo "::notice::Visual Review answered $status, so it has no report for commits that need no run yet. Nothing was reported."
+                          cat "$response"
+                          ;;
+                      502)
+                          echo "::error::Visual Review could not post the commit status. Re-run this job to try again."
+                          cat "$response"
+                          exit 1
+                          ;;
+                      "")
+                          echo "::error::Visual Review did not answer after 3 attempts."
+                          exit 1
+                          ;;
+                      *)
+                          echo "::error::Visual Review answered $status."
+                          cat "$response"
+                          exit 1
+                          ;;
+                  esac
+
     visual-regression:
         name: Visual regression tests - ${{ matrix.browser }} (${{ matrix.shard }}/${{ matrix.shard_count }})
         runs-on: ${{ matrix.browser == 'chromium' && 'ubuntu-24.04' || 'depot-ubuntu-24.04' }}
@@ -659,9 +799,12 @@ jobs:
             NODE_OPTIONS: --max-old-space-size=16384
             OPT_OUT_CAPTURE: 1
             JEST_JUNIT_SUITE_NAME: '{filepath}'
+            # Chromium shards get the 4-vCPU GitHub-hosted runner, so a third worker has a core
+            # to run on; the WebKit and Firefox shards keep two on their 2-vCPU Depot runner.
+            STORYBOOK_MAX_WORKERS: ${{ matrix.browser == 'chromium' && '3' || '2' }}
         steps:
             - name: Sparse source checkout
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with: &storybook-runner-checkout
                   ref: ${{ github.event.pull_request.head.sha || github.sha }}
                   repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
@@ -692,7 +835,7 @@ jobs:
                       product.yaml
 
             - name: Install pnpm
-              uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6.0.8
+              uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
             - name: Fix node-gyp permissions
               run: find ~/setup-pnpm -name gyp_main.py -exec chmod +x {} +
@@ -701,14 +844,14 @@ jobs:
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
                   skip-token-revoke: true
 
             - name: Set up Node.js
-              uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: .nvmrc
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
@@ -717,13 +860,15 @@ jobs:
               id: pnpm-store
               run: echo "path=$(pnpm store path --silent)" >> $GITHUB_OUTPUT
 
+            # The runner store holds only what the install below links, about a third of the
+            # full Storybook closure, so its own key keeps it apart from the full store.
             - name: Restore pnpm cache
               id: pnpm-restore
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: ${{ steps.pnpm-store.outputs.path }}
-                  key: pnpm-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
-                  restore-keys: pnpm-${{ runner.os }}-
+                  key: pnpm-storybook-runner-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+                  restore-keys: pnpm-storybook-runner-${{ runner.os }}-
 
             - name: Get pnpm cache path
               id: pnpm-cache
@@ -741,29 +886,32 @@ jobs:
             - name: Restore pnpm lockfile verdict
               id: pnpm-verdict
               if: steps.pnpm-cache.outputs.path != ''
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: ${{ steps.pnpm-cache.outputs.path }}/lockfile-verified.jsonl
                   key: pnpm-verdict-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json') }}
 
+            # No `...`: the shards serve a prebuilt dist, so the test runner needs only the
+            # storybook package's own dependencies, not the @posthog/frontend tree that the
+            # build job compiles.
             - name: Install package.json dependencies with pnpm
-              run: pnpm --filter=@posthog/storybook... install --frozen-lockfile
+              run: pnpm --filter=@posthog/storybook install --frozen-lockfile
 
             # Inside the playwright container pnpm keeps its store on the workspace mount.
             # actions/cache keys an entry on key plus path, so this is a separate entry
             # from the one pnpm-store-cache.yml writes, and one shard saves it.
             - name: Save pnpm cache
               if: github.ref == 'refs/heads/master' && matrix.shard == 1 && matrix.browser == 'chromium' && steps.pnpm-restore.outputs.cache-hit != 'true'
-              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: ${{ steps.pnpm-store.outputs.path }}
-                  key: pnpm-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+                  key: pnpm-storybook-runner-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
 
             # The container's cache path and recorded checkout path differ from the host.
             # Each runner provider needs a master shard to seed its separate cache.
             - name: Save pnpm lockfile verdict
               if: github.ref == 'refs/heads/master' && matrix.shard == 1 && steps.pnpm-cache.outputs.path != '' && steps.pnpm-verdict.outputs.cache-hit != 'true'
-              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: ${{ steps.pnpm-cache.outputs.path }}/lockfile-verified.jsonl
                   key: pnpm-verdict-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json') }}
@@ -856,7 +1004,7 @@ jobs:
             # test code runs earlier in this job and can write to $GITHUB_ENV. Build the CLI
             # from the base branch (see vr-setup for the rationale), which also keeps fork
             # code out of the CLI.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               if: always() && (needs.vr-setup.outputs.run_id != '' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || github.repository != 'PostHog/posthog')
               with:
                   ref: ${{ github.event.pull_request.base.ref || github.sha }}
@@ -872,7 +1020,7 @@ jobs:
             - name: Restore VR CLI build
               id: restore-vr-cli
               if: always() && (needs.vr-setup.outputs.run_id != '' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || github.repository != 'PostHog/posthog')
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: |
                       vr-cli/products/visual_review/cli/dist
@@ -976,7 +1124,7 @@ jobs:
                   && matrix.shard == 1
                   && matrix.browser == 'chromium'
                   && steps.build-vr-cli.outcome == 'success'
-              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: |
                       vr-cli/products/visual_review/cli/dist
@@ -1047,11 +1195,11 @@ jobs:
             NODE_OPTIONS: --max-old-space-size=16384
             OPT_OUT_CAPTURE: 1
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with: *storybook-runner-checkout
 
             - name: Install pnpm
-              uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6.0.8
+              uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
             - name: Fix node-gyp permissions
               run: find ~/setup-pnpm -name gyp_main.py -exec chmod +x {} +
@@ -1060,14 +1208,14 @@ jobs:
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
                   skip-token-revoke: true
 
             - name: Set up Node.js
-              uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: .nvmrc
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
@@ -1076,12 +1224,13 @@ jobs:
               id: pnpm-store
               run: echo "path=$(pnpm store path --silent)" >> $GITHUB_OUTPUT
 
+            # Same runner store and install as the visual-regression shards.
             - name: Restore pnpm cache
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: ${{ steps.pnpm-store.outputs.path }}
-                  key: pnpm-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
-                  restore-keys: pnpm-${{ runner.os }}-
+                  key: pnpm-storybook-runner-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+                  restore-keys: pnpm-storybook-runner-${{ runner.os }}-
 
             - name: Get pnpm cache path
               id: pnpm-cache
@@ -1099,13 +1248,13 @@ jobs:
             - name: Restore pnpm lockfile verdict
               id: pnpm-verdict
               if: steps.pnpm-cache.outputs.path != ''
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: ${{ steps.pnpm-cache.outputs.path }}/lockfile-verified.jsonl
                   key: pnpm-verdict-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json') }}
 
             - name: Install dependencies
-              run: pnpm --filter=@posthog/storybook... install --frozen-lockfile
+              run: pnpm --filter=@posthog/storybook install --frozen-lockfile
 
             - name: Download Storybook build artifact
               uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
@@ -1173,7 +1322,8 @@ jobs:
                 check-baseline-removals,
             ]
         name: Visual regression tests pass
-        runs-on: ubuntu-24.04
+        # Depot: the required gate ends the run. See "Runners" in /authoring-ci-workflows.
+        runs-on: depot-ubuntu-24.04
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:
@@ -1232,6 +1382,8 @@ jobs:
 
     vr-complete:
         name: Complete Visual Review run
+        # GitHub-hosted for the same reason as vr-setup: it runs the cached VR CLI build
+        # with VR_API_TOKEN.
         runs-on: ubuntu-24.04
         timeout-minutes: 15
         needs: [changes, visual-regression, vr-setup]
@@ -1248,7 +1400,7 @@ jobs:
         steps:
             # Head checkout supplies the PR's snapshot baseline; the VR CLI itself is
             # built from the base branch below.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ github.event.pull_request.head.sha || github.sha }}
                   repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
@@ -1259,7 +1411,7 @@ jobs:
 
             # Build the VR CLI from the base branch, not the PR head (see vr-setup
             # for the rationale).
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ github.event.pull_request.base.ref || github.sha }}
                   path: vr-cli
@@ -1272,14 +1424,14 @@ jobs:
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
                   skip-token-revoke: true
 
             - name: Set up Node.js
-              uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: .nvmrc
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
@@ -1288,7 +1440,7 @@ jobs:
             # vr-setup writes. This job never saves it.
             - name: Restore VR CLI build
               id: restore-vr-cli
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: |
                       vr-cli/products/visual_review/cli/dist
@@ -1341,7 +1493,8 @@ jobs:
     calculate-running-time:
         name: Calculate running time
         needs: [visual-regression, visual_regression_tests, changes]
-        runs-on: ubuntu-24.04
+        # Depot: chained behind the gate. See "Runners" in /authoring-ci-workflows.
+        runs-on: depot-ubuntu-24.04
         timeout-minutes: 5
         if: # Run on pull requests to PostHog/posthog + on PostHog/posthog outside of PRs - but never on forks or Dependabot (no secrets access)
             ${{ !cancelled() && github.actor != 'dependabot[bot]' &&
@@ -1356,14 +1509,14 @@ jobs:
               id: telemetry-app-token
               if: github.run_attempt == '1'
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_TELEMETRY_APP_ID }}
                   private-key: ${{ secrets.GH_APP_TELEMETRY_PRIVATE_KEY }}
             - name: Capture running time to PostHog
               if: github.run_attempt == '1'
               continue-on-error: true
-              uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
+              uses: PostHog/posthog-github-action@9a6a19d360820ab4d95ecc4a5a7564062c895f84 # v1.3.0
               with:
                   posthog-token: ${{ secrets.POSTHOG_API_TOKEN }}
                   event: 'posthog-ci-running-time'
@@ -1371,10 +1524,11 @@ jobs:
                   capture-job-durations: true
                   github-token: ${{ steps.telemetry-app-token.outputs.token || github.token }}
                   status-job: 'Visual regression tests pass'
+                  runner: 'depot'
             - name: Capture running time to DevEx PostHog
               if: github.run_attempt == '1'
               continue-on-error: true
-              uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
+              uses: PostHog/posthog-github-action@9a6a19d360820ab4d95ecc4a5a7564062c895f84 # v1.3.0
               with:
                   posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
                   event: 'posthog-ci-running-time'
@@ -1382,6 +1536,7 @@ jobs:
                   capture-job-durations: true
                   github-token: ${{ steps.telemetry-app-token.outputs.token || github.token }}
                   status-job: 'Visual regression tests pass'
+                  runner: 'depot'
 
     capture-story-selection:
         name: Capture story selection
@@ -1398,7 +1553,7 @@ jobs:
         steps:
             - name: Capture story selection to DevEx PostHog
               continue-on-error: true
-              uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
+              uses: PostHog/posthog-github-action@9a6a19d360820ab4d95ecc4a5a7564062c895f84 # v1.3.0
               with:
                   posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
                   event: 'posthog-ci-test-selection'
@@ -1412,6 +1567,8 @@ jobs:
                         "affected_story_count": ${{ needs.select-stories.outputs.affected_story_count || 'null' }},
                         "suggested_shards": ${{ needs.select-stories.outputs.suggested_shards || 'null' }},
                         "estimated_minutes_saved": ${{ needs.select-stories.outputs.estimated_minutes_saved || 'null' }},
+                        "pr_draft": ${{ toJSON(github.event.pull_request.draft) }},
+                        "merge_queue": ${{ startsWith(github.head_ref, 'trunk-merge/') }},
                         "event_type": ${{ toJSON(github.event_name) }},
                         "branch": ${{ toJSON(github.head_ref || github.ref_name) }},
                         "sha": ${{ toJSON(github.sha) }},
@@ -1425,7 +1582,9 @@ jobs:
     # uncertainty also falls back to the full matrix.
     select-stories:
         name: Story selection
-        runs-on: ubuntu-24.04
+        # Depot: every VR job waits on this selector. Forks get GitHub-hosted, because this
+        # job checks out the fork head and Depot runners inject shared cache credentials.
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         needs: [changes, build-storybook]
         if: |
@@ -1446,7 +1605,7 @@ jobs:
             suggested_shards: ${{ steps.classify.outputs.suggested_shards }}
             estimated_minutes_saved: ${{ steps.classify.outputs.estimated_minutes_saved }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   filter: blob:none
                   fetch-depth: 500
@@ -1456,7 +1615,7 @@ jobs:
                   sparse-checkout-cone-mode: false
 
             - name: Check out trusted story selector
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   filter: blob:none
                   fetch-depth: 1
@@ -1476,13 +1635,13 @@ jobs:
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
                   skip-token-revoke: true
 
-            - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: .nvmrc
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
@@ -1618,10 +1777,12 @@ jobs:
                       FULL_MINUTES=$(( (CURRENT_SHARDS * SHARD_OVERHEAD_MINUTES) + (TOTAL_DUR / 60) ))
                       SELECTIVE_MINUTES=$(( (SHARDS * SHARD_OVERHEAD_MINUTES) + (AFFECTED_DUR / 60) ))
                       SAVED_MINUTES=$((FULL_MINUTES - SELECTIVE_MINUTES))
-                      # A shard runs two workers, so its test wall is its share of the story
-                      # time over two. This is the number a person waits for.
-                      FULL_WALL_MINUTES=$(( TOTAL_DUR / (2 * CURRENT_SHARDS) / 60 ))
-                      SELECTIVE_WALL_MINUTES=$(( AFFECTED_DUR / (2 * SHARDS) / 60 ))
+                      # A chromium shard runs three workers (STORYBOOK_MAX_WORKERS), so its test
+                      # wall is its share of the story time over three. This is the number a
+                      # person waits for.
+                      SHARD_WORKERS=3
+                      FULL_WALL_MINUTES=$(( TOTAL_DUR / (SHARD_WORKERS * CURRENT_SHARDS) / 60 ))
+                      SELECTIVE_WALL_MINUTES=$(( AFFECTED_DUR / (SHARD_WORKERS * SHARDS) / 60 ))
 
                       cat >> "$GITHUB_STEP_SUMMARY" << EOF
                   ## Story selection

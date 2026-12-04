@@ -11,7 +11,11 @@ on:
             - common/storybook/test-sequencer.js
             - bin/find-affected-stories
             - bin/find-affected-stories.test.mjs
+            - .github/workflows/cd-agent-proxy-image.yml
+            - .github/workflows/cd-aeo-image.yml
             - .github/workflows/cd-credentials-service-image.yml
+            - .github/workflows/cd-llm-analytics-image.yml
+            - .github/workflows/cd-mcp-image.yml
             - .github/workflows/ci-nodejs-container.yml
             - .github/workflows/ci-scripts.yml
             - .github/workflows/cd-sandbox-base-image.yml
@@ -42,8 +46,9 @@ on:
             - tools/change-prover/**
             - rust/bin/write-deploy-requirements
             - manage.py
-            # test_tach_map.py holds tach_map.py's pin to the locked tach version,
-            # and a routine dependency bump is what moves it.
+            # test_hoglint_run.py holds hoglint_run.py's pins to the dev group's
+            # Hoglint pin and the locked Django, and a bump of either moves them.
+            - pyproject.toml
             - uv.lock
 
 concurrency:
@@ -67,7 +72,7 @@ jobs:
             # pulls each manifest without its source tree), and
             # report_test_timings imports the owners resolver and finds the root by
             # owners.yaml. A new test that reads another path must add it here.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   fetch-depth: 1
                   sparse-checkout: |
@@ -85,6 +90,15 @@ jobs:
                       /rust/
                       /nodejs/
                       /packages/personhog-proto/
+                      /posthog/management/commands/migrate_clickhouse.py
+                      /posthog/clickhouse/client/migration_tools.py
+                      /posthog/clickhouse/cluster.py
+                      /posthog/clickhouse/materialized_columns.py
+                      /posthog/models/performance/sql.py
+                      /posthog/models/channel_type/sql.py
+                      /posthog/settings/dynamic_settings.py
+                      /ee/clickhouse/materialized_columns/columns.py
+                      /docker/clickhouse/
                       /.semgrep/
                       /frontend/bin/ci-report/
                       /products/README.md
@@ -96,13 +110,12 @@ jobs:
                       **/product.yaml
                       /pnpm-workspace.yaml
                       /uv.lock
-                      /tach.toml
                       /pyproject.toml
                       package.json
                   sparse-checkout-cone-mode: false
 
             - name: Setup Node.js
-              uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: .nvmrc
 

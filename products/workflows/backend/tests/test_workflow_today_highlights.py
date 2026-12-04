@@ -9,8 +9,8 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from products.today.backend.facade.contracts import HighlightContext
-from products.today.backend.facade.enums import HighlightLabel
+from products.highlights.backend.facade.contracts import HighlightContext
+from products.highlights.backend.facade.enums import HighlightLabel
 from products.workflows.backend.facade.contracts import EmailSendingState, OwnedWorkflowHealth
 from products.workflows.backend.facade.today_highlights import HIGHLIGHT_SOURCES
 from products.workflows.backend.today_highlights import health, ideas

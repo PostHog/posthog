@@ -48,6 +48,8 @@ The calls below are complete. Run `info <name>` first only for a tool whose call
 The server collects logs on a schedule, so a run that just ended can answer `logs_available: false`.
 Read a GitHub run's log with `gh` in that case, and when the thinned region does not hold the error.
 
+`curl` and `jq` read the GitHub and Depot status pages, which are public.
+
 `hogli ci:insights`, the `depot` CLI, and the `trunk` MCP server need a login or a dev environment, and an unattended task has neither.
 The commands above read the same evidence.
 
@@ -97,12 +99,18 @@ The lane has recovered only when the newest gate check is a `SUCCESS` and is lat
 With no later gate check, the next run has not finished, so the alerted failure stands.
 A run that ends with no gate verdict posts no gate check.
 
+## State outside the run
+
+A platform incident or held merges change the verdict and the next action, and either can start or end while the incident is open.
+Run the parent's "Rule out a platform outage first" and "Check whether merges are held" before the first reply.
+Run them again before you answer a follow-up about recovery or the next action, because their earlier result can be stale.
+
 ## What misleads a diagnosis here
 
 - **The run list can be stale.** GitHub sometimes serves an old run index for one request. A push list whose newest run is more than three hours older than the newest master commit is stale, and so is a scheduled list more than six hours older, which are the bounds the alerter uses. A second request usually returns the current list. Do not diagnose from a list that stays stale.
 - **Most master runs are cancelled by the next push.** A page of runs can hold no settled run on one side of the green-to-red boundary. Add `status=success&per_page=1` for the newest green run, and `created=%3E<time>` for the runs after a time, which can span several pages. Only `failure` and `timed_out` are failing conclusions.
 - **A failed-job log is several megabytes.** A printed log is cut off before the error. Save it to a file and search the file for the failure markers of the runner and for the failing test's name.
-- **A green run can contain the failure.** A test that passes on retry leaves its run green, and so does a test that Trunk has quarantined, except in the E2E Playwright job, which reruns a quarantined failure and reds the job when it still fails. The first red run is then later than the change that broke the test, sometimes by hours. Trunk's `status` time is the latest reclassification, so the failures started at or before it.
+- **A green run can contain the failure.** A test that passes on retry leaves its run green, and so does a test that Trunk has quarantined, except in the E2E Playwright job and the backend Core, Temporal, and product test jobs, which rerun a quarantined failure and red the job when it still fails. The first red run is then later than the change that broke the test, sometimes by hours. Trunk's `status` time is the latest reclassification, so the failures started at or before it.
 - **The cause can be outside the failing code's directory.** A dependency, an image version in `docker-compose.base.yml`, or a CI change breaks tests that it does not touch. The error text usually says which: a service that behaves differently points at the file that sets its version.
 
 ## Verdicts

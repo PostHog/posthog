@@ -19,11 +19,11 @@ import policy  # noqa: E402
 
 from products.stamphog.backend.logic.engine_pregate import run_engine_attest, run_engine_pregate  # noqa: E402
 from products.stamphog.backend.logic.issuer_manifests import issuer_manifest_paths  # noqa: E402
+from products.stamphog.backend.logic.policy_files import effective_policy_files  # noqa: E402
 from products.stamphog.backend.temporal import activities  # noqa: E402
 from products.stamphog.backend.temporal.activities import (  # noqa: E402
     PullRequestHeadMovedError,
     _clone_pr,
-    _effective_policy_files,
     _prefetch_review_blobs,
     _review_payload_archive,
     _review_payload_command,
@@ -59,8 +59,8 @@ def test_shipped_default_policy_loads_through_engine_loader() -> None:
 
 
 def test_repo_files_pass_through_unmerged() -> None:
-    assert _effective_policy_files("acme/widgets", {}) == {}
-    effective = _effective_policy_files("acme/widgets", {STAMPHOG_POLICY_ENTRYPOINT: _SIZE_GATE_ONLY})
+    assert effective_policy_files("acme/widgets", {}) == {}
+    effective = effective_policy_files("acme/widgets", {STAMPHOG_POLICY_ENTRYPOINT: _SIZE_GATE_ONLY})
     assert effective == {STAMPHOG_POLICY_ENTRYPOINT: _SIZE_GATE_ONLY}
 
 
@@ -75,7 +75,7 @@ def test_repo_files_pass_through_unmerged() -> None:
 def test_overlay_unusable_repo_policy_fails_closed(repo_policy: str) -> None:
     # A repo that declared *something* must not silently review under pure defaults.
     with pytest.raises(RuntimeError):
-        _effective_policy_files("acme/widgets", {STAMPHOG_POLICY_ENTRYPOINT: repo_policy})
+        effective_policy_files("acme/widgets", {STAMPHOG_POLICY_ENTRYPOINT: repo_policy})
 
 
 def _pregate_context(path: str) -> dict:
@@ -106,6 +106,9 @@ def test_pregate_reviews_a_repo_with_no_policy_files() -> None:
         (".github/workflows/restricted.yml", "new_guard"),
         ("apps/billing/secret.yaml", "crypto_secrets"),
         (".github/CODEOWNERS", "stamphog_policy"),
+        (".gitattributes", "stamphog_policy"),
+        ("frontend/.gitattributes", "stamphog_policy"),
+        ("frontend/gitattributes.md", None),
     ],
 )
 def test_pregate_merges_the_repo_policy_onto_the_shipped_default(path: str, denied_category: str | None) -> None:
@@ -172,7 +175,7 @@ def test_issuer_manifest_paths_names_only_plain_files(policy_text: str | None, e
 def test_an_issuer_manifest_rides_with_the_policy_that_names_it() -> None:
     files = {STAMPHOG_POLICY_ENTRYPOINT: _ISSUER_POLICY, _ISSUER: "paths:\n  - tools/proof/\n", "other.yml": "x"}
 
-    assert _effective_policy_files("acme/widgets", files) == {
+    assert effective_policy_files("acme/widgets", files) == {
         STAMPHOG_POLICY_ENTRYPOINT: _ISSUER_POLICY,
         _ISSUER: "paths:\n  - tools/proof/\n",
     }
@@ -183,7 +186,7 @@ def test_repo_guidance_and_steering_pass_through() -> None:
         STAMPHOG_REVIEW_GUIDANCE_PATH: "repo norms\n",
         STAMPHOG_STEERING_PATH: "steer this way\n",
     }
-    effective = _effective_policy_files("acme/widgets", files)
+    effective = effective_policy_files("acme/widgets", files)
     assert effective[STAMPHOG_REVIEW_GUIDANCE_PATH] == "repo norms\n"
     assert effective[STAMPHOG_STEERING_PATH] == "steer this way\n"
 
@@ -196,6 +199,8 @@ def test_review_payload_command_wipes_optional_paths_from_pr_head() -> None:
     wipe, _, extract = command.partition("tar -xzf")
     assert ".stamphog/steering.md" in wipe
     assert ".stamphog/policy.yml" in wipe
+    # A PR head's .gitattributes could mark its own files linguist-generated and shrink its size count.
+    assert ".gitattributes" in wipe.partition("rm -f")[2]
     # A manifest the default branch lacks must not leave the PR head's copy for the engine to trust.
     assert _ISSUER in wipe.partition("rm -f")[2]
     assert "rm -rf tools/pr-approval-agent tools/owners" in wipe
@@ -207,6 +212,29 @@ def test_review_payload_refuses_a_repository_file_beside_the_engine_modules(path
     # The engine imports from its own directory first, so such a file would run as code.
     with pytest.raises(RuntimeError, match="engine tree"):
         _review_payload_archive({path: "import os"}, "{}")
+
+
+def test_review_payload_removes_every_gitattributes_from_the_pr_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A nested `-diff` mark makes git report a text file as binary, with no lines to count or review.
+    checkout = tmp_path / "checkout"
+    (checkout / "src").mkdir(parents=True)
+    (checkout / ".git" / "info").mkdir(parents=True)
+    (checkout / ".gitattributes").write_text("* linguist-generated\n")
+    (checkout / "src" / ".gitattributes").write_text("*.ts -diff\n")
+    (checkout / ".git" / "info" / ".gitattributes").write_text("kept\n")
+    payload = tmp_path / "payload.tar.gz"
+    payload.write_bytes(_review_payload_archive({".gitattributes": "gen/** linguist-generated\n"}, "{}"))
+    monkeypatch.setattr(activities, "STAMPHOG_SANDBOX_REPO_DIR", str(checkout))
+    monkeypatch.setattr(activities, "STAMPHOG_SANDBOX_PAYLOAD_PATH", str(payload))
+
+    result = subprocess.run(["bash", "-c", _review_payload_command()], capture_output=True, text=True)
+
+    assert result.returncode == 0, result.stderr
+    assert not (checkout / "src" / ".gitattributes").exists()
+    assert (checkout / ".gitattributes").read_text() == "gen/** linguist-generated\n"
+    assert (checkout / ".git" / "info" / ".gitattributes").read_text() == "kept\n"
 
 
 @pytest.mark.parametrize("tools_is_symlink", [False, True])

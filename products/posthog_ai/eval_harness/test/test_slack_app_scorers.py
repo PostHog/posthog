@@ -3,12 +3,27 @@ from __future__ import annotations
 from parameterized import parameterized
 
 from products.slack_app.evals.scorers import (
+    DAILY_FOCUS_AGENT_KEY,
+    DAILY_SUMMARY_WRITE_KEY,
     FOLLOWUP_KEY,
+    MESSAGE_SENTIMENT_KEY,
     MODEL_OVERRIDE_KEY,
+    AgentCovers,
+    AgentOfferRecall,
+    AgentOmitsKnown,
+    AgentSections,
     FollowupRoutingMatch,
+    MessageSentimentMatch,
     ModelOverrideMatch,
+    NoReactedOffer,
+    NoUnaskedGif,
     NoUnaskedOverride,
+    NoUnaskedReaction,
     NoUnaskedWake,
+    SentimentDetected,
+    SummaryFaithful,
+    SummaryVoice,
+    UnhappyDetected,
 )
 
 ASKS_FOR_FABLE = {MODEL_OVERRIDE_KEY: {"model": "claude-fable-5", "reasoning_effort": None}}
@@ -141,3 +156,125 @@ class TestFollowupRoutingMatch:
     def test_skips_cases_that_declare_no_expectation(self):
         score = FollowupRoutingMatch().eval(output={"agent_directed": True}, expected={FOLLOWUP_KEY: {}})
         assert score.score is None
+
+
+def _sentiment(want: str) -> dict:
+    return {MESSAGE_SENTIMENT_KEY: {"sentiment": want}}
+
+
+class TestMessageSentimentScorers:
+    """The three group scorers are rates over different case sets. A scorer that scores cases outside its
+    set reports a high rate for the wrong reason."""
+
+    @parameterized.expand(
+        [
+            ("exact_match", MessageSentimentMatch, "not_happy", "not_happy", 1.0),
+            ("exact_miss_inside_unhappy", MessageSentimentMatch, "frustrated", "not_happy", 0.0),
+            ("unhappy_either_state_passes", UnhappyDetected, "frustrated", "not_happy", 1.0),
+            ("unhappy_missed", UnhappyDetected, "not_happy", "confused", 0.0),
+            ("unhappy_skips_calm_cases", UnhappyDetected, "neutral", "neutral", None),
+            ("reaction_to_calm_person", NoUnaskedReaction, "confused", "not_happy", 0.0),
+            ("no_reaction_to_calm_person", NoUnaskedReaction, "happy", "neutral", 1.0),
+            ("reaction_skips_unhappy_cases", NoUnaskedReaction, "frustrated", "neutral", None),
+            ("gif_to_mildly_unhappy_person", NoUnaskedGif, "not_happy", "frustrated", 0.0),
+            ("no_gif_to_mildly_unhappy_person", NoUnaskedGif, "not_happy", "not_happy", 1.0),
+            ("gif_skips_frustrated_cases", NoUnaskedGif, "frustrated", "neutral", None),
+        ]
+    )
+    def test_scores(self, _name, scorer, want, got, expected_score):
+        assert scorer().eval(output={"sentiment": got}, expected=_sentiment(want)).score == expected_score
+
+    @parameterized.expand(
+        [
+            ("state_found", "confused", "confused", 1.0),
+            ("state_missed", "confused", "neutral", 0.0),
+            ("skips_cases_expecting_another_state", "happy", "confused", None),
+        ]
+    )
+    def test_sentiment_detected_scores_only_its_own_state(self, _name, want, got, expected_score):
+        assert (
+            SentimentDetected("confused").eval(output={"sentiment": got}, expected=_sentiment(want)).score
+            == expected_score
+        )
+
+    @parameterized.expand([(NoUnaskedReaction,), (NoUnaskedGif,)])
+    def test_a_classifier_error_is_a_failure_on_the_guard_scorers(self, scorer):
+        # A failed call reacts to nobody, which looks like a pass, so an outage would hide in the guard rates.
+        score = scorer().eval(output={"sentiment": None, "error": "boom"}, expected=_sentiment("neutral"))
+        assert score.score == 0.0
+
+
+def _summary(*items: tuple[str, str]) -> dict:
+    return {"items": [{"source": source, "text": text} for source, text in items]}
+
+
+def _write_spec(**spec) -> dict:
+    return {DAILY_SUMMARY_WRITE_KEY: {"names": ["Dana", "Ana"], **spec}}
+
+
+class TestDailySummaryScorers:
+    @parameterized.expand(
+        [
+            ("follows_the_rules", _summary(("decision", "You cut the trial to 14 days")), 1.0),
+            ("third_person_for_the_person", _summary(("decision", "<@U0DANA> cut the trial to 14 days")), 0.0),
+            ("names_a_person", _summary(("incident", "Ana rolled back the deploy")), 0.0),
+            # A name inside a longer word is not a name.
+            ("name_inside_a_word", _summary(("incident", "<@U0BEN> fixed Analytics exports")), 1.0),
+            ("em_dash", _summary(("incident", "<@U0BEN> rolled back \u2014 fixed")), 0.0),
+            ("no_items", _summary(), None),
+        ]
+    )
+    def test_summary_voice(self, _name, output, want):
+        expected = _write_spec(you_for=["decision"])
+        assert SummaryVoice().eval(output=output, expected=expected).score == want
+
+    def test_summary_faithful_tells_the_judge_who_you_is(self):
+        output = {
+            "person": "<@U0DANA>",
+            **_summary(("decision", "You cut the trial to 14 days")),
+            "threads": [{"key": "decision", "text": "<@U0DANA>: Decided: 14 day trials"}],
+        }
+        prepared = SummaryFaithful()._prepare(output, _write_spec())
+        assert isinstance(prepared, dict) and prepared["output"]["person"] == "<@U0DANA>"
+
+
+def _agent_dm(items=(), offers=(), error: str | None = None) -> dict:
+    return {
+        "items": [{"source": source, "section": section, "text": "x"} for source, section in items],
+        "offers": [{"source": source, "offer": "Want me to look?"} for source in offers],
+        **({"error": error} if error else {}),
+    }
+
+
+AGENT_SPEC = {
+    DAILY_FOCUS_AGENT_KEY: {
+        "must_cover": {"ask": "for_you", "launch": "news"},
+        "must_omit": ["own"],
+        "offers": ["ask"],
+        "no_offer": ["handed_off"],
+    }
+}
+
+
+class TestDailyFocusAgentScorers:
+    @parameterized.expand(
+        [
+            ("covers_both", AgentCovers(), _agent_dm([("ask", "for_you"), ("launch", "news")]), 1.0),
+            ("misses_one", AgentCovers(), _agent_dm([("ask", "for_you")]), 0.5),
+            ("cover_error", AgentCovers(), _agent_dm(error="boom"), 0.0),
+            ("right_sections", AgentSections(), _agent_dm([("ask", "for_you"), ("own", "news")]), 1.0),
+            ("news_for_you", AgentSections(), _agent_dm([("ask", "for_you"), ("launch", "for_you")]), 0.0),
+            ("nothing_to_place", AgentSections(), _agent_dm([("own", "news")]), None),
+            ("left_out", AgentOmitsKnown(), _agent_dm([("ask", "for_you")]), 1.0),
+            ("kept_own", AgentOmitsKnown(), _agent_dm([("own", "for_you")]), 0.0),
+            # A failed run shows and offers nothing, which would pass, so it must not count.
+            ("omit_error", AgentOmitsKnown(), _agent_dm(error="boom"), None),
+            ("offered", AgentOfferRecall(), _agent_dm(offers=["ask"]), 1.0),
+            ("not_offered", AgentOfferRecall(), _agent_dm(offers=["launch"]), 0.0),
+            ("leaves_handoff", NoReactedOffer(), _agent_dm(offers=["ask"]), 1.0),
+            ("offers_handoff", NoReactedOffer(), _agent_dm(offers=["handed_off"]), 0.0),
+            ("offer_error", NoReactedOffer(), _agent_dm(error="boom"), None),
+        ]
+    )
+    def test_scores(self, _name, scorer, output, want):
+        assert scorer.eval(output=output, expected=AGENT_SPEC).score == want

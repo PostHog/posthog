@@ -30,7 +30,6 @@ class AccessMethod(StrEnum):
     ID_JAG = "id_jag"
     OIDC_WORKLOAD = "oidc_workload"
     PROJECT_SECRET_API_KEY = "project_secret_api_key"
-    TEAM_SECRET_TOKEN = "team_secret_token"
 
 
 # OAuth and sharing-token deliberately excluded: OAuth is user-consented, sharing-token is public read-only.
@@ -38,7 +37,6 @@ _API_KEY_ACCESS_METHODS: frozenset[AccessMethod] = frozenset(
     {
         AccessMethod.PERSONAL_API_KEY,
         AccessMethod.PROJECT_SECRET_API_KEY,
-        AccessMethod.TEAM_SECRET_TOKEN,
     }
 )
 
@@ -469,12 +467,15 @@ class QueryTags(BaseModel):
     request_name: Optional[str] = None
     name: Optional[str] = None
     endpoint_version: Optional[int] = None  # Endpoints, the product
+    endpoint_execution_id: Optional[str] = None  # one endpoint run; equals instance_id in its log_entries rows
     endpoint_materialization_behind: Optional[bool] = (
         None  # set when a materialized endpoint is past its data_freshness SLA
     )
 
     http_referer: Optional[str] = None
     http_request_id: Optional[uuid.UUID] = None
+    # The caller's W3C trace context, so a query_log row joins to the trace of the request that sent it.
+    traceparent: Optional[str] = None
     http_user_agent: Optional[str] = None
 
     # frontend UI context (from QueryLogTags)
@@ -507,6 +508,25 @@ class QueryTags(BaseModel):
     # gate refused it with. A live read is otherwise indistinguishable from a precompute miss.
     # Web-only, so it carries the product prefix the shared fields above do not need.
     web_analytics_precompute_ineligible_reason: Optional[str] = None
+    # Why a web analytics read that tried the dimensional tables fell back: a `DimensionalIneligibleReason` value.
+    web_analytics_dimensional_ineligible_reason: Optional[str] = None
+    web_analytics_dimensional_top_k: Optional[str] = None
+    # True when a live web analytics read restricted its sessions side to the sessions the events side matched, and
+    # False when the restriction flag is on but the preflight declined, so query_log can compare the two.
+    web_analytics_sessions_restricted: Optional[bool] = None
+    # The session counts and wall time of the preflight that decided `web_analytics_sessions_restricted`, set on
+    # restricted and declined reads alike, so query_log can relate the speed-up to the share of sessions matched.
+    web_analytics_session_restriction_matching_sessions: Optional[int] = None
+    web_analytics_session_restriction_sessions_in_range: Optional[int] = None
+    web_analytics_session_restriction_preflight_ms: Optional[int] = None
+    # True when the counts came from the cache or from a concurrent read's preflight, so query_log can tell those
+    # reads apart from the ones that ran the preflight query.
+    web_analytics_session_restriction_preflight_cached: Optional[bool] = None
+    # Why a read declined without counting: "small_range" when the team's cached sessions per day put the range
+    # under half of the restriction's minimum, "matching_over_cap" when its cached web sessions per day put an
+    # unfiltered range over one and a half times the cap on matching sessions, "count_in_flight" when another
+    # read was still counting the same key after the wait.
+    web_analytics_session_restriction_preflight_skipped: Optional[str] = None
     entity_math: Optional[list[str]] = None
 
     # replays
@@ -544,6 +564,8 @@ class QueryTags(BaseModel):
     replay_combined_event_query_eligible: Optional[bool] = None
     replay_event_query_operand: Optional[Literal["AND", "OR"]] = None
     replay_event_query_range_days: Optional[float] = None
+    # The sessions table version a recordings-list read used, to compare v2 and v3 in the query log.
+    replay_sessions_table_version: Optional[str] = None
     experiment_metric_events_path: Optional[str] = None  # "direct_scan", "precomputed", or "not_applicable"
     # Why the metric-events side is not precomputable (set on the metric read when metric_events_path is
     # "not_applicable"): "breakdown", "cuped", "data_warehouse", "funnel_order_type", "non_event_source",
@@ -604,6 +626,9 @@ class QueryTags(BaseModel):
     # Structural hash of the HogQL AST with literals stripped (posthog/hogql/cost/fingerprint.py), so
     # query_log can group actual cost by plan shape and join it to the estimate recorded below.
     plan_fingerprint: Optional[str] = None
+    # Hash of the tables, day-rounded events time range and event names a HogQL query reads
+    # (posthog/hogql/cost/read_signature.py), so query_log can show which queries repeat a read.
+    read_signature: Optional[str] = None
     # Set by the HogQL cost planner before execution and compared against read_rows / read_bytes in
     # query_log to calibrate it. None until the estimator runs.
     estimated_rows: Optional[int] = None
@@ -985,6 +1010,8 @@ _SOURCE_SKIP_PREFIXES: tuple[str, ...] = (
     os.path.join(_PROJECT_ROOT, "posthog", "clickhouse", "client") + os.sep,
     _THIS_FILE,
     os.path.join(_PROJECT_ROOT, "posthog", "hogql", "query.py"),
+    os.path.join(_PROJECT_ROOT, "posthog", "hogql_client") + os.sep,
+    os.path.join(_PROJECT_ROOT, "posthog", "hogql_service") + os.sep,
     os.path.join(_PROJECT_ROOT, "posthog", "hogql_queries", "insights", "paginators.py"),
     os.path.join(_PROJECT_ROOT, "posthog", "queries", "insight.py"),
     os.path.join(_PROJECT_ROOT, "posthog", "utils.py"),

@@ -12,7 +12,8 @@
         outline: none;
 
         > * + *,
-        .email-canvas-column > * + * {
+        .email-canvas-column > * + *,
+        .email-canvas-section > * + * {
             margin-top: 0;
         }
 
@@ -181,6 +182,11 @@
         }
     }
 
+    .email-canvas-section:hover {
+        outline: 1px dashed rgb(128 128 128 / 50%);
+        outline-offset: -1px;
+    }
+
     // An overlay rather than an outline, because a positioned image or the next section would paint over an outline.
     .email-canvas-column {
         position: relative;
@@ -222,6 +228,27 @@
             rgb(128 128 128 / 20%) 6px,
             rgb(128 128 128 / 20%) 7px
         );
+    }
+
+    .email-canvas-social-icons {
+        font-size: 0;
+        line-height: 0;
+
+        img {
+            display: inline-block;
+            vertical-align: top;
+        }
+    }
+
+    // Still shown, like the email shows it, but faded until it has somewhere to go.
+    .email-canvas-social-unlinked {
+        opacity: 0.45;
+    }
+
+    .email-canvas-social-empty {
+        font-size: 13px;
+        line-height: 1.4;
+        color: var(--color-text-secondary);
     }
 
     .email-canvas-image img {
@@ -374,6 +401,9 @@
     padding-right: var(--email-editor-gutter);
     padding-left: var(--email-editor-gutter);
     container: email-editor / inline-size;
+
+    // A frame's height follows the canvas width, so a scrollbar that comes and goes would resize it without end.
+    scrollbar-gutter: stable;
 
     // Below this the email can't be centered with a gutter each side, and only the left one is needed.
     @media (max-width: 1100px) {

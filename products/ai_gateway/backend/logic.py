@@ -12,8 +12,8 @@ import base64
 import hashlib
 import secrets
 import dataclasses
-from datetime import datetime, timedelta
-from decimal import ROUND_CEILING, ROUND_DOWN, Decimal
+from datetime import date, datetime, timedelta
+from decimal import ROUND_CEILING, ROUND_DOWN, Decimal, InvalidOperation
 
 from django.conf import settings
 from django.db import transaction
@@ -36,6 +36,7 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 from posthog.models.user import User
+from posthog.ph_client import feature_enabled_or_false
 from posthog.redis import get_client
 from posthog.storage.team_llm_gateway_policy_cache import update_team_llm_gateway_policy_cache
 
@@ -48,6 +49,13 @@ from .facade.contracts import (
     DevTokenUsage,
     DevUserUsage,
     MintedDevToken,
+    OrganizationAccess,
+    OrganizationProductSpend,
+    OrganizationWallet,
+    OrganizationWalletUnavailable,
+    ProductPricingRule,
+    ProductUsage,
+    ProductUsageUnavailable,
     TeamAccessChange,
     TeamCreditAdded,
     TeamCreditRefused,
@@ -812,7 +820,9 @@ def add_team_credit(
     # replaying the earlier top-up, while a double submit of the same form reuses it.
     idempotency_key = hashlib.sha256(f"{form_nonce}:{amount_usd}:{reason}".encode()).hexdigest()
     try:
-        result = gateway_internal_client.add_credit(team.id, str(amount_usd), reason, idempotency_key)
+        result = gateway_internal_client.add_credit(
+            team.id, str(team.organization_id), str(amount_usd), reason, idempotency_key
+        )
     except gateway_internal_client.AIGatewayInternalError as exc:
         logger.warning(
             "ai_gateway_team_credit_failed",
@@ -915,3 +925,93 @@ def team_wallet(team_id: int) -> TeamWallet:
             for entry in wallet.recent
         ],
     )
+
+
+# One flag for every AI gateway control plane view in the admin console, so a staff member gets them together.
+CONTROL_PLANE_FLAG = "ai-gateway-control-plane"
+
+
+def control_plane_enabled(user: User) -> bool:
+    return feature_enabled_or_false(
+        CONTROL_PLANE_FLAG,
+        str(user.distinct_id),
+        person_properties={"email": user.email},
+        send_feature_flag_events=False,
+    )
+
+
+def organization_access(org_id: str) -> OrganizationAccess:
+    teams = Team.objects.filter(organization_id=org_id)
+    return OrganizationAccess(
+        teams=teams.count(),
+        enrolled=teams.filter(llm_gateway_enabled_at__isnull=False, llm_gateway_revoked_at__isnull=True).count(),
+    )
+
+
+def _gateway_usd(value: object, field: str) -> Decimal:
+    try:
+        amount = Decimal(str(value))
+    except InvalidOperation as exc:
+        raise gateway_internal_client.AIGatewayInternalError(f"{field} is not a decimal, got {value!r}") from exc
+    # Decimal parses "NaN" and "Infinity", which cannot be summed, sorted or shown as an amount.
+    if not amount.is_finite():
+        raise gateway_internal_client.AIGatewayInternalError(f"{field} is not a decimal, got {value!r}")
+    return amount
+
+
+def organization_wallet(org_id: str, start: date, end: date) -> OrganizationWallet:
+    try:
+        spend = gateway_internal_client.get_org_spend(org_id, start, end)
+        return OrganizationWallet(
+            balance_usd=_gateway_usd(spend.balance_usd, "balance_usd"),
+            charged_usd=_gateway_usd(spend.spend_usd, "spend_usd"),
+            free_usd=_gateway_usd(spend.free_usd, "free_usd"),
+            products=[
+                OrganizationProductSpend(
+                    product=product.product,
+                    charged_usd=_gateway_usd(product.spend_usd, "spend_usd"),
+                    free_usd=_gateway_usd(product.free_usd, "free_usd"),
+                )
+                for product in spend.products
+            ],
+            truncated=spend.truncated,
+        )
+    except gateway_internal_client.AIGatewayNotConfigured as exc:
+        raise OrganizationWalletUnavailable("The AI gateway internal API is not configured in this region.") from exc
+    except gateway_internal_client.AIGatewayInternalError as exc:
+        raise OrganizationWalletUnavailable(f"The wallet is unavailable: {exc}") from exc
+
+
+def product_usage(start: date, end: date) -> list[ProductUsage]:
+    params = {
+        "group_by": "product",
+        "from": f"{start.isoformat()}T00:00:00Z",
+        "to": f"{end.isoformat()}T00:00:00Z",
+    }
+    try:
+        rules = {
+            policy.product: ProductPricingRule(kind=policy.kind, rate_bps=policy.rate_bps)
+            for policy in gateway_internal_client.get_pricing_policies()
+        }
+        # A product with a rule and no usage still gets a row.
+        totals: dict[str | None, tuple[Decimal, Decimal]] = {product: (Decimal(0), Decimal(0)) for product in rules}
+        for row in gateway_internal_client.get_usage_report_rows(params):
+            keys = row.get("keys")
+            # The gateway sends a null product for usage with no product, so a missing key is a malformed row.
+            product = keys.get("product", "") if isinstance(keys, dict) else ""
+            if product is not None and (not isinstance(product, str) or not product):
+                raise gateway_internal_client.AIGatewayInternalError("usage report row had no product key")
+            price, cost = totals.get(product, (Decimal(0), Decimal(0)))
+            totals[product] = (
+                price + _gateway_usd(row.get("charged_usd"), "charged_usd"),
+                cost + _gateway_usd(row.get("list_usd"), "list_usd"),
+            )
+    except gateway_internal_client.AIGatewayNotConfigured as exc:
+        raise ProductUsageUnavailable("The AI gateway internal API is not configured in this region.") from exc
+    except gateway_internal_client.AIGatewayInternalError as exc:
+        raise ProductUsageUnavailable(f"The products report is unavailable: {exc}") from exc
+    products = [
+        ProductUsage(product=product, pricing_rule=rules.get(product or ""), price_usd=price, cost_usd=cost)
+        for product, (price, cost) in totals.items()
+    ]
+    return sorted(products, key=lambda usage: (-usage.price_usd, usage.product is None, usage.product or ""))

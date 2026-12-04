@@ -29,6 +29,8 @@ Warm-up requires AI data processing approval.
 Warm-up waits for the saved task settings to load.
 Attaching a repository releases an unused warm run and stops composer warm-up, including after typing.
 An empty draft releases its unused warm run five seconds after the input loses focus.
+After that release, focus alone does not start warm-up again in the same composer.
+Typing still starts warm-up, and a successful submission lets focus start it again.
 
 Opening Ask AI on a Self-driving inbox report warms a task sandbox for the discussion.
 
@@ -165,9 +167,9 @@ It is `null` for a caller who cannot read the latest run's analytics context.
 
 A done task refuses new runs, cloud resumes, and follow-up messages with `409`.
 `POST /api/projects/{team_id}/tasks/{task_id}/close/` moves an idle task to done.
-A task can become done only while its profile is set to `enforce` in the `tasks-task-done` feature flag payload.
-Every profile is off until the payload names it.
-With `enforce`, a task on the `review_hog`, `signals.scout_suggestions` or `conversations.support_reply` profile becomes done when a run completes.
+A task becomes done when every pull request it opened is merged or closed.
+A task on one of these profiles also becomes done when a run completes: `review_hog`, `conversations.support_reply`, `signals.scout_suggestions`, `signals.scout`, `signals.scout_full_network`, `signals.first_report_scout` or `signals.first_report_scout_full_network`.
+A task with no profile never becomes done.
 
 A task with a cloud run in progress refuses another run or a cloud resume with `409`.
 A run that is being canceled does not count.

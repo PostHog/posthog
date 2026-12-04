@@ -4,6 +4,7 @@ import { tmpdir } from 'os'
 import path from 'path'
 import { setTimeout as sleep } from 'timers/promises'
 
+import { parseJSON } from '~/common/utils/json-parse'
 import { waitForExpect } from '~/tests/helpers/expectations'
 
 import { Controller } from '../cloud/admission'
@@ -39,7 +40,7 @@ const MINUTE_MS = 60_000
 
 const flagOf = (args: string[], flag: string): string => args[args.indexOf(flag) + 1]
 
-type CapacityAnswer = { ascending: boolean; until: number; minutes: number[] }
+type CapacityAnswer = { ascending: boolean; until: number; minutes: number[]; ids: string[] }
 
 const answeringCapacity = (cloud: FakeCloud, answerOf: (asked: CapacityAnswer) => unknown): Aws => ({
     call: (args) => {
@@ -49,24 +50,23 @@ const answeringCapacity = (cloud: FakeCloud, answerOf: (asked: CapacityAnswer) =
         const until = Date.parse(flagOf(args, '--end-time'))
         const ascending = flagOf(args, '--scan-by') === 'TimestampAscending'
         const minutes = [5, 4, 3, 2, 1].map((back) => until - back * MINUTE_MS)
-        return Promise.resolve(answerOf({ ascending, until, minutes: ascending ? minutes : minutes.reverse() }))
+        const ids = (parseJSON(flagOf(args, '--metric-data-queries')) as { Id: string }[]).map(({ Id }) => Id)
+        return Promise.resolve(answerOf({ ascending, until, minutes: ascending ? minutes : minutes.reverse(), ids }))
     },
     text: (args) => cloud.text(args),
 })
 
-const idleAnswer = ({ minutes }: CapacityAnswer, fields: Record<string, unknown> = {}): unknown => ({
+const idleAnswer = ({ minutes, ids }: CapacityAnswer, fields: Record<string, unknown> = {}): unknown => ({
     Messages: [],
-    MetricDataResults: [
-        {
-            Id: 'acu',
-            Label: 'ServerlessDatabaseCapacity',
-            Timestamps: minutes.map((at) => new Date(at).toISOString().replace('.000Z', '+00:00')),
-            Values: minutes.map(() => 1),
-            StatusCode: 'Complete',
-            Messages: [],
-            ...fields,
-        },
-    ],
+    MetricDataResults: ids.map((Id) => ({
+        Id,
+        Label: 'ServerlessDatabaseCapacity',
+        Timestamps: minutes.map((at) => new Date(at).toISOString().replace('.000Z', '+00:00')),
+        Values: minutes.map(() => 1),
+        StatusCode: 'Complete',
+        Messages: [],
+        ...fields,
+    })),
 })
 
 const failOverOn = (run: Run, overrides: Partial<FailoverOptions> = {}) =>
@@ -156,6 +156,12 @@ describe('pg.failover', () => {
             /was above its 2.5 ACU idle limit in its last 5 minutes: 3 at /,
         ],
         [
+            'a reader above the idle limit only in the oldest of the five minutes before the check',
+            { liveReaderAcu: { maxima: [3, 1, 1, 1, 1] } },
+            () => undefined,
+            /was above its 2.5 ACU idle limit in its last 5 minutes: 3 at /,
+        ],
+        [
             'a reader above the lower idle limit its run manifest names',
             { liveReaderAcu: { maxima: [2, 2, 2, 2, 2] } },
             (run) => (run.manifest.readerIdleMaxAcu = 1.5),
@@ -163,7 +169,7 @@ describe('pg.failover', () => {
         ],
         [
             'a capacity read with fewer values than timestamps',
-            { shortValuesOf: 'Maximum' },
+            { shortValuesOf: 'Average' },
             () => undefined,
             /-reader's capacity read has 5 timestamps and 4 values/,
         ],
@@ -181,7 +187,7 @@ describe('pg.failover', () => {
         ],
         [
             'a capacity read with a timestamp that is not a time',
-            { unknownTimestampOf: 'Maximum' },
+            { unknownTimestampOf: 'Average' },
             () => undefined,
             /-reader's capacity read has a timestamp that is not a time: unknown/,
         ],
@@ -252,6 +258,12 @@ describe('pg.failover', () => {
             /names no minimum for .*-reader, so lease the run again/,
         ],
         [
+            'a run manifest without the reader maximum',
+            {},
+            (run) => delete run.manifest.readerMaxAcu,
+            /names no maximum for .*-reader, so lease the run again/,
+        ],
+        [
             'a reader with fewer than five capacity minutes',
             { liveReaderAcu: { maxima: [1, 1, 1, 1] } },
             () => undefined,
@@ -287,6 +299,7 @@ describe('pg.failover', () => {
         const controller = {
             aws: cloud,
             now: () => new Date(),
+            env: {},
             print: () => undefined,
             warn: () => undefined,
         } as unknown as Controller
@@ -337,14 +350,22 @@ describe('pg.failover', () => {
         expect(cloud.promotions.map(({ to }) => to)).toEqual([run.reader, run.writer])
     })
 
-    it.each([
-        ['at its minimum', [1, 1, 1, 1, 1]],
-        ['idle above its minimum, under the idle limit', [2, 2, 2, 2, 2]],
-        ['at the idle limit', [2, 2.5, 2, 2, 2]],
+    it.each<[string, FakeCloudOptions['liveReaderAcu']]>([
+        ['at its minimum', { maxima: [1, 1, 1, 1, 1] }],
+        ['idle above its minimum, under the idle limit', { maxima: [2, 2, 2, 2, 2] }],
+        ['at the idle limit', { maxima: [2, 2.5, 2, 2, 2] }],
+        [
+            'idle on average in a minute its maximum bursts above the idle limit',
+            { maxima: [1, 1, 5, 1, 1], averages: [1, 1, 1.6, 1, 1] },
+        ],
+        [
+            'idle in the five minutes before the request, with its newest minute late and a busy minute before them',
+            { maxima: [3, 1, 1, 1, 1], lagMinutes: 1 },
+        ],
     ])(
         'promotes a reader %s, observes each recovery stage, then fails back to the original writer',
-        async (_story, maxima) => {
-            const run = runOf({ liveReaderAcu: { maxima } })
+        async (_story, liveReaderAcu) => {
+            const run = runOf({ liveReaderAcu })
 
             const actuation = await failOverOn(run)
             await expect(actuation.observed()).resolves.toBe(true)

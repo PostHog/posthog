@@ -6,7 +6,7 @@ from posthog.models.scoping import team_scope
 
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
 from products.replay_vision.backend.scout_source import SCOUT_SOURCE_PRODUCT
-from products.replay_vision.backend.tests.test_api import _VisionAPITestCase
+from products.replay_vision.backend.tests.helpers import _VisionAPITestCase
 from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalScoutRun
 from products.tasks.backend.models import Task, TaskRun
 

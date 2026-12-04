@@ -35,14 +35,31 @@ from temporalio import activity
 from posthog.dataclasses import frozen
 from posthog.models import Team
 from posthog.temporal.common.heartbeat import Heartbeater
-from posthog.temporal.session_replay.rasterize_recording.types import NavigationChange, navigation_from_export_context
 
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend.consent import is_ai_data_processing_approved
+from products.replay_vision.backend.core.scanners.base import (
+    STEP_CORE,
+    STEP_LOOKUPS,
+    STEP_MAX_OUTPUT_TOKENS,
+    STEP_SIGNALS,
+    TIMESTAMP_CITATION_RE,
+    BaseScanner,
+    BaseScannerOutput,
+    ChipSegment,
+    MissionStep,
+    Segment,
+    SignalFinding,
+    SignalsResponse,
+    TextSegment,
+    render_signals_instruction,
+)
+from products.replay_vision.backend.core.scanners.classifier import ClassifierScanner
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
-from products.replay_vision.backend.gemini_client import AI_PRODUCT, replay_gemini_client
+from products.replay_vision.backend.gemini_client import AI_PRODUCT, hit_output_cap, replay_gemini_client
 from products.replay_vision.backend.learned_rules import ScanRules, load_scan_rules
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
+from products.replay_vision.backend.scope.load import experiment_id_of
 from products.replay_vision.backend.tags import slugify_tag
 from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.errors import ConsentWithdrawnError, FailureKind, ScannerFailureError
@@ -73,24 +90,6 @@ from products.replay_vision.backend.temporal.network_capture import SessionNetwo
 from products.replay_vision.backend.temporal.network_tool import NetworkIndex, build_network_index
 from products.replay_vision.backend.temporal.pii_check import keep_unrequested_pii_out
 from products.replay_vision.backend.temporal.scanners import scanner_from_snapshot
-from products.replay_vision.backend.temporal.scanners.base import (
-    STEP_CORE,
-    STEP_LOOKUPS,
-    STEP_MAX_OUTPUT_TOKENS,
-    STEP_SIGNALS,
-    TIMESTAMP_CITATION_RE,
-    BaseScanner,
-    BaseScannerOutput,
-    ChipSegment,
-    MissionStep,
-    Segment,
-    SignalFinding,
-    SignalsResponse,
-    TextSegment,
-    render_signals_instruction,
-)
-from products.replay_vision.backend.temporal.scanners.classifier import ClassifierScanner
-from products.replay_vision.backend.temporal.scanners.experiment import ExperimentScanner
 from products.replay_vision.backend.temporal.state import load_scanner_llm_inputs, load_session_network
 from products.replay_vision.backend.temporal.types import (
     CallScannerProviderInputs,
@@ -100,6 +99,8 @@ from products.replay_vision.backend.temporal.types import (
     SessionIdentity,
 )
 from products.replay_vision.backend.temporal.video_clock import VideoClock, video_clock_from_export_context
+from products.session_replay.backend.facade.api import navigation_from_export_context
+from products.session_replay.backend.facade.contracts import NavigationChange
 
 logger = structlog.get_logger(__name__)
 
@@ -175,7 +176,7 @@ async def _call_scanner_provider(inputs: CallScannerProviderInputs) -> ScannerCa
     scanner: BaseScanner = scanner_from_snapshot(snapshot)
     scanner = await _inject_known_freeform_tags(scanner, inputs)
     scanner = await _inject_learned_rules(scanner, snapshot, inputs.team_id)
-    scanner = await _apply_experiment_scan_context(scanner, inputs)
+    scanner = await _apply_experiment_scan_context(scanner, inputs, experiment_id_of(snapshot))
     video_clock, navigation = await sync_to_async(_load_render)(
         inputs.team_id, inputs.exported_asset_id, llm_inputs.metadata.duration_seconds
     )
@@ -416,21 +417,26 @@ def _is_taglike(slug: str) -> bool:
     )
 
 
-async def _apply_experiment_scan_context(scanner: BaseScanner, inputs: CallScannerProviderInputs) -> BaseScanner:
-    """Give an experiment scanner the experiment description the workflow resolved.
+async def _apply_experiment_scan_context(
+    scanner: BaseScanner, inputs: CallScannerProviderInputs, experiment_id: int | None
+) -> BaseScanner:
+    """Give a scanner that watches an experiment the description the workflow resolved.
 
-    Scan-time context, never persisted (see `ExperimentScanner`). A no-op for the other types.
+    Scan-time context, never persisted. On the experiment it watches rather than the type it is: a
+    scope puts any answer format on an experiment, and gating on the type would leave a scoped
+    scanner judging a change it was never told about.
+
     The session's variant is never injected: the prompt stays blind to it, and the workflow stores
     it beside the model output. When the inputs carry no attribution, the source observation's
     persisted attribution stands in. Best effort there: a lookup failure must not fail the scan,
     and a row without attribution simply has nothing persisted to inject."""
-    if not isinstance(scanner, ExperimentScanner):
+    if experiment_id is None:
         return scanner
     context = inputs.experiment_context
     if context is None and inputs.experiment_variant is None:
         try:
             context = await sync_to_async(_load_persisted_experiment_context)(
-                inputs.observation_id, inputs.team_id, scanner.experiment_id
+                inputs.observation_id, inputs.team_id, experiment_id
             )
         except Exception:
             logger.warning("replay_vision.call_scanner_provider.experiment_context_fallback_failed", exc_info=True)
@@ -909,7 +915,7 @@ async def _run_step(
 
         text = (response.text or "").strip()
         parsed, error = _parse_and_validate(step, text)
-        capped = error is not None and _hit_output_cap(response)
+        capped = error is not None and hit_output_cap(response)
         if capped:
             # The cap counts thoughts, so the usual "respond with raw JSON" correction would only re-run the
             # same reasoning into the same wall. Name the cause so the re-prompt asks for less thinking.
@@ -1007,11 +1013,6 @@ def _strip_control_chars(value: Any) -> Any:
     if isinstance(value, list):
         return [_strip_control_chars(item) for item in value]
     return value
-
-
-def _hit_output_cap(response: Any) -> bool:
-    candidates = getattr(response, "candidates", None) or []
-    return bool(candidates) and getattr(candidates[0], "finish_reason", None) == types.FinishReason.MAX_TOKENS
 
 
 def _step_config(step: MissionStep, cache_name: str | None) -> types.GenerateContentConfig:

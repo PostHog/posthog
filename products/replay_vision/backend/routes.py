@@ -4,6 +4,7 @@ from products.replay_vision.backend.api import (
     ObservationRequestViewSet,
     ReplayObservationViewSet,
     ReplayScannerBackfillViewSet,
+    ReplayScannerBreakdownViewSet,
     ReplayScannerVariantsViewSet,
     ReplayScannerViewSet,
     ScannerScoutReportViewSet,
@@ -40,6 +41,9 @@ def register_routes(routers: RouterRegistry) -> None:
     )
     project_vision_scanners_router.register(
         r"variants", ReplayScannerVariantsViewSet, "project_vision_scanner_variants", ["team_id", "scanner_id"]
+    )
+    project_vision_scanners_router.register(
+        r"breakdown", ReplayScannerBreakdownViewSet, "project_vision_scanner_breakdown", ["team_id", "scanner_id"]
     )
     routers.projects.register(
         r"vision/observations", SessionReplayObservationViewSet, "project_vision_observations", ["team_id"]

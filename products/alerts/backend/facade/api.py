@@ -7,13 +7,14 @@ lifecycle machine in `facade.lifecycle`, and scheduling math in `facade.scheduli
 
 import uuid
 from collections.abc import Collection, Iterable, Iterator
+from copy import copy as shallow_copy
 from datetime import datetime, timedelta
 from itertools import islice
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q, QuerySet
+from django.db.models import Exists, OuterRef, Prefetch, Q, QuerySet
 from django.utils import timezone
 
 import structlog
@@ -29,7 +30,7 @@ from posthog.user_permissions import UserPermissions
 from posthog.utils import relative_date_parse
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.alerts.backend import platform_subscribers
+from products.alerts.backend import investigation_row_detach, platform_subscribers
 from products.alerts.backend.facade import contracts
 from products.alerts.backend.forecast.access import forecast_detector_access_error
 from products.alerts.backend.forecast.rules import forecast_rule
@@ -70,15 +71,17 @@ from products.alerts.backend.models.alert import (
     AlertConfiguration,
     AlertSubscription,
 )
-from products.alerts.backend.platform_insight_alert import interval_of, native_insight_alert_view
+from products.alerts.backend.platform_hooks import key_scopes_lack_metrics
+from products.alerts.backend.platform_insight_alert import interval_of, rowless_insight_alert_view
 from products.alerts_platform.backend.facade.api import (
+    configuration_team_id,
     count_configurations,
     enabled_native_configurations,
     list_configurations,
-    native_configuration_team_id,
-    native_source_config_values,
     owned_copies_by_legacy_id,
+    rows_with_counted_copies,
     runtime_by_public_id,
+    source_config_values,
     update_configuration,
 )
 from products.alerts_platform.backend.facade.contracts import (
@@ -127,8 +130,7 @@ def get_alert_team_id(alert_id: uuid.UUID) -> int | None:
     team_id = AlertConfiguration.objects.filter(id=alert_id).values_list("team_id", flat=True).first()
     if team_id is not None:
         return team_id
-    # An alert with no insight row carries its platform alert's id.
-    return native_configuration_team_id(configuration_id=alert_id, source_kind=SourceKind.INSIGHT)
+    return configuration_team_id(public_id=alert_id, source_kind=SourceKind.INSIGHT)
 
 
 def search_insight_alerts(
@@ -181,9 +183,25 @@ def insight_ids_with_alerts(insight_ids: Collection[int]) -> set[int]:
         return rows
     # nosemgrep: idor-lookup-without-team
     team_ids = set(Insight.objects_including_soft_deleted.filter(id__in=rest).values_list("team_id", flat=True))
-    return rows | native_source_config_values(
+    return rows | source_config_values(
         team_ids=team_ids, source_kind=SourceKind.INSIGHT, source_config_key="insight_id", values=rest
     )
+
+
+def insight_alerts_prefetch(*, to_attr: str, insight_path: str = "") -> Prefetch:
+    """A `Prefetch` loading each insight's alerts with the joins the alert serializer reads.
+
+    `insight_path` is the relation from the queryset's model to the insight, such as `insight` for
+    dashboard tiles, and stays empty for an insight queryset. The alerts land in a list on each
+    insight's `to_attr`. The serializer emits each alert's threshold and subscribed users, so without
+    the joins every alert in a response costs two more queries.
+    """
+    # Sets no team filter of its own: the prefetch is scoped by the queryset it is attached to, and an
+    # alert always belongs to its insight's team.
+    # nosemgrep: idor-lookup-without-team
+    queryset = AlertConfiguration.objects.select_related("created_by", "threshold").prefetch_related("subscribed_users")
+    lookup = f"{insight_path}__alertconfiguration_set" if insight_path else "alertconfiguration_set"
+    return Prefetch(lookup, queryset=queryset, to_attr=to_attr)
 
 
 def enabled_alerts_created_by(*, team_ids: Collection[int], user_id: int) -> list[contracts.CreatedAlert]:
@@ -234,7 +252,18 @@ def alert_inventory(*, team_id: int, recent_limit: int) -> contracts.AlertInvent
     # Deferred: the cutover module imports `posthog.tasks.alerts.utils`, which imports this facade.
     from products.alerts.backend.platform_cutover import insight_state_of_platform  # noqa: PLC0415
 
-    rows = _insight_owned_rows().filter(team_id=team_id)
+    team_rows = _insight_owned_rows().filter(team_id=team_id)
+    rows = team_rows.exclude(
+        id__in=rows_with_counted_copies(
+            team_id=team_id,
+            source_kind=SourceKind.INSIGHT,
+            legacy_configuration_ids=list(team_rows.values_list("id", flat=True)),
+        )
+    )
+    enabled_row_ids = set(team_rows.filter(enabled=True).values_list("id", flat=True))
+    enabled_row_ids -= rows_with_counted_copies(
+        team_id=team_id, source_kind=SourceKind.INSIGHT, legacy_configuration_ids=enabled_row_ids, enabled_only=True
+    )
     held = list_configurations(
         team_id=team_id,
         source_kinds=[SourceKind.INSIGHT.value],
@@ -285,7 +314,7 @@ def alert_inventory(*, team_id: int, recent_limit: int) -> contracts.AlertInvent
     recent = sorted([*row_summaries, *held_summaries], key=lambda summary: summary.created_at, reverse=True)
     return contracts.AlertInventory(
         total_count=rows.count() + held.total,
-        enabled_count=rows.filter(enabled=True).count() + enabled_held,
+        enabled_count=len(enabled_row_ids) + enabled_held,
         recent=tuple(recent[:recent_limit]),
     )
 
@@ -416,6 +445,8 @@ def snooze_alert_from_slack(
         except AlertConfiguration.DoesNotExist:
             return "not_found"
 
+        if locked_alert.platform_owned:
+            return _snooze_moved_from_slack(locked_alert, user=user, snoozed_until=snoozed_until)
         if not _is_enabled(locked_alert):
             return "disabled"
 
@@ -423,42 +454,50 @@ def snooze_alert_from_slack(
             state_fields = apply_snooze(locked_alert)
             locked_alert.snoozed_until = snoozed_until
             locked_alert.save(update_fields=[*state_fields, "snoozed_until"])
-            if locked_alert.platform_owned:
-                # The platform's copy mutes delivery, so it takes the snooze under the same lock.
-                from products.alerts.backend.platform_ownership import (  # noqa: PLC0415 - platform_ownership reaches this module back
-                    on_updated,
-                )
-
-                try:
-                    on_updated(locked_alert, snooze_changed=True)
-                except (contracts.PlatformCannotOwn, InvalidPlatformAlertEdit) as error:
-                    # Neither row takes the snooze, so the alert does not mute on one stack only.
-                    capture_exception(error, {"alert_id": str(alert_id)})
-                    transaction.set_rollback(True)
-                    return "not_snoozable"
-            else:
-                AlertCheck.objects.create(
-                    alert_configuration=locked_alert,
-                    calculated_value=None,
-                    condition=locked_alert.condition,
-                    targets_notified={},
-                    state=locked_alert.state,
-                    error=None,
-                )
+            AlertCheck.objects.create(
+                alert_configuration=locked_alert,
+                calculated_value=None,
+                condition=locked_alert.condition,
+                targets_notified={},
+                state=locked_alert.state,
+                error=None,
+            )
 
     return "snoozed"
 
 
+def _snooze_moved_from_slack(alert: AlertConfiguration, *, user: User, snoozed_until: datetime) -> SlackSnoozeOutcome:
+    """Snoozes an alert the platform owns, whose row the caller locked, on its copy alone, which holds
+    whether it is on and mutes its delivery."""
+    # Deferred: platform_ownership reaches this module back.
+    from products.alerts.backend.activity_logging import log_platform_alert_edit  # noqa: PLC0415
+    from products.alerts.backend.platform_ownership import on_updated, show_locked_copy  # noqa: PLC0415
+
+    if not show_locked_copy(alert):
+        return "not_found"
+    if not alert.enabled:
+        return "disabled"
+    before = shallow_copy(alert)
+    alert.snoozed_until = snoozed_until
+    with ActingUserContext(user):
+        try:
+            on_updated(alert, snooze_changed=True)
+        except (contracts.PlatformCannotOwn, InvalidPlatformAlertEdit) as error:
+            capture_exception(error, {"alert_id": str(alert.id)})
+            transaction.set_rollback(True)
+            return "not_snoozable"
+    log_platform_alert_edit(before, alert, user=user, was_impersonated=False)
+    return "snoozed"
+
+
 def _is_enabled(alert: AlertConfiguration) -> bool:
-    """Whether the alert is on. An alert the platform owns needs its copy on as well, because the platform
-    holds whether it is on, and a snooze writes the row's settings to the copy, so a row that is off
-    would switch the copy off."""
-    if not alert.enabled or not alert.platform_owned:
+    """Whether the alert is on. The copy of an alert the platform owns holds whether it is on."""
+    if not alert.platform_owned:
         return alert.enabled
     copy = owned_copies_by_legacy_id(
         team_id=alert.team_id, source_kind=SourceKind.INSIGHT, legacy_configuration_ids=[alert.id]
     ).get(alert.id)
-    return copy is None or copy.enabled
+    return copy is not None and copy.enabled
 
 
 def _can_snooze_from_slack(alert: AlertConfiguration, *, user: User) -> bool:
@@ -495,7 +534,7 @@ def _snooze_native_from_slack(
     alert_id: uuid.UUID, *, user: User, duration: str | None, until: datetime | None
 ) -> SlackSnoozeOutcome:
     """`snooze_alert_from_slack` for an insight alert with no insight row, whose snooze the platform keeps."""
-    team_id = native_configuration_team_id(configuration_id=alert_id, source_kind=SourceKind.INSIGHT)
+    team_id = configuration_team_id(public_id=alert_id, source_kind=SourceKind.INSIGHT)
     if team_id is None:
         return "not_found"
     try:
@@ -511,7 +550,7 @@ def _snooze_native_from_slack(
         return "invalid_until"
     with transaction.atomic(), ActingUserContext(user):
         # Rechecked under the platform's lock, so a concurrent disable never ends up snoozed.
-        view = native_insight_alert_view(team_id, alert_id, lock=True)
+        view = rowless_insight_alert_view(team_id, alert_id, lock=True)
         if view is None:
             return "not_found"
         if not view.enabled:
@@ -520,7 +559,7 @@ def _snooze_native_from_slack(
             snoozed = update_configuration(
                 team_id=team_id,
                 source_kinds=[SourceKind.INSIGHT.value],
-                configuration_id=alert_id,
+                configuration_id=view.id,
                 change=lambda stored: stored,
                 snooze_until=snoozed_until,
                 snooze_changed=True,
@@ -530,6 +569,14 @@ def _snooze_native_from_slack(
         except InvalidPlatformAlertEdit as error:
             capture_exception(error, {"alert_id": str(alert_id)})
             return "not_snoozable"
+        if snoozed is not None and view.legacy_configuration_id is not None:
+            # Deferred: activity logging reaches this module back.
+            from products.alerts.backend.activity_logging import log_platform_alert_edit  # noqa: PLC0415
+
+            # A copy whose row is gone keeps its history where its row's edits wrote it.
+            after = shallow_copy(alert)
+            after.snoozed_until = snoozed_until
+            log_platform_alert_edit(alert, after, user=user, was_impersonated=False)
     return "snoozed" if snoozed is not None else "not_found"
 
 
@@ -691,17 +738,20 @@ def _platform_enabled_alerts(
     team_id: int,
     limit: int,
     created_by_id: int | None = None,
+    subscribed_by_id: int | None = None,
     firing_at: datetime | None = None,
     errored_at: datetime | None = None,
 ) -> list[tuple[EnabledNativeConfiguration, Insight]]:
     """The team's newest `limit` enabled insight alerts the platform owns, with or without an insight
-    row, newest first, each with its insight. With `firing_at`, only the ones firing then, and with
+    row, newest first, each with its insight. With `subscribed_by_id`, only the ones that user subscribes
+    to. With `firing_at`, only the ones firing then, and with
     `errored_at` only the ones errored then. An alert whose insight is gone or deleted is left out, as a
     row's is."""
     configurations = enabled_native_configurations(
         team_ids=[team_id],
         source_kind=SourceKind.INSIGHT,
         created_by_id=created_by_id,
+        subscribed_by_id=subscribed_by_id,
         limit=limit,
         firing_at=firing_at,
         errored_at=errored_at,
@@ -729,42 +779,20 @@ WATCHED_ROWS_PER_INSIGHT = 4
 
 def insight_short_ids_watched_by(*, team_id: int, user_id: int, limit: int) -> list[str]:
     """Short ids of insights with an enabled alert that the user created or subscribes to, newest alert first."""
-    follows = AlertSubscription.objects.filter(alert_configuration=OuterRef("pk"), user_id=user_id, subscribed=True)
     candidates = limit * WATCHED_ROWS_PER_INSIGHT
-    # A moved alert's row still holds its subscriptions, which the database can filter on, while the
-    # platform holds whether it is on.
-    matched = list(
-        AlertConfiguration.objects.filter(team_id=team_id, insight__deleted=False)
-        .filter(
-            Q(enabled=True, created_by_id=user_id) & ~Q(owner=PlatformAlertOwner.PLATFORM)
-            | Q(Exists(follows)) & (Q(enabled=True) | Q(owner=PlatformAlertOwner.PLATFORM))
-        )
+    # An alert the insight stack owns may have no platform copy, so its subscriptions name who follows it.
+    follows = AlertSubscription.objects.filter(alert_configuration=OuterRef("pk"), user_id=user_id, subscribed=True)
+    rows = list(
+        _insight_owned_rows()
+        .filter(team_id=team_id, insight__deleted=False, enabled=True)
+        .filter(Q(created_by_id=user_id) | Q(Exists(follows)))
         .order_by("-created_at")
-        .values_list("id", "owner", "created_at", "insight__short_id")[:candidates]
+        .values_list("created_at", "insight__short_id")[:candidates]
     )
-    moved_ids = [alert_id for alert_id, owner, _, _ in matched if owner == PlatformAlertOwner.PLATFORM]
-    enabled_copies = {
-        legacy_id
-        for legacy_id, copy in owned_copies_by_legacy_id(
-            team_id=team_id, source_kind=SourceKind.INSIGHT, legacy_configuration_ids=moved_ids
-        ).items()
-        if copy.enabled
-    }
-    rows = [
-        (created_at, short_id)
-        for alert_id, owner, created_at, short_id in matched
-        if owner != PlatformAlertOwner.PLATFORM or alert_id in enabled_copies
-    ]
     created = _platform_enabled_alerts(team_id=team_id, created_by_id=user_id, limit=candidates)
-    # The platform keeps an alert's subscribers in encrypted destination configs, which the database
-    # cannot filter on, so only the newest alerts are checked for them.
-    newest = _platform_enabled_alerts(team_id=team_id, limit=candidates)
-    subscribers = platform_subscribers.platform_subscriber_ids(
-        team_id=team_id, alert_ids=[configuration.public_id for configuration, _ in newest]
-    )
-    subscribed = [pair for pair in newest if user_id in subscribers.get(pair[0].public_id, ())]
-    native = [(configuration.created_at, insight.short_id) for configuration, insight in [*created, *subscribed]]
-    newest_first = sorted([*rows, *native], key=lambda row: row[0], reverse=True)
+    subscribed = _platform_enabled_alerts(team_id=team_id, subscribed_by_id=user_id, limit=candidates)
+    platform = [(configuration.created_at, insight.short_id) for configuration, insight in [*created, *subscribed]]
+    newest_first = sorted([*rows, *platform], key=lambda row: row[0], reverse=True)
     return list(dict.fromkeys(short_id for _, short_id in newest_first))[:limit]
 
 
@@ -818,13 +846,24 @@ def take_alert_ownership(
 
 
 def _native_alert(*, team_id: int, alert_id: uuid.UUID) -> AlertConfiguration:
-    """The insight alert with no insight row under `alert_id`, as the API presents it. Raises
-    `AlertConfiguration.DoesNotExist`, as a missing row does."""
-    view = native_insight_alert_view(team_id, alert_id)
+    """The insight alert with no insight row under the public id `alert_id`, as the API presents it.
+    Raises `AlertConfiguration.DoesNotExist`, as a missing row does."""
+    view = rowless_insight_alert_view(team_id, alert_id)
     alert = AlertConfiguration.from_platform_view(view, team_id=team_id) if view is not None else None
     if alert is None:
         raise AlertConfiguration.DoesNotExist(f"No insight alert {alert_id} in team {team_id}")
     return alert
+
+
+def teams_with_row_linked_investigations() -> list[int]:
+    """The teams with an insight alert investigation that still links a legacy row."""
+    return investigation_row_detach.teams_with_row_linked_investigations()
+
+
+def detach_investigations_from_rows(team_id: int, *, batch_size: int, apply: bool) -> int:
+    """Clears the legacy row link on the team's investigations of alerts the platform owns, in batches,
+    and returns how many it cleared, or would clear without `apply`."""
+    return investigation_row_detach.detach_investigations_from_rows(team_id, batch_size=batch_size, apply=apply)
 
 
 __all__ = [
@@ -855,6 +894,7 @@ __all__ = [
     "forecast_detector_access_error",
     "forecast_rule",
     "is_llm_detector_config",
+    "key_scopes_lack_metrics",
     "llm_detector_access_error",
     "validate_alert_write",
 ]

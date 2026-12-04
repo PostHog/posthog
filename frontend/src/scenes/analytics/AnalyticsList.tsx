@@ -7,6 +7,7 @@ import {
     IconFolder,
     IconFolderPlus,
     IconList,
+    IconPencil,
     IconPerson,
     IconPlus,
     IconSearch,
@@ -43,6 +44,7 @@ import { FileSystemEntry } from '~/queries/schema/schema-general'
 
 import { todayAnalyticsLogic } from 'products/today/frontend/analytics/todayAnalyticsLogic'
 import { TodayAnalyticsNewFolderDialog } from 'products/today/frontend/analytics/TodayAnalyticsNewFolderDialog'
+import { TodayAnalyticsRenameFolderDialog } from 'products/today/frontend/analytics/TodayAnalyticsRenameFolderDialog'
 
 import { AnalyticsCreateModals } from './AnalyticsCreateModals'
 import { AnalyticsDeleteDialog } from './AnalyticsDeleteDialog'
@@ -53,7 +55,6 @@ import { AnalyticsListFilters } from './AnalyticsListFilters'
 import { analyticsListLogic, analyticsListUrlParams } from './analyticsListLogic'
 import { AnalyticsListSkeleton } from './AnalyticsListSkeleton'
 import { AnalyticsPinMenuItem } from './AnalyticsPinMenuItem'
-import { analyticsPinnedLogic } from './analyticsPinnedLogic'
 import { AnalyticsSpaceGlyph } from './AnalyticsSpaceGlyph'
 import { AnalyticsTagsDialog } from './AnalyticsTagsDialog'
 import { ANALYTICS_DRAG_SCOPE, ANALYTICS_TYPE_INFO, USERS_FOLDER, analyticsSpaceOfPath } from './analyticsUtils'
@@ -93,9 +94,9 @@ function AnalyticsListContent(): JSX.Element {
         feedQuery,
     } = useValues(analyticsListLogic)
     const { clearFilters, loadList, loadMore, setFilters } = useActions(analyticsListLogic)
-    const { setNewFolderDialogOpen } = useActions(todayAnalyticsLogic)
+    const { renamingFolder } = useValues(todayAnalyticsLogic)
+    const { setNewFolderDialogOpen, openRenameFolder, renameFolder } = useActions(todayAnalyticsLogic)
     const { deleteItem } = useActions(projectTreeDataLogic)
-    const { hidePinHint } = useActions(analyticsPinnedLogic)
     const [tableViewport, setTableViewport] = useState<HTMLDivElement | null>(null)
     const { ref: tableEndRef, inView: tableEndInView } = useInView({
         root: tableViewport,
@@ -126,9 +127,7 @@ function AnalyticsListContent(): JSX.Element {
     // Only the collection itself is deleted from Manage; a folder inside it is deleted from its row.
     const topLevelSpace = mode === 'folder' && filters.folder ? analyticsSpaceOfPath(filters.folder) : null
     const isSpaceRoot = !!topLevelSpace && topLevelSpace !== USERS_FOLDER && folderBreadcrumbs.length === 1
-
-    // The hint belongs to the visit that asked for it.
-    useEffect(() => () => hidePinHint(), [hidePinHint])
+    const canRename = !!topLevelSpace && topLevelSpace !== USERS_FOLDER
 
     useEffect(() => {
         if (nearEnd && hasMore) {
@@ -273,7 +272,17 @@ function AnalyticsListContent(): JSX.Element {
     return (
         <SceneContent className="min-h-0 flex-1 pb-4">
             <SceneTitleSection
-                name={spaceName ?? (scope === 'mine' ? 'My work' : 'View all')}
+                name={
+                    renamingFolder && renamingFolder.path === filters.folder
+                        ? renamingFolder.name
+                        : (spaceName ?? (scope === 'mine' ? 'My work' : 'View all'))
+                }
+                canEdit={canRename && !renamingFolder}
+                onNameChange={
+                    canRename && !renamingFolder ? (name) => renameFolder(filters.folder!, name, 'title') : undefined
+                }
+                renameDebounceMs={0}
+                saveOnBlur
                 description={
                     mode === 'folder'
                         ? null
@@ -322,6 +331,13 @@ function AnalyticsListContent(): JSX.Element {
                                         dataAttr="analytics-space-pin-manage"
                                     />
                                     <DropdownMenuItem
+                                        onClick={() => openRenameFolder(filters.folder!)}
+                                        data-attr="analytics-space-rename"
+                                    >
+                                        <IconPencil />
+                                        Rename collection…
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem
                                         variant="destructive"
                                         onClick={() =>
                                             deleteItem(
@@ -369,6 +385,7 @@ function AnalyticsListContent(): JSX.Element {
             <AnalyticsTagsDialog />
             <AnalyticsDeleteDialog />
             <TodayAnalyticsNewFolderDialog />
+            <TodayAnalyticsRenameFolderDialog />
         </SceneContent>
     )
 }

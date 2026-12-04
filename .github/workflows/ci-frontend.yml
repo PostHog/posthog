@@ -44,6 +44,8 @@ env:
     # npm's audit blocks the pnpm bootstrap. See .github/actions/pnpm-install for why.
     NPM_CONFIG_AUDIT: 'false'
     NPM_CONFIG_FUND: 'false'
+    # Jobs here that skip .github/actions/setup-pnpm still run turbo, so opt them out of its telemetry.
+    TURBO_TELEMETRY_DISABLED: '1'
 
 jobs:
     # Learning mode: nothing reads these outputs, so a recommendation cannot change what runs.
@@ -65,7 +67,7 @@ jobs:
         steps:
             - name: Ask Trunk which jobs this diff needs
               continue-on-error: true
-              uses: trunk-io/dynamic-ci@5bfe63e878e3ec8bf14c0fa3b7e250685e668d75 # v0.1.6
+              uses: trunk-io/dynamic-ci@09739668b8d766d05e3dbf6f3eb0159da6597aaf # v0.1.12
               with:
                   token: ${{ secrets.TRUNK_API_TOKEN }}
 
@@ -74,8 +76,12 @@ jobs:
     # we skip each step individually, so   they are still reported as success
     # because many of them are required for CI checks to be green
     changes:
-        runs-on: ubuntu-24.04
-        timeout-minutes: 5
+        # Depot: every later job waits on this one, and a GitHub-hosted runner queued a
+        # median 78-104s (p90 up to 190s) for it. Forks get GitHub-hosted because this job
+        # runs the paths-filter action out of the checkout. See "Runners" in
+        # /authoring-ci-workflows.
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        timeout-minutes: 7
         # A draft PR labeled `no-ci` skips this workflow entirely (prototypes):
         # every other job needs this one, and the gates treat skipped as success.
         # The merge queue's trunk-merge/** run is the gate, so skipping a draft
@@ -107,6 +113,10 @@ jobs:
             replay_shared: >-
                 ${{ (steps.filter.outputs.replay_shared || 'true') == 'true' }}
             complexity_files: ${{ steps.filter.outputs.complexity_files }}
+            # Consumed as a file list by the markdown lint step, which narrows a pull request's
+            # scan to the files it changes instead of all 2018 in the repository.
+            markdown_files: ${{ steps.filter.outputs.markdown_files }}
+            all_files_count: ${{ steps.filter.outputs.all_files_count }}
             # The API caps lists at 3000 rows. Renames expand to two paths, so a
             # count mismatch also keeps the full scan rather than trusting a partial list.
             markdown: >-
@@ -136,7 +146,7 @@ jobs:
         steps:
             # For pull requests it's not necessary to check out the code, but we
             # also want this to run on master, so we need to check out
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: |
                       .github/actions/paths-filter
@@ -144,7 +154,7 @@ jobs:
                       pnpm-workspace.yaml
                   sparse-checkout-cone-mode: false
 
-            - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+            - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               id: app-token
               if: github.repository == 'PostHog/posthog' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
               with:
@@ -356,6 +366,50 @@ jobs:
               with:
                   token: ${{ steps.app-token.outputs.token || github.token }}
                   filters: ${{ runner.temp }}/frontend-exclude.yml
+            - name: Remove the run-ci-frontend label once this run has read it from the event
+              id: full-run-label
+              if: >-
+                  ${{ !cancelled() && github.event_name == 'pull_request'
+                  && github.event.pull_request.head.repo.full_name == github.repository
+                  && !startsWith(github.head_ref, 'trunk-merge/')
+                  && github.run_attempt == 1
+                  && contains(github.event.pull_request.labels.*.name, 'run-ci-frontend')
+                  && (steps.filter.outputs.frontend_code || 'true') == 'true'
+                  && (steps.exclude.outputs.outside_node_product_workspaces || 'true') == 'true' }}
+              continue-on-error: true
+              timeout-minutes: 2
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  PR_NUMBER: ${{ github.event.pull_request.number }}
+                  EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+                  EVENT_UPDATED_AT: ${{ github.event.pull_request.updated_at }}
+              run: |
+                  if ! live_head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha 2>&1); then
+                      echo "$live_head"
+                      echo "::warning::Could not read this pull request, so run-ci-frontend stays and the next push runs the full Jest and Storybook matrices too."
+                      exit 0
+                  fi
+                  if [[ "$live_head" != "$EVENT_HEAD_SHA" ]]; then
+                      echo "A newer push is the head of this pull request, so run-ci-frontend stays for the runs of that push."
+                      exit 0
+                  fi
+                  if ! labeled=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/events?per_page=100" --paginate --jq '.[] | select(.event == "labeled" and .label.name == "run-ci-frontend") | .created_at' 2>&1); then
+                      echo "$labeled"
+                      echo "::warning::Could not read the label history of this pull request, so run-ci-frontend stays and the next push runs the full Jest and Storybook matrices too."
+                      exit 0
+                  fi
+                  if [[ ! "$(sort <<<"$labeled" | tail -n 1)" < "$EVENT_UPDATED_AT" ]]; then
+                      echo "run-ci-frontend was added no earlier than the event of this run, so it stays for the next push."
+                      exit 0
+                  fi
+                  if err=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels/run-ci-frontend" --method DELETE --silent 2>&1); then
+                      echo "Removed run-ci-frontend. This run still runs the full matrices. Add the label again to force another full run."
+                  elif [[ "$err" == *"Label does not exist"* ]]; then
+                      echo "run-ci-frontend is already gone. An earlier run of this pull request removed it."
+                  else
+                      echo "$err"
+                      echo "::warning::Could not remove the run-ci-frontend label. Later pushes keep running the full matrices until it is removed."
+                  fi
 
     # Pick which jest tests to run on a PR by passing changed files to
     # `jest --findRelatedTests` (jest's resolver walks the import graph for us).
@@ -392,7 +446,7 @@ jobs:
             full_run_reason_category: ${{ steps.classify.outputs.full_run_reason_category }}
             full_run_reason_detail: ${{ steps.classify.outputs.full_run_reason_detail }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
             - name: Compute changed files
               id: diff
@@ -419,7 +473,7 @@ jobs:
               id: setup-gh-token
               if: steps.prepare.outputs.needs_dependencies == 'true' && github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
@@ -453,41 +507,145 @@ jobs:
         runs-on: ubuntu-24.04
         timeout-minutes: 10
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
             - name: Mint setup-action GitHub token
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
                   skip-token-revoke: true
 
+            # Every tool below is a root devDependency, and the complexity check resolves
+            # typescript from the root too, so the job installs the root package only. Nothing
+            # here reads a workspace package's build output, so no turbo prepare either.
             - name: Install pnpm dependencies
               uses: ./.github/actions/pnpm-install
               with:
-                  install-command: pnpm --filter=@posthog/playwright... install --frozen-lockfile
+                  install-command: pnpm --filter=@posthog/root install --frozen-lockfile
+                  # A small store of its own, written cold by pnpm-store-cache.yml.
+                  store-key-prefix: pnpm-root
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
 
-            - name: Prepare frontend
-              run: bin/turbo --filter=@posthog/frontend prepare
+            # Read-only checks that read no other step's output. Run in sequence their
+            # walls add up, dominated by the repository-wide markdown scan. A `parallel:`
+            # block runs them as background steps and waits for the longest one at the end,
+            # so the shorter checks run concurrently with the markdown scan.
+            #
+            # No `turbo prepare` here: every tool below is a root devDependency and nothing
+            # reads a workspace package's build output, so there is no build output to wait
+            # for before the block starts.
+            #
+            # Every step here is a `run:` step. An action inside the block that writes
+            # `$GITHUB_PATH` or `$GITHUB_ENV` races its neighbours and crashes the runner.
+            # The three checks behind a path filter keep their step-level `if:` and read the same
+            # output from the environment as a fallback.
+            - parallel:
+                  - name: Check formatting with oxfmt
+                    run: pnpm run format:frontend:check
 
-            - name: Check formatting with oxfmt
-              run: pnpm run format:frontend:check
+                  - name: Lint with Stylelint
+                    run: pnpm run lint:css
 
-            - name: Lint with Stylelint
-              run: pnpm run lint:css
+                  # Product colour tokens are named as plain strings from TypeScript manifests and
+                  # empty-state configs, so nothing type-checks them. A reference to a token that no
+                  # longer exists renders a whole surface colourless without failing anything else.
+                  - name: Check product colour tokens all resolve
+                    run: pnpm --filter=@posthog/frontend check-color-tokens
 
-            # Product colour tokens are named as plain strings from TypeScript manifests and
-            # empty-state configs, so nothing type-checks them. A reference to a token that no
-            # longer exists renders a whole surface colourless without failing anything else.
-            - name: Check product colour tokens all resolve
-              run: pnpm --filter=@posthog/frontend check-color-tokens
+                  - name: Lint with Oxlint
+                    run: pnpm exec oxlint --quiet
 
-            - name: Lint with Oxlint
-              run: pnpm exec oxlint --quiet
+                  - name: Check markdown formatting with oxfmt
+                    if: needs.changes.outputs.markdown_format != 'false'
+                    env:
+                        # The `if:` above is what the pinned run plans assert. No workflow in this
+                        # repo has yet relied on a step-level `if:` inside a `parallel:` block, so
+                        # the same value is read again here and the check exits early if the
+                        # runner ignores it, which would cost a full oxfmt run and nothing else.
+                        RUN_MARKDOWN_FORMAT: ${{ needs.changes.outputs.markdown_format }}
+                    run: |
+                        [ "$RUN_MARKDOWN_FORMAT" != "false" ] || { echo "no markdown the formatter reads changed — skipping"; exit 0; }
+                        pnpm exec oxfmt --check "**/*.{md,mdx}"
+
+                  - name: Check YAML formatting with oxfmt
+                    if: needs.changes.outputs.yaml_format != 'false'
+                    env:
+                        RUN_YAML_FORMAT: ${{ needs.changes.outputs.yaml_format }}
+                    run: |
+                        [ "$RUN_YAML_FORMAT" != "false" ] || { echo "no yaml the formatter reads changed — skipping"; exit 0; }
+                        pnpm exec oxfmt --check "**/*.{yaml,yml}"
+
+                  - name: Lint markdown files
+                    if: needs.changes.outputs.markdown != 'false'
+                    env:
+                        # The `if:` above is what the pinned run plans assert. No workflow in this
+                        # repo has yet relied on a step-level `if:` inside a `parallel:` block, so
+                        # the same value is read again here and the check exits early if the
+                        # runner ignores it, which would cost a full markdownlint run and nothing else.
+                        RUN_MARKDOWN: ${{ needs.changes.outputs.markdown }}
+                        # The files this run matched in the `markdown` filter, in paths-filter's
+                        # `escape` list format: space separated, backslash escaped. Empty on a push
+                        # and on the hourly cron, where the filter step is skipped.
+                        MARKDOWN_CHANGED: ${{ needs.changes.outputs.markdown_files }}
+                        # A merge-queue run is a pull_request event on a `trunk-merge/` branch, and
+                        # it is the gate: it keeps the repo-wide scan the `markdown` output already
+                        # gives it.
+                        TRUNK_MERGE: ${{ startsWith(github.head_ref, 'trunk-merge/') }}
+                        # The pull request's own file count against the count the filter saw. They
+                        # disagree when the API capped the list (3000 rows) or a rename expanded one
+                        # path into two, and a partial list cannot be narrowed to.
+                        CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+                        FILTERED_FILES: ${{ needs.changes.outputs.all_files_count }}
+                    run: |
+                        [ "$RUN_MARKDOWN" != "false" ] || { echo "no markdown changed — skipping"; exit 0; }
+                        config=.config/.markdownlint-cli2.jsonc
+                        # A scan of every markdown file in the repository is 2018 files and about
+                        # 80s, and both grow with the repository while its findings can only come
+                        # from the files a diff changes: every markdownlint rule is per file, so a
+                        # lint result never depends on a file the diff left alone. A pull request
+                        # therefore lints the markdown it changes. Master's push run and the merge
+                        # queue still scan everything, which is where drift that no single diff
+                        # shows up in, and the merge gate itself, are covered.
+                        #
+                        # A diff that moves the lint configuration, or the ignore rules it reads,
+                        # changes the verdict for files it does not touch, so it keeps the full scan.
+                        # A toolchain file changes which markdownlint runs and is not handled here;
+                        # the repo-wide runs after it cover the version bump.
+                        narrow=true
+                        targets=()
+                        if [ -z "$CHANGED_FILES" ] || [ "$CHANGED_FILES" != "$FILTERED_FILES" ]; then
+                            narrow=false
+                        fi
+                        if [ "$TRUNK_MERGE" = "true" ]; then
+                            narrow=false
+                        fi
+                        # xargs re-parses the escape format, one path per line, and the format
+                        # escapes a newline in a name as a backslash plus a literal newline. One in
+                        # the list would split a path in two before the check below sees it.
+                        if [[ "$MARKDOWN_CHANGED" == *$'\n'* ]]; then
+                            narrow=false
+                        fi
+                        while IFS= read -r path; do
+                            [ -n "$path" ] || continue
+                            case "$path" in
+                                # markdownlint-cli2 reads its arguments as globs. A name outside this
+                                # safe set would match a different file or none, so it falls back.
+                                *[!a-zA-Z0-9,._+:@%/-]*) narrow=false ;;
+                                *.md | *.mdx) targets+=("$path") ;;
+                                .markdownlint* | */.markdownlint* | .config/* | .gitignore | */.gitignore) narrow=false ;;
+                            esac
+                        done < <(printf '%s' "$MARKDOWN_CHANGED" | xargs -r -n 1 printf '%s\n')
+                        if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$narrow" = true ] && [ "${#targets[@]}" -gt 0 ]; then
+                            echo "Linting the ${#targets[@]} markdown file(s) this pull request changes"
+                            pnpm exec markdownlint-cli2 --config "$config" "${targets[@]}"
+                        else
+                            echo "Linting every markdown file"
+                            pnpm exec markdownlint-cli2 --config "$config" "**/*.{md,mdx}"
+                        fi
 
             # Oxlint has no cyclomatic complexity rule. Warn-only while the backlog
             # settles: findings annotate the diff and land in the shared CI report
@@ -519,36 +677,178 @@ jobs:
                       echo "Skipping the complexity report section: script or findings not on this branch"
                   fi
 
-            - name: Check markdown formatting with oxfmt
-              if: needs.changes.outputs.markdown_format != 'false'
-              run: pnpm exec oxfmt --check "**/*.{md,mdx}"
+    # The base branch's five report files are a pure function of the base tree, and every pull
+    # request based on the same master commit needs exactly the same five.
+    # They used to be produced by `frontend-bundle-size` itself, after its own pull-request build
+    # and in the same workspace, which put the base build on the required check's critical path
+    # whenever the per-commit cache missed.
+    # Measured over 396 pull-request runs of that job (2026-11-24): 93 cache hits had a median wall
+    # of 250 s and 51 misses a median of 387 s, the difference being the 132 s median base build
+    # step — 35% of the 144 runs that consider it.
+    # Building them here instead lets the required check drop that step entirely, while this job
+    # runs beside it on its own runner.
+    # The trade is one more runner per frontend pull request; when the base commit's master run
+    # left its reports, this job is a download and an upload that install nothing.
+    frontend-base-reports:
+        name: Frontend base reports
+        needs: [changes]
+        # Same filter as the job that consumes it, so a frontend-untouched pull request pays for
+        # neither. Not on the hourly cron (a cron run has no base to compare with) and not on
+        # trunk-merge/** (the queue's draft pull request carries a whole batch, so a base built
+        # from it would measure the batch rather than the change).
+        if: >-
+            needs.changes.outputs.frontend_code == 'true' &&
+            github.event_name == 'pull_request' &&
+            !startsWith(github.head_ref, 'trunk-merge/')
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && vars.FRONTEND_CHECKS_RUNNER || 'ubuntu-24.04' }}
+        timeout-minutes: 15
+        steps:
+            # The base tree itself, not the pull request's merge ref: the five reports must
+            # describe the commit the size comparison is against.
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+              with:
+                  ref: ${{ github.event.pull_request.base.sha }}
 
-            - name: Check YAML formatting with oxfmt
-              if: needs.changes.outputs.yaml_format != 'false'
-              run: pnpm exec oxfmt --check "**/*.{yaml,yml}"
+            # A master push uploads its own reports as an artifact, so most pull requests find
+            # their base already built, and the hit path costs one download and one upload with no
+            # toolchain at all.
+            # The reports come from that run's artifact and never from a cache: a Depot runner's
+            # cache is repository-wide with no branch isolation, so any same-repository pull
+            # request job could write the entry this job would read as the baseline. Only the
+            # master push run itself can upload an artifact into that run.
+            # A lookup or download failure must never matter here: the download step then does not
+            # succeed, which sends this job down the build path.
+            - name: Find the master run for the base commit
+              id: master-run
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  BASE_SHA: ${{ github.event.pull_request.base.sha }}
+              run: |
+                  run_id=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci-frontend.yml/runs?head_sha=${BASE_SHA}&per_page=100" \
+                      --jq '[.workflow_runs[] | select(.event == "push" and .head_branch == "master" and .head_repository.full_name == "PostHog/posthog")] | first | .id // empty')
+                  echo "id=${run_id}" >> "$GITHUB_OUTPUT"
 
-            - name: Lint markdown files
-              if: needs.changes.outputs.markdown != 'false'
-              run: pnpm exec markdownlint-cli2 --config .config/.markdownlint-cli2.jsonc "**/*.{md,mdx}"
+            - name: Download base branch reports
+              id: base-reports
+              if: steps.master-run.outputs.id != ''
+              continue-on-error: true
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+              with:
+                  name: frontend-master-reports
+                  path: .base-reports
+                  run-id: ${{ steps.master-run.outputs.id }}
+                  github-token: ${{ github.token }}
+
+            - name: Install pnpm
+              if: steps.base-reports.outcome != 'success'
+              uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+            - name: Fix node-gyp permissions
+              if: steps.base-reports.outcome != 'success'
+              run: find ~/setup-pnpm -name gyp_main.py -exec chmod +x {} +
+
+            - name: Mint setup-action GitHub token
+              id: setup-gh-token
+              if: >-
+                  steps.base-reports.outcome != 'success' &&
+                  github.event.pull_request.head.repo.full_name == github.repository
+              continue-on-error: true
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+              with:
+                  client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
+                  private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
+                  skip-token-revoke: true
+
+            - name: Set up Node.js
+              if: steps.base-reports.outcome != 'success'
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+              with:
+                  node-version-file: .nvmrc
+                  token: ${{ steps.setup-gh-token.outputs.token || github.token }}
+
+            - name: Get pnpm store path
+              id: pnpm-store
+              if: steps.base-reports.outcome != 'success'
+              run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+            - name: Restore pnpm cache
+              if: steps.base-reports.outcome != 'success'
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+              with:
+                  path: ${{ steps.pnpm-store.outputs.path }}
+                  key: pnpm-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+                  restore-keys: pnpm-${{ runner.os }}-
+
+            - name: Install package.json dependencies with pnpm
+              if: steps.base-reports.outcome != 'success'
+              run: pnpm --filter=@posthog/playwright... install --frozen-lockfile
+
+            - name: Prepare frontend
+              if: steps.base-reports.outcome != 'success'
+              run: bin/turbo --filter=@posthog/frontend prepare
+
+            - name: Build products
+              if: steps.base-reports.outcome != 'success'
+              run: pnpm --filter=@posthog/frontend build:products
+
+            # Vendored replacement for preactjs/compressed-size-action: build the base tree so the
+            # bundle-size and eager-graph reports (both written by build:with-report) hand the
+            # pull request a vs-base baseline. A failure here (build:with-report runs the
+            # eager-graph check in --report-only) must never redden every open pull request, so
+            # the step keeps going and the sections that need a file it did not write show no
+            # delta, exactly as they did when this build ran inside the required job.
+            - name: Build base branch for size comparison
+              id: base-reports-build
+              continue-on-error: true
+              if: steps.base-reports.outcome != 'success'
+              run: |
+                  pnpm --filter=@posthog/frontend build:with-report
+                  mkdir -p .base-reports
+                  for file in bundle-size-report.json eager-graph-report.json layer-report.json toolbar-size-report.json; do
+                      if [ ! -f "frontend/$file" ]; then
+                          echo "::warning::the base build wrote no $file; that section shows no delta"
+                          continue
+                      fi
+                      cp "frontend/$file" ".base-reports/$file"
+                  done
+                  du -sb frontend/dist | cut -f1 > .base-reports/dist-size-base.txt
+
+            # `if-no-files-found: ignore` and always(): a base build that failed still has to hand
+            # over the files it did write, and the consumer degrades per file.
+            # `include-hidden-files` is required because the downloaded report directory is
+            # `.base-reports`, and upload-artifact silently skips dot-prefixed paths without it.
+            - name: Upload base branch reports
+              if: always()
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+              with:
+                  name: frontend-base-reports
+                  path: .base-reports/
+                  if-no-files-found: ignore
+                  include-hidden-files: true
+                  retention-days: 1
 
     frontend-bundle-size:
         name: Frontend checks
+        # `needs` is a completion dependency, so this required check must not list
+        # `frontend-base-reports`: it would then start only after the base build finished, which is
+        # the serialisation this change removes. The vs-base sections are posted by
+        # `frontend-size-report`, which waits for both builds instead.
         needs: [changes]
         # Not on the hourly cron: the vs-base comparison build is pull_request-only,
         # so a cron run measures an absolute size with nothing to compare it against.
         if: needs.changes.outputs.frontend_code == 'true' && github.event_name != 'schedule'
-        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && vars.FRONTEND_CHECKS_RUNNER || 'ubuntu-24.04' }}
+        runs-on: ${{ (github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'trunk-merge/'))) && (vars.FRONTEND_CHECKS_RUNNER || 'depot-ubuntu-24.04-8') || 'ubuntu-24.04' }}
         timeout-minutes: 15
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-            # The bundle-size build below git-resets to the base branch mid-job, which
-            # removes this repo's local actions from the workspace — a local
-            # ./.github/actions/pnpm-install would then fail in its post phase. Use
-            # inline cache steps (remote actions, no workspace-dependent post) sharing
-            # the same pnpm-<os>-<lockhash> key.
+            # The base build that used to git-reset this workspace mid-job now runs in
+            # `frontend-base-reports`, so this job keeps the pull request's own tree throughout.
+            # The inline cache steps stay: they cost nothing extra and share the
+            # pnpm-<os>-<lockhash> key with every other job.
             - name: Install pnpm
-              uses: pnpm/action-setup@0e279bb959325dab635dd2c09392533439d90093 # v6.0.8
+              uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
             - name: Fix node-gyp permissions
               run: find ~/setup-pnpm -name gyp_main.py -exec chmod +x {} +
@@ -557,14 +857,14 @@ jobs:
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
                   skip-token-revoke: true
 
             - name: Set up Node.js
-              uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: .nvmrc
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
@@ -574,7 +874,7 @@ jobs:
               run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
 
             - name: Restore pnpm cache
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: ${{ steps.pnpm-store.outputs.path }}
                   key: pnpm-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
@@ -589,22 +889,15 @@ jobs:
             - name: Build products
               run: pnpm --filter=@posthog/frontend build:products
 
-            # Vendored replacement for preactjs/compressed-size-action: build the PR branch,
-            # then git-reset to the base branch and rebuild so the bundle-size and eager-graph
-            # reports (both written by build:with-report) get a vs-base baseline. The base
-            # build runs LAST in the same workspace, so the plain report filenames hold the
-            # base numbers while the sha-suffixed ones hold the PR build's — the post scripts
-            # pick the PR report by sha and treat the plain file as the base. Reports are
-            # untracked, so they survive `git reset --hard` onto the base tree. A failing base
-            # build (build:with-report runs the eager-graph check in --report-only) must never
-            # abort the job for every open PR, so budgets are enforced warn-only further down.
+            # Vendored replacement for preactjs/compressed-size-action: build the pull request
+            # to produce the bundle-size, layer, and eager-graph reports.
+            # Comparison against the base branch reports is handled by `frontend-size-report`.
             - name: Build frontend (bundle-size + eager-graph report)
               run: pnpm --filter=@posthog/frontend build:with-report
 
-            # Reads the layer report the build above wrote, so it needs no second esbuild pass. It runs
-            # before the base build resets the tree, because the baseline it compares with must be the
-            # PR's. continue-on-error keeps the base build and the CI report running; the last step of
-            # this job turns a failure here into the job's verdict.
+            # Reads the layer report the build above wrote, so it needs no second esbuild pass.
+            # continue-on-error keeps the report steps running; the last step of this job turns a
+            # failure here into the job's verdict.
             - name: Check frontend layer imports
               id: layer-check
               if: github.event_name == 'pull_request'
@@ -617,120 +910,44 @@ jobs:
                   fi
                   node frontend/bin/check-layers.mjs --from-report "$REPORT"
 
-            # The PR's layer graph, written by build:with-report before the base build replaces it.
-            - name: Upload frontend layer graph
-              id: layer-graph
-              if: github.event_name == 'pull_request' && hashFiles('frontend/layer-graph.html') != ''
-              continue-on-error: true
-              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-              with:
-                  name: frontend-layer-graph
-                  path: frontend/layer-graph.html
-                  retention-days: 14
-
-            # Measured before the base build overwrites dist/. Untracked, so it survives the
-            # git reset --hard onto the base tree; the dist-size section reads it back.
+            # Read back by the dist-size steps below and in `frontend-size-report`.
             - name: Measure PR dist size
               run: du -sb frontend/dist | cut -f1 > frontend/dist-size-pr.txt
 
-            # Runs against the PR's own build, before the base rebuild below overwrites dist/.
+            # Runs against the PR's own build, whose numbers `frontend-size-report` compares
+            # with the base branch's.
             - name: Check toolbar bundle stays under the CloudFront gzip limit
               run: pnpm --filter=@posthog/frontend check-toolbar-size
 
-            # Runs against the PR's own metafile, before the base rebuild overwrites it.
+            # Runs against the PR's own metafile.
             - name: Check toolbar graph stays inside its module boundary
               run: pnpm --filter=@posthog/frontend check-toolbar-graph
 
             - name: Check toolbar for CSP eval violations
               run: pnpm --filter=@posthog/frontend check-toolbar-csp-eval
 
-            # Keep the PR-side poster available after the base reset below. This is especially
-            # important on the PR that introduces or updates the poster itself.
-            - name: Preserve PR toolbar report poster
-              if: github.event_name == 'pull_request'
-              run: |
-                  if [ -f frontend/bin/post-toolbar-size-comment.mjs ]; then
-                      cp frontend/bin/post-toolbar-size-comment.mjs frontend/bin/post-toolbar-size-comment-pr.mjs
-                  fi
-
-            - name: Preserve PR layer report poster
-              if: github.event_name == 'pull_request'
-              run: |
-                  if [ -f frontend/bin/post-layer-comment.mjs ]; then
-                      cp frontend/bin/post-layer-comment.mjs frontend/bin/post-layer-comment-pr.mjs
-                  fi
-
-            # The base branch's five report files are a pure function of the base tree, and
-            # every PR based on the same master commit needs exactly the same five. Cache them
-            # under that commit so a run pays the ~150 s base build only when nobody has built
-            # it yet. A master push caches its own reports, so a PR usually finds its base
-            # already built and skips the second build entirely.
-            - name: Restore base branch reports
-              id: base-reports
-              # A cache outage must cost the ~150 s build, never the required check: on any
-              # failure `cache-hit` stays unset, which sends the run down the build path.
-              continue-on-error: true
-              if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+            # The five vs-base report sections are written by `frontend-size-report`, which needs
+            # this job's reports as well as the base branch's. Hand them over as an artifact
+            # rather than leaving them in this job's workspace.
+            - name: Upload pull request reports
+              if: always() && github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               with:
-                  path: .base-reports
-                  key: frontend-base-reports-${{ github.event.pull_request.base.sha }}
+                  name: frontend-pr-reports
+                  path: |
+                      frontend/bundle-size-report-*.json
+                      frontend/eager-graph-report-*.json
+                      frontend/layer-report-*.json
+                      frontend/toolbar-size-report-*.json
+                      frontend/dist-size-pr.txt
+                      frontend/layer-graph.html
+                  if-no-files-found: ignore
+                  retention-days: 1
 
-            - name: Check out base branch for size comparison
-              # A fetch/checkout failure must only cost the vs-base comparison, never redden
-              # the required check: the comment steps degrade to "no base measurement".
-              continue-on-error: true
-              if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
-              env:
-                  BASE_SHA: ${{ github.event.pull_request.base.sha }}
-              run: |
-                  git fetch -n --depth=1 --filter=blob:none origin "$BASE_SHA"
-                  git reset --hard "$BASE_SHA"
-
-            # A broken base build (install/esbuild — which --report-only does not cover) must
-            # only cost the vs-base delta, never redden every open PR's job. The comment steps
-            # below already degrade to "no base measurement" when the base reports are absent.
-            - name: Build base branch for size comparison
-              continue-on-error: true
-              if: >-
-                  github.event_name == 'pull_request' &&
-                  !startsWith(github.head_ref, 'trunk-merge/') &&
-                  steps.base-reports.outputs.cache-hit != 'true'
-              run: |
-                  # dist/ is untracked so it survives the reset. Without a clean, the base
-                  # build layers differently-hashed chunks on top of the PR's, inflating the
-                  # base measurement by hundreds of MiB and making every PR's dist-size delta
-                  # a large spurious negative. The build never cleans dist/ itself.
-                  rm -rf frontend/dist
-                  pnpm --filter=@posthog/frontend... install
-                  pnpm --filter=@posthog/frontend build:with-report
-                  du -sb frontend/dist | cut -f1 > frontend/dist-size-base.txt
-
-            - name: Install cached base branch reports
-              continue-on-error: true
-              if: >-
-                  github.event_name == 'pull_request' &&
-                  !startsWith(github.head_ref, 'trunk-merge/') &&
-                  steps.base-reports.outputs.cache-hit == 'true'
-              run: |
-                  # Same filenames and same base tree as the build above left behind, so every
-                  # step below reads them exactly as it did before the cache existed. A file
-                  # missing from the entry degrades that one report section, which is how a
-                  # failed base build already behaves.
-                  for file in bundle-size-report.json eager-graph-report.json layer-report.json toolbar-size-report.json dist-size-base.txt; do
-                      if [ -f ".base-reports/$file" ]; then
-                          cp ".base-reports/$file" "frontend/$file"
-                      else
-                          echo "::warning::cached base reports have no $file; that section shows no delta"
-                      fi
-                  done
-                  echo "Reused the base-branch reports cached for ${{ github.event.pull_request.base.sha }}"
-
-            # Only a default-branch write is readable from every PR's ref, so the cache is
-            # filled by master pushes rather than by whichever PR happens to miss first.
             # A master push builds master itself, which produces exactly the base reports a
-            # PR based on that commit wants.
-            - name: Stage master branch reports for the cache
+            # PR based on that commit wants. `frontend-base-reports` finds this run by its head
+            # sha and downloads the artifact.
+            - name: Stage master branch reports
               id: stage-master
               if: >-
                   github.event_name == 'push' &&
@@ -750,95 +967,19 @@ jobs:
                   du -sb frontend/dist | cut -f1 > .base-reports/dist-size-base.txt
                   echo "complete=true" >> "$GITHUB_OUTPUT"
 
-            - name: Save master branch reports
+            - name: Upload master branch reports
               continue-on-error: true
               if: >-
                   github.event_name == 'push' &&
                   github.ref == 'refs/heads/master' &&
                   github.repository == 'PostHog/posthog' &&
                   steps.stage-master.outputs.complete == 'true'
-              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               with:
-                  path: .base-reports
-                  key: frontend-base-reports-${{ github.sha }}
-
-            # Each frontend check contributes one section to a single ci-report comment
-            # (how a section writer picks the PR vs base report is report-files.mjs's story).
-            # After the base build the tree is on the BASE branch, so guard for the scripts'
-            # absence (also covers branches predating a check). Budgets are surfaced
-            # warn-only further down.
-            # Comment steps skip trunk-merge/**: merge-queue draft PRs are ephemeral and
-            # unread, and each section write spends shared GITHUB_TOKEN budget.
-            - name: Clean up legacy per-check CI comments
-              if: always() && github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
-              env:
-                  GITHUB_TOKEN: ${{ github.token }}
-              run: |
-                  if [ -f frontend/bin/ci-report/delete-legacy-comments.mjs ]; then
-                      node frontend/bin/ci-report/delete-legacy-comments.mjs
-                  else
-                      echo "Skipping legacy CI comment cleanup — script not present on this checkout"
-                  fi
-
-            - name: Post CI report — eager graph
-              if: always() && github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
-              env:
-                  GITHUB_TOKEN: ${{ github.token }}
-              run: |
-                  if [ -f frontend/bin/post-eager-graph-comment.mjs ]; then
-                      node frontend/bin/post-eager-graph-comment.mjs
-                  else
-                      echo "Skipping eager graph section — script not present on this checkout"
-                  fi
-
-            - name: Post CI report — frontend layers
-              if: always() && github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
-              env:
-                  GITHUB_TOKEN: ${{ github.token }}
-                  LAYER_GRAPH_URL: ${{ steps.layer-graph.outputs.artifact-url }}
-              run: |
-                  if [ -f frontend/bin/post-layer-comment-pr.mjs ]; then
-                      node frontend/bin/post-layer-comment-pr.mjs
-                  elif [ -f frontend/bin/post-layer-comment.mjs ]; then
-                      node frontend/bin/post-layer-comment.mjs
-                  else
-                      echo "Skipping frontend layers section, script not present on this checkout"
-                  fi
-
-            - name: Post CI report — bundle size
-              if: always() && github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
-              env:
-                  GITHUB_TOKEN: ${{ github.token }}
-              run: |
-                  if [ -f frontend/bin/post-bundle-size-comment.mjs ]; then
-                      node frontend/bin/post-bundle-size-comment.mjs
-                  else
-                      echo "Skipping bundle size section — script not present on this checkout"
-                  fi
-
-            - name: Post CI report — dist size
-              if: always() && github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
-              env:
-                  GITHUB_TOKEN: ${{ github.token }}
-              run: |
-                  if [ -f frontend/bin/post-dist-size-comment.mjs ]; then
-                      node frontend/bin/post-dist-size-comment.mjs
-                  else
-                      echo "Skipping dist size section — script not present on this checkout"
-                  fi
-
-            - name: Post CI report — toolbar bundle
-              if: always() && github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
-              env:
-                  GITHUB_TOKEN: ${{ github.token }}
-              run: |
-                  if [ -f frontend/bin/post-toolbar-size-comment-pr.mjs ]; then
-                      node frontend/bin/post-toolbar-size-comment-pr.mjs
-                  elif [ -f frontend/bin/post-toolbar-size-comment.mjs ]; then
-                      node frontend/bin/post-toolbar-size-comment.mjs
-                  else
-                      echo "Skipping toolbar bundle section — script not present on this checkout"
-                  fi
+                  name: frontend-master-reports
+                  path: .base-reports/
+                  include-hidden-files: true
+                  retention-days: 7
 
             - name: Check eager graph budgets and forbidden imports
               if: always() && github.event_name == 'pull_request'
@@ -859,10 +1000,8 @@ jobs:
 
             - name: Calculate dist folder size
               id: dist-size
-              # After the base build the workspace's dist/ holds the BASE branch's build, so
-              # read back the PR measurement taken before it — the captured metric must be
-              # the PR's size. The du fallback covers runs where that file wasn't written
-              # (dist/ is still the PR's own build then).
+              # Read back the measurement taken above; the du fallback covers a run where the
+              # step that writes the file did not run.
               run: |
                   size_bytes=$(cat frontend/dist-size-pr.txt 2>/dev/null || du -sb frontend/dist | cut -f1)
                   echo "size_bytes=${size_bytes}" >> $GITHUB_OUTPUT
@@ -872,7 +1011,7 @@ jobs:
               if: |
                   (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'PostHog/posthog') ||
                   (github.event_name != 'pull_request' && github.repository == 'PostHog/posthog')
-              uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
+              uses: PostHog/posthog-github-action@9a6a19d360820ab4d95ecc4a5a7564062c895f84 # v1.3.0
               with:
                   posthog-token: ${{secrets.POSTHOG_API_TOKEN}}
                   event: 'posthog-ci-frontend-bundle-size'
@@ -889,7 +1028,7 @@ jobs:
                   (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'PostHog/posthog') ||
                   (github.event_name != 'pull_request' && github.repository == 'PostHog/posthog')
               continue-on-error: true
-              uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
+              uses: PostHog/posthog-github-action@9a6a19d360820ab4d95ecc4a5a7564062c895f84 # v1.3.0
               with:
                   posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
                   event: 'posthog-ci-frontend-bundle-size'
@@ -932,13 +1071,13 @@ jobs:
         # large, so the budget must fit full generation on top of the baseline build.
         timeout-minutes: 20
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
             - name: Mint setup-action GitHub token
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
@@ -963,7 +1102,7 @@ jobs:
               run: pnpm exec oxfmt "./{products,frontend/src}/**/*.{ts,tsx}"
 
             - parallel:
-                  - name: Run typescript check (tsgo)
+                  - name: Run TypeScript check (tsc)
                     run: pnpm --filter=@posthog/frontend typescript:check
 
                   - name: Check if schema.json and validators.js are up to date
@@ -1044,33 +1183,34 @@ jobs:
 
     jest:
         runs-on: ubuntu-24.04
-        # PRs run as many selective shards as the tests reachable from the changed
-        # files need under the file limit in .github/scripts/jest-select.js. The
-        # merge queue runs the full four-shard fanout. A copy of the repository lands
-        # on a slower GitHub-hosted runner pool, so it gets a longer budget.
+        # The fanout is fixed at eight chunks and each shard selects its own tests
+        # (see the matrix comment below). A copy of the repository lands on a slower
+        # GitHub-hosted runner pool, so it gets a longer budget.
         timeout-minutes: ${{ github.repository == 'PostHog/posthog' && 20 || 30 }}
-        needs: [changes, select-jest-tests]
-        # A status function is required because select-jest-tests is skipped on the
-        # merge queue's run and on master pushes, and a skipped need would otherwise
-        # cascade a skip here.
+        needs: changes
+        # A status function is required because changes is skipped on the merge
+        # queue's run, and a skipped need would otherwise cascade a skip here.
         # !cancelled() rather than always() so a superseded run's shards stop promptly.
         # Skipped on master push: the merge queue already ran the full matrix for every
         # landed commit, and the hourly scheduled run keeps master's jest coverage and
         # its Trunk flaky baseline.
         if: |
             !cancelled() && needs.changes.outputs.frontend_code == 'true'
-            && needs.select-jest-tests.outputs.should_run != 'false'
             && github.event_name != 'push'
         name: Jest test (${{ matrix.segment }} - ${{ matrix.chunk }})
         strategy:
             # If one test fails, still run the others
             fail-fast: false
-            # On PRs, select-jest-tests narrows this to the tests reachable from the
-            # changed frontend source files, skips jest entirely (should_run=false) on
-            # a draft whose selection can't be trusted, or emits the full fanout when a
-            # ready PR's can't be. On the merge queue's run and the hourly scheduled run
-            # the job is skipped and this default applies: the full four-chunk fanout.
-            # Master pushes do not reach here at all (see the `if` above).
+            # Eight chunks, always, and each shard decides what to run from the diff
+            # itself rather than reading a matrix handed down by select-jest-tests.
+            # That job installs pnpm (33s) and counts the tests reachable from the
+            # changed files (~75s more on a warmed store) before any shard can start,
+            # so gating the matrix on it put ~1.9 minutes of selector work on the
+            # frontend lane ahead of a shard's own ~1.5 minutes of setup. The cost of
+            # the fixed fanout is up to four extra free ubuntu-24.04 shards on a small
+            # selection; the big selections lose nothing, since the old file-count
+            # limit also capped the matrix at eight.
+            #
             # `segment` is a single fixed value: it survives only as the naming
             # token for job, JUnit file and artifact, which the timings reporter
             # parses as `junit-results-frontend-<segment>-<chunk>`. There used to
@@ -1078,7 +1218,10 @@ jobs:
             # ee/ holds no frontend code and nothing under frontend/, products/,
             # common/ or packages/ imports from it, so the two segments ran
             # byte-identical suites.
-            matrix: ${{ fromJson(needs.select-jest-tests.outputs.matrix || '{"segment":["app"],"chunk":[1,2,3,4]}') }}
+            matrix:
+                segment: [app]
+                chunk: [1, 2, 3, 4, 5, 6, 7, 8]
+                shard_count: [8]
 
         steps:
             # ubuntu-24.04 hands out several CPU models, and the same shard runs up to
@@ -1086,19 +1229,52 @@ jobs:
             - name: Print runner CPU
               run: lscpu | grep 'Model name' || true
 
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+            # The diff is computed per shard, in parallel with (and independent of)
+            # the other shards, instead of once in select-jest-tests before the matrix
+            # can start. Same `...` base as that job and as find-affected-stories.
+            # Skip it off pull requests (the hourly schedule has no base ref):
+            # classifyChanges reads a skipped diff as "unavailable" and runs everything.
+            - name: Compute changed files
+              id: diff
+              if: github.event_name == 'pull_request'
+              continue-on-error: true
+              env:
+                  BASE_REF: ${{ github.event.pull_request.base.ref }}
+              run: |
+                  set -euo pipefail
+                  git fetch --no-tags --depth=1000 --filter=blob:none origin "$GITHUB_SHA"
+                  git fetch --no-tags --depth=1000 --filter=blob:none origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+                  git diff --name-only "origin/$BASE_REF...HEAD" > /tmp/changed.txt
+                  wc -l < /tmp/changed.txt
+
+            # Classification is local and cheap (a few seconds against a warm tree) and
+            # needs no dependencies, so every shard can do it. A shard whose diff is
+            # unavailable falls back to the full fanout exactly as the selector did.
+            - name: Plan this shard's selection
+              id: plan
+              env:
+                  DIFF_OUTCOME: ${{ steps.diff.outcome }}
+                  PR_DRAFT: ${{ github.event.pull_request.draft }}
+                  # The two cases the old selector job excluded from narrowing, kept here
+                  # because it no longer stands between the shards and the diff: the merge
+                  # queue's run gates master, and `run-ci-frontend` asks for the full suite.
+                  FORCE_FULL: ${{ startsWith(github.head_ref, 'trunk-merge/') || contains(github.event.pull_request.labels.*.name, 'run-ci-frontend') }}
+              run: node .github/scripts/jest-select.js plan
 
             - name: Mint setup-action GitHub token
               id: setup-gh-token
-              if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+              if: steps.plan.outputs.needs_dependencies == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
                   skip-token-revoke: true
 
             - name: Install pnpm dependencies
+              if: steps.plan.outputs.needs_dependencies == 'true'
               uses: ./.github/actions/pnpm-install
               with:
                   install-command: pnpm --filter=@posthog/frontend... install --frozen-lockfile
@@ -1113,9 +1289,9 @@ jobs:
               env:
                   NODE_OPTIONS: --max-old-space-size=16384
                   SHARD_INDEX: ${{ matrix.chunk }}
-                  SHARD_COUNT: ${{ matrix.shard_count || 4 }}
-                  MODE: ${{ needs.select-jest-tests.outputs.mode }}
-                  CHANGED_FILES: ${{ needs.select-jest-tests.outputs.changed_files }}
+                  SHARD_COUNT: ${{ matrix.shard_count }}
+                  MODE: ${{ steps.plan.outputs.mode }}
+                  CHANGED_FILES: ${{ steps.plan.outputs.changed_files }}
                   JEST_JUNIT_OUTPUT_DIR: ${{ github.workspace }}/junit-results
                   JEST_JUNIT_OUTPUT_NAME: junit-${{ matrix.segment }}-${{ matrix.chunk }}.xml
                   # Trunk attributes flakes by test file; jest-junit's default suite name is the
@@ -1123,6 +1299,22 @@ jobs:
                   JEST_JUNIT_SUITE_NAME: '{filepath}'
                   JEST_JUNIT_ADD_FILE_ATTRIBUTE: 'true'
               run: |
+                  # An empty mode means the plan step itself failed; the selector treated any
+                  # planning failure as "run everything", so do the same here.
+                  MODE=${MODE:-full}
+                  if [ "$MODE" = "skip" ]; then
+                      # A draft whose selection can't be trusted: its ready run selects
+                      # again, so this shard runs nothing and reports green.
+                      echo "::notice::Draft with an untrusted test selection; skipping this shard."
+                      exit 0
+                  fi
+                  if [ "$MODE" = "selective" ] && [ -z "$CHANGED_FILES" ]; then
+                      # Nothing in the diff resolves to a Jest source file (a .scss-only
+                      # change, say). `--findRelatedTests` with no paths is an error, and
+                      # the selector used to skip the whole job for this case.
+                      echo "::notice::No Jest sources in the diff; skipping this shard."
+                      exit 0
+                  fi
                   if [ "$MODE" = "selective" ]; then
                       # --findRelatedTests walks jest's import graph from the changed
                       # source files and runs the matching tests. Sharding keeps broad
@@ -1131,7 +1323,7 @@ jobs:
                       # No --testPathPattern: it is mutually exclusive with
                       # --findRelatedTests (jest folds both into one path regex and
                       # matches nothing), and CHANGED_FILES is already scoped to
-                      # frontend source files by select-jest-tests. --passWithNoTests
+                      # frontend source files by jest-select.js. --passWithNoTests
                       # so a changed source file with no related test doesn't fail the
                       # run — the merge queue's trunk-merge/** run is the gate.
                       pnpm --filter=@posthog/frontend build:products
@@ -1194,13 +1386,13 @@ jobs:
         if: needs.changes.outputs.replay_shared == 'true'
         name: Jest test (replay-shared)
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
             - name: Mint setup-action GitHub token
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
@@ -1278,7 +1470,7 @@ jobs:
             github.event.pull_request.head.repo.full_name == 'PostHog/posthog')
             )
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
                   fetch-depth: 1
@@ -1311,7 +1503,7 @@ jobs:
             - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
               if: steps.test-reporter.outputs.available == 'true'
               with:
-                  version: '0.13.4'
+                  version: '0.13.10'
             - name: Download Jest results
               if: steps.test-reporter.outputs.available == 'true'
               uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
@@ -1343,7 +1535,8 @@ jobs:
                 frontend_tests,
                 changes,
             ]
-        runs-on: ubuntu-24.04
+        # Depot: chained behind the gate. See "Runners" in /authoring-ci-workflows.
+        runs-on: depot-ubuntu-24.04
         timeout-minutes: 5
         if: # Run on pull requests to PostHog/posthog + on PostHog/posthog outside of PRs - but never on forks or Dependabot (no secrets access)
             ${{ !cancelled() && github.actor != 'dependabot[bot]' &&
@@ -1358,14 +1551,14 @@ jobs:
               id: telemetry-app-token
               if: github.run_attempt == '1'
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_TELEMETRY_APP_ID }}
                   private-key: ${{ secrets.GH_APP_TELEMETRY_PRIVATE_KEY }}
             - name: Capture running time to PostHog
               if: github.run_attempt == '1'
               continue-on-error: true
-              uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
+              uses: PostHog/posthog-github-action@9a6a19d360820ab4d95ecc4a5a7564062c895f84 # v1.3.0
               with:
                   posthog-token: ${{ secrets.POSTHOG_API_TOKEN }}
                   event: 'posthog-ci-running-time'
@@ -1373,11 +1566,11 @@ jobs:
                   capture-job-durations: true
                   github-token: ${{ steps.telemetry-app-token.outputs.token || github.token }}
                   status-job: 'Frontend Tests Pass'
-                  runner: 'github'
+                  runner: 'depot'
             - name: Capture running time to DevEx PostHog
               if: github.run_attempt == '1'
               continue-on-error: true
-              uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
+              uses: PostHog/posthog-github-action@9a6a19d360820ab4d95ecc4a5a7564062c895f84 # v1.3.0
               with:
                   posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
                   event: 'posthog-ci-running-time'
@@ -1385,7 +1578,7 @@ jobs:
                   capture-job-durations: true
                   github-token: ${{ steps.telemetry-app-token.outputs.token || github.token }}
                   status-job: 'Frontend Tests Pass'
-                  runner: 'github'
+                  runner: 'depot'
 
     # Jest-selection telemetry -> DevEx project (347861), alongside the equivalent
     # events for the backend (posthog-ci-test-selection) and Playwright
@@ -1400,7 +1593,8 @@ jobs:
     capture-jest-selection:
         name: Capture jest selection
         needs: [select-jest-tests, jest]
-        runs-on: ubuntu-24.04
+        # Depot: runs at the end of the run, beside the gate. See "Runners" in /authoring-ci-workflows.
+        runs-on: depot-ubuntu-24.04
         timeout-minutes: 5
         # Either the selector reached a decision, or jest ran without it (the full-run
         # baseline). Neither holds on a frontend-untouched PR, and there is nothing to
@@ -1416,7 +1610,7 @@ jobs:
         steps:
             - name: Capture jest selection to DevEx PostHog
               continue-on-error: true
-              uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
+              uses: PostHog/posthog-github-action@9a6a19d360820ab4d95ecc4a5a7564062c895f84 # v1.3.0
               with:
                   posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
                   event: 'posthog-ci-jest-selection'
@@ -1427,7 +1621,8 @@ jobs:
                         "changed_file_count": ${{ needs.select-jest-tests.outputs.changed_file_count || 'null' }},
                         "selected_file_count": ${{ needs.select-jest-tests.outputs.selected_file_count || 'null' }},
                         "related_test_count": ${{ needs.select-jest-tests.outputs.related_test_count || 'null' }},
-                        "shard_count": ${{ needs.select-jest-tests.outputs.shard_count || 'null' }},
+                        "shard_count": ${{ toJSON(needs.jest.result == 'skipped' && '0' || '8') }},
+                        "recommended_shard_count": ${{ needs.select-jest-tests.outputs.shard_count || 'null' }},
                         "full_run_reason_category": ${{ toJSON(needs.select-jest-tests.outputs.full_run_reason_category || '') }},
                         "full_run_reason_detail": ${{ toJSON(needs.select-jest-tests.outputs.full_run_reason_detail || '') }},
                         "jest_result": ${{ toJSON(needs.jest.result) }},
@@ -1440,10 +1635,160 @@ jobs:
                         "run_id": ${{ toJSON(github.run_id) }}
                       }
 
+    # The five vs-base sections of the CI report need both builds, so they are posted here
+    # rather than inside the required check: `needs` is a completion dependency, and listing
+    # `frontend-base-reports` on `frontend-bundle-size` would put the base build back in front of
+    # it. This job is not a required check, so nothing about it can block a merge, and it costs
+    # a checkout, a Node install and five short `node` runs.
+    frontend-size-report:
+        name: Frontend size report
+        needs: [changes, frontend-base-reports, frontend-bundle-size]
+        # `!cancelled()` and not `always()`: a superseded run must stop, while a build that
+        # failed must still post whatever sections its reports support — exactly what the
+        # `always()` posters inside the required check used to do. Skipped when the required
+        # check skipped, so an unrelated pull request pays for nothing.
+        if: >-
+            !cancelled() &&
+            github.event_name == 'pull_request' &&
+            !startsWith(github.head_ref, 'trunk-merge/') &&
+            needs.changes.outputs.frontend_code == 'true'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        steps:
+            # Only the poster scripts and the node version are needed here: the reports arrive as
+            # artifacts. report-files.mjs finds the pull request's report by checkout sha, so this
+            # ref must be the one the required check built — the default merge ref.
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+              with:
+                  sparse-checkout: |
+                      .nvmrc
+                      frontend/bin
+                  sparse-checkout-cone-mode: false
+
+            - name: Set up Node.js
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+              with:
+                  node-version-file: .nvmrc
+
+            # Both downloads tolerate absence: a build that failed to write a report degrades the
+            # one section that reads it, which is how a missing base build already behaved.
+            - name: Download pull request reports
+              continue-on-error: true
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+              with:
+                  name: frontend-pr-reports
+                  path: frontend
+
+            - name: Download base branch reports
+              continue-on-error: true
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+              with:
+                  name: frontend-base-reports
+                  path: .base-reports
+
+            # The base reports carry the plain filenames the posters read as the baseline, and
+            # report-files.mjs treats a plain file whose sha differs from the pull request's as
+            # exactly that. The base build already wrote them under those names.
+            - name: Install base branch reports
+              run: |
+                  for file in bundle-size-report.json eager-graph-report.json layer-report.json toolbar-size-report.json dist-size-base.txt; do
+                      if [ -f ".base-reports/$file" ]; then
+                          cp ".base-reports/$file" "frontend/$file"
+                      else
+                          echo "::warning::no base $file for ${{ github.event.pull_request.base.sha }}; that section shows no delta"
+                      fi
+                  done
+
+            # Moved out of the required check: its artifact URL is what the layers section links.
+            - name: Upload frontend layer graph
+              id: layer-graph
+              if: hashFiles('frontend/layer-graph.html') != ''
+              continue-on-error: true
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+              with:
+                  name: frontend-layer-graph
+                  path: frontend/layer-graph.html
+                  retention-days: 14
+
+            # Each frontend check contributes one section to a single ci-report comment
+            # (how a section writer picks the PR vs base report is report-files.mjs's story).
+            # The tree here is the pull request's own, so a script absence means the branch
+            # predates that check; the guards below cover it. Budgets are enforced in the
+            # required check, not here.
+            # Merge-queue draft PRs are excluded by this job's `if`: they are ephemeral and
+            # unread, and each section write spends shared GITHUB_TOKEN budget.
+            - name: Clean up legacy per-check CI comments
+              if: always()
+              env:
+                  GITHUB_TOKEN: ${{ github.token }}
+              run: |
+                  if [ -f frontend/bin/ci-report/delete-legacy-comments.mjs ]; then
+                      node frontend/bin/ci-report/delete-legacy-comments.mjs
+                  else
+                      echo "Skipping legacy CI comment cleanup — script not present on this checkout"
+                  fi
+
+            - name: Post CI report — eager graph
+              if: always()
+              env:
+                  GITHUB_TOKEN: ${{ github.token }}
+              run: |
+                  if [ -f frontend/bin/post-eager-graph-comment.mjs ]; then
+                      node frontend/bin/post-eager-graph-comment.mjs
+                  else
+                      echo "Skipping eager graph section — script not present on this checkout"
+                  fi
+
+            - name: Post CI report — frontend layers
+              if: always()
+              env:
+                  GITHUB_TOKEN: ${{ github.token }}
+                  LAYER_GRAPH_URL: ${{ steps.layer-graph.outputs.artifact-url }}
+              run: |
+                  if [ -f frontend/bin/post-layer-comment.mjs ]; then
+                      node frontend/bin/post-layer-comment.mjs
+                  else
+                      echo "Skipping frontend layers section, script not present on this checkout"
+                  fi
+
+            - name: Post CI report — bundle size
+              if: always()
+              env:
+                  GITHUB_TOKEN: ${{ github.token }}
+              run: |
+                  if [ -f frontend/bin/post-bundle-size-comment.mjs ]; then
+                      node frontend/bin/post-bundle-size-comment.mjs
+                  else
+                      echo "Skipping bundle size section — script not present on this checkout"
+                  fi
+
+            - name: Post CI report — dist size
+              if: always()
+              env:
+                  GITHUB_TOKEN: ${{ github.token }}
+              run: |
+                  if [ -f frontend/bin/post-dist-size-comment.mjs ]; then
+                      node frontend/bin/post-dist-size-comment.mjs
+                  else
+                      echo "Skipping dist size section — script not present on this checkout"
+                  fi
+
+            - name: Post CI report — toolbar bundle
+              if: always()
+              env:
+                  GITHUB_TOKEN: ${{ github.token }}
+              run: |
+                  if [ -f frontend/bin/post-toolbar-size-comment.mjs ]; then
+                      node frontend/bin/post-toolbar-size-comment.mjs
+                  else
+                      echo "Skipping toolbar bundle section — script not present on this checkout"
+                  fi
+
     frontend_tests:
         needs: [changes, jest, jest-replay-shared, frontend-format, frontend-bundle-size, frontend-typescript-checks]
         name: Frontend Tests Pass
-        runs-on: ubuntu-24.04
+        # Depot: the required gate ends the run. See "Runners" in /authoring-ci-workflows.
+        runs-on: depot-ubuntu-24.04
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:

@@ -24,6 +24,7 @@ import dataclasses
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from typing import Any, cast
 
@@ -124,6 +125,7 @@ from products.signals.backend.scout_harness.lifecycle_lock import (
     resolve_auth_kind,
     user_holds_scout_lifecycle_claim,
 )
+from products.signals.backend.scout_harness.message_routes import scout_send_message_enabled
 from products.signals.backend.scout_harness.precheck import (
     dry_run_scout_precheck,
     resolve_effective_precheck,
@@ -134,7 +136,10 @@ from products.signals.backend.scout_harness.run_gates import (
     ScoutRunRejectionKind,
     check_fleet_gates,
     check_run_in_flight,
+    check_scout_spend_limit,
     check_spend_gates,
+    live_lane_runs,
+    scout_lane_runs,
 )
 from products.signals.backend.scout_harness.scout_naming import SLUG_ALLOCATION_ATTEMPTS, allocate_scout_slug
 from products.signals.backend.scout_harness.serializers import (
@@ -170,6 +175,8 @@ from products.signals.backend.scout_harness.serializers import (
     ScoutFleetSyncQuerySerializer,
     ScoutMemberSerializer,
     ScoutMembersQuerySerializer,
+    ScoutMessageSerializer,
+    ScoutMessagesQuerySerializer,
     ScoutMetadataSerializer,
     ScoutNoteCreateRequestSerializer,
     ScoutNoteSerializer,
@@ -182,6 +189,8 @@ from products.signals.backend.scout_harness.serializers import (
     ScratchpadEntrySerializer,
     SearchMemoryQuerySerializer,
     SearchRecentRunsQuerySerializer,
+    SendScoutMessageRequestSerializer,
+    SendScoutMessageResponseSerializer,
     SignalScoutConfigCreateSerializer,
     SignalScoutConfigListQuerySerializer,
     SignalScoutConfigSerializer,
@@ -237,6 +246,13 @@ from products.signals.backend.scout_harness.tools.lighthouse import (
     execute_lighthouse_audit,
     prepare_lighthouse_audit,
 )
+from products.signals.backend.scout_harness.tools.messages import (
+    DEFAULT_MESSAGES_LIST_LIMIT,
+    MAX_MESSAGES_LIST_LIMIT,
+    InvalidMessageError,
+    list_messages,
+    send_message_sync,
+)
 from products.signals.backend.scout_harness.tools.notes import (
     DEFAULT_NOTES_LIST_LIMIT,
     InvalidNoteError,
@@ -273,6 +289,8 @@ from products.signals.backend.scout_harness.tools.scratchpad import (
     NOT_IN_USE_KEY_PREFIX,
     InvalidScratchpadError,
     ScratchpadConflictError,
+    ScratchpadForgetRefusedError,
+    assert_skill_may_forget,
     discard,
     forget,
     record_not_in_use_write,
@@ -450,6 +468,12 @@ def _remember_conflict_response(conflict: ScratchpadConflictError) -> Response:
         RememberConflictSerializer({"detail": str(conflict), "updated_at": conflict.current_updated_at}).data,
         status=status.HTTP_409_CONFLICT,
     )
+
+
+class StopUnavailable(exceptions.APIException):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_detail = "Could not reach the run's workflow. Try again."
+    default_code = "stop_unavailable"
 
 
 def _raise_rejection(rejection: ScoutRunRejection) -> None:
@@ -795,9 +819,12 @@ class SignalScoutRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             "Return the most recent `SignalScoutRun` summaries for this project, newest first. "
             "Used by the headless scout to dedupe against work other runs already covered. ILIKE "
             "matches on `summary`. `date_from` / `date_to` are a half-open window on `created_at` "
-            "(`>= date_from`, `< date_to`); pass `date_to` on subsequent calls to walk past the "
-            "100-row cap. Pass `emitted=true` to see only runs that surfaced at least one finding. "
-            "Pass `skill_name` (optionally with `skill_version`) to scope to a single scout. "
+            "(`>= date_from`, `< date_to`); pass `date_to` and `before_id` (the oldest run's "
+            "`created_at` and `run_id`) on subsequent calls to walk past the 100-row cap. Pass "
+            "`emitted=true` to see only runs that surfaced a finding or authored or edited a report, "
+            "`touched_report=true` for only runs that authored or edited a report, and `status` for "
+            "one run state. Pass `skill_name` (optionally with `skill_version`) to scope to a single "
+            "scout, or `exclude_skill_name` to leave one scout's runs out before `limit` applies. "
             "Results capped at 100."
         ),
     )
@@ -805,33 +832,46 @@ class SignalScoutRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         validated = getattr(request, "validated_query_data", {}) or {}
         date_from = validated.get("date_from")
         date_to = validated.get("date_to")
+        before_id = validated.get("before_id")
         text = validated.get("text") or None
         emitted = validated.get("emitted")
+        touched_report = validated.get("touched_report")
+        status = validated.get("status") or None
         skill_name = validated.get("skill_name") or None
         skill_version = validated.get("skill_version")
+        exclude_skill_name = validated.get("exclude_skill_name") or None
         limit = validated.get("limit") or 20
         saved = saved_reads_for_request(request, _canonical_team_id(self))
         rows = search_recent_runs(
             team_id=_canonical_team_id(self),
             date_from=date_from,
             date_to=date_to,
+            before_id=before_id,
             text=text,
             emitted=emitted,
+            touched_report=touched_report,
+            status=status,
             skill_name=skill_name,
             skill_version=skill_version,
             limit=limit,
-            exclude_skill_name=saved.context.skill_name if saved is not None else None,
+            exclude_skill_names=[
+                name for name in (exclude_skill_name, saved.context.skill_name if saved else None) if name
+            ],
         )
         if saved is not None:
             rows = saved.recent_runs(
                 rows,
                 date_from=date_from,
                 date_to=date_to,
+                before_id=before_id,
                 text=text,
                 emitted=emitted,
+                touched_report=touched_report,
+                status=status,
                 skill_name=skill_name,
                 skill_version=skill_version,
                 limit=limit,
+                exclude_skill_name=exclude_skill_name,
             )
         return Response(
             SignalScoutRunSummarySerializer(
@@ -854,7 +894,7 @@ class SignalScoutRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         summary="List each scout's most recent runs",
         description=(
             "Return the most recent `per_scout_limit` runs of *every* configured scout on the "
-            "project (default 25), newest-first across the fleet. The per-scout probe is the point: "
+            "project (default 100), newest-first across the fleet. The per-scout probe is the point: "
             "a fleet-wide time window has to serve hourly and weekly scouts from one result cap, so "
             "the busy scouts crowd out the sparse ones and a scout's visible history shrinks as the "
             "rest of the fleet gets busier. Probing each `skill_name` gives every scout the same "
@@ -1350,7 +1390,10 @@ class SignalScoutRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         responses={
             200: OpenApiResponse(
                 response=EmitReportResponseSerializer,
-                description="Report authored (READY/PENDING_INPUT/suppressed), or skipped by a preflight gate.",
+                description=(
+                    "Report authored (READY/PENDING_INPUT/suppressed), skipped by a preflight gate, or refused "
+                    "because an open report already names a source issue."
+                ),
             ),
             400: OpenApiResponse(description="Invalid report shape (empty title/summary/evidence, bad actionability)."),
             404: OpenApiResponse(description="Run not found for this project."),
@@ -1363,7 +1406,9 @@ class SignalScoutRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             "behaves like a pipeline report. Safe to retry: resending an emission returns the report the first "
             "call authored (`idempotent_replay` true) rather than a second one, keyed on `idempotency_key` or, "
             "without one, on the report's content. Use `reports` to find a report from an earlier run and "
-            "`edit-report` to update it instead of authoring a near-duplicate."
+            "`edit-report` to update it instead of authoring a near-duplicate. A report for a GitHub issue "
+            "that an open report already names is refused with `source_issue_already_reported` and that "
+            "report's id, unless a `follow_up_of`, `part_of`, `depends_on` or `recurrence_of` link names it."
         ),
         operation_id="signals_scout_emit_report",
     )
@@ -1569,6 +1614,89 @@ class SignalScoutRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         return Response(
             RecordStructuredOutputResponseSerializer(
                 {"recorded_count": result.recorded_count, "record_ids": result.record_ids}
+            ).data,
+            status=status.HTTP_200_OK,
+        )
+
+    @validated_request(
+        request_serializer=SendScoutMessageRequestSerializer,
+        parameters=[_RUN_ID_PATH_PARAMETER],
+        responses={
+            200: OpenApiResponse(
+                response=SendScoutMessageResponseSerializer,
+                description=(
+                    "The call was accepted. `outcome` says whether the message was queued, replaced a queued "
+                    "message, or was refused as a duplicate or over the scout's limit."
+                ),
+            ),
+            400: OpenApiResponse(
+                description=(
+                    "The run is not in progress, the route is unknown, the report is missing, not in this project "
+                    "or not written or edited by this run, the report is not surfaced, the safety judge rejected the "
+                    "title or body, or a field is malformed. "
+                    "The message says what to fix."
+                )
+            ),
+            404: OpenApiResponse(description="Run not found for this project, or scout messaging is off."),
+        },
+        summary="Send a message through an owner-set route",
+        description=(
+            "Ask to message a person or channel through one of the scout config's routes "
+            "(`output_destinations.messages`). Name the route `key`, never a recipient. Outside a dry run the "
+            "message must point at a report this run wrote or edited. Nothing is posted during the run: the "
+            "message is queued and sent when the run ends, and a second call with the same route and "
+            "`dedupe_key` replaces it. Each scout has its own limit on messages in any 24 hours, set on its "
+            "config, and a route and key sent in the last 30 days is refused as a duplicate."
+        ),
+        operation_id="signals_scout_send_message",
+    )
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="send_message",
+        required_scopes=["signal_scout_internal:write"],
+        pagination_class=None,
+    )
+    def send_message(self, request: Request, **kwargs) -> Response:
+        run_id = _parse_run_id_or_404(kwargs)
+
+        run = (
+            SignalScoutRun.objects.select_related("scout_config", "task_run", "team")
+            .filter(team_id=_canonical_team_id(self), id=run_id)
+            .first()
+        )
+        if run is None:
+            raise exceptions.NotFound()
+        bound_task_id = _sandbox_bound_task_id(request)
+        if bound_task_id is not None and bound_task_id != run.task_run.task_id:
+            raise exceptions.NotFound()
+        if not scout_send_message_enabled(run.team):
+            raise exceptions.NotFound()
+        if run.task_run.status != tasks_facade.TaskRunStatus.IN_PROGRESS:
+            raise exceptions.ValidationError(
+                {"status": f"Messages can only be sent from in-progress runs (current: {run.task_run.status})."}
+            )
+        data = request.validated_data
+        try:
+            # `run.team` is the canonical team the run was resolved on, as in `emit_report`.
+            result = send_message_sync(
+                team=run.team,
+                run=run,
+                route_key=data["route"],
+                report_id=data.get("report_id") or None,
+                title=data["title"],
+                body=data["body"],
+                dedupe_key=data["dedupe_key"],
+            )
+        except InvalidMessageError as exc:
+            raise exceptions.ValidationError({"detail": str(exc)})
+        return Response(
+            SendScoutMessageResponseSerializer(
+                {
+                    "outcome": str(result.outcome),
+                    "message_id": result.message_id,
+                    "recent_dedupe_keys": list(result.recent_dedupe_keys),
+                }
             ).data,
             status=status.HTTP_200_OK,
         )
@@ -2091,7 +2219,8 @@ class SignalScratchpadViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         summary="Search the scout scratchpad",
         description=(
             "Return `SignalScratchpad` entries for this project, newest-first. ILIKE matches on `content` "
-            "and `key`; pass `key` instead for an exact single-entry lookup, and `skill_name` to keep the entries "
+            "and `key`; pass `key` instead for an exact single-entry lookup, `key_prefix` to keep the entries "
+            "whose key starts with a prefix, and `skill_name` to keep the entries "
             "one scout (or `pipeline:*` stage) created. "
             "`date_from` / `date_to` are a half-open window on `updated_at` (`>= date_from`, "
             "`< date_to`); pass `date_to` (the `updated_at` of the oldest entry seen) on subsequent calls "
@@ -2099,8 +2228,12 @@ class SignalScratchpadViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             "`include_expired=true`, and are hard-deleted by a daily janitor once their expiry is "
             "more than two weeks in the past. Pass `keys_only=true` to scan keys without pulling entry bodies, or "
             "`content_max_chars` to cap each `content` to a preview — both keep a wide orientation scan "
-            "from returning every entry's full prose. Pass `include_revisions=true` with `key` to also get the "
-            "entry's earlier versions, newest first, including those of a deleted key. Results capped at 1000."
+            "from returning every entry's full prose. Pass `content_offset` to start each `content` at a "
+            "character, and page a long entry with the `content_next_offset` each entry returns. "
+            "Pass `include_revisions=true` with `key` to also get the "
+            "entry's earlier versions, newest first, including those of a deleted key. A `key` search also reports who last "
+            "changed the entry, and returns an entry hidden only by its expiry as an `expired` marker with blank "
+            "`content` instead of nothing. Results capped at 1000."
         ),
         operation_id="signals_scout_scratchpad_search",
     )
@@ -2121,6 +2254,7 @@ class SignalScratchpadViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             else {
                 "team_id": _canonical_team_id(self),
                 "include_revisions": bool(validated.get("include_revisions", False)),
+                "include_change_hints": True,
             }
         )
         with trial_state_errors():
@@ -2128,12 +2262,14 @@ class SignalScratchpadViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 **team_kwargs,
                 text=text,
                 key=validated.get("key") or None,
+                key_prefix=validated.get("key_prefix") or None,
                 skill_name=validated.get("skill_name") or None,
                 date_from=date_from,
                 date_to=date_to,
                 limit=limit,
                 keys_only=keys_only,
                 content_max_chars=content_max_chars,
+                content_offset=validated.get("content_offset") or 0,
                 include_expired=bool(validated.get("include_expired", False)),
             )
         return Response(ScratchpadEntrySerializer([row.as_dict() for row in rows], many=True).data)
@@ -2161,7 +2297,8 @@ class SignalScratchpadViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         description=(
             "Upsert a memory keyed on `(team, key)`. Re-using a key updates the existing entry in place. "
             "A write carries the entry's whole state, so `expires_at` is set when passed and cleared when omitted. "
-            "Pass `if_updated_at` to write only when the entry is still the one you read."
+            "Pass `if_updated_at` to write only when the entry is still the one you read. A write onto an expired "
+            "entry succeeds, and the response's `revived_expiry` reports the expiry it replaced."
         ),
         operation_id="signals_scout_scratchpad_remember",
     )
@@ -2235,9 +2372,15 @@ class SignalScratchpadViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         request_serializer=ForgetRequestSerializer,
         responses={
             200: OpenApiResponse(response=ForgetResponseSerializer, description="Whether a row was removed."),
+            403: OpenApiResponse(
+                description="The caller is a memory upkeep scout run, which retires entries by expiry instead."
+            ),
         },
         summary="Forget a scratchpad entry by key",
-        description="Delete an entry by key. Returns `deleted=false` if no row matched.",
+        description=(
+            "Delete an entry by key. Returns `deleted=false` if no row matched. A memory upkeep scout run is "
+            "refused, because it retires entries by expiry so their history stays readable."
+        ),
         operation_id="signals_scout_scratchpad_forget",
     )
     @action(
@@ -2281,20 +2424,27 @@ class SignalScratchpadViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     def _forget_key(self, request: Request, key: str, *, discard_history: bool = False) -> Response:
         team_id = _canonical_team_id(self)
         private = trial_store_for_request(request, team_id)
-        if private is not None:
-            with trial_state_errors():
-                removed = private.forget(key=key)
-            return Response(ForgetResponseSerializer({"deleted": removed}).data)
-        if discard_history:
-            removed = discard(team_id=team_id, key=key)
-            return Response(ForgetResponseSerializer({"deleted": removed}).data)
-        task_id = _sandbox_bound_task_id(request)
-        removed = forget(
-            team_id=team_id,
-            key=key,
-            changed_by_run_id=run_id_for_sandbox_task(task_id=task_id, team_id=team_id),
-            changed_by_identity=pipeline_writer_identity(task_id=task_id, team_id=team_id),
-        )
+        try:
+            if private is not None:
+                # A trial forget only touches its private overlay, but it is refused like a live one so
+                # that a trial run behaves as the released scout would.
+                if not discard_history:
+                    assert_skill_may_forget(private.run.skill_name)
+                with trial_state_errors():
+                    removed = private.forget(key=key)
+                return Response(ForgetResponseSerializer({"deleted": removed}).data)
+            if discard_history:
+                removed = discard(team_id=team_id, key=key)
+                return Response(ForgetResponseSerializer({"deleted": removed}).data)
+            task_id = _sandbox_bound_task_id(request)
+            removed = forget(
+                team_id=team_id,
+                key=key,
+                changed_by_run_id=run_id_for_sandbox_task(task_id=task_id, team_id=team_id),
+                changed_by_identity=pipeline_writer_identity(task_id=task_id, team_id=team_id),
+            )
+        except ScratchpadForgetRefusedError as error:
+            raise exceptions.PermissionDenied(str(error)) from error
         return Response(ForgetResponseSerializer({"deleted": removed}).data)
 
 
@@ -2481,6 +2631,70 @@ class SignalScoutNoteViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         if not removed:
             raise exceptions.NotFound()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class SignalScoutMessageViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
+    """Read side of `scout-send-message`: the messages scouts asked to send, with their outcomes.
+
+    Rides the user-grantable `signal_scout:read`, so owners and their agents can see what a dry run
+    would have sent and why a message was dropped, and a run can check its scout's recent messages.
+    A message describes a report, so its title, body and dedupe key are withheld from a caller who
+    fails the reports read gate, as derived notes are. That caller cannot search by `text` either,
+    because a filter on a withheld column answers whether a guess matches it.
+    """
+
+    serializer_class = ScoutMessageSerializer
+    authentication_classes = [SessionAuthentication, PersonalAPIKeyAuthentication, OAuthAccessTokenAuthentication]
+    permission_classes = [IsAuthenticated, APIScopePermission, ScoutCanonicalTeamAccessPermission]
+    scope_object = "signal_scout"
+    # A raw newest-first array capped by the query serializer. See SignalScoutRunViewSet.
+    pagination_class = None
+
+    @validated_request(
+        query_serializer=ScoutMessagesQuerySerializer,
+        responses={
+            200: OpenApiResponse(
+                response=ScoutMessageSerializer(many=True), description="Matching messages newest-first."
+            ),
+            403: OpenApiResponse(description="`text` was passed by a caller who cannot read inbox reports."),
+            404: OpenApiResponse(description="Scout messaging is off for this project."),
+        },
+        summary="List scout messages",
+        description=(
+            "Return the messages this project's scouts asked to send through their routes, newest first, "
+            "including dry runs and dropped messages, each with its Slack deliveries. Filter by `skill_name`, "
+            "`route`, `status`, `run_id`, `report_id`, a half-open `date_from` / `date_to` window on "
+            "`created_at`, or `text` in the title or body. Pass `date_to` (the `created_at` of the oldest "
+            f"message seen) to walk past the cap. Results capped at {MAX_MESSAGES_LIST_LIMIT}."
+        ),
+        operation_id="signals_scout_messages_list",
+    )
+    def list(self, request: Request, *args, **kwargs) -> Response:
+        canonical_team = self.team.parent_team or self.team
+        if not scout_send_message_enabled(canonical_team):
+            raise exceptions.NotFound()
+        validated = getattr(request, "validated_query_data", {}) or {}
+        may_read_reports = _may_read_reports(request, self, canonical_team)
+        text = validated.get("text") or None
+        if text and not may_read_reports:
+            raise exceptions.PermissionDenied(
+                "Searching message text needs read access to inbox reports. Remove `text`, or use a credential "
+                "that can read inbox reports."
+            )
+        rows = list_messages(
+            team_id=canonical_team.id,
+            skill_name=validated.get("skill_name") or None,
+            route=validated.get("route") or None,
+            status=validated.get("status") or None,
+            run_id=validated.get("run_id"),
+            report_id=validated.get("report_id"),
+            date_from=validated.get("date_from"),
+            date_to=validated.get("date_to"),
+            text=text,
+            limit=validated.get("limit") or DEFAULT_MESSAGES_LIST_LIMIT,
+        )
+        context = {"may_read_reports": may_read_reports}
+        return Response(ScoutMessageSerializer(rows, many=True, context=context).data)
 
 
 def _eligibility_run_id(request: Request, *, team_id: int, supplied: uuid.UUID | None) -> str | None:
@@ -3496,7 +3710,71 @@ def _resolve_scout_config_grants(
                 field="custom_image_id",
             )
     _assert_can_change_scout_report_actions(request=request, team=team, skill_name=skill_name, config=config, data=data)
+    _assert_can_change_scout_message_cap(request=request, team=team, config=config, data=data)
+    _assert_can_change_scout_spend_limit(request=request, team=team, skill_name=skill_name, config=config, data=data)
     return resolved
+
+
+def _spend_limit_fields_changed(config: SignalScoutConfig | None, data: Mapping[str, Any]) -> list[str]:
+    changed: list[str] = []
+    for field in ("spend_limit_usd", "spend_limit_window"):
+        if field not in data:
+            continue
+        stored = getattr(config, field) if config else None
+        requested = data[field]
+        if field == "spend_limit_usd" and requested is not None and stored is not None:
+            # The body carries a string or a number and the row a Decimal. An unparseable value
+            # counts as a change, so the serializer is the one to reject it.
+            try:
+                requested = Decimal(str(requested))
+            except InvalidOperation:
+                pass
+        if requested != stored:
+            changed.append(field)
+    return changed
+
+
+def _assert_can_change_scout_spend_limit(
+    *, request: Request, team: Team, skill_name: str, config: SignalScoutConfig | None, data: Mapping[str, Any]
+) -> None:
+    """Gate a change to a scout's spend limit. A whole-config resend that echoes the stored values passes.
+
+    A sandbox token is refused, so a scout cannot raise or remove its own limit. On a scout with
+    the lifecycle lock, the change needs the lock's owner-or-admin claim: a low limit stops every
+    run of the scout, which is the pause the lock protects against. Anyone else who may edit the
+    config may set the limit.
+    """
+    changed = _spend_limit_fields_changed(config, data)
+    if not changed:
+        return
+    if _sandbox_bound_task_id(request) is not None:
+        raise exceptions.PermissionDenied("Sandbox tokens cannot change a scout's spend limit.")
+    if config is not None and config.lifecycle_locked:
+        assert_can_change_scout_lifecycle(
+            request=request, team=team, skill_name=skill_name, config=config, action="spend_limit", fields=changed
+        )
+
+
+def _assert_can_change_scout_message_cap(
+    *, request: Request, team: Team, config: SignalScoutConfig | None, data: Mapping[str, Any]
+) -> None:
+    """Gate on changing how many messages a scout may send a day.
+
+    The same bar as setting message routes, since a higher cap lets the scout interrupt people more
+    often: the `llm_skill:write` scope and editor access to skills. Only a change is gated, so a whole-config
+    resend that echoes the stored value passes. A sandbox token is refused, so a scout cannot raise its own cap.
+    """
+    if "max_messages_per_day" not in data:
+        return
+    if data["max_messages_per_day"] == (config.max_messages_per_day if config else None):
+        return
+    if _sandbox_bound_task_id(request) is not None:
+        raise exceptions.PermissionDenied("Sandbox tokens cannot change a scout's message limit.")
+    _assert_token_carries_scopes(request, {"llm_skill:write"})
+    if not has_skill_editor_access(cast(User, request.user), team):
+        raise exceptions.PermissionDenied(
+            "Changing a scout's message limit requires editor access to skills, like setting its message routes."
+        )
 
 
 def _assert_can_change_scout_report_actions(
@@ -3732,6 +4010,13 @@ def _scout_tool_catalogue_payload() -> dict[str, Any]:
     return dict(ScoutToolCatalogueSerializer(get_scout_tool_catalogue()).data)
 
 
+def _apply_trial_posture(row: dict[str, Any], trial: SignalScoutRun | None) -> None:
+    """Show a trial run its own scout as it runs: emitting, on the trial's model."""
+    if trial is not None and row["skill_name"] == trial.skill_name:
+        row["emit"] = True
+        row["model"] = (trial.metadata or {}).get("model")
+
+
 class SignalScoutConfigViewSet(ScoutTrialConfigMixin, TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     """Per-scout config: list, register, tune, and delete each scout's schedule, enablement,
     and emit posture.
@@ -3769,7 +4054,9 @@ class SignalScoutConfigViewSet(ScoutTrialConfigMixin, TeamAndOrgViewSetMixin, vi
         if action in {"create", "trial", "trial_result"}:
             return ["signal_scout:write", "llm_skill:write"]
         if action == "partial_update" and (
-            self._sets_structured_output_schema(request) or self._sets_custom_image(request)
+            self._sets_structured_output_schema(request)
+            or self._sets_custom_image(request)
+            or self._sets_message_routes(request)
         ):
             return ["signal_scout:write", "llm_skill:write"]
         # Running a scout drives spend, so a bare trigger is a config write. A trigger carrying a
@@ -3785,6 +4072,16 @@ class SignalScoutConfigViewSet(ScoutTrialConfigMixin, TeamAndOrgViewSetMixin, vi
     def _sets_structured_output_schema(request: Request) -> bool:
         data = request.data
         return isinstance(data, dict) and data.get("structured_output_schema") is not None
+
+    @staticmethod
+    def _sets_message_routes(request: Request) -> bool:
+        # A route's `when` is rendered verbatim into the run prompt, and a route decides who the scout
+        # can message, so setting routes is skill-authoring-level steering. Clearing them is not.
+        # The raw value decides, not the route parser: the serializer coerces entries the parser skips
+        # (a numeric `key` becomes a valid slug), so a parsed check would let those through ungated.
+        data = request.data
+        destinations = data.get("output_destinations") if isinstance(data, dict) else None
+        return isinstance(destinations, dict) and bool(destinations.get("messages"))
 
     @staticmethod
     def _sets_custom_image(request: Request) -> bool:
@@ -3809,6 +4106,13 @@ class SignalScoutConfigViewSet(ScoutTrialConfigMixin, TeamAndOrgViewSetMixin, vi
             raise exceptions.PermissionDenied(
                 "Setting structured_output_schema requires editor access to skills, since the schema "
                 "is read verbatim by the scout agent."
+            )
+
+    def _assert_can_set_message_routes(self) -> None:
+        if not self._has_skill_editor_access():
+            raise exceptions.PermissionDenied(
+                "Setting message routes requires editor access to skills, since the scout agent reads each "
+                "route's condition verbatim and the route decides who it can message."
             )
 
     def _assert_can_select_custom_image(self) -> None:
@@ -3842,7 +4146,8 @@ class SignalScoutConfigViewSet(ScoutTrialConfigMixin, TeamAndOrgViewSetMixin, vi
             "set), `enabled`, `emit` posture, and `tags`. A freshly authored scout skill appears here "
             "once its config is registered, either explicitly via create or by the coordinator's next "
             "tick. Pass `tags` to narrow the fleet to the scouts carrying at least one of the given "
-            "labels, and `search` to narrow it to the scouts matching a substring of either name."
+            "labels, `search` to narrow it to the scouts matching a substring of either name, and "
+            "`source_product` to narrow it to the scouts another product stood up, such as Slack channel scouts."
         ),
         operation_id="signals_scout_config_list",
     )
@@ -3873,6 +4178,8 @@ class SignalScoutConfigViewSet(ScoutTrialConfigMixin, TeamAndOrgViewSetMixin, vi
         # types the label they see, a caller holding a stored identifier types the slug.
         if search := query.get("search"):
             queryset = queryset.filter(Q(display_name__icontains=search) | Q(skill_name__icontains=search))
+        if source_product := query.get("source_product"):
+            queryset = queryset.filter(source_product=source_product)
         # Ordered by the label the reader sees rather than by the identifier, which no surface shows
         # first. A scout with no name of its own falls back to its slug, which is close enough to the
         # label the clients derive from it to keep the two kinds interleaved instead of clumping the
@@ -3882,11 +4189,37 @@ class SignalScoutConfigViewSet(ScoutTrialConfigMixin, TeamAndOrgViewSetMixin, vi
         serializer = SignalScoutConfigSerializer(configs, many=True, context=context)
         body = serializer.data
         trial = trial_run_for_request(request, team_id)
-        if trial is not None:
-            for row in body:
-                if row["skill_name"] == trial.skill_name:
-                    row["emit"] = True
-                    row["model"] = (trial.metadata or {}).get("model")
+        for row in body:
+            _apply_trial_posture(row, trial)
+        return Response(body)
+
+    @extend_schema(
+        responses={
+            200: OpenApiResponse(response=SignalScoutConfigSerializer, description="The scout config."),
+            404: OpenApiResponse(description="Config not found for this project."),
+        },
+        summary="Get a scout config",
+        description=(
+            "Return one scout config by its `id`, with every field the list returns: schedule, posture, "
+            "output destinations, write grants, pre-check queries, structured output schema, and owners."
+        ),
+        operation_id="signals_scout_config_retrieve",
+    )
+    def retrieve(self, request: Request, *args, **kwargs) -> Response:
+        team = _canonical_team(self)
+        config_id = _parse_run_id_or_404(kwargs)
+        config = (
+            SignalScoutConfig.objects.unscoped()
+            .filter(team_id=team.id, id=config_id)
+            .exclude(skill_name__in=withheld_skills_for_team(team.id))
+            .select_related("status_changed_by")
+            .first()
+        )
+        if config is None:
+            raise exceptions.NotFound()
+        context = scout_config_context(team, [config.skill_name], request)
+        body = SignalScoutConfigSerializer(config, context=context).data
+        _apply_trial_posture(body, trial_run_for_request(request, team.id))
         return Response(body)
 
     @extend_schema(
@@ -4010,6 +4343,8 @@ class SignalScoutConfigViewSet(ScoutTrialConfigMixin, TeamAndOrgViewSetMixin, vi
             self._assert_can_author_structured_output_schema()
         if self._sets_custom_image(request):
             self._assert_can_select_custom_image()
+        if self._sets_message_routes(request):
+            self._assert_can_set_message_routes()
         config_id = _parse_run_id_or_404(kwargs)
         repositories_checked = _precheck_scout_repositories(request, team=team, config_id=config_id)
         # The row stays locked from the grant comparison to the save. A whole-config resend that
@@ -4164,7 +4499,11 @@ class SignalScoutConfigViewSet(ScoutTrialConfigMixin, TeamAndOrgViewSetMixin, vi
         # 429/409 responses. Shared with the workflow-triggered path (see `run_gates`).
         # `organization` is select_related for the spend gate's quota-pause capture.
         team = Team.objects.select_related("organization").get(pk=team_id)
-        for rejection in (check_spend_gates(team), check_run_in_flight(team_id, skill_name)):
+        for rejection in (
+            check_spend_gates(team),
+            check_scout_spend_limit(config),
+            check_run_in_flight(team_id, skill_name),
+        ):
             if rejection is not None:
                 _raise_rejection(rejection)
 
@@ -4199,6 +4538,81 @@ class SignalScoutConfigViewSet(ScoutTrialConfigMixin, TeamAndOrgViewSetMixin, vi
                 {"skill_name": skill_name, "workflow_id": workflow_id, "started": True}
             ).data,
             status=status.HTTP_202_ACCEPTED,
+        )
+
+    @extend_schema(
+        request=None,
+        responses={
+            200: OpenApiResponse(
+                response=SignalScoutRunDetailSerializer,
+                description="The run finished before the stop reached it. It is returned unchanged.",
+            ),
+            202: OpenApiResponse(response=SignalScoutRunDetailSerializer, description="The stop was accepted."),
+            400: OpenApiResponse(description="The run is not a cloud run, so it cannot be stopped here."),
+            404: OpenApiResponse(
+                description="Config not found for this project (or the scout is withheld), or the scout has no run in progress."
+            ),
+            503: OpenApiResponse(description="The stop could not reach the run's workflow. It is safe to try again."),
+        },
+        summary="Stop a scout's run",
+        description=(
+            "Stop the run of this scout that is in progress now. The run is cancelled the same way as a "
+            "task run cancel: the agent is interrupted, the sandbox is torn down, and the run is marked "
+            "cancelled, so the scout can run again. Idempotent: a run that already finished is returned "
+            "unchanged. Returns 404 when the scout has no run in progress."
+        ),
+        operation_id="signals_scout_config_stop",
+    )
+    @action(detail=True, methods=["post"], url_path="stop", required_scopes=["signal_scout:write"])
+    def stop(self, request: Request, *args, **kwargs) -> Response:
+        team_id = _canonical_team_id(self)
+        config_id = _parse_run_id_or_404(kwargs)
+        config = SignalScoutConfig.objects.unscoped().filter(team_id=team_id, id=config_id).first()
+        if config is None or config.skill_name in withheld_skills_for_team(team_id):
+            raise exceptions.NotFound()
+        live_run = (
+            live_lane_runs(scout_lane_runs(team_id, config.skill_name))
+            .order_by("-created_at")
+            .values_list("id", "task_run_id", "task_run__task_id")
+            .first()
+        )
+        if live_run is None:
+            raise exceptions.NotFound("This scout has no run in progress.")
+        run_id, task_run_id, task_id = live_run
+
+        # Deferred: the cancellation facade imports the Tasks Temporal workflow graph. See `run`.
+        from products.tasks.backend.facade import cancellation as tasks_cancellation  # noqa: PLC0415
+
+        user = cast(User, request.user)
+        outcome, _ = tasks_cancellation.cancel_task_run(
+            task_run_id,
+            task_id,
+            team_id,
+            source="scout_stop",
+            requested_by_user_id=user.id,
+            requested_by_distinct_id=user.distinct_id,
+        )
+        if outcome == "not_cloud":
+            raise exceptions.ValidationError("Only cloud runs can be stopped.")
+        if outcome == "unavailable":
+            raise StopUnavailable()
+        detail = get_run(team_id=team_id, run_id=str(run_id))
+        if outcome == "not_found" or detail is None:
+            raise exceptions.NotFound()
+        logger.info(
+            "signals_scout: run stop requested",
+            team_id=team_id,
+            skill_name=config.skill_name,
+            run_id=str(run_id),
+            outcome=outcome,
+            user_id=user.pk,
+        )
+        return Response(
+            SignalScoutRunDetailSerializer(
+                detail.as_dict(),
+                context={"may_read_reports": _may_read_reports(request, self, self.team.parent_team or self.team)},
+            ).data,
+            status=status.HTTP_202_ACCEPTED if outcome == "accepted" else status.HTTP_200_OK,
         )
 
     @validated_request(

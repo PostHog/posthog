@@ -1,5 +1,8 @@
 import json
+import random
 import datetime
+import dataclasses
+from contextlib import ExitStack
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -15,21 +18,35 @@ from posthog.schema import IntervalType
 
 from posthog.hogql.query import execute_hogql_query
 
-from posthog.models import Team
+from posthog.models import FileSystemViewLog, Team
 
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.product_analytics.backend.facade.models import Insight
 from products.signals.backend.anomaly_scores.emission import SCORER_DISTINCT_ID
-from products.signals.backend.anomaly_scores.read import FlaggedPoint, SeriesSummary, prior_rate, rank_series, rollup
+from products.signals.backend.anomaly_scores.read import (
+    AnomalyJudgeKind,
+    ChartShare,
+    FlaggedPoint,
+    JudgeVerdict,
+    SeriesImportance,
+    SeriesSummary,
+    chart_share_series,
+    chart_shares,
+    judge_verdict,
+    rank_series,
+    rollup,
+)
 from products.signals.backend.anomaly_scores.search import (
     MAX_INSIGHT_SERIES,
     SCORING_DISABLED_MESSAGE,
     SCORING_SOURCE_OFF_MESSAGE,
     SCORING_TURNED_OFF_MESSAGE,
+    interval_ranges,
 )
 from products.signals.backend.contracts import ALERT_SCOPE_SOURCE
 from products.signals.backend.models import SignalSourceConfig, SignalTeamConfig
+from products.signals.backend.test.report_metric_test_fixtures import trends_metric_query
 
 NOW = datetime.datetime(2026, 10, 23, 12, tzinfo=datetime.UTC)
 
@@ -43,8 +60,6 @@ def _summary(
     *,
     scored: int,
     flagged: int,
-    baseline_scored: int = 0,
-    baseline_flagged: int = 0,
     last_flagged: datetime.datetime | None = None,
     interval: IntervalType = IntervalType.DAY,
     newest_bucket: datetime.datetime | None = None,
@@ -62,8 +77,6 @@ def _summary(
         newest_bucket=newest_bucket,
         scored_buckets=scored,
         flagged_buckets=flagged,
-        baseline_scored_buckets=baseline_scored,
-        baseline_flagged_buckets=baseline_flagged,
         scored_through=newest_bucket,
         flagged_points=(FlaggedPoint(bucket_start=last_flagged, value=1.0, score=0.99),) if last_flagged else (),
     )
@@ -72,30 +85,35 @@ def _summary(
 class TestAnomalyRanking(SimpleTestCase):
     @parameterized.expand(
         [
-            (
-                "more_evidence_beats_one_lucky_bucket",
-                _summary("three_of_ten", scored=10, flagged=3),
-                _summary("one_of_one", scored=1, flagged=1),
-            ),
-            (
-                "quiet_baseline_beats_always_noisy",
-                _summary("quiet_before", scored=10, flagged=3, baseline_scored=30, baseline_flagged=0),
-                _summary("noisy_before", scored=10, flagged=3, baseline_scored=30, baseline_flagged=10),
-            ),
-            (
-                "real_jump_beats_unchanged_noisy",
-                _summary("jumped", scored=10, flagged=3, baseline_scored=30, baseline_flagged=0),
-                _summary("unchanged", scored=10, flagged=5, baseline_scored=10, baseline_flagged=5),
-            ),
+            ("rarely_flagged_beats_often_flagged", ("rare", 30, 1), ("noisy", 30, 10)),
+            ("a_share_beats_too_few_chart_buckets", ("known", 30, 9), ("young", 9, 1)),
+            ("a_share_beats_no_chart_share", ("known", 30, 9), ("missing", 0, 0)),
         ]
     )
-    def test_ranks_series_by_comparable_rates(
-        self, _name: str, expected_first: SeriesSummary, other: SeriesSummary
+    def test_unusual_order_puts_the_lowest_chart_share_first(
+        self, _name: str, expected_first: tuple[str, int, int], other: tuple[str, int, int]
     ) -> None:
-        series = [other, expected_first]
-        ranked = rank_series(series, prior=prior_rate(series), importance={})
+        series = [_summary(key, scored=10, flagged=1) for key, _, _ in (other, expected_first)]
+        shares = {
+            (1, key): ChartShare(scored_buckets=scored, flagged_buckets=flagged)
+            for key, scored, flagged in (other, expected_first)
+            if scored
+        }
 
-        assert [summary.series_key for summary in ranked] == [expected_first.series_key, other.series_key]
+        ranked = rank_series(series, chart_shares=shares, importance={})
+
+        assert [summary.series_key for summary in ranked] == [expected_first[0], other[0]]
+
+    def test_unusual_order_puts_series_flagged_in_the_range_first(self) -> None:
+        series = [_summary("quiet", scored=10, flagged=0), _summary("flagged", scored=10, flagged=1)]
+        shares = {
+            (1, "quiet"): ChartShare(scored_buckets=30, flagged_buckets=0),
+            (1, "flagged"): ChartShare(scored_buckets=30, flagged_buckets=20),
+        }
+
+        ranked = rank_series(series, chart_shares=shares, importance={})
+
+        assert [summary.series_key for summary in ranked] == ["flagged", "quiet"]
 
     @parameterized.expand(
         [("unusual", False, ["burst", "blip", "quiet"]), ("recent", True, ["blip", "burst", "quiet"])]
@@ -109,55 +127,120 @@ class TestAnomalyRanking(SimpleTestCase):
             _summary("burst", scored=10, flagged=4, last_flagged=_day(15)),
         ]
 
-        ranked = rank_series(series, prior=prior_rate(series), importance={}, recent_first=recent_first)
+        ranked = rank_series(series, chart_shares={}, importance={}, recent_first=recent_first)
 
         assert [summary.series_key for summary in ranked] == expected
 
     @parameterized.expand(
         [
             (
-                "latest_hour_ties_latest_day_and_lift_breaks_the_tie",
+                "hourly_flag_hours_ago_beats_a_daily_flag_that_ended_earlier",
                 [
+                    _summary("daily_burst", scored=10, flagged=4, last_flagged=_day(22)),
                     _summary(
                         "hourly_blip",
                         scored=24,
                         flagged=1,
-                        last_flagged=NOW - datetime.timedelta(hours=1),
+                        last_flagged=NOW - datetime.timedelta(hours=4),
                         interval=IntervalType.HOUR,
                         newest_bucket=NOW - datetime.timedelta(hours=1),
                     ),
-                    _summary("daily_burst", scored=10, flagged=4, last_flagged=_day(22)),
                 ],
-                ["daily_burst", "hourly_blip"],
+                ["hourly_blip", "daily_burst"],
             ),
             (
-                "stopped_series_does_not_keep_its_last_flag_current",
+                "compares_bucket_ends_not_starts",
                 [
-                    _summary("stopped", scored=4, flagged=3, last_flagged=_day(18), newest_bucket=_day(18)),
-                    _summary("live", scored=10, flagged=1, last_flagged=_day(21)),
+                    _summary(
+                        "hourly_burst",
+                        scored=24,
+                        flagged=4,
+                        last_flagged=_day(22) + datetime.timedelta(hours=22),
+                        interval=IntervalType.HOUR,
+                        newest_bucket=NOW - datetime.timedelta(hours=1),
+                    ),
+                    _summary("daily_blip", scored=10, flagged=1, last_flagged=_day(22)),
                 ],
-                ["live", "stopped"],
+                ["daily_blip", "hourly_burst"],
+            ),
+            (
+                "weekly_flag_that_ended_days_ago_sorts_below_flags_today",
+                [
+                    _summary(
+                        "weekly",
+                        scored=1,
+                        flagged=1,
+                        last_flagged=_day(12),
+                        interval=IntervalType.WEEK,
+                        newest_bucket=_day(12),
+                    ),
+                    _summary("daily", scored=10, flagged=1, last_flagged=_day(22)),
+                    _summary(
+                        "hourly",
+                        scored=24,
+                        flagged=1,
+                        last_flagged=NOW - datetime.timedelta(hours=2),
+                        interval=IntervalType.HOUR,
+                        newest_bucket=NOW - datetime.timedelta(hours=1),
+                    ),
+                ],
+                ["hourly", "daily", "weekly"],
+            ),
+            (
+                "same_end_falls_back_to_flagged_buckets",
+                [
+                    _summary("daily", scored=10, flagged=1, last_flagged=_day(22)),
+                    _summary(
+                        "weekly",
+                        scored=2,
+                        flagged=2,
+                        last_flagged=_day(16),
+                        interval=IntervalType.WEEK,
+                        newest_bucket=_day(16),
+                    ),
+                ],
+                ["weekly", "daily"],
             ),
         ]
     )
-    def test_recent_order_counts_buckets_since_the_newest_flag(
+    def test_recent_order_sorts_by_when_the_newest_flag_ended(
         self, _name: str, series: list[SeriesSummary], expected: list[str]
     ) -> None:
-        ranked = rank_series(series, prior=prior_rate(series), importance={}, recent_first=True)
+        ranked = rank_series(series, chart_shares={}, importance={}, recent_first=True)
 
         assert [summary.series_key for summary in ranked] == expected
 
-    @parameterized.expand(
-        [("unusual", False, ["three_of_ten", "one_of_one"]), ("rate", True, ["one_of_one", "three_of_ten"])]
-    )
-    def test_ranks_by_the_plain_rate_only_when_rate_first(
-        self, _name: str, rate_first: bool, expected: list[str]
+    @parameterized.expand([("unusual", False), ("recent", True)])
+    def test_ranks_the_same_with_only_the_chart_shares_that_can_change_the_order(
+        self, _name: str, recent_first: bool
     ) -> None:
-        series = [_summary("three_of_ten", scored=10, flagged=3), _summary("one_of_one", scored=1, flagged=1)]
+        rng = random.Random(0)
+        late = datetime.timedelta(hours=23)
+        flag_times = {IntervalType.HOUR: [_day(21) + late, _day(22) + late], IntervalType.DAY: [_day(21), _day(22)]}
+        flag_times[IntervalType.WEEK] = [_day(15)]
+        for _ in range(300):
+            series = []
+            for index in range(rng.randint(2, 8)):
+                interval, flagged = rng.choice(list(flag_times)), rng.choice([0, 1, 3])
+                last_flagged = rng.choice(flag_times[interval]) if flagged else None
+                summary = _summary(
+                    f"s{index}", scored=20, flagged=flagged, last_flagged=last_flagged, interval=interval
+                )
+                series.append(dataclasses.replace(summary, insight_id=rng.choice([1, 2])))
+            shares = {
+                (summary.insight_id, summary.series_key): ChartShare(
+                    scored_buckets=rng.choice([5, 20]), flagged_buckets=rng.randint(0, 5)
+                )
+                for summary in series
+                if summary.flagged_buckets
+            }
+            importance = {1: SeriesImportance(on_dashboard=rng.random() < 0.5, viewers=rng.randint(0, 2))}
+            keys = chart_share_series(series, recent_first=recent_first)
+            needed = {key: share for key, share in shares.items() if key in keys}
 
-        ranked = rank_series(series, prior=prior_rate(series), importance={}, rate_first=rate_first)
+            ranked = rank_series(series, chart_shares=needed, importance=importance, recent_first=recent_first)
 
-        assert [summary.series_key for summary in ranked] == expected
+            assert ranked == rank_series(series, chart_shares=shares, importance=importance, recent_first=recent_first)
 
     def test_rollup_sums_buckets_instead_of_averaging_rates(self) -> None:
         insight = rollup(
@@ -171,6 +254,94 @@ class TestAnomalyRanking(SimpleTestCase):
             2,
         )
         assert insight.anomaly_rate == 2 / 15
+
+
+class TestAnomalyIntervalRanges(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("last_two_weeks_from_sunday", IntervalType.WEEK, "UTC", 0, _day(20), NOW, "2026-10-04T00:00:00+00:00"),
+            (
+                "last_two_weeks_from_monday_in_the_project_timezone",
+                IntervalType.WEEK,
+                "America/New_York",
+                1,
+                _day(20),
+                NOW,
+                "2026-10-05T00:00:00-04:00",
+            ),
+            ("last_month", IntervalType.MONTH, "UTC", 0, _day(20), NOW, "2026-09-01T00:00:00+00:00"),
+            ("day_keeps_the_requested_start", IntervalType.DAY, "UTC", 0, _day(20), NOW, "2026-10-20T00:00:00+00:00"),
+            (
+                "a_longer_range_applies_as_chosen",
+                IntervalType.WEEK,
+                "UTC",
+                0,
+                _day(1),
+                NOW,
+                "2026-10-01T00:00:00+00:00",
+            ),
+            (
+                "weeks_completed_by_a_past_end",
+                IntervalType.WEEK,
+                "UTC",
+                0,
+                _day(7),
+                _day(10),
+                "2026-09-20T00:00:00+00:00",
+            ),
+        ]
+    )
+    def test_starts_weekly_and_monthly_ranges_early_enough_to_hold_completed_buckets(
+        self,
+        _name: str,
+        interval: IntervalType,
+        timezone: str,
+        week_start_day: int,
+        date_from: datetime.datetime,
+        date_to: datetime.datetime,
+        expected_from: str,
+    ) -> None:
+        team = Team(timezone=timezone, week_start_day=week_start_day)
+
+        [applied] = interval_ranges(team, [interval], date_from=date_from, date_to=date_to, now=NOW)
+
+        assert (applied.interval, applied.date_from.isoformat(), applied.date_to) == (interval, expected_from, date_to)
+
+
+def _judged(**judge: Any) -> dict[str, Any]:
+    return {"z": 3.1, "members": [{"type": "zscore", "state": "fired", "score": 0.99}, {"type": "llm", **judge}]}
+
+
+class TestJudgeVerdict(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "a_verdict",
+                _judged(state="fired", kind="level_shift", rationale="  The value stepped up and stayed. "),
+                AnomalyJudgeKind.LEVEL_SHIFT,
+                "The value stepped up and stayed.",
+            ),
+            ("no_kind_named", _judged(state="fired", kind="none", rationale="Odd."), None, "Odd."),
+            ("a_kind_added_later", _judged(state="fired", kind="wobble", rationale="Odd."), None, "Odd."),
+            ("an_empty_rationale", _judged(state="fired", kind="spike", rationale=" "), AnomalyJudgeKind.SPIKE, None),
+            ("not_evaluated", _judged(state="not_evaluated", reason="cap"), None, None),
+            ("no_ai_member", {"z": 3.1, "members": [{"type": "zscore", "state": "fired"}]}, None, None),
+            ("no_members", {"z": 3.1}, None, None),
+            ("members_not_a_list", {"members": "llm"}, None, None),
+            ("member_not_an_object", {"members": ["llm"]}, None, None),
+            (
+                "rationale_not_text",
+                _judged(state="fired", kind="drop", rationale=["Odd."]),
+                AnomalyJudgeKind.DROP,
+                None,
+            ),
+            ("no_details", None, None, None),
+        ]
+    )
+    def test_reads_the_kind_and_reason_of_the_ai_member(
+        self, _name: str, details: dict[str, Any] | None, kind: AnomalyJudgeKind | None, reason: str | None
+    ) -> None:
+        assert judge_verdict(details) == JudgeVerdict(kind=kind, reason=reason)
 
 
 @time_machine.travel(NOW, tick=False)
@@ -203,6 +374,7 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
         insight: Insight | None = None,
         team: Team | None = None,
         timestamp: datetime.datetime | None = None,
+        details: dict[str, Any] | None = None,
     ) -> None:
         _create_event(
             team=team or self.team,
@@ -224,7 +396,7 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
                 "$anomaly_detector_version": "v1",
                 "$anomaly_profile": "default-v1",
                 "$anomaly_scored_at": scored_at.isoformat(),
-                "$anomaly_details": '{"z": 3.1}',
+                "$anomaly_details": json.dumps(details or {"z": 3.1}),
             },
         )
 
@@ -269,14 +441,22 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
             "flagged_buckets": 1,
             "expected_buckets": 4,
         }
-        assert (row["anomaly_rate"], row["coverage"], row["baseline_rate"]) == (0.5, 0.5, None)
+        assert (row["anomaly_rate"], row["coverage"]) == (0.5, 0.5)
         assert row["last_flagged_bucket"] == row["first_flagged_bucket"] == "2026-10-22T00:00:00+00:00"
-        assert row["flagged_points"] == [{"bucket_start": "2026-10-22T00:00:00+00:00", "value": 10.0, "score": 0.98}]
+        assert row["flagged_points"] == [
+            {
+                "bucket_start": "2026-10-22T00:00:00+00:00",
+                "value": 10.0,
+                "score": 0.98,
+                "anomaly_kind": None,
+                "anomaly_reason": None,
+            }
+        ]
         assert "points" not in row
 
     @parameterized.expand(
         [
-            ("every_scored_bucket", 400, ["2026-10-01", "2026-10-19", "2026-10-22"]),
+            ("every_scored_bucket", 400, ["2026-10-10", "2026-10-19", "2026-10-22"]),
             ("capped_to_the_newest", 1, ["2026-10-22"]),
         ]
     )
@@ -284,9 +464,9 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
         self, _name: str, cap: int, expected_days: list[str]
     ) -> None:
         self._score_history()
-        # Before the range but inside the 30-day daily chart window, then before the chart window.
-        self._score(_day(1), score=0.20, flag=0)
-        self._score(datetime.datetime(2026, 9, 20, tzinfo=datetime.UTC), score=0.20, flag=0)
+        # Before the range but inside the 28-day daily chart window, then before the chart window.
+        self._score(_day(10), score=0.20, flag=0)
+        self._score(NOW - datetime.timedelta(days=29), score=0.20, flag=0)
 
         with patch("products.signals.backend.anomaly_scores.read.MAX_SERIES_POINTS", cap):
             body = self._get("search", date_from="2026-10-19", include_points=True).json()
@@ -316,7 +496,7 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
         other_team = Team.objects.create(organization=self.organization, name="Other")
         other_insight = Insight.objects.create(team=other_team, name="Other", saved=True)
         self._score(_day(22), score=0.98, flag=1)
-        self._score(_day(1), score=0.20, flag=0)
+        self._score(_day(10), score=0.20, flag=0)
         self._score(NOW - datetime.timedelta(hours=1), score=0.97, flag=1, series_key="logins", interval="hour")
         # Inside the daily window that the scan covers, but before the 7-day hourly window.
         self._score(NOW - datetime.timedelta(days=10), score=0.10, flag=0, series_key="logins", interval="hour")
@@ -335,20 +515,71 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
         ] == [
             (
                 "signups",
-                "2026-09-23T12:00:00+00:00",
-                [("2026-10-01T00:00:00+00:00", False), ("2026-10-22T00:00:00+00:00", True)],
+                "2026-09-25T12:00:00+00:00",
+                [("2026-10-10T00:00:00+00:00", False), ("2026-10-22T00:00:00+00:00", True)],
             ),
             ("logins", "2026-10-16T12:00:00+00:00", [("2026-10-23T11:00:00+00:00", True)]),
         ]
 
-    def test_search_links_the_insight_with_context_before_the_flags(self) -> None:
+    def _verdict_rows(self, endpoint: str) -> list[dict[str, Any]]:
+        if endpoint == "search":
+            return self._get("search", date_from="2026-10-19").json()["series"][0]["flagged_points"]
+        if endpoint == "search_points":
+            return self._get("search", date_from="2026-10-19", include_points=True).json()["series"][0]["points"]
+        if endpoint == "points":
+            return self._points((self.insight, "signups", "day")).json()["series"][0]["points"]
+        body = self._get("insight", insight_id=self.insight.id, date_from="2026-10-19").json()
+        return [bucket for bucket in body["series"][0]["buckets"] if bucket["scored"]]
+
+    @parameterized.expand(
+        [
+            ("search_flagged_points", "search", ["2026-10-22", "2026-10-20"]),
+            ("search_points", "search_points", ["2026-10-20", "2026-10-21", "2026-10-22"]),
+            ("points", "points", ["2026-10-20", "2026-10-21", "2026-10-22"]),
+            ("insight_buckets", "insight", ["2026-10-20", "2026-10-21", "2026-10-22"]),
+        ]
+    )
+    def test_returns_the_ai_verdict_of_flagged_buckets_only(self, _name: str, endpoint: str, days: list[str]) -> None:
+        confirmed = "Signups jumped well above the usual range."
+        self._score(_day(22), score=0.98, flag=1, details=_judged(state="fired", kind="spike", rationale=confirmed))
+        # The judge rejected the z-score flag, so the bucket is not flagged and its rationale stays out.
+        self._score(_day(21), score=0.97, flag=0, details=_judged(state="not_fired", kind="none", rationale="Normal."))
+        self._score(_day(20), score=0.96, flag=1, details=_judged(state="not_evaluated", reason="cap"))
+        expected = {"2026-10-20": (None, None), "2026-10-21": (None, None), "2026-10-22": ("spike", confirmed)}
+
+        rows = self._verdict_rows(endpoint)
+
+        assert [(row["bucket_start"][:10], row["anomaly_kind"], row["anomaly_reason"]) for row in rows] == [
+            (day, *expected[day]) for day in days
+        ]
+
+    @parameterized.expand(
+        [
+            ("series_row", "search", {}, lambda body: body["series"][0]),
+            ("insight_row", "search", {"group_by": "insight"}, lambda body: body["insights"][0]),
+            ("insight_history", "insight", {}, lambda body: body),
+        ]
+    )
+    def test_links_the_insight_with_context_before_the_flags(
+        self, _name: str, endpoint: str, params: dict[str, Any], row: Any
+    ) -> None:
+        series = [{"kind": "EventsNode", "event": "signup"}]
+        self.insight.query = trends_metric_query(series=series, date_from="-7d")
+        self.insight.save()
         for day in (20, 22):
             self._score(_day(day), score=0.99, flag=1, series_key="signups")
 
-        row = self._get("search", date_from="2026-10-15").json()["series"][0]
+        body = self._get(endpoint, insight_id=self.insight.id, date_from="2026-10-15", **params).json()
 
-        override = json.loads(parse_qs(urlparse(row["insight_url"]).query)["filters_override"][0])
-        assert override == {"date_from": "2026-09-26T00:00:00+00:00", "date_to": "2026-10-26T00:00:00+00:00"}
+        url = urlparse(row(body)["insight_url"])
+        query = json.loads(parse_qs(url.fragment)["q"][0])
+        assert (url.path, url.query) == (f"/project/{self.team.project_id}/insights/{self.insight.short_id}", "")
+        expected = trends_metric_query(series=series)
+        expected["source"]["dateRange"] = {
+            "date_from": "2026-09-26T00:00:00+00:00",
+            "date_to": "2026-10-26T00:00:00+00:00",
+        }
+        assert query == expected
 
     def test_search_names_the_live_dashboards_of_each_insight(self) -> None:
         other = Insight.objects.create(team=self.team, name="Checkout", saved=True)
@@ -368,36 +599,114 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("unusual", "unusual", ["burst", "steady", "blip"]),
-            ("recent", "recent", ["blip", "steady", "burst"]),
-            ("rate", "rate", ["burst", "steady", "blip"]),
+            ("unusual_series", "unusual", "series", ["blip", "steady", "alert", "burst"]),
+            ("recent_series", "recent", "series", ["blip", "alert", "steady", "burst"]),
+            ("unusual_insight", "unusual", "insight", ["blip", "steady", "alert", "burst"]),
+            ("recent_insight", "recent", "insight", ["blip", "alert", "steady", "burst"]),
         ]
     )
     def test_search_pages_through_rows_in_the_requested_order(
-        self, _name: str, order: str, expected: list[str]
+        self, _name: str, order: str, group_by: str, expected: list[str]
     ) -> None:
-        flagged_days = {"burst": {15, 16, 17}, "steady": {19, 20}, "blip": {22}}
+        # Before the range but inside the daily chart window, burst also flagged often, so it sorts last as unusual.
+        # Alert and blip were both last flagged on Oct 22, so only the chart share puts blip before the older alert.
+        flagged_days = {
+            "alert": {5, 6, 7, 8, 9, 10, 11, 12, 22},
+            "burst": {1, 2, 3, 4, 5, 6, 7, 15, 16, 17},
+            "steady": {19, 20},
+            "blip": {22},
+        }
         for series_key, days in flagged_days.items():
-            for day in range(15, 23):
-                self._score(_day(day), score=0.5, flag=int(day in days), series_key=series_key)
+            insight = Insight.objects.create(team=self.team, name=series_key, saved=True)
+            for day in range(1, 23):
+                self._score(_day(day), score=0.5, flag=int(day in days), series_key=series_key, insight=insight)
 
         pages = [
-            self._get("search", date_from="2026-10-15", order=order, limit=2, offset=offset).json() for offset in (0, 2)
+            self._get("search", date_from="2026-10-15", order=order, group_by=group_by, limit=2, offset=offset).json()
+            for offset in (0, 2)
         ]
 
-        assert [row["series_key"] for page in pages for row in page["series"]] == expected
-        assert [(page["order"], page["has_more"], page["message"]) for page in pages] == [
-            (order, True, None),
-            (order, False, None),
+        assert [
+            row["series_key"] if group_by == "series" else row["insight_name"]
+            for page in pages
+            for row in page[group_by if group_by == "series" else "insights"]
+        ] == expected
+        assert [(page["order"], page["has_more"], page["series_capped"], page["message"]) for page in pages] == [
+            (order, True, False, None),
+            (order, False, False, None),
         ]
+
+    @parameterized.expand(
+        [
+            ("flagged_only_reads_flagged_series_first", 1, 0, {}, 1, False),
+            ("every_series_counts_against_the_cap", 1, 0, {"only_flagged": False}, 1, True),
+            ("flagged_series_alone_pass_the_cap", 2, 0, {}, 1, True),
+            ("insight_rollups_need_every_series", 1, 0, {"group_by": "insight"}, 1, True),
+            ("forged_series_never_count_against_the_cap", 1, 3, {}, 1, False),
+        ]
+    )
+    def test_search_reports_when_the_series_cap_drops_series_it_needs(
+        self,
+        _name: str,
+        flagged: int,
+        forged: int,
+        params: dict[str, Any],
+        expected_rows: int,
+        expected_capped: bool,
+    ) -> None:
+        for index in range(flagged):
+            self._score(_day(22), score=0.99, flag=1, series_key=f"flagged_{index}")
+        for index in range(forged):
+            self._score(_day(22), score=0.99, flag=1, series_key=f"forged_{index}", interval="second")
+        for index in range(30):
+            self._score(_day(22), score=0.10, flag=0, series_key=f"quiet_{index}")
+
+        with patch("products.signals.backend.anomaly_scores.read.MAX_SERIES", 1):
+            body = self._get("search", date_from="2026-10-19", **params).json()
+
+        rows = body["series"] + [row for insight in body["insights"] for row in insight["top_series"]]
+        assert [row["series_key"].startswith("flagged_") for row in rows] == [True] * expected_rows
+        assert (body["has_more"], body["series_capped"], body["truncated"]) == (
+            False,
+            expected_capped,
+            expected_capped,
+        )
+
+    def test_search_reads_chart_shares_only_for_series_of_insights_the_user_can_read(self) -> None:
+        self._score(_day(22), score=0.99, flag=1)
+        missing = Insight(id=2_000_000_000, team=self.team)
+        self._score(_day(22), score=0.99, flag=1, series_key="forged_series_key", insight=missing)
+
+        with self.capture_select_queries() as queries:
+            self._get("search", date_from="2026-10-19")
+
+        shares_queries = [query for query in queries if "'signups'" in query]
+        assert len(shares_queries) == 1
+        assert "forged_series_key" not in shares_queries[0]
+
+    def test_chart_shares_count_each_requested_series_in_the_window_of_its_requested_interval(self) -> None:
+        # The insight was hourly before it turned daily, and its series kept the same key.
+        self._score(_day(12), score=0.90, flag=1, interval="hour")
+        self._score(_day(20), score=0.10, flag=0)
+        self._score(_day(22), score=0.90, flag=1)
+        # Before the daily chart window.
+        self._score(datetime.datetime(2026, 9, 10, tzinfo=datetime.UTC), score=0.90, flag=1)
+        for index in range(20):
+            self._score(_day(22), score=0.10, flag=0, series_key=f"other_{index}")
+
+        with patch("products.signals.backend.anomaly_scores.read.MAX_SERIES", 1):
+            shares = chart_shares(self.team, date_to=NOW, series={(self.insight.id, "signups"): IntervalType.DAY})
+
+        assert shares == {(self.insight.id, "signups"): ChartShare(scored_buckets=3, flagged_buckets=2)}
 
     def test_search_recent_order_mixes_intervals_on_the_first_page(self) -> None:
         for hours_ago in range(1, 25):
             hour = NOW - datetime.timedelta(hours=hours_ago)
-            self._score(hour, score=0.5, flag=int(hours_ago == 1), series_key="hourly", interval="hour")
+            self._score(hour, score=0.5, flag=int(hours_ago == 4), series_key="hourly", interval="hour")
         for series_key, days in {"daily": {21, 22}, "older": {19}}.items():
             for day in range(15, 23):
                 self._score(_day(day), score=0.5, flag=int(day in days), series_key=series_key)
+        self._score(_day(15), score=0.5, flag=1, series_key="weekly", interval="week")
 
         pages = [
             self._get("search", date_from="2026-10-15", order="recent", limit=2, offset=offset).json()
@@ -405,9 +714,93 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
         ]
 
         assert [[(row["series_key"], row["interval"]) for row in page["series"]] for page in pages] == [
-            [("daily", "day"), ("hourly", "hour")],
-            [("older", "day")],
+            [("hourly", "hour"), ("daily", "day")],
+            [("weekly", "week"), ("older", "day")],
         ]
+        assert [page["scored_through"] for page in pages] == ["2026-10-23T11:00:00+00:00"] * 2
+
+    def test_search_checks_weekly_and_monthly_series_in_a_short_range(self) -> None:
+        self.team.week_start_day = 1
+        self.team.save()
+        # The last 2 completed weeks start on Mondays Oct 5 and Oct 12, and the last completed month on Sep 1.
+        for week in (datetime.datetime(2026, 9, 28, tzinfo=datetime.UTC), _day(5), _day(12)):
+            self._score(week, score=0.99, flag=1, series_key="weekly", interval="week")
+        for month in (
+            datetime.datetime(2026, 8, 1, tzinfo=datetime.UTC),
+            datetime.datetime(2026, 9, 1, tzinfo=datetime.UTC),
+        ):
+            self._score(month, score=0.99, flag=1, series_key="monthly", interval="month")
+        self._score(_day(19), score=0.99, flag=1, series_key="daily")
+
+        body = self._get("search", date_from="-3d").json()
+
+        assert {
+            row["series_key"]: (row["scored_buckets"], row["flagged_buckets"], row["expected_buckets"])
+            for row in body["series"]
+        } == {"weekly": (2, 2, 2), "monthly": (1, 1, 1)}
+        assert [(row["interval"], row["date_from"]) for row in body["interval_ranges"]] == [
+            ("hour", "2026-10-20T12:00:00+00:00"),
+            ("day", "2026-10-20T12:00:00+00:00"),
+            ("week", "2026-10-05T00:00:00+00:00"),
+            ("month", "2026-09-01T00:00:00+00:00"),
+        ]
+
+    @parameterized.expand(
+        [
+            ("whole_project_without_a_window", {}, False, ["checkout", "other", "signups"], (None, False)),
+            ("insights_opened_in_the_window", {"viewed_within_days": 14}, False, ["signups"], (14, False)),
+            (
+                "insights_on_dashboards_opened_in_the_window",
+                {"viewed_within_days": 30},
+                False,
+                ["checkout", "signups"],
+                (30, False),
+            ),
+            ("dashboard_filter_inside_the_scope", {"viewed_within_days": 30}, True, ["checkout"], (30, False)),
+            (
+                "whole_project_when_nothing_was_viewed_in_the_window",
+                {"viewed_within_days": 7},
+                False,
+                ["checkout", "other", "signups"],
+                (7, True),
+            ),
+        ]
+    )
+    def test_search_scopes_to_the_insights_the_user_viewed(
+        self,
+        _name: str,
+        params: dict[str, Any],
+        filter_dashboard: bool,
+        expected: list[str],
+        scope: tuple[int | None, bool],
+    ) -> None:
+        on_dashboard = Insight.objects.create(team=self.team, name="Checkout", saved=True)
+        other = Insight.objects.create(team=self.team, name="Other", saved=True)
+        dashboard = Dashboard.objects.create(team=self.team, name="Main")
+        DashboardTile.objects.create(dashboard=dashboard, insight=on_dashboard)
+        for series_key, insight in (("signups", self.insight), ("checkout", on_dashboard), ("other", other)):
+            self._score(_day(22), score=0.99, flag=1, series_key=series_key, insight=insight)
+        someone_else = self._create_user("someone-else@example.com")
+        for user, view_type, ref, days_ago in (
+            (self.user, "insight", self.insight.short_id, 10),
+            (self.user, "dashboard", str(dashboard.id), 20),
+            (someone_else, "insight", other.short_id, 1),
+            # The view log stores any ref and any time a member sends.
+            (self.user, "insight", other.short_id, -1),
+            (self.user, "dashboard", "²", 1),
+            (self.user, "dashboard", str(2**31), 1),
+            (self.user, "dashboard", "9" * 200, 1),
+        ):
+            FileSystemViewLog.objects.create(
+                team=self.team, user=user, type=view_type, ref=ref, viewed_at=NOW - datetime.timedelta(days=days_ago)
+            )
+        if filter_dashboard:
+            params = {**params, "dashboard_id": dashboard.id}
+
+        body = self._get("search", date_from="2026-10-19", **params).json()
+
+        assert sorted(row["series_key"] for row in body["series"]) == expected
+        assert (body["viewed_within_days"], body["viewed_scope_empty"]) == scope
 
     @parameterized.expand(
         [
@@ -474,6 +867,21 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
 
         assert (len(body["series"]), body["scored_days"], body["scored_history_ready"]) == (1, 5, False)
         assert "AnomalyScoresScoredDays" not in [call.kwargs["query_type"] for call in query.call_args_list]
+
+    @parameterized.expand([("cache_up", False, 1), ("cache_down", True, 2)])
+    def test_search_stores_the_watched_set_it_computes(self, _name: str, cache_down: bool, expected: int) -> None:
+        query = trends_metric_query(series=[{"kind": "EventsNode", "event": "$pageview"}])
+        Insight.objects.create(team=self.team, name="Pageviews", saved=True, query=query)
+        assert self._get("search").json()["watched_insights"] == 1
+        Insight.objects.create(team=self.team, name="Signups", saved=True, query=query)
+
+        with ExitStack() as stack:
+            if cache_down:
+                down = stack.enter_context(patch("products.signals.backend.anomaly_scores.watched.cache"))
+                down.get.side_effect = down.set.side_effect = ConnectionError
+            response = self._get("search")
+
+        assert (response.status_code, response.json()["watched_insights"]) == (200, expected)
 
     @parameterized.expand(
         [

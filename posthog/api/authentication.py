@@ -58,7 +58,11 @@ from two_factor.views.utils import get_remember_device_cookie, validate_remember
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url, options_to_json
 from webauthn.helpers.structs import AuthenticatorTransport, PublicKeyCredentialDescriptor
 
-from posthog.api.email_verification import email_verification_code_verifier, is_email_verification_disabled
+from posthog.api.email_verification import (
+    EmailVerificationCodeUndeliverable,
+    email_verification_code_verifier,
+    is_email_verification_disabled,
+)
 from posthog.auth import ACCOUNT_BLOCKED_DETAIL
 from posthog.caching.login_device_cache import check_and_cache_login_device
 from posthog.constants import AUTH_BACKEND_DISPLAY_NAMES, POSTHOG_INTERNAL_EMAIL_SUFFIX
@@ -145,6 +149,7 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger("posthog.auth")
 mfa_logger = structlog.get_logger("posthog.auth.mfa")
+oidc_logger = structlog.get_logger("posthog.auth.oidc")
 
 
 class WebauthnCredentialPrecheck(TypedDict):
@@ -221,6 +226,18 @@ def axes_locked_out(*args, **kwargs):
     )
 
 
+def _log_sso_login_start_failure(request: HttpRequest, backend: str, error: Exception) -> None:
+    if backend == "oidc":
+        oidc_logger.warning(
+            "oidc_sign_in_start_failed",
+            failure_type=type(error).__name__,
+            identity_provider_config_id=request.session.get("oidc_config_id"),
+            organization_id=request.session.get("oidc_organization_id"),
+        )
+    else:
+        logger.warning("SSO login failed, redirecting to login page", exc_info=error)
+
+
 def sso_login(request: HttpRequest, backend: str) -> HttpResponse:
     sso_login_throttle = SSOLoginThrottle()
     if not sso_login_throttle.allow_request(cast(Request, request), view=cast(APIView, None)):
@@ -280,7 +297,7 @@ def sso_login(request: HttpRequest, backend: str) -> HttpResponse:
     except (AuthFailed, AuthMissingParameter, AuthConnectionError) as e:
         # AuthConnectionError covers an unreachable IdP or a TLS cert that fails during OIDC discovery -
         # it's a sibling of AuthFailed (not a subclass), so it would otherwise surface as an unhandled 500.
-        logger.warning("SSO login failed, redirecting to login page", exc_info=e)
+        _log_sso_login_start_failure(request, backend, e)
         return redirect(sso_failure_redirect_url(request, "improperly_configured_sso", is_reauth=is_reauth))
 
 
@@ -415,7 +432,11 @@ def require_verified_email_for_login(user: User) -> None:
         return
 
     if user.is_email_verified is None:
-        email_verification_code_verifier.send_code(user)
+        try:
+            email_verification_code_verifier.send_code(user)
+        except EmailVerificationCodeUndeliverable:
+            # These accounts may sign in unverified, so a refused address must not lock them out.
+            pass
         return
 
     inbox_lookup = InboxProviderLookup.start(user.email)
@@ -423,8 +444,14 @@ def require_verified_email_for_login(user: User) -> None:
     raise EmailVerificationPending(str(user.uuid), inbox_provider=inbox_lookup.result())
 
 
-class _BrowserTokenField(serializers.Field):
-    """A token the login page may send. A value that is not a string reads as empty, so it never fails a login."""
+class BrowserTokenField(serializers.Field):
+    """A token a login or signup page may send. A value that is not a string reads as empty, so it never fails the request."""
+
+    def validate_empty_values(self, data: Any) -> tuple[bool, Any]:
+        # DRF refuses a null before to_internal_value runs, so a null reads as empty here
+        if data is None:
+            return (True, "")
+        return super().validate_empty_values(data)
 
     def to_internal_value(self, data: Any) -> str:
         return data if isinstance(data, str) else ""
@@ -436,10 +463,20 @@ class _BrowserTokenField(serializers.Field):
 class LoginSerializer(serializers.Serializer):
     email = serializers.EmailField()
     password = serializers.CharField()
-    radar_signals_id = _BrowserTokenField(
+    radar_signals_id = BrowserTokenField(
         required=False,
         default="",
         help_text="Token from the WorkOS Radar browser script. It links the device signals the browser collected to this login.",
+    )
+    turnstile_token = BrowserTokenField(
+        required=False,
+        default="",
+        help_text="Cloudflare Turnstile token. Send it with challenge_nonce after a login attempt answers challenge_required.",
+    )
+    challenge_nonce = BrowserTokenField(
+        required=False,
+        default="",
+        help_text="Nonce from the challenge_required error. It ties the Turnstile token to the attempt that got the challenge.",
     )
 
     def to_representation(self, instance: Any) -> dict[str, Any]:
@@ -517,8 +554,7 @@ class LoginSerializer(serializers.Serializer):
         if handler.is_locked(axes_request, credentials=axes_credentials):
             raise AxesBackendPermissionDenied("Account locked: too many login attempts.")
 
-        # A re-auth comes from a signed-in session, so Radar has nothing to add to it. The login
-        # form cannot show a Turnstile challenge, so only a block verdict refuses the login.
+        # A re-auth comes from a signed-in session, so Radar has nothing to add to it
         radar_attempt = None
         if not was_authenticated_before_login_attempt:
             try:
@@ -529,7 +565,10 @@ class LoginSerializer(serializers.Serializer):
                     action=RadarAction.SIGNIN,
                     auth_method=RadarAuthMethod.PASSWORD,
                     user_id=str(existing_user.distinct_id) if existing_user else None,
-                    challenge_allowed=False,
+                    turnstile_token=str(validated_data.get("turnstile_token") or ""),
+                    challenge_nonce=str(validated_data.get("challenge_nonce") or ""),
+                    # Without a site key the form cannot show a challenge, so only a block verdict refuses the login
+                    challenge_allowed=bool(settings.CLOUDFLARE_TURNSTILE_SITE_KEY),
                     call_site="login",
                     signals_id=str(validated_data.get("radar_signals_id") or ""),
                     account_id=str(existing_user.uuid) if existing_user else None,
@@ -558,9 +597,18 @@ class LoginSerializer(serializers.Serializer):
 
             raise serializers.ValidationError("Invalid email or password.", code="invalid_credentials")
 
+        if not user.is_human:
+            raise serializers.ValidationError("Invalid email or password.", code="invalid_credentials")
+
         if radar_attempt and radar_attempt.attempt_id:
             # Reported when the session signs in, so a login that stops at a second factor is never reported
-            remember_login_attempt(request, radar_attempt.attempt_id, user.pk, valid_for_seconds=CODE_TTL_SECONDS)
+            remember_login_attempt(
+                request,
+                radar_attempt.attempt_id,
+                user.pk,
+                valid_for_seconds=CODE_TTL_SECONDS,
+                challenge_completed=radar_attempt.challenge_completed,
+            )
 
         try:
             refused = security_access_refused(
@@ -640,7 +688,7 @@ class LoginSerializer(serializers.Serializer):
                 user.id, timezone.now(), short_user_agent, ip_address, backend_name
             )
 
-        report_user_logged_in(user, social_provider="")
+        report_user_logged_in(user, request=request, social_provider="")
         return user
 
 
@@ -848,13 +896,13 @@ class DevLoginSerializer(serializers.Serializer):
 
         request = self.context["request"]
         user = EmailLookupHandler.get_user_by_email(validated_data["email"])
-        if user is None:
+        if user is None or not user.is_human:
             raise serializers.ValidationError("User not found", code="user_not_found")
 
         login(request, user, backend="django.contrib.auth.backends.ModelBackend")
         request.session["reauth"] = "false"
         request.session.save()
-        report_user_logged_in(user, social_provider="")
+        report_user_logged_in(user, request=request, social_provider="")
         return user
 
     def _create_fresh_account(self) -> Any:
@@ -875,7 +923,7 @@ class DevLoginSerializer(serializers.Serializer):
         login(request, user, backend="django.contrib.auth.backends.ModelBackend")
         request.session["reauth"] = "false"
         request.session.save()
-        report_user_logged_in(user, social_provider="")
+        report_user_logged_in(user, request=request, social_provider="")
         return user
 
 
@@ -940,7 +988,8 @@ class DevLoginViewSet(NonCreatingViewSetMixin, viewsets.GenericViewSet):
         # alphabetical: on instances with hundreds of test accounts, the handful you actually
         # switch between float up on their own. Email breaks ties to keep the order stable.
         users = list(
-            User.objects.filter(is_active=True)
+            User.objects.humans()
+            .filter(is_active=True)
             .annotate(is_seeded=Q(email__in=DEV_LOGIN_KNOWN_EMAIL_LABELS))
             .order_by("-is_seeded", F("last_login").desc(nulls_last=True), "email")
             .values("email", "first_name", "is_staff", "last_login")
@@ -980,7 +1029,7 @@ class TwoFactorViewSet(NonCreatingViewSetMixin, viewsets.GenericViewSet):
         login(request, user, backend="django.contrib.auth.backends.ModelBackend")
         otp_login(request, device)
         set_two_factor_verified_in_session(request)
-        report_user_logged_in(user, social_provider="")
+        report_user_logged_in(user, request=request, social_provider="")
         device.throttle_reset()
 
         # Clean up pre-2FA session keys to prevent reuse
@@ -1051,7 +1100,7 @@ class TwoFactorViewSet(NonCreatingViewSetMixin, viewsets.GenericViewSet):
             # Complete 2FA verification
             login(request, user, backend="django.contrib.auth.backends.ModelBackend")
             set_two_factor_verified_in_session(request)
-            report_user_logged_in(user, social_provider="")
+            report_user_logged_in(user, request=request, social_provider="")
 
             # Clean up pre-2FA session keys to prevent reuse
             request.session.pop("user_authenticated_but_no_2fa", None)
@@ -1143,7 +1192,7 @@ class TwoFactorViewSet(NonCreatingViewSetMixin, viewsets.GenericViewSet):
             )
 
         try:
-            user = User.objects.get(pk=user_id)
+            user = User.objects.humans().get(pk=user_id)
         except User.DoesNotExist:
             raise serializers.ValidationError(
                 detail="Invalid 2FA session. Please log in again.",
@@ -1195,7 +1244,7 @@ class TwoFactorPasskeyViewSet(NonCreatingViewSetMixin, viewsets.GenericViewSet):
             )
 
         try:
-            user = User.objects.get(pk=user_id)
+            user = User.objects.humans().get(pk=user_id)
         except User.DoesNotExist:
             return Response(
                 {"error": "User not found."},
@@ -1228,7 +1277,7 @@ class TwoFactorPasskeyViewSet(NonCreatingViewSetMixin, viewsets.GenericViewSet):
             )
 
         try:
-            user = User.objects.get(pk=user_id)
+            user = User.objects.humans().get(pk=user_id)
         except User.DoesNotExist:
             return Response(
                 {"error": "User not found."},
@@ -1389,7 +1438,7 @@ class CodeBasedVerificationViewSet(NonCreatingViewSetMixin, viewsets.GenericView
         code = serializer.validated_data.get("code")
         user_id = code_based_verifier.get_pending_code_based_verification_user_id(request)
         try:
-            user = User.objects.get(pk=user_id, is_active=True)
+            user = User.objects.humans().get(pk=user_id, is_active=True)
         except User.DoesNotExist:
             code_based_verifier.clear_pending(request)
             raise invalid_error
@@ -1418,7 +1467,7 @@ class CodeBasedVerificationViewSet(NonCreatingViewSetMixin, viewsets.GenericView
             _complete_idp_login(request, user, sso)
         else:
             login(request, user, backend="django.contrib.auth.backends.ModelBackend")
-            report_user_logged_in(user, social_provider="")
+            report_user_logged_in(user, request=request, social_provider="")
         set_two_factor_verified_in_session(request)
         mfa_logger.info("Code-based verification successful", user_id=user.pk)
         LOGIN_CODE_VERIFICATION_COUNTER.labels(result="success").inc()
@@ -1450,7 +1499,9 @@ class CodeBasedVerificationViewSet(NonCreatingViewSetMixin, viewsets.GenericView
         _require_fresh_idp_challenge(request)
 
         try:
-            user = User.objects.get(pk=code_based_verifier.get_pending_code_based_verification_user_id(request))
+            user = User.objects.humans().get(
+                pk=code_based_verifier.get_pending_code_based_verification_user_id(request)
+            )
         except User.DoesNotExist:
             raise serializers.ValidationError({"detail": "User not found."}, code="user_not_found")
 
@@ -1506,7 +1557,7 @@ class PasswordResetSerializer(serializers.Serializer):
                 code="email_not_available",
             )
 
-        if user:
+        if user and user.is_human:
             user.requested_password_reset_at = datetime.datetime.now(datetime.UTC)
             user.save()
             token = password_reset_token_generator.make_token(user)
@@ -1530,7 +1581,7 @@ class PasswordResetCompleteSerializer(serializers.Serializer):
             return {"email": "test@posthog.com"}
 
         try:
-            user = User.objects.filter(is_active=True).get(uuid=self.context["view"].kwargs["user_uuid"])
+            user = User.objects.humans().filter(is_active=True).get(uuid=self.context["view"].kwargs["user_uuid"])
         except (User.DoesNotExist, ValidationError):
             capture_exception(
                 Exception("User not found in password reset serializer"),
@@ -1569,7 +1620,7 @@ class PasswordResetCompleteSerializer(serializers.Serializer):
         # action, so revoke every existing login session for this user.
         revoke_other_sessions(user, keep_session_key=None)
 
-        report_user_password_reset(user)
+        report_user_password_reset(user, request=self.context["request"])
         return {"email": user.email}
 
 
@@ -1589,7 +1640,7 @@ class PasswordResetCompleteViewSet(NonCreatingViewSetMixin, mixins.RetrieveModel
 
     def get_object(self):
         token = self.request.query_params.get("token")
-        user_uuid = self.kwargs.get("user_uuid")
+        user_uuid = self.kwargs["user_uuid"]
 
         if not token:
             raise serializers.ValidationError({"token": ["This field is required."]}, code="required")
@@ -1599,7 +1650,7 @@ class PasswordResetCompleteViewSet(NonCreatingViewSetMixin, mixins.RetrieveModel
             return {"success": True, "token": token}
 
         try:
-            user = User.objects.filter(is_active=True).get(uuid=user_uuid)
+            user = User.objects.humans().filter(is_active=True).get(uuid=user_uuid)
         except (User.DoesNotExist, ValidationError):
             capture_exception(
                 Exception("User not found in password reset viewset"), {"user_uuid": user_uuid, "token": token}
@@ -1728,7 +1779,7 @@ def social_email_verified_by_provider(
         # The GitHub backend picks the primary address from /user/emails without its `verified` flag,
         # and GitHub lets an unverified address be primary.
         is_verified = not email or _github_email_is_verified(backend, response.get("access_token", ""), email)
-    elif backend.name == "google-oauth2":
+    elif backend.name in ("google-oauth2", "chatgpt"):
         is_verified = response.get("email_verified") is True
     else:
         is_verified = response.get("email_verified") is not False
@@ -1775,11 +1826,13 @@ def social_reauth(
 def social_access_rules_allow(
     strategy: DjangoStrategy, backend: BaseAuth, user: User | None = None, **kwargs: Any
 ) -> None:
-    """Refuse an SSO login for an account that an enforced access rule blocks, before a session starts."""
+    """Refuse an SSO login for a service account or an account that an enforced access rule blocks, before a session starts."""
     if user is None:
         # A new account is checked where it is created: the signup serializer, or the SSO invite
         # and verified-domain joins in posthog/api/signup.py.
         return
+    if not user.is_human:
+        raise AuthFailed(backend, "Authentication failed.")
     if _sso_access_refused(strategy.request, user):
         raise AuthFailed(backend, SECURITY_REFUSAL_CODE)
 
@@ -1970,7 +2023,7 @@ def social_grant_staff_to_google_workspace_members(
 
 
 def _notify_social_login(request: HttpRequest, user: User, backend_name: str) -> None:
-    report_user_logged_in(user, social_provider=backend_name)
+    report_user_logged_in(user, request=request, social_provider=backend_name)
     if not has_valid_known_device_cookie(request, user):
         login_from_new_device_notification.delay(
             user.id, timezone.now(), get_short_user_agent(request), get_ip_address(request), backend_name
@@ -1978,11 +2031,18 @@ def _notify_social_login(request: HttpRequest, user: User, backend_name: str) ->
 
 
 def social_login_notification(
-    strategy: DjangoStrategy, backend, user: User | None = None, is_new: bool = False, **kwargs
-):
+    strategy: DjangoStrategy, backend: BaseAuth, user: User | None = None, is_new: bool = False, **kwargs: Any
+) -> None:
     """Final pipeline step to notify on OAuth/SAML login"""
     if not user:
         return
+
+    if backend.name == "oidc":
+        setattr(
+            strategy.request,
+            signal_handlers.OIDC_LOGIN_CONFIG_ATTR,
+            cast("MultitenantOIDCAuth", backend).identity_provider_config,
+        )
 
     if strategy.session_get("reauth") == "true":
         return

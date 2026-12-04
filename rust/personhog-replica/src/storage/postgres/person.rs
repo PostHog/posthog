@@ -500,7 +500,7 @@ impl PersonLookup for PostgresStorage {
                     }
                 }),
             )
-            .buffer_unordered(self.bulk_max_concurrent_chunks)
+            .buffer_unordered(self.team_delete_max_concurrent_chunks)
             .try_collect()
             .await?;
 
@@ -1265,44 +1265,6 @@ impl PersonLookup for PostgresStorage {
         .await?;
 
         Ok(row)
-    }
-
-    async fn set_person_version_floor(
-        &self,
-        team_id: i64,
-        person_id: i64,
-        min_version: i64,
-    ) -> StorageResult<bool> {
-        let client = current_client_name();
-        let method = current_method_name();
-        let labels = [
-            (
-                "operation".to_string(),
-                "set_person_version_floor".to_string(),
-            ),
-            ("pool".to_string(), "primary".to_string()),
-            ("client".to_string(), client.to_string()),
-            ("method".to_string(), method.to_string()),
-        ];
-        let _timer = common_metrics::timing_guard(DB_QUERY_DURATION, &labels);
-
-        let mut conn = PostgresStorage::acquire_timed(&self.primary_pool, "primary").await?;
-
-        // Never lowers a version. A NULL version counts as 0, as in every other personhog write.
-        let result = sqlx::query!(
-            r#"/* service='personhog-replica', operation='set_person_version_floor' */
-            UPDATE posthog_person
-            SET version = $3
-            WHERE team_id = $1 AND id = $2 AND COALESCE(version, 0) < $3
-            "#,
-            team_id as i32,
-            person_id,
-            min_version
-        )
-        .execute(&mut *conn)
-        .await?;
-
-        Ok(result.rows_affected() > 0)
     }
 
     async fn ensure_person_version_floors(

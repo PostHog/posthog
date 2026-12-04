@@ -16,7 +16,6 @@ from celery.exceptions import Retry
 from posthog.egress.github.transport import GitHubRateLimitError
 from posthog.models import Project, Team
 from posthog.models.activity_logging.activity_log import ActivityLog
-from posthog.models.instance_setting import override_instance_config
 from posthog.models.scoping import team_scope
 
 from products.stamphog.backend.facade.enums import (
@@ -39,6 +38,7 @@ from products.stamphog.backend.tasks.tasks import (
     _INBOX_OPT_OUT_DISMISS_MESSAGE,
     STAMPHOG_PR_EVENT_IDEMPOTENCY_KEY_PREFIX,
     _parse_pr_url,
+    _reject_label_request,
     _upsert_pull_request,
     process_inbox_pr_review,
     process_installation_event,
@@ -96,12 +96,14 @@ def _pr_payload(
     labels: list[str] | None = None,
     added_label: str | None = None,
     updated_at: str | None = None,
+    state: str = "open",
 ) -> dict[str, Any]:
     head: dict[str, Any] = {"sha": head_sha, "ref": head_branch}
     if head_repo is not None:
         head["repo"] = {"full_name": head_repo}
     pr: dict[str, Any] = {
         "number": pr_number,
+        "state": state,
         "base": {"sha": base_sha},
         "html_url": f"https://github.com/{repo}/pull/{pr_number}",
         "head": head,
@@ -139,7 +141,7 @@ def _run_task(
     # server-attested identity check can resolve <slug>[bot]; pass "" to exercise the fail-closed path.
     with (
         team_scope(team_id),
-        override_instance_config("GITHUB_APP_SLUG", app_slug),
+        override_settings(GITHUB_APP_SLUG=app_slug),
         patch("products.stamphog.backend.tasks.tasks.transaction.on_commit", side_effect=lambda fn, using=None: fn()),
         patch("products.stamphog.backend.tasks.tasks.execute_stamphog_review_workflow") as mock_execute,
         patch("products.stamphog.backend.tasks.tasks.StamphogGitHubClient") as mock_client,
@@ -299,6 +301,20 @@ def _renovate_pr(**overrides: Any) -> dict[str, Any]:
             ReviewMode.ALL,
             False,
             id="entry-with-a-key-the-engine-refuses",
+        ),
+        pytest.param(
+            _renovate_pr(),
+            f"bot_authors:\n  - {{name: renovate, login: 'renovate[bot]', id: {_RENOVATE_ID}, attestations: [x]}}\n",
+            ReviewMode.ALL,
+            True,
+            id="entry-limited-to-some-attestations",
+        ),
+        pytest.param(
+            _renovate_pr(),
+            f"bot_authors:\n  - {{name: renovate, login: 'renovate[bot]', id: {_RENOVATE_ID}, attestations: []}}\n",
+            ReviewMode.ALL,
+            False,
+            id="entry-limited-to-no-attestation",
         ),
         pytest.param(_renovate_pr(), "bot_authors: 'renovate[bot]'\n", ReviewMode.ALL, False, id="entries-not-a-list"),
         pytest.param(_renovate_pr(), "bot_authors: [\n", ReviewMode.ALL, False, id="unreadable-policy"),
@@ -478,14 +494,22 @@ def test_untrusted_author_skip_retracts_stale_approvals_on_head_change(team, rep
 @pytest.mark.parametrize(
     "review_mode,payload_kwargs,expect_run",
     [
-        (ReviewMode.ALL, {"action": "labeled", "labels": ["stamphog"], "added_label": "stamphog"}, False),
+        (ReviewMode.ALL, {"action": "labeled", "labels": ["stamphog", "bug"], "added_label": "bug"}, False),
+        (ReviewMode.ALL, {"action": "labeled", "labels": ["stamphog"], "added_label": "stamphog"}, True),
+        (
+            ReviewMode.ALL,
+            {"action": "labeled", "labels": ["stamphog"], "added_label": "stamphog", "state": "closed"},
+            False,
+        ),
         (ReviewMode.LABEL, {"action": "labeled", "labels": ["stamphog"], "added_label": "stamphog"}, True),
         (ReviewMode.LABEL, {"action": "labeled", "labels": ["stamphog", "bug"], "added_label": "bug"}, False),
         (ReviewMode.LABEL, {"action": "synchronize"}, False),
         (ReviewMode.LABEL, {"action": "synchronize", "labels": ["stamphog"]}, True),
     ],
     ids=[
-        "all_mode_ignores_labeled",
+        "all_mode_ignores_other_label",
+        "all_mode_trigger_label_on_unreviewed_head_queues",
+        "all_mode_trigger_label_on_closed_pr_skips",
         "label_mode_trigger_label_added_queues",
         "label_mode_other_label_added_skips",
         "label_mode_synchronize_without_label_skips",
@@ -495,8 +519,8 @@ def test_untrusted_author_skip_retracts_stale_approvals_on_head_change(team, rep
 @pytest.mark.django_db(databases=PRODUCT_DATABASES)
 def test_review_mode_gates_events(team, repo_config, review_mode, payload_kwargs, expect_run):
     # LABEL mode is the Action-style opt-in: nothing runs unless the PR carries the trigger label, and
-    # a `labeled` event only counts when the trigger label itself was just added. In ALL mode `labeled`
-    # stays ignored — any label toggle would otherwise re-run the sandbox + LLM with no code change.
+    # a `labeled` event only counts when the trigger label itself was just added. In ALL mode any other
+    # label stays ignored, and the trigger label reviews a head that has no review yet.
     with team_scope(team.id):
         repo_config.review_mode = review_mode
         repo_config.save()
@@ -555,7 +579,7 @@ def test_labeled_rereview_cooldown_skips_rapid_retrigger(
         return
     mock_execute.github.remove_pr_label.assert_called_once_with(REPO, 42, "stamphog")
     _, _, body = mock_execute.github.upsert_sticky_comment.call_args.args
-    assert "14:11 UTC (in about 8 minutes)" in body
+    assert "To request another review, ask through the PostHog MCP or comment `@posthog stamp`." in body
 
 
 @pytest.mark.django_db(databases=PRODUCT_DATABASES)
@@ -635,6 +659,23 @@ def test_redelivery_restarts_only_a_still_queued_run(team, repo_config, existing
         mock_execute.assert_called_once_with(review_run_id=str(surviving.id), team_id=team.id)
     else:
         mock_execute.assert_not_called()
+
+
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+def test_all_mode_label_redelivery_resumes_its_own_run(team, repo_config):
+    # A retry of the label add that queued a run must restart it, not reject it as a covering run.
+    payload = _pr_payload(action="labeled", labels=["stamphog"], added_label="stamphog")
+    _run_task(payload, "delivery-label-retry", team.id)
+    cache.delete(f"{STAMPHOG_PR_EVENT_IDEMPOTENCY_KEY_PREFIX}delivery-label-retry")
+
+    mock_execute = _run_task(payload, "delivery-label-retry", team.id)
+
+    with team_scope(team.id):
+        run = ReviewRun.objects.get()
+    assert run.output["review_trigger"] == "label"
+    mock_execute.assert_called_once_with(review_run_id=str(run.id), team_id=team.id)
+    mock_execute.github.remove_pr_label.assert_not_called()
+    mock_execute.github.upsert_sticky_comment.assert_not_called()
 
 
 @pytest.mark.django_db(databases=PRODUCT_DATABASES)
@@ -1208,7 +1249,7 @@ def _run_inbox_task(
     find_result = _linked_run_dto(team_id) if linked == "match" else linked
     with (
         team_scope(team_id),
-        override_instance_config("GITHUB_APP_SLUG", app_slug),
+        override_settings(GITHUB_APP_SLUG=app_slug),
         patch(_RESOLVER_SLOT, resolver),
         patch(_FIND_RUN, return_value=find_result),
         patch("products.stamphog.backend.tasks.tasks.transaction.on_commit", side_effect=lambda fn, using=None: fn()),
@@ -1715,6 +1756,26 @@ def test_trigger_label_is_taken_back_off_a_bot_pr(team, repo_config, action, pol
         assert ReviewRun.objects.count() == 0
 
 
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+def test_rejected_label_request_retries_a_kept_label_and_comments_once(team, repo_config):
+    pr = _pr_payload(action="labeled", labels=["stamphog"], added_label="stamphog")["pull_request"]
+    with patch("products.stamphog.backend.tasks.tasks.StamphogGitHubClient") as client_class:
+        client = client_class.return_value
+        client.remove_pr_label.side_effect = requests.ConnectionError("down")
+        with pytest.raises(requests.ConnectionError):
+            _reject_label_request(repo_config, pr, "Nothing new.")
+        client.upsert_sticky_comment.assert_not_called()
+
+        client.remove_pr_label.side_effect = None
+        for notice in ("Nothing new.", "Nothing new.", "A review is running."):
+            _reject_label_request(repo_config, pr, notice)
+
+    assert [posted.args[2] for posted in client.upsert_sticky_comment.call_args_list] == [
+        "Nothing new.",
+        "A review is running.",
+    ]
+
+
 @pytest.mark.parametrize(
     "review_mode,enabled,github_answer,expect_post",
     [
@@ -1722,7 +1783,7 @@ def test_trigger_label_is_taken_back_off_a_bot_pr(team, repo_config, action, pol
         pytest.param(ReviewMode.LABEL, True, FakeResponse(422), True, id="already_exists"),
         pytest.param(ReviewMode.LABEL, True, FakeResponse(403), True, id="not_permitted"),
         pytest.param(ReviewMode.LABEL, True, requests.ConnectionError("down"), True, id="network_error"),
-        pytest.param(ReviewMode.ALL, True, FakeResponse(201), False, id="all_mode"),
+        pytest.param(ReviewMode.ALL, True, FakeResponse(201), True, id="all_mode"),
         pytest.param(ReviewMode.LABEL, False, FakeResponse(201), False, id="paused"),
     ],
 )

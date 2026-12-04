@@ -18,6 +18,8 @@ from rest_framework.exceptions import ErrorDetail, PermissionDenied
 from rest_framework.test import APIRequestFactory
 
 from posthog.auth import (
+    CONNECTION_MARKER_HEADER,
+    CONNECTION_SCOPES_HEADER,
     DelegatedPersonalAPIKeyAuthentication,
     ExportRendererAuthentication,
     IDJagAccessTokenAuthentication,
@@ -27,7 +29,6 @@ from posthog.auth import (
     ProjectSecretAPIKeyAuthentication,
     SessionAuthentication,
     SharingAccessTokenAuthentication,
-    TeamSecretTokenAuthentication,
 )
 from posthog.constants import AvailableFeature
 from posthog.exceptions import InsufficientScope
@@ -37,6 +38,7 @@ from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization import OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey
+from posthog.models.user import UserType
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.permissions import (
     FEATURE_FLAG_REQUIRED_ERROR_CODE,
@@ -50,7 +52,7 @@ from posthog.permissions import (
     resource_for_ref,
 )
 from posthog.scopes.catalog import APIScopeObject
-from posthog.scopes.checks import scopes_not_covered
+from posthog.scopes.checks import scopes_held_by_both, scopes_not_covered
 from posthog.test.authentication_checks import covers_authentication
 
 from products.access_control.backend.facade.contracts import FallbackParent, ObjectAccessRef
@@ -276,17 +278,6 @@ class TestAccessControlPermission(BaseTest):
         # Should have permission to create
         assert self.permission.has_permission(request, view) is True
 
-    def test_has_permission_with_team_secret_token_authentication(self):
-        """Test that has_permission returns True when authenticated via team secret token"""
-        from posthog.auth import TeamSecretTokenAuthentication
-
-        request = self._create_mock_request()
-        request.successful_authenticator = TeamSecretTokenAuthentication()
-        view = self._create_real_view(action="list")
-
-        # Should have permission when authenticated via team secret token
-        assert self.permission.has_permission(request, view) is True
-
 
 class TestExtractOrganizationForRef(BaseTest):
     @parameterized.expand([("view_serves_the_ref_team", True), ("view_serves_another_team", False)])
@@ -300,201 +291,24 @@ class TestExtractOrganizationForRef(BaseTest):
         assert extract_organization(ref, view) == ref_team.organization
 
 
-class TestTeamSecretTokenPermission(BaseTest):
-    """Direct unit tests for TeamSecretTokenPermission.has_permission method"""
-
-    def setUp(self):
-        super().setUp()
-        from posthog.permissions import TeamSecretTokenPermission
-
-        self.permission = TeamSecretTokenPermission()
-
-    def _create_mock_request(self, authenticator_class=None, view_name="featureflag-local-evaluation", user=None):
-        """Helper to create a mock request with specified authenticator and view name"""
-        request = Mock()
-
-        # Mock the authenticator
-        mock_authenticator = Mock()
-        if authenticator_class:
-            mock_authenticator.__class__ = authenticator_class
-        request.successful_authenticator = mock_authenticator
-
-        # Mock resolver_match with view_name
-        request.resolver_match = Mock()
-        request.resolver_match.view_name = view_name
-
-        # Set user if provided
-        if user:
-            request.user = user
-
-        return request
-
-    def _create_mock_view(self, team=None, raise_exception=None):
-        """Helper to create a mock view with specified team or exception"""
-        view = Mock()
-
-        if raise_exception:
-            # Configure the mock to raise the exception when team is accessed
-            view.team = Mock(side_effect=raise_exception)
-        else:
-            view.team = team
-
-        return view
-
-    def _create_mock_team(self, team_id=1):
-        """Helper to create a mock team with specified ID"""
-        team = Mock()
-        team.id = team_id
-        return team
-
-    def _create_mock_user(self, team):
-        """Helper to create a mock user with specified team"""
-        user = Mock()
-        user.team = team
-        return user
-
-    def test_has_permission_with_non_team_secret_token_authenticator(self):
-        """Should return True when not using TeamSecretTokenAuthentication"""
-        from posthog.auth import PersonalAPIKeyAuthentication
-
-        request = self._create_mock_request(authenticator_class=PersonalAPIKeyAuthentication)
-        view = self._create_mock_view()
-
-        result = self.permission.has_permission(request, view)
-
-        self.assertTrue(result)
-
-    def test_has_permission_with_team_secret_token_authenticator_disallowed_endpoint(self):
-        """Should return False for disallowed endpoints"""
-        from posthog.auth import TeamSecretTokenAuthentication
-
-        request = self._create_mock_request(
-            authenticator_class=TeamSecretTokenAuthentication, view_name="some-other-endpoint"
-        )
-        view = self._create_mock_view()
-
-        result = self.permission.has_permission(request, view)
-
-        self.assertFalse(result)
-
+class TestScopesHeldByBoth(SimpleTestCase):
     @parameterized.expand(
         [
-            ("featureflag-local-evaluation",),
-            ("project_feature_flags-remote-config",),
-            ("project_feature_flags-local-evaluation",),
+            ("same_scope", ["insight:read"], ["insight:read"], ["insight:read"]),
+            ("write_meets_read", ["insight:write"], ["insight:read"], ["insight:read"]),
+            ("write_on_both_sides", ["insight:write"], ["insight:write"], ["insight:read", "insight:write"]),
+            ("disjoint", ["insight:read"], ["query:read"], []),
+            ("empty_side", ["insight:read"], [], []),
+            ("legacy_task_on_first_side", ["task:write"], ["inbox:write"], ["inbox:read", "inbox:write"]),
+            ("legacy_task_on_second_side", ["inbox:write"], ["task:write"], ["inbox:read", "inbox:write"]),
+            ("wildcard_keeps_the_other_side", ["*"], ["insight:write"], ["insight:read", "insight:write"]),
+            ("wildcard_on_second_side", ["insight:write"], ["*"], ["insight:read", "insight:write"]),
+            ("wildcard_skips_internal_scopes", ["*"], ["signal_scout_internal:write", "query:read"], ["query:read"]),
+            ("wildcard_on_both_sides", ["*"], ["*"], ["*"]),
         ]
     )
-    def test_has_permission_to_team_secret_token_secured_endpoints(self, endpoint_name):
-        """Should allow project_feature_flags endpoints with matching teams"""
-        from posthog.auth import TeamSecretTokenAuthentication
-
-        team = self._create_mock_team(team_id=1)
-        user = self._create_mock_user(team)
-
-        request = self._create_mock_request(
-            authenticator_class=TeamSecretTokenAuthentication,
-            view_name=endpoint_name,
-            user=user,
-        )
-        view = self._create_mock_view(team=team)
-
-        result = self.permission.has_permission(request, view)
-
-        self.assertTrue(result)
-
-    def test_has_permission_unknown_endpoint(self):
-        """Should reject unknown endpoints"""
-        from posthog.auth import TeamSecretTokenAuthentication
-
-        request = self._create_mock_request(
-            authenticator_class=TeamSecretTokenAuthentication, view_name="unknown-endpoint"
-        )
-        view = self._create_mock_view()
-
-        result = self.permission.has_permission(request, view)
-
-        self.assertFalse(result)
-
-    def test_has_permission_matching_teams(self):
-        """Should return True when authenticated team matches resolved team"""
-        from posthog.auth import TeamSecretTokenAuthentication
-
-        team = self._create_mock_team(team_id=1)
-        user = self._create_mock_user(team)
-
-        request = self._create_mock_request(authenticator_class=TeamSecretTokenAuthentication, user=user)
-        view = self._create_mock_view(team=team)
-
-        result = self.permission.has_permission(request, view)
-
-        self.assertTrue(result)
-
-    def test_has_permission_mismatched_teams(self):
-        """Should return False when authenticated team doesn't match resolved team"""
-        from posthog.auth import TeamSecretTokenAuthentication
-
-        team1 = self._create_mock_team(team_id=1)
-        team2 = self._create_mock_team(team_id=2)
-        user = self._create_mock_user(team1)
-
-        request = self._create_mock_request(authenticator_class=TeamSecretTokenAuthentication, user=user)
-        view = self._create_mock_view(team=team2)
-
-        result = self.permission.has_permission(request, view)
-
-        self.assertFalse(result)
-
-    def test_has_permission_view_team_resolution_fails_with_team_does_not_exist(self):
-        """Should return True when view.team raises Team.DoesNotExist"""
-        from posthog.auth import TeamSecretTokenAuthentication
-
-        team = self._create_mock_team(team_id=1)
-        user = self._create_mock_user(team)
-
-        request = self._create_mock_request(authenticator_class=TeamSecretTokenAuthentication, user=user)
-
-        # Create a view class that raises Team.DoesNotExist when team is accessed
-        class MockView:
-            @property
-            def team(self):
-                raise Team.DoesNotExist("Team not found")
-
-        view = MockView()
-        result = self.permission.has_permission(request, view)
-
-        self.assertTrue(result)
-
-    def test_has_permission_view_missing_team_attribute(self):
-        """Should return True when view.team raises AttributeError"""
-        from posthog.auth import TeamSecretTokenAuthentication
-
-        team = self._create_mock_team(team_id=1)
-        user = self._create_mock_user(team)
-
-        request = self._create_mock_request(authenticator_class=TeamSecretTokenAuthentication, user=user)
-
-        # Create a view class that raises AttributeError when team is accessed
-        class MockView:
-            @property
-            def team(self):
-                raise AttributeError("'view' object has no attribute 'team'")
-
-        view = MockView()
-        result = self.permission.has_permission(request, view)
-
-        self.assertTrue(result)
-
-    def test_has_permission_no_view_name(self):
-        """Should handle missing view_name gracefully"""
-        from posthog.auth import TeamSecretTokenAuthentication
-
-        request = self._create_mock_request(authenticator_class=TeamSecretTokenAuthentication, view_name=None)
-        view = self._create_mock_view()
-
-        result = self.permission.has_permission(request, view)
-
-        # None is not in the allowed endpoints tuple, so this should return False
-        self.assertFalse(result)
+    def test_scopes_held_by_both(self, _name: str, first: list[str], second: list[str], expected: list[str]):
+        assert scopes_held_by_both(first, second) == expected
 
 
 class TestProjectSecretAPIKeyAPIScopePermission(SimpleTestCase):
@@ -626,6 +440,39 @@ class TestUserScopeTenantPermissions(SimpleTestCase):
             ("project_denied", {"team_id": 1}, None, [2], [], True, False),
             ("organization_denied", {"team_id": 1}, None, [], ["other"], True, False),
             ("policy_denied", {"team_id": 1}, None, [], [], False, False),
+            (
+                "service_account",
+                {"team_id": 1},
+                None,
+                [],
+                [],
+                False,
+                True,
+                OrganizationMembership.Level.MEMBER,
+                UserType.SERVICE_ACCOUNT,
+            ),
+            (
+                "service_account_project_denied",
+                {"team_id": 1},
+                None,
+                [2],
+                [],
+                False,
+                False,
+                OrganizationMembership.Level.MEMBER,
+                UserType.SERVICE_ACCOUNT,
+            ),
+            (
+                "service_account_organization_denied",
+                {"team_id": 1},
+                None,
+                [],
+                ["other"],
+                False,
+                False,
+                OrganizationMembership.Level.MEMBER,
+                UserType.SERVICE_ACCOUNT,
+            ),
             ("effective_admin", {"team_id": 1}, None, [], [], False, True, OrganizationMembership.Level.ADMIN),
             ("allowed", {"team_id": 1}, None, [1], None, True, True),
             ("current_team_denied", {}, "team_id", [2], [], True, False),
@@ -641,6 +488,7 @@ class TestUserScopeTenantPermissions(SimpleTestCase):
         keys_allowed: bool,
         expected: bool,
         effective_level: OrganizationMembership.Level = OrganizationMembership.Level.MEMBER,
+        user_type: UserType = UserType.HUMAN,
     ) -> None:
         organization = Organization(
             id=uuid4(),
@@ -653,7 +501,7 @@ class TestUserScopeTenantPermissions(SimpleTestCase):
             scoped_teams=scoped_teams,
             scoped_organizations=scoped_organizations if scoped_organizations is not None else [str(organization.id)],
         )
-        request = SimpleNamespace(successful_authenticator=authenticator, method="GET", user=User(id=1))
+        request = SimpleNamespace(successful_authenticator=authenticator, method="GET", user=User(id=1, type=user_type))
         view = SimpleNamespace(
             scope_object="user",
             action="list",
@@ -787,15 +635,6 @@ class TestTeamMemberAccessPermission(BaseTest):
         team = Mock()
         team.id = team_id
         return team
-
-    def test_has_permission_with_team_secret_token_authenticator(self):
-        """Should return True when using TeamSecretTokenAuthentication"""
-        request = self._create_mock_request(authenticator_class=TeamSecretTokenAuthentication)
-        view = self._create_mock_view()
-
-        result = self.permission.has_permission(request, view)
-
-        self.assertTrue(result)
 
     def test_has_permission_with_project_secret_api_key_matching_team(self):
         request = self._create_mock_request(
@@ -1004,6 +843,69 @@ class TestOAuthAccessTokenAPIScopePermission(BaseTest):
             return self.client.patch(
                 url, data or {}, format="json", headers={"authorization": f"Bearer {self.access_token.token}"}
             )
+
+    @parameterized.expand(
+        [
+            ("no_limit", "feature_flag:read", {}, "flags_get", 200),
+            (
+                "limit_keeps_the_scope",
+                "feature_flag:read",
+                {CONNECTION_SCOPES_HEADER: "feature_flag:read"},
+                "flags_get",
+                200,
+            ),
+            (
+                "limit_drops_the_scope",
+                "feature_flag:read",
+                {CONNECTION_SCOPES_HEADER: "insight:read"},
+                "flags_get",
+                403,
+            ),
+            ("empty_limit", "feature_flag:read", {CONNECTION_SCOPES_HEADER: ""}, "flags_get", 403),
+            ("forward_without_limit", "feature_flag:read", {CONNECTION_MARKER_HEADER: "1"}, "flags_get", 403),
+            (
+                "limit_keeps_read_of_a_write_token",
+                "feature_flag:write",
+                {CONNECTION_SCOPES_HEADER: "feature_flag:read"},
+                "flags_get",
+                200,
+            ),
+            (
+                "limit_drops_write_of_a_write_token",
+                "feature_flag:write",
+                {CONNECTION_SCOPES_HEADER: "feature_flag:read"},
+                "flags_post",
+                403,
+            ),
+            ("limit_skips_a_wildcard_token", "*", {CONNECTION_SCOPES_HEADER: "insight:read"}, "flags_get", 200),
+            (
+                "limit_keeps_internal_markers",
+                "signal_scratchpad_internal:write",
+                {CONNECTION_SCOPES_HEADER: "insight:read"},
+                "scratchpad_forget",
+                200,
+            ),
+        ]
+    )
+    def test_connection_scopes_header_limits_the_token(
+        self, _name: str, token_scope: str, extra_headers: dict[str, str], request_kind: str, expected_status: int
+    ):
+        self.access_token.scope = token_scope
+        self.access_token.save()
+        headers = {"authorization": f"Bearer {self.access_token.token}", **extra_headers}
+        flags_url = f"/api/projects/{self.team.id}/feature_flags/"
+        if request_kind == "flags_get":
+            response = self.client.get(flags_url, headers=headers)
+        elif request_kind == "flags_post":
+            response = self.client.post(flags_url, {"key": "limited-flag"}, format="json", headers=headers)
+        else:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/signals/scout/scratchpad/forget/",
+                {"key": "noop"},
+                format="json",
+                headers=headers,
+            )
+        assert response.status_code == expected_status, response.content
 
     def test_denies_token_with_no_scopes(self):
         """OAuth tokens with empty scopes should not have access"""
@@ -1816,9 +1718,11 @@ class TestActiveOrganizationPermission(SimpleTestCase):
             ("project_secret_api_key", "_project_secret_key_auth"),
             ("id_jag", "_id_jag_auth"),
             ("export_renderer", "_export_renderer_auth"),
+            ("session", "_session_auth"),
+            ("jwt", "_jwt_auth"),
         ]
     )
-    def test_every_token_credential_is_blocked_for_a_deactivated_organization(self, _name, auth_factory):
+    def test_every_credential_is_blocked_for_a_deactivated_organization(self, _name, auth_factory):
         self._deactivate()
         request = self._request(getattr(self, auth_factory)())
 
@@ -1827,29 +1731,16 @@ class TestActiveOrganizationPermission(SimpleTestCase):
 
         self.assertEqual(self._denial_code(denial.exception), "organization_deactivated")
 
-    @parameterized.expand(
-        [
-            ("session", SessionAuthentication),
-            ("jwt", JwtAuthentication),
-            ("team_secret_token", TeamSecretTokenAuthentication),
-            ("none", None),
-        ]
-    )
-    def test_non_token_credentials_still_reach_a_deactivated_organization(self, _name, authenticator_class):
-        self._deactivate()
-        authenticator = authenticator_class() if authenticator_class else None
+    def _session_auth(self):
+        return SessionAuthentication()
 
-        self.assertTrue(self.permission.has_permission(self._request(authenticator), self._view()))
+    def _jwt_auth(self):
+        return JwtAuthentication()
 
-    def test_null_is_active_is_treated_as_deactivated(self):
-        self.organization.is_active = None
+    @parameterized.expand([(True,), (None,)])
+    def test_organization_without_explicit_deactivation_admits_a_token(self, is_active):
+        self.organization.is_active = is_active
 
-        with self.assertRaises(PermissionDenied) as denial:
-            self.permission.has_permission(self._request(self._personal_api_key_auth()), self._view())
-
-        self.assertEqual(self._denial_code(denial.exception), "organization_deactivated")
-
-    def test_active_organization_admits_a_token(self):
         self.assertTrue(self.permission.has_permission(self._request(self._personal_api_key_auth()), self._view()))
 
     def test_pending_deletion_is_blocked_even_while_active(self):
@@ -1860,11 +1751,12 @@ class TestActiveOrganizationPermission(SimpleTestCase):
 
         self.assertEqual(self._denial_code(denial.exception), "organization_pending_deletion")
 
-    def test_billing_stays_reachable_so_a_customer_can_pay(self):
+    @parameterized.expand([("_personal_api_key_auth",), ("_session_auth",)])
+    def test_billing_stays_reachable_so_a_customer_can_pay(self, auth_factory):
         self._deactivate(reason="Access revoked due to unpaid balance.")
         view = self._view(scope_object="billing")
 
-        self.assertTrue(self.permission.has_permission(self._request(self._personal_api_key_auth()), view))
+        self.assertTrue(self.permission.has_permission(self._request(getattr(self, auth_factory)()), view))
 
     def test_deactivation_reason_is_surfaced_to_the_caller(self):
         self._deactivate(reason="Access revoked due to unpaid balance.")
@@ -1882,11 +1774,12 @@ class TestActiveOrganizationPermission(SimpleTestCase):
 
         self.assertTrue(self.permission.has_permission(self._request(self._personal_api_key_auth()), view))
 
-    def test_object_level_check_covers_root_viewsets(self):
+    @parameterized.expand([("_personal_api_key_auth",), ("_session_auth",)])
+    def test_object_level_check_covers_root_viewsets(self, auth_factory):
         self._deactivate()
         view = self._view()
         view.parent_query_kwargs = []
-        request = self._request(self._personal_api_key_auth())
+        request = self._request(getattr(self, auth_factory)())
 
         self.assertTrue(self.permission.has_permission(request, view))
         with self.assertRaises(PermissionDenied):

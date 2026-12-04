@@ -1,7 +1,8 @@
 import base64
 from collections.abc import Mapping
-from datetime import UTC, datetime
 from urllib.parse import quote
+
+import structlog
 
 from posthog.dataclasses import frozen
 from posthog.models.integration import GitHubIntegration, GitHubIntegrationError
@@ -9,15 +10,22 @@ from posthog.models.integration import GitHubIntegration, GitHubIntegrationError
 from .docs_pages import ancestor_directories
 from .writer_change import WriterChange
 
+logger = structlog.get_logger(__name__)
+
 REGULAR_FILE_MODE = 0o100644
 DIRECTORY_MODE = 0o040000
 REGULAR_FILE_TREE_MODE = "100644"
 GRAPHQL_TIMEOUT_SECONDS = 60
 COMMIT_TIMEOUT_SECONDS = 60
 BASE_TREE_BATCH_PATHS = 100
+MAX_REFUSAL_CHARACTERS = 300
 
 DEFAULT_BRANCH_HEAD_QUERY = """query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) { defaultBranchRef { target { oid } } }
+}"""
+
+UPDATE_REFS_MUTATION = """mutation($repositoryId: ID!, $refUpdates: [RefUpdate!]!) {
+  updateRefs(input: {repositoryId: $repositoryId, refUpdates: $refUpdates}) { clientMutationId }
 }"""
 
 
@@ -26,9 +34,10 @@ class DocsCommitFailed(Exception):
 
 
 @frozen
-class CommitIdentity:
-    name: str
-    email: str
+class DocsCommit:
+    sha: str
+    tree_sha: str
+    base_sha: str
 
 
 @frozen
@@ -57,7 +66,14 @@ def docs_branch_head(github: GitHubIntegration, docs_repository: str) -> str | N
     return oid
 
 
-def base_tree(github: GitHubIntegration, docs_repository: str, base_sha: str, paths: frozenset[str]) -> BaseTree:
+def base_tree(
+    github: GitHubIntegration,
+    docs_repository: str,
+    base_sha: str,
+    paths: frozenset[str],
+    *,
+    max_text_bytes: int | None = None,
+) -> BaseTree:
     directories = sorted({directory for path in paths for directory in ancestor_directories(path)})
     texts_wanted = sorted(paths)
     expressions_by_alias: dict[str, str] = {
@@ -86,7 +102,7 @@ def base_tree(github: GitHubIntegration, docs_repository: str, base_sha: str, pa
     return BaseTree(
         entries={path: listed.get(path) for path in every_path},
         texts={
-            path: blob_text(github, docs_repository, repository.get(f"t{index}"))
+            path: blob_text(github, docs_repository, repository.get(f"t{index}"), max_text_bytes)
             for index, path in enumerate(texts_wanted)
         },
     )
@@ -97,7 +113,7 @@ def base_tree_query(aliases: list[str]) -> str:
     selected = " ".join(
         f"{alias}: object(expression: ${alias}) {{ ... on Tree {{ entries {{ name mode oid }} }} }}"
         if alias.startswith("d")
-        else f"{alias}: object(expression: ${alias}) {{ ... on Blob {{ oid text isBinary isTruncated }} }}"
+        else f"{alias}: object(expression: ${alias}) {{ ... on Blob {{ oid byteSize text isBinary isTruncated }} }}"
         for alias in aliases
     )
     return f"query($owner: String!, $name: String!{declared}) {{ repository(owner: $owner, name: $name) {{ {selected} }} }}"
@@ -121,8 +137,12 @@ def base_tree_objects(github: GitHubIntegration, query: str, variables: dict[str
     return repository
 
 
-def blob_text(github: GitHubIntegration, docs_repository: str, blob: object) -> str | None:
+def blob_text(
+    github: GitHubIntegration, docs_repository: str, blob: object, max_text_bytes: int | None = None
+) -> str | None:
     if not isinstance(blob, dict) or blob.get("isBinary"):
+        return None
+    if max_text_bytes is not None and int(blob.get("byteSize") or 0) > max_text_bytes:
         return None
     if blob.get("isTruncated"):
         return full_blob_text(github, docs_repository, str(blob["oid"]))
@@ -151,10 +171,8 @@ def build_commit(
     change: WriterChange,
     base_sha: str,
     *,
-    author: CommitIdentity,
-    committed_at: datetime,
     message: str,
-) -> str:
+) -> DocsCommit:
     base_commit = github.api_request(
         "GET",
         f"/repos/{docs_repository}/git/commits/{base_sha}",
@@ -172,24 +190,18 @@ def build_commit(
     )
     if tree.status_code != 201:
         raise DocsCommitFailed(f"knowledge writer could not create its docs tree: {tree.status_code}")
-    signature = {"name": author.name, "email": author.email, "date": git_date(committed_at)}
+    tree_sha = str(tree.json()["sha"])
     commit = github.api_request(
         "POST",
         f"/repos/{docs_repository}/git/commits",
         endpoint="/repos/{owner}/{repo}/git/commits",
-        json_body={
-            "message": message,
-            "tree": tree.json()["sha"],
-            "parents": [base_sha],
-            "author": signature,
-            "committer": signature,
-        },
+        json_body={"message": message, "tree": tree_sha, "parents": [base_sha]},
         timeout=COMMIT_TIMEOUT_SECONDS,
         retry_transient=True,
     )
     if commit.status_code != 201:
         raise DocsCommitFailed(f"knowledge writer could not create its docs commit: {commit.status_code}")
-    return str(commit.json()["sha"])
+    return DocsCommit(sha=str(commit.json()["sha"]), tree_sha=tree_sha, base_sha=base_sha)
 
 
 def tree_entries(change: WriterChange) -> list[dict[str, str | None]]:
@@ -203,26 +215,84 @@ def tree_entries(change: WriterChange) -> list[dict[str, str | None]]:
     return sorted([*written, *deleted], key=lambda entry: str(entry["path"]))
 
 
-def git_date(moment: datetime) -> str:
-    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def publish_ref(github: GitHubIntegration, docs_repository: str, head_branch: str, commit_sha: str) -> bool:
-    created = github.api_request(
+def publish_ref(github: GitHubIntegration, docs_repository: str, head_branch: str, commit: DocsCommit) -> bool:
+    published = github.api_request(
         "POST",
         f"/repos/{docs_repository}/git/refs",
         endpoint="/repos/{owner}/{repo}/git/refs",
-        json_body={"ref": f"refs/heads/{head_branch}", "sha": commit_sha},
+        json_body={"ref": f"refs/heads/{head_branch}", "sha": commit.sha},
     )
-    if created.status_code == 201:
+    if published.status_code == 201:
         return True
-    if created.status_code != 422:
-        raise DocsCommitFailed(f"knowledge writer could not create its docs branch: {created.status_code}")
+    if published.status_code != 422:
+        raise DocsCommitFailed(f"knowledge writer could not publish its docs branch: {published.status_code}")
+    branch_tip = read_branch_tip(github, docs_repository, head_branch)
+    if branch_tip is None:
+        raise DocsCommitFailed(
+            f"knowledge writer could not create its docs branch: 422 {published.text[:MAX_REFUSAL_CHARACTERS]}"
+        )
+    return holds_commit_content(github, docs_repository, branch_tip, commit)
+
+
+def update_ref(
+    github: GitHubIntegration, docs_repository: str, repository_node_id: str, head_branch: str, commit: DocsCommit
+) -> bool:
+    if is_ref_updated(github, repository_node_id, head_branch, commit):
+        return True
+    branch_tip = read_branch_tip(github, docs_repository, head_branch)
+    if branch_tip is None:
+        return False
+    if branch_tip == commit.base_sha:
+        raise DocsCommitFailed("knowledge writer could not update its docs branch")
+    return holds_commit_content(github, docs_repository, branch_tip, commit)
+
+
+def is_ref_updated(github: GitHubIntegration, repository_node_id: str, head_branch: str, commit: DocsCommit) -> bool:
+    ref_update = {
+        "name": f"refs/heads/{head_branch}",
+        "beforeOid": commit.base_sha,
+        "afterOid": commit.sha,
+        "force": False,
+    }
+    try:
+        reply = github._gh_graphql(
+            UPDATE_REFS_MUTATION,
+            {"repositoryId": repository_node_id, "refUpdates": [ref_update]},
+            endpoint="/graphql:updateRefs",
+            retry_transient=False,
+        )
+    except GitHubIntegrationError as error:
+        logger.warning("knowledge_writer_ref_update_refused", head_branch=head_branch, error=str(error))
+        return False
+    return reply.get("updateRefs") is not None
+
+
+def branch_holds_commit(github: GitHubIntegration, docs_repository: str, head_branch: str, commit: DocsCommit) -> bool:
+    branch_tip = read_branch_tip(github, docs_repository, head_branch)
+    return branch_tip is not None and holds_commit_content(github, docs_repository, branch_tip, commit)
+
+
+def read_branch_tip(github: GitHubIntegration, docs_repository: str, head_branch: str) -> str | None:
     existing = github.api_request(
         "GET",
         f"/repos/{docs_repository}/git/ref/heads/{quote(head_branch, safe='/')}",
         endpoint="/repos/{owner}/{repo}/git/ref/heads/{branch}",
     )
+    if existing.status_code == 404:
+        return None
     if existing.status_code != 200:
         raise DocsCommitFailed(f"knowledge writer could not read its docs branch: {existing.status_code}")
-    return existing.json()["object"]["sha"] == commit_sha
+    return existing.json()["object"]["sha"]
+
+
+def holds_commit_content(github: GitHubIntegration, docs_repository: str, branch_sha: str, commit: DocsCommit) -> bool:
+    head = github.api_request(
+        "GET",
+        f"/repos/{docs_repository}/git/commits/{branch_sha}",
+        endpoint="/repos/{owner}/{repo}/git/commits/{commit_sha}",
+    )
+    if head.status_code != 200:
+        raise DocsCommitFailed(f"knowledge writer could not read its docs branch head: {head.status_code}")
+    head_commit = head.json()
+    parent_shas = [parent["sha"] for parent in head_commit["parents"]]
+    return head_commit["tree"]["sha"] == commit.tree_sha and parent_shas == [commit.base_sha]

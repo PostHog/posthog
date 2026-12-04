@@ -1,4 +1,5 @@
 import json
+import base64
 import datetime as dt
 from collections.abc import Iterable, Iterator
 from typing import Any, cast
@@ -16,7 +17,13 @@ from products.warehouse_sources.sources.depot.depot import (
     depot_source,
     validate_credentials,
 )
-from products.warehouse_sources.sources.depot.settings import ARTIFACTS, FAILURE_DIAGNOSES, JOB_ATTEMPTS, JOB_METRICS
+from products.warehouse_sources.sources.depot.settings import (
+    ARTIFACTS,
+    FAILURE_DIAGNOSES,
+    JOB_ATTEMPT_LOGS,
+    JOB_ATTEMPTS,
+    JOB_METRICS,
+)
 from products.warehouse_sources.sources.depot.source import DepotReconciliationCursor, DepotSource
 from products.warehouse_sources.sources.sdk import ResumableSourceManager, SourceCursorManager, SourceResponse
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, always, scripted_network, source_inputs
@@ -25,7 +32,7 @@ MODULE = "products.warehouse_sources.sources.depot.depot"
 REPOSITORY = "example-org/example-repo"
 API_TOKEN = "depot-test-token"
 IN_FLIGHT = ["queued", "running"]
-NOW = dt.datetime.now(dt.UTC)
+NOW = dt.datetime(2026, 3, 16, 12, tzinfo=dt.UTC)
 
 
 def _iso(value: dt.datetime) -> str:
@@ -97,6 +104,20 @@ def _fake_session(
             else:
                 artifacts_page = {"artifacts": [{"artifactId": f"{json['runId']}-a2", "sizeBytes": "4096"}]}
             return _response(200, artifacts_page, method)
+        if method == "GetJobAttemptLogs":
+            # Depot returns a token with every page that has lines, so only hasMore ends the read.
+            if "pageToken" not in json:
+                return _response(
+                    200,
+                    {
+                        "lines": [{"stepKey": "build", "timestampMs": "1000", "lineNumber": 1, "body": "start"}],
+                        "nextPageToken": "l2",
+                        "hasMore": True,
+                    },
+                    method,
+                )
+            line = {"stepKey": "build", "timestampMs": "2000", "lineNumber": 2, "stream": 1, "body": "done"}
+            return _response(200, {"lines": [line], "nextPageToken": "l3", "hasMore": False}, method)
         if method == "GetFailureDiagnosis":
             groups = [{"fingerprint": "fp-1", "count": 2, "errorMessage": "exit status 1"}]
             return _response(
@@ -134,6 +155,10 @@ def _synced_rows(
             )
         )
     return [row for batch in batches for row in batch]
+
+
+def _log_line(timestamp_ms: int, line_number: int, step_key: str = "build") -> dict[str, Any]:
+    return {"stepKey": step_key, "timestampMs": str(timestamp_ms), "lineNumber": line_number, "body": "output"}
 
 
 # Newest first, the order ListRuns returns terminal runs in.
@@ -212,6 +237,28 @@ class TestDepotSource:
                 [("failed", "fp-1", 2)],
                 [("GetFailureDiagnosis", {"targetId": "failed", "targetType": "FAILURE_DIAGNOSIS_TARGET_TYPE_RUN"})],
             ),
+            (
+                JOB_ATTEMPT_LOGS,
+                ("run_id", "attempt_id", "step_key", "stream", "line_number", "timestamp_ms", "body"),
+                [
+                    ("failed", "failed-attempt", "build", 0, 1, 1000, "start"),
+                    ("failed", "failed-attempt", "build", 1, 2, 2000, "done"),
+                    ("ok", "ok-attempt", "build", 0, 1, 1000, "start"),
+                    ("ok", "ok-attempt", "build", 1, 2, 2000, "done"),
+                ],
+                [
+                    ("GetJobAttemptLogs", {"attemptId": "failed-attempt", "order": "asc", "pageSize": 10_000}),
+                    (
+                        "GetJobAttemptLogs",
+                        {"attemptId": "failed-attempt", "order": "asc", "pageSize": 10_000, "pageToken": "l2"},
+                    ),
+                    ("GetJobAttemptLogs", {"attemptId": "ok-attempt", "order": "asc", "pageSize": 10_000}),
+                    (
+                        "GetJobAttemptLogs",
+                        {"attemptId": "ok-attempt", "order": "asc", "pageSize": 10_000, "pageToken": "l2"},
+                    ),
+                ],
+            ),
         ],
     )
     def test_run_child_tables(
@@ -237,6 +284,113 @@ class TestDepotSource:
             if call.args[0].endswith(f"/{called_method}")
         ]
         assert calls == expected_calls
+
+    @pytest.mark.parametrize(
+        "log_responses, expected_lines, expected_page_tokens",
+        [
+            (
+                [
+                    (200, {"lines": [_log_line(1000, 1)], "nextPageToken": "t1"}),
+                    (200, {"lines": [_log_line(2000, 2)], "nextPageToken": "t2"}),
+                    (200, {"lines": []}),
+                ],
+                [("build", 1000, 1), ("build", 2000, 2)],
+                [None, "t1", "t2"],
+            ),
+            *[
+                (
+                    [
+                        (
+                            200,
+                            {"lines": [_log_line(1000, 1), _log_line(2000, 2)], "nextPageToken": "t1", "hasMore": True},
+                        ),
+                        (409, {"code": "aborted", "details": [detail]}),
+                        (
+                            200,
+                            {
+                                # A late line before the last position waits for a later sync of the run.
+                                "lines": [
+                                    _log_line(500, 7),
+                                    _log_line(1000, 1),
+                                    _log_line(2000, 2),
+                                    _log_line(2000, 2, step_key="test"),
+                                    _log_line(3000, 3),
+                                ],
+                                "nextPageToken": "t2",
+                                "hasMore": False,
+                            },
+                        ),
+                    ],
+                    [("build", 1000, 1), ("build", 2000, 2), ("test", 2000, 2), ("build", 3000, 3)],
+                    [None, "t1", None],
+                )
+                for detail in (
+                    {
+                        "type": "google.rpc.ErrorInfo",
+                        "value": base64.b64encode(b"\n\x19LOG_READ_RESTART_REQUIRED\x12\x08depot.ci")
+                        .decode()
+                        .rstrip("="),
+                    },
+                    {
+                        "type": "google.rpc.ErrorInfo",
+                        "debug": {"reason": "LOG_READ_RESTART_REQUIRED", "domain": "depot.ci"},
+                    },
+                )
+            ],
+            (
+                [
+                    (200, {"lines": [_log_line(1000, 1)], "nextPageToken": "t1", "hasMore": True}),
+                    (409, {"code": "aborted", "details": [{"debug": {"reason": "SOMETHING_ELSE"}}]}),
+                ],
+                None,
+                [None, "t1"],
+            ),
+            (
+                [
+                    (200, {"lines": [_log_line(1000, 1)], "nextPageToken": "t1", "hasMore": True}),
+                    (409, {"code": "aborted", "details": [{"debug": {"reason": "LOG_READ_RESTART_REQUIRED"}}]}),
+                ]
+                * 4,
+                None,
+                [None, "t1"] * 4,
+            ),
+        ],
+        ids=[
+            "has_more_unset_reads_to_an_empty_page",
+            "restart_from_protobuf_detail",
+            "restart_from_debug_detail",
+            "other_errors_fail",
+            "restarts_are_capped",
+        ],
+    )
+    def test_job_attempt_log_reads(
+        self,
+        log_responses: list[tuple[int, dict[str, Any]]],
+        expected_lines: list[tuple[str, int, int]] | None,
+        expected_page_tokens: list[str | None],
+    ) -> None:
+        runs = [_run("r1", dt.timedelta(hours=1))]
+        session = _fake_session(runs)
+        post = session.post.side_effect
+        scripted = iter(log_responses)
+        log_requests: list[dict[str, Any]] = []
+
+        def scripted_post(url: str, json: dict[str, Any], timeout: float) -> Response:
+            if url.endswith("/GetJobAttemptLogs"):
+                log_requests.append(json)
+                status, body = next(scripted)
+                return _response(status, body, "GetJobAttemptLogs")
+            return cast(Response, post(url, json=json, timeout=timeout))
+
+        session.post.side_effect = scripted_post
+
+        if expected_lines is None:
+            with pytest.raises(HTTPError, match="409"):
+                _synced_rows(session, None, JOB_ATTEMPT_LOGS)
+        else:
+            rows = _synced_rows(session, None, JOB_ATTEMPT_LOGS)
+            assert [(row["step_key"], row["timestamp_ms"], row["line_number"]) for row in rows] == expected_lines
+        assert [request.get("pageToken") for request in log_requests] == expected_page_tokens
 
 
 class TestDepotReconciliation:
@@ -283,7 +437,7 @@ class TestDepotReconciliation:
         )
         runs = [
             _run("recent", dt.timedelta(days=2)),
-            _run("old", dt.timedelta(days=14)),
+            _run("old", dt.timedelta(days=2, hours=1)),
             _run("outside", dt.timedelta(days=40)),
         ]
         workflows = {run["runId"]: [_single_attempt_workflow(run)] for run in runs}
@@ -311,7 +465,7 @@ class TestDepotReconciliation:
         if expected_runs:
             assert staged.scanned_through == runs[0]["createdAt"]
 
-    @pytest.mark.parametrize("endpoint", [JOB_ATTEMPTS, JOB_METRICS, ARTIFACTS, FAILURE_DIAGNOSES])
+    @pytest.mark.parametrize("endpoint", [JOB_ATTEMPTS, JOB_METRICS, ARTIFACTS, FAILURE_DIAGNOSES, JOB_ATTEMPT_LOGS])
     def test_interrupted_reconciliation_resumes_after_the_last_handed_off_run(self, endpoint: str) -> None:
         source = DepotSource()
         manager = SourceCursorManager(source.cursor_class(), None, source)
@@ -331,6 +485,7 @@ class TestDepotReconciliation:
                 or json.get("jobId") == "old-job"
                 or (json.get("runId") == "old" and "pageToken" in json)
                 or json.get("targetId") == "old"
+                or json.get("attemptId") == "old-attempt"
             ):
                 return _response(500, {}, url.rsplit("/", 1)[-1])
             return cast(Response, post(url, json=json, timeout=timeout))
@@ -360,7 +515,9 @@ class TestDepotReconciliation:
                 resumed = source.source_for_pipeline(config, _resume_manager(), inputs)
                 rows = [row for batch in _batches(resumed) for row in batch]
 
-        assert [row["run_id"] for row in rows] == (["old", "old"] if endpoint == ARTIFACTS else ["old"])
+        assert [row["run_id"] for row in rows] == (
+            ["old", "old"] if endpoint in (ARTIFACTS, JOB_ATTEMPT_LOGS) else ["old"]
+        )
         staged = cast(DepotReconciliationCursor | None, manager.staged)
         assert staged is not None
         assert staged.reconciled_at == NOW.isoformat()

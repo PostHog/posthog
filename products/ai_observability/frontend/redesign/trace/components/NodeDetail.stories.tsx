@@ -20,6 +20,7 @@ import {
     fixtureGenerationDetail,
     fixtureSpanDetail,
     withStepScroller,
+    withTracingAccess,
     withWidth,
 } from '../storyFixtures'
 import { stepLabelsOf } from '../traceTreeLookups'
@@ -173,6 +174,24 @@ export const FailedGenerationWithImage: Story = {
         onViewInThread: () => {},
         onSelectNode: () => {},
     },
+}
+export const WithDistributedTrace: Story = {
+    args: {
+        ...base,
+        distributedTraceAction: {
+            traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+            spanId: '00f067aa0ba902b7',
+            'data-attr': 'trace-view-step-open-distributed-trace',
+            onOpen: () => {},
+        },
+        actions: (
+            <LemonButton type="secondary" size="xsmall" icon={<IconDatabase />}>
+                Add to dataset
+            </LemonButton>
+        ),
+    },
+    decorators: [withWidth(520)],
+    beforeEach: withTracingAccess,
 }
 export const WithFeedback: Story = {
     args: { ...base, stepFeedback: { feedback: FIXTURE_STEP_FEEDBACK, onOpen: () => {} } },

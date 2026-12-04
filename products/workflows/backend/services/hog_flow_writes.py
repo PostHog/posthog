@@ -10,6 +10,7 @@ from django.utils.dateparse import parse_datetime
 from posthog.api.tagged_item import current_tag_names, replace_tags_on_object, set_tags_on_object
 from posthog.models.tag import tagify
 
+from products.messaging.backend.facade.templates import get_transactional_template_tracking
 from products.workflows.backend.facade.contracts import (
     TeamUtmDefaults,
     UtmDefaultsWriteResult,
@@ -31,6 +32,8 @@ from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.models.hog_flow_schedule import SCHEDULED_TRIGGER_TYPES
 from products.workflows.backend.services.action_redirects import compute_action_redirects
 from products.workflows.backend.services.batch_jobs import rate_limit_change_unpaces_batch
+from products.workflows.backend.services.broadcast_shape import require_broadcast_shape
+from products.workflows.backend.services.conversion_goals import record_conversion_goals
 from products.workflows.backend.services.email_utm_defaults import (
     flow_has_active_schedule,
     is_apply_eligible,
@@ -74,9 +77,18 @@ def create_workflow(
         tags = data.pop("tags", None)
         if data.get("status") == HogFlow.State.ACTIVE:
             require_sandbox_runtime(data.get("actions"))
+        require_broadcast_shape(
+            team_id=team_id,
+            origin_product=data.get("origin_product"),
+            actions=data.get("actions"),
+            edges=data.get("edges"),
+            previous=None,
+        )
         if "actions" in data:
             data["encrypted_inputs"] = strip_secrets_from_content(data, template_cache={})
         instance = HogFlow.objects.create(team_id=team_id, created_by_id=user_id, **data)
+        if instance.status == HogFlow.State.ACTIVE:
+            record_conversion_goals(instance.team_id, instance.pk, [instance.conversion])
         if tags:
             set_tags_on_object(tags, instance)
         HogFlowRevision.objects.create(
@@ -168,45 +180,112 @@ def _save_live(
     # encrypted_inputs when the write carries actions (a metadata-only update must not touch stored
     # secrets), then save the whole row.
     data = {**validated_data, **overrides}
+    require_broadcast_shape(
+        team_id=instance.team_id,
+        origin_product=instance.origin_product,
+        actions=data.get("actions", instance.actions),
+        edges=data.get("edges", instance.edges),
+        previous=(instance.actions, instance.edges),
+    )
     if "actions" in data:
         data["encrypted_inputs"] = strip_secrets_from_content(
             data, template_cache=template_cache if template_cache is not None else {}
         )
+    previous_conversion = instance.conversion
+    was_active = instance.status == HogFlow.State.ACTIVE
     for attr, value in data.items():
         setattr(instance, attr, value)
     if instance.status == HogFlow.State.ACTIVE:
         require_sandbox_runtime(instance.actions)
     instance.save()
+    # Runs start only while a workflow is active. The outgoing goal is stamped too: runs that started under it
+    # keep it after this save replaces it or pauses the workflow.
+    if was_active or instance.status == HogFlow.State.ACTIVE:
+        record_conversion_goals(instance.team_id, instance.pk, [previous_conversion, instance.conversion])
+
+
+TRANSACTIONAL_STEP_TYPES: dict[str, str] = {
+    HogFlow.OriginProduct.TRANSACTIONAL_EMAILS: "function_email",
+    HogFlow.OriginProduct.TRANSACTIONAL_PUSH: "function_push",
+}
+
+
+def _fallback_click_tracking(live_configs: list[dict[str, Any]]) -> bool | None:
+    values = [
+        config["click_tracking_enabled"]
+        for config in live_configs
+        if isinstance(config.get("click_tracking_enabled"), bool)
+    ]
+    if False in values:
+        return False
+    if values and len(values) == len(live_configs):
+        return True
+    return None
 
 
 def _keep_live_sensitivity(before: HogFlow, validated_data: dict) -> dict:
-    # A transactional email's protection follows its template, and only the template sync writes it.
+    # A transactional message's protection follows its template, and only the template sync writes it.
     # Every other write, such as publishing a restored version, keeps the live setting.
-    if before.origin_product != HogFlow.OriginProduct.TRANSACTIONAL_EMAILS or "actions" not in validated_data:
+    step_type = TRANSACTIONAL_STEP_TYPES.get(before.origin_product or "")
+    if step_type is None or "actions" not in validated_data:
         return validated_data
-    sensitive = any(
-        isinstance(action, dict)
-        and action.get("type") == "function_email"
-        and (action.get("config") or {}).get("sensitive") is True
-        for action in before.actions or []
-    )
-    actions = [
-        {**action, "config": {**(action.get("config") or {}), "sensitive": sensitive}}
-        if isinstance(action, dict) and action.get("type") == "function_email"
-        else action
-        for action in validated_data["actions"] or []
+    live_steps = [
+        action for action in before.actions or [] if isinstance(action, dict) and action.get("type") == step_type
     ]
+    live_configs = [action.get("config") or {} for action in live_steps]
+    live_by_id: dict[str, dict[str, Any]] = {
+        action["id"]: action.get("config") or {} for action in live_steps if isinstance(action.get("id"), str)
+    }
+    if live_configs:
+        sensitive = any(config.get("sensitive") is True for config in live_configs)
+        fallback_click_tracking = _fallback_click_tracking(live_configs) if step_type == "function_email" else None
+    elif step_type == "function_email":
+        template_tracking = get_transactional_template_tracking(before.team_id, before.id)
+        if template_tracking is None:
+            return validated_data
+        sensitive = template_tracking.sensitive
+        fallback_click_tracking = template_tracking.click_tracking_enabled
+    else:
+        sensitive = False
+        fallback_click_tracking = None
+    actions = []
+    for action in validated_data["actions"] or []:
+        if isinstance(action, dict) and action.get("type") == step_type:
+            config = {**(action.get("config") or {}), "sensitive": sensitive}
+            if step_type == "function_email":
+                action_id = action.get("id")
+                if isinstance(action_id, str) and action_id in live_by_id:
+                    step_live = live_by_id[action_id].get("click_tracking_enabled")
+                    click_tracking: bool | None = step_live if isinstance(step_live, bool) else None
+                else:
+                    click_tracking = fallback_click_tracking
+                if click_tracking is None:
+                    config.pop("click_tracking_enabled", None)
+                else:
+                    config["click_tracking_enabled"] = click_tracking
+            actions.append({**action, "config": config})
+        else:
+            actions.append(action)
     return {**validated_data, "actions": actions}
 
 
-def save_validated_workflow(*, team_id: int, hog_flow_id: UUID, validated_data: dict) -> None:
+def save_validated_workflow(
+    *,
+    team_id: int,
+    hog_flow_id: UUID,
+    validated_data: dict | None = None,
+    validate: Callable[[WorkflowEditState], dict[str, Any] | None] | None = None,
+) -> None:
     """Write a workflow's validated fields to the live row, with no draft routing, revision bump or
     follow-ups. For callers outside a request: enabling a workflow and the bytecode refresh."""
     # The save writes every column. Lock the read so that a concurrent write, such as a staff email
-    # sending pause, either lands before this read or waits for this save, and is never overwritten.
+    # sending pause or template sync, either lands before validation or waits for this save.
     with transaction.atomic():
         locked = HogFlow.objects.select_for_update().get(team_id=team_id, pk=hog_flow_id)
-        _save_live(locked, _track_disabled_from_active(locked, validated_data))
+        data = validate(to_edit_state(locked)) if validate is not None else validated_data
+        if data is None:
+            return
+        _save_live(locked, _track_disabled_from_active(locked, data))
 
 
 def _track_disabled_from_active(before: HogFlow, validated_data: dict) -> dict:
@@ -333,9 +412,17 @@ def _write_draft(instance: HogFlow, locked: HogFlow, validated_data: dict) -> No
     # The draft is always a full content snapshot (live config as the base, staged draft on top,
     # this edit's validated fields last) so publish is a plain copy with no merge logic.
     draft = {**snapshot_flow_content(locked), **(locked.draft or {})}
+    previous = (draft.get("actions"), draft.get("edges"))
     for field in DRAFT_CONTENT_FIELDS:
         if field in validated_data:
             draft[field] = validated_data[field]
+    require_broadcast_shape(
+        team_id=locked.team_id,
+        origin_product=locked.origin_product,
+        actions=draft.get("actions"),
+        edges=draft.get("edges"),
+        previous=previous,
+    )
 
     # Keep secrets out of the draft snapshot too. When this edit carried the full action set (its
     # secrets recovered in-place), split them into the draft's own encrypted column and strip the

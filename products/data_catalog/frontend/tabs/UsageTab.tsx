@@ -1,4 +1,4 @@
-import { useActions, useValues } from 'kea'
+import { useActions, useMountedLogic, useValues } from 'kea'
 
 import { IconInfo } from '@posthog/icons'
 import { LemonBanner, LemonButton, LemonTag, Spinner } from '@posthog/lemon-ui'
@@ -11,9 +11,11 @@ import { Tooltip } from 'lib/lemon-ui/Tooltip'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 import { pluralize } from 'lib/utils/strings'
 
+import { pageCountFor } from '../catalogPagination'
 import { newMetricUrl } from '../common'
-import type { TopicClusterApi, UsageSnapshotApi } from '../generated/api.schemas'
-import { ProposedRow, complexityLabel, proposedRowPrefill } from '../proposedRows'
+import type { SuggestedMetricApi, TopicClusterApi, UsageSnapshotApi } from '../generated/api.schemas'
+import { complexityLabel, suggestedMetricPrefill } from '../suggestedMetrics'
+import { suggestedMetricsLogic } from '../suggestedMetricsLogic'
 import { usageLogic } from '../usageLogic'
 import { SourceRow, agentSurfaceLabel } from '../usageRows'
 import { ProposedMetricSources } from './ProposedMetricSources'
@@ -26,6 +28,7 @@ const SOURCES_TABLE_ID = 'usage-sources'
 const PROPOSED_TABLE_ID = 'usage-proposed'
 const HALF_TABLE_PAGE_SIZE = 6
 const PROPOSED_PAGE_SIZE = 10
+const USAGE_SUGGESTIONS = { listKey: 'usage', pageSize: PROPOSED_PAGE_SIZE }
 // The two tables on the top row sit side by side, so every row holds one line of one height.
 const SINGLE_LINE_ROW = 'flex h-7 items-center'
 
@@ -106,12 +109,12 @@ const TOPIC_COLUMNS: LemonTableColumns<TopicClusterApi> = [
     },
 ]
 
-function ProposedMetricName({ row }: { row: ProposedRow }): JSX.Element {
+function ProposedMetricName({ row }: { row: SuggestedMetricApi }): JSX.Element {
     const { metricsById } = useValues(usageLogic)
     return (
         <div className="flex max-w-80 min-w-40 flex-col py-1">
             <Link
-                to={newMetricUrl(proposedRowPrefill(row))}
+                to={newMetricUrl(suggestedMetricPrefill(row))}
                 className={row.name ? 'font-semibold' : 'line-clamp-2 font-mono text-xs'}
                 data-attr="data-catalog-usage-proposed-metric-link"
             >
@@ -122,12 +125,12 @@ function ProposedMetricName({ row }: { row: ProposedRow }): JSX.Element {
                     <span className="text-secondary truncate text-xs">{row.description}</span>
                 </Tooltip>
             )}
-            {row.outcome === 'slice' && <ProposedRowDerivedFrom metric={metricsById[row.matchedMetricId ?? '']} />}
+            {row.outcome === 'slice' && <ProposedRowDerivedFrom metric={metricsById[row.matched_metric_id ?? '']} />}
         </div>
     )
 }
 
-const PROPOSED_COLUMNS: LemonTableColumns<ProposedRow> = [
+const PROPOSED_COLUMNS: LemonTableColumns<SuggestedMetricApi> = [
     {
         title: 'Proposed metric',
         key: 'name',
@@ -165,8 +168,8 @@ const PROPOSED_COLUMNS: LemonTableColumns<ProposedRow> = [
     },
     {
         title: 'Viewed',
-        dataIndex: 'viewed',
-        key: 'viewed',
+        dataIndex: 'views',
+        key: 'views',
         tooltip: 'Runs that a person saw, in the web app or an agent session. Whoever builds a query also sees it.',
     },
 ]
@@ -223,7 +226,8 @@ function ScanWindow({ scan }: { scan: UsageSnapshotApi }): JSX.Element {
 }
 
 function TopicsSection(): JSX.Element {
-    const { topics, topicSessionsSummary, failureReasons } = useValues(usageLogic)
+    const { topics, topicsEmptyMessage, hiddenTopicsMessage, topicSessionsSummary, failureReasons } =
+        useValues(usageLogic)
     return (
         <section className="flex min-w-0 flex-col gap-2">
             <h3 className="m-0 flex min-h-6 items-center gap-1">
@@ -239,6 +243,9 @@ function TopicsSection(): JSX.Element {
             ) : (
                 <>
                     {failureReasons.adjusted_runs && <LemonBanner type="warning">{AGENT_COUNTS_MISSING}</LemonBanner>}
+                    {topics.length > 0 && hiddenTopicsMessage && (
+                        <LemonBanner type="info">{hiddenTopicsMessage}</LemonBanner>
+                    )}
                     <LemonTable
                         id={TOPICS_TABLE_ID}
                         columns={TOPIC_COLUMNS}
@@ -246,7 +253,7 @@ function TopicsSection(): JSX.Element {
                         rowKey="title"
                         size="small"
                         pagination={{ pageSize: HALF_TABLE_PAGE_SIZE, hideOnSinglePage: true }}
-                        emptyState="No agent session analyzed data in this window."
+                        emptyState={topicsEmptyMessage}
                         data-attr="data-catalog-usage-topics"
                     />
                 </>
@@ -284,20 +291,38 @@ function SourcesSection(): JSX.Element {
 }
 
 function ProposedSection(): JSX.Element {
-    const { proposedRows, failureReasons } = useValues(usageLogic)
+    const { suggestions, rows, count, page, failureReason, loadFailed, suggestionsLoading } = useValues(
+        suggestedMetricsLogic(USAGE_SUGGESTIONS)
+    )
+    const { setPage, loadSuggestions } = useActions(suggestedMetricsLogic(USAGE_SUGGESTIONS))
+    const pageCount = pageCountFor(count, PROPOSED_PAGE_SIZE)
     return (
         <section className="flex flex-col gap-2">
             <h3 className="m-0">Proposed metrics</h3>
-            {failureReasons.uncovered ? (
-                <SectionFailed reason={failureReasons.uncovered} />
-            ) : (
+            {loadFailed && (
+                <LemonBanner type="error" action={{ children: 'Try again', onClick: () => loadSuggestions() }}>
+                    Couldn't load the proposed metrics. Try again, and if it keeps happening contact support.
+                </LemonBanner>
+            )}
+            {failureReason ? (
+                <SectionFailed reason={failureReason} />
+            ) : loadFailed && suggestions === null ? null : (
                 <LemonTable
                     id={PROPOSED_TABLE_ID}
                     columns={PROPOSED_COLUMNS}
-                    dataSource={proposedRows}
+                    dataSource={rows}
                     rowKey="key"
                     size="small"
-                    pagination={{ pageSize: PROPOSED_PAGE_SIZE, hideOnSinglePage: true }}
+                    loading={suggestionsLoading}
+                    pagination={{
+                        controlled: true,
+                        pageSize: PROPOSED_PAGE_SIZE,
+                        currentPage: page,
+                        entryCount: count,
+                        onForward: page < pageCount ? () => setPage(page + 1) : undefined,
+                        onBackward: page > 1 ? () => setPage(page - 1) : undefined,
+                        hideOnSinglePage: true,
+                    }}
                     emptyState="No measure needs a metric yet. One appears here once several people compute the same measure."
                     expandable={{
                         expandedRowRender: (row) => (
@@ -320,6 +345,8 @@ function ProposedSection(): JSX.Element {
 
 export function UsageTab(): JSX.Element {
     const { latest, latestLoadFailed, usageUnavailable, scanRunning, newestScan } = useValues(usageLogic)
+    // The proposed metrics load beside the latest scan instead of after it.
+    useMountedLogic(suggestedMetricsLogic(USAGE_SUGGESTIONS))
 
     if (usageUnavailable) {
         return <LemonBanner type="info">Usage scans aren't available for this project.</LemonBanner>
