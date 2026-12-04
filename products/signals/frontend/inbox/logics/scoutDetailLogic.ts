@@ -804,8 +804,7 @@ export const scoutDetailLogic = kea<scoutDetailLogicType>([
             (olderRuns: OlderRunPages, olderReports: OlderReportPages, olderSignals: OlderSignalPages): boolean =>
                 olderRuns.pageCount + olderReports.pageCount + olderSignals.pageCount > 0,
         ],
-        // The oldest window run that `runsBeforeWindow` reads below, '' for an empty window, or null
-        // when no read is needed: the window hasn't loaded yet, or it is full.
+        // The run `runsBeforeWindow` reads below ('' for an empty window), or null when unloaded or full.
         windowProbeCursor: [
             (s) => [s.scoutRunsLoadedOnce, s.scoutRunsCoverScout, s.liveWindowRuns],
             (
