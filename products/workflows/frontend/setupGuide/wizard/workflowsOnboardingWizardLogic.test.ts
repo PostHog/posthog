@@ -428,11 +428,16 @@ describe('workflowsOnboardingWizardLogic', () => {
         await enterWizard('messaging')
 
         logic.actions.setAiDescription(description)
+        const capture = jest.spyOn(posthog, 'capture')
         await expectLogic(logic, () => logic.actions.buildWithPostHogAi()).toFinishAllListeners()
 
         expect(removeProjectIdIfPresent(router.values.location.pathname)).toBe(urls.workflowNew())
         expect(router.values.searchParams).toEqual({ mode: 'ai' })
         expect(newWorkflowLogic.values.pendingAiPrompt).toBe(prompt)
+        expect(capture).toHaveBeenCalledWith('workflows onboarding wizard finished', {
+            path: 'messaging',
+            template_id: 'posthog_ai',
+        })
     })
 
     let sdkRuns = 0
