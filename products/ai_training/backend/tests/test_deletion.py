@@ -14,7 +14,6 @@ from posthog.api.person import PersonViewSet
 from posthog.exceptions import ClickHouseAtCapacity
 from posthog.models import Person, Team
 from posthog.models.team.util import delete_team_records
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.uuidt import uuid7
 
 from products.ai_training.backend.facade.api import queue_person_training_deletion, queue_training_deletion
@@ -25,6 +24,7 @@ from products.ai_training.backend.tasks.tasks import (
     person_lookup_retry_countdown,
     resolve_person_training_sessions_task,
 )
+from products.session_replay.backend.facade.testing import produce_replay_summary
 
 # The Redis broker redelivers a message that a worker holds longer than this.
 BROKER_VISIBILITY_TIMEOUT_SECONDS = 3600

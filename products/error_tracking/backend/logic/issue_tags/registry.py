@@ -3,7 +3,6 @@ from uuid import UUID
 
 from posthog.dataclasses import frozen
 
-from products.error_tracking.backend.logic.issue_tags.flag import JEV_ISSUE_TAGS_FLAG
 from products.error_tracking.backend.models import ErrorTrackingIssueTag
 
 
@@ -62,22 +61,5 @@ class IssueTagDefinition:
         raise ValueError(f"the issue tag {self.key!r} has no {config_type.__name__}")
 
 
-ISSUE_TAG_DEFINITIONS: tuple[IssueTagDefinition, ...] = (
-    IssueTagDefinition(
-        key="cause_in_trace",
-        label="Cause in trace",
-        description="The stack trace shows where in your code the error starts.",
-        question_version=1,
-        enabled_flag=JEV_ISSUE_TAGS_FLAG,
-        taggers=(
-            JevTaggerConfig(
-                instructions=(
-                    "Does the stack trace point at the application's own code clearly enough that a developer "
-                    "could fix it without reproducing the error?"
-                ),
-                yes_at=0.7,
-                no_at=0.3,
-            ),
-        ),
-    ),
-)
+# The code tags. There are none, because a team gets only the tags of its own rules.
+ISSUE_TAG_DEFINITIONS: tuple[IssueTagDefinition, ...] = ()
