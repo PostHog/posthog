@@ -12512,6 +12512,7 @@ export namespace Schemas {
          */
         available_columns: Array<{
             name: string;
+            hogql_name?: (string | null) | undefined;
             data_type?: string | undefined;
             is_nullable?: boolean | undefined;
             sensitivity?:
