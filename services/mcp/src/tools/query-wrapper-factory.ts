@@ -3,6 +3,8 @@ import { z } from 'zod'
 import { PostHogValidationError } from '@/lib/errors'
 import { type TraceDetail, compactTraceResponse } from '@/lib/trace-compaction'
 import { redactTraceResults } from '@/lib/trace-redaction'
+import { casingAliasMap } from '@/tools/casing-aliases'
+import { normalizeParamAliases } from '@/tools/cast-helpers'
 import {
     POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY,
     POSTHOG_META_KEY,
@@ -338,6 +340,17 @@ interface CombinedQueryWrapperConfig {
     uiResourceUri?: string
 }
 
+function literalKind(tool: ToolBase<ZodObjectAny>): string {
+    let field: unknown = tool.schema instanceof z.ZodObject ? tool.schema.shape.kind : undefined
+    if (field instanceof z.ZodDefault) {
+        field = field.unwrap()
+    }
+    if (!(field instanceof z.ZodLiteral) || typeof field.value !== 'string') {
+        throw new Error(`Query wrapper "${tool.name}" has no literal \`kind\` to combine on`)
+    }
+    return field.value
+}
+
 /**
  * One tool that runs several query kinds. The tool takes `query` (a union keyed on `kind`) and
  * hands it to the wrapper that owns that kind, so the output format, URL and test-account
@@ -345,26 +358,38 @@ interface CombinedQueryWrapperConfig {
  * level, where the tool result builder reads it.
  */
 export function createCombinedQueryWrapper(config: CombinedQueryWrapperConfig): () => ToolBase<ZodObjectAny> {
-    const tools = config.combines.map((make) => make())
     const toolsByKind = new Map<string, ToolBase<ZodObjectAny>>()
     const kindSchemas: z.ZodObject<z.ZodRawShape>[] = []
-    for (const tool of tools) {
-        if (!(tool.schema instanceof z.ZodObject)) {
-            throw new Error(`Query wrapper "${tool.name}" has no object schema to combine`)
-        }
-        const kind = tool.schema.shape.kind instanceof z.ZodLiteral ? tool.schema.shape.kind.value : undefined
-        if (typeof kind !== 'string') {
-            throw new Error(`Query wrapper "${tool.name}" has no literal \`kind\` to combine on`)
-        }
+    const aliasMaps = new Map<string, Record<string, readonly string[]>>()
+    const outputFormatByKind: Record<string, 'optimized' | 'json'> = {}
+    for (const tool of config.combines.map((make) => make())) {
+        const kind = literalKind(tool)
         toolsByKind.set(kind, tool)
-        kindSchemas.push(
-            OUTPUT_FORMAT_FIELD in tool.schema.shape ? tool.schema.omit({ [OUTPUT_FORMAT_FIELD]: true }) : tool.schema
-        )
+        const schema = tool.schema as z.ZodObject<z.ZodRawShape>
+        // A wrapper defaults its own `kind`; here `kind` picks the wrapper, so the caller must send it.
+        const kindSchema = (
+            OUTPUT_FORMAT_FIELD in schema.shape ? schema.omit({ [OUTPUT_FORMAT_FIELD]: true }) : schema
+        ).extend({ kind: z.literal(kind) })
+        kindSchemas.push(kindSchema)
+        const aliasMap = casingAliasMap(kindSchema)
+        if (aliasMap) {
+            aliasMaps.set(kind, aliasMap)
+        }
+        const outputFormat = tool._meta?.[POSTHOG_META_KEY]?.outputFormat
+        if (outputFormat) {
+            outputFormatByKind[kind] = outputFormat
+        }
+    }
+    // Direct calls accept either casing for each param (see `withCasingAliases`), which only reaches top-level params.
+    const normalizeQueryCasing = (input: unknown): unknown => {
+        const kind = (input as { kind?: unknown } | null)?.kind
+        const aliasMap = typeof kind === 'string' ? aliasMaps.get(kind) : undefined
+        return aliasMap ? normalizeParamAliases(aliasMap)(input) : input
     }
     const schema = z.object({
-        query: z.discriminatedUnion(
-            'kind',
-            kindSchemas as [z.ZodObject<z.ZodRawShape>, ...z.ZodObject<z.ZodRawShape>[]]
+        query: z.preprocess(
+            normalizeQueryCasing,
+            z.discriminatedUnion('kind', kindSchemas as [z.ZodObject<z.ZodRawShape>, ...z.ZodObject<z.ZodRawShape>[]])
         ),
         [OUTPUT_FORMAT_FIELD]: z
             .enum(['optimized', 'json'])
@@ -384,6 +409,9 @@ export function createCombinedQueryWrapper(config: CombinedQueryWrapperConfig): 
             const tool = toolsByKind.get(query.kind)!
             return tool.handler(context, { ...query, ...(output_format ? { output_format } : {}) })
         },
-        _meta: config.uiResourceUri ? { ui: { resourceUri: config.uiResourceUri } } : {},
+        _meta: {
+            ...(config.uiResourceUri ? { ui: { resourceUri: config.uiResourceUri } } : {}),
+            ...(Object.keys(outputFormatByKind).length > 0 ? { [POSTHOG_META_KEY]: { outputFormatByKind } } : {}),
+        },
     })
 }

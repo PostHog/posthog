@@ -231,6 +231,8 @@ export type PostHogToolMeta = {
      * the text content is TOON-encoded by default.
      */
     outputFormat?: 'optimized' | 'json'
+    /** Per-kind `outputFormat` for a tool that runs several query kinds, keyed on the call's `query.kind`. */
+    outputFormatByKind?: Record<string, 'optimized' | 'json'>
 }
 
 export type ToolMeta = {

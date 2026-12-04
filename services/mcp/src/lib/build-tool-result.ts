@@ -15,12 +15,17 @@ import {
 } from '@/lib/response-budget'
 import { buildTimeSeriesChartData } from '@/lib/time-series-chart-data'
 import { isPrepareConfirmedActionResult } from '@/tools/confirmed-action-runtime'
-import { POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, POSTHOG_META_KEY, POSTHOG_TEXT_PROJECTION_KEY } from '@/tools/types'
+import {
+    POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY,
+    POSTHOG_META_KEY,
+    POSTHOG_TEXT_PROJECTION_KEY,
+    type PostHogToolMeta,
+} from '@/tools/types'
 import { APP_DATA_META_KEY, type AnalyticsMetadata, type WithAnalytics } from '@/ui-apps/types'
 
 export interface ToolResultMeta {
     ui?: { resourceUri?: string }
-    [POSTHOG_META_KEY]?: { outputFormat?: 'optimized' | 'json' }
+    [POSTHOG_META_KEY]?: PostHogToolMeta
 }
 
 export interface BuildToolResultOptions {
@@ -201,6 +206,16 @@ export function capResponseToBudget(
     return capped
 }
 
+/** The tool's own output format for this call, before the caller's `output_format` overrides it. */
+export function defaultOutputFormat(
+    toolMeta: ToolResultMeta | undefined,
+    params: unknown
+): 'optimized' | 'json' | undefined {
+    const meta = toolMeta?.[POSTHOG_META_KEY]
+    const kind = (params as { query?: { kind?: unknown } } | null | undefined)?.query?.kind
+    return (typeof kind === 'string' ? meta?.outputFormatByKind?.[kind] : undefined) ?? meta?.outputFormat
+}
+
 /**
  * Assembles the MCP tool-call response payload.
  *
@@ -259,7 +274,7 @@ export function buildToolResultPayload(opts: BuildToolResultOptions): ToolResult
     const hasUiResource = !!resourceUri
     // Caller's per-call `output_format` wins over the tool's YAML default in `_meta`.
     const callerOutputFormat = (params as { output_format?: 'optimized' | 'json' } | undefined)?.output_format
-    const effectiveOutputFormat = callerOutputFormat ?? toolMeta?.[POSTHOG_META_KEY]?.outputFormat
+    const effectiveOutputFormat = callerOutputFormat ?? defaultOutputFormat(toolMeta, params)
     const useJson = effectiveOutputFormat === 'json'
     const callerWantsJson = callerOutputFormat === 'json'
     const isTextProjection =

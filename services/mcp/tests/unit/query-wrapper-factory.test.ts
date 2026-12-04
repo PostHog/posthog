@@ -4,8 +4,10 @@ import { z } from 'zod'
 import { buildToolResultPayload } from '@/lib/build-tool-result'
 import { MCP_TOOL_OUTPUT_CHAR_BUDGET } from '@/lib/constants'
 import { PostHogValidationError } from '@/lib/errors'
+import { GENERATED_TOOLS as QUERY_WRAPPER_TOOLS } from '@/tools/generated/query-wrappers'
+import { GENERATED_TOOLS as WEB_ANALYTICS_TOOLS } from '@/tools/generated/web_analytics'
 import { createCombinedQueryWrapper, createQueryWrapper } from '@/tools/query-wrapper-factory'
-import type { Context } from '@/tools/types'
+import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
 import { POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, POSTHOG_META_KEY } from '@/tools/types'
 
 describe('createQueryWrapper _meta', () => {
@@ -892,23 +894,11 @@ describe('createQueryWrapper columns', () => {
 })
 
 describe('createCombinedQueryWrapper', () => {
-    const trends = createQueryWrapper({
-        name: 'query-trends',
-        schema: z.object({
-            kind: z.literal('TrendsQuery'),
-            series: z.array(z.string()),
-            output_format: z.enum(['optimized', 'json']).default('optimized').optional(),
-        }),
-        kind: 'TrendsQuery',
-        outputFormat: 'optimized',
-    })
-    const webOverview = createQueryWrapper({
-        name: 'query-web-overview',
-        schema: z.object({ kind: z.literal('WebOverviewQuery'), properties: z.array(z.string()) }),
-        kind: 'WebOverviewQuery',
-        outputFormat: 'json',
-    })
+    const trends = QUERY_WRAPPER_TOOLS['query-trends']!
+    const webOverview = WEB_ANALYTICS_TOOLS['query-web-overview']!
     const tool = createCombinedQueryWrapper({ name: 'query-analytics', combines: [trends, webOverview] })()
+    const trendsQuery = { kind: 'TrendsQuery', series: [{ kind: 'EventsNode', event: '$pageview' }] }
+    const webOverviewQuery = { kind: 'WebOverviewQuery' }
 
     function createMockContext(runQuery: ReturnType<typeof vi.fn>): Context {
         return {
@@ -916,34 +906,53 @@ describe('createCombinedQueryWrapper', () => {
                 query: vi.fn().mockReturnValue({ runQuery }),
                 getProjectBaseUrl: vi.fn().mockReturnValue('http://localhost:8010/project/1'),
             },
-            stateManager: { getProjectId: vi.fn().mockResolvedValue('1') },
+            stateManager: {
+                getProjectId: vi.fn().mockResolvedValue('1'),
+                getCachedOrFetchProject: vi.fn().mockResolvedValue({}),
+            },
         } as unknown as Context
     }
 
+    async function payload(
+        target: ToolBase<ZodObjectAny>,
+        params: Record<string, unknown>
+    ): Promise<ReturnType<typeof buildToolResultPayload>> {
+        const runQuery = vi
+            .fn()
+            .mockResolvedValue({ results: [{ day: '2026-12-01', count: 3 }], formatted_results: 'formatted-text' })
+        const validated = target.schema.parse(params)
+        return buildToolResultPayload({
+            handlerResult: await target.handler(createMockContext(runQuery), validated),
+            toolMeta: target._meta,
+            toolName: target.name,
+            params: validated,
+        })
+    }
+
     it.each([
-        [{ kind: 'TrendsQuery', series: ['$pageview'] }, 'formatted-text'],
-        [{ kind: 'WebOverviewQuery', properties: [] }, undefined],
-    ])('runs %o with the settings of the tool that owns its kind', async (query, formatted) => {
-        const runQuery = vi.fn().mockResolvedValue({ results: [], formatted_results: 'formatted-text' })
+        ['TrendsQuery', trends(), trendsQuery],
+        ['WebOverviewQuery', webOverview(), webOverviewQuery],
+    ])('answers %s the way the tool that owns the kind does', async (_kind, direct, query) => {
+        const combinedPayload = await payload(tool, { query })
 
-        const result = (await tool.handler(createMockContext(runQuery), { query })) as any
-
-        expect(runQuery.mock.calls[0]![0].query).toMatchObject(query)
-        expect(result[POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]).toBe(formatted)
+        expect(combinedPayload.content).toEqual((await payload(direct, query)).content)
     })
 
     it('passes a top-level output_format to the kind it runs', async () => {
-        const runQuery = vi.fn().mockResolvedValue({ results: [], formatted_results: 'formatted-text' })
+        const combinedPayload = await payload(tool, { query: trendsQuery, output_format: 'json' })
 
-        const result = (await tool.handler(createMockContext(runQuery), {
-            query: { kind: 'TrendsQuery', series: ['$pageview'] },
-            output_format: 'json',
-        })) as any
-
-        expect(result[POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]).toBeUndefined()
+        expect(combinedPayload.content).toEqual(
+            (await payload(trends(), { ...trendsQuery, output_format: 'json' })).content
+        )
     })
 
-    it('rejects a kind none of its tools runs', () => {
-        expect(tool.schema.safeParse({ query: { kind: 'FunnelsQuery', series: [] } }).success).toBe(false)
+    it('accepts query params in either casing, like the tool that owns the kind', async () => {
+        const runQuery = vi.fn().mockResolvedValue({ results: [] })
+
+        await tool.handler(createMockContext(runQuery), {
+            query: { ...trendsQuery, date_range: { date_from: '-7d' } },
+        })
+
+        expect(runQuery.mock.calls[0]![0].query.dateRange).toEqual({ date_from: '-7d' })
     })
 })

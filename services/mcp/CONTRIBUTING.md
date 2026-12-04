@@ -215,7 +215,14 @@ query-analytics:
 ```
 
 The tool takes `query`, keyed on `kind`, and runs it the way the wrapper for that kind does.
-The combined wrappers stay registered, so to compare layouts, put the combined tool behind a `feature_flag` variant and hide the wrappers it replaces with `feature_flag_behavior: disable` on the same flag.
+A call through it skips the gates of the wrappers it combines, so the generator holds it to theirs:
+
+- It needs every scope of those wrappers. The generator adds any you leave out.
+- A wrapper behind a `feature_flag` or `feature_entitlement` can only be combined by a tool with the same gate.
+- Each kind can come from one wrapper only. The actors wrappers all run `InsightActorsQuery`, so combine at most one of them.
+
+The combined wrappers stay registered.
+To compare layouts, put the combined tool behind a boolean `feature_flag`, and set `hidden_when_flag_on` to that flag on each wrapper it replaces.
 
 ## Client support
 

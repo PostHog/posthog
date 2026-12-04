@@ -10,6 +10,7 @@ import {
     generateQueryWrapperDefinitionsJson,
     generateQueryWrapperFile,
     generateToolCode,
+    resolveCombinedWrapper,
 } from '../../scripts/generate-tools'
 import type { OpenApiSpec, ResolvedOperation } from '../../scripts/generate-tools'
 import { QueryWrapperToolConfigSchema, ToolConfigSchema } from '../../scripts/yaml-config-schema'
@@ -2912,23 +2913,40 @@ describe('hooks', () => {
     })
 })
 
-describe('generateBarrelCode with combined query wrappers', () => {
-    const combined = (combines: string[]): [string, EnabledCombinedQueryWrapperConfig] => [
-        'query-analytics',
-        {
-            combines,
-            enabled: true,
-            scopes: ['query:read'],
-            annotations: { readOnly: true, destructive: false, idempotent: true },
-        },
-    ]
-    const wrapperNames = new Set(['query-trends', 'query-web-overview', 'query-analytics'])
+describe('combined query wrappers', () => {
+    const annotations = { readOnly: true, destructive: false, idempotent: true }
+    const combined = (
+        combines: string[],
+        gates: Partial<EnabledCombinedQueryWrapperConfig> = {}
+    ): EnabledCombinedQueryWrapperConfig => ({ combines, enabled: true, scopes: ['query:read'], annotations, ...gates })
+    const wrapper = (
+        schema_ref: string,
+        kind: string,
+        gates: Partial<EnabledQueryWrapperToolConfig> = {}
+    ): { config: EnabledQueryWrapperToolConfig; kind: string } => ({
+        config: { schema_ref, enabled: true, scopes: ['query:read'], annotations, ...gates },
+        kind,
+    })
+    const wrappers = new Map([
+        ['query-trends', wrapper('AssistantTrendsQuery', 'TrendsQuery')],
+        ['query-trends-actors', wrapper('InsightActorsQuery', 'InsightActorsQuery')],
+        ['query-lifecycle-actors', wrapper('InsightActorsQuery', 'InsightActorsQuery')],
+        [
+            'query-session-recordings-list',
+            wrapper('RecordingsQuery', 'RecordingsQuery', { scopes: ['query:read', 'session_recording:read'] }),
+        ],
+        [
+            'query-marketing-recommendations',
+            wrapper('MarketingQuery', 'MarketingQuery', { feature_flag: 'marketing-recommendations' }),
+        ],
+        ['query-paid', wrapper('PaidQuery', 'PaidQuery', { feature_entitlement: 'paid_analytics' })],
+        ['query-web-overview', wrapper('WebOverviewQuery', 'WebOverviewQuery', { hidden_when_flag_on: 'one-tool' })],
+    ])
 
-    it('builds a combined wrapper from wrappers in other modules', () => {
+    it('builds a combined wrapper in the barrel from wrappers in other modules', () => {
         const code = generateBarrelCode(
             ['query-wrappers', 'web_analytics'],
-            [combined(['query-trends', 'query-web-overview'])],
-            wrapperNames
+            [['query-analytics', combined(['query-trends', 'query-web-overview'])]]
         )
 
         expect(code).toContain(
@@ -2936,9 +2954,54 @@ describe('generateBarrelCode with combined query wrappers', () => {
         )
     })
 
-    it.each([['query-gone'], ['query-analytics']])('fails when it combines %s', (missing) => {
-        expect(() =>
-            generateBarrelCode(['query-wrappers'], [combined(['query-trends', missing])], wrapperNames)
-        ).toThrow(`"${missing}" is not an enabled query wrapper`)
+    it('requires every scope of the wrappers it combines', () => {
+        const resolved = resolveCombinedWrapper(
+            'query-analytics',
+            combined(['query-trends', 'query-session-recordings-list']),
+            wrappers
+        )
+
+        expect(resolved.scopes).toEqual(['query:read', 'session_recording:read'])
+    })
+
+    it.each([
+        ['a missing wrapper', combined(['query-trends', 'query-gone']), '"query-gone" is not an enabled query wrapper'],
+        [
+            'two wrappers of one kind',
+            combined(['query-trends-actors', 'query-lifecycle-actors']),
+            'both run InsightActorsQuery',
+        ],
+        [
+            'a flag-gated wrapper without its flag',
+            combined(['query-trends', 'query-marketing-recommendations']),
+            'needs the same feature_flag',
+        ],
+        [
+            'a flag-gated wrapper with another flag variant',
+            combined(['query-trends', 'query-marketing-recommendations'], {
+                feature_flag: 'marketing-recommendations',
+                feature_flag_variant: 'test',
+            }),
+            'needs the same feature_flag',
+        ],
+        [
+            'an entitled wrapper without its entitlement',
+            combined(['query-trends', 'query-paid']),
+            'needs the same feature_entitlement',
+        ],
+    ])('rejects %s', (_description, config, message) => {
+        expect(() => resolveCombinedWrapper('query-analytics', config, wrappers)).toThrow(message)
+    })
+
+    it.each([
+        [
+            'the same flag gate',
+            combined(['query-trends', 'query-marketing-recommendations'], {
+                feature_flag: 'marketing-recommendations',
+            }),
+        ],
+        ['a wrapper hidden when the comparison flag is on', combined(['query-trends', 'query-web-overview'])],
+    ])('accepts %s', (_description, config) => {
+        expect(() => resolveCombinedWrapper('query-analytics', config, wrappers)).not.toThrow()
     })
 })

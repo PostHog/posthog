@@ -2709,26 +2709,75 @@ function generateQueryWrapperDefinitionsJson(
     return definitions
 }
 
+/** A query wrapper with a `schema_ref`, and the query kind it runs. */
+interface ResolvedQueryWrapper {
+    config: EnabledQueryWrapperToolConfig
+    kind: string
+}
+
+type EnabledWrapperGates = Pick<
+    EnabledQueryWrapperToolConfig,
+    'feature_flag' | 'feature_flag_behavior' | 'feature_flag_variant' | 'feature_entitlement'
+>
+
+function flagGate(config: EnabledWrapperGates): string | undefined {
+    return config.feature_flag
+        ? [config.feature_flag, config.feature_flag_behavior ?? 'enable', config.feature_flag_variant ?? ''].join(':')
+        : undefined
+}
+
+/**
+ * Check a combined query wrapper against the wrappers it combines, and give it the union of their scopes.
+ * A call through the combined tool skips the combined wrappers' own gates, so the combined tool must
+ * carry their scopes, feature flag and entitlement. `hidden_when_flag_on` is exempt: hiding the
+ * combined wrappers behind the combined tool's flag is how a team compares the two layouts.
+ */
+function resolveCombinedWrapper(
+    name: string,
+    config: EnabledCombinedQueryWrapperConfig,
+    wrappers: Map<string, ResolvedQueryWrapper>
+): EnabledCombinedQueryWrapperConfig {
+    const scopes = new Set(config.scopes)
+    const wrapperByKind = new Map<string, string>()
+    for (const combined of config.combines) {
+        const wrapper = wrappers.get(combined)
+        if (!wrapper) {
+            throw new Error(
+                `Combined query wrapper "${name}": "${combined}" is not an enabled query wrapper with a schema_ref`
+            )
+        }
+        const sameKind = wrapperByKind.get(wrapper.kind)
+        if (sameKind) {
+            throw new Error(
+                `Combined query wrapper "${name}": "${sameKind}" and "${combined}" both run ${wrapper.kind}`
+            )
+        }
+        wrapperByKind.set(wrapper.kind, combined)
+        if (flagGate(wrapper.config) && flagGate(wrapper.config) !== flagGate(config)) {
+            throw new Error(
+                `Combined query wrapper "${name}": "${combined}" is gated by feature flag "${wrapper.config.feature_flag}", so the combined tool needs the same feature_flag, feature_flag_behavior and feature_flag_variant`
+            )
+        }
+        if (wrapper.config.feature_entitlement && wrapper.config.feature_entitlement !== config.feature_entitlement) {
+            throw new Error(
+                `Combined query wrapper "${name}": "${combined}" requires entitlement "${wrapper.config.feature_entitlement}", so the combined tool needs the same feature_entitlement`
+            )
+        }
+        for (const scope of wrapper.config.scopes) {
+            scopes.add(scope)
+        }
+    }
+    return { ...config, scopes: [...scopes].sort() }
+}
+
 /**
  * The barrel that merges every generated module into `GENERATED_TOOL_MAP`. A combined query wrapper
  * is built here rather than in its own module, because the wrappers it combines can live in any module.
  */
 function generateBarrelCode(
     modules: string[],
-    combinedWrappers: [string, EnabledCombinedQueryWrapperConfig][],
-    queryWrapperNames: Set<string>
+    combinedWrappers: [string, EnabledCombinedQueryWrapperConfig][]
 ): string {
-    const combinedNames = new Set(combinedWrappers.map(([name]) => name))
-    for (const [name, config] of combinedWrappers) {
-        for (const combined of config.combines) {
-            if (!queryWrapperNames.has(combined) || combinedNames.has(combined)) {
-                throw new Error(
-                    `Combined query wrapper "${name}": "${combined}" is not an enabled query wrapper with a schema_ref`
-                )
-            }
-        }
-    }
-
     const sortedModules = [...modules].sort()
     const imports = sortedModules.map((m) => `import { GENERATED_TOOLS as ${toCamelCase(m)} } from './${m}'`).join('\n')
     const spreads = sortedModules.map((m) => `    ...${toCamelCase(m)},`).join('\n')
@@ -2800,7 +2849,12 @@ function main(): void {
 
     // Accumulate query wrapper definitions separately
     const queryWrapperDefinitions: Record<string, unknown> = {}
-    const allCombinedWrappers: [string, EnabledCombinedQueryWrapperConfig][] = []
+    const queryWrappers = new Map<string, ResolvedQueryWrapper>()
+    const combinedSources: {
+        config: QueryWrappersConfig
+        combinedWrappers: [string, EnabledCombinedQueryWrapperConfig][]
+        yamlDir: string
+    }[] = []
     let querySchema: JsonSchemaRoot | undefined
 
     for (const def of definitionSources) {
@@ -2826,11 +2880,13 @@ function main(): void {
             const config = result.data
             const label = path.relative(REPO_ROOT, def.filePath)
             const { code, enabledWrappers, combinedWrappers } = generateQueryWrapperFile(config, label, querySchema)
-            allCombinedWrappers.push(...combinedWrappers)
-            Object.assign(
-                queryWrapperDefinitions,
-                generateQueryWrapperDefinitionsJson(config, combinedWrappers, path.dirname(def.filePath))
-            )
+            combinedSources.push({ config, combinedWrappers, yamlDir: path.dirname(def.filePath) })
+            for (const [name, wrapperConfig] of enabledWrappers) {
+                queryWrappers.set(name, {
+                    config: wrapperConfig,
+                    kind: extractKindFromSchemaRef(querySchema, wrapperConfig.schema_ref),
+                })
+            }
 
             if (enabledWrappers.length > 0) {
                 generatedModules.push(def.moduleName)
@@ -2870,6 +2926,12 @@ function main(): void {
             getQuerySchemaLazy
         )
 
+        for (const [name, wrapperConfig] of enabledWrappers) {
+            queryWrappers.set(name, {
+                config: wrapperConfig,
+                kind: extractKindFromSchemaRef(getQuerySchemaLazy(), wrapperConfig.schema_ref),
+            })
+        }
         if (enabledTools.length > 0 || enabledWrappers.length > 0) {
             generatedModules.push(def.moduleName)
             allCategories.push({ config, enabledTools, enabledWrappers, yamlDir: path.dirname(def.filePath) })
@@ -2897,19 +2959,22 @@ ${hookModules.map((name, index) => `    '${name}': hooks${index},`).join('\n')}
 `
     fs.writeFileSync(path.join(GENERATED_DIR, 'hooks.ts'), hooksCode)
 
-    // Barrel index
-    const queryWrapperNames = new Set([
-        ...Object.keys(queryWrapperDefinitions),
-        ...allCategories.flatMap((c) => c.enabledWrappers.map(([name]) => name)),
-    ])
-    let barrelCode: string
-    try {
-        barrelCode = generateBarrelCode(generatedModules, allCombinedWrappers, queryWrapperNames)
-    } catch (error) {
-        console.error(error instanceof Error ? error.message : String(error))
-        process.exit(1)
+    const allCombinedWrappers: [string, EnabledCombinedQueryWrapperConfig][] = []
+    for (const { config, combinedWrappers, yamlDir } of combinedSources) {
+        let resolved: [string, EnabledCombinedQueryWrapperConfig][]
+        try {
+            resolved = combinedWrappers.map(([name, combinedConfig]) => [
+                name,
+                resolveCombinedWrapper(name, combinedConfig, queryWrappers),
+            ])
+        } catch (error) {
+            console.error(error instanceof Error ? error.message : String(error))
+            process.exit(1)
+        }
+        allCombinedWrappers.push(...resolved)
+        Object.assign(queryWrapperDefinitions, generateQueryWrapperDefinitionsJson(config, resolved, yamlDir))
     }
-    fs.writeFileSync(path.join(GENERATED_DIR, 'index.ts'), barrelCode)
+    fs.writeFileSync(path.join(GENERATED_DIR, 'index.ts'), generateBarrelCode(generatedModules, allCombinedWrappers))
 
     // Tool definitions JSON (merge OpenAPI-based + query wrapper definitions)
     // Sort keys so output is stable regardless of upstream OpenAPI iteration order.
@@ -2956,6 +3021,7 @@ export {
     findMissingSpecScopes,
     getSpecScopes,
     reportMissingSpecScopes,
+    resolveCombinedWrapper,
     resolveToolAnnotations,
     resolveToolScopes,
 }
