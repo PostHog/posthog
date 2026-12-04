@@ -187,6 +187,7 @@ jobs:
                         - 'products/commands/commands.generated.json'
                         - 'products/commands/COMMANDS.generated.md'
                         - 'hog/release/notices.generated.json'
+                        - 'rust/cohort-seeder/src/clickhouse/flag_evaluations_json_documents.generated.json'
                         # Formatter inputs can change the generated mobile projection.
                         - 'products/mobile/biome.json'
                         - 'products/mobile/pnpm-lock.yaml'
