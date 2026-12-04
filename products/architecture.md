@@ -664,7 +664,7 @@ The main boundary rules:
 - `presentation-uses-facade`: `routes.py` and `presentation/` reach product code only through a facade, their own product's presentation, or an adapter that another product exports. Any new internal module (cache, helpers, etc.) is blocked automatically.
 - `facade-no-drf` and `contracts-no-django`: a facade, its `testing.py` included, imports no DRF, `django.http` or presentation, and importing a contracts module (`contracts.py`, `enums.py`, `types.py`) runs no Django.
 - `model-crossings`, `get-model` and `reverse-accessor`: see [Wiring couplings](#wiring-couplings) and [Cross-product foreign keys](#cross-product-foreign-keys).
-- `no-new-package-cycles` and `foundation-direction`: no new dependency closes a cycle between products, and a foundation product never depends on a feature product.
+- `no-new-package-cycles` and `foundation-direction`: no new dependency closes a cycle between products, and a foundation product never depends on a feature product. See [Shared code as its own product](#shared-code-as-its-own-product) before moving code into a new product to break a cycle.
 
 `hoglint explain <rule>` prints the page of a rule.
 `public-surface` only reports: a new import past another product's export often needs that team's facade work, so CI lists it for the team and does not block it, and the ledger keeps no line for it.
@@ -698,6 +698,20 @@ Django auto-generates a reverse accessor (`project.visualreview_set`), a reverse
 Hoglint's `reverse-accessor` rule enforces this: `hoglint.ledger` holds every existing cross-boundary reverse accessor, next to the other debt. The set may only shrink. A new relation without `related_name="+"` fails CI until you seal it. After you seal one, run `hoglint ledger shrink` to drop its stale line.
 
 `db_constraint` is a separate concern: it is migration safety (see the hot-table FK rules in [products/README.md](README.md)) and multi-database planning, not Python isolation. Both `db_constraint=False` and a two-phase validated constraint are sanctioned.
+
+### Shared code as its own product
+
+When you move shared code into a new product, say in the PR:
+
+- **What it owns.** One capability or contract, and the team that owns it.
+- **Who uses it.** The products that call it: now, in this PR, or in a named later phase. Imports added only to meet this rule do not count.
+- **Why not smaller.** Why keeping the code with its owner, behind its facade, or behind a [hook](#wiring-couplings) gives a worse boundary.
+
+Removing a cycle is not, by itself, a reason for a new product.
+Moving code into core, `common/` or an unrelated product only to clear a cycle is the same mistake.
+A product that holds only a contract can meet these three points.
+If the later phase is dropped, fold the product back into its main caller.
+Making it a foundation product is a separate policy change.
 
 # 9. Turbo Tasks & Contract-Based Testing
 

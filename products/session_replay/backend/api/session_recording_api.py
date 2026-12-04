@@ -104,6 +104,7 @@ from products.access_control.backend.presentation.access_control import (
 from products.ai_training.backend.facade.api import queue_training_deletion
 from products.session_replay.backend.ai_data.ai_regex_prompts import AI_REGEX_PROMPTS
 from products.session_replay.backend.ai_data.ai_regex_schema import AiRegexSchema
+from products.session_replay.backend.facade.contracts import RecordingDeletedError
 from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
 from products.session_replay.backend.queries.combine_session_ids_for_filtering import combine_session_id_filters
@@ -119,7 +120,7 @@ from products.session_replay.backend.queries.session_replay_events import (
     get_latest_session_event_properties,
 )
 from products.session_replay.backend.queries.sub_queries.events_subquery import ReplayFiltersEventsSubQuery
-from products.session_replay.backend.recordings.errors import BlockFetchError, RecordingDeletedError
+from products.session_replay.backend.recordings.errors import BlockFetchError
 from products.session_replay.backend.recordings.recording_api_client import RecordingApiClient, recording_api_client
 from products.session_replay.backend.recordings.replay_blocks_jwt import (
     ReplayBlocksToken,

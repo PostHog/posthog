@@ -20,8 +20,8 @@ describe("OAUTH_SCOPES guard", () => {
       fingerprint,
     }).toMatchInlineSnapshot(`
       {
-        "fingerprint": 802069150,
-        "scopeCount": 196,
+        "fingerprint": -154750801,
+        "scopeCount": 194,
         "scopeVersion": 8,
       }
     `);

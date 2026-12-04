@@ -26,12 +26,6 @@ Order By (team_id, cohort_id, person_id, version)
 
 TRUNCATE_COHORTPEOPLE_TABLE_SQL = f"TRUNCATE TABLE IF EXISTS cohortpeople {ON_CLUSTER_CLAUSE()}"
 
-GET_COHORT_SIZE_SQL = """
-SELECT count(DISTINCT person_id)
-FROM cohortpeople
-WHERE team_id = %(team_id)s AND cohort_id = %(cohort_id)s AND version = %(version)s
-"""
-
 # Continually ensure that all previous version rows are deleted and insert persons that match the criteria
 # optimize_aggregation_in_order = 1 is necessary to avoid oom'ing for our biggest clients
 RECALCULATE_COHORT_BY_ID = """
@@ -40,6 +34,7 @@ SELECT id, %(cohort_id)s as cohort_id, %(team_id)s as team_id, 1 AS sign, %(new_
 FROM (
     {cohort_filter}
 ) as person
+{group_by}
 SETTINGS optimize_aggregation_in_order = 1, join_algorithm = 'auto'
 """
 

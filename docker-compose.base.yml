@@ -59,6 +59,7 @@ services:
             CADDY_TLS_BLOCK: ''
             CADDY_HOST: 'http://localhost:8000'
             CADDY_EXTRA_CONFIG: ''
+            OBJECT_STORAGE_PUBLIC_BUCKET: posthog
             CADDYFILE: |
                 {
                 ${CADDY_TLS_BLOCK:-}
@@ -181,14 +182,58 @@ services:
                         reverse_proxy plugins:6738
                     }
 
+                    # Browsers use this route only through the presigned URLs Django hands out:
+                    # GET, HEAD and PUT on one object outside session_recordings, and a POST policy
+                    # upload to the bucket root. OBJECT_STORAGE_PUBLIC_BUCKET names the one bucket
+                    # browsers reach. Hobby keeps recordings in `posthog` and sets it to another
+                    # bucket, so `posthog` gets the 403 below. Everything else is refused, so a leaked key cannot
+                    # list, delete, copy, rename or reconfigure anything through this route.
+                    # SeaweedFS picks the S3 operation from the query string and from headers, so
+                    # object requests may only carry the presign parameters. A path with a dot
+                    # segment, a double slash, a backslash, or an encoded dot or slash is refused
+                    # before Caddy cleans it, so it cannot reach a recording.
+                    @objectstorage-object {
+                        method GET HEAD PUT
+                        path /{$$OBJECT_STORAGE_PUBLIC_BUCKET}/*
+                        not path /{$$OBJECT_STORAGE_PUBLIC_BUCKET}/ /{$$OBJECT_STORAGE_PUBLIC_BUCKET}/session_recordings*
+                        not header Authorization *
+                        not header X-Amz-Copy-Source *
+                        not header X-Amz-Rename-Source *
+                        expression <<CEL
+                            {query}.matches('^((?i:x-amz-[a-z0-9-]+|response-[a-z-]+|x-id)=[^&;]*(&|$$))*$$')
+                            && {query}.matches('(^|&)X-Amz-Algorithm=AWS4-HMAC-SHA256(&|$$)')
+                            && {query}.matches('(^|&)X-Amz-Credential=[^&]+')
+                            && {query}.matches('(^|&)X-Amz-Signature=[0-9a-f]{64}(&|$$)')
+                            && !{http.request.uri}.matches('^[^?]*((?i:%2e|%2f|%5c)|//|/[.][.]?(/|[?]|$$))')
+                            && !{http.request.uri.path}.contains('\\')
+                            CEL
+                    }
+                    @objectstorage-post-policy {
+                        method POST
+                        path /{$$OBJECT_STORAGE_PUBLIC_BUCKET} /{$$OBJECT_STORAGE_PUBLIC_BUCKET}/
+                        expression `{query} == ''`
+                        not header Authorization *
+                        header Content-Type multipart/form-data*
+                    }
                     @objectstorage {
                         path /posthog
                         path /posthog/
                         path /posthog/*
+                        path /{$$OBJECT_STORAGE_PUBLIC_BUCKET}
+                        path /{$$OBJECT_STORAGE_PUBLIC_BUCKET}/
+                        path /{$$OBJECT_STORAGE_PUBLIC_BUCKET}/*
+                    }
+
+                    handle @objectstorage-object {
+                        reverse_proxy objectstorage:19000
+                    }
+
+                    handle @objectstorage-post-policy {
+                        reverse_proxy objectstorage:19000
                     }
 
                     handle @objectstorage {
-                        reverse_proxy objectstorage:19000
+                        respond 403
                     }
 
                     handle {
@@ -315,8 +360,15 @@ services:
         # rejected — everything in this repo uses object_storage_root_user against :19000.
         # Pin >= 4.05: that's the first release that persists Content-Encoding metadata
         # (4.03/4.04 silently drop it, breaking gzipped objects that rely on the header
-        # round-tripping). 4.29 is the newest release that's been out at least two weeks.
-        image: chrislusf/seaweedfs:4.29
+        # round-tripping). Pin >= 4.49: earlier releases accept identity changes over the S3
+        # gRPC port from any client on the network.
+        # The master, volume server and filer bind to loopback, because their HTTP and gRPC
+        # ports have no authentication: the filer's IAM gRPC service lets any client that
+        # reaches it register an Admin identity. Only the S3 gateway listens on the network.
+        # The Iceberg and Lance catalogs are off, because nothing in PostHog uses them.
+        # SeaweedFS creates a missing bucket when an Admin key writes to it, which S3 never
+        # does, so that is off too.
+        image: chrislusf/seaweedfs:4.54
         restart: on-failure
         entrypoint:
             - /bin/sh
@@ -367,6 +419,12 @@ services:
                 '-dir=/data',
                 '-volume.max=1000',
                 '-master.volumePreallocate=false',
+                '-ip=127.0.0.1',
+                '-ip.bind=127.0.0.1',
+                '-s3.ip.bind=0.0.0.0',
+                '-s3.port.iceberg=0',
+                '-s3.port.lance=0',
+                '-s3.autoCreateBucket=false',
             ]
         # SeaweedFS creates buckets after startup via the background loop above, so without
         # this sentinel bin/wait-for-docker would treat the container as ready the instant
@@ -1097,8 +1155,8 @@ services:
 
     seaweedfs:
         # Default open-access mode; see the `objectstorage` service above for rationale
-        # (including the >= 4.05 Content-Encoding pin).
-        image: chrislusf/seaweedfs:4.29
+        # (including the >= 4.05 Content-Encoding and >= 4.49 gRPC pins).
+        image: chrislusf/seaweedfs:4.54
         entrypoint:
             - /bin/sh
             - -c
@@ -1124,7 +1182,20 @@ services:
         # volume slots, which sustained recording ingestion exhausts long before the disk
         # is full — writes then fail ("no writable volumes") and the sessionreplay blob
         # flusher crash-loops on flush timeouts.
-        command: ['server', '-s3', '-s3.port=8333', '-dir=/data', '-volume.max=1000']
+        command:
+            [
+                'server',
+                '-s3',
+                '-s3.port=8333',
+                '-dir=/data',
+                '-volume.max=1000',
+                '-ip=127.0.0.1',
+                '-ip.bind=127.0.0.1',
+                '-s3.ip.bind=0.0.0.0',
+                '-s3.port.iceberg=0',
+                '-s3.port.lance=0',
+                '-s3.autoCreateBucket=false',
+            ]
 
     duckgres:
         # DuckLake 0.4 + DuckDB 1.5.1, multi-arch (posthog/duckgres@5cfca88)
