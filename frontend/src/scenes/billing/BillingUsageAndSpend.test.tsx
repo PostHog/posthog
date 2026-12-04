@@ -7,6 +7,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Provider } from 'kea'
 import { expectLogic } from 'kea-test-utils'
+import { ToastContainer } from 'react-toastify'
 
 import { ensureJsdom } from '@posthog/quill-charts/testing'
 
@@ -17,10 +18,8 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import type { AppContext } from '~/types'
 
-import { billingSpendLogic } from './billingSpendLogic'
 import { BillingSpendView } from './BillingSpendView'
 import { BillingUsage } from './BillingUsage'
-import { billingUsageLogic } from './billingUsageLogic'
 
 type Kind = 'usage' | 'spend'
 type Answer = [number, unknown]
@@ -114,12 +113,16 @@ describe('Billing usage and spend pages', () => {
         render(
             <Provider>
                 <Page />
+                <ToastContainer />
             </Provider>
         )
     }
 
-    const pageLogic = (kind: Kind): { actions: { setFilters: (filters: Record<string, unknown>) => void } } =>
-        kind === 'usage' ? billingUsageLogic({ syncWithUrl: true }) : billingSpendLogic({ syncWithUrl: true })
+    const pickProjects = async (kind: Kind, option: string): Promise<void> => {
+        await userEvent.click(screen.getByTestId(`billing-${kind}-projects`))
+        await userEvent.click(await screen.findByText(option))
+        await userEvent.keyboard('{Escape}')
+    }
 
     const exportMenuItems = async (): Promise<string[]> => {
         await userEvent.click(screen.getByText('Export CSV'))
@@ -195,12 +198,12 @@ describe('Billing usage and spend pages', () => {
             await screen.findByText('Recordings')
             await waitFor(() => expect(screen.queryByPlaceholderText('Loading projects…')).toBeNull())
 
-            pageLogic(kind).actions.setFilters({ team_ids: [MOCK_DEFAULT_TEAM.id] })
+            await pickProjects(kind, MOCK_DEFAULT_TEAM.name)
             await waitFor(() => expect(reads.at(-1)?.get('team_ids')).toBe(`[${TEAM_ID}]`))
             expect(await exportMenuItems()).toEqual(['Selected projects in this period (1)'])
 
             const before = reads.length
-            pageLogic(kind).actions.setFilters({ team_ids: [MOCK_DEFAULT_TEAM.id, DELETED_TEAM_ID] })
+            await pickProjects(kind, 'Select all')
             // Every project is the whole organization, which is a read with no filter at all.
             await waitFor(() => expect(reads.length).toBeGreaterThan(before))
             expect(reads.at(-1)?.get('team_ids')).toBeNull()
@@ -262,11 +265,15 @@ describe('Billing usage and spend pages', () => {
             answer: timeseries([]),
             shows: "We couldn't find any spend data for your current query.",
         },
-    ])('the $kind page says what to do for $shows, with no table', async ({ kind, answer, shows }) => {
-        useMocks(mocks(kind, () => answer))
-        await renderPage(kind)
+    ])(
+        'the $kind page says what to do for $shows, with no table and no error toast',
+        async ({ kind, answer, shows }) => {
+            useMocks(mocks(kind, () => answer))
+            await renderPage(kind)
 
-        expect(await screen.findByText(shows)).toBeInTheDocument()
-        expect(screen.queryByRole('table')).toBeNull()
-    })
+            expect(await screen.findByText(shows)).toBeInTheDocument()
+            expect(screen.queryByRole('table')).toBeNull()
+            expect(screen.queryByTestId('error-toast')).toBeNull()
+        }
+    )
 })

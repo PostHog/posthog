@@ -23,6 +23,10 @@ describe('confirmOrganizationLogic', () => {
         logic.mount()
     })
 
+    afterEach(() => {
+        jest.restoreAllMocks()
+    })
+
     describe('query params', () => {
         it.each([
             ['Spike', 'Spikes Inc'],
@@ -187,7 +191,6 @@ describe('confirmOrganizationLogic', () => {
                 'Inactive social login session. Go to /login and log in before continuing.'
             )
             expect(logic.values.confirmOrganizationErrors).toEqual({})
-            jest.restoreAllMocks()
         })
 
         it('puts an API error on the field it names, and lets the next attempt through', async () => {
