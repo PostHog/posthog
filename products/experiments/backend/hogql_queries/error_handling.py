@@ -17,9 +17,11 @@ from posthog.hogql.errors import ExposedHogQLError, InternalHogQLError
 from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
 from posthog.errors import (
     CHQueryErrorNotAnAggregate,
+    CHQueryErrorTooManyBytes,
     ExposedCHQueryError,
     QueryErrorCategory,
     look_up_clickhouse_error_code_meta,
+    wrap_clickhouse_query_error,
 )
 from posthog.event_usage import groups
 from posthog.exceptions import (
@@ -42,6 +44,8 @@ ERROR_TYPE_TO_CODE: dict[type, str] = {
 }
 
 _MAX_ERROR_EVENT_MESSAGE_LENGTH = 500
+
+_TOO_MANY_BYTES_CODE = 307
 
 logger = structlog.get_logger(__name__)
 
@@ -88,6 +92,15 @@ def get_user_friendly_message(error: Exception) -> str | None:
             return message
 
     return None
+
+
+def byte_limit_error() -> CHQueryErrorTooManyBytes:
+    """The error that a ClickHouse read raises at its `max_bytes_to_read` limit, for a caller that stops the read
+    before it runs. It goes through the same mapping as the error of a read, so it gets the same class and message,
+    and `classify_experiment_query_error` returns `byte_limit` for it."""
+    error = wrap_clickhouse_query_error(ServerException("Limit for bytes to read exceeded", code=_TOO_MANY_BYTES_CODE))
+    assert isinstance(error, CHQueryErrorTooManyBytes)
+    return error
 
 
 def classify_experiment_query_error(error: Exception) -> str:

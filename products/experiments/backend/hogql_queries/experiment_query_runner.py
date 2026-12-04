@@ -2,7 +2,7 @@ import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
-from typing import Optional
+from typing import NoReturn, Optional
 
 import structlog
 import posthoganalytics
@@ -35,6 +35,7 @@ from posthog.hogql.errors import ExposedHogQLError, InternalHogQLError, QueryErr
 from posthog.hogql.query import HogQLQueryExecutor, execute_hogql_query
 
 from posthog.clickhouse.query_tagging import Product, tag_queries, tags_context
+from posthog.errors import CHQueryErrorTooManyBytes
 from posthog.exceptions import ClickHouseAtCapacity
 from posthog.exceptions_capture import capture_exception
 from posthog.hogql_queries.query_runner import QueryRunner
@@ -53,7 +54,7 @@ from products.experiments.backend.hogql_queries.base_query_utils import (
     rule_for_query,
 )
 from products.experiments.backend.hogql_queries.cuped_config import get_cuped_config
-from products.experiments.backend.hogql_queries.error_handling import experiment_error_handler
+from products.experiments.backend.hogql_queries.error_handling import byte_limit_error, experiment_error_handler
 from products.experiments.backend.hogql_queries.experiment_actors_query import build_experiment_actors_query
 from products.experiments.backend.hogql_queries.experiment_query_builder import (
     ExperimentQueryBuilder,
@@ -350,6 +351,20 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             feature_flag_rule_id=self.feature_flag_rule_id,
         )
 
+    def _fail_on_byte_capped_build(self, precomputation_path: str) -> NoReturn:
+        """Raise the byte-limit error of the direct scan without the scan. The scan reads the events that a build
+        reads, over the whole window that holds the window of the build, and both run under the same
+        `max_bytes_to_read` limit. So after a build reached the limit, the scan reaches it too, but only after a much
+        longer read."""
+        # metric_errors and the metric calculation health check read where the failed query read the exposures.
+        self.exposures_path = ExposuresPath.PRECOMPUTED if self._is_precomputed else ExposuresPath.DIRECT_SCAN
+        logger.warning(
+            "experiment_precompute_bytes_exceeded",
+            experiment_id=self.experiment.id,
+            precomputation_path=precomputation_path,
+        )
+        raise byte_limit_error()
+
     def _get_experiment_query(self) -> ast.SelectQuery:
         builder = self._query_builder()
 
@@ -365,6 +380,8 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
                 if result.ready:
                     exposure_job_ids = [str(job_id) for job_id in result.job_ids]
                     self._is_precomputed = builder.reads_precomputed_exposures(exposure_job_ids)
+                elif result.bytes_exceeded:
+                    self._fail_on_byte_capped_build("exposure")
                 elif result.capacity_rejected:
                     # ClickHouse refused the build because the pool is full. The direct scan
                     # below would hold a slot for minutes and starve the next builds too, so
@@ -372,7 +389,7 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
                     raise ClickHouseAtCapacity()
                 else:
                     logger.warning("exposure_lazy_computation_not_ready", experiment_id=self.experiment.id)
-            except ClickHouseAtCapacity:
+            except (ClickHouseAtCapacity, CHQueryErrorTooManyBytes):
                 raise
             except Exception as e:
                 # Swallowed: the direct-scan fallback below still returns results, which would
@@ -400,6 +417,10 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
                                 numerator_job_ids = [str(job_id) for job_id in ratio_result.numerator.job_ids]
                                 denominator_job_ids = [str(job_id) for job_id in ratio_result.denominator.job_ids]
                                 self._metric_events_precomputed = True
+                            elif ratio_result.bytes_exceeded:
+                                # Checked before the capacity error of the other side, because a retry builds the
+                                # byte-capped side again and it reaches the same limit.
+                                self._fail_on_byte_capped_build("metric_events")
                             elif ratio_result.capacity_rejected:
                                 raise ClickHouseAtCapacity()
                         else:
@@ -407,11 +428,13 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
                             if metric_result.ready:
                                 metric_events_job_ids = [str(job_id) for job_id in metric_result.job_ids]
                                 self._metric_events_precomputed = True
+                            elif metric_result.bytes_exceeded:
+                                self._fail_on_byte_capped_build("metric_events")
                             elif metric_result.capacity_rejected:
                                 raise ClickHouseAtCapacity()
                     if not self._metric_events_precomputed:
                         logger.warning("metric_events_lazy_computation_not_ready", experiment_id=self.experiment.id)
-                except ClickHouseAtCapacity:
+                except (ClickHouseAtCapacity, CHQueryErrorTooManyBytes):
                     raise
                 except Exception as e:
                     capture_exception(
