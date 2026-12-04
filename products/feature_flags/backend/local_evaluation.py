@@ -1016,7 +1016,16 @@ def team_timezone_saved(sender: type[Team], instance: Team, created: bool, **kwa
     from products.feature_flags.backend.tasks import update_team_flags_cache
 
     team_id = instance.id
-    transaction.on_commit(lambda: update_team_flags_cache.delay(team_id), robust=True)
+
+    # Catch here rather than pass robust=True: this runs on every full Team save, and many tests replace
+    # on_commit with a stub that takes only the callback.
+    def enqueue_rebuild() -> None:
+        try:
+            update_team_flags_cache.delay(team_id)
+        except Exception:
+            logger.exception("Failed to enqueue definitions rebuild after a team save", team_id=team_id)
+
+    transaction.on_commit(enqueue_rebuild)
 
 
 def experiment_changed(sender: Any, change: ExperimentChanged, **kwargs: Any) -> None:
