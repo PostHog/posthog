@@ -285,9 +285,8 @@ export const isLockTimeout = (error: unknown): boolean =>
 export const QUEUE_FULL = 'CYCLOTRON_QUEUE_FULL'
 const CONNECT_REFUSED = 'ECONNREFUSED'
 const SERVER_STARTING_UP = '57P03'
+const ROWS_ALREADY_EXIST = '23505'
 const SQLSTATE = /^[0-9A-Z]{5}$/
-// Class 08 and a terminated or crashed backend can arrive after Postgres committed.
-const MAY_FOLLOW_COMMIT = /^(08|57P01|57P02)/
 
 class CyclotronQueueFullError extends Error {
     readonly code = QUEUE_FULL
@@ -307,7 +306,7 @@ export const isDefiniteRefusal = (error: unknown): boolean => {
     if (code === QUEUE_FULL || code === CONNECT_REFUSED || code === SERVER_STARTING_UP) {
         return true
     }
-    return 'severity' in error && SQLSTATE.test(code) && !MAY_FOLLOW_COMMIT.test(code)
+    return 'severity' in error && error.severity === 'ERROR' && SQLSTATE.test(code) && code !== ROWS_ALREADY_EXIST
 }
 
 // The operation keeps running past the deadline, so its late result goes to `onLate`.

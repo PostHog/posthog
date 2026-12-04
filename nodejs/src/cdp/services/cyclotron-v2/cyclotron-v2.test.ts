@@ -828,8 +828,8 @@ describe('Cyclotron V2', () => {
                 return url.toString()
             }
 
-            const answeredByPostgres = (code: string): DatabaseError =>
-                Object.assign(new DatabaseError('answered by Postgres', 0, 'error'), { code, severity: 'FATAL' })
+            const answeredByPostgres = (code: string, severity = 'ERROR'): DatabaseError =>
+                Object.assign(new DatabaseError('answered by Postgres', 0, 'error'), { code, severity })
 
             it.each([
                 { name: 'a full queue', error: () => enqueueError(createManager({ depthLimit: 0 })), definite: true },
@@ -838,11 +838,21 @@ describe('Cyclotron V2', () => {
                     error: async () => enqueueError(createManager({ pool: { dbUrl: await closedPortUrl() } })),
                     definite: true,
                 },
-                { name: 'a server still starting up', error: () => answeredByPostgres('57P03'), definite: true },
+                {
+                    name: 'a server still starting up',
+                    error: () => answeredByPostgres('57P03', 'FATAL'),
+                    definite: true,
+                },
                 { name: 'an undefined table', error: () => answeredByPostgres('42P01'), definite: true },
                 { name: 'a statement timeout', error: () => answeredByPostgres('57014'), definite: true },
-                { name: 'a terminated backend', error: () => answeredByPostgres('57P01'), definite: false },
-                { name: 'a connection failure', error: () => answeredByPostgres('08006'), definite: false },
+                { name: 'a terminated backend', error: () => answeredByPostgres('57P01', 'FATAL'), definite: false },
+                { name: 'a connection failure', error: () => answeredByPostgres('08006', 'FATAL'), definite: false },
+                {
+                    name: 'an error after the commit',
+                    error: () => answeredByPostgres('XX000', 'PANIC'),
+                    definite: false,
+                },
+                { name: 'rows that already exist', error: () => answeredByPostgres('23505'), definite: false },
                 {
                     name: 'a lost connection',
                     error: () => new Error('Connection terminated unexpectedly'),
