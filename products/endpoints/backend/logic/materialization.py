@@ -112,7 +112,7 @@ def prepare_executable_query(saved_query: DataWarehouseSavedQuery) -> None:
         )
 
     try:
-        saved_query.query = build_endpoint_hogql(
+        query = build_endpoint_hogql(
             version.query,
             saved_query.team,
             bucket_overrides=version.bucket_overrides,
@@ -144,7 +144,13 @@ def prepare_executable_query(saved_query: DataWarehouseSavedQuery) -> None:
             f"Materialization was turned off for this endpoint version: {reason}. "
             "The endpoint now runs its query directly."
         ) from e
-    saved_query.save(update_fields=["query", "updated_at"])
+    update_fields = ["query", "updated_at"]
+    if saved_query.query != query:
+        # Saved before the build runs, so a failed build still leaves the old copy marked stale.
+        saved_query.query_updated_at = timezone.now()
+        update_fields.append("query_updated_at")
+    saved_query.query = query
+    saved_query.save(update_fields=update_fields)
 
 
 ELIGIBILITY_CHECK_FAILED_REASON = (

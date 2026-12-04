@@ -1022,6 +1022,7 @@ def _reads_tables_the_walk_cannot_name(
 
     from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
     from products.data_tools.backend.facade.models import DataWarehouseJoin  # noqa: PLC0415
+    from products.warehouse_sources.backend.facade.api import all_queryable_table_keys  # noqa: PLC0415
 
     class _TagTableFinder(ExpandingCallFinder):
         def visit_join_expr(self, node: ast.JoinExpr) -> None:
@@ -1038,15 +1039,27 @@ def _reads_tables_the_walk_cannot_name(
         if finder.found:
             return True
 
+    # A synced table answers to its stored name and its dotted name, and a join on either applies to both.
+    aliases: dict[str, set[str]] = defaultdict(set)
+    for names in all_queryable_table_keys(team_id).values():
+        keys = {_name_key(names.row_name), _name_key(names.queryable_key)}
+        for key in keys:
+            aliases[key] |= keys
+
+    def forms(name: str) -> set[str]:
+        key = _name_key(name)
+        return {key} | aliases.get(key, set())
+
     joins: dict[str, set[str]] = defaultdict(set)
     for source, target in (
         DataWarehouseJoin.objects.filter(team_id=team_id)
         .exclude(deleted=True)
         .values_list("source_table_name", "joining_table_name")
     ):
-        joins[_name_key(source)].add(_name_key(target))
+        for key in forms(source):
+            joins[key] |= forms(target)
     gated = {_name_key(name) for name in gated_tables}
-    frontier = {_name_key(name) for name in set(read_names) | gated_tables}
+    frontier = {key for name in set(read_names) | gated_tables for key in forms(name)}
     reached: set[str] = set()
     joined: set[str] = set()
     while frontier:

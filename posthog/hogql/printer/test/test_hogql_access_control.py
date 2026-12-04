@@ -846,6 +846,51 @@ class TestDeniedTableError(BaseTest):
         else:
             assert_read_scopes_readable({"logs"}, self.team, self.user)
 
+    @parameterized.expand(
+        [
+            ("join_on_dotted_name_read_by_stored_name", "stripe.charge", "stripe_charge"),
+            ("join_on_stored_name_read_by_dotted_name", "stripe_charge", "stripe.charge"),
+        ]
+    )
+    def test_join_on_either_name_of_a_synced_table_gates_the_copy(
+        self, _name: str, join_source: str, read_name: str
+    ) -> None:
+        from posthog.hogql.parser import parse_select
+        from posthog.hogql.resolver import resolve_types
+
+        from products.data_tools.backend.facade.models import DataWarehouseJoin
+        from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
+
+        self._restrict_resource("tracing", "none")
+        source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_id="src",
+            connection_id="conn",
+            destination_id="dest",
+            source_type="Stripe",
+        )
+        DataWarehouseTable.objects.create(
+            team=self.team,
+            name="stripe_charge",
+            format=DataWarehouseTable.TableFormat.Parquet,
+            external_data_source=source,
+            url_pattern="https://bucket.example.com/stripe_charge/*",
+            columns={"id": "String"},
+        )
+        DataWarehouseJoin.objects.create(
+            team=self.team,
+            source_table_name=join_source,
+            source_table_key="id",
+            joining_table_name="posthog.trace_spans",
+            joining_table_key="name",
+            field_name="spans",
+        )
+        self._materialized_view("charge_spans", f"SELECT id AS name FROM {read_name}", built_at=datetime.now(UTC))
+        context = self._materialized_views_context()
+
+        with self.assertRaises(TableAccessDeniedError):
+            resolve_types(parse_select("SELECT name FROM charge_spans"), context, dialect="clickhouse")
+
     def test_one_materialized_views_upstream_edit_does_not_gate_another_view(self) -> None:
         from posthog.hogql.database.database import read_posthog_table_scopes
         from posthog.hogql.parser import parse_select
