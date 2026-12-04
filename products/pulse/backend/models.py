@@ -162,7 +162,7 @@ class ResourceLink(PulseModel):
 
     One opportunity has many links. Per-type nullable FKs (not a GenericForeignKey, which is
     rejected repo-wide) point at the cited resource; the cached `resource_type`/`ref`/`label`/`url`
-    columns keep the link meaningful for events (no Django model) and after a FK nulls.
+    columns keep the link meaningful for events and alerts (no FK) and after a FK nulls.
     """
 
     # A hard-deleted brief cascades to its opportunities, which cascade to their links.
@@ -183,9 +183,6 @@ class ResourceLink(PulseModel):
     experiment = models.ForeignKey(
         "experiments.Experiment", on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
     )
-    alert = models.ForeignKey(
-        "alerts.AlertConfiguration", on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
-    )
     subscription = models.ForeignKey(
         "subscriptions.Subscription", on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
     )
@@ -204,8 +201,7 @@ class ResourceLink(PulseModel):
         ResourceType.DASHBOARD: "dashboard",
         ResourceType.ANNOTATION: "annotation",
         ResourceType.EXPERIMENT: "experiment",
-        # Left out, so an alert link keeps only its cached columns: an alert can have no insight row
-        # for the `alert` FK to point at.
+        # Alerts have no FK: an alert link keeps only its cached columns.
         ResourceType.SUBSCRIPTION: "subscription",
     }
 

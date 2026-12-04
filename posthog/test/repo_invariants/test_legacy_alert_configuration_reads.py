@@ -39,7 +39,6 @@ READERS: dict[str, str] = {
     "products/alerts/backend/models/alert.py": "the AlertConfiguration model and its subscription and check rows (G3)",
     "products/logs/backend/models.py": "the LogsAlertConfiguration model and its check and event rows (G3)",
     "products/alerts/backend/models/investigation.py": "investigation rows keep a foreign key to the row (G3)",
-    "products/pulse/backend/models.py": "Pulse links keep a foreign key to the row (G3)",
     "products/alerts/backend/admin.py": "Django admin for the model (G3)",
     "products/alerts/backend/platform_ownership.py": "create hand-over, row locks; moved edits write the copy (E1)",
     "products/logs/backend/platform_ownership.py": "ownership layer: create (E1)",
