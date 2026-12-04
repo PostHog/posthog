@@ -318,6 +318,8 @@ class TestSearch(APIBaseTest):
             ("the ID behind more zeros than Python converts", "experiment", "0" * 5000 + "own", True),
             ("own feature flag", "feature_flag", "own", True),
             ("own cohort", "cohort", "own", True),
+            ("deleted experiment", "experiment", "deleted", False),
+            ("deleted cohort", "cohort", "deleted", False),
         ]
     )
     def test_entity_found_by_exact_id(self, _name: str, entity: str, query: str, expect_match: bool) -> None:
@@ -334,6 +336,11 @@ class TestSearch(APIBaseTest):
         own = create_entity(self.team, "checkout-redesign")
         other = create_entity(Team.objects.create(organization=self.organization), "other")
         q = query.replace("own", str(own)).replace("other_project", str(other))
+        if query == "deleted":
+            endpoint = "experiments" if entity == "experiment" else "cohorts"
+            response = self.client.patch(f"/api/projects/@current/{endpoint}/{own}", {"deleted": True})
+            assert response.status_code == 200, response.json()
+            q = str(own)
 
         response = self.client.get("/api/projects/@current/search", {"q": q, "entities": entity})
 
