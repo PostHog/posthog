@@ -145,47 +145,42 @@ def history_hogql_schema(history_table: deltalake.DeltaTable, batch_schema: HogQ
     return internal_schema
 
 
-def stage_history_projection(
-    signal: ExportSignalMessage,
-    job: ExternalDataJob,
-    schema: ExternalDataSchema,
-    batch: pa.Table,
-    verify_ownership: Callable[[], None] | None,
-    attempt: int,
-) -> None:
-    """Stage this batch's rows, as the source sent them, for the history table. Skips a batch staged already."""
-    history = _projection(schema, job)
-    if is_batch_already_processed(
-        signal.team_id,
-        signal.schema_id,
-        signal.run_uuid,
-        signal.batch_index,
-        delta_table_ref=history.staging,
-        is_first_attempt=attempt <= 1,
-        projection=SCD2_PROJECTION,
-    ):
-        return
-    try:
-        stamped = history.stamp(batch)
-    except IncrementalHistoryUnavailableError as e:
-        raise HistoryProjectionError(str(e)) from e
-    if verify_ownership is not None:
-        verify_ownership()
-    async_to_sync(history.stage)(stamped, signal)
-    mark_batch_as_processed(
-        signal.team_id, signal.schema_id, signal.run_uuid, signal.batch_index, projection=SCD2_PROJECTION
-    )
+class Scd2ProjectionWriter:
+    """Writes the `scd2` projection: stages each batch, and publishes the versions at the run's final batch."""
 
+    def __init__(self, schema: ExternalDataSchema, job: ExternalDataJob) -> None:
+        try:
+            self._history = HistoryProjection(schema, job)
+        except ValueError as e:
+            raise HistoryProjectionError(str(e)) from e
 
-def publish_history_projection(
-    signal: ExportSignalMessage, job: ExternalDataJob, schema: ExternalDataSchema
-) -> PostLoadResult:
-    """Write the run's staged versions into the history table and publish it."""
-    return async_to_sync(_projection(schema, job).finalize_and_publish)(signal)
+    def stage(
+        self,
+        signal: ExportSignalMessage,
+        batch: pa.Table,
+        verify_ownership: Callable[[], None] | None,
+        attempt: int,
+    ) -> None:
+        if is_batch_already_processed(
+            signal.team_id,
+            signal.schema_id,
+            signal.run_uuid,
+            signal.batch_index,
+            delta_table_ref=self._history.staging,
+            is_first_attempt=attempt <= 1,
+            projection=SCD2_PROJECTION,
+        ):
+            return
+        try:
+            stamped = self._history.stamp(batch)
+        except IncrementalHistoryUnavailableError as e:
+            raise HistoryProjectionError(str(e)) from e
+        if verify_ownership is not None:
+            verify_ownership()
+        async_to_sync(self._history.stage)(stamped, signal)
+        mark_batch_as_processed(
+            signal.team_id, signal.schema_id, signal.run_uuid, signal.batch_index, projection=SCD2_PROJECTION
+        )
 
-
-def _projection(schema: ExternalDataSchema, job: ExternalDataJob) -> HistoryProjection:
-    try:
-        return HistoryProjection(schema, job)
-    except ValueError as e:
-        raise HistoryProjectionError(str(e)) from e
+    def publish(self, signal: ExportSignalMessage) -> None:
+        async_to_sync(self._history.finalize_and_publish)(signal)

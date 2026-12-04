@@ -43,14 +43,15 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.metrics import (
     INCOMPLETE_RUN_COMPLETIONS_REFUSED_TOTAL,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.projections import (
+    ProjectionWriter,
+    extra_projections,
+    projection_writers,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.scd2_projection import (
     history_hogql_schema,
-    publish_history_projection,
 )
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
-    SCD2_PROJECTION,
-    ExportSignalMessage,
-)
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ExportSignalMessage
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3 import read_parquet_first_values
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.sync_lock import (
     release_v3_pipeline_lock,
@@ -418,19 +419,10 @@ def finalize_run(
 
     with _record_post_load_phases(run_signal):
         report_phase("post_load")
-        if SCD2_PROJECTION in run_signal.projections:
-            _refuse_incomplete_run(run_signal)
         post_load_result = _table_post_load(
             run_signal, job=job, schema=schema, delta_table_ref=delta_table_ref, internal_schema=internal_schema
         )
-        if SCD2_PROJECTION in run_signal.projections:
-            # Publishing clears the run's staging, which a new owner may be reading after a long table post-load.
-            if verify_ownership is not None:
-                verify_ownership()
-            # After the table's post-load, which moves the schema's sync bookkeeping only once the table is written.
-            # Its result stays out of the triggers, which register and post-process the main table only, as for
-            # the CDC companion.
-            publish_history_projection(run_signal, job, schema)
+        _publish_projections(run_signal, projection_writers(run_signal, job, schema), verify_ownership)
 
         # Post-load can run minutes (compaction, S3 prep) — re-check before
         # completion promotes the cursor and releases the lock under a new owner.
@@ -491,6 +483,24 @@ def _table_post_load(
     )
 
 
+def _publish_projections(
+    run_signal: ExportSignalMessage, writers: list[ProjectionWriter], verify_ownership: Callable[[], None] | None
+) -> None:
+    """Publish what the projections kept, after the table's post-load moved the schema's sync bookkeeping.
+
+    Their results stay out of the triggers, which register and post-process the main table only.
+    """
+    if not writers:
+        return
+    # Versions written past a batch that never loaded would make its rows look older on the re-read.
+    _refuse_incomplete_run(run_signal)
+    for writer in writers:
+        # Publishing clears the run's staging, which a new owner may be reading after a long table post-load.
+        if verify_ownership is not None:
+            verify_ownership()
+        writer.publish(run_signal)
+
+
 def complete_already_written_run(run_signal: ExportSignalMessage, verify_ownership: Callable[[], None] | None) -> None:
     """Complete a run whose final batch is already in the table: post-load, job status, cursor, triggers."""
     if verify_ownership is not None:
@@ -498,13 +508,10 @@ def complete_already_written_run(run_signal: ExportSignalMessage, verify_ownersh
     with _record_post_load_phases(run_signal):
         report_phase("post_load")
         post_load_result = run_post_load_for_already_processed_batch(run_signal)
-        if SCD2_PROJECTION in run_signal.projections:
-            _refuse_incomplete_run(run_signal)
+        if extra_projections(run_signal):
             job = ExternalDataJob.objects.prefetch_related("schema", "schema__source").get(id=run_signal.job_id)
             assert job.schema is not None
-            if verify_ownership is not None:
-                verify_ownership()
-            publish_history_projection(run_signal, job, job.schema)
+            _publish_projections(run_signal, projection_writers(run_signal, job, job.schema), verify_ownership)
         # Post-load can run minutes (compaction, S3 prep) — re-check before
         # completion promotes the cursor and releases the lock under a new owner.
         if verify_ownership is not None:

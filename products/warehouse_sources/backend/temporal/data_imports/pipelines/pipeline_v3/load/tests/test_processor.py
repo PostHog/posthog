@@ -1330,7 +1330,7 @@ class TestHistoryProjection:
     @patch(f"{_RUN_COMPLETION}.ExternalDataJob")
     @patch(f"{_RUN_COMPLETION}.run_post_load_for_already_processed_batch", return_value=_POST_LOAD_RESULT)
     @patch(f"{_RUN_COMPLETION}.run_post_load_operations", new_callable=AsyncMock, return_value=_POST_LOAD_RESULT)
-    @patch(f"{_RUN_COMPLETION}.publish_history_projection")
+    @patch(f"{_RUN_COMPLETION}.projection_writers")
     @patch(f"{_RUN_COMPLETION}.complete_run")
     @patch(f"{_RUN_COMPLETION}.posthoganalytics")
     def test_lease_lost_during_table_post_load_leaves_history_staging_alone(
@@ -1339,12 +1339,14 @@ class TestHistoryProjection:
         complete: Callable[[ExportSignalMessage, Callable[[], None]], None],
         _analytics: MagicMock,
         mock_complete: MagicMock,
-        mock_publish: MagicMock,
+        mock_writers: MagicMock,
         _post_load: AsyncMock,
         _already_written_post_load: MagicMock,
         _job_model: MagicMock,
         _unfinished: MagicMock,
     ) -> None:
+        writer = MagicMock()
+        mock_writers.return_value = [writer]
         checks = {"count": 0}
 
         def verify_ownership() -> None:
@@ -1359,7 +1361,7 @@ class TestHistoryProjection:
             complete(signal, verify_ownership)
 
         # Publishing finalizes and clears staging that the new owner of the schema may be reading.
-        mock_publish.assert_not_called()
+        writer.publish.assert_not_called()
         mock_complete.assert_not_called()
 
 
