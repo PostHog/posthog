@@ -75,38 +75,18 @@ return expires_at
 # Only the holder whose expiry is still on the member may remove it, because a lapsed token may
 # already have been dropped and counted down by a later take. Returns the waiting team that holds
 # the fewest tokens, the one the take script admits next, or nil when nothing was released or no
-# team waits. Ties go to the team whose want lapses first, the one that has waited longest.
+# team waits. Ties go to the team whose want lapses first, the one that has waited longest. A take
+# that raised passes no expiry, so its token is dropped and a late reply does not hold it until its
+# lease ends. Its member is a fresh uuid, so a member that is present is always that take's.
 _RELEASE_SCRIPT = """
 local inflight, counts, wanting = KEYS[1], KEYS[2], KEYS[3]
 local current = redis.call('ZSCORE', inflight, ARGV[1])
-if not current or tonumber(current) ~= tonumber(ARGV[2]) then
+if not current or (ARGV[2] ~= '' and tonumber(current) ~= tonumber(ARGV[2])) then
     return false
 end
 redis.call('ZREM', inflight, ARGV[1])
 if redis.call('HINCRBY', counts, ARGV[3], -1) <= 0 then
     redis.call('HDEL', counts, ARGV[3])
-end
-local clock = redis.call('TIME')
-local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
-local next_team, fewest = false, nil
-for _, team in ipairs(redis.call('ZRANGEBYSCORE', wanting, '(' .. now, '+inf')) do
-    local held = tonumber(redis.call('HGET', counts, team) or '0')
-    if fewest == nil or held < fewest then
-        next_team, fewest = team, held
-    end
-end
-return next_team
-"""
-
-# Drops a token whose take raised, so a reply that arrived after the client timed out does not hold
-# it until its lease ends. A member is a fresh uuid, so one that is present is always that take's.
-_DROP_SCRIPT = """
-local inflight, counts, wanting = KEYS[1], KEYS[2], KEYS[3]
-if redis.call('ZREM', inflight, ARGV[1]) ~= 1 then
-    return false
-end
-if redis.call('HINCRBY', counts, ARGV[2], -1) <= 0 then
-    redis.call('HDEL', counts, ARGV[2])
 end
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
@@ -202,7 +182,7 @@ def release_token(pool: FairSharePool, token: PoolToken) -> None:
 def _drop(pool: FairSharePool, member: str, team_id: int) -> None:
     try:
         next_team = _client().eval(
-            _DROP_SCRIPT, 3, pool.inflight_key, pool.teams_key, pool.wanting_key, member, team_id
+            _RELEASE_SCRIPT, 3, pool.inflight_key, pool.teams_key, pool.wanting_key, member, "", team_id
         )
     except Exception:
         logger.exception("alerts_platform.pool_token_drop_failed", team_id=team_id)
