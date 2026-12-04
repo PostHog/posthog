@@ -92,6 +92,27 @@ if (user.body.total_count == 1) {
         },
         'body': payload
     })
+
+    // Two invocations for the same new person can both find no contact and both create it.
+    // Intercom answers the second create with a 409 that names the existing contact, so update that contact instead.
+    if (res.status == 409) {
+        let conflict := res.body?.errors?.1
+        if (conflict?.code == 'conflict') {
+            let conflictParts := splitByString('id=', conflict.message ?? '')
+            if (length(conflictParts) == 2 and not empty(conflictParts.2)) {
+                res := fetch(f'https://{regions[inputs.oauth['app.region']]}/contacts/{conflictParts.2}', {
+                    'method': 'PUT',
+                    'headers': {
+                        'Content-Type': 'application/json',
+                        'Intercom-Version': '2.11',
+                        'Accept': 'application/json',
+                        'Authorization': f'Bearer {inputs.oauth.access_token}',
+                    },
+                    'body': payload
+                })
+            }
+        }
+    }
 } else {
     throw Error('Found multiple contacts with the same email address. Skipping...')
 }
