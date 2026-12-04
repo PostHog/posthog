@@ -588,6 +588,7 @@ export const FEATURE_FLAGS = {
     TODAY_REPORT_JEV: 'today-report-jev', // owner: @puemos, asks the decision model to label the problem, cause and fix in a Today report, to mark the numbers a source states, and to pick the code excerpt a finding describes
     TODAY_REPORT_OPENS_INBOX: 'today-report-opens-inbox', // owner: #team-self-driving multivariate=control,test, opens a report clicked on the Today home on the inbox report instead of the Today report page; gate on === 'test'
     TODAY_SEASONAL_CHECKLIST: 'today-seasonal-checklist',
+    TODAY_WRAPPED: 'today-wrapped-2026', // owner: #team-surfaces, offers the project's animated year in review on the Today home
     TOOLBAR_PAID_HEATMAPS: 'toolbar-paid-heatmaps', // owner: #team-analytics
     TRACING: 'tracing', // owner: #team-apm (@jonmcwest, @frankh)
     TRACING_AI_EVENTS: 'tracing-ai-events', // owner: #team-apm — shows a trace's LLM analytics events inline in the trace drawer waterfall

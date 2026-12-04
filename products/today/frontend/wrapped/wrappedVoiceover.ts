@@ -1,0 +1,71 @@
+import type { Cue, PlayerState } from '@posthog/canvas-player'
+
+/** How far the recording may drift from the picture before it is moved back into step. */
+const DRIFT_SECONDS = 0.35
+
+/**
+ * Keeps the voice recordings in step with the player. The player does not play audio itself, so this
+ * follows its state: the recording of the line that is up plays from the matching offset, which makes
+ * pausing and seeking work without any special handling.
+ */
+export class WrappedVoiceover {
+    private readonly audio = new Audio()
+    private readonly urls = new Map<string, string>()
+    private current: string | null = null
+    private disposed = false
+    muted = false
+
+    constructor(
+        private readonly cues: Cue[],
+        loadClip: (line: string) => Promise<Blob>
+    ) {
+        for (const cue of cues) {
+            if (cue.audio) {
+                const line = cue.audio
+                // A recording that fails to load leaves that line silent; the bubble still shows its words.
+                void loadClip(line)
+                    .then((clip) => {
+                        if (!this.disposed) {
+                            this.urls.set(line, URL.createObjectURL(clip))
+                        }
+                    })
+                    .catch(() => {})
+            }
+        }
+    }
+
+    get hasVoice(): boolean {
+        return this.cues.some((cue) => cue.audio)
+    }
+
+    sync(state: PlayerState): void {
+        const cue = this.cues.find((candidate) => state.timeMs >= candidate.startMs && state.timeMs < candidate.endMs)
+        const url = cue?.audio ? this.urls.get(cue.audio) : undefined
+        if (!cue || !url || !state.playing || this.muted) {
+            this.audio.pause()
+            return
+        }
+        const offset = (state.timeMs - cue.startMs) / 1000
+        if (this.current !== url) {
+            this.current = url
+            this.audio.src = url
+            this.audio.currentTime = offset
+        } else if (Math.abs(this.audio.currentTime - offset) > DRIFT_SECONDS && !this.audio.ended) {
+            this.audio.currentTime = offset
+        }
+        if (this.audio.paused && !this.audio.ended) {
+            // Browsers refuse playback that no click led to. The picture carries on and the words stay in the bubble.
+            void this.audio.play().catch(() => {})
+        }
+    }
+
+    dispose(): void {
+        this.disposed = true
+        this.audio.pause()
+        this.audio.removeAttribute('src')
+        for (const url of this.urls.values()) {
+            URL.revokeObjectURL(url)
+        }
+        this.urls.clear()
+    }
+}
