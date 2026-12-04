@@ -550,6 +550,7 @@ export function formatPermissionErrorMessage(error: PostHogPermissionError): str
     // A self-hosted PostHog from before the reason sends only this detail.
     if (
         error.reason === 'organization_access_required' ||
+        // nosemgrep: mcp-reads-api-error-fields-not-text
         error.detail.includes('API keys with scoped projects are only supported on project-based endpoints')
     ) {
         return [
