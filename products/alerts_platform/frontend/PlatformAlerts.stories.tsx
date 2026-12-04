@@ -16,6 +16,7 @@ import {
     PlatformAlertConfigurationApi,
     PlatformAlertDestinationApi,
     PlatformAlertEventApi,
+    PlatformAlertFacetsApi,
 } from './generated/api.schemas'
 import { routingUrl } from './routing/platformAlertRoutingFormat'
 
@@ -259,6 +260,13 @@ const ROUTES: AlertRouteApi[] = [
     },
 ]
 
+const FACETS: PlatformAlertFacetsApi = {
+    source_kinds: [
+        { value: 'logs', count: 3 },
+        { value: 'metrics', count: 1 },
+    ],
+}
+
 function drawerGroup(
     index: number,
     service: string,
@@ -374,6 +382,7 @@ const meta: Meta = {
                         ...SOURCE_KIND_CONFIGURATIONS,
                     ],
                 },
+                '/api/projects/:team_id/platform_alerts/facets/': FACETS,
                 [`/api/projects/:team_id/platform_alerts/${CONFIGURATION.id}/`]: CONFIGURATION,
                 [`/api/projects/:team_id/platform_alerts/${DISABLED_CONFIGURATION.id}/`]: DISABLED_CONFIGURATION,
                 [`/api/projects/:team_id/platform_alerts/${GROUPED_CONFIGURATION.id}/`]: GROUPED_CONFIGURATION,

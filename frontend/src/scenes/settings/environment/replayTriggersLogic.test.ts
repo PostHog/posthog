@@ -1,9 +1,10 @@
+import { TRIGGER_GROUPS_MIN_SDK_VERSION } from 'lib/components/IngestionControls/triggers/triggerGroups/triggerGroupSdkVersions'
+
 import {
     hasOutdatedWebSdk,
     legacyConditionsAreInactive,
     legacyUiShouldBeMinimized,
     outdatedWebTrafficShare,
-    TRIGGER_GROUPS_MIN_SDK_VERSION,
     WebRelease,
 } from './replayTriggersLogic'
 

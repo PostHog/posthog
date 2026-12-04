@@ -253,7 +253,7 @@ class TestExpoCredentials:
         "actor_response, expected",
         [
             ({"errors": [{"message": "Token has been revoked."}]}, "(Token has been revoked)"),
-            ({"errors": [{"message": "Unknown token tok_secret_123"}]}, "(Unknown token REDACTED)"),
+            ({"errors": [{"message": "Unknown token tok_secret_123"}]}, "(Unknown token [REDACTED])"),
             ({"data": {"meActor": None}}, "did not return an account"),
         ],
     )

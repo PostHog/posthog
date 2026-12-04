@@ -14,6 +14,7 @@ from django.test import SimpleTestCase, override_settings
 from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
 from rest_framework import status
+from rest_framework.test import APIClient
 
 from posthog.hogql.query import execute_hogql_query
 
@@ -21,10 +22,13 @@ from posthog.clickhouse.client.execute import sync_execute
 from posthog.clickhouse.client.limit import DEFAULT_APP_ORG_CONCURRENT_QUERIES, app_org_concurrency_slot
 from posthog.constants import AvailableFeature
 from posthog.errors import wrap_clickhouse_query_error
-from posthog.models import Element, Organization, OrganizationMembership, Team
+from posthog.kafka_client.client import KafkaProducerForTests
+from posthog.kafka_client.topics import KAFKA_EMAIL_STATUS
+from posthog.models import Element, Organization, OrganizationMembership, ProjectSecretAPIKey, Team
 from posthog.models.instance_setting import override_instance_config
+from posthog.models.integration import Integration
 from posthog.models.personal_api_key import PersonalAPIKey
-from posthog.models.utils import generate_random_token_personal, hash_key_value
+from posthog.models.utils import generate_random_token_personal, generate_random_token_secret, hash_key_value
 from posthog.settings import CLICKHOUSE_PER_TEAM_QUERY_SETTINGS
 from posthog.test.persons import create_person
 from posthog.uuidt import UUIDT
@@ -35,10 +39,16 @@ from products.access_control.backend.facade.testing import (
     set_member_property_access,
 )
 from products.messaging.backend.facade.contracts import EmailStatsInterval
-from products.messaging.backend.models.email_status_sql import EMAIL_STATUS_DATA_TABLE, EMAIL_STATUS_EVENTS_DATA_TABLE
+from products.messaging.backend.models.email_status_sql import (
+    EMAIL_STATUS_DATA_TABLE,
+    EMAIL_STATUS_EVENTS_DATA_TABLE,
+    EMAIL_STATUS_EVENTS_KAFKA_COLUMNS,
+)
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.transactional_email_key import TransactionalEmailKey
 from products.messaging.backend.services.transactional_email_log import MAX_RESULTS_RECIPIENTS, _bucket_starts
+from products.workflows.backend.facade.api import set_default_email_sender_if_unset
+from products.workflows.backend.facade.models import HogFlow
 from products.workflows.backend.facade.team_extension import TeamWorkflowsConfig
 from products.workflows.backend.facade.testing import create_workflow_for_test
 from products.workflows.backend.facade.transactional_emails import create_code_email_workflow
@@ -327,6 +337,70 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
         assert results[0]["template_name"] == "Password reset"
         assert results[0]["sending_domain"] == "mail.example.com"
 
+    @parameterized.expand([("transactional_email_paused", "template"), ("sender_not_verified", "code")])
+    def test_lists_a_send_the_api_refused(self, _flag, reason, route):
+        MessageTemplate.objects.filter(id=self.template.id).update(
+            key="password-reset", content={"email": {"subject": "Reset your password", "html": "<p>Reset</p>"}}
+        )
+        if route == "template":
+            client = self.client
+            url = f"/api/projects/{self.team.id}/messaging_templates/{self.template.id}/send/"
+            body = {"to": "refused@example.com", "identifiers": {"distinct_id": "refused"}}
+        else:
+            HogFlow.objects.filter(team=self.team, id=self.workflow_id).update(status="active")
+            sender = Integration.objects.create(
+                team=self.team, kind="email", integration_id="hello@example.com", config={"verified": True}
+            )
+            set_default_email_sender_if_unset(self.team.id, sender.id)
+            client = self._secret_key_client()
+            url = f"/api/projects/{self.team.id}/messaging/send/email/"
+            body = {
+                "to": "refused@example.com",
+                "distinct_id": "refused",
+                "template_key": "password-reset",
+                "subject": "Reset your password",
+                "html": "<p>Reset</p>",
+                "from": "security@example.org",
+            }
+        produced: list[str] = []
+        with patch.object(
+            KafkaProducerForTests,
+            "produce",
+            lambda _producer, topic, value, **_kwargs: (
+                produced.append(value.decode()) if topic == KAFKA_EMAIL_STATUS else None
+            ),
+        ):
+            refused = client.post(url, body, format="json")
+        assert (refused.status_code, refused.json()["code"]) == (status.HTTP_400_BAD_REQUEST, reason)
+        sync_execute(
+            f"""
+            INSERT INTO {EMAIL_STATUS_EVENTS_DATA_TABLE}
+            SELECT *, now64(6), 0, 0 FROM format(JSONEachRow, %(structure)s, %(rows)s)
+            """,
+            {"structure": EMAIL_STATUS_EVENTS_KAFKA_COLUMNS, "rows": "\n".join(produced)},
+        )
+
+        filtered = self.client.get(self._url(), {"status": "failed", "reason": reason})
+        unfiltered = self.client.get(self._url())
+
+        assert [
+            [(r["recipient"], r["status"], r["reason"], r["template_name"]) for r in response.json()["results"]]
+            for response in (filtered, unfiltered)
+        ] == [[("refused@example.com", "failed", reason, "Password reset")]] * 2
+
+    def _secret_key_client(self) -> APIClient:
+        raw_token = generate_random_token_secret()
+        ProjectSecretAPIKey.objects.create(
+            team=self.team,
+            label="transactional email",
+            secure_value=hash_key_value(raw_token),
+            scopes=["hog_flow:write"],
+            mask_value=f"{raw_token[:4]}...{raw_token[-4:]}",
+        )
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {raw_token}")
+        return client
+
     @parameterized.expand([("restricted", 403), ("granted", 200), ("admin", 200)])
     def test_send_list_follows_property_access(self, _flag, access: PropertyAccess, expected: int) -> None:
         set_member_property_access(team=self.team, membership=self.organization_membership, access=access)
@@ -372,6 +446,17 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
         response = self.client.get(self._url(), {"reason": "provider_error", "limit": "1"})
 
         assert [r["recipient"] for r in response.json()["results"]] == ["bob@example.com"]
+
+    @parameterized.expand(
+        [("transactional_email_paused",), ("sandbox_recipient_not_member",), ("sender_not_verified",)]
+    )
+    def test_finds_a_refused_send_by_its_reason_and_leaves_out_other_failures(self, _flag, reason):
+        self._send(20, "bob@example.com", [("failed", 1, "provider_error")])
+        self._send(10, "refused@example.com", [("failed", 0, reason)])
+
+        response = self.client.get(self._url(), {"status": "failed", "reason": reason})
+
+        assert [(r["recipient"], r["reason"]) for r in response.json()["results"]] == [("refused@example.com", reason)]
 
     @parameterized.expand(
         [("uuidt", False, False), ("keyed", True, False), ("keyed_status_consumer_behind", True, True)]

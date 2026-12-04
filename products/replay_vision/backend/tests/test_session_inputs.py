@@ -17,9 +17,6 @@ from asgiref.sync import sync_to_async
 from temporalio.exceptions import ApplicationError
 
 from posthog.redis import get_async_client
-from posthog.session_recordings.queries.session_replay_events import SessionEventsPage, SessionReplayEvents
-from posthog.session_recordings.recordings.errors import RecordingDeletedError
-from posthog.session_recordings.session_recording_v2_service import RecordingBlock
 
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend.temporal.activities.ensure_session_asset import ensure_session_asset
@@ -46,6 +43,8 @@ from products.replay_vision.backend.temporal.types import (
     SessionMetadata,
 )
 from products.replay_vision.backend.tests.helpers import _make_observation, make_scanner
+from products.session_replay.backend.facade.contracts import RecordingBlock, RecordingDeletedError
+from products.session_replay.backend.queries.session_replay_events import SessionEventsPage, SessionReplayEvents
 
 
 @pytest.mark.django_db(transaction=True)
@@ -519,7 +518,7 @@ class TestFetchSessionNetworkActivity:
             for i in range(700)
         ]
         with (
-            patch.object(mod, "list_blocks_async", AsyncMock(return_value=blocks)),
+            patch.object(mod, "list_recording_blocks", AsyncMock(return_value=blocks)),
             patch.object(mod, "_collect", AsyncMock(return_value=SessionNetworkPayload(captured=True))) as collect,
         ):
             payload = await mod._load_payload(team_id=1, session_id="sess-1")
@@ -660,7 +659,7 @@ class TestFetchSessionNetworkActivity:
         from products.replay_vision.backend.temporal.activities import fetch_session_network as mod
 
         with (
-            patch.object(mod, "list_blocks_async", AsyncMock(side_effect=RecordingDeletedError("deleted"))),
+            patch.object(mod, "list_recording_blocks", AsyncMock(side_effect=RecordingDeletedError("deleted"))),
             patch.object(mod, "_collect", AsyncMock()) as collect,
         ):
             payload = await mod._load_payload(team_id=1, session_id="sess-1")
@@ -678,7 +677,7 @@ class TestFetchSessionNetworkActivity:
             )
         ]
         with (
-            patch.object(mod, "list_blocks_async", AsyncMock(return_value=huge)),
+            patch.object(mod, "list_recording_blocks", AsyncMock(return_value=huge)),
             patch.object(mod, "_collect", AsyncMock()) as collect,
         ):
             payload = await mod._load_payload(team_id=1, session_id="sess-1")

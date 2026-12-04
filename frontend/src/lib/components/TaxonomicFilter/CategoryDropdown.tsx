@@ -59,6 +59,8 @@ export function CategoryDropdown({
             active: groupType === openTab,
             'data-attr': `taxonomic-category-dropdown-item-${groupType}`,
             onClick: () => {
+                // The menu's click-outside-block class stops LemonDropdown from closing it on item click
+                setMenuVisible(false)
                 setActiveTab(groupType)
                 reportTaxonomicFilterCategorySelected(groupType, eventName)
                 onAfterChange?.()

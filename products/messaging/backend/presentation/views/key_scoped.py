@@ -37,11 +37,11 @@ from products.messaging.backend.presentation.views.email_batch import (
 from products.messaging.backend.presentation.views.message_templates import (
     TRANSACTIONAL_EMAIL_SEND_SCOPE,
     MessagingSendViewSet,
-    TransactionalEmailRejected,
     TransactionalEmailSendThrottle,
     code_email,
     code_email_usage_properties,
     require_email_batch_sends,
+    transactional_email_rejected,
 )
 from products.messaging.backend.presentation.views.refusals import ExplainedRefusal
 from products.messaging.backend.presentation.views.topic_preferences import TopicPreferencesViewSet
@@ -127,7 +127,7 @@ class KeyScopedMessagingSendViewSet(MessagingSendViewSet):
                 sent = send_email_batch(self.team, template, recipients, message_data=data["message_data"])
                 usage_properties = {"template_id": str(template.id)}
         except TransactionalEmailError as e:
-            raise TransactionalEmailRejected(e) from None
+            raise transactional_email_rejected(e) from None
         except BatchTooLarge:
             self._report_transactional_email_send(request, {"outcome": "rejected", "error_code": "content_too_large"})
             raise batch_too_large() from None

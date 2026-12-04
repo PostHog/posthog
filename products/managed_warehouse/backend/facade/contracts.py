@@ -24,7 +24,9 @@ from posthog.dataclasses import frozen
 
 __all__ = [
     "ControlPlaneRejectedError",
+    "InvalidLoginNameError",
     "InvalidLoginTeamError",
+    "LoginAlreadyExistsError",
     "LoginKind",
     "LoginMode",
     "LoginNotFoundError",
@@ -731,6 +733,8 @@ class QueryHistoryRow:
     billable_bytes: int
     cpu_seconds: float | None
     query: str
+    # True for a query PostHog ran itself to list tables.
+    internal: bool
     # Marginal price of the row's billable bytes. The monthly free tier is not applied per row.
     estimated_cost_usd: Decimal
 
@@ -789,6 +793,14 @@ class InvalidLoginTeamError(ValueError):
     """The project does not belong to the organization."""
 
 
+class InvalidLoginNameError(ValueError):
+    """The login name is reserved or not allowed."""
+
+
+class LoginAlreadyExistsError(Exception):
+    """The warehouse already has a login with that name."""
+
+
 LoginKind = Literal["root", "project_reader", "project_user", "other"]
 LoginMode = Literal["reader", "user"]
 
@@ -806,6 +818,7 @@ class WarehouseLogin:
     updated_at: str | None
     queries_30d: int | None
     billable_bytes_30d: int | None
+    works_with_trino: bool
 
 
 @frozen

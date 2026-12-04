@@ -32,6 +32,8 @@ const LIST_MATCHING = '"Signups" is still matching people. You can launch when i
 const NO_SENDER = 'Set up an email sender before sending'
 const TEST_SENDER_FOR_WORKFLOW =
     "You don't have a verified email sender yet. You can send a test from the PostHog test sender to verified members of your organization. To email your users, set up your own domain."
+const TEST_SENDER_FOR_BROADCAST =
+    "You don't have a verified email sender yet. You can send yourself a test of this email from the PostHog test sender. To email these people, set up your own domain."
 
 const testSender = {
     integration_id: null,
@@ -181,61 +183,60 @@ describe('message audience warnings', () => {
             environment: { senders: { detail: 'unexpected' }, sandbox: testSender },
             expected: [],
         },
-        {
-            case: 'only the test sender, for a workflow',
-            destination: 'workflow',
-            environment: { senders: [], sandbox: testSender },
-            expected: [TEST_SENDER_FOR_WORKFLOW],
-        },
-        {
-            case: 'only unverified senders next to the test sender, for a workflow',
-            destination: 'workflow',
-            environment: { senders: [unverified], sandbox: testSender },
-            expected: [TEST_SENDER_FOR_WORKFLOW],
-        },
-        {
-            case: "today's warning for a broadcast, which cannot send from the test sender",
-            destination: 'broadcast',
-            environment: { senders: [], sandbox: testSender },
-            expected: [NO_SENDER],
-        },
-        {
-            case: 'the test sender while sending is suspended',
-            destination: 'workflow',
-            environment: { suspended: true, senders: [], sandbox: testSender },
-            expected: [SUSPENDED, NO_SENDER],
-        },
-        {
-            case: 'a verified sender next to the test sender',
-            destination: 'workflow',
-            environment: { senders: [verified], sandbox: testSender },
-            expected: [],
-        },
-        {
-            case: 'a test sender the project cannot adopt',
-            destination: 'workflow',
-            environment: { senders: [], sandbox: noTestSender },
-            expected: [NO_SENDER],
-        },
-        {
-            case: 'a blocked organization that already has a test sender',
-            destination: 'workflow',
-            environment: { senders: [], sandbox: { ...testSender, integration_id: 12, organization_blocked: true } },
-            expected: [NO_SENDER],
-        },
-        {
-            case: 'a test sender status that fails',
-            destination: 'workflow',
-            environment: { senders: [], sandbox: 'fails' },
-            expected: [NO_SENDER],
-        },
-        {
-            case: 'the test sender to a caller that does not offer it',
-            destination: 'workflow',
-            environment: { senders: [], sandbox: testSender },
-            caller: 'other',
-            expected: [NO_SENDER],
-        },
+        ...(['workflow', 'broadcast'] as const).flatMap((destination) => [
+            {
+                case: `only the test sender, for a ${destination}`,
+                destination,
+                environment: { senders: [], sandbox: testSender },
+                expected: [destination === 'workflow' ? TEST_SENDER_FOR_WORKFLOW : TEST_SENDER_FOR_BROADCAST],
+            },
+            {
+                case: `only unverified senders next to the test sender, for a ${destination}`,
+                destination,
+                environment: { senders: [unverified], sandbox: testSender },
+                expected: [destination === 'workflow' ? TEST_SENDER_FOR_WORKFLOW : TEST_SENDER_FOR_BROADCAST],
+            },
+            {
+                case: `the test sender while sending is suspended, for a ${destination}`,
+                destination,
+                environment: { suspended: true, senders: [], sandbox: testSender },
+                expected: [SUSPENDED, NO_SENDER],
+            },
+            {
+                case: `a verified sender next to the test sender, for a ${destination}`,
+                destination,
+                environment: { senders: [verified], sandbox: testSender },
+                expected: [],
+            },
+            {
+                case: `a test sender the project cannot adopt, for a ${destination}`,
+                destination,
+                environment: { senders: [], sandbox: noTestSender },
+                expected: [NO_SENDER],
+            },
+            {
+                case: `a blocked organization that already has a test sender, for a ${destination}`,
+                destination,
+                environment: {
+                    senders: [],
+                    sandbox: { ...testSender, integration_id: 12, organization_blocked: true },
+                },
+                expected: [NO_SENDER],
+            },
+            {
+                case: `a test sender status that fails, for a ${destination}`,
+                destination,
+                environment: { senders: [], sandbox: 'fails' as const },
+                expected: [NO_SENDER],
+            },
+            {
+                case: `the test sender to a caller that does not offer it, for a ${destination}`,
+                destination,
+                environment: { senders: [], sandbox: testSender },
+                caller: 'other' as const,
+                expected: [NO_SENDER],
+            },
+        ]),
     ])('reports $case', async ({ destination, environment = {}, caller = 'dialog', expected }) => {
         useEnvironmentMocks({ [projectId()]: environment })
 
@@ -246,14 +247,16 @@ describe('message audience warnings', () => {
         expect(await warnings).toEqual(expected)
     })
 
-    it.each<{ check: string; environment: Environment }>([
-        { check: 'suspension', environment: { suspended: 'hangs', senders: [], sandbox: testSender } },
-        { check: 'test sender status', environment: { senders: [], sandbox: 'hangs' } },
-    ])('gives up on a $check check that never answers', async ({ environment }) => {
+    it.each<{ check: string; destination: MessageAudienceDestination; environment: Environment }>(
+        (['workflow', 'broadcast'] as const).flatMap((destination) => [
+            { check: 'suspension', destination, environment: { suspended: 'hangs', senders: [], sandbox: testSender } },
+            { check: 'test sender status', destination, environment: { senders: [], sandbox: 'hangs' } },
+        ])
+    )('gives up on a $check check that never answers for a $destination', async ({ destination, environment }) => {
         jest.useFakeTimers()
         useEnvironmentMocks({ [projectId()]: environment })
 
-        const warnings = loadMessageAudienceWarnings(audience, 'workflow', { offerTestSender: true })
+        const warnings = loadMessageAudienceWarnings(audience, destination, { offerTestSender: true })
         await jest.advanceTimersByTimeAsync(5000)
 
         expect(await warnings).toEqual([NO_SENDER])
@@ -376,7 +379,7 @@ describe('message audience warnings', () => {
         {
             destination: 'broadcast',
             label: 'Send a one-time email',
-            warning: NO_SENDER,
+            warning: TEST_SENDER_FOR_BROADCAST,
             path: urls.broadcastNew(),
             opens: { audience: earlyAccess.properties, name: earlyAccess.broadcastName },
         },
