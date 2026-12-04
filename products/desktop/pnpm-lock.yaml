@@ -292,8 +292,8 @@ importers:
         specifier: 1.1.0
         version: 1.1.0(patch_hash=4dfdf785f5ac51a03f5d6032371cebe89036381acd403621f250a896245647c5)
       posthog-node:
-        specifier: ^6.4.1
-        version: 6.4.1(@opentelemetry/api@1.9.1)(rxjs@7.8.2)
+        specifier: ^6.5.2
+        version: 6.5.2(@opentelemetry/api@1.9.1)(rxjs@7.8.2)
       react:
         specifier: 19.2.6
         version: 19.2.6
@@ -4741,14 +4741,14 @@ packages:
   '@posthog/browser-common@0.15.5':
     resolution: {integrity: sha512-Dvh6Tr4mHyGxHr7DYjvrJA1tdMx2Eg2SZplzTzAtslLWuU3+/AjE1xUs6EVCeEO19OPQtG7C7P18p2kSCgILUA==}
 
-  '@posthog/core@1.70.0':
-    resolution: {integrity: sha512-WA3e+gq2+HTGkNAZIFVsk377JBUaUYXRbk/im31OJPzftRaiTCAj8LRNCml/pNBCfbssocwJ5+t+pP6HbqSb8Q==}
-
   '@posthog/core@1.71.1':
     resolution: {integrity: sha512-hkNuX/9jJXuGVcoYgBh5bCkhShY6UTavxtLmmABxwtNW1wV39JBF3TB0BUkNQdyDh3sg2CbqIW5+2DUPqaulsQ==}
 
   '@posthog/core@1.71.3':
     resolution: {integrity: sha512-BF2N2sPqAxy3QeDipYYtP0+y3DLWw43iCXq6XxbFdLQIv/d5z5u09wRMbcR8ni36WX6roRdzKXKOyaLIMmRqvg==}
+
+  '@posthog/core@1.71.4':
+    resolution: {integrity: sha512-3Ix8zoP8aaK3w/ITAc0M2zZiFNXVtQusHy94BRhM/JPR3odV1UORy011vNNASBjvMiX+HJbI7UGIsm2VFRlFtw==}
 
   '@posthog/hedgehog-mode@0.0.63':
     resolution: {integrity: sha512-e323bc717Xk0IA8w2IFv5+q/xki7Z2rcNA0SAEAXp/uXBnYv8kq0s7f6JvTIvTDdoZRHzH5Z18Ao9WYT0ZE4Dg==}
@@ -10837,9 +10837,9 @@ packages:
       react:
         optional: true
 
-  posthog-node@6.4.1:
-    resolution: {integrity: sha512-WPC9BI4nfQJy4dvK8cYBibt8dggXuqUY0Khs1HIQfDfw3V0cJ33ixdOGExJTYcAHEKihu9xZQCZb5Nm+LY88OA==}
-    engines: {node: ^20.20.0 || >=22.22.0}
+  posthog-node@6.5.2:
+    resolution: {integrity: sha512-qznSDMn6zcryPg8Uj7SX0xdp01Q3Hr6xCefVqSEhZWxCM+B5706jkq2orZ1UrgEw6PBZm5GZY8GAqCSJqE3u6w==}
+    engines: {node: '>=22.22.0'}
     peerDependencies:
       '@opentelemetry/api': ^1.2.0
       '@react-email/render': ^2.1.0
@@ -16201,15 +16201,15 @@ snapshots:
     transitivePeerDependencies:
       - preact-render-to-string
 
-  '@posthog/core@1.70.0':
-    dependencies:
-      '@posthog/types': 1.428.1
-
   '@posthog/core@1.71.1':
     dependencies:
       '@posthog/types': 1.428.1
 
   '@posthog/core@1.71.3':
+    dependencies:
+      '@posthog/types': 1.428.1
+
+  '@posthog/core@1.71.4':
     dependencies:
       '@posthog/types': 1.428.1
 
@@ -23310,9 +23310,9 @@ snapshots:
     transitivePeerDependencies:
       - preact-render-to-string
 
-  posthog-node@6.4.1(@opentelemetry/api@1.9.1)(rxjs@7.8.2):
+  posthog-node@6.5.2(@opentelemetry/api@1.9.1)(rxjs@7.8.2):
     dependencies:
-      '@posthog/core': 1.70.0
+      '@posthog/core': 1.71.4
     optionalDependencies:
       '@opentelemetry/api': 1.9.1
       rxjs: 7.8.2
