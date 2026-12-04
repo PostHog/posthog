@@ -41,7 +41,6 @@ const tokenKey = (token: string): string => `${TOKEN_KEY_PREFIX}${token}`
 export interface TeamManagerOptions {
     /** Retry transient team-load failures (e.g. a Postgres pooler blip) instead of letting them propagate. */
     loaderRetry?: LoaderRetryOptions
-    serveStaleAfterMs?: number
 }
 
 /**
@@ -61,7 +60,6 @@ export class TeamManager {
             refreshAgeMs: 2 * 60 * 1000, // 2 minute
             refreshJitterMs: 30 * 1000, // 30 seconds
             loaderRetry: options?.loaderRetry,
-            serveStaleAfterMs: options?.serveStaleAfterMs,
             loader: async (keys: string[]) => {
                 return await this.fetchTeams(keys)
             },
