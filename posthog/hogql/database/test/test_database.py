@@ -1538,7 +1538,18 @@ class TestDatabase(BaseTest, QueryMatchingTest):
             f"SELECT whatever.id AS id FROM s3(%(hogql_val_0_sensitive)s, %(hogql_val_3_sensitive)s, %(hogql_val_4_sensitive)s, %(hogql_val_1)s, %(hogql_val_2)s) AS whatever LIMIT 100 SETTINGS readonly=2, max_execution_time=60, allow_experimental_object_type=1, max_ast_elements=4000000, max_expanded_ast_elements=4000000, max_bytes_before_external_group_by=0, transform_null_in=1, optimize_min_equality_disjunction_chain_length=4294967295, optimize_rewrite_aggregate_function_with_if=0, optimize_min_inequality_conjunction_chain_length=4294967295, allow_experimental_join_condition=1, use_hive_partitioning=0",
         )
 
-    def test_warehouse_tables_load_on_first_read_without_reading_postgres(self):
+    @parameterized.expand(
+        [
+            ("synced table", "stripe.billing.charges", HogQLDataWarehouseTable, ["charges"]),
+            ("uploaded table", "uploaded", HogQLDataWarehouseTable, ["uploaded"]),
+            ("view", "a_view", SavedQuery, ["a_view"]),
+            ("dotted view", "reporting.a_view", SavedQuery, ["reporting.a_view"]),
+            ("materialized view", "a_materialized_view", HogQLDataWarehouseTable, ["a_materialized_view", "uploaded"]),
+        ]
+    )
+    def test_catalog_tables_load_on_first_read_without_reading_postgres(
+        self, _name: str, table_name: str, expected_type: type[Table], expected_definitions: list[str]
+    ):
         credential = DataWarehouseCredential.objects.create(
             team=self.team, access_key="_accesskey", access_secret="_secret"
         )
@@ -1550,7 +1561,7 @@ class TestDatabase(BaseTest, QueryMatchingTest):
             prefix="billing",
         )
         columns = {"id": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True}}
-        synced = DataWarehouseTable.objects.create(
+        DataWarehouseTable.objects.create(
             name="charges",
             team=self.team,
             columns=columns,
@@ -1559,7 +1570,7 @@ class TestDatabase(BaseTest, QueryMatchingTest):
             url_pattern="https://bucket/charges/*.parquet",
             format="Parquet",
         )
-        DataWarehouseTable.objects.create(
+        uploaded = DataWarehouseTable.objects.create(
             name="uploaded",
             team=self.team,
             columns=columns,
@@ -1567,16 +1578,41 @@ class TestDatabase(BaseTest, QueryMatchingTest):
             url_pattern="https://bucket/uploaded/*.parquet",
             format="Parquet",
         )
+        for view_name in ("a_view", "reporting.a_view"):
+            DataWarehouseSavedQuery.objects.create(
+                team=self.team, name=view_name, query={"query": "SELECT 'x' AS id"}, columns=columns
+            )
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="a_materialized_view",
+            query={"query": "SELECT 'x' AS id"},
+            columns=columns,
+            table=uploaded,
+            is_materialized=True,
+            status=DataWarehouseSavedQuery.Status.COMPLETED,
+        )
         database = Database.create_for(team=self.team)
 
-        with self.assertNumQueries(0):
-            synced_table = database.get_table(get_data_warehouse_table_name(source, synced.name))
-            uploaded_table = database.get_table("uploaded")
+        with (
+            patch.object(
+                DataWarehouseTable, "hogql_definition", autospec=True, side_effect=DataWarehouseTable.hogql_definition
+            ) as table_definition,
+            patch.object(
+                DataWarehouseSavedQuery,
+                "hogql_definition",
+                autospec=True,
+                side_effect=DataWarehouseSavedQuery.hogql_definition,
+            ) as view_definition,
+            self.assertNumQueries(0),
+        ):
+            table = database.get_table(table_name)
 
-        for table in (synced_table, uploaded_table):
-            assert isinstance(table, HogQLDataWarehouseTable)
+        built = [call.args[0].name for call in view_definition.call_args_list + table_definition.call_args_list]
+        assert built == expected_definitions
+        assert isinstance(table, expected_type)
+        assert "id" in table.fields
+        if isinstance(table, HogQLDataWarehouseTable):
             assert table.access_key == "_accesskey"
-            assert "id" in table.fields
 
     def _load_revenue_analytics_config(self) -> None:
         # The build reads the revenue analytics config once per Team instance. Load it before counting,

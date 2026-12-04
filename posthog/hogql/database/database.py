@@ -3252,6 +3252,16 @@ class Database(BaseModel):
         # owns that name, so the alias of `x` must not answer for it or carry `x`'s denial onto it.
         stored_names = {saved_query.name for saved_query in sources.saved_queries}
 
+        lazy_table_modifiers: HogQLQueryModifiers | None = None
+
+        def modifiers_for_lazy_tables() -> HogQLQueryModifiers:
+            # Lazy definitions are built later, so they read a copy that later changes to the query's modifiers
+            # can't reach.
+            nonlocal lazy_table_modifiers
+            if lazy_table_modifiers is None:
+                lazy_table_modifiers = modifiers.model_copy(deep=True)
+            return lazy_table_modifiers
+
         with timings.measure("data_warehouse_saved_query", emit_span=True):
             for saved_query in sources.saved_queries:
                 with timings.measure(f"saved_query_{saved_query.name}"):
@@ -3265,11 +3275,17 @@ class Database(BaseModel):
                         and database._is_warehouse_view_denied(saved_query)
                     ):
                         continue
-                    views.add_child(
-                        TableNode.create_nested_for_chain(
-                            saved_query.name.split("."),
-                            table=saved_query.hogql_definition(modifiers),
+                    view_slot = LazyTableSlot(
+                        LazyTableGroup(
+                            loader=functools.partial(
+                                _build_saved_query_hogql_table, saved_query, modifiers_for_lazy_tables()
+                            )
                         ),
+                        0,
+                        (),
+                    )
+                    views.add_child(
+                        TableNode.create_nested_for_chain(saved_query.name.split("."), table=view_slot),
                         table_conflict_mode="ignore",
                     )
 
@@ -3331,7 +3347,6 @@ class Database(BaseModel):
         with timings.measure("data_warehouse_tables", emit_span=True):
             with timings.measure("build_tables", emit_span=True):
                 sync_warnings_now = datetime.now(UTC)
-                lazy_table_modifiers: HogQLQueryModifiers | None = None
                 for table in sources.warehouse_tables:
                     if (
                         not database._is_direct_query()
@@ -3359,17 +3374,13 @@ class Database(BaseModel):
                         )
                         # A direct-connection build stays eager: its definitions read the source's credentials.
                         if not database._is_direct_query() and len(table_keys) <= 1:
-                            if lazy_table_modifiers is None:
-                                # The definitions are built later, so they read a copy that later changes
-                                # to the query's modifiers can't reach.
-                                lazy_table_modifiers = modifiers.model_copy(deep=True)
                             table_key = table_keys[0] if table_keys else None
                             slot = LazyTableSlot(
                                 LazyTableGroup(
                                     loader=functools.partial(
                                         _build_warehouse_hogql_table,
                                         table,
-                                        lazy_table_modifiers,
+                                        modifiers_for_lazy_tables(),
                                         saved_query_ids_by_table.get(table.pk),
                                         table_key,
                                     )
@@ -3857,6 +3868,17 @@ def _build_warehouse_hogql_table(
     # The slot told schema pruning that this table has no joins to prune, so it must not have any.
     if any(isinstance(field, LazyJoin) for field in hogql_table.fields.values()):
         raise ValueError(f"warehouse table `{warehouse_table.name}` has a lazy join, so it can't be built lazily")
+    return [hogql_table]
+
+
+def _build_saved_query_hogql_table(
+    saved_query: DataWarehouseSavedQuery, modifiers: HogQLQueryModifiers
+) -> list[FieldOrTable]:
+    """A view's HogQL table, for its lazy slot: the table the eager build loop makes."""
+    hogql_table = saved_query.hogql_definition(modifiers)
+    # The slot told schema pruning that this table has no joins to prune, so it must not have any.
+    if any(isinstance(field, LazyJoin) for field in hogql_table.fields.values()):
+        raise ValueError(f"view `{saved_query.name}` has a lazy join, so it can't be built lazily")
     return [hogql_table]
 
 
