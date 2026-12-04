@@ -1157,7 +1157,11 @@ class APIScopePermission(ScopeBasePermission):
             insufficient_scope_error = getattr(type(authenticator), "insufficient_scope_error", None)
             if insufficient_scope_error is not None:
                 raise insufficient_scope_error(authenticator, view, required_scopes, missing_scopes)
-            raise InsufficientScope(required_scopes, detail=f"API key missing required scope '{missing_scopes[0]}'")
+            raise InsufficientScope(
+                required_scopes,
+                detail=f"API key missing required scope '{missing_scopes[0]}'",
+                missing_scopes=missing_scopes,
+            )
 
         return True
 
