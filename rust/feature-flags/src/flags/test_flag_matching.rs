@@ -40,7 +40,7 @@ mod tests {
             flag_request::{FlagRequest, KnownAbsentProperties},
         },
         handler::canonical_log::{run_with_canonical_log, FlagsCanonicalLogLine},
-        metrics::consts::FLAG_DATABASE_ERROR_COUNTER,
+        metrics::consts::{FLAG_DATABASE_ERROR_COUNTER, FLAG_DB_PREP_DURATION_MS},
         mock,
         properties::property_models::{OperatorType, PropertyFilter, PropertyType},
         utils::{
@@ -53,7 +53,7 @@ mod tests {
             },
         },
     };
-    use metrics_util::debugging::DebuggingRecorder;
+    use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 
     fn empty_group_type_cache() -> Arc<GroupTypeCacheManager> {
         mock_group_type_cache(HashMap::new())
@@ -2475,6 +2475,10 @@ mod tests {
     async fn test_mixed_targeting_is_not_fails_closed_when_mapping_lookup_fails(
         #[case] known_absent: KnownAbsentProperties,
     ) {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+
         let context = TestContext::new(None).await;
         let team = context.insert_new_team(None).await.unwrap();
         let cohort_cache = Arc::new(CohortCacheManager::new(
@@ -2554,6 +2558,10 @@ mod tests {
             mapping_fetch_calls.load(std::sync::atomic::Ordering::SeqCst),
             1,
             "the request must reuse its first failed mapping lookup rather than query again"
+        );
+        assert_eq!(
+            db_prep_labels(&snapshotter),
+            [["postgres", "evaluation", "error"]]
         );
     }
 
@@ -8484,14 +8492,20 @@ mod tests {
 
     // Paused time makes the elapsed assertion exact: the runtime jumps straight to each timer.
     #[rstest::rstest]
-    #[case::hash_key_read(true, None, "get_hash_key_overrides")]
-    #[case::hash_key_check(true, Some("anon_distinct_id"), "should_write_hash_key_override")]
-    #[case::group_type_lookup(false, None, "fetch_group_type_mapping")]
+    #[case::hash_key_read(true, None, "get_hash_key_overrides", "both")]
+    #[case::hash_key_check(
+        true,
+        Some("anon_distinct_id"),
+        "should_write_hash_key_override",
+        "both"
+    )]
+    #[case::group_type_lookup(false, None, "fetch_group_type_mapping", "evaluation")]
     #[tokio::test(start_paused = true)]
     async fn test_stalled_persons_db_degrades_within_one_deadline(
         #[case] with_continuity_flag: bool,
         #[case] anon_distinct_id: Option<&str>,
         #[case] first_stopped_call: &str,
+        #[case] expected_db_prep_needs: &str,
     ) {
         let recorder = DebuggingRecorder::new();
         let snapshotter = recorder.snapshotter();
@@ -8602,6 +8616,15 @@ mod tests {
             elapsed < deadline * 2,
             "the hash key lookup, the group type lookup, and the properties fetch share one deadline, took {elapsed:?}"
         );
+        // Read before `counter_total`, because a snapshot clears the histogram samples it returns.
+        assert_eq!(
+            db_prep_samples(&snapshotter),
+            [(
+                ["postgres", expected_db_prep_needs, "error"].map(String::from),
+                500.0
+            )],
+            "the duration covers both arms of the join, and each stops at the deadline"
+        );
         // The hash key lookup runs alongside the group type lookup, so both take a connection
         // before the deadline. The properties fetch starts after it and must not take one.
         assert_eq!(
@@ -8630,6 +8653,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn test_db_free_flags_do_not_need_persons() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+
         let stalled_db = Arc::new(StalledPgClient::default());
         let router = PostgresRouter::new(
             stalled_db.clone(),
@@ -8673,6 +8700,51 @@ mod tests {
         assert_eq!(stalled_db.connection_requests.load(Ordering::SeqCst), 0);
         assert!(!log.outcome_marks.needs_persons());
         assert!(!log.outcome_marks.degraded());
+        assert_eq!(db_prep_labels(&snapshotter), Vec::<[String; 3]>::new());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_db_prep_duration_keeps_fractions_of_a_millisecond() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+
+        let unused_db = Arc::new(StalledPgClient::default());
+        let router = PostgresRouter::new(
+            unused_db.clone(),
+            unused_db.clone(),
+            unused_db.clone(),
+            unused_db.clone(),
+        );
+        let mut matcher = FeatureFlagMatcher::new(
+            "sub_millisecond_user".to_string(),
+            None,
+            1,
+            router,
+            Arc::new(CohortCacheManager::new(unused_db.clone(), None, None)),
+            empty_group_type_cache(),
+            None,
+        );
+        let lookup = async {
+            tokio::time::advance(Duration::from_micros(250)).await;
+            HashKeyOverrideLookupResult::Found(HashMap::new())
+        };
+
+        matcher
+            .evaluate_flags_with_overrides(
+                crate::flags::flag_matching::FlagEvaluationOverrides::default(),
+                lookup,
+                Uuid::new_v4(),
+                Vec::new(),
+                HashSet::new(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            db_prep_samples(&snapshotter),
+            [(["postgres", "overrides", "success"].map(String::from), 0.25)]
+        );
     }
 
     const PARALLEL_LOOKUP_EMAIL: &str = "parallel@example.com";
@@ -8732,6 +8804,38 @@ mod tests {
             .flags
             .get(key)
             .map(|flag| (flag.enabled, flag.failed, flag.reason.code.clone()))
+    }
+
+    fn db_prep_samples(snapshotter: &Snapshotter) -> Vec<([String; 3], f64)> {
+        snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .filter(|(key, ..)| key.key().name() == FLAG_DB_PREP_DURATION_MS)
+            .flat_map(|(key, _, _, value)| {
+                let label = |name: &str| {
+                    key.key()
+                        .labels()
+                        .find(|label| label.key() == name)
+                        .map(|label| label.value().to_string())
+                        .unwrap()
+                };
+                let labels = ["source", "needs", "outcome"].map(label);
+                let DebugValue::Histogram(durations) = value else {
+                    panic!("{FLAG_DB_PREP_DURATION_MS} must be a histogram, got {value:?}");
+                };
+                durations
+                    .into_iter()
+                    .map(move |duration| (labels.clone(), duration.into_inner()))
+            })
+            .collect()
+    }
+
+    fn db_prep_labels(snapshotter: &Snapshotter) -> Vec<[String; 3]> {
+        db_prep_samples(snapshotter)
+            .into_iter()
+            .map(|(labels, _)| labels)
+            .collect()
     }
 
     /// Inserts the person, plus the cohort membership or group row that `kind` reads, and
@@ -8866,19 +8970,34 @@ mod tests {
     /// The canonical log fields come from both paths, so a lookup moved onto another task, which
     /// does not inherit the canonical log scope, would drop them.
     #[rstest::rstest]
-    #[case::person_with_stored_override(Some(DbPropertyKind::Person), true, None)]
-    #[case::static_cohort_with_stored_override(Some(DbPropertyKind::StaticCohort), true, None)]
-    #[case::group_with_stored_override(Some(DbPropertyKind::Group), true, None)]
-    #[case::person_with_written_override(Some(DbPropertyKind::Person), true, Some("anon_id"))]
-    #[case::group_with_written_override(Some(DbPropertyKind::Group), true, Some("anon_id"))]
-    #[case::continuity_only(None, true, None)]
-    #[case::property_only(Some(DbPropertyKind::Person), false, None)]
+    #[case::person_with_stored_override(Some(DbPropertyKind::Person), true, None, "both")]
+    #[case::static_cohort_with_stored_override(
+        Some(DbPropertyKind::StaticCohort),
+        true,
+        None,
+        "both"
+    )]
+    #[case::group_with_stored_override(Some(DbPropertyKind::Group), true, None, "both")]
+    #[case::person_with_written_override(
+        Some(DbPropertyKind::Person),
+        true,
+        Some("anon_id"),
+        "both"
+    )]
+    #[case::group_with_written_override(Some(DbPropertyKind::Group), true, Some("anon_id"), "both")]
+    #[case::continuity_only(None, true, None, "overrides")]
+    #[case::property_only(Some(DbPropertyKind::Person), false, None, "evaluation")]
     #[tokio::test]
     async fn test_override_lookup_and_property_fetch_results_combine(
         #[case] property_kind: Option<DbPropertyKind>,
         #[case] with_continuity_flag: bool,
         #[case] anon_distinct_id: Option<&str>,
+        #[case] expected_db_prep_needs: &str,
     ) {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+
         let context = TestContext::new(None).await;
         let team = context.insert_new_team(None).await.unwrap();
         let distinct_id = "parallel_user";
@@ -8975,6 +9094,10 @@ mod tests {
             log.db_property_fetches,
             usize::from(property_flag.is_some())
         );
+        assert_eq!(
+            db_prep_labels(&snapshotter),
+            [["postgres", expected_db_prep_needs, "success"]]
+        );
         if anon_distinct_id.is_some() {
             let stored = context
                 .get_feature_flag_hash_key_overrides(team.id, vec![distinct_id.to_string()])
@@ -9000,6 +9123,10 @@ mod tests {
     async fn test_override_lookup_failure_errors_only_continuity_flags(
         #[case] property_kind: DbPropertyKind,
     ) {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+
         let context = TestContext::new(None).await;
         let team = context.insert_new_team(None).await.unwrap();
         let distinct_id = "parallel_user";
@@ -9057,6 +9184,10 @@ mod tests {
         );
         assert_eq!(outcome("property_flag"), matched);
         assert_eq!(outcome("rollout_flag"), matched);
+        assert_eq!(
+            db_prep_labels(&snapshotter),
+            [["postgres", "both", "error"]]
+        );
     }
 
     /// A failed properties fetch fails every flag that reads DB properties. The override lookup
@@ -9064,12 +9195,17 @@ mod tests {
     /// that needs both reports the properties error, because DB preparation writes its errors
     /// after the override errors.
     #[rstest::rstest]
-    #[case::with_continuity_flags(true)]
-    #[case::without_continuity_flags(false)]
+    #[case::with_continuity_flags(true, "both")]
+    #[case::without_continuity_flags(false, "evaluation")]
     #[tokio::test]
     async fn test_property_fetch_failure_fails_db_property_flags(
         #[case] with_continuity_flags: bool,
+        #[case] expected_db_prep_needs: &str,
     ) {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+
         let context = TestContext::new(None).await;
         let team = context.insert_new_team(None).await.unwrap();
         let distinct_id = "parallel_user";
@@ -9132,6 +9268,10 @@ mod tests {
             with_continuity_flags
                 .then(|| failed_with("timeout:pool_timeout"))
                 .flatten()
+        );
+        assert_eq!(
+            db_prep_labels(&snapshotter),
+            [["postgres", expected_db_prep_needs, "error"]]
         );
     }
 

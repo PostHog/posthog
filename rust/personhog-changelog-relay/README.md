@@ -1,6 +1,6 @@
 # personhog-changelog-relay
 
-Relays the personhog changelog to the ClickHouse person topic. It consumes `personhog.types.v1.Person` records from the changelog on MSK and produces each as the JSON row Node's `generateKafkaPersonUpdateMessage` writes, unkeyed and without headers, to `OUTPUT_TOPIC` (`clickhouse_person`) on the output cluster.
+Relays the personhog changelog to the ClickHouse person topic. It consumes `personhog.types.v1.Person` records from the changelog on MSK and produces each as a JSON row, unkeyed and without headers, to `OUTPUT_TOPIC` (`clickhouse_person`) on the output cluster.
 
 ## Following the changelog
 
