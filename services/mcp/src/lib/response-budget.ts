@@ -253,6 +253,31 @@ function linkedRowsOf(value: Record<string, unknown>): LinkedRows | undefined {
     return Array.isArray(rows) && isRecord(entries) ? { references, rows, entries } : undefined
 }
 
+function projectRowKeepingReference(
+    row: unknown,
+    field: string,
+    reference: string | undefined,
+    budget: number,
+    path: string,
+    cuts: string[],
+    depth: number
+): unknown {
+    if (reference === undefined || !isRecord(row)) {
+        return project(row, budget, path, cuts, depth)
+    }
+    const { [field]: _reference, ...rest } = row
+    const referenceBytes = byteLength(JSON.stringify(field)) + jsonBytes(reference) + 2
+    const projected = project(rest, budget - referenceBytes, path, cuts, depth)
+    if (!isRecord(projected)) {
+        return projected
+    }
+    return Object.fromEntries(
+        Object.keys(row)
+            .filter((key) => key === field || hasKey(projected, key))
+            .map((key) => [key, key === field ? reference : projected[key]])
+    )
+}
+
 function projectLinkedRows(
     { references, rows, entries }: LinkedRows,
     budget: number,
@@ -296,13 +321,23 @@ function projectLinkedRows(
         if (keptRows.length === 0) {
             const rowBudget = budget - spent - linkedCost
             const withEntry = reference !== undefined && rowBudget >= POINTER_ENTRY_BYTES
-            const projected = project(row, withEntry ? rowBudget : budget - spent, `${rowsPath}[0]`, cuts, depth + 1)
+            const cutsBeforeRow = cuts.length
+            const projected = projectRowKeepingReference(
+                row,
+                references.referenceField,
+                reference,
+                withEntry ? rowBudget : budget - spent,
+                `${rowsPath}[0]`,
+                cuts,
+                depth + 1
+            )
             if (projected !== DROPPED) {
                 keptRows.push(projected)
-                if (withEntry && referenceOf(projected) === reference) {
+                if (withEntry) {
                     keepEntry(reference)
                 } else if (reference !== undefined) {
-                    cuts.push(`${entriesPath}.${reference} omitted`)
+                    // Listed before the row's own field cuts, which can outnumber the cuts the notice names.
+                    cuts.splice(cutsBeforeRow, 0, `${entriesPath}.${reference} omitted`)
                 }
             }
         }
@@ -313,7 +348,7 @@ function projectLinkedRows(
     }
     const entryTotal = Object.keys(entries).length
     if (keptEntryCount < entryTotal) {
-        cuts.push(`${entriesPath}: kept the ${keptEntryCount} of ${entryTotal} entries the kept items point to`)
+        cuts.push(`${entriesPath}: kept ${keptEntryCount} of ${entryTotal} entries`)
     }
     return { rows: keptRows, entries: keptEntries }
 }

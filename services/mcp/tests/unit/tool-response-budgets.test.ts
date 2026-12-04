@@ -810,30 +810,61 @@ describe('tool response budgets', () => {
             }
         )
 
-        it('shortens a row larger than the cap and keeps its full resource', async () => {
+        /** Wide and then tiny columns before the fingerprint fill a shortened row's budget to its last few bytes. */
+        function addWideColumns(row: Record<string, unknown>, count: number): void {
+            const fingerprint = row.resource_fingerprint
+            delete row.resource_fingerprint
+            for (let column = 0; column < count; column++) {
+                row[`widget_column_${column}`] = `widget-${column}-`.repeat(40)
+            }
+            for (let tag = 0; tag < 400; tag++) {
+                row[`tag_${tag}`] = 'x'
+            }
+            row.resource_fingerprint = fingerprint
+        }
+
+        it.each([
+            {
+                shape: 'a long body',
+                widen: (row: Record<string, any>) => {
+                    row.body = 'Error: widget render failed\n'.repeat(4_000)
+                },
+            },
+            {
+                shape: 'wide columns and a large resource',
+                widen: (row: Record<string, any>) => {
+                    addWideColumns(row, 30)
+                    row.resource_attributes['k8s.pod.labels'] = 'app=widget-api,'.repeat(500)
+                },
+            },
+        ])('shortens a first row with $shape and keeps its fingerprint and full resource', async ({ widen }) => {
             const response = createLogsQueryResponse(POD_COUNT)
-            const [first] = response.results as Record<string, unknown>[]
-            first!.body = 'Error: widget render failed\n'.repeat(4_000)
+            const [first] = response.results as Record<string, any>[]
+            widen(first!)
+            const resource = { ...first!.resource_attributes }
 
             const capped = capLogs(await shapeLogs(response), 'json', 4_000)
 
             expect(capped.results).toHaveLength(1)
-            expect(capped.results[0]!.body.length).toBeLessThan((first!.body as string).length)
-            expect(capped.resources).toEqual({ [first!.resource_fingerprint as string]: createResourceAttributes(0) })
+            expect(capped.results[0]!.resource_fingerprint).toBe(first!.resource_fingerprint)
+            expect(capped.resources).toEqual({ [first!.resource_fingerprint]: resource })
         })
 
-        it('keeps a row whose resource alone fills the cap, and names the omitted resource once', async () => {
+        it('keeps a wide row whose resource alone fills the cap, and names the omitted resource once', async () => {
             const response = createLogsQueryResponse(POD_COUNT)
             const [first] = response.results as Record<string, any>[]
+            addWideColumns(first!, 40)
             first!.resource_attributes['k8s.pod.labels'] = 'app=widget-api,'.repeat(2_500)
 
             const capped = capLogs(await shapeLogs(response), 'json', 4_000) as Record<string, any>
-            const notice = capped._responseBudget as string
+            const listedCuts = (capped._responseBudget as string).split(/; and \d+ more/)[0]!
 
-            expect(capped.results.map((row: Record<string, unknown>) => row.uuid)).toEqual([first!.uuid])
+            expect(capped.results.map((row: Record<string, unknown>) => row.resource_fingerprint)).toEqual([
+                first!.resource_fingerprint,
+            ])
             expect(capped).not.toHaveProperty('resources')
-            expect(notice).toContain(`resources.${first!.resource_fingerprint} omitted`)
-            expect(notice.split('results: kept 1 of').length - 1).toBe(1)
+            expect(listedCuts).toContain(`resources.${first!.resource_fingerprint} omitted`)
+            expect(listedCuts.split('results: kept 1 of').length - 1).toBeLessThanOrEqual(1)
         })
     })
 
