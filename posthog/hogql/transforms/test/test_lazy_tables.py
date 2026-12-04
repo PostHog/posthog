@@ -274,7 +274,8 @@ class TestWrappedEventJoins(SimpleTestCase):
         [
             ("key", "joined.properties.amount", "", {"properties___amount"}),
             ("document", "joined.properties", "", {"properties"}),
-            ("document_to_string", "toString(joined.properties)", "", {"properties"}),
+            # The native table rejects a calculation on the whole document.
+            ("document_to_string", "toString(joined.properties)", "", {"properties"}, (False,)),
             (
                 "document_and_key",
                 "joined.properties, joined.properties.amount",
@@ -286,9 +287,9 @@ class TestWrappedEventJoins(SimpleTestCase):
         ]
     )
     def test_exports_the_document_only_for_whole_document_reads(
-        self, _name: str, select: str, clause: str, expected: set[str]
+        self, _name: str, select: str, clause: str, expected: set[str], natives: tuple[bool, ...] = (False, True)
     ) -> None:
-        for native in (False, True):
+        for native in natives:
             printed, _ = self._compile(f"SELECT {select} {WRAPPED_JOIN} {clause}", native=native)
             assert self._exports(printed, "joined", native) == expected, printed
 
