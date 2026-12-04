@@ -317,6 +317,109 @@ def copy_team_images(
     return report
 
 
+@dataclass(frozen=False)
+class RevertReport:
+    rows: list[RowOutcome] = field(default_factory=list)
+    # Copy addresses found in the team's emails and pointed back at Unlayer.
+    restored: set[str] = field(default_factory=set)
+    # Copy addresses left alone because staff stopped serving them.
+    taken_down: set[str] = field(default_factory=set)
+
+
+def revert_team_images(team: Team, copies: dict[str, str], *, dry_run: bool) -> RevertReport:
+    """Point the team's stored emails back at Unlayer. `copies` maps each copy's address to the Unlayer address it
+    replaced, as a run's report lists them.
+
+    A run never changes anything on Unlayer, so those addresses still serve the same files. Edits made since the run
+    are kept, and the copies stay in the media library. A copy staff took down stays in the emails, because pointing
+    it back at Unlayer would bring the removed image back."""
+    report = RevertReport(taken_down=check_revertible(team, copies))
+    copies = {copy: source for copy, source in copies.items() if copy not in report.taken_down}
+    if not copies:
+        return report
+    team_ids = [team.pk]
+    # A copy's address ends in its id, so one address can't be the start of another.
+    pattern = re.compile("|".join(re.escape(url) for url in sorted(copies, key=len, reverse=True)))
+
+    def restore_match(match: re.Match[str]) -> str:
+        report.restored.add(match.group(0))
+        return copies[match.group(0)]
+
+    def restore(blob: Any) -> tuple[Any, int]:
+        count = 0
+
+        def walk(value: Any) -> Any:
+            nonlocal count
+            if isinstance(value, str):
+                new_value, replaced = pattern.subn(restore_match, value)
+                count += replaced
+                return new_value
+            if isinstance(value, list):
+                return [walk(item) for item in value]
+            if isinstance(value, dict):
+                return {key: walk(item) for key, item in value.items()}
+            return value
+
+        new_blob = walk(blob)
+        return (new_blob, count) if count else (blob, 0)
+
+    with defer_hog_flow_reloads():
+        for target in TARGETS:
+            row_ids = find_row_ids(target, media_base_url() + "/", team_ids=team_ids)
+            for row_id in row_ids:
+                outcome = RowOutcome(target=target, row_id=str(row_id), status="unchanged")
+                try:
+                    outcome.rewritten = rewrite_row(target, row_id, restore, team_ids=team_ids, dry_run=dry_run)
+                except ObjectDoesNotExist:
+                    outcome.status = "deleted"
+                except Exception as error:
+                    logger.exception("workflows.unlayer_images.revert_failed", target=target, row_id=str(row_id))
+                    outcome.status = "error"
+                    outcome.error = type(error).__name__
+                if outcome.rewritten:
+                    outcome.status = "would_rewrite" if dry_run else "rewritten"
+                report.rows.append(outcome)
+    return report
+
+
+class NotACopy(ValueError):
+    pass
+
+
+def check_revertible(team: Team, copies: dict[str, str]) -> set[str]:
+    """A report is a file anyone could edit, so each entry must name a copy this command made of that Unlayer file.
+    Returns the copies staff have since taken down."""
+    base = media_base_url()
+    taken_down: set[str] = set()
+    for copy, source in copies.items():
+        key = source_key(source)
+        # The source is written back into emails as is, so it must be exactly an Unlayer address, not contain one.
+        keys = [key] if key and source in (key, key.replace("/projects/", "//projects/", 1)) else []
+        media_id = copy.removeprefix(base + "/") if copy.startswith(base + "/") else ""
+        try:
+            UUID(media_id)
+        except ValueError:
+            raise NotACopy(f"{copy} isn't a media library address")
+        media = (
+            UploadedMedia.objects.filter(
+                team_id=team.pk,
+                pk=media_id,
+                created_by__isnull=True,
+                purpose=MEDIA_PURPOSE_EMAIL,
+                file_name=_file_name(keys[0]),
+            )
+            .only("serving_disabled_at")
+            .first()
+            if len(keys) == 1
+            else None
+        )
+        if media is None:
+            raise NotACopy(f"{copy} isn't this command's copy of {source} for team {team.pk}")
+        if media.serving_disabled_at is not None:
+            taken_down.add(copy)
+    return taken_down
+
+
 def _copy(
     team: Team,
     key: str,

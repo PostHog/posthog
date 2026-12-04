@@ -18,8 +18,6 @@ from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.scopes.catalog import APIScopeObject
-from posthog.session_recordings.playlist_filters import convert_filters_to_recordings_query
-from posthog.session_recordings.queries.session_replay_events import SessionReplayEvents
 from posthog.sync import database_sync_to_async
 
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
@@ -80,6 +78,7 @@ from products.replay_vision.backend.search import (
     async_query_vector_for,
     search_observations,
 )
+from products.session_replay.backend.facade import api as session_replay_api
 
 from ee.hogai.tool import MaxTool
 from ee.hogai.utils.untrusted import as_untrusted_data, neutralize_markup
@@ -710,7 +709,7 @@ def _missing_recordings(team: Team, session_ids: list[str]) -> frozenset[str]:
     Fails open: the scan workflow applies the same gate, so a lookup error only loses the early answer.
     """
     try:
-        found = SessionReplayEvents().batch_exists(session_ids, team)
+        found = session_replay_api.batch_session_exists(team, session_ids)
     except Exception:
         logger.warning("replay_vision.scan_tool.recording_lookup_failed", team_id=team.id, exc_info=True)
         return frozenset()
@@ -1445,9 +1444,9 @@ def _scanner_query_for(recordings_filters: MaxRecordingUniversalFilters | None) 
     if recordings_filters is None:
         # Same default as the scanner form: real users only, unless the filter says otherwise.
         return {"kind": "RecordingsQuery", "filter_test_accounts": True}
-    query = convert_filters_to_recordings_query(recordings_filters.model_dump(exclude_none=True)).model_dump(
-        mode="json", exclude_none=True
-    )
+    query = session_replay_api.recordings_query_from_filters(
+        recordings_filters.model_dump(exclude_none=True)
+    ).model_dump(mode="json", exclude_none=True)
     query = {key: value for key, value in query.items() if key not in _SCANNER_QUERY_IGNORED_KEYS}
     query.setdefault("filter_test_accounts", True)
     return query

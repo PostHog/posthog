@@ -511,6 +511,12 @@ class TestFailMaterializationActivity:
         if expect_captured:
             assert isinstance(capture.call_args.args[0], DataModelingJob.DoesNotExist)
 
+        # The node is marked failed even though the job it ran for is gone.
+        await database_sync_to_async(anode.refresh_from_db)()
+        system_props = anode.properties.get("system", {})
+        assert system_props["last_run_status"] == DataModelingJobStatus.FAILED
+        assert system_props["last_run_error"] == "Query failed: timeout"
+
     @pytest.mark.parametrize(
         "status,error",
         [
@@ -1001,6 +1007,64 @@ class TestQualityBlockMaterializationActivity:
         assert system_props["last_run_error"] == (
             "Not published: 1 data quality check failed. The previous version keeps serving until the checks pass."
         )
+
+
+class TestFailedJobThatSavedProgress:
+    @pytest.mark.parametrize("progressed", [True, False])
+    async def test_only_a_failed_job_that_saved_no_progress_counts_toward_suspension(
+        self, activity_environment, ateam, anode, asaved_query, adag, progressed
+    ):
+        from products.data_modeling.backend.facade.api import set_incremental_state
+        from products.data_modeling.backend.temporal.activities.utils import (
+            CONSECUTIVE_FAILURES_TO_SUSPEND,
+            is_node_suspended,
+        )
+
+        through = dt.datetime(2026, 11, 18, tzinfo=dt.UTC)
+        jobs = []
+        with (
+            unittest.mock.patch(
+                "products.data_modeling.backend.temporal.activities.notify_materialization_failure.create_notification"
+            ),
+            unittest.mock.patch(
+                "products.data_modeling.backend.temporal.activities.notify_materialization_failure.send_matview_failure_immediate_email"
+            ),
+        ):
+            for _ in range(CONSECUTIVE_FAILURES_TO_SUSPEND):
+                job = await _make_job(ateam, asaved_query, DataModelingJob.Status.RUNNING)
+                jobs.append(job)
+                await database_sync_to_async(set_incremental_state)(
+                    asaved_query,
+                    watermark=through,
+                    fingerprint="definition",
+                    mode="full_refresh",
+                    progress_job_id=str(job.id) if progressed else None,
+                )
+                await activity_environment.run(
+                    fail_materialization_activity,
+                    FailMaterializationInputs(
+                        team_id=ateam.pk,
+                        node_id=str(anode.id),
+                        dag_id=str(adag.id),
+                        job_id=str(job.id),
+                        error="Timeout exceeded",
+                    ),
+                )
+
+        await database_sync_to_async(anode.refresh_from_db)()
+        assert is_node_suspended(anode, DataModelingJobEngine.CLICKHOUSE) is not progressed
+        await database_sync_to_async(jobs[0].refresh_from_db)()
+        if progressed:
+            assert jobs[0].error == (
+                "Built through 2026-11-18 00:00:00 UTC so far. Progress is saved, and the next run "
+                "continues from there. Last error: Timeout exceeded"
+            )
+        else:
+            assert jobs[0].error == "Timeout exceeded"
+
+        # DataModelingJob.team is SET_NULL, so it survives the ateam fixture's team teardown.
+        for job in jobs:
+            await database_sync_to_async(job.delete)()
 
 
 class TestNodeSuspension:
@@ -1975,6 +2039,53 @@ class TestMaterializeViewActivity:
         with pytest.raises(InvalidNodeTypeException, match="Cannot materialize a TABLE node"):
             await activity_environment.run(materialize_view_activity, inputs)
         await database_sync_to_async(table_node.delete)()
+
+    @pytest.mark.parametrize("shadow", [False, True])
+    async def test_retires_an_endpoint_saved_query_no_version_points_at(
+        self, activity_environment, ateam, anode, asaved_query, ajob, adag, shadow
+    ):
+        asaved_query.origin = DataWarehouseSavedQuery.Origin.ENDPOINT
+        asaved_query.is_materialized = True
+        await database_sync_to_async(asaved_query.save)()
+        ids = {"team_id": ateam.pk, "dag_id": str(adag.id), "node_id": str(anode.id), "job_id": str(ajob.id)}
+        with pytest.raises(ApplicationError) as error:
+            if shadow:
+                await activity_environment.run(
+                    materialize_view_managed_warehouse_activity, ManagedWarehouseShadowInputs(**ids)
+                )
+            else:
+                await activity_environment.run(materialize_view_activity, MaterializeViewInputs(**ids))
+
+        assert error.value.non_retryable
+        await database_sync_to_async(asaved_query.refresh_from_db)()
+        assert asaved_query.deleted
+        assert not asaved_query.is_materialized
+        assert not await database_sync_to_async(Node.objects.filter(id=anode.id).exists)()
+
+    async def test_keeps_an_endpoint_saved_query_with_no_version_that_a_view_reads_by_name(
+        self, activity_environment, ateam, auser, anode, asaved_query, ajob, adag
+    ):
+        asaved_query.origin = DataWarehouseSavedQuery.Origin.ENDPOINT
+        await database_sync_to_async(asaved_query.save)()
+        # Nothing in the DAG links the reader to the orphan, so only the name check can protect it.
+        reader = await database_sync_to_async(DataWarehouseSavedQuery.objects.create)(
+            team=ateam,
+            name="reads_the_orphan",
+            query={"kind": "HogQLQuery", "query": f"SELECT * FROM {asaved_query.name}"},
+            created_by=auser,
+        )
+        inputs = MaterializeViewInputs(
+            team_id=ateam.pk, dag_id=str(adag.id), node_id=str(anode.id), job_id=str(ajob.id)
+        )
+
+        with pytest.raises(ApplicationError) as error:
+            await activity_environment.run(materialize_view_activity, inputs)
+
+        assert error.value.non_retryable
+        await database_sync_to_async(asaved_query.refresh_from_db)()
+        assert not asaved_query.deleted
+        assert await database_sync_to_async(Node.objects.filter(id=anode.id).exists)()
+        await database_sync_to_async(reader.delete)()
 
     async def test_materializes_view_to_delta_table(
         self, activity_environment, ateam, anode, asaved_query, ajob, bucket_name, adag

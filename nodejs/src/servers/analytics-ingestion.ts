@@ -10,12 +10,11 @@ import { ClickhouseGroupRepository } from '~/common/groups/repositories/clickhou
 import { GroupRepository } from '~/common/groups/repositories/group-repository.interface'
 import { PostgresGroupRepository } from '~/common/groups/repositories/postgres-group-repository'
 import { KafkaProducerRegistry } from '~/common/outputs/kafka-producer-registry'
-import { PersonHogConfig, buildGroupRepository, buildPersonRepository, createPersonHogClient } from '~/common/personhog'
+import { PersonHogConfig, buildGroupRepository, createPersonHogClient } from '~/common/personhog'
 import { PersonHogClient } from '~/common/personhog/client'
 import { GetOrCreateCoalescer } from '~/common/personhog/get-or-create-coalescer'
 import { createIdentityClients } from '~/common/personhog/identity-clients'
 import { PersonHogPersonWriteRepository } from '~/common/personhog/personhog-person-write-repository'
-import { PostgresPersonRepository } from '~/common/persons/repositories/postgres-person-repository'
 import { createEventUsageBatchFactory } from '~/common/usage-ingestion'
 import { PostgresRouter } from '~/common/utils/db/postgres'
 import { createRedisPoolFromConfig } from '~/common/utils/db/redis'
@@ -31,19 +30,10 @@ import { CookielessManager } from '~/ingestion/common/cookieless/cookieless-mana
 import { BatchWritingGroupStore } from '~/ingestion/common/groups/batch-writing-group-store'
 import { buildIngestionProducerRegistry } from '~/ingestion/common/outputs/producer-registry'
 import { ProducerName } from '~/ingestion/common/outputs/producers'
-import { BatchWritingPersonsStore } from '~/ingestion/common/persons/batch-writing-person-store'
-import { effectivePersonMergeEventsEnabled } from '~/ingestion/common/persons/person-merge-event'
 import { PersonhogPersonsStore } from '~/ingestion/common/persons/personhog-persons-store'
-import { PersonsStore } from '~/ingestion/common/persons/persons-store'
-import {
-    RoutingPersonsStore,
-    assertPersonsStoreModeConfig,
-    parsePersonsStoreMode,
-} from '~/ingestion/common/persons/routing-persons-store'
 import {
     FlushBatchStoresOutputs,
     createGroupProducePromises,
-    createPersonProducePromises,
 } from '~/ingestion/common/steps/event-processing/flush-batch-stores-step'
 import { TopHog } from '~/ingestion/framework/tophog'
 import {
@@ -93,13 +83,7 @@ export interface StartedAnalyticsIngestion {
 }
 
 export interface AnalyticsStores {
-    personsStore?: BatchWritingPersonsStore
-    /**
-     * The store the pipeline was handed. Shutdown goes through this so the
-     * routing store's own lifecycle rules run: in shadow, a personhog
-     * fault must not fail process cleanup.
-     */
-    pipelinePersonsStore?: PersonsStore
+    personsStore?: PersonhogPersonsStore
     personhogClientClosers: Array<() => void>
     groupStore?: BatchWritingGroupStore
     // Held so the shutdown drain can produce the ClickHouse messages a store flush returns.
@@ -140,17 +124,6 @@ export async function startAnalyticsIngestion(
     const personhogClient = createPersonHogClient(config)
     const clientLabel = config.PLUGIN_SERVER_MODE ?? 'unknown'
 
-    const postgresPersonRepository = new PostgresPersonRepository(resources.postgres, {
-        calculatePropertiesSize: config.PERSON_UPDATE_CALCULATE_PROPERTIES_SIZE,
-        personBatchWritePerKeyTeamAllowlist: config.PERSON_BATCH_WRITING_PER_KEY_TEAM_ALLOWLIST,
-    })
-    const personRepository = buildPersonRepository(
-        personhogClient,
-        postgresPersonRepository,
-        config.PERSONHOG_PERSONS_ROLLOUT_PERCENTAGE,
-        config.PERSONHOG_PERSONS_ROLLOUT_TEAM_IDS,
-        clientLabel
-    )
     const postgresGroupRepository = new PostgresGroupRepository(resources.postgres)
 
     const groupRepository = buildGroupRepository(
@@ -251,36 +224,10 @@ export async function startAnalyticsIngestion(
             staticForceOverflowTokens: config.INGESTION_FORCE_OVERFLOW_BY_TOKEN_DISTINCT_ID.split(',').filter(Boolean),
         }).start()
 
-    stores.personsStore = new BatchWritingPersonsStore(personRepository, ingestionOutputs, {
-        dbWriteMode: config.PERSON_BATCH_WRITING_DB_WRITE_MODE,
-        useBatchUpdates: config.PERSON_BATCH_WRITING_USE_BATCH_UPDATES,
-        maxConcurrentUpdates: config.PERSON_BATCH_WRITING_MAX_CONCURRENT_UPDATES,
-        maxOptimisticUpdateRetries: config.PERSON_BATCH_WRITING_MAX_OPTIMISTIC_UPDATE_RETRIES,
-        optimisticUpdateRetryInterval: config.PERSON_BATCH_WRITING_OPTIMISTIC_UPDATE_RETRY_INTERVAL_MS,
-        updateAllProperties: config.PERSON_PROPERTIES_UPDATE_ALL,
-        mergeLockedOutcomeTeamAllowlist: config.PERSON_MERGE_LOCKED_OUTCOME_TEAM_ALLOWLIST,
-        mergeEventsEnabled: effectivePersonMergeEventsEnabled(config),
-        mergeEventsPartitionCount: config.PERSON_MERGE_EVENTS_PARTITION_COUNT,
-        mergeEventsTeamAllowlist: config.PERSON_MERGE_EVENTS_TEAM_ALLOWLIST,
-        mergeNoopMappingEmissionEnabled: config.PERSON_MERGE_NOOP_MAPPING_EMISSION_ENABLED,
-        mergeNoopMappingEmissionCacheSize: config.PERSON_MERGE_NOOP_MAPPING_EMISSION_CACHE_SIZE,
-        mergeNoopMappingEmissionTtlMs: config.PERSON_MERGE_NOOP_MAPPING_EMISSION_TTL_MS,
-    })
-    // Which backend person writes land in, deployment-wide: pg (the
-    // default) builds nothing new; the other modes construct the
-    // personhog store, shadow keeping pg authoritative.
-    const personsStoreMode = parsePersonsStoreMode(config.PERSONS_STORE_MODE)
-    assertPersonsStoreModeConfig(personsStoreMode, {
-        routerAddr: config.PERSONHOG_ADDR,
-        identityAddr: config.PERSONHOG_IDENTITY_ADDR,
-    })
-    let personsStore: PersonsStore = stores.personsStore
-    if (personsStoreMode !== 'pg') {
-        const personhog = createPersonhogPersonsStore(config)
-        stores.personhogClientClosers = personhog.closers
-        personsStore = new RoutingPersonsStore(stores.personsStore, personhog.store, personsStoreMode)
-    }
-    stores.pipelinePersonsStore = personsStore
+    const personhog = createPersonhogPersonsStore(config)
+    stores.personhogClientClosers = personhog.closers
+    stores.personsStore = personhog.store
+    const personsStore = stores.personsStore
 
     stores.groupStore = new BatchWritingGroupStore(groupRepository, clickhouseGroupRepository, {
         useBatchUpdates: config.GROUP_BATCH_WRITING_USE_BATCH_UPDATES,
@@ -317,8 +264,7 @@ export async function startAnalyticsIngestion(
             PERSON_MERGE_FOLD_ENABLED: config.PERSON_MERGE_FOLD_ENABLED,
             PERSON_MERGE_FOLD_TEAM_ALLOWLIST: config.PERSON_MERGE_FOLD_TEAM_ALLOWLIST,
             PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS: config.PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS,
-            PERSON_MERGE_NOT_APPLIED_WAIT_MS: config.PERSON_MERGE_NOT_APPLIED_WAIT_MS,
-            PERSON_JSONB_SIZE_ESTIMATE_ENABLE: config.PERSON_JSONB_SIZE_ESTIMATE_ENABLE,
+            PERSON_MERGE_RESEND_WAIT_MS: config.PERSON_MERGE_RESEND_WAIT_MS,
             PERSON_PROPERTIES_UPDATE_ALL: config.PERSON_PROPERTIES_UPDATE_ALL,
             FLAG_CALLED_PERSONLESS_DEFAULT_TEAMS: config.FLAG_CALLED_PERSONLESS_DEFAULT_TEAMS,
             FLAG_CALLED_PERSONLESS_EXCLUDED_TEAMS: config.FLAG_CALLED_PERSONLESS_EXCLUDED_TEAMS,
@@ -390,9 +336,15 @@ export function createPersonhogPersonsStore(
         | 'PERSONHOG_STORE_FLUSH_TRANSIENT_RETRY_BUDGET_MS'
         | 'PERSONHOG_SYNC_MERGE_MOVE_LIMIT'
         | 'PERSONHOG_SETTLE_SAME_PERSON_MERGES_TEAM_ALLOWLIST'
-        | 'PERSON_PROPERTIES_UPDATE_ALL'
     >
 ): { store: PersonhogPersonsStore; closers: Array<() => void> } {
+    const missing = [
+        ...(config.PERSONHOG_ADDR ? [] : ['PERSONHOG_ADDR']),
+        ...(config.PERSONHOG_IDENTITY_ADDR ? [] : ['PERSONHOG_IDENTITY_ADDR']),
+    ]
+    if (missing.length > 0) {
+        throw new Error(`The persons store requires ${missing.join(' and ')} to be set`)
+    }
     const routerClient = PersonHogClient.fromConfig({
         addr: config.PERSONHOG_ADDR,
         useTls: config.PERSONHOG_TLS,
@@ -431,7 +383,6 @@ export function createPersonhogPersonsStore(
     const store = new PersonhogPersonsStore(writeRepository, {
         maxConcurrentUpdates: config.PERSONHOG_STORE_MAX_CONCURRENT_UPDATES,
         flushTransientRetryBudgetMs: config.PERSONHOG_STORE_FLUSH_TRANSIENT_RETRY_BUDGET_MS,
-        updateAllProperties: config.PERSON_PROPERTIES_UPDATE_ALL,
         syncMergeMoveLimit: config.PERSONHOG_SYNC_MERGE_MOVE_LIMIT,
         requestTimeoutMs: config.PERSONHOG_TIMEOUT_MS,
         mergeTimeoutMs: config.PERSONHOG_MERGE_TIMEOUT_MS,
@@ -451,15 +402,11 @@ export async function drainStores(stores: AnalyticsStores): Promise<void> {
 }
 
 async function drainPersonsStore(stores: AnalyticsStores): Promise<void> {
-    // In shadow mode the pipeline's store is the routing store, so both backends write the pending updates.
-    const personsStore = stores.pipelinePersonsStore ?? stores.personsStore
+    const personsStore = stores.personsStore
     if (!personsStore) {
         return
     }
-    const flushResults = await personsStore.flush()
-    if (stores.ingestionOutputs) {
-        await Promise.all(createPersonProducePromises(flushResults, stores.ingestionOutputs))
-    }
+    await personsStore.flush()
     await personsStore.shutdown()
 }
 

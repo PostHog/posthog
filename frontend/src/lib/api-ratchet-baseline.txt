@@ -218,6 +218,7 @@ roleMemberships organizations/{}/roles/{}/role_memberships
 roleMembershipsDetail organizations/{}/roles/{}/role_memberships/{}
 roles organizations/{}/roles
 rolesDetail organizations/{}/roles/{}
+sessionRecordingsExternalReferences projects/{}/session_recording_external_references
 signalReport projects/{}/signals/reports/{}
 signalReports projects/{}/signals/reports
 signalSourceConfig projects/{}/signals/source_configs/{}

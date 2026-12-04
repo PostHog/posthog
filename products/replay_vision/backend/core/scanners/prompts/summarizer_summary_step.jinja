@@ -1,4 +1,4 @@
-{% from "_macros.jinja" import cite_in, learned_preferences, mark_key_moment, pick_media %}Summarize this session.{% if user_prompt %}
+{% from "_macros.jinja" import cite_in, experiment_briefing, learned_preferences, mark_key_moment, pick_media %}{{ experiment_briefing(experiment) }}Summarize this session.{% if user_prompt %}
 
 Additional context from the team operating the product being recorded:
 {{ user_prompt }}{% endif %}

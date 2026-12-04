@@ -8,13 +8,18 @@ from unittest.mock import MagicMock, patch
 
 from django.conf import settings
 from django.test import override_settings
+from django.utils import timezone
 
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from posthog.models.integration import Integration
+from posthog.sync import database_sync_to_async
 
-from products.knowledge_writer.backend.logic.pull_requests import OUTCOME_EVENT
+from products.knowledge_writer.backend.logic.launch import replace_entry_with
+from products.knowledge_writer.backend.logic.pull_requests import OUTCOME_EVENT, REVIEWS_PER_PAGE
+from products.knowledge_writer.backend.logic.records import HEAD_BRANCH_STATE_KEY
+from products.knowledge_writer.backend.task_profiles import WRITER
 from products.knowledge_writer.backend.temporal.client import signal_pull_request_closed_workflow
 from products.knowledge_writer.backend.temporal.pull_request_workflow import (
     STALE_AFTER,
@@ -24,6 +29,7 @@ from products.knowledge_writer.backend.temporal.pull_request_workflow import (
     settle_pull_request_activity,
     start_pull_request_workflow,
 )
+from products.tasks.backend.facade import api as tasks_facade
 
 DOCS_REPOSITORY = "PostHog/posthog.com"
 PULL_REQUEST_NUMBER = 42
@@ -35,7 +41,9 @@ MERGED_AT = "2026-11-03T00:00:00Z"
 STALE_CLOSED_AT = "2026-11-08T00:00:00Z"
 GITHUB_REQUEST = "posthog.models.integration.GitHubIntegration.api_request"
 CAPTURE = "products.knowledge_writer.backend.logic.pull_requests.ph_scoped_capture"
+FLAG_CHECK = "products.knowledge_writer.backend.feature_flags.posthoganalytics.feature_enabled"
 PULL_REQUEST_PATH = f"/repos/{DOCS_REPOSITORY}/pulls/{PULL_REQUEST_NUMBER}"
+HEAD_SHA = "e" * 40
 
 
 def _pull_request(*, state: str = "open", merged_at: str | None = None, closed_at: str | None = None) -> dict:
@@ -47,12 +55,13 @@ def _pull_request(*, state: str = "open", merged_at: str | None = None, closed_a
         "merged_at": merged_at,
         "created_at": OPENED_AT,
         "closed_at": closed_at,
-        "head": {"ref": WRITER_BRANCH, "repo": {"full_name": DOCS_REPOSITORY}},
+        "head": {"ref": WRITER_BRANCH, "sha": HEAD_SHA, "repo": {"full_name": DOCS_REPOSITORY}},
     }
 
 
 MERGED = _pull_request(state="closed", merged_at=MERGED_AT, closed_at=MERGED_AT)
 APPROVAL = {"state": "APPROVED", "submitted_at": APPROVED_AT, "author_association": "MEMBER"}
+COMMENT = {"state": "COMMENTED", "submitted_at": APPROVED_AT, "author_association": "MEMBER"}
 
 
 class DocsPullRequestGitHub:
@@ -64,6 +73,7 @@ class DocsPullRequestGitHub:
         self.is_unavailable = False
         self.writes: list[tuple[str, str]] = []
         self.on_pull_request_read: Callable[[], object] = lambda: None
+        self.head_committed_at = OPENED_AT
 
     def __call__(self, method: str, path: str, **kwargs) -> MagicMock:
         if self.is_unavailable:
@@ -82,6 +92,8 @@ class DocsPullRequestGitHub:
             return read
         if path == f"{PULL_REQUEST_PATH}/reviews":
             return _replied(self.reviews)
+        if path == f"/repos/{DOCS_REPOSITORY}/git/commits/{HEAD_SHA}":
+            return _replied({"sha": HEAD_SHA, "committer": {"date": self.head_committed_at}})
         if path == f"/repos/{DOCS_REPOSITORY}/issues/{PULL_REQUEST_NUMBER}":
             return _replied({"closed_by": {"login": self.closed_by or "octo"}})
         raise AssertionError(f"unexpected GitHub call {method} {path}")
@@ -122,6 +134,20 @@ def _outcomes(scoped_capture: MagicMock) -> list[dict]:
     ]
 
 
+def _start_writer_run_on_branch(team, user_id: int, head_branch: str) -> None:
+    task_id = tasks_facade.create_and_run_task(
+        team=team,
+        title="Docs: a run still writing",
+        description="A writer run that has not published.",
+        user_id=user_id,
+        profile=WRITER,
+        repository=DOCS_REPOSITORY,
+        create_pr=False,
+        start_workflow=False,
+    ).task_id
+    tasks_facade.update_task_state_entry(task_id, team.id, HEAD_BRANCH_STATE_KEY, replace_entry_with(head_branch))
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
     "pull_request, reviews, is_closed_signal_sent, delete_status_code, expected_writes, expected_outcome",
@@ -152,10 +178,7 @@ def _outcomes(scoped_capture: MagicMock) -> list[dict]:
         ),
         pytest.param(
             _pull_request(),
-            [
-                {"state": "COMMENTED", "submitted_at": APPROVED_AT, "author_association": "MEMBER"},
-                {**APPROVAL, "author_association": "NONE"},
-            ],
+            [COMMENT, {**APPROVAL, "author_association": "NONE"}],
             False,
             204,
             [("PATCH", PULL_REQUEST_PATH), ("DELETE", f"/repos/{DOCS_REPOSITORY}/git/refs/heads/{WRITER_BRANCH}")],
@@ -222,15 +245,45 @@ async def test_a_closed_writer_pull_request_captures_one_outcome(
 
 
 @pytest.mark.django_db(transaction=True)
-async def test_an_approved_writer_pull_request_stays_open_past_the_stale_window(
-    team, writer_env, temporal_logs_at_info
+@pytest.mark.parametrize(
+    "reviews, is_head_fresh, is_branch_held, expected_is_approved, expected_hours_to_first_approval",
+    [
+        pytest.param([APPROVAL], False, False, True, 6.0, id="approved"),
+        pytest.param(
+            [COMMENT] * REVIEWS_PER_PAGE, False, False, True, None, id="with_more_reviews_than_the_approval_read_pages"
+        ),
+        pytest.param([], True, False, False, None, id="unapproved_with_a_commit_inside_the_window"),
+        pytest.param([], False, True, False, None, id="unapproved_while_a_writer_run_writes_onto_its_branch"),
+    ],
+)
+async def test_a_writer_pull_request_stays_open_past_the_stale_window(
+    team,
+    user,
+    writer_env,
+    temporal_logs_at_info,
+    monkeypatch,
+    reviews,
+    is_head_fresh,
+    is_branch_held,
+    expected_is_approved,
+    expected_hours_to_first_approval,
 ) -> None:
-    github = DocsPullRequestGitHub(_pull_request(), [APPROVAL])
+    github = DocsPullRequestGitHub(_pull_request(), reviews)
+    if is_head_fresh:
+        github.head_committed_at = timezone.now().strftime("%Y-%m-%dT%H:%M:%SZ")
+    if is_branch_held:
+        monkeypatch.setenv("KNOWLEDGE_WRITER_TEAM_ID", str(team.id))
+        monkeypatch.setenv("KNOWLEDGE_WRITER_USER_ID", str(user.id))
+        await database_sync_to_async(_start_writer_run_on_branch)(team, user.id, WRITER_BRANCH)
     stale_window_settled = asyncio.Event()
     loop = asyncio.get_running_loop()
     github.on_pull_request_read = lambda: loop.call_soon_threadsafe(stale_window_settled.set)
     inputs = PullRequestInputs(team_id=team.id, repository=DOCS_REPOSITORY, pull_request_number=PULL_REQUEST_NUMBER)
-    with patch(GITHUB_REQUEST, side_effect=github), patch(CAPTURE) as scoped_capture:
+    with (
+        patch(GITHUB_REQUEST, side_effect=github),
+        patch(CAPTURE) as scoped_capture,
+        patch(FLAG_CHECK, return_value=True),
+    ):
         async with await WorkflowEnvironment.start_time_skipping() as env:
             async with Worker(
                 env.client,
@@ -248,9 +301,10 @@ async def test_an_approved_writer_pull_request_stays_open_past_the_stale_window(
                 await asyncio.wait_for(handle.result(), timeout=60)
 
     assert github.writes == []
-    assert [(outcome["close_reason"], outcome["hours_to_first_approval"]) for outcome in _outcomes(scoped_capture)] == [
-        ("merged", 6.0)
-    ]
+    assert [
+        (outcome["close_reason"], outcome["approved"], outcome["hours_to_first_approval"])
+        for outcome in _outcomes(scoped_capture)
+    ] == [("merged", expected_is_approved, expected_hours_to_first_approval)]
 
 
 @pytest.mark.django_db(transaction=True)
