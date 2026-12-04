@@ -22,7 +22,7 @@ import {
 } from 'products/workflows/frontend/generated/api'
 import type { HogInvocationResultApi } from 'products/workflows/frontend/generated/api.schemas'
 
-import { routineSteps, runResultPrefix } from './hogRoutineSteps'
+import { readRunOutput, routineSteps, runResultPrefix } from './hogRoutineSteps'
 import { hogUrl } from './hogSections'
 import { Routine, WorkProps, useWorkRead, variantName } from './hogWorkState'
 import { replicaUrl } from './replica'
@@ -65,7 +65,7 @@ function RunOutput({ project, hog, path }: { project: number; hog: string; path:
                     `${replicaUrl(project)}/topics/${hog}/files/${path.split('/').map(encodeURIComponent).join('/')}/`,
                     { signal }
                 )
-                return (await response.text()).slice(0, 20000)
+                return await response.text()
             },
             [project, hog, path]
         )
@@ -80,10 +80,28 @@ function RunOutput({ project, hog, path }: { project: number; hog: string; path:
             </p>
         )
     }
+    const view = readRunOutput(output.value, path.endsWith('.md'))
+    if (view.kind === 'links') {
+        return (
+            <ol className="HogsRoutine__results">
+                {view.items.map((item, index) => (
+                    <li key={index}>
+                        {item.url ? (
+                            <Link to={item.url} target="_blank">
+                                {item.title}
+                            </Link>
+                        ) : (
+                            item.title
+                        )}
+                    </li>
+                ))}
+            </ol>
+        )
+    }
     return path.endsWith('.md') ? (
-        <QuillAssistantMarkdown id={path} content={output.value} />
+        <QuillAssistantMarkdown id={path} content={view.text.slice(0, 20000)} />
     ) : (
-        <pre className="HogsRoutine__json">{output.value}</pre>
+        <pre className="HogsRoutine__json">{view.text.slice(0, 20000)}</pre>
     )
 }
 
@@ -103,7 +121,15 @@ export function HogRoutinePage(props: WorkProps & { routine: Routine }): JSX.Ele
         useCallback(
             async (signal: AbortSignal): Promise<Map<string, string>> => {
                 const page = await mcpServerInstallationsList(String(project), undefined, { signal })
-                return new Map(page.results.map((row) => [row.id, row.display_name || row.name]))
+                return new Map(
+                    page.results.flatMap((row) => {
+                        const label = row.display_name || row.name
+                        return [
+                            [row.id, label] as const,
+                            ...(row.gateway_server_id ? [[row.gateway_server_id, label] as const] : []),
+                        ]
+                    })
+                )
             },
             [project]
         )
@@ -122,6 +148,12 @@ export function HogRoutinePage(props: WorkProps & { routine: Routine }): JSX.Ele
     const [refresh, setRefresh] = useState(0)
     const [open, setOpen] = useState<string | null>(null)
     const [fullPrompt, setFullPrompt] = useState(false)
+    const [clipped, setClipped] = useState(false)
+    const measure = useCallback((node: HTMLElement | null) => {
+        if (node) {
+            setClipped(node.scrollHeight > node.clientHeight + 1)
+        }
+    }, [])
     const requestKey = useRef<string>()
 
     useEffect(() => {
@@ -224,7 +256,6 @@ export function HogRoutinePage(props: WorkProps & { routine: Routine }): JSX.Ele
                 ) : (
                     <Spinner />
                 )}
-                <span className="HogsKnowledgeRow__meta">{details.data?.trigger || routine.trigger}</span>
                 <Link subtle className="HogsRoutine__open" to={urls.workflow(routine.external_id, 'workflow')}>
                     Open in Workflows
                 </Link>
@@ -244,11 +275,15 @@ export function HogRoutinePage(props: WorkProps & { routine: Routine }): JSX.Ele
                             <li key={step.id} data-kind={step.kind}>
                                 <span className="HogsRoutine__title">{step.title}</span>
                                 {step.prompt && (
-                                    <blockquote className="HogsRoutine__prompt" data-full={fullPrompt ? '' : undefined}>
+                                    <blockquote
+                                        className="HogsRoutine__prompt"
+                                        data-full={fullPrompt ? '' : undefined}
+                                        ref={fullPrompt ? undefined : measure}
+                                    >
                                         {step.prompt}
                                     </blockquote>
                                 )}
-                                {step.prompt && step.prompt.length > 280 && (
+                                {step.prompt && (clipped || fullPrompt) && (
                                     <Button
                                         size="sm"
                                         variant="link-muted"
@@ -259,10 +294,29 @@ export function HogRoutinePage(props: WorkProps & { routine: Routine }): JSX.Ele
                                         {fullPrompt ? 'Show less' : 'Show all'}
                                     </Button>
                                 )}
-                                {step.uses && step.uses.length > 0 && (
+                                {step.kind !== 'tool' && step.uses && step.uses.length > 0 && (
                                     <span className="HogsKnowledgeRow__meta">Can use {step.uses.join(' · ')}</span>
                                 )}
-                                {step.detail && <span className="HogsKnowledgeRow__meta">{step.detail}</span>}
+                                {step.arguments && step.arguments.length > 0 && (
+                                    <dl className="HogsRoutine__args">
+                                        {step.arguments.map(([key, value]) => (
+                                            <div key={key}>
+                                                <dt>{key}</dt>
+                                                <dd>{value}</dd>
+                                            </div>
+                                        ))}
+                                    </dl>
+                                )}
+                                {(step.detail || (step.kind === 'tool' && step.uses?.length)) && (
+                                    <span className="HogsKnowledgeRow__meta">
+                                        {[
+                                            step.detail,
+                                            step.kind === 'tool' && step.uses?.length && `via ${step.uses.join(', ')}`,
+                                        ]
+                                            .filter(Boolean)
+                                            .join(' · ')}
+                                    </span>
+                                )}
                             </li>
                         ))}
                     </ol>
@@ -300,7 +354,7 @@ export function HogRoutinePage(props: WorkProps & { routine: Routine }): JSX.Ele
                                             </span>
                                             <span className="HogsKnowledgeRow__meta">
                                                 {[
-                                                    dayjs(run.started_at ?? run.scheduled_at).fromNow(),
+                                                    dayjs(run.started_at ?? run.scheduled_at).format('MMM D, h:mm A'),
                                                     duration(run.duration_ms),
                                                 ]
                                                     .filter(Boolean)

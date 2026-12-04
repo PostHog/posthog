@@ -760,8 +760,10 @@ a.HogsListRow__main {
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding: 0 0 16px;
+    padding: 2px 0 2px 12px;
+    margin: 0 0 16px;
     font-size: 13px;
+    border-inline-start: 2px solid var(--border);
 }
 
 .HogsRoutine__json {
@@ -784,4 +786,36 @@ a.HogsListRow__main {
     gap: 16px;
     margin: 0;
     font-size: 12px;
+}
+
+.HogsRoutine__args {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 2px 0 2px 12px;
+    margin: 0;
+    font-size: 13px;
+    border-inline-start: 2px solid var(--border);
+
+    > div {
+        display: flex;
+        gap: 8px;
+    }
+
+    dt {
+        color: var(--muted-foreground);
+    }
+
+    dd {
+        margin: 0;
+        color: var(--foreground);
+    }
+}
+
+.HogsRoutine__results {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-left: 18px;
+    margin: 0;
 }

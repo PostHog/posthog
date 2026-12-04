@@ -1,10 +1,11 @@
 export interface RoutineStepView {
     id: string
-    kind: 'trigger' | 'ai' | 'wait' | 'branch' | 'step'
+    kind: 'trigger' | 'ai' | 'tool' | 'wait' | 'branch' | 'step'
     title: string
     prompt?: string
     uses?: string[]
     detail?: string
+    arguments?: [string, string][]
 }
 
 interface FlowAction {
@@ -69,6 +70,25 @@ export function routineSteps(
                     ],
                 }
             }
+            if (action.config?.template_id === 'template-posthog-call-mcp-tool') {
+                const tool = input(action, 'tool')
+                const server = input(action, 'server')
+                const args = input(action, 'arguments')
+                return {
+                    id,
+                    kind: 'tool',
+                    title: name,
+                    detail: typeof tool === 'string' ? tool : undefined,
+                    uses: server ? [connectorNames.get(String(server)) ?? 'A connected app'] : [],
+                    arguments:
+                        args && typeof args === 'object' && !Array.isArray(args)
+                            ? Object.entries(args).map(([key, value]) => [
+                                  key,
+                                  typeof value === 'string' ? value : JSON.stringify(value),
+                              ])
+                            : [],
+                }
+            }
             if (action.type === 'delay' || action.type?.startsWith('wait_until')) {
                 return {
                     id,
@@ -85,4 +105,37 @@ export function routineSteps(
 
 export function runResultPrefix(workflowId: string, runId: string): string {
     return `Routine results/${workflowId}/${runId}/`
+}
+
+export type RunOutputView = { kind: 'links'; items: { title: string; url?: string }[] } | { kind: 'text'; text: string }
+
+function parse(text: string): unknown {
+    try {
+        return JSON.parse(text)
+    } catch {
+        return undefined
+    }
+}
+
+export function readRunOutput(raw: string, markdown: boolean): RunOutputView {
+    if (markdown) {
+        return { kind: 'text', text: raw }
+    }
+    const value = parse(raw) as { content?: { type?: string; text?: string }[] } | undefined
+    const text = Array.isArray(value?.content)
+        ? value.content.map((part) => (typeof part.text === 'string' ? part.text : '')).join('\n')
+        : raw
+    const inner = parse(text) as { results?: Record<string, unknown>[] } | Record<string, unknown>[] | undefined
+    const rows = Array.isArray(inner) ? inner : Array.isArray(inner?.results) ? inner.results : undefined
+    const items = rows
+        ?.filter((row) => row && typeof row.title === 'string')
+        .map((row) => {
+            const url = [row.contentUrl, row.url, row.link].find((v) => typeof v === 'string') as string | undefined
+            return { title: row.title as string, url }
+        })
+    if (items?.length) {
+        return { kind: 'links', items }
+    }
+    const pretty = inner !== undefined ? JSON.stringify(inner, null, 2) : text
+    return { kind: 'text', text: pretty }
 }
