@@ -37,6 +37,7 @@ from products.metrics.backend.facade.contracts import (
     METRICS_DASHBOARD_IMPORT_FEATURE_FLAG,
     DashboardImportError,
     DashboardImportInProgress,
+    DashboardImportLimitReached,
     DashboardImportNotAllowed,
     DashboardImportRequest,
     DashboardImportStorageError,
@@ -291,6 +292,11 @@ class _StorageUnavailable(APIException):
     default_code = "storage_unavailable"
 
 
+class _ImportLimitReached(APIException):
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    default_code = "import_limit_reached"
+
+
 class MetricsDashboardImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object = "metrics"
     serializer_class = _FallbackSerializer
@@ -323,8 +329,12 @@ class MetricsDashboardImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         request=DashboardImportCreateSerializer,
         responses={
             201: DashboardImportSerializer,
-            403: OpenApiResponse(description="AI data processing is off, the AI credits ran out, or no access."),
+            403: OpenApiResponse(description="AI data processing is off, or no access."),
             409: OpenApiResponse(description="The user already has 3 imports that are running."),
+            429: OpenApiResponse(
+                description="The project used its 5 free imports of the last 24 hours. "
+                "Organizations on the Teams or Enterprise plan have no limit."
+            ),
         },
         description=(
             "Import a Grafana dashboard JSON model or a dashboard screenshot as a new dashboard. Panels that "
@@ -356,6 +366,8 @@ class MetricsDashboardImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             )
         except DashboardImportInProgress as error:
             raise Conflict(str(error))
+        except DashboardImportLimitReached as error:
+            raise _ImportLimitReached(str(error))
         except DashboardImportNotAllowed as error:
             raise PermissionDenied(str(error))
         except DashboardImportError as error:

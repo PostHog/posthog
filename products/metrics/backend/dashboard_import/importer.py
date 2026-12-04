@@ -99,6 +99,7 @@ from products.metrics.backend.facade.contracts import (
     DashboardImportError,
     DashboardImportInProgress,
     DashboardImportInput,
+    DashboardImportLimitReached,
     DashboardImportNotAllowed,
     DashboardImportPanel,
     DashboardImportPanelProgress,
@@ -153,6 +154,10 @@ _AGENT_FAILED_MESSAGE = "The import agent stopped before it finished. Try again.
 RECENT_IMPORTS_WINDOW = dt.timedelta(days=7)
 MAX_RECENT_IMPORTS = 20
 MAX_LAYOUT_ROUNDS = 3
+# PostHog pays for the agent, so a project gets this many agent imports in each window.
+# An import that needs no agent does not count.
+FREE_AGENT_IMPORTS_PER_DAY = 5
+FREE_AGENT_IMPORTS_WINDOW = dt.timedelta(days=1)
 
 
 def promql_available(team: Team, user: User) -> bool:
@@ -505,15 +510,6 @@ class DashboardImporter:
             raise DashboardImportNotAllowed(
                 "Turn on AI data processing in the organization settings to import dashboards."
             )
-        # Deferred because ee is optional, and a self-hosted build without it has no AI credits to check.
-        try:
-            from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, is_team_limited  # noqa: PLC0415
-        except ImportError:
-            return
-        if is_team_limited(self._team.api_token, QuotaResource.AI_CREDITS, QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY):
-            raise DashboardImportNotAllowed(
-                "Your organization used all of its AI credits. Check your billing settings, then try again."
-            )
 
     @staticmethod
     def _parse_grafana(grafana_json: str | None) -> DashboardSpec:
@@ -662,12 +658,23 @@ class DashboardImporter:
         return task_id
 
     def _admit(self) -> None:
-        # Transaction-scoped, so two requests from one user cannot both pass the check below.
+        # Transaction-scoped, so two requests in one project cannot both pass the checks below.
         with connection.cursor() as cursor:
             cursor.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                [f"metrics_dashboard_import:{self._team.id}:{self._user.id}"],
+                [f"metrics_dashboard_import:{self._team.id}"],
             )
+        if not self._has_unlimited_imports():
+            used = tasks_facade.origin_task_count_since(
+                team_id=self._team.id,
+                origin_product=tasks_facade.TaskOriginProduct.METRICS_IMPORT,
+                since=timezone.now() - FREE_AGENT_IMPORTS_WINDOW,
+            )
+            if used >= FREE_AGENT_IMPORTS_PER_DAY:
+                raise DashboardImportLimitReached(
+                    f"This project used its {FREE_AGENT_IMPORTS_PER_DAY} free dashboard imports for the last 24 hours. "
+                    "Try again later. Organizations on the Teams or Enterprise plan have no limit."
+                )
         running = tasks_facade.owner_origin_open_task_ids(
             team_id=self._team.id,
             created_by_id=self._user.id,
@@ -677,6 +684,10 @@ class DashboardImporter:
             raise DashboardImportInProgress(
                 f"You have {MAX_RUNNING_IMPORTS} imports that are running. Wait for one of them to finish."
             )
+
+    def _has_unlimited_imports(self) -> bool:
+        # The organization stores no plan name. The `enterprise` tier is its closest signal for Teams and Enterprise.
+        return self._team.organization.get_plan_tier() == "enterprise"
 
     def _build(self, state: ImportState, verdicts: list[PanelVerdict], *, idempotency_key: str) -> ImportResult:
         """Create the dashboard from the verdicts. A dashboard without an insight tile is not created."""

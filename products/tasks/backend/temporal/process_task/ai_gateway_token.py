@@ -56,7 +56,7 @@ AI_GATEWAY_TOKEN_MINTS = Counter(
 _ORIGIN_TO_GATEWAY_PRODUCT: dict[str, str] = {
     "feature_flags": "posthog_ai",
     "loop": "posthog_code",
-    "metrics_import": "posthog_ai",
+    "metrics_import": "background_agents",
     "onboarding": "onboarding",
     "account_audit": "account_audit",
     "autoresearch": "autoresearch",
@@ -118,7 +118,9 @@ MINTABLE_PRODUCTS = frozenset(
     }
 )
 
-BACKGROUND_AGENTS_ORIGINS = frozenset({"business_knowledge", "context_layer", "knowledge_writer", "task_analysis"})
+BACKGROUND_AGENTS_ORIGINS = frozenset(
+    {"business_knowledge", "context_layer", "knowledge_writer", "metrics_import", "task_analysis"}
+)
 
 # Exempt from the background run-duration cap, so their tokens need the longer interactive
 # ceiling. Mirrors the stages `Task.create_run` stamps.
