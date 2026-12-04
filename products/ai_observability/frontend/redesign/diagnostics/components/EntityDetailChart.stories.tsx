@@ -16,6 +16,7 @@ const meta: Meta<typeof EntityDetailChart> = {
                 item: { series: [12, 15, 9, 20, 22, 25, 31] },
                 previousSeries: [8, 10, 7, 9, 12, 11, 14],
                 bucketStarts: DAYS,
+                lastBucketPartial: false,
             },
         },
         timezone: 'UTC',

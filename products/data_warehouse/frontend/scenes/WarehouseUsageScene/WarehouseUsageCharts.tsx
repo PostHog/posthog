@@ -18,7 +18,12 @@ import { chartByteUnit, formatAxisBytes, formatBytes } from '../WarehouseConsole
 import { WarehouseSection } from '../WarehouseConsole/WarehouseSection'
 import { warehouseUsageLogic } from './warehouseUsageLogic'
 
-const X_AXIS = { timezone: 'UTC', interval: 'day' } as const
+// The library names the 1st of a month after the month; show every day as 'MMM D' so ticks read the same.
+const X_AXIS = {
+    timezone: 'UTC',
+    interval: 'day',
+    tickFormatter: (value: string): string => dayjs.utc(value).format('MMM D'),
+} as const
 
 export function WarehouseUsageCharts(): JSX.Element | null {
     const { usage, chartData, freeAllowanceCrossingDate } = useValues(warehouseUsageLogic)

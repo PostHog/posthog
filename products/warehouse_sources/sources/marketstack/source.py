@@ -63,6 +63,7 @@ class MarketstackSource(ResumableSource[MarketstackSourceConfig, MarketstackResu
             # progress, so fail permanently with a fix-it message rather than retrying.
             "Marketstack API error [missing_symbols]": "One or more of the selected tables (EOD, intraday, splits, dividends, ticker info, company ratings) requires symbols. Add symbols to the source configuration, then resync.",
             "Marketstack API error [missing_cik_codes]": "The submissions table requires one or more SEC CIK codes. Add CIK codes to the source configuration, then resync.",
+            "Marketstack API error [missing_commodity_names]": "The commodities and commodity history tables require one or more commodity names. Add commodity names to the source configuration, then resync.",
             "Marketstack API error [no_valid_symbols_provided]": "None of the configured symbols are valid Marketstack tickers. Check the symbols in the source configuration, then resync.",
         }
 
@@ -135,6 +136,7 @@ class MarketstackSource(ResumableSource[MarketstackSourceConfig, MarketstackResu
             api_version=self.resolve_api_version(inputs.api_version),
             symbols=config.symbols,
             cik_codes=config.cik_codes,
+            commodity_names=config.commodity_names,
             db_incremental_field_last_value=inputs.db_incremental_field_last_value
             if inputs.should_use_incremental_field
             else None,
@@ -154,6 +156,8 @@ You can find your access key in your [Marketstack dashboard](https://marketstack
 Add one or more comma-separated **symbols** (e.g. `AAPL,MSFT,TSLA`) to sync the EOD, intraday, splits, dividends, ticker info, and company ratings tables — those endpoints require at least one symbol. The reference tables don't need symbols.
 
 Add one or more comma-separated SEC **CIK codes** (e.g. `0000320193`) to sync the submissions table.
+
+Add one or more comma-separated **commodity names** (e.g. `gold,aluminum`) to sync the commodities and commodity history tables.
 
 Note: Marketstack pricing is a monthly request quota tied to your plan. Some tables (e.g. intraday) require a paid plan.""",
             iconPath="/static/services/marketstack.png",
@@ -185,6 +189,15 @@ Note: Marketstack pricing is a monthly request quota tied to your plan. Some tab
                         type=SourceFieldInputConfigType.TEXT,
                         required=False,
                         placeholder="0000320193,0000789019",
+                        secret=False,
+                    ),
+                    SourceFieldInputConfig(
+                        name="commodity_names",
+                        sync_setting=True,
+                        label="Commodity names",
+                        type=SourceFieldInputConfigType.TEXT,
+                        required=False,
+                        placeholder="gold,aluminum",
                         secret=False,
                     ),
                 ],

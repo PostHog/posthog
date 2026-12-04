@@ -1854,6 +1854,32 @@ class TestQueryRunner(BaseTest):
         ]
         self.assertEqual(len(property_payloads), expected_payloads)
 
+    @mock.patch("posthog.hogql_queries.utils.event_usage.get_producer")
+    def test_usage_rows_carry_the_source_of_each_run(self, mock_get_producer: mock.MagicMock) -> None:
+        TestQueryRunner = self.setup_test_query_runner_class()
+        query = {
+            "some_attr": "bla",
+            "other_attr": [{"key": "plan", "type": "person", "value": "pro", "operator": "exact"}],
+        }
+
+        with mock.patch(
+            "posthoganalytics.feature_enabled",
+            side_effect=lambda key, *args, **kwargs: key == PROPERTY_USAGE_TRACKING_FLAG,
+        ):
+            TestQueryRunner(query=query, team=self.team).run(
+                execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS, analytics_props={"source": EventSource.ALERT}
+            )
+            with tags_context(source="mcp"):
+                response = TestQueryRunner(query=query, team=self.team).run(
+                    execution_mode=ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
+                )
+        assert isinstance(response, TheTestCachedBasicQueryResponse)
+        assert response.is_cached
+
+        # The fresh run logs first, and the cache hit logs the same definitions again for its own reader.
+        payloads = [call.kwargs["data"] for call in mock_get_producer.return_value.produce.call_args_list]
+        assert [payload["metric_kind"] for payload in payloads] == ["alert", "mcp"]
+
 
 class TestSeriesCustomNameCaching(BaseTest):
     @parameterized.expand(

@@ -345,7 +345,7 @@ class TestLogsAlertWithNoLogsRow(APIBaseTest):
         read = self._read(created.json()["id"])
         assert (read["snooze_until"], read["state"]) == ("2026-11-06T13:00:00Z", "snoozed")
 
-    def test_an_alert_with_no_logs_row_keeps_its_labels_and_annotations(self, *_: object) -> None:
+    def test_an_alert_with_no_logs_row_keeps_its_platform_only_settings(self, *_: object) -> None:
         self.native_create = True
 
         created = self.client.post(
@@ -356,6 +356,7 @@ class TestLogsAlertWithNoLogsRow(APIBaseTest):
                 "filters": _FILTERS,
                 "labels": {"team": "checkout"},
                 "annotations": {"summary": "Checkout errors"},
+                "send_resolved": False,
             },
             format="json",
         )
@@ -363,6 +364,8 @@ class TestLogsAlertWithNoLogsRow(APIBaseTest):
         url = f"{self.base_url}{created.json()['id']}/"
         unrelated = self.client.patch(url, {"threshold_count": 20}, format="json")
         relabelled = self.client.patch(url, {"labels": {"team": "billing"}}, format="json")
+
+        assert (created.json()["send_resolved"], unrelated.json()["send_resolved"]) == (False, False)
 
         assert (created.json()["labels"], unrelated.json()["labels"], relabelled.json()["labels"]) == (
             {"team": "checkout"},

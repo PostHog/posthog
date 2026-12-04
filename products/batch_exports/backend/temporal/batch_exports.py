@@ -38,7 +38,7 @@ from products.batch_exports.backend.service import (
     apause_batch_export,
     cancel_running_batch_export_backfill,
     create_batch_export_run,
-    running_backfills_for_batch_export,
+    get_backfills_for_batch_export,
     update_batch_export_run,
 )
 from products.batch_exports.backend.temporal.metrics import get_export_finished_metric, get_export_started_metric
@@ -1064,7 +1064,7 @@ async def cancel_running_backfills(batch_export_id: str) -> int:
 
     total_cancelled = 0
 
-    async for backfill in running_backfills_for_batch_export(uuid.UUID(batch_export_id)):
+    async for backfill in get_backfills_for_batch_export(uuid.UUID(batch_export_id)):
         await cancel_running_batch_export_backfill(client, backfill)
 
         total_cancelled += 1
