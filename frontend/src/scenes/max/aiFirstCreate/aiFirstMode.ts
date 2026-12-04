@@ -1,5 +1,5 @@
 import { FeatureFlagKey } from 'lib/constants'
-import { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
+import { FeatureFlagsSet, peekFeatureFlag } from 'lib/logic/featureFlagLogic'
 
 import type { ComposerOverride } from 'products/posthog_ai/frontend/api/logics'
 
@@ -10,7 +10,15 @@ export const AI_COMPOSER_MODE_VALUE = 'ai'
 
 /** Reading the flag captures `$feature_flag_called`, the experiment's exposure, so callers run this after every cheaper check. */
 export function isAiFirstVariant(flagKey: FeatureFlagKey, featureFlags: FeatureFlagsSet): boolean {
-    const variant = featureFlags[flagKey]
+    return isAiFirstValue(featureFlags[flagKey])
+}
+
+/** The same check without an exposure, for a surface that only offers the AI-first path. */
+export function peekAiFirstVariant(flagKey: FeatureFlagKey, featureFlags: FeatureFlagsSet): boolean {
+    return isAiFirstValue(peekFeatureFlag(featureFlags, flagKey))
+}
+
+function isAiFirstValue(variant: boolean | string | undefined): boolean {
     return variant === true || variant === 'test'
 }
 

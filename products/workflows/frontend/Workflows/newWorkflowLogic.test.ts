@@ -56,7 +56,7 @@ describe('newWorkflowLogic', () => {
             router.actions.push('/workflows', {}, {})
 
             await expectLogic(logic, () => {
-                logic.actions.startNewWorkflow('Welcome new signups')
+                logic.actions.startNewWorkflow()
             }).toFinishAllListeners()
 
             expect(logic.values.newWorkflowModalVisible).toBe(!routed)
@@ -65,7 +65,6 @@ describe('newWorkflowLogic', () => {
             )
             // The composer answers a marked entry only, so the click has to mark its own route.
             expect(router.values.searchParams).toEqual(routed ? { mode: 'ai' } : {})
-            expect(logic.values.pendingAiPrompt).toBe(routed ? 'Welcome new signups' : '')
             expect(recordExposure.mock.calls.map(([flag]) => flag)).toEqual(
                 exposed ? [FEATURE_FLAGS.WORKFLOWS_AI_FIRST_NEW] : []
             )

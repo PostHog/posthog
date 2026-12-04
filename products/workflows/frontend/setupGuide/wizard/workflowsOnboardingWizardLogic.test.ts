@@ -1,9 +1,10 @@
 import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
-import { waitFor } from '@testing-library/react'
+import { cleanup, render, waitFor } from '@testing-library/react'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
+import { createElement } from 'react'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -16,7 +17,7 @@ import { useMocks } from '~/mocks/jest'
 import type { MockResolverInfo, Mocks } from '~/mocks/utils'
 import { initKeaTests } from '~/test/init'
 
-import { newWorkflowLogic } from '../../Workflows/newWorkflowLogic'
+import { NewWorkflowAgent } from '../../Workflows/NewWorkflowAgent'
 import type { WorkflowsOnboardingPath } from '../workflowsSetupGuideLogic'
 import { onboardingWizardUrl } from './onboardingWizardSteps'
 import { workflowsOnboardingWizardLogic } from './workflowsOnboardingWizardLogic'
@@ -35,6 +36,7 @@ const WELCOME_TEMPLATE = {
     name: 'Welcome new users',
     description: 'Send a welcome email after sign-up.',
     scope: 'global',
+    tags: [],
     actions: [],
     edges: [],
 }
@@ -94,7 +96,10 @@ describe('workflowsOnboardingWizardLogic', () => {
     })
 
     afterEach(() => {
-        logic?.unmount()
+        cleanup()
+        if (logic?.isMounted()) {
+            logic.unmount()
+        }
         jest.restoreAllMocks()
     })
 
@@ -413,32 +418,57 @@ describe('workflowsOnboardingWizardLogic', () => {
     })
 
     it.each([
-        ['carries the description', '  Welcome new signups  ', 'Welcome new signups'],
+        ['fills the composer with the description', '  Welcome new signups  ', 'Welcome new signups'],
         ['opens an empty composer without one', '   ', ''],
-    ])('building with PostHog AI %s, and keeps the description out of the URL', async (_, description, prompt) => {
-        useMocks(maxMocks)
-        const aiFirstFlags = [
-            FEATURE_FLAGS.WORKFLOWS_AI_FIRST_NEW,
-            FEATURE_FLAGS.PHAI_SCENE_AUTO_OPEN,
-            FEATURE_FLAGS.PHAI_SANDBOX_MODE,
-        ]
-        featureFlagLogic.actions.setFeatureFlags(aiFirstFlags, Object.fromEntries(aiFirstFlags.map((f) => [f, true])))
-        logic = workflowsOnboardingWizardLogic()
-        logic.mount()
-        await enterWizard('messaging')
+    ])(
+        'building with PostHog AI %s after the wizard unmounts, with no exposure before the click',
+        async (_, description, prompt) => {
+            useMocks(maxMocks)
+            const aiFirstFlags = [
+                FEATURE_FLAGS.WORKFLOWS_AI_FIRST_NEW,
+                FEATURE_FLAGS.PHAI_SCENE_AUTO_OPEN,
+                FEATURE_FLAGS.PHAI_SANDBOX_MODE,
+            ]
+            featureFlagLogic.actions.setFeatureFlags(
+                aiFirstFlags,
+                Object.fromEntries(aiFirstFlags.map((f) => [f, true]))
+            )
+            const capture = jest.spyOn(posthog, 'capture')
+            const recordExposure = jest.spyOn(posthog, 'getFeatureFlag').mockReturnValue(undefined)
+            const aiFirstExposures = (): number =>
+                capture.mock.calls.filter(
+                    ([event, properties]) =>
+                        event === '$feature_flag_called' &&
+                        properties?.$feature_flag === FEATURE_FLAGS.WORKFLOWS_AI_FIRST_NEW
+                ).length +
+                recordExposure.mock.calls.filter(([flag]) => flag === FEATURE_FLAGS.WORKFLOWS_AI_FIRST_NEW).length
+            logic = workflowsOnboardingWizardLogic()
+            logic.mount()
+            await enterWizard('messaging')
 
-        logic.actions.setAiDescription(description)
-        const capture = jest.spyOn(posthog, 'capture')
-        await expectLogic(logic, () => logic.actions.buildWithPostHogAi()).toFinishAllListeners()
+            expect(logic.values.inAppAiBuilderAvailable).toBe(true)
+            expect(aiFirstExposures()).toBe(0)
 
-        expect(removeProjectIdIfPresent(router.values.location.pathname)).toBe(urls.workflowNew())
-        expect(router.values.searchParams).toEqual({ mode: 'ai' })
-        expect(newWorkflowLogic.values.pendingAiPrompt).toBe(prompt)
-        expect(capture).toHaveBeenCalledWith('workflows onboarding wizard finished', {
-            path: 'messaging',
-            template_id: 'posthog_ai',
-        })
-    })
+            logic.actions.setAiDescription(description)
+            await expectLogic(logic, () => logic.actions.buildWithPostHogAi()).toFinishAllListeners()
+
+            expect(aiFirstExposures()).toBeGreaterThan(0)
+            expect(removeProjectIdIfPresent(router.values.location.pathname)).toBe(urls.workflowNew())
+            expect(router.values.searchParams).toEqual({ mode: 'ai' })
+            expect(capture).toHaveBeenCalledWith('workflows onboarding wizard finished', {
+                path: 'messaging',
+                template_id: 'posthog_ai',
+            })
+
+            logic.unmount()
+            const { container } = render(createElement(NewWorkflowAgent))
+            await waitFor(() =>
+                expect(container.querySelector<HTMLTextAreaElement>('[data-attr="task-composer-input"]')?.value).toBe(
+                    prompt
+                )
+            )
+        }
+    )
 
     let sdkRuns = 0
 

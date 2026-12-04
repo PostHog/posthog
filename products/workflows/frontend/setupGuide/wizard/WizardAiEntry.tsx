@@ -8,11 +8,13 @@ import { AgentPromptButton } from 'lib/components/AgentPromptButton/AgentPromptB
 import { workflowAgentPrompt } from './workflowAgentPrompt'
 import { workflowsOnboardingWizardLogic } from './workflowsOnboardingWizardLogic'
 
+const AI_DESCRIPTION_MAX_LENGTH = 3000
+
 const PLACEHOLDER =
     "For example: when someone signs up, send a welcome email. After 3 days, if they haven't invited a teammate, send a tip about inviting one."
 
 export function WizardAiEntry(): JSX.Element {
-    const { aiDescription, inAppAiBuilderAvailable } = useValues(workflowsOnboardingWizardLogic)
+    const { aiDescription, inAppAiBuilderAvailable, agentPromptAvailable } = useValues(workflowsOnboardingWizardLogic)
     const { setAiDescription, buildWithPostHogAi, agentPromptOpened } = useActions(workflowsOnboardingWizardLogic)
 
     return (
@@ -33,40 +35,45 @@ export function WizardAiEntry(): JSX.Element {
                 onChange={setAiDescription}
                 placeholder={PLACEHOLDER}
                 minRows={3}
+                maxLength={AI_DESCRIPTION_MAX_LENGTH}
                 data-attr="workflows-onboarding-wizard-ai-description"
             />
             <div className="flex flex-wrap items-center gap-2">
                 {inAppAiBuilderAvailable && (
+                    <LemonButton
+                        type="primary"
+                        size="small"
+                        icon={<IconSparkles />}
+                        onClick={buildWithPostHogAi}
+                        data-attr="workflows-onboarding-wizard-build-with-ai"
+                    >
+                        Build it with PostHog AI
+                    </LemonButton>
+                )}
+                {inAppAiBuilderAvailable && agentPromptAvailable && <span className="text-secondary text-sm">or</span>}
+                {agentPromptAvailable && (
                     <>
-                        <LemonButton
-                            type="primary"
-                            size="small"
-                            icon={<IconSparkles />}
-                            onClick={buildWithPostHogAi}
-                            data-attr="workflows-onboarding-wizard-build-with-ai"
-                        >
-                            Build it with PostHog AI
-                        </LemonButton>
-                        <span className="text-secondary text-sm">or</span>
+                        <AgentPromptButton
+                            actions={[
+                                {
+                                    key: 'workflow',
+                                    label: 'workflow prompt',
+                                    buildPrompt: () => workflowAgentPrompt(aiDescription),
+                                },
+                            ]}
+                            pinnedAgentKey="clipboard"
+                            excludeAgentKeys={['posthog-ai']}
+                            label="Copy prompt for your agent"
+                            appearance="lemon"
+                            lemonType={inAppAiBuilderAvailable ? 'secondary' : 'primary'}
+                            onRun={({ agentKey }) => agentPromptOpened(agentKey)}
+                            data-attr="workflows-onboarding-wizard-agent-prompt"
+                        />
+                        <span className="text-secondary text-xs">
+                            Your agent builds it through the PostHog MCP server.
+                        </span>
                     </>
                 )}
-                <AgentPromptButton
-                    actions={[
-                        {
-                            key: 'workflow',
-                            label: 'workflow prompt',
-                            buildPrompt: () => workflowAgentPrompt(aiDescription),
-                        },
-                    ]}
-                    pinnedAgentKey="clipboard"
-                    excludeAgentKeys={['posthog-ai']}
-                    label="Copy prompt for your agent"
-                    appearance="lemon"
-                    lemonType={inAppAiBuilderAvailable ? 'secondary' : 'primary'}
-                    onRun={({ agentKey }) => agentPromptOpened(agentKey)}
-                    data-attr="workflows-onboarding-wizard-agent-prompt"
-                />
-                <span className="text-secondary text-xs">Your agent builds it through the PostHog MCP server.</span>
             </div>
         </div>
     )
