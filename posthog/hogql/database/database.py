@@ -1164,6 +1164,7 @@ def _definition_changed_since_materialized(saved_query_id: str, view_names: Coll
     from django.db.models import Max  # noqa: PLC0415
     from django.db.models.functions import Greatest  # noqa: PLC0415
 
+    from products.data_modeling.backend.facade.api import materialized_upstreams  # noqa: PLC0415
     from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
 
     root = (
@@ -1183,19 +1184,12 @@ def _definition_changed_since_materialized(saved_query_id: str, view_names: Coll
     if not names:
         return False
     # A materialized upstream is read through its own copy, which holds what its definition read at its build.
-    upstream_copies = (
-        DataWarehouseSavedQuery.objects.filter(team_id=team_id, name__in=names, is_materialized=True)
-        .exclude(deleted=True)
-        .exclude(id=saved_query_id)
-    )
-    for upstream_id, upstream_updated_at, upstream_last_run_at in upstream_copies.values_list(
-        "id", "query_updated_at", "last_run_at"
-    ):
-        upstream_built_at = _clickhouse_copy_built_at(str(upstream_id), team_id, upstream_last_run_at)
+    for upstream in materialized_upstreams(team_id, names, exclude_saved_query_id=saved_query_id):
+        upstream_built_at = _clickhouse_copy_built_at(upstream.saved_query_id, team_id, upstream.last_run_at)
         if (
             upstream_built_at is not None
-            and upstream_updated_at is not None
-            and upstream_updated_at > upstream_built_at
+            and upstream.query_updated_at is not None
+            and upstream.query_updated_at > upstream_built_at
         ):
             return True
     # Deleted rows count too: a view removed after the build no longer shows what the copy read through it.

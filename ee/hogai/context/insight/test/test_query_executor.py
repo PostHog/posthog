@@ -583,7 +583,7 @@ class TestAssistantQueryExecutor(NonAtomicBaseTest):
         from posthog.constants import AvailableFeature
         from posthog.models.organization import OrganizationMembership
 
-        from products.access_control.backend.models.access_control import AccessControl
+        from products.access_control.backend.facade.testing import create_access_control
 
         def restrict_notebooks() -> None:
             self.organization.available_product_features = [
@@ -593,7 +593,7 @@ class TestAssistantQueryExecutor(NonAtomicBaseTest):
             OrganizationMembership.objects.filter(user=self.user, organization=self.organization).update(
                 level=OrganizationMembership.Level.MEMBER
             )
-            AccessControl.objects.create(team=self.team, resource="notebook", access_level="none")
+            create_access_control(team_id=self.team.id, resource="notebook", access_level="none")
 
         await sync_to_async(restrict_notebooks)()
         mock_process_query.return_value = {"query_status": {"id": "test-query-id", "complete": False}}
