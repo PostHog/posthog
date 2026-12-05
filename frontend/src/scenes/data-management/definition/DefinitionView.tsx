@@ -1,6 +1,5 @@
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
-import posthog from 'posthog-js'
 import { useMemo } from 'react'
 
 import { IconBadge, IconEye, IconHide, IconInfo } from '@posthog/icons'
@@ -58,6 +57,7 @@ import {
 import { getEventDefinitionIcon, getPropertyDefinitionIcon } from '../events/DefinitionHeader'
 import { DefinitionEventsStat } from './usage/DefinitionEventsStat'
 import { DefinitionQueriesStat } from './usage/DefinitionQueriesStat'
+import { EventDefinitionReferences } from './usage/EventDefinitionReferences'
 
 const DEFINITIONS_DOCS_URL = 'https://posthog.com/docs/data/events#managing-event-definitions'
 
@@ -136,11 +136,6 @@ function PrimaryPropertyDetail({ definition }: { definition: EventDefinition }):
             </p>
         </div>
     )
-}
-
-// pinned: analytics event name, renaming it breaks the usage dashboards
-function reportUsageInsightOpened(): void {
-    posthog.capture('definition usage insight opened', { definition_type: 'event' })
 }
 
 export function DefinitionView(rawProps: DefinitionLogicProps): JSX.Element {
@@ -518,12 +513,15 @@ export function DefinitionView(rawProps: DefinitionLogicProps): JSX.Element {
                     </FlaggedFeature>
                     <EventDefinitionProperties definition={definition} />
                     <SceneDivider />
-                    <EventDefinitionInsights
-                        definition={definition}
-                        onInsightOpened={showUsageSection ? reportUsageInsightOpened : undefined}
-                    />
-                    <SceneDivider />
-                    <EventDefinitionExperiments definition={definition} />
+                    {showUsageSection ? (
+                        <EventDefinitionReferences definitionId={definition.id} />
+                    ) : (
+                        <>
+                            <EventDefinitionInsights definition={definition} />
+                            <SceneDivider />
+                            <EventDefinitionExperiments definition={definition} />
+                        </>
+                    )}
                     <SceneDivider />
                     <SceneSection
                         title="Connected destinations"
