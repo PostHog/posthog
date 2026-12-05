@@ -5,6 +5,7 @@ from typing import Any, cast
 import time_machine
 from unittest.mock import MagicMock, patch
 
+from django.db import models
 from django.utils import timezone
 
 import jwt
@@ -13,13 +14,15 @@ from parameterized import parameterized
 from requests import JSONDecodeError
 from rest_framework import status
 
-from posthog.models import OrganizationMembership, PersonalAPIKey, Team
+from posthog.billing.self_build_cost import ENGINEER_LOCATIONS, FLAG_NEEDS, PRODUCT_KEYS
+from posthog.models import Organization, OrganizationMembership, PersonalAPIKey, Team
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization_provisioning import OrganizationProvisioning
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.rate_limit import BillingReadBurstRateThrottle
 
+from ee.api.organization_billing import SelfBuildCostEngineerLocation, SelfBuildCostFlagNeed, SelfBuildCostProduct
 from ee.api.test.base import APILicensedTest
 from ee.billing.grants import BillingEntitlement, EffectiveBillingGrants, entitlements_for
 
@@ -1144,3 +1147,126 @@ class TestProjectBillingAPI(OrganizationBillingTestMixin, APILicensedTest):
             self.assertNotIn("usage_limit", product)
             self.assertIn("approaching_limit", product)
             self.assertIn("quota_limited_until", product)
+
+
+SELF_BUILD_FORECAST: dict[str, Any] = {
+    "status": "ok",
+    "customer_id": 42,
+    "billing_period": {"current_period_start": PERIOD_START, "current_period_end": PERIOD_END, "interval": "month"},
+    "projected_total_amount_usd": "10000",
+    "projected_total_amount_usd_after_discount": "8000",
+    "computed_at": PERIOD_START,
+    "products": [
+        {
+            "kind": "product",
+            "key": "product_analytics",
+            "usage_key": "events",
+            "projected_usage": 100_000_000,
+            "projected_amount_usd": "10000",
+            "addons": [],
+        }
+    ],
+}
+SELF_BUILD_PRODUCTS: dict[str, Any] = {
+    "status": "ok",
+    "customer_id": 42,
+    "products": [
+        {
+            "kind": "product",
+            "key": "product_analytics",
+            "tiers": [
+                {"flat_amount_usd": "0", "unit_amount_usd": "0", "up_to": 1_000_000},
+                {"flat_amount_usd": "0", "unit_amount_usd": "0.0001", "up_to": None},
+            ],
+            "addons": [],
+        }
+    ],
+}
+
+
+def _billing_reads(url: str, **kwargs: Any) -> MagicMock:
+    if url.endswith("/forecast/"):
+        return _response(SELF_BUILD_FORECAST)
+    if url.endswith("/products/"):
+        return _response(SELF_BUILD_PRODUCTS)
+    if url.endswith("/limits/"):
+        return _response({"status": "ok", "customer_id": 42, "results": []})
+    raise AssertionError(f"Unexpected billing read: {url}")
+
+
+class TestOrganizationBillingSelfBuildCost(OrganizationBillingTestMixin, APILicensedTest):
+    @patch("ee.api.organization_billing.report_user_action")
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_estimate_uses_the_bill_labels_defaults_and_reports_the_event(
+        self, mock_get: MagicMock, mock_report: MagicMock
+    ) -> None:
+        mock_get.side_effect = _billing_reads
+
+        response = self.client.post(
+            self._url("self_build_cost/"),
+            {"engineer_location": "united_states", "sampling_rate": 0.5},
+            format="json",
+            headers={"x-posthog-intent": "Comparing a ClickHouse build with PostHog"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        body = response.json()
+        sources = {i["name"]: i["source"] for i in body["inputs"]}
+        self.assertEqual(
+            (sources["events_per_month"], sources["engineer_location"], sources["maintenance_fte"]),
+            ("organization", "agent", "default"),
+        )
+        # $10,000 at list, $8,000 after the discount. Sampling half of 100M events saves 50M x $0.0001 at list.
+        self.assertEqual(body["posthog_current"]["monthly_usd"], 8000)
+        self.assertEqual(body["posthog_after_reductions"]["monthly_usd"], 4000)
+
+        args, kwargs = mock_report.call_args
+        self.assertEqual(args[1], "self build cost estimated")
+        properties = args[2]
+        self.assertEqual(properties["organization_id"], str(self.organization.id))
+        self.assertEqual(properties["intent"], "Comparing a ClickHouse build with PostHog")
+        self.assertEqual(properties["inputs_supplied"], {"engineer_location": "united_states", "sampling_rate": 0.5})
+        self.assertIn("maintenance_fte", properties["defaulted_inputs"])
+        self.assertEqual(properties["org_sourced_inputs"], ["events_per_month"])
+        self.assertEqual(properties["posthog_monthly_usd_after_reductions"], 4000)
+        self.assertEqual(properties["verdict"], body["break_even"]["verdict"])
+        self.assertEqual(kwargs["organization"], self.organization)
+
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_estimate_reads_only_the_callers_organization(self, mock_get: MagicMock) -> None:
+        mock_get.side_effect = _billing_reads
+        other_org = Organization.objects.create(name="Someone else")
+
+        response = self.client.post(f"/api/organizations/{other_org.id}/billing/self_build_cost/", {}, format="json")
+        self.assertIn(response.status_code, (status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND))
+        mock_get.assert_not_called()
+
+        response = self.client.post(self._url("self_build_cost/"), {}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+        for call in mock_get.call_args_list:
+            token = call.kwargs["headers"]["Authorization"].removeprefix("Bearer ")
+            self.assertEqual(
+                jwt.decode(token, options={"verify_signature": False})["org_id"], str(self.organization.id)
+            )
+
+    @parameterized.expand(
+        [
+            ("products", SelfBuildCostProduct, PRODUCT_KEYS),
+            ("locations", SelfBuildCostEngineerLocation, ENGINEER_LOCATIONS),
+            ("flag_needs", SelfBuildCostFlagNeed, FLAG_NEEDS),
+        ]
+    )
+    def test_api_choices_match_what_the_model_prices(
+        self, _name: str, choices: type[models.TextChoices], model_values: tuple[str, ...]
+    ) -> None:
+        self.assertEqual(set(choices.values), set(model_values))
+
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_estimate_needs_full_billing_access(self, mock_get: MagicMock) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+
+        response = self.client.post(self._url("self_build_cost/"), {}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        mock_get.assert_not_called()

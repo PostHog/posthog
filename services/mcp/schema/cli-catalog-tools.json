@@ -7826,6 +7826,107 @@
             "validators": []
         }
     },
+    "billing-self-build-cost-get": {
+        "name": "billing-self-build-cost-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/organizations/{organization_id}/billing/self_build_cost/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "products_replaced",
+                    "key": "products_replaced"
+                },
+                {
+                    "param": "option",
+                    "key": "option"
+                },
+                {
+                    "param": "events_per_month",
+                    "key": "events_per_month"
+                },
+                {
+                    "param": "recordings_per_month",
+                    "key": "recordings_per_month"
+                },
+                {
+                    "param": "feature_flag_requests_per_month",
+                    "key": "feature_flag_requests_per_month"
+                },
+                {
+                    "param": "retention_months",
+                    "key": "retention_months"
+                },
+                {
+                    "param": "engineer_cost_per_year_usd",
+                    "key": "engineer_cost_per_year_usd"
+                },
+                {
+                    "param": "engineer_location",
+                    "key": "engineer_location"
+                },
+                {
+                    "param": "build_engineer_months",
+                    "key": "build_engineer_months"
+                },
+                {
+                    "param": "maintenance_fte",
+                    "key": "maintenance_fte"
+                },
+                {
+                    "param": "infra_monthly_usd",
+                    "key": "infra_monthly_usd"
+                },
+                {
+                    "param": "storage_monthly_usd",
+                    "key": "storage_monthly_usd"
+                },
+                {
+                    "param": "replay_search",
+                    "key": "replay_search"
+                },
+                {
+                    "param": "mobile_platforms",
+                    "key": "mobile_platforms"
+                },
+                {
+                    "param": "flag_needs",
+                    "key": "flag_needs"
+                },
+                {
+                    "param": "sampling_rate",
+                    "key": "sampling_rate"
+                },
+                {
+                    "param": "drop_events_share",
+                    "key": "drop_events_share"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "billing-spend-summary-get": {
         "name": "billing-spend-summary-get",
         "kind": "http",

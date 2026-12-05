@@ -1,0 +1,967 @@
+"""The build-vs-buy cost model behind the `billing-self-build-cost-get` MCP tool.
+
+Every default and formula here comes from `references/self-host-or-build.md` in the
+`understanding-billing-usage` skill (products/billing/skills/). Change a figure there first, then here,
+and bump MODEL_VERSION so analytics can tell estimates made under different defaults apart.
+
+The module is pure: the view reads the organization's billing and hands it in as `OrgBilling`.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
+from decimal import Decimal
+from typing import Any, Literal, Optional
+
+from posthog.dataclasses import frozen
+
+MODEL_VERSION = "2026-12-05"
+
+# The doc compares month 1 with month 36 and spreads one-off work over 36 months.
+HORIZON_MONTHS = 36
+OWNERSHIP_FLOOR_FTE = 0.2
+REPLAY_BUILD_FLOOR_FTE = 0.5
+FLAGS_BUILD_FLOOR_FTE = 0.5
+
+ProductKey = Literal["product_analytics", "session_replay", "feature_flags"]
+Option = Literal["build", "self_host"]
+ReplaySearch = Literal["two_step", "native"]
+FlagNeed = Literal["toggles", "stored_properties", "flag_call_events"]
+EngineerLocation = Literal[
+    "united_states",
+    "canada_uk_australia",
+    "western_northern_europe",
+    "eastern_europe_latin_america",
+    "india_southeast_asia",
+]
+InputSource = Literal["agent", "organization", "default"]
+Verdict = Literal["cannot_win_on_cost", "cannot_win_in_practice", "depends_on_team", "can_win_on_cost"]
+
+PRODUCT_KEYS: tuple[ProductKey, ...] = ("product_analytics", "session_replay", "feature_flags")
+ENGINEER_LOCATIONS: tuple[EngineerLocation, ...] = (
+    "united_states",
+    "canada_uk_australia",
+    "western_northern_europe",
+    "eastern_europe_latin_america",
+    "india_southeast_asia",
+)
+FLAG_NEEDS: tuple[FlagNeed, ...] = ("toggles", "stored_properties", "flag_call_events")
+
+# Bill lines each replaced product covers. Identified events (enhanced_persons) and group analytics are
+# product analytics add-ons, and mobile recordings bill apart from web recordings.
+SCOPE_LINES: dict[ProductKey, tuple[str, ...]] = {
+    "product_analytics": ("product_analytics", "enhanced_persons", "group_analytics"),
+    "session_replay": ("session_replay", "mobile_replay"),
+    "feature_flags": ("feature_flags",),
+}
+# Lines whose usage is the product's volume, and that sampling and dropping events reprice.
+VOLUME_LINES: dict[ProductKey, tuple[str, ...]] = {
+    "product_analytics": ("product_analytics",),
+    "session_replay": ("session_replay", "mobile_replay"),
+    "feature_flags": ("feature_flags",),
+}
+VOLUME_INPUT_NAMES: dict[ProductKey, str] = {
+    "product_analytics": "events_per_month",
+    "session_replay": "recordings_per_month",
+    "feature_flags": "feature_flag_requests_per_month",
+}
+
+PERSON_PROCESSING_CAVEAT = (
+    "Every event is treated as anonymous. Person processing (merging anonymous and identified users, and "
+    "keeping person and group properties current) is the most expensive part of an analytics pipeline to run "
+    "and the hardest to rebuild, so a build with person profiles needs more infrastructure and headcount than "
+    "this estimate shows. The extra is not priced here."
+)
+
+
+@frozen
+class Span:
+    """A planning figure as the doc gives it: the low end, the middle and the high end of a range."""
+
+    low: float
+    mid: float
+    high: float
+
+    def __post_init__(self) -> None:
+        if not self.low <= self.mid <= self.high:
+            raise ValueError(f"Span out of order: {self.low}, {self.mid}, {self.high}")
+
+    @classmethod
+    def exact(cls, value: float) -> Span:
+        return cls(low=value, mid=value, high=value)
+
+    @classmethod
+    def between(cls, low: float, high: float) -> Span:
+        return cls(low=low, mid=(low + high) / 2, high=high)
+
+    def plus(self, other: Span) -> Span:
+        return Span(low=self.low + other.low, mid=self.mid + other.mid, high=self.high + other.high)
+
+    def times(self, factor: float) -> Span:
+        return Span(low=self.low * factor, mid=self.mid * factor, high=self.high * factor)
+
+    def at_least(self, floor: float) -> Span:
+        return Span(low=max(self.low, floor), mid=max(self.mid, floor), high=max(self.high, floor))
+
+    def maximum(self, other: Span) -> Span:
+        return Span(low=max(self.low, other.low), mid=max(self.mid, other.mid), high=max(self.high, other.high))
+
+
+ZERO = Span.exact(0)
+
+# "Engineer cost": all in per year, USD.
+ENGINEER_COST_BY_LOCATION: dict[EngineerLocation, Span] = {
+    "united_states": Span.exact(250_000),
+    "canada_uk_australia": Span.between(150_000, 200_000),
+    "western_northern_europe": Span.between(130_000, 180_000),
+    "eastern_europe_latin_america": Span.between(85_000, 130_000),
+    "india_southeast_asia": Span.between(40_000, 80_000),
+}
+# With no location, the doc shows the US default and the middle of the lowest-cost row.
+ENGINEER_COST_NO_LOCATION = Span(low=ENGINEER_COST_BY_LOCATION["india_southeast_asia"].mid, mid=250_000, high=250_000)
+
+# "Staffing": events per month -> (build FTE, self-host FTE). Between rows, log-log interpolation.
+EVENTS_STAFFING: tuple[tuple[float, float, float], ...] = (
+    (1e7, OWNERSHIP_FLOOR_FTE, OWNERSHIP_FLOOR_FTE),
+    (1e8, 1.0, 0.5),
+    (1e9, 2.0, 1.0),
+    (1e10, 4.0, 2.0),
+)
+# "Infrastructure": monthly USD for a production build on ClickHouse Cloud, anonymous events.
+EVENTS_INFRA: tuple[tuple[float, float], ...] = ((1e7, 600.0), (1e8, 1_400.0), (1e9, 4_000.0), (1e10, 15_000.0))
+# "One-off build cost", in engineer-months.
+EVENTS_ONE_OFF: dict[Option, Span] = {"build": Span.between(6, 12), "self_host": Span.between(1, 2)}
+
+# "Session replay defaults": rows at 100k, 1M and 10M recordings. The doc says to use the nearer row.
+REPLAY_ROWS = (1e5, 1e6, 1e7)
+REPLAY_FTE: dict[str, tuple[Span, Span, Span]] = {
+    "self_host": (Span.exact(OWNERSHIP_FLOOR_FTE), Span.between(0.5, 1), Span.between(1, 1.5)),
+    "two_step": (Span.exact(REPLAY_BUILD_FLOOR_FTE), Span.between(1, 2), Span.exact(2)),
+    "native": (Span.exact(REPLAY_BUILD_FLOOR_FTE), Span.between(2, 3), Span.between(3, 6)),
+}
+REPLAY_ONE_OFF: dict[str, Span] = {
+    "self_host": Span.between(1, 2),
+    "two_step": Span.between(8, 16),
+    "native": Span.between(15, 28),
+}
+REPLAY_MOBILE_ONE_OFF_PER_PLATFORM = Span.between(4, 8)
+REPLAY_MOBILE_FTE_PER_PLATFORM = Span.between(0.3, 0.5)
+
+# "Feature flags defaults": rows at 10M, 100M and 1B requests, added up per need.
+FLAG_ROWS = (1e7, 1e8, 1e9)
+FLAG_FTE: dict[FlagNeed, tuple[Span, Span, Span]] = {
+    "toggles": (Span.exact(0.5), Span.exact(0.75), Span.between(2, 3)),
+    "stored_properties": (Span.between(0.25, 0.5), Span.exact(0.5), Span.exact(1)),
+    "flag_call_events": (Span.between(0, 0.05), Span.between(0.1, 0.2), Span.between(0.5, 1)),
+}
+FLAG_ONE_OFF: dict[FlagNeed, Span] = {
+    "toggles": Span.between(4, 6),
+    "stored_properties": Span.between(3, 5),
+    "flag_call_events": Span.between(1, 2),
+}
+
+
+@frozen
+class PriceTier:
+    unit_amount_usd: Decimal
+    up_to: Optional[int]
+
+
+@frozen
+class BilledLine:
+    """One product or add-on on the organization's bill this period, as billing projects it."""
+
+    key: str
+    projected_usage: Optional[int]
+    projected_amount_usd: float
+    projected_amount_usd_with_limit: Optional[float]
+    limit_usd: Optional[int]
+    tiers: Optional[tuple[PriceTier, ...]]
+
+
+@frozen
+class OrgBilling:
+    lines: Mapping[str, BilledLine]
+    # Paid amount over list amount. The comparison uses what they pay, as the doc says.
+    discount_factor: float
+
+
+@frozen
+class EstimateRequest:
+    """What the agent passed. None means "not given": the model fills it from the org or the doc."""
+
+    products_replaced: Optional[tuple[ProductKey, ...]] = None
+    option: Optional[Option] = None
+    events_per_month: Optional[int] = None
+    recordings_per_month: Optional[int] = None
+    feature_flag_requests_per_month: Optional[int] = None
+    retention_months: Optional[int] = None
+    engineer_cost_per_year_usd: Optional[float] = None
+    engineer_location: Optional[EngineerLocation] = None
+    build_engineer_months: Optional[float] = None
+    maintenance_fte: Optional[float] = None
+    infra_monthly_usd: Optional[float] = None
+    storage_monthly_usd: Optional[float] = None
+    replay_search: Optional[ReplaySearch] = None
+    mobile_platforms: Optional[int] = None
+    flag_needs: Optional[tuple[FlagNeed, ...]] = None
+    sampling_rate: Optional[float] = None
+    drop_events_share: Optional[float] = None
+
+
+InputValue = float | str | list[str] | None
+
+
+@frozen
+class ResolvedInput:
+    name: str
+    value: InputValue
+    source: InputSource
+    note: Optional[str] = None
+
+
+@frozen
+class LineItem:
+    key: str
+    label: str
+    one_time_usd: Span
+    yearly_usd: Span
+    basis: str
+
+
+ReductionStatus = Literal["estimated", "already_applied", "needs_input", "not_estimated"]
+
+
+@frozen
+class ReductionOption:
+    key: str
+    label: str
+    status: ReductionStatus
+    monthly_saving_usd: Optional[float]
+    note: str
+
+
+@frozen
+class SelfBuildCost:
+    one_time_usd: Span
+    yearly_usd: Span
+    total_over_horizon_usd: Span
+    line_items: tuple[LineItem, ...]
+
+
+@frozen
+class PostHogCost:
+    monthly_usd: float
+    monthly_usd_before_discount: float
+    yearly_usd: float
+    total_over_horizon_usd: float
+    lines: Mapping[str, float]
+
+
+@frozen
+class BreakEven:
+    fte_vs_current_bill: Span
+    fte_vs_reduced_bill: Span
+    # The doc asks for this when the user expects a fast build: if the alternative still loses, the build
+    # cost does not change the answer.
+    fte_vs_current_bill_without_one_off: Span
+    staffing_compared_with_fte: float
+    staffing_compared_with_source: Literal["agent", "default"]
+    ownership_floor_fte: float
+    verdict: Verdict
+    verdict_after_reductions: Verdict
+
+
+@frozen
+class Estimate:
+    model_version: str
+    option: Option
+    products_replaced: tuple[ProductKey, ...]
+    horizon_months: int
+    self_build: SelfBuildCost
+    posthog_current: PostHogCost
+    posthog_after_reductions: PostHogCost
+    reductions: tuple[ReductionOption, ...]
+    break_even: BreakEven
+    inputs: tuple[ResolvedInput, ...]
+    caveats: tuple[str, ...]
+    summary: str
+
+    @property
+    def defaulted_inputs(self) -> list[str]:
+        return [i.name for i in self.inputs if i.source == "default"]
+
+    @property
+    def org_sourced_inputs(self) -> list[str]:
+        return [i.name for i in self.inputs if i.source == "organization"]
+
+    @property
+    def agent_supplied_inputs(self) -> list[str]:
+        return [i.name for i in self.inputs if i.source == "agent"]
+
+
+def _to_float(value: Any) -> Optional[float]:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _tiers(raw: Any) -> Optional[tuple[PriceTier, ...]]:
+    if not raw:
+        return None
+    return tuple(
+        PriceTier(unit_amount_usd=Decimal(str(t.get("unit_amount_usd") or "0")), up_to=t.get("up_to")) for t in raw
+    )
+
+
+def _walk(entries: Iterable[Mapping[str, Any]]) -> Iterable[Mapping[str, Any]]:
+    for entry in entries or []:
+        yield entry
+        yield from entry.get("addons") or []
+
+
+def org_billing_from_payloads(
+    forecast: Mapping[str, Any], products: Sequence[Mapping[str, Any]], limits: Sequence[Mapping[str, Any]]
+) -> OrgBilling:
+    """Shape billing's forecast, product catalog and limits reads into the lines the model prices.
+
+    The tiers are the organization's current price schedule from billing, so no price is hardcoded here.
+    """
+    tiers_by_key = {entry["key"]: _tiers(entry.get("tiers")) for entry in _walk(products) if entry.get("key")}
+    limit_by_key = {entry["key"]: entry.get("limit_usd") for entry in limits or [] if entry.get("key")}
+    lines: dict[str, BilledLine] = {}
+    for entry in _walk(forecast.get("products") or []):
+        key = entry.get("key")
+        if not key:
+            continue
+        lines[key] = BilledLine(
+            key=key,
+            projected_usage=entry.get("projected_usage"),
+            projected_amount_usd=_to_float(entry.get("projected_amount_usd")) or 0.0,
+            projected_amount_usd_with_limit=_to_float(entry.get("projected_amount_usd_with_limit")),
+            limit_usd=limit_by_key.get(key),
+            tiers=tiers_by_key.get(key),
+        )
+    total = _to_float(forecast.get("projected_total_amount_usd"))
+    after_discount = _to_float(forecast.get("projected_total_amount_usd_after_discount"))
+    discount_factor = after_discount / total if total and after_discount is not None else 1.0
+    return OrgBilling(lines=lines, discount_factor=min(max(discount_factor, 0.0), 1.0))
+
+
+def tiered_cost(units: float, tiers: Sequence[PriceTier]) -> float:
+    """Cost of `units` on a graduated schedule, the way billing's compute_explicit_cost works it out."""
+    cost = Decimal(0)
+    counted = Decimal(0)
+    target = Decimal(str(max(units, 0)))
+    for tier in tiers:
+        cap = target if tier.up_to is None else min(target, Decimal(tier.up_to))
+        in_tier = cap - counted
+        if in_tier > 0:
+            cost += in_tier * tier.unit_amount_usd
+            counted += in_tier
+        if counted >= target:
+            break
+    return float(cost)
+
+
+def _reprice(line: BilledLine, amount: float, from_units: float, to_units: float) -> float:
+    """The line's amount after its usage goes from `from_units` to `to_units`. With tiers it saves what
+    the units dropped would have cost at their tiers. Without, it scales linearly."""
+    if from_units <= 0:
+        return amount
+    if line.tiers:
+        saving = tiered_cost(from_units, line.tiers) - tiered_cost(to_units, line.tiers)
+        return max(amount - saving, 0.0)
+    return amount * (to_units / from_units)
+
+
+def _loglog(volume: float, points: Sequence[tuple[float, float]]) -> float:
+    """Interpolate on log-log axes. Below the first point use the first value. Above the last, carry the
+    last segment's slope on."""
+    if volume <= points[0][0]:
+        return points[0][1]
+    lo, hi = points[-2], points[-1]
+    for left, right in zip(points, points[1:]):
+        if volume <= right[0]:
+            lo, hi = left, right
+            break
+    slope = math.log(hi[1] / lo[1]) / math.log(hi[0] / lo[0])
+    return lo[1] * (volume / lo[0]) ** slope
+
+
+def _nearest_row(volume: float, rows: Sequence[float]) -> int:
+    if volume <= 0:
+        return 0
+    return min(range(len(rows)), key=lambda i: abs(math.log10(volume) - math.log10(rows[i])))
+
+
+@frozen
+class _ProductDefaults:
+    fte: Span
+    one_off_engineer_months: Span
+    infra_monthly_usd: Optional[float]
+    floor_fte: float
+    notes: tuple[str, ...]
+
+
+def _events_defaults(volume: float, option: Option) -> _ProductDefaults:
+    column = 1 if option == "build" else 2
+    fte = _loglog(volume, [(row[0], row[column]) for row in EVENTS_STAFFING])
+    notes = []
+    if volume > EVENTS_STAFFING[-1][0]:
+        notes.append("Events above 10B a month: staffing and infrastructure carry the 1B-10B trend on, as a minimum.")
+    return _ProductDefaults(
+        fte=Span.exact(max(fte, OWNERSHIP_FLOOR_FTE)),
+        one_off_engineer_months=EVENTS_ONE_OFF[option],
+        infra_monthly_usd=_loglog(volume, EVENTS_INFRA),
+        floor_fte=OWNERSHIP_FLOOR_FTE,
+        notes=tuple(notes),
+    )
+
+
+def _replay_defaults(volume: float, option: Option, search: ReplaySearch, mobile_platforms: int) -> _ProductDefaults:
+    column = "self_host" if option == "self_host" else search
+    row = _nearest_row(volume, REPLAY_ROWS)
+    notes = [f"Session replay staffing uses the {int(REPLAY_ROWS[row]):,} recordings row, the nearer one."]
+    if volume > REPLAY_ROWS[-1]:
+        notes.append("Above 10M recordings the real headcount is higher than the 10M row.")
+    floor = OWNERSHIP_FLOOR_FTE if option == "self_host" else REPLAY_BUILD_FLOOR_FTE
+    fte = REPLAY_FTE[column][row].at_least(floor)
+    one_off = REPLAY_ONE_OFF[column]
+    if option == "build" and mobile_platforms:
+        fte = fte.plus(REPLAY_MOBILE_FTE_PER_PLATFORM.times(mobile_platforms))
+        one_off = one_off.plus(REPLAY_MOBILE_ONE_OFF_PER_PLATFORM.times(mobile_platforms))
+    return _ProductDefaults(
+        fte=fte, one_off_engineer_months=one_off, infra_monthly_usd=None, floor_fte=floor, notes=tuple(notes)
+    )
+
+
+def _flags_defaults(volume: float, option: Option, needs: Sequence[FlagNeed]) -> _ProductDefaults:
+    if option == "self_host":
+        return _ProductDefaults(
+            fte=Span.exact(OWNERSHIP_FLOOR_FTE),
+            one_off_engineer_months=ZERO,
+            infra_monthly_usd=None,
+            floor_fte=OWNERSHIP_FLOOR_FTE,
+            notes=("The doc has no self-host figures for feature flags, so only the 0.2 FTE ownership floor is used.",),
+        )
+    row = _nearest_row(max(volume, FLAG_ROWS[0]), FLAG_ROWS)
+    fte, one_off = ZERO, ZERO
+    ordered: list[FlagNeed] = ["toggles", *[n for n in needs if n != "toggles"]]
+    for need in ordered:
+        fte = fte.plus(FLAG_FTE[need][row])
+        one_off = one_off.plus(FLAG_ONE_OFF[need])
+    return _ProductDefaults(
+        fte=fte.at_least(FLAGS_BUILD_FLOOR_FTE),
+        one_off_engineer_months=one_off,
+        infra_monthly_usd=None,
+        floor_fte=FLAGS_BUILD_FLOOR_FTE,
+        notes=(
+            f"Feature flag staffing uses the {int(FLAG_ROWS[row]):,} requests row, the nearer one.",
+            "The flag build figures are probably too low: each extra SDK and experiments add to them.",
+        ),
+    )
+
+
+def _round(value: float) -> float:
+    return round(value, 2)
+
+
+def _rounded(span: Span) -> Span:
+    return Span(low=_round(span.low), mid=_round(span.mid), high=_round(span.high))
+
+
+def _verdict(break_even: float, staffing: float, floor: float, agent_staffing: bool) -> Verdict:
+    """The doc's "How to read the result"."""
+    if break_even <= 0:
+        return "cannot_win_on_cost"
+    if agent_staffing:
+        return "can_win_on_cost" if staffing < break_even else "cannot_win_on_cost"
+    if break_even < floor:
+        return "cannot_win_in_practice"
+    if break_even > staffing:
+        return "can_win_on_cost"
+    return "depends_on_team"
+
+
+class _InputLog:
+    def __init__(self) -> None:
+        self.inputs: list[ResolvedInput] = []
+
+    def resolve(
+        self, name: str, given: Any, fallback: Any, fallback_source: InputSource, note: Optional[str] = None
+    ) -> Any:
+        if given is not None:
+            self.inputs.append(ResolvedInput(name=name, value=_loggable(given), source="agent"))
+            return given
+        self.inputs.append(ResolvedInput(name=name, value=_loggable(fallback), source=fallback_source, note=note))
+        return fallback
+
+
+def _loggable(value: Any) -> InputValue:
+    return list(value) if isinstance(value, tuple) else value
+
+
+def _billed_usage(billing: OrgBilling, product: ProductKey) -> Optional[float]:
+    billed = [billing.lines[k].projected_usage for k in VOLUME_LINES[product] if k in billing.lines]
+    known = [u for u in billed if u is not None]
+    return sum(known) if known else None
+
+
+def _resolve_volume(log: _InputLog, request: EstimateRequest, billing: OrgBilling, product: ProductKey) -> float:
+    name = VOLUME_INPUT_NAMES[product]
+    given = getattr(request, name)
+    if given is not None:
+        return float(log.resolve(name, given, None, "agent"))
+    billed = _billed_usage(billing, product)
+    if billed is None:
+        return float(log.resolve(name, None, 0, "default", "No usage on the bill, so the floor is used."))
+    return float(log.resolve(name, None, billed, "organization", "Projected usage for the current billing period."))
+
+
+def _resolve_engineer_cost(log: _InputLog, request: EstimateRequest) -> Span:
+    if request.engineer_cost_per_year_usd is not None:
+        cost = Span.exact(log.resolve("engineer_cost_per_year_usd", request.engineer_cost_per_year_usd, None, "agent"))
+        log.resolve("engineer_location", request.engineer_location, None, "default", "Not used: the agent gave a cost.")
+        return cost
+    if request.engineer_location is not None:
+        location = log.resolve("engineer_location", request.engineer_location, None, "agent")
+        cost = ENGINEER_COST_BY_LOCATION[location]
+        log.resolve("engineer_cost_per_year_usd", None, cost.mid, "default", "The doc's default for the location.")
+        return cost
+    log.resolve("engineer_location", None, None, "default", "Unknown, so the US default is the middle estimate.")
+    log.resolve(
+        "engineer_cost_per_year_usd",
+        None,
+        ENGINEER_COST_NO_LOCATION.mid,
+        "default",
+        "US default. The low estimate uses the middle of the lowest-cost row, as the doc says.",
+    )
+    return ENGINEER_COST_NO_LOCATION
+
+
+def _product_defaults(
+    log: _InputLog,
+    request: EstimateRequest,
+    products: Sequence[ProductKey],
+    volumes: Mapping[ProductKey, float],
+    option: Option,
+) -> dict[ProductKey, _ProductDefaults]:
+    per_product: dict[ProductKey, _ProductDefaults] = {}
+    if "product_analytics" in products:
+        per_product["product_analytics"] = _events_defaults(volumes["product_analytics"], option)
+    if "session_replay" in products:
+        search = log.resolve("replay_search", request.replay_search, "two_step", "default")
+        mobile_platforms = log.resolve("mobile_platforms", request.mobile_platforms, 0, "default")
+        per_product["session_replay"] = _replay_defaults(volumes["session_replay"], option, search, mobile_platforms)
+    if "feature_flags" in products:
+        needs = tuple(log.resolve("flag_needs", request.flag_needs, ("toggles",), "default"))
+        per_product["feature_flags"] = _flags_defaults(volumes["feature_flags"], option, needs)
+    return {product: per_product[product] for product in products}
+
+
+@frozen
+class _Staffing:
+    fte: Span
+    one_off_engineer_months: Span
+    floor_fte: float
+
+
+def _combine(per_product: Mapping[ProductKey, _ProductDefaults], option: Option) -> _Staffing:
+    """Building replaces each product with its own system, so the figures add up. Self-hosting runs one PostHog
+    stack, so the largest product's figures stand for it."""
+    defaults = list(per_product.values())
+    if option == "build":
+        fte, one_off = ZERO, ZERO
+        for d in defaults:
+            fte, one_off = fte.plus(d.fte), one_off.plus(d.one_off_engineer_months)
+        return _Staffing(fte=fte, one_off_engineer_months=one_off, floor_fte=sum(d.floor_fte for d in defaults))
+    fte, one_off = ZERO, ZERO
+    for d in defaults:
+        fte, one_off = fte.maximum(d.fte), one_off.maximum(d.one_off_engineer_months)
+    return _Staffing(
+        fte=fte, one_off_engineer_months=one_off, floor_fte=max((d.floor_fte for d in defaults), default=0.0)
+    )
+
+
+def _resolve_staffing(log: _InputLog, request: EstimateRequest, defaults: _Staffing) -> _Staffing:
+    if request.maintenance_fte is not None:
+        fte = Span.exact(log.resolve("maintenance_fte", request.maintenance_fte, None, "agent"))
+    else:
+        fte = defaults.fte
+        log.resolve(
+            "maintenance_fte", None, _round(fte.mid), "default", f"Doc staffing default, range {fte.low}-{fte.high}."
+        )
+    if request.build_engineer_months is not None:
+        one_off = Span.exact(log.resolve("build_engineer_months", request.build_engineer_months, None, "agent"))
+    else:
+        one_off = defaults.one_off_engineer_months
+        log.resolve(
+            "build_engineer_months",
+            None,
+            one_off.mid,
+            "default",
+            f"Doc one-off default, range {one_off.low}-{one_off.high}. Migration work is extra and unpriced.",
+        )
+    return _Staffing(fte=fte, one_off_engineer_months=one_off, floor_fte=defaults.floor_fte)
+
+
+def _resolve_infra(
+    log: _InputLog, request: EstimateRequest, per_product: Mapping[ProductKey, _ProductDefaults]
+) -> float:
+    if request.infra_monthly_usd is not None:
+        return float(log.resolve("infra_monthly_usd", request.infra_monthly_usd, None, "agent"))
+    analytics = per_product.get("product_analytics")
+    if analytics is not None and analytics.infra_monthly_usd is not None:
+        return float(
+            log.resolve(
+                "infra_monthly_usd",
+                None,
+                _round(analytics.infra_monthly_usd),
+                "default",
+                "Doc default for a production ClickHouse Cloud build, anonymous events, interpolated by volume.",
+            )
+        )
+    return float(log.resolve("infra_monthly_usd", None, 0, "default", "No doc default for this product."))
+
+
+def _self_build_cost(staffing: _Staffing, engineer_cost: Span, infra: float, storage: float) -> SelfBuildCost:
+    monthly_engineer = engineer_cost.times(1 / 12)
+    one_off, fte = staffing.one_off_engineer_months, staffing.fte
+    one_time_people = Span(
+        low=one_off.low * monthly_engineer.low,
+        mid=one_off.mid * monthly_engineer.mid,
+        high=one_off.high * monthly_engineer.high,
+    )
+    yearly_people = Span(
+        low=fte.low * engineer_cost.low, mid=fte.mid * engineer_cost.mid, high=fte.high * engineer_cost.high
+    )
+    line_items = [
+        LineItem(
+            key="build_engineering",
+            label="Engineering to build or set up",
+            one_time_usd=_rounded(one_time_people),
+            yearly_usd=ZERO,
+            basis="build_engineer_months x engineer_cost_per_year_usd / 12",
+        ),
+        LineItem(
+            key="ongoing_engineering",
+            label="Running, on-call and maintenance headcount",
+            one_time_usd=ZERO,
+            yearly_usd=_rounded(yearly_people),
+            basis="maintenance_fte x engineer_cost_per_year_usd",
+        ),
+        LineItem(
+            key="infrastructure",
+            label="Infrastructure",
+            one_time_usd=ZERO,
+            yearly_usd=_rounded(Span.exact(infra * 12)),
+            basis="infra_monthly_usd x 12",
+        ),
+    ]
+    if storage:
+        line_items.append(
+            LineItem(
+                key="storage",
+                label="Storage",
+                one_time_usd=ZERO,
+                yearly_usd=_rounded(Span.exact(storage * 12)),
+                basis="storage_monthly_usd x 12",
+            )
+        )
+    one_time, yearly = ZERO, ZERO
+    for item in line_items:
+        one_time, yearly = one_time.plus(item.one_time_usd), yearly.plus(item.yearly_usd)
+    return SelfBuildCost(
+        one_time_usd=_rounded(one_time),
+        yearly_usd=_rounded(yearly),
+        total_over_horizon_usd=_rounded(one_time.plus(yearly.times(HORIZON_MONTHS / 12))),
+        line_items=tuple(line_items),
+    )
+
+
+class _Reductions:
+    """Applies the reductions in order, so each saving is measured on the bill the earlier ones left."""
+
+    def __init__(self, scope: Sequence[BilledLine], discount: float) -> None:
+        self.current = {line.key: line.projected_amount_usd for line in scope}
+        self.reduced = dict(self.current)
+        self.discount = discount
+        self.options: list[ReductionOption] = []
+
+    def apply(self, key: str, label: str, status: ReductionStatus, note: str, new_amounts: Mapping[str, float]) -> None:
+        before = sum(self.reduced.values())
+        self.reduced.update(new_amounts)
+        saving = (before - sum(self.reduced.values())) * self.discount
+        self.options.append(
+            ReductionOption(key=key, label=label, status=status, monthly_saving_usd=_round(saving), note=note)
+        )
+
+    def unpriced(self, key: str, label: str, status: ReductionStatus, note: str) -> None:
+        self.options.append(ReductionOption(key=key, label=label, status=status, monthly_saving_usd=None, note=note))
+
+
+_SAMPLING_LABEL = "Sample events and recordings"
+_DROP_LABEL = "Stop sending events nobody uses"
+_LIMIT_LABEL = "Billing limits"
+
+
+def _sampling(r: _Reductions, volume_lines: Sequence[BilledLine], sampling: Optional[float]) -> None:
+    if not volume_lines:
+        return
+    if sampling is None:
+        r.unpriced(
+            "sampling",
+            _SAMPLING_LABEL,
+            "needs_input",
+            "Pass sampling_rate (the share kept) to price this on the organization's tiers.",
+        )
+        return
+    amounts = {}
+    for line in volume_lines:
+        units = float(line.projected_usage or 0)
+        amounts[line.key] = _reprice(line, r.reduced[line.key], units, units * sampling)
+    r.apply("sampling", _SAMPLING_LABEL, "estimated", f"Keeps {sampling:.0%} of volume, priced on your tiers.", amounts)
+
+
+def _drop_unused(
+    r: _Reductions, analytics_line: Optional[BilledLine], drop_share: Optional[float], sampling: Optional[float]
+) -> None:
+    if analytics_line is None:
+        return
+    if drop_share is None:
+        r.unpriced(
+            "drop_unused_events",
+            _DROP_LABEL,
+            "needs_input",
+            "Pass drop_events_share after finding unused events with billing-usage-get and event definitions.",
+        )
+        return
+    units = float(analytics_line.projected_usage or 0) * (sampling if sampling is not None else 1.0)
+    amount = _reprice(analytics_line, r.reduced[analytics_line.key], units, units * (1 - drop_share))
+    r.apply(
+        "drop_unused_events",
+        _DROP_LABEL,
+        "estimated",
+        f"Drops {drop_share:.0%} of events, priced on your tiers.",
+        {analytics_line.key: amount},
+    )
+
+
+def _person_processing_off(r: _Reductions, identified: Optional[BilledLine]) -> None:
+    if identified is None or identified.projected_amount_usd <= 0:
+        return
+    r.apply(
+        "person_processing_off",
+        "Turn off person processing for events that don't need it",
+        "estimated",
+        "The most this saves: it removes the identified events line. Events sent without person processing "
+        "lose per-user funnels and retention, cohorts, and joining anonymous activity to logged-in users.",
+        {identified.key: 0.0},
+    )
+
+
+def _billing_limit(r: _Reductions, scope: Sequence[BilledLine]) -> None:
+    limits = {line.key: float(line.limit_usd) for line in scope if line.limit_usd is not None}
+    if limits:
+        r.apply(
+            "billing_limit",
+            _LIMIT_LABEL,
+            "already_applied",
+            "Limits are already set. Past a limit, data stops being ingested, which a build would keep.",
+            {key: min(r.reduced[key], limit) for key, limit in limits.items()},
+        )
+    elif scope:
+        r.unpriced(
+            "billing_limit",
+            _LIMIT_LABEL,
+            "not_estimated",
+            "No limit is set. A limit caps spend at the amount chosen, and data past it stops being ingested.",
+        )
+
+
+def _reductions(
+    log: _InputLog, request: EstimateRequest, billing: OrgBilling, products: Sequence[ProductKey]
+) -> _Reductions:
+    scope = [billing.lines[k] for p in products for k in SCOPE_LINES[p] if k in billing.lines]
+    r = _Reductions(scope, billing.discount_factor)
+    sampling = log.resolve(
+        "sampling_rate", request.sampling_rate, None, "default", "Share of events or recordings kept. Not applied."
+    )
+    drop_share = log.resolve(
+        "drop_events_share", request.drop_events_share, None, "default", "Share of events dropped. Not applied."
+    )
+    analytics = "product_analytics" in products
+    _sampling(r, [line for line in scope if any(line.key in VOLUME_LINES[p] for p in products)], sampling)
+    _drop_unused(r, billing.lines.get("product_analytics") if analytics else None, drop_share, sampling)
+    _person_processing_off(r, billing.lines.get("enhanced_persons") if analytics else None)
+    _billing_limit(r, scope)
+    if "feature_flags" in products:
+        r.unpriced(
+            "flags_local_evaluation",
+            "Local evaluation, a shared cache, bootstrapping and fewer client-side requests",
+            "not_estimated",
+            "Read the feature flags cutting-costs page: the saving depends on SDK version and poll interval.",
+        )
+    return r
+
+
+def _posthog_cost(amounts: Mapping[str, float], discount: float) -> PostHogCost:
+    list_total = sum(amounts.values())
+    monthly = list_total * discount
+    return PostHogCost(
+        monthly_usd=_round(monthly),
+        monthly_usd_before_discount=_round(list_total),
+        yearly_usd=_round(monthly * 12),
+        total_over_horizon_usd=_round(monthly * HORIZON_MONTHS),
+        lines={key: _round(value * discount) for key, value in amounts.items()},
+    )
+
+
+def _break_even(
+    monthly_spend: float, staffing: _Staffing, engineer_cost: Span, running_monthly_usd: float, include_one_off: bool
+) -> Span:
+    """The doc's "Break-even headcount"."""
+    one_off = staffing.one_off_engineer_months
+
+    def at(cost_per_year: float, months: float) -> float:
+        monthly_eng = cost_per_year / 12
+        one_off_monthly = (months if include_one_off else 0) * monthly_eng / HORIZON_MONTHS
+        return (monthly_spend - running_monthly_usd - one_off_monthly) / monthly_eng
+
+    # The low end is the cheapest build, so it gives the highest break-even, and the other way round.
+    values = sorted(
+        (at(engineer_cost.low, one_off.low), at(engineer_cost.mid, one_off.mid), at(engineer_cost.high, one_off.high))
+    )
+    return Span(low=round(values[0], 2), mid=round(at(engineer_cost.mid, one_off.mid), 2), high=round(values[2], 2))
+
+
+def _caveats(
+    products: Sequence[ProductKey],
+    option: Option,
+    request: EstimateRequest,
+    per_product: Mapping[ProductKey, _ProductDefaults],
+) -> tuple[str, ...]:
+    caveats: list[str] = [PERSON_PROCESSING_CAVEAT] if "product_analytics" in products else []
+    for defaults in per_product.values():
+        caveats.extend(defaults.notes)
+    if option == "self_host" and len(products) > 1:
+        caveats.append("Self-hosting runs one PostHog stack, so headcount uses the largest product's figure.")
+    if any(p != "product_analytics" for p in products) and request.infra_monthly_usd is None:
+        caveats.append(
+            "Session replay and feature flags have no infrastructure default, so the build cost counts people only "
+            "for them. The real cost is higher and the real break-even headcount is lower."
+        )
+    caveats.append(
+        "Staffing, one-off and infrastructure defaults are planning judgements from PostHog's build-vs-buy guide, "
+        "not quotes or benchmarks. Replace them with the team's own figures where it has them."
+    )
+    caveats.append(
+        "Not priced: migration, follow-on feature requests, people leaving, and what the engineers would otherwise build."
+    )
+    return tuple(dict.fromkeys(caveats))
+
+
+def estimate(request: EstimateRequest, billing: OrgBilling) -> Estimate:
+    log = _InputLog()
+    products: tuple[ProductKey, ...] = tuple(
+        dict.fromkeys(log.resolve("products_replaced", request.products_replaced, ("product_analytics",), "default"))
+    )
+    option: Option = log.resolve("option", request.option, "build", "default")
+    volumes = {product: _resolve_volume(log, request, billing, product) for product in products}
+    log.resolve(
+        "retention_months",
+        request.retention_months,
+        None,
+        "default",
+        "Not priced: the doc has no retention-driven storage cost. Pass storage_monthly_usd to price storage.",
+    )
+    engineer_cost = _resolve_engineer_cost(log, request)
+    per_product = _product_defaults(log, request, products, volumes, option)
+    staffing = _resolve_staffing(log, request, _combine(per_product, option))
+    infra = _resolve_infra(log, request, per_product)
+    storage = float(
+        log.resolve("storage_monthly_usd", request.storage_monthly_usd, 0, "default", "Counted inside infrastructure.")
+    )
+    reductions = _reductions(log, request, billing, products)
+    current = _posthog_cost(reductions.current, billing.discount_factor)
+    after = _posthog_cost(reductions.reduced, billing.discount_factor)
+
+    running = infra + storage
+    be_current = _break_even(current.monthly_usd, staffing, engineer_cost, running, include_one_off=True)
+    be_after = _break_even(after.monthly_usd, staffing, engineer_cost, running, include_one_off=True)
+    agent_staffing = request.maintenance_fte is not None
+    staffing_fte = staffing.fte.mid
+    break_even = BreakEven(
+        fte_vs_current_bill=be_current,
+        fte_vs_reduced_bill=be_after,
+        fte_vs_current_bill_without_one_off=_break_even(
+            current.monthly_usd, staffing, engineer_cost, running, include_one_off=False
+        ),
+        staffing_compared_with_fte=_round(staffing_fte),
+        staffing_compared_with_source="agent" if agent_staffing else "default",
+        ownership_floor_fte=_round(staffing.floor_fte),
+        verdict=_verdict(be_current.mid, staffing_fte, staffing.floor_fte, agent_staffing),
+        verdict_after_reductions=_verdict(be_after.mid, staffing_fte, staffing.floor_fte, agent_staffing),
+    )
+    return _with_summary(
+        Estimate(
+            model_version=MODEL_VERSION,
+            option=option,
+            products_replaced=products,
+            horizon_months=HORIZON_MONTHS,
+            self_build=_self_build_cost(staffing, engineer_cost, infra, storage),
+            posthog_current=current,
+            posthog_after_reductions=after,
+            reductions=tuple(reductions.options),
+            break_even=break_even,
+            inputs=tuple(log.inputs),
+            caveats=_caveats(products, option, request, per_product),
+            summary="",
+        )
+    )
+
+
+_COST_DRIVING_INPUTS = (
+    "engineer_cost_per_year_usd",
+    "maintenance_fte",
+    "build_engineer_months",
+    "infra_monthly_usd",
+    "replay_search",
+    "flag_needs",
+)
+
+_VERDICT_TEXT: dict[Verdict, str] = {
+    "cannot_win_on_cost": "cannot win on cost",
+    "cannot_win_in_practice": "cannot win on cost in practice, because the break-even is below the ownership floor",
+    "depends_on_team": "depends on the team: the break-even sits between the ownership floor and the staffing default",
+    "can_win_on_cost": "can win on cost",
+}
+
+
+def _with_summary(result: Estimate) -> Estimate:
+    word = "Self-hosting PostHog" if result.option == "self_host" else "Building it"
+    be = result.break_even
+    staffing_label = "the team's estimate" if be.staffing_compared_with_source == "agent" else "the staffing default"
+    lines = [
+        f"{word} is estimated at ${result.self_build.one_time_usd.mid:,.0f} up front and "
+        f"${result.self_build.yearly_usd.mid:,.0f} a year "
+        f"(${result.self_build.total_over_horizon_usd.mid:,.0f} over {result.horizon_months} months).",
+        f"PostHog costs ${result.posthog_current.monthly_usd:,.0f} a month for the same scope "
+        f"(${result.posthog_current.total_over_horizon_usd:,.0f} over {result.horizon_months} months), "
+        f"or ${result.posthog_after_reductions.monthly_usd:,.0f} a month after the reductions priced here.",
+        f"Break-even is {be.fte_vs_current_bill.mid:.2f} FTE against the current bill and "
+        f"{be.fte_vs_reduced_bill.mid:.2f} FTE after reductions, compared with {staffing_label} of "
+        f"{be.staffing_compared_with_fte:.2f} FTE. On these numbers the alternative {_VERDICT_TEXT[be.verdict]}.",
+    ]
+    if be.verdict != be.verdict_after_reductions:
+        lines.append(f"After reductions it {_VERDICT_TEXT[be.verdict_after_reductions]}.")
+    defaulted = [name for name in result.defaulted_inputs if name in _COST_DRIVING_INPUTS]
+    if defaulted:
+        lines.append(f"Defaults used: {', '.join(defaulted)}. Ask the user for their own figures.")
+    return replace(result, summary=" ".join(lines))

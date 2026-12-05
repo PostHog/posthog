@@ -1,0 +1,213 @@
+from decimal import Decimal
+from typing import Any
+
+import pytest
+
+from posthog.billing.self_build_cost import (
+    PERSON_PROCESSING_CAVEAT,
+    Estimate,
+    EstimateRequest,
+    OrgBilling,
+    PriceTier,
+    ResolvedInput,
+    Span,
+    estimate,
+    org_billing_from_payloads,
+    tiered_cost,
+)
+
+# A made-up schedule: the first million free, then two paid tiers.
+TIERS: list[dict[str, Any]] = [
+    {"flat_amount_usd": "0", "unit_amount_usd": "0", "up_to": 1_000_000},
+    {"flat_amount_usd": "0", "unit_amount_usd": "0.0001", "up_to": 2_000_000},
+    {"flat_amount_usd": "0", "unit_amount_usd": "0.00005", "up_to": None},
+]
+
+
+def _billing(
+    *,
+    events: int | None = 100_000_000,
+    events_amount: str = "10000",
+    identified_amount: str | None = None,
+    limit_usd: int | None = None,
+    with_limit_amount: str | None = None,
+    total_after_discount: str | None = None,
+) -> OrgBilling:
+    addons = []
+    if identified_amount is not None:
+        addons.append(
+            {"key": "enhanced_persons", "projected_usage": 40_000_000, "projected_amount_usd": identified_amount}
+        )
+    total = sum(float(a) for a in [events_amount, identified_amount] if a is not None)
+    forecast = {
+        "products": [
+            {
+                "key": "product_analytics",
+                "projected_usage": events,
+                "projected_amount_usd": events_amount,
+                "projected_amount_usd_with_limit": with_limit_amount,
+                "addons": addons,
+            }
+        ],
+        "projected_total_amount_usd": str(total),
+        "projected_total_amount_usd_after_discount": total_after_discount or str(total),
+    }
+    products = [{"key": "product_analytics", "tiers": TIERS, "addons": [{"key": "enhanced_persons", "tiers": None}]}]
+    limits = [{"key": "product_analytics", "limit_usd": limit_usd}] if limit_usd is not None else []
+    return org_billing_from_payloads(forecast, products, limits)
+
+
+def _input(result: Estimate, name: str) -> ResolvedInput:
+    return next(i for i in result.inputs if i.name == name)
+
+
+def test_tiered_cost_walks_the_schedule() -> None:
+    tiers = [PriceTier(unit_amount_usd=Decimal(t["unit_amount_usd"]), up_to=t["up_to"]) for t in TIERS]
+    # 1M free, 1M at 0.0001, 1M at 0.00005.
+    assert tiered_cost(3_000_000, tiers) == pytest.approx(150.0)
+    assert tiered_cost(500_000, tiers) == 0
+
+
+def test_events_build_at_a_table_row_matches_the_hand_worked_ledger() -> None:
+    result = estimate(EstimateRequest(), _billing())
+
+    # 100M events: 1 FTE build, 6-12 engineer-months, $1,400 a month infra. Engineers at the US $250k default,
+    # with the low end at the lowest-cost row's middle ($60k), as the guide says when the location is unknown.
+    assert result.self_build.one_time_usd == Span(low=30_000, mid=187_500, high=250_000)
+    assert result.self_build.yearly_usd == Span(low=76_800, mid=266_800, high=266_800)
+    assert result.self_build.total_over_horizon_usd.mid == 187_500 + 3 * 266_800
+    assert result.posthog_current.monthly_usd == 10_000
+    assert result.posthog_current.total_over_horizon_usd == 360_000
+
+    # (10,000 - 1,400 - 187,500 / 36) / (250,000 / 12) = 0.163, below the 0.2 FTE ownership floor.
+    assert result.break_even.fte_vs_current_bill.mid == 0.16
+    assert result.break_even.fte_vs_current_bill_without_one_off.mid == 0.41
+    assert result.break_even.verdict == "cannot_win_in_practice"
+
+
+@pytest.mark.parametrize(
+    "events, expected_fte, expected_infra",
+    [
+        (5_000_000, 0.2, 600),
+        (10_000_000, 0.2, 600),
+        (1_000_000_000, 2.0, 4_000),
+        # Halfway between 100M and 1B on a log scale.
+        (316_227_766, 1.41, 2_366.43),
+        # Past the last row the 1B-10B trend carries on.
+        (100_000_000_000, 8.0, 56_250),
+    ],
+)
+def test_events_staffing_and_infra_interpolate_on_a_log_scale(
+    events: int, expected_fte: float, expected_infra: float
+) -> None:
+    result = estimate(EstimateRequest(events_per_month=events), _billing())
+
+    assert _input(result, "maintenance_fte").value == expected_fte
+    assert _input(result, "infra_monthly_usd").value == pytest.approx(expected_infra, abs=0.01)
+
+
+def test_self_host_uses_the_self_host_column() -> None:
+    result = estimate(EstimateRequest(option="self_host", events_per_month=1_000_000_000), _billing())
+
+    assert _input(result, "maintenance_fte").value == 1.0
+    assert _input(result, "build_engineer_months").value == 1.5
+
+
+def test_team_staffing_estimate_is_compared_directly() -> None:
+    # The team says 0.1 FTE. Without the one-off cost the break-even is 0.41 FTE, so it can win.
+    result = estimate(
+        EstimateRequest(maintenance_fte=0.1, build_engineer_months=0, engineer_cost_per_year_usd=250_000),
+        _billing(),
+    )
+
+    assert result.break_even.staffing_compared_with_source == "agent"
+    assert result.break_even.fte_vs_current_bill.mid == 0.41
+    assert result.break_even.verdict == "can_win_on_cost"
+
+
+def test_reductions_reprice_on_the_org_tiers_and_add_up() -> None:
+    result = estimate(
+        EstimateRequest(sampling_rate=0.5, drop_events_share=0.2),
+        _billing(identified_amount="2000", total_after_discount="9600"),
+    )
+    savings = {r.key: r.monthly_saving_usd for r in result.reductions}
+
+    # The bill is $12,000 at list and $9,600 paid, so every saving is scaled by 0.8.
+    # Sampling: 100M -> 50M saves 50M x 0.00005 = $2,500 at list. Dropping 20%: 50M -> 40M saves $500.
+    assert savings["sampling"] == 2_000
+    assert savings["drop_unused_events"] == 400
+    assert savings["person_processing_off"] == 1_600
+    assert result.posthog_current.monthly_usd == 9_600
+    assert result.posthog_after_reductions.monthly_usd == 9_600 - 2_000 - 400 - 1_600
+
+
+def test_an_existing_billing_limit_is_reported_as_already_applied() -> None:
+    result = estimate(EstimateRequest(), _billing(limit_usd=6_000))
+    limit = next(r for r in result.reductions if r.key == "billing_limit")
+
+    assert (limit.status, limit.monthly_saving_usd) == ("already_applied", 4_000)
+    assert result.posthog_after_reductions.monthly_usd == 6_000
+
+
+def test_missing_inputs_are_filled_and_labelled_by_where_they_came_from() -> None:
+    result = estimate(EstimateRequest(engineer_location="western_northern_europe", retention_months=24), _billing())
+    sources = {i.name: i.source for i in result.inputs}
+
+    assert sources["events_per_month"] == "organization"
+    assert _input(result, "events_per_month").value == 100_000_000
+    assert sources["engineer_location"] == "agent"
+    assert sources["retention_months"] == "agent"
+    assert _input(result, "engineer_cost_per_year_usd").value == 155_000
+    for name in ("products_replaced", "option", "engineer_cost_per_year_usd", "maintenance_fte", "infra_monthly_usd"):
+        assert sources[name] == "default", name
+    assert set(result.defaulted_inputs).isdisjoint(result.agent_supplied_inputs)
+    assert result.org_sourced_inputs == ["events_per_month"]
+    assert "maintenance_fte" in result.summary
+
+
+def test_agent_values_override_the_org_and_the_defaults() -> None:
+    result = estimate(EstimateRequest(events_per_month=5_000, infra_monthly_usd=100), _billing())
+
+    assert (_input(result, "events_per_month").source, _input(result, "events_per_month").value) == ("agent", 5_000)
+    assert (_input(result, "infra_monthly_usd").source, _input(result, "infra_monthly_usd").value) == ("agent", 100)
+
+
+def test_no_usage_on_the_bill_falls_back_to_the_floor_and_says_so() -> None:
+    result = estimate(EstimateRequest(), _billing(events=None, events_amount="0"))
+
+    assert _input(result, "events_per_month").source == "default"
+    assert _input(result, "maintenance_fte").value == 0.2
+    assert result.break_even.verdict == "cannot_win_on_cost"
+
+
+def test_analytics_estimates_always_carry_the_person_processing_caveat() -> None:
+    assert PERSON_PROCESSING_CAVEAT in estimate(EstimateRequest(), _billing()).caveats
+
+
+def test_replay_and_flags_count_people_only_and_add_up_for_a_build() -> None:
+    billing = org_billing_from_payloads(
+        {
+            "products": [
+                {"key": "session_replay", "projected_usage": 1_000_000, "projected_amount_usd": "3000"},
+                {"key": "feature_flags", "projected_usage": 100_000_000, "projected_amount_usd": "2000"},
+            ]
+        },
+        [],
+        [],
+    )
+    result = estimate(
+        EstimateRequest(
+            products_replaced=("session_replay", "feature_flags"),
+            flag_needs=("toggles", "stored_properties"),
+            mobile_platforms=1,
+        ),
+        billing,
+    )
+
+    # Replay two-step at 1M: 1.5 FTE plus 0.4 for one mobile platform. Flags at 100M: 0.75 + 0.5.
+    assert _input(result, "maintenance_fte").value == 3.15
+    # One-off: 12 + 6 (mobile) for replay, 5 + 4 for flags.
+    assert _input(result, "build_engineer_months").value == 27
+    assert _input(result, "infra_monthly_usd").value == 0
+    assert result.posthog_current.monthly_usd == 5_000
+    assert PERSON_PROCESSING_CAVEAT not in result.caveats
