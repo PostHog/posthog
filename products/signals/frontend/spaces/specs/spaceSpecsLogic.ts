@@ -1042,7 +1042,11 @@ export const spaceSpecsLogic: LogicWrapper<spaceSpecsLogicType> = kea<spaceSpecs
                         requestContext,
                         expectedTeamId: submittingTeamId,
                     })
-                    if (spaceLogic.findMounted({ spaceId: props.spaceId }) === ownerSpace) {
+                    // Skip the success toast while the spec drawer is open so it does not cover the footer action.
+                    if (
+                        spaceLogic.findMounted({ spaceId: props.spaceId }) === ownerSpace &&
+                        activeMount?.values.selectedSpecId !== specId
+                    ) {
                         toast.success({ title: specTransitionToastTitle(nextState) })
                     }
                 } catch (error) {

@@ -835,6 +835,56 @@ describe('spaceSpecsLogic', () => {
         expect(document.querySelector('[data-attr="inbox-space-spec-drawer-action-error"]')).toBeNull()
     })
 
+    it.each<[string, 'drawer' | 'row', Array<[{ title: string }]>]>([
+        ['skips the success toast when transitioning a spec that is open in the drawer', 'drawer', []],
+        [
+            'shows the success toast when transitioning a spec from the list with the drawer closed',
+            'row',
+            [[{ title: 'Marked ready' }]],
+        ],
+    ])('%s', async (_label, source, expectedToastCalls) => {
+        const draft = makeSpec(SPEC_DRAFT_UUID, SignalSpaceSpecStateEnumApi.Draft)
+        const ready = makeSpec(SPEC_DRAFT_UUID, SignalSpaceSpecStateEnumApi.Ready)
+
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/spaces/:id/': () => [200, makeSpace()],
+                '/api/projects/:team_id/signals/spaces/:id/specs/': () => [
+                    200,
+                    { count: 1, next: null, previous: null, results: [draft] },
+                ],
+                '/api/projects/:team_id/signals/spaces/:id/specs/:spec_id/': () => [
+                    200,
+                    makeSpecDetail(SPEC_DRAFT_UUID, SignalSpaceSpecStateEnumApi.Draft),
+                ],
+            },
+            patch: {
+                '/api/projects/:team_id/signals/spaces/:id/specs/:spec_id/': () => [200, ready],
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+        router.actions.push(
+            source === 'drawer' ? inboxSpaceSpecUrl(SPACE_UUID, SPEC_DRAFT_UUID) : inboxSpaceUrl(SPACE_UUID, 'specs')
+        )
+
+        parentSpaceLogic = spaceLogic({ spaceId: SPACE_UUID })
+        parentSpaceLogic.mount()
+        logic = spaceSpecsLogic({ spaceId: SPACE_UUID })
+        logic.mount()
+        await expectLogic(logic)
+            .toDispatchActions(
+                source === 'drawer' ? ['loadSpecsSuccess', 'loadSpecDetailSuccess'] : ['loadSpecsSuccess']
+            )
+            .toFinishAllListeners()
+
+        logic.actions.transitionSpecState(SPEC_DRAFT_UUID, SignalSpaceSpecStateEnumApi.Ready, source)
+        await expectLogic(logic).toDispatchActions(['specStateUpdated']).toFinishAllListeners()
+        await expectLogic(parentSpaceLogic).toFinishAllListeners()
+
+        expect(logic.values.specs[0].state).toBe(SignalSpaceSpecStateEnumApi.Ready)
+        expect(jest.mocked(toast.success).mock.calls).toEqual(expectedToastCalls)
+    })
+
     it('keeps a spec transition locked across a Specs tab switch so a second write cannot race the first PATCH', async () => {
         const acceptDeferred = createDeferred<[number, SpaceSpecApi]>()
         const proposed = makeSpec(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Proposed)

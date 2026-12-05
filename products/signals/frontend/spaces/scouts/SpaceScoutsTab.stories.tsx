@@ -203,14 +203,14 @@ function ScoutsStoryMocksDecorator(Story: ComponentType): JSX.Element {
                 200,
                 { count: state.spaces.length, next: null, previous: null, results: state.spaces },
             ],
-            '/api/projects/:team_id/signals/spaces/:id/': ({ params }) => {
-                const found = state.spaces.find((space) => space.id === String(params.id))
-                return found ? [200, found] : [404, { detail: 'Space not found.' }]
-            },
             '/api/projects/:team_id/signals/spaces/setup/': () => [
                 200,
                 { status: SpaceSetupStatusEnumApi.None, run_id: null, space_id: null },
             ],
+            '/api/projects/:team_id/signals/spaces/:id/': ({ params }) => {
+                const found = state.spaces.find((space) => space.id === String(params.id))
+                return found ? [200, found] : [404, { detail: 'Space not found.' }]
+            },
         },
         post: {
             '/api/projects/:team_id/signals/spaces/:id/scouts/': async ({ request, params }) => {
