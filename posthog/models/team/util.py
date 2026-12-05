@@ -77,6 +77,9 @@ RETIRED_LOOP_TABLES = ("posthog_task_loop_fire", "posthog_task_loop_trigger", "p
 # Out of Django state since warehouse_sources/0199, so the Team cascade cannot reach it. It holds encrypted
 # source credentials. Delete with the table.
 RETIRED_WAREHOUSE_SOURCE_INPUTS_BACKUP_TABLES = ("warehouse_sources_externaldatasourceinputsbackup",)
+# Out of Django state since posthog/1470 and marketing_analytics/0004, which also dropped their keys to posthog_team,
+# so the Team cascade cannot reach them. Goal mappings go first because they reference core events.
+RETIRED_CORE_EVENT_TABLES = ("posthog_marketinganalyticsgoalmapping", "posthog_coreevent")
 
 
 class TeamPurgeStopped(Exception):
@@ -153,6 +156,7 @@ def _delete_misc_small_tables_for_teams(team_ids: list[int], should_stop: Callab
     _delete_retired_session_summaries_for_teams(team_ids)
     _delete_retired_loops_for_teams(team_ids)
     _delete_retired_warehouse_source_inputs_backups_for_teams(team_ids)
+    _delete_retired_core_events_for_teams(team_ids)
 
 
 def _delete_llm_evaluations_for_teams(team_ids: list[int]) -> None:
@@ -223,6 +227,10 @@ def _delete_retired_loops_for_teams(team_ids: list[int], batch_size: int = 10000
 
 def _delete_retired_warehouse_source_inputs_backups_for_teams(team_ids: list[int], batch_size: int = 10000) -> None:
     _delete_retired_team_rows(RETIRED_WAREHOUSE_SOURCE_INPUTS_BACKUP_TABLES, team_ids, batch_size)
+
+
+def _delete_retired_core_events_for_teams(team_ids: list[int], batch_size: int = 10000) -> None:
+    _delete_retired_team_rows(RETIRED_CORE_EVENT_TABLES, team_ids, batch_size)
 
 
 def _delete_retired_team_rows(tables: tuple[str, ...], team_ids: list[int], batch_size: int) -> None:
