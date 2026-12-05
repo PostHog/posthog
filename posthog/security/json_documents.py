@@ -170,19 +170,7 @@ def fetch_json_document(
                     hooks={"response": [refuse_redirect]},
                 )
             except requests.RequestException as e:
-                # The exception text can carry the pinned IP and connection internals, so the message names
-                # the kind of failure and the full exception stays on the chained cause.
-                if deadline.expired:
-                    raise JSONDocumentFetchError(f"{what} fetch exceeded total time limit") from e
-                if isinstance(e, requests.Timeout):
-                    raise JSONDocumentFetchError(f"{what} fetch timed out after {timeout_seconds:g} seconds") from e
-                if isinstance(e, requests.exceptions.SSLError):
-                    raise JSONDocumentFetchError(
-                        f"{what} fetch failed: the TLS certificate could not be verified"
-                    ) from e
-                if isinstance(e, requests.ConnectionError):
-                    raise JSONDocumentFetchError(f"{what} fetch failed: could not connect") from e
-                raise JSONDocumentFetchError(f"{what} fetch failed") from e
+                raise _request_error(e, what=what, timeout_seconds=timeout_seconds, deadline=deadline) from e
             try:
                 body = _read_body(response, what=what, max_size=max_size, deadline=deadline)
             finally:
@@ -199,23 +187,42 @@ def fetch_json_document(
     return parsed, response
 
 
-def _read_body(response: requests.Response, *, what: str, max_size: int, deadline: _FetchDeadline) -> bytes:
-    if response.is_redirect or response.is_permanent_redirect:
-        raise JSONDocumentFetchError(f"{what} endpoint returned a redirect, and redirects are not allowed")
+def _request_error(
+    error: requests.RequestException, *, what: str, timeout_seconds: float, deadline: _FetchDeadline
+) -> JSONDocumentFetchError:
+    """The error for a request that failed before its body. The exception text can carry the pinned IP and
+    connection internals, so the message names only the kind of failure and the caller chains the exception."""
+    if deadline.expired:
+        return JSONDocumentFetchError(f"{what} fetch exceeded total time limit")
+    if isinstance(error, requests.Timeout):
+        return JSONDocumentFetchError(f"{what} fetch timed out after {timeout_seconds:g} seconds")
+    if isinstance(error, requests.exceptions.SSLError):
+        return JSONDocumentFetchError(f"{what} fetch failed: the TLS certificate could not be verified")
+    if isinstance(error, requests.ConnectionError):
+        return JSONDocumentFetchError(f"{what} fetch failed: could not connect")
+    return JSONDocumentFetchError(f"{what} fetch failed")
+
+
+def _check_headers(response: requests.Response, *, what: str, max_size: int) -> None:
+    """Refuse a response by its status and headers before reading its body.
+
+    A malformed Content-Length is ignored, because the size check while reading still applies. A compressed body
+    is refused, because decoding reads until it has output, which a slow server can stretch past the deadline.
+    """
     if response.status_code != 200:
         raise JSONDocumentFetchError(f"{what} endpoint did not return HTTP 200")
-
-    # A malformed Content-Length is ignored, and the size check while reading still applies.
     try:
         content_length = int(response.headers.get("Content-Length") or 0)
     except ValueError:
         content_length = 0
     if content_length > max_size:
         raise JSONDocumentRejectedError(f"{what} exceeds {max_size} byte limit")
-    # Decoding a compressed body reads until it has output, which a slow server can stretch past the deadline.
     if response.headers.get("Content-Encoding", "identity").strip().lower() not in ("", "identity"):
         raise JSONDocumentRejectedError(f"{what} must not be compressed")
 
+
+def _read_body(response: requests.Response, *, what: str, max_size: int, deadline: _FetchDeadline) -> bytes:
+    _check_headers(response, what=what, max_size=max_size)
     chunks: list[bytes] = []
     bytes_read = 0
     try:
