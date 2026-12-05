@@ -1,0 +1,11 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "target_project_id": {
+            "description": "ID of the project that receives flags from this project. It must be in the same organization, must not send flags, and must not receive flags from another project.",
+            "type": "number"
+        }
+    },
+    "required": ["target_project_id"],
+    "type": "object"
+}

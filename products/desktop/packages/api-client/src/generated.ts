@@ -12874,6 +12874,75 @@ export namespace Schemas {
         feature_flag_rule_id: string | null;
     };
     /**
+     * * `conditions` - Release conditions
+     * * `payloads` - Payloads
+     */
+    export type FeatureFlagReplicatedPartEnum = "conditions" | "payloads";
+    /**
+     * * `pending` - Pending
+     * * `synced` - Synced
+     * * `failed` - Failed
+     * * `detached` - Detached
+     */
+    export type FeatureFlagReplicaStatusEnum =
+        | "pending"
+        | "synced"
+        | "failed"
+        | "detached";
+    export type FeatureFlagReplicationTarget = {
+        /**
+         * ID of the project the flag replicates to.
+         */
+        project_id: number;
+        /**
+         * Name of that project.
+         */
+        project_name: string;
+        /**
+         * pending until the first sync, synced, failed (last_error says why), or detached after someone edited the replica in that project.
+         *
+         * * `pending` - Pending
+         * * `synced` - Synced
+         * * `failed` - Failed
+         * * `detached` - Detached
+         */
+        status: FeatureFlagReplicaStatusEnum;
+        /**
+         * ID of the replica in that project, once the sync created it.
+         */
+        replica_flag_id: number | null;
+        /**
+         * When the replica last received this flag.
+         */
+        last_synced_at: string | null;
+        /**
+         * Why the last sync to that project failed.
+         */
+        last_error: string | null;
+        /**
+         * The parts of the flag that the replica in that project keeps in sync.
+         */
+        replicated_parts: Array<FeatureFlagReplicatedPartEnum>;
+    };
+    export type FeatureFlagReplicaSource = {
+        /**
+         * ID of the flag this replica replicates.
+         */
+        flag_id: number;
+        /**
+         * Key of that flag.
+         */
+        flag_key: string;
+        /**
+         * ID of the project that flag is in.
+         */
+        project_id: number;
+        /**
+         * Name of that project.
+         */
+        project_name: string;
+    };
+    /**
      * Serializer mixin that handles tags for objects.
      */
     export type FeatureFlag = {
@@ -12984,6 +13053,30 @@ export namespace Schemas {
          * Whether this flag can back an experiment: multivariate with 2 to 20 variants, or, for a flag with rules, an experiment rule with 2 to 20 variants.
          */
         is_eligible_for_experiment: boolean;
+        /**
+         * Serializer mixin that handles tags for objects.
+         */
+        replicate_to?: Array<number> | undefined;
+        /**
+         * Serializer mixin that handles tags for objects.
+         */
+        replicated_parts?: Array<FeatureFlagReplicatedPartEnum> | undefined;
+        /**
+         * Serializer mixin that handles tags for objects.
+         */
+        take_over_existing_flags?: boolean | undefined;
+        /**
+         * Serializer mixin that handles tags for objects.
+         */
+        condition_ids?: (Array<string | null> | null) | undefined;
+        /**
+         * The projects this flag replicates to, with the state of each replica.
+         */
+        replication: Array<FeatureFlagReplicationTarget>;
+        /**
+         * The flag this flag replicates in another project, or null when it isn't a replica.
+         */
+        replica_of: FeatureFlagReplicaSource | null;
     };
     export type FeatureFlagMultivariateVariantSchema = {
         /**
@@ -13011,6 +13104,10 @@ export namespace Schemas {
         early_exit: boolean;
     }>;
     export type FeatureFlagCreateRequestSchema = Partial<{
+        replicate_to: Array<number>;
+        replicated_parts: Array<FeatureFlagReplicatedPartEnum>;
+        take_over_existing_flags: boolean;
+        condition_ids: Array<string | null> | null;
         key: string;
         name: string;
         filters: FeatureFlagFiltersSchema;
@@ -17236,6 +17333,10 @@ export namespace Schemas {
         ask_rollback_reason: boolean;
         rollback_reason: RollbackReasonEnum | NullEnum;
         rollback_reason_note: string | null;
+        replicate_to: Array<number>;
+        replicated_parts: Array<FeatureFlagReplicatedPartEnum>;
+        take_over_existing_flags: boolean;
+        condition_ids: Array<string | null> | null;
         key: string;
         name: string;
         filters: FeatureFlagFiltersSchema;

@@ -34,6 +34,8 @@ import type {
     FeatureFlagCodeCleanupStartApi,
     FeatureFlagCreateRequestSchemaApi,
     FeatureFlagReplicationLinkApi,
+    FeatureFlagReplicationPreviewApi,
+    FeatureFlagReplicationTargetApi,
     FeatureFlagRequestUsageListParams,
     FeatureFlagRequestUsageResponseApi,
     FeatureFlagRestoreVersionRequestApi,
@@ -50,6 +52,7 @@ import type {
     FeatureFlagsEvaluationReasonsRetrieveParams,
     FeatureFlagsListParams,
     FeatureFlagsMyFlagsRetrieveParams,
+    FeatureFlagsReplicationPreviewRetrieveParams,
     FeatureFlagsStaffCacheEntryRetrieveParams,
     FeatureFlagsStaffCacheListParams,
     FeatureFlagsStaffTeamConfigListParams,
@@ -1102,6 +1105,46 @@ export const featureFlagsRemoteConfigRetrieve = async (
     })
 }
 
+export const getFeatureFlagsReplicationPreviewRetrieveUrl = (
+    projectId: string,
+    id: number,
+    params: FeatureFlagsReplicationPreviewRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/feature_flags/${id}/replication_preview/?${stringifiedParams}`
+        : `/api/projects/${projectId}/feature_flags/${id}/replication_preview/`
+}
+
+/**
+ * Show what replicating this flag to a project writes there, next to the flag with the same key that is
+ * there now, if any. Use it before taking over an existing flag.
+ * @summary Preview the replication of a flag to a project
+ */
+export const featureFlagsReplicationPreviewRetrieve = async (
+    projectId: string,
+    id: number,
+    params: FeatureFlagsReplicationPreviewRetrieveParams,
+    options?: RequestInit
+): Promise<FeatureFlagReplicationPreviewApi> => {
+    return apiMutator<FeatureFlagReplicationPreviewApi>(
+        getFeatureFlagsReplicationPreviewRetrieveUrl(projectId, id, params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
+}
+
 export const getFeatureFlagsRollOutToEveryoneCreateUrl = (projectId: string, id: number) => {
     return `/api/projects/${projectId}/feature_flags/${id}/roll_out_to_everyone/`
 }
@@ -1194,6 +1237,28 @@ export const featureFlagsStatusRetrieve = async (
     return apiMutator<FeatureFlagStatusResponseApi>(getFeatureFlagsStatusRetrieveUrl(projectId, id), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getFeatureFlagsSyncReplicasCreateUrl = (projectId: string, id: number) => {
+    return `/api/projects/${projectId}/feature_flags/${id}/sync_replicas/`
+}
+
+/**
+ * Write this flag again to every project it replicates to, except detached ones, as you.
+ *
+ * The sync runs in the background. Read `replication` on the flag for the result: each project shows
+ * synced, or failed with the reason.
+ * @summary Sync a flag to the projects it replicates to
+ */
+export const featureFlagsSyncReplicasCreate = async (
+    projectId: string,
+    id: number,
+    options?: RequestInit
+): Promise<FeatureFlagReplicationTargetApi[]> => {
+    return apiMutator<FeatureFlagReplicationTargetApi[]>(getFeatureFlagsSyncReplicasCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
     })
 }
 

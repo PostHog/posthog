@@ -89,7 +89,7 @@ from posthog.models.person.point_in_time_properties import (
 )
 from posthog.models.property import Property
 from posthog.models.tag import tagify_filter
-from posthog.permissions import get_authenticator_scopes, is_service_auth
+from posthog.permissions import credential_admits_team, get_authenticator_scopes, is_service_auth
 from posthog.ph_client import feature_enabled_or_false
 from posthog.rate_limit import (
     ClickHouseBurstRateThrottle,
@@ -170,8 +170,26 @@ from products.feature_flags.backend.facade.config_validation import (
     ValidationLimits,
     canonical_value,
 )
-from products.feature_flags.backend.facade.enums import VERSION_RESTORE_JOB_TYPE
+from products.feature_flags.backend.facade.enums import (
+    VERSION_RESTORE_JOB_TYPE,
+    FeatureFlagReplicaStatus,
+    FeatureFlagReplicatedPart,
+)
 from products.feature_flags.backend.facade.references import InvalidIds, references
+from products.feature_flags.backend.facade.replication import (
+    CONFIG_VERSION_BLOCKER,
+    apply_source_save,
+    check_can_sync,
+    enqueue_sync,
+    plan_source_save,
+    replica_source,
+    replica_sources_by_id,
+    replication_enabled,
+    replication_preview,
+    replication_targets,
+    replication_targets_by_flag,
+)
+from products.feature_flags.backend.facade.replication_contracts import SourceSave, SourceSavePlan
 from products.feature_flags.backend.filters_validation import collect_cross_field_violations, flatten_structural_errors
 from products.feature_flags.backend.flag_analytics import (
     increment_local_evaluation_request_counts,
@@ -1665,7 +1683,46 @@ def validate_stored_cohort_references(flag: FeatureFlag) -> None:
         _validate_cohort_reference(prop.get("value"), flag.team.project_id)
 
 
-class FeatureFlagCreateRequestSchemaSerializer(serializers.Serializer):
+REPLICATE_TO_HELP = (
+    "IDs of the projects this flag replicates to. Each one must receive flags from this project. "
+    "The name, the key, the variants and the parts in replicated_parts replicate. On/off and rollout percentages "
+    "stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. "
+    "Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag."
+)
+REPLICATED_PARTS_HELP = (
+    "The parts of this flag that its replicas keep in sync: conditions (the release conditions) and payloads. "
+    "A part left out arrives only when the sync creates a replica, and after that each project keeps its own. "
+    "A variant that is new to a replica still brings its payload. Defaults to every part when the flag starts "
+    "replicating, and to the parts it keeps in sync after that."
+)
+TAKE_OVER_EXISTING_FLAGS_HELP = (
+    "Confirm that a flag with the same key in a project in replicate_to becomes a replica. It keeps its "
+    "on/off state, and only its conditions identical to this flag's keep their rollout."
+)
+CONDITION_IDS_HELP = (
+    "Only for a flag that replicates: one ID per release condition, in the order of filters.groups, so each "
+    "project keeps its rollout of a condition after an edit. Send the IDs you read, and null for a new "
+    "condition. Without them, a save may change only one condition at a time."
+)
+# When a save replicates, validate() keeps these in validated_data so that a change request stores them, and its
+# replay checks and applies them again. create() and update() remove them because they aren't flag fields.
+REPLICATION_REQUEST_FIELDS = ("replicate_to", "replicated_parts", "take_over_existing_flags")
+
+
+class FeatureFlagReplicationRequestSchemaSerializer(serializers.Serializer):
+    replicate_to = serializers.ListField(child=serializers.IntegerField(), required=False, help_text=REPLICATE_TO_HELP)
+    replicated_parts = serializers.ListField(
+        child=serializers.ChoiceField(choices=FeatureFlagReplicatedPart.choices),
+        required=False,
+        help_text=REPLICATED_PARTS_HELP,
+    )
+    take_over_existing_flags = serializers.BooleanField(required=False, help_text=TAKE_OVER_EXISTING_FLAGS_HELP)
+    condition_ids = serializers.ListField(
+        child=serializers.CharField(allow_null=True), required=False, allow_null=True, help_text=CONDITION_IDS_HELP
+    )
+
+
+class FeatureFlagCreateRequestSchemaSerializer(FeatureFlagReplicationRequestSchemaSerializer):
     key = serializers.CharField(required=False, help_text="Feature flag key.")
     name = serializers.CharField(
         required=False,
@@ -1748,7 +1805,9 @@ class FeatureFlagRollbackReasonSerializer(serializers.Serializer):
         return attrs
 
 
-class FeatureFlagPartialUpdateRequestSchemaSerializer(FeatureFlagRollbackReasonSerializer):
+class FeatureFlagPartialUpdateRequestSchemaSerializer(
+    FeatureFlagRollbackReasonSerializer, FeatureFlagReplicationRequestSchemaSerializer
+):
     key = serializers.CharField(required=False, help_text="Feature flag key.")
     name = serializers.CharField(
         required=False,
@@ -1867,6 +1926,24 @@ def _attach_live_experiments(flags: Sequence[FeatureFlag]) -> None:
         flag._active_experiments = experiments.get(flag.id, ())
 
 
+def _replicates_to_projects(flag: FeatureFlag) -> bool:
+    # Only a source has condition IDs and no source of its own.
+    return flag.pk is not None and flag.condition_ids is not None and flag.replica_of_id is None
+
+
+def _attach_replication(flags: Sequence[FeatureFlag]) -> None:
+    """Load the replication targets and replica sources that the serializer lists, one query each for the page."""
+    sources = [flag for flag in flags if _replicates_to_projects(flag)]
+    replica_of_ids = [flag.replica_of_id for flag in flags if flag.replica_of_id is not None]
+    targets = replication_targets_by_flag([flag.pk for flag in sources]) if sources else {}
+    replica_sources = replica_sources_by_id(replica_of_ids) if replica_of_ids else {}
+    for flag in sources:
+        flag._replication_targets = targets.get(flag.pk, [])
+    for flag in flags:
+        if flag.replica_of_id is not None:
+            flag._replica_source = replica_sources.get(flag.replica_of_id)
+
+
 def _live_experiments(flag: FeatureFlag) -> tuple[LinkedExperiment, ...]:
     if hasattr(flag, "_active_experiments"):
         return flag._active_experiments
@@ -1888,6 +1965,7 @@ class FeatureFlagListSerializer(serializers.ListSerializer):
         flags = list(data)
         assert isinstance(self.child, FeatureFlagSerializer)
         _attach_live_experiments(flags)
+        _attach_replication(flags)
         self.child.context[CONDITION_COHORTS_CONTEXT_KEY] = _load_condition_cohorts(
             flags, self.child.context["project_id"]
         )
@@ -1920,6 +1998,75 @@ class _TeamDashboardIdField(serializers.PrimaryKeyRelatedField):
         if not team_id or dashboards_api.unknown_dashboard_ids([dashboard_id], team_id=team_id):
             self.fail("does_not_exist", pk_value=data)
         return dashboard_id
+
+
+class FeatureFlagReplicationTargetSerializer(serializers.Serializer):
+    project_id = serializers.IntegerField(help_text="ID of the project the flag replicates to.")
+    project_name = serializers.CharField(help_text="Name of that project.")
+    status = serializers.ChoiceField(
+        choices=FeatureFlagReplicaStatus.choices,
+        help_text=(
+            "pending until the first sync, synced, failed (last_error says why), "
+            "or detached after someone edited the replica in that project."
+        ),
+    )
+    replica_flag_id = serializers.IntegerField(
+        allow_null=True, help_text="ID of the replica in that project, once the sync created it."
+    )
+    last_synced_at = serializers.DateTimeField(allow_null=True, help_text="When the replica last received this flag.")
+    last_error = serializers.CharField(allow_null=True, help_text="Why the last sync to that project failed.")
+    replicated_parts = serializers.ListField(
+        child=serializers.ChoiceField(choices=FeatureFlagReplicatedPart.choices),
+        help_text="The parts of the flag that the replica in that project keeps in sync.",
+    )
+
+
+class FeatureFlagReplicaSourceSerializer(serializers.Serializer):
+    flag_id = serializers.IntegerField(help_text="ID of the flag this replica replicates.")
+    flag_key = serializers.CharField(help_text="Key of that flag.")
+    project_id = serializers.IntegerField(help_text="ID of the project that flag is in.")
+    project_name = serializers.CharField(help_text="Name of that project.")
+
+
+class FeatureFlagReplicationPreviewQuerySerializer(serializers.Serializer):
+    project_id = serializers.IntegerField(help_text="ID of the project to preview the replication to.")
+
+
+class FeatureFlagReplicationPreviewFlagSerializer(serializers.Serializer):
+    name = serializers.CharField(allow_blank=True, help_text="Description of the flag.")
+    filters = serializers.DictField(help_text="Release conditions, variants and payloads.")
+
+
+class FeatureFlagReplicationPreviewExistingSerializer(FeatureFlagReplicationPreviewFlagSerializer):
+    id = serializers.IntegerField(help_text="ID of the flag with the same key in that project.")
+    active = serializers.BooleanField(help_text="Whether that flag is on. Replication keeps it as it is.")
+
+
+class FeatureFlagReplicationPreviewSerializer(serializers.Serializer):
+    project_id = serializers.IntegerField(help_text="ID of the project.")
+    existing_flag = FeatureFlagReplicationPreviewExistingSerializer(
+        allow_null=True, help_text="The flag with the same key in that project now, or null when there is none."
+    )
+    replicated = FeatureFlagReplicationPreviewFlagSerializer(
+        help_text="The flag in that project after the replication. Its conditions keep that project's rollout."
+    )
+    blockers = serializers.ListField(
+        child=serializers.CharField(), help_text="Why the existing flag can't become a replica, if it can't."
+    )
+
+
+def _pop_replication_request(validated_data: dict) -> None:
+    for field in REPLICATION_REQUEST_FIELDS:
+        validated_data.pop(field, None)
+
+
+def reachable_project_ids(
+    req: request.Request | None, organization_id: object, project_ids: Iterable[int]
+) -> frozenset[int] | None:
+    """The projects of ``project_ids`` that the request's credential may reach, or None when it reaches them all."""
+    candidates = set(project_ids)
+    reachable = frozenset(pid for pid in candidates if credential_admits_team(req, pid, organization_id))
+    return None if reachable == candidates else reachable
 
 
 class FeatureFlagSerializer(
@@ -1988,6 +2135,28 @@ class FeatureFlagSerializer(
     )
     _create_in_folder = serializers.CharField(required=False, allow_blank=True, write_only=True)
 
+    replicate_to = serializers.ListField(
+        child=serializers.IntegerField(), required=False, write_only=True, help_text=REPLICATE_TO_HELP
+    )
+    replicated_parts = serializers.ListField(
+        child=serializers.ChoiceField(choices=FeatureFlagReplicatedPart.choices),
+        required=False,
+        write_only=True,
+        help_text=REPLICATED_PARTS_HELP,
+    )
+    take_over_existing_flags = serializers.BooleanField(
+        required=False, write_only=True, help_text=TAKE_OVER_EXISTING_FLAGS_HELP
+    )
+    condition_ids = serializers.ListField(
+        child=serializers.CharField(allow_null=True), required=False, allow_null=True, help_text=CONDITION_IDS_HELP
+    )
+    replication = serializers.SerializerMethodField(
+        help_text="The projects this flag replicates to, with the state of each replica."
+    )
+    replica_of = serializers.SerializerMethodField(
+        help_text="The flag this flag replicates in another project, or null when it isn't a replica."
+    )
+
     class Meta:
         model = FeatureFlag
         list_serializer_class = FeatureFlagListSerializer
@@ -2026,6 +2195,12 @@ class FeatureFlagSerializer(
             "_create_in_folder",
             "is_used_in_replay_settings",
             "is_eligible_for_experiment",
+            "replicate_to",
+            "replicated_parts",
+            "take_over_existing_flags",
+            "condition_ids",
+            "replication",
+            "replica_of",
         ]
         # Server-owned timestamps. Neither is declared above, so ModelSerializer would otherwise
         # build them as writable (`auto_now` makes `updated_at` read-only, but `created_at` only
@@ -2048,6 +2223,26 @@ class FeatureFlagSerializer(
                 "feature_flag", cast(AccessControlLevel, user_access_level), "editor"
             )
         )
+
+    @extend_schema_field(FeatureFlagReplicationTargetSerializer(many=True))
+    def get_replication(self, feature_flag: FeatureFlag) -> list[dict[str, Any]]:
+        if not _replicates_to_projects(feature_flag):
+            return []
+        targets = getattr(feature_flag, "_replication_targets", None)
+        if targets is None:
+            targets = replication_targets(feature_flag.pk)
+        return list(FeatureFlagReplicationTargetSerializer(targets, many=True).data)
+
+    @extend_schema_field(FeatureFlagReplicaSourceSerializer(allow_null=True))
+    def get_replica_of(self, feature_flag: FeatureFlag) -> dict[str, Any] | None:
+        if feature_flag.replica_of_id is None:
+            return None
+        source = (
+            feature_flag._replica_source
+            if hasattr(feature_flag, "_replica_source")
+            else replica_source(feature_flag.replica_of_id)
+        )
+        return FeatureFlagReplicaSourceSerializer(source).data if source is not None else None
 
     def get_features(self, feature_flag: FeatureFlag) -> dict:
         from products.early_access_features.backend.api import MinimalEarlyAccessFeatureSerializer
@@ -2100,7 +2295,7 @@ class FeatureFlagSerializer(
         except serializers.ValidationError as exc:
             raise serializers.ValidationError({"filters": exc.detail}) from exc
 
-    def validate(self, attrs):
+    def validate(self, attrs: dict) -> dict:
         """Validate feature flag creation/update including evaluation tag requirements."""
         # `filters` is declared with source="get_filters", so its absence means the request
         # omitted filters. A supplied-filters request runs the same check in _validate_filters_inner.
@@ -2139,6 +2334,8 @@ class FeatureFlagSerializer(
         # create(), so a remote-config create trips the rollout policy instead of slipping past it.
         if self.instance is None:
             self._apply_remote_config_default_filters(attrs, filters_key="get_filters")
+        # After the remote config default, so the planned condition IDs cover the condition it adds.
+        self._plan_replication(attrs)
 
         request = self.context.get("request")
         if not request:
@@ -2165,6 +2362,67 @@ class FeatureFlagSerializer(
         self._validate_tags_requirement(attrs, team, creation_context)
 
         return attrs
+
+    def _replication_user(self) -> User | None:
+        user = getattr(self.context.get("request"), "user", None)
+        return user if isinstance(user, User) else None
+
+    def _plan_replication(self, attrs: dict) -> None:
+        """Check the save against the replication rules, before anything is written."""
+        self._replication_plan: SourceSavePlan | None = None
+        replicate_to = attrs.get("replicate_to")
+        replicated_parts = attrs.get("replicated_parts")
+        take_over = attrs.get("take_over_existing_flags", False)
+        sent_condition_ids = attrs.pop("condition_ids", None)
+        instance = self.instance
+        # Only a flag that replicates has condition IDs, so other saves skip the replication reads.
+        replicates = instance is not None and instance.condition_ids is not None
+        if self._v2_write or self.context.get("replication_sync") or (replicate_to is None and not replicates):
+            _pop_replication_request(attrs)
+            return
+        if "get_filters" in attrs:
+            filters = attrs["get_filters"]
+        elif instance is None:
+            filters = {"groups": []}
+        else:
+            try:
+                filters = instance.v1_filters()
+            except ConfigFormatError:
+                raise serializers.ValidationError({"replicate_to": CONFIG_VERSION_BLOCKER})
+        save = SourceSave(
+            key=attrs.get("key", instance.key if instance is not None else ""),
+            name=attrs.get("name", instance.name if instance is not None else ""),
+            bucketing_identifier=attrs.get(
+                "bucketing_identifier", instance.bucketing_identifier if instance is not None else None
+            ),
+            filters=filters if isinstance(filters, dict) else {"groups": []},
+            replicate_to=replicate_to,
+            take_over_existing_flags=take_over,
+            condition_ids=sent_condition_ids,
+            deleted=attrs.get("deleted") is True,
+            replicated_parts=replicated_parts,
+            is_remote_configuration=attrs.get(
+                "is_remote_configuration", instance.is_remote_configuration if instance is not None else False
+            ),
+            reachable_project_ids=reachable_project_ids(
+                self.context.get("request"),
+                self._write_team.organization_id,
+                [
+                    *(replicate_to or []),
+                    *(target.project_id for target in (replication_targets(instance.pk) if instance else [])),
+                ],
+            ),
+        )
+        self._replication_plan = plan_source_save(
+            instance.pk if instance is not None else None, save, team=self._write_team, user=self._replication_user()
+        )
+        if self._replication_plan.condition_ids is not None:
+            attrs["condition_ids"] = self._replication_plan.condition_ids
+
+    def _apply_replication(self, instance: FeatureFlag) -> None:
+        plan = getattr(self, "_replication_plan", None)
+        if plan is not None:
+            apply_source_save(instance.pk, plan, user=self._replication_user())
 
     def _validate_evaluation_contexts_requirement(self, attrs: dict, team: Team, creation_context: str | None) -> None:
         """Enforce the team's "require evaluation contexts" setting."""
@@ -3360,6 +3618,7 @@ class FeatureFlagSerializer(
 
     @approval_gate(["feature_flag.enable", "feature_flag.update"])
     def create(self, validated_data: dict, *args: Any, **kwargs: Any) -> FeatureFlag:
+        _pop_replication_request(validated_data)
         request = self.context["request"]
         validated_data["created_by"] = request.user
         validated_data["last_modified_by"] = request.user
@@ -3385,8 +3644,12 @@ class FeatureFlagSerializer(
 
         analytics_dashboards = validated_data.pop("analytics_dashboards", None)
 
+        replicates = getattr(self, "_replication_plan", None) is not None
         try:
-            with ImpersonatedContext(request), transaction.atomic() if self._v2_write else nullcontext():
+            with (
+                ImpersonatedContext(request),
+                transaction.atomic() if self._v2_write or replicates else nullcontext(),
+            ):
                 if self._v2_write:
                     # Same lock as update(): a policy enabled after validate() must still deny the write.
                     lock_approval_policies(self._write_team.organization_id, shared=True)
@@ -3394,6 +3657,9 @@ class FeatureFlagSerializer(
                 # After the policy check, so a denied v2 create does not leave a tombstone renamed or removed.
                 self._free_key_held_by_soft_deleted_flags(validated_data["key"])
                 instance: FeatureFlag = super().create(validated_data)
+                # In the same transaction as the flag, so a failed plan doesn't leave a flag that a retry can't
+                # create again.
+                self._apply_replication(instance)
         except IntegrityError as e:
             self._reraise_duplicate_key_violation(e)
 
@@ -3436,6 +3702,7 @@ class FeatureFlagSerializer(
 
     @approval_gate(list(FLAG_WRITE_APPROVAL_ACTIONS))
     def update(self, instance: FeatureFlag, validated_data: dict, *args: Any, **kwargs: Any) -> FeatureFlag:
+        _pop_replication_request(validated_data)
         request = self.context["request"]
         # Service-layer callers may carry no body, and an endpoint that declares no request schema
         # can hand us a non-dict one (e.g. a JSON array posted to /experiments/:id/launch/).
@@ -3612,6 +3879,9 @@ class FeatureFlagSerializer(
                 # the values this write just replaced.
                 _mirror_stored_fields(saved_instance, instance)
                 instance = saved_instance
+                # In the same transaction as the flag, so a failed plan doesn't leave new condition IDs without
+                # the projects they replicate to.
+                self._apply_replication(instance)
         except IntegrityError as e:
             self._reraise_duplicate_key_violation(e)
 
@@ -5407,6 +5677,63 @@ class FeatureFlagViewSet(
         it, and for any flag a change after that version is refused with 409.
         """
         return self._set_active(request, active=False)
+
+    @validated_request(
+        responses={200: OpenApiResponse(response=FeatureFlagReplicationTargetSerializer(many=True))},
+        summary="Sync a flag to the projects it replicates to",
+    )
+    @action(methods=["POST"], detail=True, required_scopes=["feature_flag:write"], pagination_class=None)
+    def sync_replicas(self, request: ValidatedRequest, **kwargs) -> Response:
+        """
+        Write this flag again to every project it replicates to, except detached ones, as you.
+
+        The sync runs in the background. Read `replication` on the flag for the result: each project shows
+        synced, or failed with the reason.
+        """
+        flag = self.get_object()
+        user = cast(User, request.user)
+        if not replication_enabled(user, str(self.team.organization_id)):
+            raise exceptions.PermissionDenied("Feature flag replication isn't available for this organization yet.")
+        targets = replication_targets(flag.pk)
+        # The sync writes every target as this user, so a target they can't write would fail where it works now.
+        check_can_sync(
+            flag.team_id,
+            flag.pk,
+            user=user,
+            reachable_project_ids=reachable_project_ids(
+                request, self.team.organization_id, [target.project_id for target in targets]
+            ),
+        )
+        enqueue_sync(flag.pk, acting_user_id=user.pk)
+        return Response(FeatureFlagReplicationTargetSerializer(targets, many=True).data)
+
+    @validated_request(
+        query_serializer=FeatureFlagReplicationPreviewQuerySerializer,
+        responses={200: OpenApiResponse(response=FeatureFlagReplicationPreviewSerializer)},
+        summary="Preview the replication of a flag to a project",
+    )
+    @action(methods=["GET"], detail=True, required_scopes=["feature_flag:read"])
+    def replication_preview(self, request: ValidatedRequest, **kwargs) -> Response:
+        """
+        Show what replicating this flag to a project writes there, next to the flag with the same key that is
+        there now, if any. Use it before taking over an existing flag.
+        """
+        flag = self.get_object()
+        if not replication_enabled(cast(User, request.user), str(self.team.organization_id)):
+            raise exceptions.PermissionDenied("Feature flag replication isn't available for this organization yet.")
+        target = Team.objects.filter(
+            pk=request.validated_query_data["project_id"], organization_id=self.team.organization_id
+        ).first()
+        if target is None or not credential_admits_team(request, target.pk, target.organization_id):
+            raise exceptions.NotFound("Project not found in this organization.")
+        preview = replication_preview(
+            flag.pk,
+            team_id=flag.team_id,
+            target=target,
+            user=cast(User, request.user),
+            reveal_encrypted_payloads=isinstance(request.successful_authenticator, PersonalAPIKeyAuthentication),
+        )
+        return Response(FeatureFlagReplicationPreviewSerializer(preview).data)
 
     @action(
         methods=["POST"],

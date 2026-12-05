@@ -31,4 +31,8 @@ class FeatureFlagsConfig(AppConfig):
             task_profiles,
         )
 
+        # The replication receivers likewise: a scheduled change edits a source in a worker, and the change must
+        # still reach its replicas.
+        from products.feature_flags.backend.replication import signals  # noqa: F401, PLC0415
+
         task_profiles.register()

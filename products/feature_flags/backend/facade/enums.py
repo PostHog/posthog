@@ -52,3 +52,14 @@ class FeatureFlagReplicatedPart(LabeledStrEnum):
 
     CONDITIONS = "conditions", "Release conditions"
     PAYLOADS = "payloads", "Payloads"
+
+
+class FeatureFlagReplicaStatus(LabeledStrEnum):
+    """The state of a flag's replica in one project."""
+
+    # Added to the source, not synced yet.
+    PENDING = "pending", "Pending"
+    SYNCED = "synced", "Synced"
+    FAILED = "failed", "Failed"
+    # Someone edited the replica, so the source no longer writes it.
+    DETACHED = "detached", "Detached"

@@ -148,11 +148,14 @@ describe('feature flag id aliases', () => {
         'feature-flag-enable',
         'feature-flag-get-definition',
         'feature-flag-get-version',
+        'feature-flag-replication-preview',
         'feature-flag-restore',
         'feature-flag-restore-version',
         'feature-flag-roll-out-to-everyone',
         'feature-flag-rules-update',
         'feature-flag-set-release-condition-rollout',
+        'feature-flag-set-replication',
+        'feature-flag-sync-replicas',
         'feature-flag-unarchive',
         'feature-flags-activity-retrieve',
         'feature-flags-dependent-flags-retrieve',
@@ -166,6 +169,7 @@ describe('feature flag id aliases', () => {
     const REQUIRED_EXTRAS: Record<string, Record<string, unknown>> = {
         'feature-flags-test-evaluation-create': { distinct_id: 'user-1' },
         'feature-flag-get-version': { version_number: 2 },
+        'feature-flag-replication-preview': { project_id: 2 },
         'feature-flag-restore-version': { version_number: 2, version: 3 },
         'feature-flag-roll-out-to-everyone': { version: 3 },
         'feature-flag-rules-update': {
@@ -175,8 +179,13 @@ describe('feature flag id aliases', () => {
         'feature-flag-set-release-condition-rollout': { condition_index: 0, rollout_percentage: 25, version: 3 },
     }
 
-    // `id` on these is a scheduled change id, not a flag id.
-    const NON_FLAG_ID_TOOLS = new Set(['scheduled-changes-delete', 'scheduled-changes-get', 'scheduled-changes-update'])
+    // `id` on these is a scheduled change id or a replication link id, not a flag id.
+    const NON_FLAG_ID_TOOLS = new Set([
+        'feature-flag-replication-links-delete',
+        'scheduled-changes-delete',
+        'scheduled-changes-get',
+        'scheduled-changes-update',
+    ])
 
     it('covers every generated flag tool that takes a flag id', () => {
         const idTools = toolsWithIdParam(FEATURE_FLAG_TOOLS).filter((name) => !NON_FLAG_ID_TOOLS.has(name))
