@@ -129,7 +129,7 @@ describe('cohortEditLogic', () => {
             }).toFinishAllListeners()
 
             expect(lemonToast.error).toHaveBeenCalledWith(detail)
-            expect(jest.mocked(posthog.captureException).mock.calls.length > 0).toBe(reported)
+            expect(posthog.captureException).toHaveBeenCalledTimes(reported ? 1 : 0)
         })
     })
 
