@@ -178,6 +178,7 @@ from posthog.permissions import (
 )
 from posthog.rate_limit import EmailSenderCreateThrottle, GitHubRepositoryRefreshThrottle, PushTokenImportThrottle
 from posthog.tasks.email import send_integration_access_request
+from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, consume
 from posthog.utils import absolute_uri, is_relative_url
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
@@ -208,6 +209,18 @@ class EmailProviderUnavailable(APIException):
     status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     default_code = "email_provider_unavailable"
     default_detail = "Couldn't reach the email provider to check this domain. Try again in a moment."
+
+
+# A domain check the person asks for (email/verify, or email/status with refresh) reads SES and DNS inside the request.
+# The default throttles skip the browser, so these project budgets cap it there too. Verify and refresh have separate
+# budgets, and setup asks once per domain, with at most a few domains waiting per organization.
+EMAIL_DOMAIN_CHECK_BUDGET = Budget(burst=30, per_hour=300)
+
+
+class EmailDomainCheckThrottled(Throttled):
+    default_detail = "This project checked its sending domains too many times."
+    extra_detail_singular = "Try again in {wait} second."
+    extra_detail_plural = "Try again in {wait} seconds."
 
 
 class SlackIntegrationInactiveError(APIException):
@@ -3205,6 +3218,11 @@ class IntegrationViewSet(
     @action(methods=["POST"], detail=True, url_path="email/verify")
     def email_verify(self, request: Request, **kwargs: Any) -> Response:
         email = self._get_email_integration()
+        match consume(f"email_domain_verify_rate:{self.team_id}", EMAIL_DOMAIN_CHECK_BUDGET):
+            case BucketDecision(allowed=False, retry_after=retry_after):
+                raise EmailDomainCheckThrottled(retry_after)
+            case BucketUnavailable(error=error):
+                logger.warning("email_domain_verify_budget_unavailable", team_id=self.team_id, error=error)
         verification_result = email.verify(
             on_domain_verified=lambda: self._report_email_domain_verified(request, email.integration)
         )
@@ -3228,13 +3246,23 @@ class IntegrationViewSet(
         instance = self.get_object()
         if instance.kind != "email":
             raise ValidationError("email/status is only supported for email integrations")
+        # Over the budget, a refresh answers from the cached status, so a reader can't lock editors out of it.
+        refresh = request.validated_query_data["refresh"] and self._within_status_refresh_budget()
         try:
             report = EmailIntegration(instance).status(
-                refresh=request.validated_query_data["refresh"],
+                refresh=refresh,
             )
         except EmailProviderUnavailableError as error:
             raise EmailProviderUnavailable() from error
         return Response(EmailDomainStatusSerializer(report).data)
+
+    def _within_status_refresh_budget(self) -> bool:
+        match consume(f"email_domain_status_refresh_rate:{self.team_id}", EMAIL_DOMAIN_CHECK_BUDGET):
+            case BucketDecision(allowed=False):
+                return False
+            case BucketUnavailable(error=error):
+                logger.warning("email_domain_status_refresh_budget_unavailable", team_id=self.team_id, error=error)
+        return True
 
     def _report_email_domain_verified(self, request: Request, instance: IntegrationRecord) -> None:
         report_user_action(
