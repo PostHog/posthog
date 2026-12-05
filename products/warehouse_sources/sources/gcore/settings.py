@@ -22,6 +22,7 @@ ENDPOINTS = {
     "cdn_daily_statistics": "statistics/aggregate/stats",
     "activity_logs": "activity_log/requests",
     "purge_statuses": "purge_statuses",
+    "shield_usage": "statistics/shield_usage/series",
 }
 STATISTICS_METRICS = {"cdn_requests": "requests", "cdn_traffic": "sent_bytes"}
 AGGREGATE_METRICS = (

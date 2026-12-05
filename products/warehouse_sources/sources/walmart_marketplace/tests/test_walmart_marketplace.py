@@ -8,6 +8,7 @@ from products.warehouse_sources.sources.sdk.testing import (
     RecordedRequest,
     ScriptedResponse,
     SourceDriver,
+    error_message_matches,
     route,
     scripted_network,
 )
@@ -255,6 +256,27 @@ def test_a_rejected_request_raises_with_the_walmart_error_code() -> None:
     assert result.raised is not None
     assert "400 Client Error" in str(result.raised)
     assert "(Walmart error: INVALID_REQUEST_PARAM.GMP_RETURNS_API)" in str(result.raised)
+
+
+def test_returns_missing_request_param_fails_without_retrying() -> None:
+    source = WalmartMarketplaceSource()
+    result = _driver().run(
+        "returns",
+        route(
+            {
+                "/v3/token": [TOKEN],
+                "/v3/returns": [
+                    ScriptedResponse(
+                        status=400,
+                        json={"errors": {"error": [{"code": "MISSING_REQUEST_PARAM.GMP_RETURNS_API"}]}},
+                    )
+                ],
+            }
+        ),
+    )
+
+    assert result.raised is not None
+    assert error_message_matches(str(result.raised), source.get_non_retryable_errors())
 
 
 def _recon_page(rows: int, next_offset: int) -> ScriptedResponse:

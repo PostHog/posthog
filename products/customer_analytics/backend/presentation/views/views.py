@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import json
 import builtins
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict
-from functools import cached_property
+from functools import cached_property, partial
 from typing import Any, Protocol, cast
 from uuid import UUID
 
@@ -45,7 +46,6 @@ from posthog.auth import SessionAuthentication, is_mcp_request
 from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict, InsufficientScope
 from posthog.helpers.impersonation import is_impersonated
-from posthog.models import OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.paging import Page, PageRequest
@@ -64,14 +64,12 @@ from posthog.permissions import (
 )
 from posthog.rate_limit import RunSavedQueryRateThrottle
 from posthog.scopes.catalog import APIScopeObjectOrNotSupported
-from posthog.user_permissions import UserPermissions
 
-from products.access_control.backend.facade.user_access_control import (
-    AccessControlLevel,
-    UserAccessControl,
-    model_to_resource,
-)
+from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
 from products.access_control.backend.presentation.access_control import AccessControlViewSetMixin
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.cdp.backend.presentation.icons import CDPIconsService
 from products.customer_analytics.backend.facade import api, contracts
 from products.customer_analytics.backend.facade.constants import (
@@ -160,52 +158,11 @@ _OBJECT_WRITE_LEVEL = "editor"
 _ICON_DOMAIN_VALIDATOR = DomainNameValidator(accept_idna=False)
 
 
-# Custom-property responses can include metadata from these resources. Token scopes must apply even
-# though the endpoint itself is authorized as an account resource.
-_SCOPE_GATED_RESOURCES = frozenset({"external_data_source", "warehouse_view", "hog_flow"})
-
-
-class _ScopeGatedAccessControl:
-    """Wraps ``UserAccessControl`` so cross-resource reads require the matching token scope.
-
-    Custom-property sources and workflow references resolve through object access checks and queryset
-    filtering. Applying token scopes here keeps those secondary resources from leaking through an
-    account-scoped endpoint. Session auth and ``*`` tokens keep the wrapped access-control behavior.
-    """
-
-    def __init__(self, inner: UserAccessControl, token_scopes: list[str]) -> None:
-        self._inner = inner
-        self._token_scopes = token_scopes
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._inner, name)
-
-    def check_access_level_for_object(self, obj: Any, required_level: Any, *args: Any, **kwargs: Any) -> bool:
-        if self._token_lacks_scope_for_resource(model_to_resource(obj), required_level):
-            return False
-        return self._inner.check_access_level_for_object(obj, required_level, *args, **kwargs)
-
-    def filter_queryset_by_access_level(self, queryset: Any, *args: Any, **kwargs: Any) -> Any:
-        resource = kwargs.get("resource") or model_to_resource(queryset.model)
-        if self._token_lacks_scope_for_resource(resource, "viewer"):
-            return queryset.none()
-        return self._inner.filter_queryset_by_access_level(queryset, *args, **kwargs)
-
-    def _token_lacks_scope_for_resource(self, resource: str | None, required_level: Any) -> bool:
-        scopes = self._token_scopes
-        if "*" in scopes or resource not in _SCOPE_GATED_RESOURCES:
-            return False
-        if f"{resource}:write" in scopes:
-            return False
-        return not (required_level == "viewer" and f"{resource}:read" in scopes)
-
-
-def _warehouse_scoped_uac(view: Any) -> UserAccessControl:
-    """The view's ``UserAccessControl``, with token scopes applied to secondary resource reads."""
-    scopes = get_authenticator_scopes(getattr(view.request, "successful_authenticator", None))
-    if scopes is None:
-        return view.user_access_control
-    return cast(UserAccessControl, _ScopeGatedAccessControl(view.user_access_control, scopes))
+def _custom_property_access(request: Request) -> contracts.CustomPropertyAccess:
+    return contracts.CustomPropertyAccess(
+        subject=Subject(user_id=request.user.pk),
+        missing_scopes=frozenset(scopes_caller_lacks(request, contracts.CUSTOM_PROPERTY_ACCESS_SCOPES.values())),
+    )
 
 
 _PARENT_ACCOUNT_ID = PathParameter(type=UUID, description="UUID of the parent account.")
@@ -519,6 +476,22 @@ def _feature_request_evidence_input(data: dict[str, Any] | None) -> contracts.Fe
     )
 
 
+@contextmanager
+def _feature_request_mutation() -> Iterator[None]:
+    try:
+        yield
+    except api.FeatureRequestValidationError as error:
+        raise ValidationError({error.field: error.message})
+    except api.FeatureRequestConflictError as error:
+        raise Conflict(str(error))
+
+
+def _feature_request_response(feature_request: contracts.FeatureRequestView | None) -> Response:
+    if feature_request is None:
+        return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+    return Response(FeatureRequestSerializer(instance=feature_request).data)
+
+
 class FeatureRequestViewSet(
     TeamAndOrgViewSetMixin,
     AccessControlViewSetMixin,
@@ -549,7 +522,7 @@ class FeatureRequestViewSet(
             self,
             lambda page: api.list_feature_requests(
                 team_id=self.team_id,
-                user_access_control=self.user_access_control,
+                subject=Subject(user_id=request.user.pk),
                 filters=contracts.FeatureRequestListFilters(
                     search=data.get("search", ""),
                     statuses=tuple(data.get("statuses", ())),
@@ -569,7 +542,7 @@ class FeatureRequestViewSet(
         feature_request = api.get_feature_request(
             team_id=self.team_id,
             feature_request_id=self.kwargs["pk"],
-            user_access_control=self.user_access_control,
+            subject=Subject(user_id=request.user.pk),
         )
         if feature_request is None:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
@@ -595,7 +568,7 @@ class FeatureRequestViewSet(
                     evidence=_feature_request_evidence_input(data.get("evidence")),
                 ),
                 actor_id=cast(User, request.user).id,
-                user_access_control=self.user_access_control,
+                subject=Subject(user_id=request.user.pk),
             )
         except api.FeatureRequestValidationError as error:
             raise ValidationError({error.field: error.message})
@@ -607,7 +580,7 @@ class FeatureRequestViewSet(
         serializer = FeatureRequestUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        try:
+        with _feature_request_mutation():
             feature_request = api.update_feature_request(
                 team_id=self.team_id,
                 feature_request_id=self.kwargs["pk"],
@@ -626,15 +599,9 @@ class FeatureRequestViewSet(
                     request_priority_is_set="request_priority" in request.data,
                 ),
                 actor_id=cast(User, request.user).id,
-                user_access_control=self.user_access_control,
+                subject=Subject(user_id=request.user.pk),
             )
-        except api.FeatureRequestValidationError as error:
-            raise ValidationError({error.field: error.message})
-        except api.FeatureRequestConflictError as error:
-            raise Conflict(str(error))
-        if feature_request is None:
-            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(FeatureRequestSerializer(instance=feature_request).data)
+        return _feature_request_response(feature_request)
 
     @extend_schema(request=FeatureRequestUpdateSerializer, responses={200: FeatureRequestSerializer})
     def partial_update(self, request: Request, *args, **kwargs) -> Response:
@@ -651,7 +618,7 @@ class FeatureRequestViewSet(
                 feature_request_id=self.kwargs["pk"],
                 input=contracts.LinkFeatureRequestGitHubInput(**serializer.validated_data),
                 actor_id=cast(User, request.user).id,
-                user_access_control=self.user_access_control,
+                subject=Subject(user_id=request.user.pk),
             )
         except api.FeatureRequestValidationError as error:
             raise ValidationError({error.field: error.message})
@@ -673,7 +640,7 @@ class FeatureRequestViewSet(
                 expected_version=serializer.validated_data["expected_version"],
                 enabled=enabled,
                 actor_id=cast(User, request.user).id,
-                user_access_control=self.user_access_control,
+                subject=Subject(user_id=request.user.pk),
             )
         except api.FeatureRequestValidationError as error:
             raise ValidationError({error.field: error.message})
@@ -700,21 +667,15 @@ class FeatureRequestViewSet(
     def unlink_github(self, request: Request, *args, **kwargs) -> Response:
         serializer = FeatureRequestVersionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        try:
+        with _feature_request_mutation():
             feature_request = api.unlink_feature_request_github(
                 team_id=self.team_id,
                 feature_request_id=self.kwargs["pk"],
                 expected_version=serializer.validated_data["expected_version"],
                 actor_id=cast(User, request.user).id,
-                user_access_control=self.user_access_control,
+                subject=Subject(user_id=request.user.pk),
             )
-        except api.FeatureRequestValidationError as error:
-            raise ValidationError({error.field: error.message})
-        except api.FeatureRequestConflictError as error:
-            raise Conflict(str(error))
-        if feature_request is None:
-            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(FeatureRequestSerializer(instance=feature_request).data)
+        return _feature_request_response(feature_request)
 
     @extend_schema(request=FeatureRequestAddAccountSerializer, responses={200: FeatureRequestSerializer})
     @action(methods=["POST"], detail=True, required_scopes=["feature_request:write"])
@@ -723,7 +684,7 @@ class FeatureRequestViewSet(
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         evidence = _feature_request_evidence_input(data.get("evidence"))
-        try:
+        with _feature_request_mutation():
             feature_request = api.add_feature_request_account(
                 team_id=self.team_id,
                 feature_request_id=self.kwargs["pk"],
@@ -733,15 +694,9 @@ class FeatureRequestViewSet(
                     evidence=evidence,
                 ),
                 actor_id=cast(User, request.user).id,
-                user_access_control=self.user_access_control,
+                subject=Subject(user_id=request.user.pk),
             )
-        except api.FeatureRequestValidationError as error:
-            raise ValidationError({error.field: error.message})
-        except api.FeatureRequestConflictError as error:
-            raise Conflict(str(error))
-        if feature_request is None:
-            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(FeatureRequestSerializer(instance=feature_request).data)
+        return _feature_request_response(feature_request)
 
     @extend_schema(request=FeatureRequestEvidenceCreateSerializer, responses={200: FeatureRequestSerializer})
     @action(methods=["POST"], detail=True, required_scopes=["feature_request:write"])
@@ -749,7 +704,7 @@ class FeatureRequestViewSet(
         serializer = FeatureRequestEvidenceCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        try:
+        with _feature_request_mutation():
             feature_request = api.create_feature_request_evidence(
                 team_id=self.team_id,
                 feature_request_id=self.kwargs["pk"],
@@ -764,15 +719,9 @@ class FeatureRequestViewSet(
                     image_ids=tuple(data.get("image_ids", ())),
                 ),
                 actor_id=cast(User, request.user).id,
-                user_access_control=self.user_access_control,
+                subject=Subject(user_id=request.user.pk),
             )
-        except api.FeatureRequestValidationError as error:
-            raise ValidationError({error.field: error.message})
-        except api.FeatureRequestConflictError as error:
-            raise Conflict(str(error))
-        if feature_request is None:
-            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(FeatureRequestSerializer(instance=feature_request).data)
+        return _feature_request_response(feature_request)
 
     @extend_schema(request=FeatureRequestEvidenceUpdateSerializer, responses={200: FeatureRequestSerializer})
     @action(methods=["POST"], detail=True, required_scopes=["feature_request:write"])
@@ -780,7 +729,7 @@ class FeatureRequestViewSet(
         serializer = FeatureRequestEvidenceUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        try:
+        with _feature_request_mutation():
             feature_request = api.update_feature_request_evidence(
                 team_id=self.team_id,
                 feature_request_id=self.kwargs["pk"],
@@ -795,15 +744,9 @@ class FeatureRequestViewSet(
                     image_ids=tuple(data["image_ids"]) if "image_ids" in request.data else None,
                 ),
                 actor_id=cast(User, request.user).id,
-                user_access_control=self.user_access_control,
+                subject=Subject(user_id=request.user.pk),
             )
-        except api.FeatureRequestValidationError as error:
-            raise ValidationError({error.field: error.message})
-        except api.FeatureRequestConflictError as error:
-            raise Conflict(str(error))
-        if feature_request is None:
-            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(FeatureRequestSerializer(instance=feature_request).data)
+        return _feature_request_response(feature_request)
 
     @extend_schema(request=FeatureRequestEvidenceDeleteSerializer, responses={200: FeatureRequestSerializer})
     @action(methods=["POST"], detail=True, required_scopes=["feature_request:write"])
@@ -811,7 +754,7 @@ class FeatureRequestViewSet(
         serializer = FeatureRequestEvidenceDeleteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        try:
+        with _feature_request_mutation():
             feature_request = api.delete_feature_request_evidence(
                 team_id=self.team_id,
                 feature_request_id=self.kwargs["pk"],
@@ -820,15 +763,9 @@ class FeatureRequestViewSet(
                     evidence_id=data["evidence_id"],
                 ),
                 actor_id=cast(User, request.user).id,
-                user_access_control=self.user_access_control,
+                subject=Subject(user_id=request.user.pk),
             )
-        except api.FeatureRequestValidationError as error:
-            raise ValidationError({error.field: error.message})
-        except api.FeatureRequestConflictError as error:
-            raise Conflict(str(error))
-        if feature_request is None:
-            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
-        return Response(FeatureRequestSerializer(instance=feature_request).data)
+        return _feature_request_response(feature_request)
 
     def _set_archived(self, request: Request, *, archived: bool) -> Response:
         serializer = FeatureRequestVersionSerializer(data=request.data)
@@ -840,7 +777,7 @@ class FeatureRequestViewSet(
                 expected_version=serializer.validated_data["expected_version"],
                 archived=archived,
                 actor_id=cast(User, request.user).id,
-                user_access_control=self.user_access_control,
+                subject=Subject(user_id=request.user.pk),
             )
         except api.FeatureRequestConflictError as error:
             raise Conflict(str(error))
@@ -864,7 +801,7 @@ class FeatureRequestViewSet(
         history = api.list_feature_request_history(
             team_id=self.team_id,
             feature_request_id=self.kwargs["pk"],
-            user_access_control=self.user_access_control,
+            subject=Subject(user_id=request.user.pk),
         )
         if history is None:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
@@ -876,7 +813,7 @@ class FeatureRequestViewSet(
         history = api.list_feature_request_status_history(
             team_id=self.team_id,
             feature_request_id=self.kwargs["pk"],
-            user_access_control=self.user_access_control,
+            subject=Subject(user_id=request.user.pk),
         )
         if history is None:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
@@ -889,9 +826,6 @@ class CanonicalTeamViewSet(Protocol):
 
     @property
     def team_id(self) -> int: ...
-
-    @property
-    def user_permissions(self) -> UserPermissions: ...
 
 
 class CanonicalTeamAccessPermission(BasePermission):
@@ -909,7 +843,7 @@ class CanonicalTeamAccessPermission(BasePermission):
         scoped_team_ids = get_authenticator_scoped_team_ids(request.successful_authenticator)
         if scoped_team_ids and canonical_team.id not in scoped_team_ids:
             return False
-        return canonical_view.user_permissions.team(canonical_team).effective_membership_level is not None
+        return authorization.check(resource=Resource.project(canonical_team.id), action=Action.VIEW)
 
 
 class AccountViewChangePermission(AccessControlPermission):
@@ -941,6 +875,14 @@ class AccountViewTemplateViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMix
             organization_id=self.organization_id,
         )
 
+    def _is_project_admin(self) -> bool:
+        return authorization.check(resource=Resource.project(self.canonical_team.id), action=Action.MANAGE_ACCESS)
+
+    def _can_edit_team_views(self) -> bool:
+        return authorization.check(
+            resource=Resource(type=ResourceType.ACCOUNT, project_id=self.canonical_team.id), action=Action.EDIT
+        )
+
     def dangerously_get_permissions(self) -> list[BasePermission]:
         if self.action not in ("partial_update", "destroy"):
             raise NotImplementedError()
@@ -951,14 +893,6 @@ class AccountViewTemplateViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMix
             TeamMemberAccessPermission(),
             CanonicalTeamAccessPermission(),
         ]
-
-    def _is_project_admin(self) -> bool:
-        if self.user_access_control.is_organization_admin:
-            return True
-        return bool(self.user_access_control.check_access_level_for_object(self.canonical_team, "admin", explicit=True))
-
-    def _can_edit_team_views(self) -> bool:
-        return self.user_access_control.check_access_level_for_resource("account", "editor")
 
     @extend_schema(responses={200: AccountViewSerializer(many=True)}, summary="List account views")
     def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
@@ -1348,7 +1282,7 @@ class CustomPropertyDefinitionViewSet(
         if _wants_unpaged_list(request):
             definitions = api.list_all_custom_property_definitions(
                 self.team_id,
-                user_access_control=_warehouse_scoped_uac(self),
+                access=_custom_property_access(request),
                 exclude_group_targets=exclude_group_targets,
             )
             return _unpaged_response(definitions, CustomPropertyDefinitionSerializer)
@@ -1357,7 +1291,7 @@ class CustomPropertyDefinitionViewSet(
             lambda page: api.list_custom_property_definitions(
                 self.team_id,
                 page=page,
-                user_access_control=_warehouse_scoped_uac(self),
+                access=_custom_property_access(request),
                 exclude_group_targets=exclude_group_targets,
             ),
             serializer_class=CustomPropertyDefinitionSerializer,
@@ -1365,7 +1299,7 @@ class CustomPropertyDefinitionViewSet(
 
     def retrieve(self, request: Request, *args, **kwargs) -> Response:
         definition = api.get_custom_property_definition(
-            self.team_id, self.kwargs["pk"], user_access_control=_warehouse_scoped_uac(self)
+            self.team_id, self.kwargs["pk"], access=_custom_property_access(request)
         )
         # Hide group-target definitions from callers without group read authorization.
         if definition is None or (
@@ -1401,9 +1335,7 @@ class CustomPropertyDefinitionViewSet(
         # Suggestions expose a group-target definition's option labels (and its existence), so gate them
         # on group read authorization just like list/retrieve — an account-scoped caller without group
         # read must not read group property configuration. Unknown keys keep the empty-envelope behavior.
-        definition = api.get_custom_property_definition(
-            self.team_id, key, user_access_control=_warehouse_scoped_uac(self)
-        )
+        definition = api.get_custom_property_definition(self.team_id, key, access=_custom_property_access(request))
         if (
             definition is not None
             and definition.target_type == _GROUP_TARGET_TYPE
@@ -1460,7 +1392,7 @@ class CustomPropertyDefinitionViewSet(
                 organization_id=self.organization.id,
                 user=cast(User, request.user),
                 was_impersonated=is_impersonated(request),
-                user_access_control=_warehouse_scoped_uac(self),
+                access=_custom_property_access(request),
             )
         except api.CustomPropertyDefinitionConflictError as e:
             raise Conflict(str(e))
@@ -1646,7 +1578,7 @@ class CustomPropertySourceViewSet(
             lambda page: api.list_custom_property_sources(
                 self.team_id,
                 page=page,
-                user_access_control=_warehouse_scoped_uac(self),
+                access=_custom_property_access(request),
                 exclude_group_targets=exclude_group_targets,
             ),
             serializer_class=CustomPropertySourceSerializer,
@@ -1654,7 +1586,7 @@ class CustomPropertySourceViewSet(
 
     def retrieve(self, request: Request, *args, **kwargs) -> Response:
         source = api.get_custom_property_source(
-            self.team_id, self.kwargs["pk"], user_access_control=_warehouse_scoped_uac(self)
+            self.team_id, self.kwargs["pk"], access=_custom_property_access(request)
         )
         # Hide sources feeding a group-target definition from callers without group read authorization.
         if source is None or (
@@ -1663,15 +1595,12 @@ class CustomPropertySourceViewSet(
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
         return Response(CustomPropertySourceSerializer(instance=source).data)
 
-    def _definition_target_type(self, definition_id) -> str | None:
+    def _definition_target_type(self, definition_id: UUID | str | None) -> str | None:
         if definition_id is None:
             return None
-        definition = api.get_custom_property_definition(
-            self.team_id, str(definition_id), user_access_control=self.user_access_control
-        )
-        return definition.target_type if definition is not None else None
+        return api.get_custom_property_definition_target_type(self.team_id, str(definition_id))
 
-    def _definition_is_group(self, definition_id) -> bool:
+    def _definition_is_group(self, definition_id: UUID | str | None) -> bool:
         return self._definition_target_type(definition_id) == _GROUP_TARGET_TYPE
 
     def _report_usage(self, request: Request, event: str, **properties: Any) -> None:
@@ -1706,7 +1635,7 @@ class CustomPropertySourceViewSet(
                 key_column=data.key_column,
                 is_enabled=data.is_enabled,
                 user=cast(User, request.user),
-                user_access_control=_warehouse_scoped_uac(self),
+                access=_custom_property_access(request),
             )
         except api.CustomPropertySourceValidationError as e:
             raise ValidationError(str(e))
@@ -1733,7 +1662,7 @@ class CustomPropertySourceViewSet(
                 team_id=self.team_id,
                 source_id=self.kwargs["pk"],
                 fields=write.validated_data,
-                user_access_control=_warehouse_scoped_uac(self),
+                access=_custom_property_access(request),
             )
         except api.CustomPropertySourceValidationError as e:
             raise ValidationError(str(e))
@@ -1760,7 +1689,7 @@ class CustomPropertySourceViewSet(
             deleted = api.delete_custom_property_source(
                 team_id=self.team_id,
                 source_id=self.kwargs["pk"],
-                user_access_control=_warehouse_scoped_uac(self),
+                access=_custom_property_access(request),
             )
         except api.ResourceForbiddenError:
             raise PermissionDenied()
@@ -1782,7 +1711,7 @@ class CustomPropertySourceViewSet(
         self._guard_group_source(request, self.kwargs["pk"])
         try:
             triggered = api.trigger_person_property_sync(
-                team_id=self.team_id, source_id=self.kwargs["pk"], user_access_control=_warehouse_scoped_uac(self)
+                team_id=self.team_id, source_id=self.kwargs["pk"], access=_custom_property_access(request)
             )
         except api.ResourceForbiddenError:
             raise PermissionDenied()
@@ -1809,7 +1738,7 @@ class CustomPropertySourceViewSet(
                 team_id=self.team_id,
                 source_id=self.kwargs["pk"],
                 trigger="manual",
-                user_access_control=_warehouse_scoped_uac(self),
+                access=_custom_property_access(request),
             )
         except api.ResourceForbiddenError:
             raise PermissionDenied()
@@ -1850,7 +1779,7 @@ class CustomPropertySourceViewSet(
                     self.team_id,
                     self.kwargs["pk"],
                     page=page,
-                    user_access_control=_warehouse_scoped_uac(self),
+                    access=_custom_property_access(request),
                     include_temporal_urls=bool(request.user.is_staff or is_impersonated(request)),
                     search=search,
                 ),
@@ -1879,7 +1808,7 @@ class CustomerJourneyViewSet(
         return facade_page_response(
             self,
             lambda page: api.list_customer_journeys(
-                self.team_id, page=page, user_access_control=self.user_access_control
+                self.team_id, page=page, subject=Subject(user_id=self.request.user.pk)
             ),
             serializer_class=CustomerJourneySerializer,
         )
@@ -1889,7 +1818,7 @@ class CustomerJourneyViewSet(
             journey = api.get_customer_journey(
                 self.team_id,
                 self.kwargs["pk"],
-                user_access_control=self.user_access_control,
+                subject=Subject(user_id=self.request.user.pk),
                 required_level=_object_required_level(request, write=False),
             )
         except api.CustomerJourney_DoesNotExist:
@@ -1925,33 +1854,24 @@ class CustomerJourneyViewSet(
         data = serializer.validated_data
         if "insight" in request.data and not api.insight_belongs_to_team(self.team_id, data.insight):
             raise ValidationError({"insight": "The insight does not belong to this team."})
-        try:
-            journey = api.update_customer_journey(
-                team_id=self.team_id,
-                journey_id=self.kwargs["pk"],
-                fields=_journey_write_fields(data, request.data),
-                user_access_control=self.user_access_control,
-                required_level=_object_required_level(request, write=True),
-                organization_id=self.organization.id,
-                user=cast(User, request.user),
-                was_impersonated=is_impersonated(request),
-            )
-        except api.CustomerJourney_DoesNotExist:
-            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
-        except api.ResourceForbiddenError:
-            raise PermissionDenied()
-        return Response(CustomerJourneySerializer(instance=journey).data)
+        return self._write(request, fields=_journey_write_fields(data, request.data))
 
     def partial_update(self, request: Request, *args, **kwargs) -> Response:
         kwargs["partial"] = True
         return self.update(request, *args, **kwargs)
 
     def destroy(self, request: Request, *args, **kwargs) -> Response:
+        return self._write(request)
+
+    def _write(self, request: Request, *, fields: dict | None = None) -> Response:
+        operation = (
+            api.delete_customer_journey if fields is None else partial(api.update_customer_journey, fields=fields)
+        )
         try:
-            api.delete_customer_journey(
+            journey = operation(
                 team_id=self.team_id,
                 journey_id=self.kwargs["pk"],
-                user_access_control=self.user_access_control,
+                subject=Subject(user_id=request.user.pk),
                 required_level=_object_required_level(request, write=True),
                 organization_id=self.organization.id,
                 user=cast(User, request.user),
@@ -1961,7 +1881,9 @@ class CustomerJourneyViewSet(
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
         except api.ResourceForbiddenError:
             raise PermissionDenied()
-        return Response(status=status.HTTP_204_NO_CONTENT)
+        if fields is None:
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        return Response(CustomerJourneySerializer(instance=journey).data)
 
 
 def _journey_write_fields(validated, raw_data: dict) -> dict:
@@ -2156,7 +2078,7 @@ class AccountViewSet(
         viewers = api.list_account_presence_viewers(
             self.team_id,
             self.kwargs["pk"],
-            self.user_access_control,
+            Subject(user_id=self.request.user.pk),
             cast(User, request.user),
         )
         if viewers is None:
@@ -2180,7 +2102,7 @@ class AccountViewSet(
         presence = api.list_accounts_presence(
             self.team_id,
             account_ids,
-            self.user_access_control,
+            Subject(user_id=self.request.user.pk),
             viewer_user_id=viewer_user_id,
         )
         return Response(AccountPresenceSerializer(instance=presence, many=True).data)
@@ -2192,7 +2114,7 @@ class AccountViewSet(
             tickets = api.get_account_support_tickets(
                 self.team_id,
                 self.kwargs["pk"],
-                user_access_control=self.user_access_control,
+                subject=Subject(user_id=self.request.user.pk),
             )
         except api.ResourceForbiddenError:
             raise PermissionDenied()
@@ -2215,7 +2137,7 @@ class AccountViewSet(
         def fetch(page: PageRequest) -> Page[api.SupportTicketMessage]:
             try:
                 result = api.get_account_support_ticket_messages(
-                    self.team_id, self.kwargs["pk"], str(ticket_id), self.user_access_control, page=page
+                    self.team_id, self.kwargs["pk"], str(ticket_id), Subject(user_id=self.request.user.pk), page=page
                 )
             except api.ResourceForbiddenError:
                 raise PermissionDenied()
@@ -2228,13 +2150,16 @@ class AccountViewSet(
     @extend_schema(responses={200: AccountEmailThreadSerializer(many=True)})
     @action(methods=["GET"], detail=True, url_path="email_threads")
     def email_threads(self, request: Request, *args, **kwargs) -> Response:
-        if api.get_accessible_account_id(self.team_id, self.kwargs["pk"], self.user_access_control) is None:
+        if (
+            api.get_accessible_account_id(self.team_id, self.kwargs["pk"], Subject(user_id=self.request.user.pk))
+            is None
+        ):
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
 
         def fetch(page: PageRequest) -> Page[api.AccountEmailThreadSummary]:
             try:
                 result = api.get_account_email_threads(
-                    self.team_id, self.kwargs["pk"], self.user_access_control, page=page
+                    self.team_id, self.kwargs["pk"], Subject(user_id=self.request.user.pk), page=page
                 )
             except api.ResourceForbiddenError:
                 raise PermissionDenied()
@@ -2259,7 +2184,7 @@ class AccountViewSet(
         def fetch(page: PageRequest) -> Page[api.AccountEmailThreadMessage]:
             try:
                 result = api.get_account_email_thread_messages(
-                    self.team_id, self.kwargs["pk"], str(thread_id), self.user_access_control, page=page
+                    self.team_id, self.kwargs["pk"], str(thread_id), Subject(user_id=self.request.user.pk), page=page
                 )
             except api.ResourceForbiddenError:
                 raise PermissionDenied()
@@ -2283,7 +2208,10 @@ class AccountViewSet(
     )
     @action(methods=["GET"], detail=True)
     def meetings(self, request: Request, *args, **kwargs) -> Response:
-        if api.get_accessible_account_id(self.team_id, self.kwargs["pk"], self.user_access_control) is None:
+        if (
+            api.get_accessible_account_id(self.team_id, self.kwargs["pk"], Subject(user_id=self.request.user.pk))
+            is None
+        ):
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
         search = request.query_params.get("search", "").strip() or None
 
@@ -2380,8 +2308,7 @@ class AccountViewSet(
         serializer = AccountSerializer(data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        membership_level = self.user_permissions.current_team.effective_membership_level
-        allow_matching_updates = membership_level is not None and membership_level >= OrganizationMembership.Level.ADMIN
+        allow_matching_updates = authorization.check(resource=Resource.project(self.team_id), action=Action.EDIT)
         try:
             account = api.update_account_for_view(
                 team_id=self.team_id,
@@ -2426,7 +2353,10 @@ class AccountViewSet(
     @extend_schema(responses={200: AccountChannelSummarySerializer(many=True)})
     @action(methods=["GET"], detail=True)
     def summaries(self, request: Request, *args, **kwargs) -> Response:
-        if api.get_accessible_account_id(self.team_id, self.kwargs["pk"], self.user_access_control) is None:
+        if (
+            api.get_accessible_account_id(self.team_id, self.kwargs["pk"], Subject(user_id=self.request.user.pk))
+            is None
+        ):
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
 
         def fetch(page: PageRequest) -> Page[contracts.AccountChannelSummaryView]:
@@ -2819,7 +2749,7 @@ class CustomPropertyValueViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMix
         """The parent account's id when the caller has object-level access to it, else ``None``
         (mapped to 404). Object-access filtering lives behind the facade — the view imports no models."""
         return api.get_accessible_account_id(
-            self.team_id, self.parents_query_dict["account_id"], user_access_control=self.user_access_control
+            self.team_id, self.parents_query_dict["account_id"], subject=Subject(user_id=self.request.user.pk)
         )
 
     @extend_schema(responses={200: CustomPropertyValueSerializer(many=True)})
@@ -2919,7 +2849,7 @@ class AccountRelationshipViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMix
         """The parent account's id when the caller has object-level access to it, else ``None``
         (mapped to 404). Object-access filtering lives behind the facade — the view imports no models."""
         return api.get_accessible_account_id(
-            self.team_id, self.parents_query_dict["account_id"], user_access_control=self.user_access_control
+            self.team_id, self.parents_query_dict["account_id"], subject=Subject(user_id=self.request.user.pk)
         )
 
     @extend_schema(
@@ -2992,7 +2922,7 @@ class AccountRelationshipViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMix
     @extend_schema(request=None, responses={204: None})
     def destroy(self, request: Request, *args, **kwargs) -> Response:
         account_id = api.get_editable_account_id(
-            self.team_id, self.parents_query_dict["account_id"], user_access_control=self.user_access_control
+            self.team_id, self.parents_query_dict["account_id"], subject=Subject(user_id=self.request.user.pk)
         )
         if account_id is None:
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
@@ -3194,8 +3124,7 @@ class CalendarSyncViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vie
     )
     @action(methods=["POST"], detail=False, url_path="interval")
     def interval(self, request: ValidatedRequest, *args, **kwargs) -> Response:
-        requesting_level = self.user_permissions.current_team.effective_membership_level
-        if requesting_level is None or requesting_level < OrganizationMembership.Level.ADMIN:
+        if not authorization.check(resource=Resource.project(self.team_id), action=Action.EDIT):
             raise PermissionDenied("Only project admins can change Google account sync intervals.")
         integration_id = request.validated_data["integration_id"]
         interval_minutes = request.validated_data["sync_interval_minutes"]
@@ -3211,8 +3140,7 @@ class CalendarSyncViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vie
     )
     @action(methods=["POST"], detail=False, url_path="backfill")
     def backfill(self, request: ValidatedRequest, *args, **kwargs) -> Response:
-        requesting_level = self.user_permissions.current_team.effective_membership_level
-        has_management_access = requesting_level is not None and requesting_level >= OrganizationMembership.Level.ADMIN
+        has_management_access = authorization.check(resource=Resource.project(self.team_id), action=Action.EDIT)
         try:
             result = api.trigger_google_account_backfill(
                 self.team_id,
@@ -3248,8 +3176,7 @@ class CalendarSyncViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vie
     )
     @action(methods=["POST"], detail=False, url_path="sync_now")
     def sync_now(self, request: ValidatedRequest, *args, **kwargs) -> Response:
-        requesting_level = self.user_permissions.current_team.effective_membership_level
-        has_management_access = requesting_level is not None and requesting_level >= OrganizationMembership.Level.ADMIN
+        has_management_access = authorization.check(resource=Resource.project(self.team_id), action=Action.EDIT)
         try:
             result = api.trigger_calendar_sync(
                 self.team_id,

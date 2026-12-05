@@ -1,0 +1,39 @@
+id: reader-pooler-imbalance
+version: 1
+clock: real
+profile: synthetic-consumer-v2
+seed: 13
+setup:
+    teams: 1
+drive:
+    for: 8m
+    traffic:
+        - name: event_email
+        - name: event_webhook
+valves:
+    - valve: pg.read_throttle
+      target: reader
+      dose:
+          bytesPerSecond: 100
+          latency: 4m
+          poolers: 2
+          throttled: 1
+      at: 30s
+      for: 5m
+liveness:
+    period: 10s
+    timeout: 5s
+    failures: 3
+    initialDelay: 30s
+convergeWithin: 2m
+invariants:
+    - name: at_least_once
+    - name: duplicate_sends
+    - name: refused_at_intake
+gates:
+    duplicate_sends: 0
+    refused_at_intake: 0
+measure:
+    - name: role_restarts
+    - name: delivery_latency_ms
+unpaired: it judges no no_loss, so --pair would end both runs unjudged

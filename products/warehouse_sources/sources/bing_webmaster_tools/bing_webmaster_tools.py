@@ -46,6 +46,9 @@ MAX_URL_LINKS_RANKING_PAGES = 100
 THROTTLE_FAULTS = ("ThrottleUser", "ThrottleIP")
 THROTTLE_RETRY_AFTER_SECONDS = 60 * 60
 
+# The part of a non-JSON body that its error quotes, so the error shows what Bing sent.
+NON_JSON_BODY_EXCERPT_CHARS = 200
+
 
 class BingWebmasterToolsError(Exception):
     """API-level failure carrying the ApiFault ``Message`` (e.g. InvalidApiKey, NotAuthorized).
@@ -60,6 +63,14 @@ class BingWebmasterToolsThrottledError(BingWebmasterToolsError, RetryableHTTPErr
 
     Its `retry_after` is longer than `vendor_retry` waits in process, so the request is not sent
     again in this attempt, and the activity defers its next attempt by that much.
+    """
+
+
+class BingWebmasterToolsNonJSONError(BingWebmasterToolsError):
+    """A response whose body is not JSON, often an empty body.
+
+    Bing sends these now and then for calls that succeed on the next try, so `_request_payload`
+    retries them in process. Per-page calls can also get one for a page that Bing refuses every time.
     """
 
 
@@ -111,19 +122,22 @@ def _api_fault_message(response: requests.Response) -> str | None:
     return None
 
 
-@vendor_retry(suspend_adapter=False)
-def _request_payload(
+def _non_json_error(method: str, response: requests.Response) -> BingWebmasterToolsNonJSONError:
+    content_type = response.headers.get("Content-Type") or "none"
+    excerpt = _redact_api_key(response.text[:NON_JSON_BODY_EXCERPT_CHARS])
+    return BingWebmasterToolsNonJSONError(
+        f"Bing Webmaster Tools {method} returned a non-JSON response "
+        f"(status {response.status_code}, Content-Type {content_type}, body {excerpt!r})"
+    )
+
+
+def _fetch_payload(
     session: requests.Session,
     api_key: str,
     method: str,
     params: dict[str, str] | None = None,
     timeout: int = REQUEST_TIMEOUT_SECONDS,
 ) -> Any:
-    # `suspend_adapter=False`: this call's status handling below doesn't raise `RetryableHTTPError`,
-    # so suspending the adapter's own 429/5xx retries would drop that coverage. The decorator only
-    # adds retry for `NETWORK_ERRORS` (e.g. `ChunkedEncodingError` from a chunked response that gets
-    # cut off mid-stream), which the adapter never retries: the body is read lazily, after urllib3's
-    # own retry loop around connecting and the headers has already returned.
     try:
         response = session.get(
             f"{BASE_URL}/{method}",
@@ -155,10 +169,39 @@ def _request_payload(
     try:
         payload = response.json()
     except ValueError:
-        raise BingWebmasterToolsError(f"Bing Webmaster Tools {method} returned a non-JSON response")
+        raise _non_json_error(method, response) from None
 
     # Successful responses wrap the result in WCF's `d` envelope: `{"d": [...]}`.
     return payload.get("d") if isinstance(payload, dict) else None
+
+
+# `suspend_adapter=False`: the status handling in `_fetch_payload` doesn't raise `RetryableHTTPError`,
+# so suspending the adapter's own 429/5xx retries would drop that coverage. The decorator only
+# adds retry for `NETWORK_ERRORS` (e.g. `ChunkedEncodingError` from a chunked response that gets
+# cut off mid-stream), which the adapter never retries: the body is read lazily, after urllib3's
+# own retry loop around connecting and the headers has already returned.
+@vendor_retry(suspend_adapter=False, retry_on=(BingWebmasterToolsNonJSONError,))
+def _request_payload(
+    session: requests.Session,
+    api_key: str,
+    method: str,
+    params: dict[str, str] | None = None,
+    timeout: int = REQUEST_TIMEOUT_SECONDS,
+) -> Any:
+    return _fetch_payload(session, api_key, method, params, timeout)
+
+
+# Without the non-JSON retry: a per-page call skips a page that Bing refuses with a non-JSON body,
+# and credential validation runs on a web worker, so neither sends the same request again for one.
+@vendor_retry(suspend_adapter=False)
+def _request_payload_once_on_non_json(
+    session: requests.Session,
+    api_key: str,
+    method: str,
+    params: dict[str, str] | None = None,
+    timeout: int = REQUEST_TIMEOUT_SECONDS,
+) -> Any:
+    return _fetch_payload(session, api_key, method, params, timeout)
 
 
 def _request(
@@ -167,8 +210,10 @@ def _request(
     method: str,
     params: dict[str, str] | None = None,
     timeout: int = REQUEST_TIMEOUT_SECONDS,
+    retry_non_json: bool = True,
 ) -> list[dict[str, Any]]:
-    data = _request_payload(session, api_key, method, params, timeout)
+    fetch = _request_payload if retry_non_json else _request_payload_once_on_non_json
+    data = fetch(session, api_key, method, params, timeout)
     if not isinstance(data, list):
         raise BingWebmasterToolsError(f"Bing Webmaster Tools {method} returned an unexpected response shape")
     return [item for item in data if isinstance(item, dict)]
@@ -356,19 +401,17 @@ def _top_pages(page_stats: list[dict[str, Any]], limit: int) -> list[str]:
     return sorted(totals, key=lambda page: totals[page], reverse=True)[:limit]
 
 
-def _is_rejected_page(exc: BingWebmasterToolsError, method: str) -> bool:
+def _is_rejected_page(exc: BingWebmasterToolsError) -> bool:
     """Whether Bing refused a per-page call for a page that another call just listed.
 
     GetPageStats and GetPageQueryStats can disagree about which of a site's pages are valid: Bing
     rejects some pages GetPageStats itself just listed, either with an ApiFault or with a non-JSON
     (often empty) body for that one page. Callers skip that one page rather than losing every other
-    page's rows to a page Bing won't serve. `_request_payload` appends the fault message verbatim
+    page's rows to a page Bing won't serve. `_fetch_payload` appends the fault message verbatim
     (observed as the API's own "ERROR!!! InvalidUrl" wording), so anchor on the suffix rather than a
-    bare substring match that could also catch an unrelated fault mentioning a URL. The non-JSON
-    message names the method literally, so an exact match is just as safe.
+    bare substring match that could also catch an unrelated fault mentioning a URL.
     """
-    message = str(exc)
-    return message.endswith("InvalidUrl") or message == f"Bing Webmaster Tools {method} returned a non-JSON response"
+    return isinstance(exc, BingWebmasterToolsNonJSONError) or str(exc).endswith("InvalidUrl")
 
 
 def _page_query_stats_batches(
@@ -379,9 +422,15 @@ def _page_query_stats_batches(
     for page in _top_pages(page_stats, MAX_PAGE_QUERY_STATS_PAGES):
         # The JSON endpoint documents `page` as a quoted JSON string literal, unlike `siteUrl`.
         try:
-            items = _request(session, api_key, "GetPageQueryStats", {"siteUrl": site_url, "page": json.dumps(page)})
+            items = _request(
+                session,
+                api_key,
+                "GetPageQueryStats",
+                {"siteUrl": site_url, "page": json.dumps(page)},
+                retry_non_json=False,
+            )
         except BingWebmasterToolsError as exc:
-            if not _is_rejected_page(exc, "GetPageQueryStats"):
+            if not _is_rejected_page(exc):
                 raise
             logger.warning("Bing Webmaster Tools rejected a page", site_url=site_url, page=page, reason=str(exc))
             continue
@@ -550,7 +599,7 @@ def validate_credentials(api_key: str, site_urls_raw: str | None) -> tuple[bool,
     which also lets the optional site filter be checked against what the account can actually see."""
     session = make_tracked_session(redact_values=(api_key,))
     try:
-        sites = _request(session, api_key, "GetUserSites", timeout=VALIDATION_TIMEOUT_SECONDS)
+        sites = _request(session, api_key, "GetUserSites", timeout=VALIDATION_TIMEOUT_SECONDS, retry_non_json=False)
     except BingWebmasterToolsError as exc:
         message = str(exc)
         if "InvalidApiKey" in message or "UserNotFound" in message:

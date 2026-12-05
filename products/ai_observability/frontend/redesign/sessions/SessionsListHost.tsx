@@ -1,7 +1,6 @@
 import { useActions, useValues } from 'kea'
 import { useCallback, useMemo } from 'react'
 
-import { DateFilter } from 'lib/components/DateFilter/DateFilter'
 import { PropertyFilters } from 'lib/components/PropertyFilters/PropertyFilters'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { TestAccountFilterSwitch } from 'lib/components/TestAccountFiltersSwitch'
@@ -17,6 +16,7 @@ import { ListToolbar } from '../lists/components/ListToolbar'
 import { listFiltersLogic } from '../lists/listFiltersLogic'
 import { ListScopeChipHost } from '../lists/ListScopeChipHost'
 import { TraceCellLoad } from '../shared/cellLoads'
+import { ShellDateRangeHost } from '../shell/ShellDateRangeHost'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
 import { TraceDrawerHost } from '../trace/TraceDrawerHost'
 import { traceDrawerLogic } from '../trace/traceDrawerLogic'
@@ -57,8 +57,7 @@ export function SessionsListHost(): JSX.Element {
         listFiltersLogic(SESSIONS_LIST_FILTERS)
     )
     const { titles, people } = useValues(sessionCellsLogic)
-    const { dateFrom, dateTo } = useValues(shellScopeLogic)
-    const { setDateRange, setFilterTestAccounts } = useActions(shellScopeLogic)
+    const { setFilterTestAccounts } = useActions(shellScopeLogic)
     const { groupsTaxonomicTypes } = useValues(groupsModel)
     const { openTraceId } = useValues(traceDrawerLogic({ listId: SESSION_TURNS_LIST }))
     const columns: LemonTableColumns<SessionListItemApi> = useMemo(
@@ -133,7 +132,7 @@ export function SessionsListHost(): JSX.Element {
                         size="small"
                     />
                 }
-                dateRange={<DateFilter dateFrom={dateFrom} dateTo={dateTo} onChange={setDateRange} size="small" />}
+                dateRange={<ShellDateRangeHost />}
                 onReload={reloadListAndConversation}
                 reloading={state === 'loading' || refreshing}
                 data-attr={DATA_ATTR}

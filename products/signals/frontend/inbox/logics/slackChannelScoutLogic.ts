@@ -15,6 +15,7 @@ import {
     signalsSlackChannelScoutsChannelsRetrieve,
     signalsSlackChannelScoutsCreate,
 } from 'products/signals/frontend/generated/api'
+import { SlackScoutGoalEnumApi } from 'products/signals/frontend/generated/api.schemas'
 import type {
     SignalScoutConfigApi,
     SlackScoutChannelApi,
@@ -35,6 +36,7 @@ export interface SlackChannelScoutFormValues {
     display_name: string
     source_id: string | null
     channel_ids: string[]
+    goal: SlackScoutGoalEnumApi
     steer: string
     /** Null runs the scout on the default daily interval. */
     run_cron_schedule: string | null
@@ -47,11 +49,44 @@ export const SLACK_SCOUT_SCHEDULE_OPTIONS: { value: string | null; label: string
     { value: '0 9 * * 1', label: 'Mondays at 9:00' },
 ]
 
+export const SLACK_SCOUT_GOAL_OPTIONS: {
+    value: SlackScoutGoalEnumApi
+    label: string
+    steerHelp: string
+    steerPlaceholder: string
+}[] = [
+    {
+        value: SlackScoutGoalEnumApi.Problems,
+        label: 'Problems and requests',
+        steerHelp: 'Leave it empty to look for bug reports, repeated requests, and complaints.',
+        steerPlaceholder: 'Questions about billing and pricing that come up more than once.',
+    },
+    {
+        value: SlackScoutGoalEnumApi.Highlights,
+        label: 'Highlights and announcements',
+        steerHelp: 'Leave it empty to look for announcements, decisions, and changes people should know about.',
+        steerPlaceholder: 'Product launches and changes to pricing.',
+    },
+    {
+        value: SlackScoutGoalEnumApi.UnansweredQuestions,
+        label: 'Unanswered questions',
+        steerHelp: 'Leave it empty to look for any question that has no reply after 24 hours.',
+        steerPlaceholder: 'Questions about setup and integrations.',
+    },
+    {
+        value: SlackScoutGoalEnumApi.Custom,
+        label: 'Custom',
+        steerHelp: 'Describe what the scout reports, and when a message is worth a report.',
+        steerPlaceholder: 'Mentions of a competitor, and what people say about it.',
+    },
+]
+
 function formDefaults(sources: SlackScoutChannelSourceApi[] | null): SlackChannelScoutFormValues {
     return {
         display_name: '',
         source_id: sources?.[0]?.id ?? null,
         channel_ids: [],
+        goal: SlackScoutGoalEnumApi.Problems,
         steer: '',
         run_cron_schedule: null,
     }
@@ -68,6 +103,7 @@ export interface slackChannelScoutLogicValues {
     isSlackScoutModalOpen: boolean
     isSlackScoutSubmitting: boolean
     isSlackScoutValid: boolean
+    selectedGoalOption: (typeof SLACK_SCOUT_GOAL_OPTIONS)[number]
     selectedSourceChannels: SlackScoutChannelApi[]
     showSlackScoutErrors: boolean
     slackScout: SlackChannelScoutFormValues
@@ -190,6 +226,7 @@ export interface slackChannelScoutLogicMeta {
             key: string
             label: string
         }[]
+        selectedGoalOption: (slackScout: SlackChannelScoutFormValues) => (typeof SLACK_SCOUT_GOAL_OPTIONS)[number]
         unsyncedChannelCount: (selectedSourceChannels: SlackScoutChannelApi[]) => number
     }
 }
@@ -245,7 +282,7 @@ export const slackChannelScoutLogic = kea<slackChannelScoutLogicType>([
     forms(({ actions }) => ({
         slackScout: {
             defaults: formDefaults(null),
-            errors: ({ display_name, source_id, channel_ids }: SlackChannelScoutFormValues) => ({
+            errors: ({ display_name, source_id, channel_ids, goal, steer }: SlackChannelScoutFormValues) => ({
                 display_name: !display_name.trim() ? 'Give the scout a name' : undefined,
                 source_id: !source_id ? 'Pick a Slack source' : undefined,
                 // kea-forms types an array field's errors per item, but the field shows one message for the whole list.
@@ -254,6 +291,10 @@ export const slackChannelScoutLogic = kea<slackChannelScoutLogicType>([
                     : channel_ids.length > MAX_SLACK_SCOUT_CHANNELS
                       ? `Pick ${MAX_SLACK_SCOUT_CHANNELS} channels or fewer`
                       : undefined) as unknown as string[] | undefined,
+                steer:
+                    goal === SlackScoutGoalEnumApi.Custom && !steer.trim()
+                        ? 'Describe what the scout should look for'
+                        : undefined,
             }),
             submit: async (formValues: SlackChannelScoutFormValues) => {
                 let skillName: string
@@ -262,6 +303,7 @@ export const slackChannelScoutLogic = kea<slackChannelScoutLogicType>([
                         display_name: formValues.display_name.trim(),
                         source_id: formValues.source_id as string,
                         channel_ids: formValues.channel_ids,
+                        goal: formValues.goal,
                         steer: formValues.steer.trim(),
                         run_cron_schedule: formValues.run_cron_schedule,
                     })
@@ -296,6 +338,11 @@ export const slackChannelScoutLogic = kea<slackChannelScoutLogicType>([
                 channels
                     .filter((channel) => channel.table_name !== null)
                     .map((channel) => ({ key: channel.id, label: `#${channel.name}` })),
+        ],
+        selectedGoalOption: [
+            (s) => [s.slackScout],
+            (form: SlackChannelScoutFormValues): (typeof SLACK_SCOUT_GOAL_OPTIONS)[number] =>
+                SLACK_SCOUT_GOAL_OPTIONS.find((option) => option.value === form.goal) ?? SLACK_SCOUT_GOAL_OPTIONS[0],
         ],
         unsyncedChannelCount: [
             (s) => [s.selectedSourceChannels],
