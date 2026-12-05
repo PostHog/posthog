@@ -53,7 +53,7 @@ export const ContentAutopilotBrandDetail = (): JSX.Element | null => {
                     onBack={backToRankings}
                 />
                 <Text size="xs" className="m-0">
-                    This brand isn't in the project's brand catalog, or the link is wrong.
+                    This brand isn't tracked in this project, or the link is wrong.
                 </Text>
             </div>
         )
