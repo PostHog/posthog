@@ -5,6 +5,8 @@ from django.test import override_settings
 
 from parameterized import parameterized
 
+from posthog.schema import HogQLQueryModifiers, MaterializationMode
+
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer.utils import prepare_and_print_ast
@@ -24,7 +26,13 @@ JSON_TABLE_REF = "FROM flag_evaluations_json AS flag_evaluations"
 
 class TestFlagEvaluationsJsonPrinting(BaseTest):
     def _print(
-        self, query: str, *, native_events: bool, reads_json: bool, restricted: set[RestrictedProperty] | None = None
+        self,
+        query: str,
+        *,
+        native_events: bool,
+        reads_json: bool,
+        restricted: set[RestrictedProperty] | None = None,
+        modifiers: HogQLQueryModifiers | None = None,
     ) -> str:
         with (
             override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=native_events),
@@ -32,7 +40,11 @@ class TestFlagEvaluationsJsonPrinting(BaseTest):
             patch("products.feature_flags.backend.facade.flags.is_flag_evaluations_table_enabled", return_value=True),
         ):
             context = HogQLContext(
-                team_id=self.team.pk, team=self.team, enable_select_queries=True, restricted_properties=restricted
+                team_id=self.team.pk,
+                team=self.team,
+                enable_select_queries=True,
+                restricted_properties=restricted,
+                modifiers=modifiers or HogQLQueryModifiers(),
             )
             sql, _ = prepare_and_print_ast(parse_select(query), context, "clickhouse")
             return sql
@@ -76,9 +88,9 @@ class TestFlagEvaluationsJsonPrinting(BaseTest):
             ("virtual_flag_key", "properties.`$feature/x`", "flag_evaluations.properties.`$feature_flags`"),
             ("flag_key_sort_key", "properties.$feature_flag", "flag_evaluations.flag_key"),
             (
-                "response_sentinels_read_null",
-                "properties.$feature_flag_response",
-                "nullIf(nullIf(flag_evaluations.response, ''), 'null')",
+                "serialized_response_keeps_its_json_type",
+                "JSONExtractRaw(properties, '$feature_flag_response')",
+                "toJSONString(flag_evaluations.properties.`$feature_flag_response`)",
             ),
             (
                 "json_has",
@@ -97,6 +109,17 @@ class TestFlagEvaluationsJsonPrinting(BaseTest):
 
         assert expected in sql
 
+    def test_disabled_materialization_reads_the_flag_key_from_the_document(self):
+        sql = self._print(
+            "SELECT count() FROM posthog.flag_evaluations WHERE properties.$feature_flag = 'x'",
+            native_events=True,
+            reads_json=True,
+            modifiers=HogQLQueryModifiers(materializationMode=MaterializationMode.DISABLED),
+        )
+
+        assert "flag_evaluations.properties.`$feature_flag`" in sql
+        assert "flag_evaluations.flag_key" not in sql
+
     @parameterized.expand([("switch_off", False), ("switch_on", True)])
     def test_flag_call_union_reads_flag_properties_as_the_events_side_does(self, _name: str, reads_json: bool):
         with (
@@ -107,7 +130,7 @@ class TestFlagEvaluationsJsonPrinting(BaseTest):
             ),
         ):
             sql = self._print(
-                "SELECT properties.foo, person.properties.plan, $session_id FROM events "
+                "SELECT properties.foo, person.properties.plan, $session_id, toJSONString(properties.foo) FROM events "
                 "WHERE event IN ('$feature_flag_called', '$pageview')",
                 native_events=True,
                 reads_json=reads_json,
@@ -117,6 +140,7 @@ class TestFlagEvaluationsJsonPrinting(BaseTest):
         assert (JSON_TABLE_REF in sql) == reads_json
         assert ("JSONExtractRaw(flag_evaluations.properties" not in sql) == reads_json
         assert ("CAST(flag_evaluations.properties.foo, 'Nullable(String)')" in sql) == reads_json
+        assert ("JSONExtractString(JSONExtractRaw(" in sql) != reads_json
 
     @parameterized.expand([("switch_off", False), ("switch_on", True)])
     def test_restricted_person_property_is_dropped_from_the_flag_documents(self, _name: str, reads_json: bool):

@@ -412,7 +412,7 @@ def _source_tables_by_team(team_ids: list[int], *, from_flag_evaluations: bool) 
     return {team_id: flag_evaluations_read_table(use_new_events_schema(team_id)) for team_id in team_ids}
 
 
-def _build_cross_project_evals_query(table: str) -> str:
+def _build_cross_project_evals_query(table: str, team_ids_param: str) -> str:
     if table != "events":
         # The flag-calls tables store only $feature_flag_called rows, so they need no event filter.
         prewhere, flag_key_filter = "", "flag_key = %(flag_key)s"
@@ -423,10 +423,33 @@ SELECT team_id, count() AS evaluations
 FROM {table}
 {prewhere}
 WHERE {flag_key_filter}
-  AND team_id IN %(team_ids)s
+  AND team_id IN %({team_ids_param})s
   AND timestamp >= now() - INTERVAL 7 DAY
 GROUP BY team_id
 """
+
+
+def _count_evaluations_7d_by_team(flag_key: str, tables: dict[int, str]) -> dict[int, int] | None:
+    tag_queries(product=Product.FEATURE_FLAGS, feature=Feature.QUERY, name="get_evaluations_7d_by_team")
+    team_ids_by_table = {
+        table: tuple(team_id for team_id, name in tables.items() if name == table)
+        for table in sorted(set(tables.values()))
+    }
+    # One query reads every source table, so every team's window starts at the same now().
+    query = "UNION ALL".join(
+        _build_cross_project_evals_query(table, f"team_ids_{index}") for index, table in enumerate(team_ids_by_table)
+    )
+    params = {f"team_ids_{index}": team_ids for index, team_ids in enumerate(team_ids_by_table.values())}
+    try:
+        rows = sync_execute(query, {"flag_key": flag_key, **params})
+    except Exception as error:
+        capture_exception(error)
+        return None
+
+    counts = dict.fromkeys(tables, 0)
+    for team_id, evaluations in rows:
+        counts[int(team_id)] = int(evaluations)
+    return counts
 
 
 def get_evaluations_7d_by_team(
@@ -442,22 +465,9 @@ def get_evaluations_7d_by_team(
     """
     if not team_ids:
         return {}
-
-    tag_queries(product=Product.FEATURE_FLAGS, feature=Feature.QUERY, name="get_evaluations_7d_by_team")
-    tables = _source_tables_by_team(team_ids, from_flag_evaluations=from_flag_evaluations)
-    counts = dict.fromkeys(team_ids, 0)
-    for table in sorted(set(tables.values())):
-        try:
-            rows = sync_execute(
-                _build_cross_project_evals_query(table),
-                {"flag_key": flag_key, "team_ids": tuple(team_id for team_id, name in tables.items() if name == table)},
-            )
-        except Exception as error:
-            capture_exception(error)
-            return None
-        for team_id, evaluations in rows:
-            counts[int(team_id)] = int(evaluations)
-    return counts
+    return _count_evaluations_7d_by_team(
+        flag_key, _source_tables_by_team(team_ids, from_flag_evaluations=from_flag_evaluations)
+    )
 
 
 def get_cached_evaluations_7d_by_team(
@@ -475,15 +485,14 @@ def get_cached_evaluations_7d_by_team(
     from_flag_evaluations = (
         get_flag_evaluations_read_config(organization_id, team_id=team_ids[0]).mode != FlagEvaluationsMode.EVENTS
     )
-    # The key names the source tables, so a mode or switch change cannot serve a count read from another table.
+    # The key names each team's source table, so a mode or switch change cannot serve a count read from another table.
     tables = _source_tables_by_team(team_ids, from_flag_evaluations=from_flag_evaluations)
-    source = "+".join(sorted(set(tables.values())))
-    cache_key = f"flag_analytics:evals_7d:{source}:{flag_key}:" + ",".join(str(t) for t in sorted(team_ids))
+    cache_key = f"flag_analytics:evals_7d:{flag_key}:" + ",".join(f"{t}={tables[t]}" for t in sorted(tables))
     cached = cache.get(cache_key)
     if cached is not None:
         return cached
 
-    result = get_evaluations_7d_by_team(flag_key, team_ids, from_flag_evaluations=from_flag_evaluations)
+    result = _count_evaluations_7d_by_team(flag_key, tables)
     if result is not None:
         cache.set(cache_key, result, timeout=CROSS_PROJECT_EVALS_CACHE_TTL)
     return result
