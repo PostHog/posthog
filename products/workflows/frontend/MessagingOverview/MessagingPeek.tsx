@@ -14,7 +14,6 @@ import { holdsMaskedSecret } from '../Workflows/workflowDuplication'
 import { MessagingKindIcon } from './MessagingKindIcon'
 import { KIND_LABELS, messageEditorHref, messageStatusLabels } from './messagingMetrics'
 import { MessagingPeekAudience } from './MessagingPeekAudience'
-import { MessagingPeekCode } from './MessagingPeekCode'
 import { MessagingPeekTab, messagingPeekLogic } from './messagingPeekLogic'
 import { MessagingPeekLogs } from './MessagingPeekLogs'
 import { MessagingPeekOverview } from './MessagingPeekOverview'
@@ -25,7 +24,6 @@ const TABS: { key: MessagingPeekTab; label: string }[] = [
     { key: 'logs', label: 'Sent logs' },
     { key: 'workflow', label: 'Workflow' },
     { key: 'audience', label: 'Audience & schedule' },
-    { key: 'code', label: 'Code & trigger' },
 ]
 
 function duplicateDisabledReason(
@@ -65,10 +63,8 @@ function peekTabBody(tab: MessagingPeekTab, message: MessagingMessageApi): JSX.E
             return <MessagingPeekLogs />
         case 'workflow':
             return <MessagingPeekWorkflow />
-        case 'audience':
-            return <MessagingPeekAudience />
         default:
-            return <MessagingPeekCode message={message} />
+            return <MessagingPeekAudience />
     }
 }
 

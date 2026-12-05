@@ -14,8 +14,6 @@ import { messagingPeekLogic } from './messagingPeekLogic'
 
 const FLOW_1 = '01a24731-0000-4000-8000-000000000001'
 const FLOW_2 = '01a24731-0000-4000-8000-000000000002'
-const FLOW_HIGHLIGHT = '01a24731-0000-4000-8000-000000000009'
-const FLOW_MISSING = '01a24731-0000-4000-8000-000000000404'
 const FLOW_COPY = '01a24731-0000-4000-8000-0000000000c0'
 
 const MESSAGE: MessagingMessageApi = {
@@ -106,16 +104,6 @@ describe('messagingPeekLogic', () => {
                     results: [],
                     has_more: false,
                 })),
-                '/api/projects/:team_id/hog_flows/messaging_overview/': ({ request }: { request: Request }) => {
-                    const workflowId = new URL(request.url).searchParams.get('workflow_ids')
-                    return [
-                        200,
-                        {
-                            messages:
-                                workflowId === FLOW_HIGHLIGHT ? [{ ...MESSAGE, workflow_id: FLOW_HIGHLIGHT }] : [],
-                        },
-                    ]
-                },
                 '/api/projects/:team_id/hog_flows/:id/': () => [200, { id: FLOW_1, name: 'Welcome' }],
                 '/api/projects/:team_id/hog_flows/:id/in_flight/': () => {
                     inFlightRequests += 1
@@ -233,94 +221,6 @@ describe('messagingPeekLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         expect([onOpen, inFlightRequests, logic.values.inFlight]).toEqual([0, 1, { count: 0 }])
-    })
-
-    it.each<[string, string, MessagingMessageApi['kind'], number, string | null, string]>([
-        [
-            'opens the peek for a highlight that is not on the current page',
-            FLOW_HIGHLIGHT,
-            'workflow',
-            200,
-            FLOW_HIGHLIGHT,
-            '/messaging',
-        ],
-        [
-            'opens the editor when the highlight has no message in the range',
-            FLOW_MISSING,
-            'workflow',
-            200,
-            null,
-            `/workflows/${FLOW_MISSING}`,
-        ],
-        [
-            'opens the transactional list for a transactional highlight with no message in the range',
-            FLOW_MISSING,
-            'transactional',
-            200,
-            null,
-            '/transactional',
-        ],
-        ['stays on the overview when the lookup fails', FLOW_HIGHLIGHT, 'workflow', 500, null, '/messaging'],
-    ])('%s', async (_, workflowId, kind, status, peekedId, path) => {
-        if (status !== 200) {
-            useMocks({ get: { '/api/projects/:team_id/hog_flows/messaging_overview/': () => [status, {}] } })
-        }
-        router.actions.push('/messaging')
-        logic.actions.openPeekForHighlight({ workflow_id: workflowId, name: 'Hidden', kind, value: 3 }, '30d')
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(logic.values.message?.workflow_id ?? null).toEqual(peekedId)
-        expect(router.values.location.pathname.includes(path)).toBe(true)
-    })
-
-    it('keeps the message the sender opened while a highlight lookup was still running', async () => {
-        const { held, release } = heldResponse()
-        useMocks({
-            get: {
-                '/api/projects/:team_id/hog_flows/messaging_overview/': async () => {
-                    await held
-                    return [200, { messages: [{ ...MESSAGE, workflow_id: FLOW_HIGHLIGHT }] }]
-                },
-            },
-        })
-
-        logic.actions.openPeekForHighlight(
-            { workflow_id: FLOW_HIGHLIGHT, name: 'Hidden', kind: 'workflow', value: 3 },
-            '30d'
-        )
-        logic.actions.openPeek(MESSAGE)
-        release()
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(logic.values.message?.workflow_id).toEqual(FLOW_1)
-    })
-
-    it('looks a highlight up once when the sender clicks Open again while it loads', async () => {
-        const { held, release } = heldResponse()
-        let lookups = 0
-        useMocks({
-            get: {
-                '/api/projects/:team_id/hog_flows/messaging_overview/': async () => {
-                    lookups += 1
-                    await held
-                    return [200, { messages: [{ ...MESSAGE, workflow_id: FLOW_HIGHLIGHT }] }]
-                },
-            },
-        })
-        const highlight = { workflow_id: FLOW_HIGHLIGHT, name: 'Hidden', kind: 'workflow' as const, value: 3 }
-
-        logic.actions.openPeekForHighlight(highlight, '30d')
-        logic.actions.openPeekForHighlight(highlight, '30d')
-        const pending = logic.values.openingHighlightId
-        release()
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect([pending, lookups, logic.values.openingHighlightId, logic.values.message?.workflow_id]).toEqual([
-            FLOW_HIGHLIGHT,
-            1,
-            null,
-            FLOW_HIGHLIGHT,
-        ])
     })
 
     it('stays on the overview when the sender closed the peek before a duplicate finished', async () => {

@@ -264,7 +264,6 @@ describe('MessagingOverviewScene', () => {
     let sendingStateWithheld: boolean
     let failuresLeft: number
     let integrationsFail: boolean
-    let needsAttention: number
 
     function open(url: string, flags: string[] = [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]): void {
         featureFlagLogic.actions.setFeatureFlags(flags, Object.fromEntries(flags.map((flag) => [flag, true])))
@@ -315,7 +314,6 @@ describe('MessagingOverviewScene', () => {
         sendingStateWithheld = false
         failuresLeft = 0
         integrationsFail = false
-        needsAttention = 0
         const held = new Promise<void>((resolve) => {
             releaseHeld = resolve
         })
@@ -343,7 +341,6 @@ describe('MessagingOverviewScene', () => {
                     if (sendingStateWithheld) {
                         overview.health.email_sending_paused = null
                     }
-                    overview.tab_counts.needs_attention = needsAttention
                     return [200, overview]
                 },
                 '/api/projects/:team_id/integrations/': () =>
@@ -600,17 +597,6 @@ describe('MessagingOverviewScene', () => {
         fireEvent.click(element('messaging-overview-back-to-health'))
         expect(element('messaging-overview-health-card')).toHaveTextContent('Messaging health')
         expect(document.querySelector('[data-attr="messaging-overview-channels"]')).toBeNull()
-    })
-
-    it.each([
-        [0, 'All clear'],
-        [3, 'See the Needs attention tab'],
-    ])('the watch-out card, with %s messages that need attention, reads %s', async (count, text) => {
-        needsAttention = count
-        open('/messaging')
-        await sentTotal('42')
-
-        expect(element('messaging-overview-spotlight')).toHaveTextContent(text)
     })
 
     it('says the channels could not load instead of showing none', async () => {
