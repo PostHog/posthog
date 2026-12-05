@@ -207,15 +207,26 @@ def test_a_team_without_an_own_brand_is_skipped_before_any_engine_call(
     assert not AEOCitationCheck.objects.for_team(other.id).exists()
 
 
-@pytest.mark.parametrize("requested", [None, 3], ids=["scheduled_run", "explicit_limit"])
-def test_a_run_checks_no_more_prompts_than_the_project_may_track(team: Team, requested: int | None) -> None:
+@pytest.mark.parametrize(
+    "max_active, requested, checked",
+    [(2, None, 2), (2, 3, 2), (0, None, 0)],
+    ids=["scheduled_run", "explicit_limit", "limit_zero_stops_the_project"],
+)
+def test_a_run_day_checks_no_more_prompts_than_the_project_may_track(
+    team: Team, max_active: int, requested: int | None, checked: int
+) -> None:
     upsert_prompts(team, [PromptCandidate(text=f"q{i}?", source="imported", topic=f"t{i % 2}") for i in range(4)])
-    prompt_limit.set_max_active_prompts(team.id, 2)
+    prompt_limit.set_max_active_prompts(team.id, max_active)
+    engine = _StubEngine()
 
-    summary, _ = run_citation_checks(team, engines=[_StubEngine()], limit=requested)
+    with time_machine.travel(dt.datetime(2026, 10, 29, 12, 0, tzinfo=dt.UTC), tick=False):
+        run_citation_checks(team, engines=[engine], limit=requested)
+        # A later dispatch the same day still finds due prompts, because more prompts are on than the limit.
+        later, _ = run_citation_checks(team, engines=[engine], limit=requested)
 
-    assert summary.prompts == 2
-    assert AEOCitationCheck.objects.for_team(team.id).count() == 2
+    assert engine.calls == checked
+    assert AEOCitationCheck.objects.for_team(team.id).count() == checked
+    assert later.prompts == 0
 
 
 class _CrashingEngine(_StubEngine):

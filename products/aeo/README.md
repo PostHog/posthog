@@ -34,7 +34,8 @@ PostHog pays for every engine call, so each project can keep at most `AEOTeamCon
 A change that would turn on more is refused with a 400, and setup saves the prompts past the limit paused.
 Prompts already on when the limit was added, or when it was lowered, stay on.
 Staff raise the limit for one project with `python manage.py set_aeo_prompt_limit --team-id <id> --max-active-prompts <n>`.
-Each run checks at most `max_active_prompts` prompts, so the limit bounds a project's daily spend: about \$17.50 a day at 100 prompts on both daily engines (see Costs).
+The limit also caps the prompts checked per run day, across all of that day's dispatches, so it bounds a project's daily spend: about \$17.50 a day at 100 prompts on both daily engines (see Costs).
+With more prompts on than the limit, each day checks that many, rotating through them.
 Taking a person's access away stops them changing prompts, not the runs of the prompts already on.
 To stop one project's runs, set its limit to 0 with the command above.
 
