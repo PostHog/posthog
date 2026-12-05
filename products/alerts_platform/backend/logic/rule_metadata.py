@@ -14,6 +14,8 @@ from urllib.parse import quote
 import re2
 import structlog
 
+from posthog.dataclasses import frozen
+
 from products.alerts_platform.backend.facade.grouping import UNSTORABLE, clipped_to, encoded_length
 from products.alerts_platform.backend.logic import annotation_template
 
@@ -70,8 +72,7 @@ def validate_annotations(annotations: Mapping[str, str], known_labels: Collectio
             for pattern in template.literal_patterns():
                 annotation_template.compile_pattern(pattern)
             if name.endswith("_url"):
-                host_nodes, _path_nodes = _split_link(name, template)
-                _render_host(name, host_nodes)
+                _render_host(name, _split_link(name, template).host)
 
 
 def render_annotations(
@@ -103,10 +104,10 @@ def _render(name: str, source: str, labels: Mapping[str, str], value: float | No
         template = annotation_template.parse(source)
         if not name.endswith("_url"):
             return _render_nodes(template.nodes, labels, value)
-        host_nodes, path_nodes = _split_link(name, template)
-        host = _render_host(name, host_nodes)
+        link = _split_link(name, template)
+        host = _render_host(name, link.host)
         # Quoting each printed value keeps a label from adding a path segment, a query or a fragment.
-        path = _render_nodes(path_nodes, labels, value, escape_output=_quote_all)
+        path = _render_nodes(link.path, labels, value, escape_output=_quote_all)
     rendered = _LINK_SCHEME + host + path
     if _has_dot_segment(rendered):
         raise InvalidRuleMetadata(f"Annotation `{name}` renders a link that leaves its path.")
@@ -127,9 +128,13 @@ def _render_nodes(
     return annotation_template.render(nodes, data=data, escape_output=escape_output)
 
 
-def _split_link(
-    name: str, template: annotation_template.Template
-) -> tuple[tuple[annotation_template.Node, ...], tuple[annotation_template.Node, ...]]:
+@frozen
+class _LinkParts:
+    host: tuple[annotation_template.Node, ...]
+    path: tuple[annotation_template.Node, ...]
+
+
+def _split_link(name: str, template: annotation_template.Template) -> _LinkParts:
     """The nodes before the first `/`, `?`, `#` or backslash of the template's own text after `https://`, and the rest.
 
     A browser reads a backslash as a slash, so it ends the host as a slash does.
@@ -147,8 +152,8 @@ def _split_link(
             continue
         before, after = node.text[: separator.start()], node.text[separator.start() :]
         host = (*rest[:index], annotation_template.Text(text=before))
-        return host, (annotation_template.Text(text=after), *rest[index + 1 :])
-    return rest, ()
+        return _LinkParts(host=host, path=(annotation_template.Text(text=after), *rest[index + 1 :]))
+    return _LinkParts(host=rest, path=())
 
 
 def _render_host(name: str, nodes: Sequence[annotation_template.Node]) -> str:

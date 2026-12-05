@@ -214,11 +214,26 @@ class _Item:
 @functools.lru_cache(maxsize=2048)
 def parse(source: str) -> Template:
     items = _lex(source)
-    nodes, position, ended_by = _parse_nodes(items, 0, depth=0)
+    parsed = _parse_nodes(items, 0, depth=0)
+    nodes, position, ended_by = parsed.nodes, parsed.position, parsed.ended_by
     if ended_by is not None:
         raise TemplateError(f"`{{{{ {ended_by} }}}}` has no `{{{{ if }}}}` or `{{{{ with }}}}` to close.")
     assert position == len(items)
     return Template(nodes=tuple(nodes))
+
+
+@frozen
+class _LexedAction:
+    tokens: list[_Token]
+    end: int
+    trims_after: bool
+
+
+@frozen
+class _ParsedNodes:
+    nodes: list["Node"]
+    position: int
+    ended_by: str | None
 
 
 def _lex(source: str) -> list[_Item]:
@@ -241,12 +256,13 @@ def _lex(source: str) -> list[_Item]:
             inner += 2
         if text:
             items.append(_Item(text=text, tokens=()))
-        tokens, position, trim_next = _lex_action(source, inner)
+        action = _lex_action(source, inner)
+        tokens, position, trim_next = action.tokens, action.end, action.trims_after
         if tokens:
             items.append(_Item(text=None, tokens=tuple(tokens)))
 
 
-def _lex_action(source: str, position: int) -> tuple[list[_Token], int, bool]:
+def _lex_action(source: str, position: int) -> _LexedAction:
     """The tokens of one action, the position after its `}}`, and whether it trims the text after it."""
     comment_start = position
     while comment_start < len(source) and source[comment_start] in _TRIM_SPACE:
@@ -257,9 +273,9 @@ def _lex_action(source: str, position: int) -> tuple[list[_Token], int, bool]:
             raise TemplateError("A `{{/*` comment has no closing `*/}}`.")
         position = comment_end + 2
         if source.startswith(" -}}", position):
-            return [], position + 4, True
+            return _LexedAction(tokens=[], end=position + 4, trims_after=True)
         if source.startswith("}}", position):
-            return [], position + 2, False
+            return _LexedAction(tokens=[], end=position + 2, trims_after=False)
         raise TemplateError("A comment must end with `*/}}`.")
 
     tokens: list[_Token] = []
@@ -271,7 +287,7 @@ def _lex_action(source: str, position: int) -> tuple[list[_Token], int, bool]:
         if trims or source.startswith("}}", position):
             if not tokens:
                 raise TemplateError("A `{{ }}` is empty.")
-            return tokens, position + (4 if trims else 2), trims
+            return _LexedAction(tokens=tokens, end=position + (4 if trims else 2), trims_after=trims)
         if char in _TRIM_SPACE:
             position += 1
             continue
@@ -381,8 +397,8 @@ def _lex_quoted(source: str, position: int) -> tuple[str, int]:
             raise TemplateError("A quoted string has an unknown escape.")
 
 
-def _parse_nodes(items: list[_Item], position: int, depth: int) -> tuple[list[Node], int, str | None]:
-    """Nodes up to an `else` or `end`, which it returns as the third value without consuming it."""
+def _parse_nodes(items: list[_Item], position: int, depth: int) -> _ParsedNodes:
+    """Nodes up to an `else` or `end`, which it names in `ended_by` without consuming it."""
     if depth > _MAX_NESTING:
         raise TemplateError("A template nests too deeply.")
     nodes: list[Node] = []
@@ -395,7 +411,7 @@ def _parse_nodes(items: list[_Item], position: int, depth: int) -> tuple[list[No
         first = item.tokens[0]
         keyword = first.text if first.kind == "identifier" else None
         if keyword in ("else", "end"):
-            return nodes, position, keyword
+            return _ParsedNodes(nodes=nodes, position=position, ended_by=keyword)
         if keyword in _UNSUPPORTED_KEYWORDS:
             raise TemplateError(f"Templates do not support `{keyword}`.")
         if keyword in ("if", "with"):
@@ -404,7 +420,7 @@ def _parse_nodes(items: list[_Item], position: int, depth: int) -> tuple[list[No
             continue
         nodes.append(Action(pipeline=_parse_pipeline(list(item.tokens), depth)))
         position += 1
-    return nodes, position, None
+    return _ParsedNodes(nodes=nodes, position=position, ended_by=None)
 
 
 def _parse_conditional(items: list[_Item], position: int, depth: int) -> tuple[Conditional, int]:
@@ -415,7 +431,8 @@ def _parse_conditional(items: list[_Item], position: int, depth: int) -> tuple[C
     position += 1
     while True:
         pipeline = _parse_pipeline(condition, depth, context=keyword)
-        body, position, ended_by = _parse_nodes(items, position, depth + 1)
+        parsed = _parse_nodes(items, position, depth + 1)
+        body, position, ended_by = parsed.nodes, parsed.position, parsed.ended_by
         branches.append((pipeline, tuple(body)))
         if ended_by is None:
             raise TemplateError(f"A `{{{{ {keyword} }}}}` has no `{{{{ end }}}}`.")
@@ -429,7 +446,8 @@ def _parse_conditional(items: list[_Item], position: int, depth: int) -> tuple[C
                 raise TemplateError("Only `{{ else if }}` can follow `{{ else` in a template.")
             condition = list(tokens[2:])
             continue
-        body, position, ended_by = _parse_nodes(items, position, depth + 1)
+        parsed = _parse_nodes(items, position, depth + 1)
+        body, position, ended_by = parsed.nodes, parsed.position, parsed.ended_by
         otherwise = tuple(body)
         if ended_by != "end":
             raise TemplateError(f"A `{{{{ {keyword} }}}}` has no `{{{{ end }}}}`.")
