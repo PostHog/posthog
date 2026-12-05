@@ -52,6 +52,9 @@ class FinnhubEndpointConfig:
     # Documented hard cap on rows one call can return. Finnhub gives these endpoints no
     # pagination, so a response at the cap means the window was silently truncated.
     max_rows_per_request: Optional[int] = None
+    # Incremental requests start on the watermark day itself, so an append sync writes that
+    # day's rows again. Endpoints whose last event can repeat across syncs stay merge-only.
+    supports_append: bool = True
     should_sync_default: bool = True
     description: Optional[str] = None
 
@@ -358,6 +361,7 @@ FINNHUB_ENDPOINTS: dict[str, FinnhubEndpointConfig] = {
         windowed=True,
         lookback_days=1825,
         should_sync_default=False,
+        supports_append=False,
         incremental_fields=[
             {
                 "label": "gradeTime",
@@ -379,6 +383,7 @@ FINNHUB_ENDPOINTS: dict[str, FinnhubEndpointConfig] = {
         # older per-share figures read, so the first sync reaches back 20 years.
         lookback_days=7300,
         should_sync_default=False,
+        supports_append=False,
         incremental_fields=[
             {
                 "label": "date",

@@ -72,7 +72,8 @@ class FinnhubSource(SimpleSource[FinnhubSourceConfig]):
             SourceSchema(
                 name=endpoint,
                 supports_incremental=INCREMENTAL_FIELDS.get(endpoint) is not None,
-                supports_append=INCREMENTAL_FIELDS.get(endpoint) is not None,
+                supports_append=INCREMENTAL_FIELDS.get(endpoint) is not None
+                and FINNHUB_ENDPOINTS[endpoint].supports_append,
                 incremental_fields=INCREMENTAL_FIELDS.get(endpoint, []),
                 should_sync_default=FINNHUB_ENDPOINTS[endpoint].should_sync_default,
                 description=FINNHUB_ENDPOINTS[endpoint].description,
