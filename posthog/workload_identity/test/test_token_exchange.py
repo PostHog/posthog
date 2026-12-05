@@ -603,7 +603,7 @@ def _discovery_document(issuer: str = _CUSTOM_ISSUER) -> dict[str, Any]:
     return {"issuer": issuer, "jwks_uri": _CUSTOM_JWKS_URI}
 
 
-def _custom_token(**overrides: Any) -> str:
+def _custom_token(*, key_pem: str = _PROVIDER_KEY_PEM, kid: str = _PROVIDER_KEY_ID, **overrides: Any) -> str:
     now = int(time.time())
     claims = {
         "iss": _CUSTOM_ISSUER,
@@ -614,7 +614,7 @@ def _custom_token(**overrides: Any) -> str:
         "https://acme.example.com/env": "production",
         **overrides,
     }
-    return jwt.encode(claims, _PROVIDER_KEY_PEM, algorithm="RS256", headers={"kid": _PROVIDER_KEY_ID})
+    return jwt.encode(claims, key_pem, algorithm="RS256", headers={"kid": kid})
 
 
 @override_settings(SITE_URL=_SITE_URL, OIDC_RSA_PRIVATE_KEY=_POSTHOG_KEY_PEM)
@@ -729,11 +729,23 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
         if error_code == "workload_issuer_not_allowed":
             self.discovery.assert_not_called()
 
-    def test_a_discovery_document_for_another_issuer_is_refused(self) -> None:
-        self.discovery.return_value = (_discovery_document("https://idp.other.example.com"), None)
+    @parameterized.expand(
+        [
+            ("discovery_names_another_issuer", {"discovery_issuer": "https://idp.other.example.com"}),
+            ("signed_by_another_key", {"key_pem": _POSTHOG_KEY_PEM}),
+            ("unknown_key_id", {"kid": "not-a-published-key"}),
+        ]
+    )
+    def test_before_its_signature_checks_out_a_token_reads_like_one_from_an_untrusted_issuer(
+        self, _name: str, case: dict[str, str]
+    ) -> None:
+        if "discovery_issuer" in case:
+            self.discovery.return_value = (_discovery_document(case.pop("discovery_issuer")), None)
+        token = _custom_token(**case)
 
-        response = self._exchange(_custom_token())
+        response = self._exchange(token)
+        WorkloadTrustPolicy.objects.for_team(self.team.id).filter(pk=self.policy.pk).update(enabled=False)
+        untrusted = self._exchange(token)
 
-        assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, response.json()
-        assert response.json()["error_code"] == "workload_provider_unavailable"
-        assert "must set issuer to" in response.json()["error_description"]
+        assert (response.status_code, response.json()) == (untrusted.status_code, untrusted.json())
+        assert response.json()["error_code"] == "workload_issuer_not_allowed"

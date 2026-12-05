@@ -230,19 +230,27 @@ def _project_team(team_id: int) -> Team | None:
     return team if team is not None and team.project_id == team.id else None
 
 
+def _issuer_not_allowed(issuer: str) -> WorkloadExchangeError:
+    supported = [provider.name for provider in get_supported_workload_providers()]
+    return WorkloadExchangeError(
+        WorkloadExchangeErrorCode.ISSUER_NOT_ALLOWED,
+        f"PostHog doesn't trust OIDC tokens from issuer {issuer!r}. Only the supported providers, and custom "
+        "issuers that a policy in this project trusts, are trusted. A custom issuer's token must be signed by one "
+        "of the keys the issuer publishes.",
+        details={"issuer": issuer[:255], "supported_providers": supported},
+    )
+
+
 def _custom_issuer_provider(team: Team | None, issuer: str) -> WorkloadProvider | None:
     if team is None:
         return None
     try:
         return custom_issuer_provider_for(team, issuer)
     except CustomIssuerError as e:
-        logger.info("workload_custom_issuer_unreadable", team_id=team.id)
-        raise WorkloadExchangeError(
-            WorkloadExchangeErrorCode.PROVIDER_UNAVAILABLE,
-            f"Couldn't read the issuer's signing keys. {e}",
-            oauth_error="temporarily_unavailable",
-            http_status=status.HTTP_503_SERVICE_UNAVAILABLE,
-        )
+        # Until the token's signature checks out, the caller is anonymous, so a broken issuer answers like an
+        # untrusted one. Otherwise the answer would tell anyone which issuers a project trusts.
+        logger.info("workload_custom_issuer_unreadable", team_id=team.id, error=str(e))
+        raise _issuer_not_allowed(issuer)
 
 
 def _provider_for(subject_token: str, team: Team | None) -> WorkloadProvider:
@@ -259,13 +267,7 @@ def _provider_for(subject_token: str, team: Team | None) -> WorkloadProvider:
     # to find out which ids exist.
     provider = get_workload_provider_by_issuer(issuer) or _custom_issuer_provider(team, issuer)
     if provider is None:
-        supported = [provider.name for provider in get_supported_workload_providers()]
-        raise WorkloadExchangeError(
-            WorkloadExchangeErrorCode.ISSUER_NOT_ALLOWED,
-            f"PostHog doesn't trust OIDC tokens from issuer {issuer!r}. Only the supported providers, and custom "
-            "issuers that a policy in this project trusts, are trusted.",
-            details={"issuer": issuer[:255], "supported_providers": supported},
-        )
+        raise _issuer_not_allowed(issuer)
     return provider
 
 
@@ -335,7 +337,13 @@ def _signing_key(provider: WorkloadProvider, subject_token: str) -> PyJWK:
 
 def _verify_subject_token(subject_token: str, provider: WorkloadProvider) -> tuple[VerifiedWorkload, int]:
     """Verify the OIDC token and return what it says about the workload and its expiry, or raise."""
-    key = _signing_key(provider, subject_token)
+    is_custom = provider.key == WorkloadProviderKey.CUSTOM_OIDC
+    try:
+        key = _signing_key(provider, subject_token)
+    except WorkloadExchangeError:
+        if is_custom:
+            raise _issuer_not_allowed(provider.issuer)
+        raise
     audience = workload_site_url()
     try:
         claims = jwt.decode(
@@ -359,6 +367,9 @@ def _verify_subject_token(subject_token: str, provider: WorkloadProvider) -> tup
         raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, f"The OIDC token has no {e.claim} claim.")
     except jwt.PyJWTError as e:
         logger.info("workload_token_exchange_rejected", provider=provider.key, error_type=type(e).__name__)
+        # PyJWT checks the signature before the claims, so the errors above all come from a signed token.
+        if is_custom:
+            raise _issuer_not_allowed(provider.issuer)
         raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, "The OIDC token could not be verified.")
 
     if normalize_issuer(str(claims.get("iss") or "")) != normalize_issuer(provider.issuer):
