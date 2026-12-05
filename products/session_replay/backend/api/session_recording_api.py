@@ -5,30 +5,19 @@ import json
 import struct
 import asyncio
 import builtins
-from collections.abc import Generator
-from contextlib import contextmanager
-from json import JSONDecodeError
-from typing import Any, Literal, cast
+from typing import Any, cast
 from urllib.parse import quote, urlparse
 
 from django.contrib.auth.models import AnonymousUser
 from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 
-import requests
 import structlog
 import posthoganalytics
 from clickhouse_driver.errors import ServerException
 from drf_spectacular.utils import extend_schema, extend_schema_serializer
-from openai.types.chat import (
-    ChatCompletionAssistantMessageParam,
-    ChatCompletionMessageParam,
-    ChatCompletionSystemMessageParam,
-    ChatCompletionUserMessageParam,
-)
 from opentelemetry import trace
 from prometheus_client import Counter, Histogram
-from pydantic import BaseModel
 from rest_framework import exceptions, request, serializers, status, viewsets
 from rest_framework.exceptions import NotFound, Throttled
 from rest_framework.mixins import UpdateModelMixin
@@ -36,16 +25,11 @@ from rest_framework.permissions import BasePermission
 from rest_framework.renderers import JSONRenderer
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.throttling import BaseThrottle
 from rest_framework.utils.encoders import JSONEncoder
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_random_exponential
 
-from posthog.schema import (
-    MatchedRecordingEvent,
-    MatchingEventsResponse,
-    ProductIntentContext,
-    ProductKey,
-    RecordingsQuery,
-)
+from posthog.schema import MatchingEventsResponse, ProductIntentContext, ProductKey, RecordingsQuery
 
 from posthog.hogql.errors import ExposedHogQLError
 
@@ -64,63 +48,41 @@ from posthog.auth import (
 )
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.dataclasses import frozen
-from posthog.errors import CH_TRANSIENT_ERRORS, CHQueryErrorQueryWasCancelled, ExposedCHQueryError
+from posthog.errors import ExposedCHQueryError
 from posthog.event_usage import report_user_action
 from posthog.exceptions import ClickHouseAtCapacity
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
-from posthog.llm.gateway_client import build_openai_client, openai_gateway_configured
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Detail, log_activity
 from posthog.models.product_intent.product_intent import ProductIntent
 from posthog.oauth_provenance import get_oauth_access_token
 from posthog.rate_limit import ClickHouseBurstRateThrottle, ClickHouseSustainedRateThrottle
-from posthog.settings.session_replay import SESSION_REPLAY_AI_REGEX_MODEL
 
 from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
-from products.ai_training.backend.facade.api import queue_training_deletion
-from products.session_replay.backend.ai_data.ai_regex_prompts import AI_REGEX_PROMPTS
-from products.session_replay.backend.ai_data.ai_regex_schema import AiRegexSchema
 from products.session_replay.backend.facade import api as session_replay_api
-from products.session_replay.backend.facade.contracts import RecordingDeletedError
+from products.session_replay.backend.facade.contracts import (
+    MAX_CONSOLE_LOGS_PAGE_SIZE,
+    MAX_CONSOLE_MESSAGE_LENGTH,
+    ConsoleLogLevel,
+    RecordingBlock,
+    RecordingBlockFetchError,
+    RecordingDeletedError,
+    RegexSuggestionError,
+    ReplayBlocksToken,
+)
 from products.session_replay.backend.logic import recording_listing
 from products.session_replay.backend.models.session_recording import SessionRecording
-from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
 from products.session_replay.backend.presentation import rate_limits
 from products.session_replay.backend.presentation.rate_limits import OTEL_PLAYBACK
 from products.session_replay.backend.presentation.views.external_references import (
     SessionRecordingExternalReferenceSerializer,
 )
 from products.session_replay.backend.queries.combine_session_ids_for_filtering import combine_session_id_filters
-from products.session_replay.backend.queries.console_logs import (
-    MAX_CONSOLE_LOGS_PAGE_SIZE,
-    MAX_CONSOLE_MESSAGE_LENGTH,
-    ConsoleLogLevel,
-    get_console_logs,
-)
-from products.session_replay.backend.queries.session_replay_events import (
-    SessionReplayEvents,
-    get_latest_session_event_properties,
-)
-from products.session_replay.backend.queries.sub_queries.events_subquery import ReplayFiltersEventsSubQuery
-from products.session_replay.backend.recordings.errors import BlockFetchError
-from products.session_replay.backend.recordings.recording_api_client import RecordingApiClient, recording_api_client
-from products.session_replay.backend.recordings.replay_blocks_jwt import (
-    ReplayBlocksToken,
-    is_direct_blocks_enabled,
-    mint_replay_blocks_token,
-)
-from products.session_replay.backend.recordings.replay_proxy_jwt import mint_replay_proxy_token
-from products.session_replay.backend.session_recording_v2_service import list_blocks, list_blocks_async
-from products.session_replay.backend.utils import (
-    clean_prompt_whitespace,
-    filter_from_params_to_query,
-    query_as_params_to_dict,
-    recordings_query_has_event_filters,
-)
+from products.session_replay.backend.utils import filter_from_params_to_query
 
 logger = structlog.get_logger(__name__)
 tracer = trace.get_tracer(__name__)
@@ -130,8 +92,6 @@ MAX_RECORDINGS_PER_BULK_ACTION = 20
 
 # Matches recording-api's MAX_DELETE_SESSION_IDS — one downstream call per delete batch.
 MAX_RECORDINGS_PER_BULK_DELETE = 100
-
-SNAPSHOT_BLOCK_FETCH_CONCURRENCY = 10
 
 SNAPSHOTS_BY_PERSONAL_API_KEY_COUNTER = Counter(
     "snapshots_personal_api_key_counter",
@@ -143,11 +103,6 @@ SNAPSHOT_SOURCE_REQUESTED = Counter(
     "session_snapshots_requested_counter",
     "When calling the API and providing a concrete snapshot type to load.",
     labelnames=["source", "is_personal_api_key", "auth_type"],
-)
-
-GENERATE_PRE_SIGNED_URL_HISTOGRAM = Histogram(
-    "session_snapshots_generate_pre_signed_url_histogram",
-    "Time taken to generate a pre-signed URL for a session snapshot",
 )
 
 GATHER_RECORDING_SOURCES_HISTOGRAM = Histogram(
@@ -167,19 +122,6 @@ FETCH_BLOCKS_HISTOGRAM = Histogram(
     "Time taken to fetch recording blocks from storage",
     labelnames=["decompress"],
 )
-
-# The matching events query only reads, so a retry is safe even when ClickHouse stopped it part way.
-_MATCHING_EVENTS_RETRYABLE_ERRORS = (*CH_TRANSIENT_ERRORS, CHQueryErrorQueryWasCancelled)
-
-# ABORTED has no dedicated error class. A node that shuts down mid-query raises it.
-_CLICKHOUSE_ABORTED_ERROR_CODE = 236
-
-
-def _is_retryable_matching_events_error(error: Exception) -> bool:
-    if isinstance(error, _MATCHING_EVENTS_RETRYABLE_ERRORS):
-        return True
-    return isinstance(error, ServerException) and error.code == _CLICKHOUSE_ABORTED_ERROR_CODE
-
 
 # The replay asset proxy serves only the web player under a login session, a share link, or an export.
 # Every OAuth client gets no token, which includes the player in standalone OAuth mode, and so do personal API keys.
@@ -207,10 +149,10 @@ def _max_snapshot_blob_keys(request: Request) -> int:
     return SNAPSHOT_MAX_BLOB_KEYS_SCRIPTED
 
 
-def _replay_proxy_token_for_player(request, team_id: int) -> str | None:
+def _replay_proxy_token_for_player(request: Request, team_id: int) -> str | None:
     if not isinstance(getattr(request, "successful_authenticator", None), _PLAYER_AUTHENTICATION_CLASSES):
         return None
-    return mint_replay_proxy_token(team_id)
+    return session_replay_api.replay_proxy_token(team_id=team_id)
 
 
 def _replay_blocks_viewer(request) -> str | None:
@@ -234,34 +176,16 @@ class ReplayBlocksAccess:
     token: ReplayBlocksToken
 
 
-def _replay_blocks_access_for_player(request, team_id: int, session_id: str) -> ReplayBlocksAccess | None:
+def _replay_blocks_access_for_player(request: Request, team_id: int, session_id: str) -> ReplayBlocksAccess | None:
     viewer = _replay_blocks_viewer(request)
-    if viewer is None or not is_direct_blocks_enabled(team_id):
+    if viewer is None:
         return None
-    token = mint_replay_blocks_token(team_id, session_id, viewer, "browser")
+    token = session_replay_api.replay_blocks_token(team_id=team_id, session_id=session_id, viewer=viewer)
     if token is None:
         return None
     return ReplayBlocksAccess(
         path_prefix=f"/replay-blocks/{team_id}/{quote(session_id, safe='')}/{viewer}/", token=token
     )
-
-
-# Type alias to avoid shadowing by SessionRecordingViewSet.list method
-BlockList = list[Any]
-
-
-class ChatMessage(BaseModel):
-    role: Literal["user", "assistant"]
-    content: str
-
-    def to_openai_message(self) -> ChatCompletionUserMessageParam | ChatCompletionAssistantMessageParam:
-        if self.role == "user":
-            return ChatCompletionUserMessageParam(role="user", content=self.content)
-        return ChatCompletionAssistantMessageParam(role="assistant", content=self.content)
-
-
-class AiFilterRequest(BaseModel):
-    messages: list[ChatMessage]
 
 
 class SurrogatePairSafeJSONEncoder(JSONEncoder):
@@ -412,17 +336,6 @@ class SessionRecordingSharedSerializer(serializers.ModelSerializer):
     class Meta:
         model = SessionRecording
         fields = ["id", "recording_duration", "start_time", "end_time"]
-
-
-class SessionRecordingPropertiesSerializer(serializers.Serializer):
-    session_id = serializers.CharField()
-    properties = serializers.DictField(required=False)
-
-    def to_representation(self, instance):
-        return {
-            "id": instance["session_id"],
-            "properties": instance["properties"],
-        }
 
 
 class SessionRecordingSnapshotsSourceSerializer(serializers.Serializer):
@@ -660,39 +573,6 @@ def run_recordings_list_query(
     return cast(dict[str, Any], response.data)
 
 
-def ensure_not_weak(etag: str) -> str:
-    """
-    minio at least doesn't like weak etags, so we need to strip the W/ prefix if it exists.
-    we don't really care about the semantic difference between a strong and a weak etag here,
-    so we can just strip it.
-    """
-    if etag.startswith("W/"):
-        return etag[2:].lstrip('"').rstrip('"')
-    return etag
-
-
-@contextmanager
-def stream_from(url: str, headers: dict | None = None) -> Generator[requests.Response]:
-    """
-    Stream data from a URL using optional headers.
-
-    Tricky: mocking the requests library, so we can control the response here is a bit of a pain.
-    the mocks are complex to write, so tests fail when the code actually works
-    by wrapping this interaction we can mock this method
-    instead of trying to mock the internals of the requests library
-    """
-    if headers is None:
-        headers = {}
-
-    session = requests.Session()
-
-    try:
-        response = session.get(url, headers=headers, stream=True)
-        yield response
-    finally:
-        session.close()
-
-
 class SessionRecordingAtCapacity(Throttled):
     wait: int
     default_detail = "ClickHouse is at capacity. Try again later."
@@ -787,7 +667,7 @@ class SessionRecordingViewSet(
     def safely_get_object(self, queryset) -> SessionRecording:
         return SessionRecording.get_or_build(session_id=self.kwargs["pk"], team=self.team)
 
-    def get_throttles(self):
+    def get_throttles(self) -> builtins.list[BaseThrottle]:
         if isinstance(
             self.request.successful_authenticator,
             SharingAccessTokenAuthentication | SharingPasswordProtectedAuthentication,
@@ -799,6 +679,12 @@ class SessionRecordingViewSet(
                 *super().get_throttles(),
                 rate_limits.ListingBurstRateThrottle(),
                 rate_limits.ListingSustainedRateThrottle(),
+            ]
+        if self.action == "snapshots":
+            return [
+                *super().get_throttles(),
+                rate_limits.SnapshotsBurstRateThrottle(),
+                rate_limits.SnapshotsSustainedRateThrottle(),
             ]
         return super().get_throttles()
 
@@ -893,37 +779,23 @@ class SessionRecordingViewSet(
     @action(methods=["GET"], detail=False)
     def matching_events(self, request: request.Request, *args: Any, **kwargs: Any) -> JsonResponse:
         tag_queries(product=Product.REPLAY, feature=Feature.QUERY)
-        data_dict = query_as_params_to_dict(request.GET.dict())
-        query = RecordingsQuery.model_validate(data_dict)
+        query = session_replay_api.parse_recordings_query(request.GET.dict())
 
         if not query.session_ids or len(query.session_ids) != 1:
             raise exceptions.ValidationError(
                 "Must specify exactly one session_id",
             )
 
-        if not recordings_query_has_event_filters(query):
+        if not session_replay_api.recordings_query_has_event_filters(query):
             raise exceptions.ValidationError(
                 "Must specify at least one event or action filter, or event properties filter",
             )
 
-        try:
-            results, _, timings, _ = ReplayFiltersEventsSubQuery(
-                query=query, team=self.team
-            ).get_event_ids_for_session()
-        except Exception as e:
-            # A transient error that already carries a status (capacity 503, cluster memory 513) keeps it.
-            if isinstance(e, exceptions.APIException) or not _is_retryable_matching_events_error(e):
-                raise
-            logger.warning("matching_events_clickhouse_retryable_error", error_type=type(e).__name__)
-            raise ClickHouseAtCapacity() from e
+        matched = session_replay_api.matching_events(team=self.team, query=query)
 
-        response = JsonResponse(
-            data=MatchingEventsResponse(
-                results=[MatchedRecordingEvent(uuid=str(row[0]), timestamp=row[1].isoformat()) for row in results]
-            ).model_dump()
-        )
+        response = JsonResponse(data=MatchingEventsResponse(results=matched.events).model_dump())
 
-        response.headers["Server-Timing"] = ServerTimingsGathered().to_header_string(timings)
+        response.headers["Server-Timing"] = ServerTimingsGathered().to_header_string(matched.timings)
         return response
 
     @extend_schema(
@@ -957,7 +829,9 @@ class SessionRecordingViewSet(
         recording = self.get_object()
         try:
             user = request.user if isinstance(request.user, User) else None
-            properties = get_latest_session_event_properties(str(recording.session_id), self.team, user)
+            properties = session_replay_api.latest_session_event_properties(
+                team=self.team, user=user, session_id=str(recording.session_id)
+            )
         except Exception as e:
             # This panel is supplementary - a ClickHouse blip shouldn't 500 the whole endpoint,
             # it should just render empty like a session with no matching event would.
@@ -980,7 +854,7 @@ class SessionRecordingViewSet(
             raise exceptions.NotFound("Recording not found")
 
         params = request.validated_query_data
-        page = get_console_logs(
+        page = session_replay_api.console_logs(
             team=self.team,
             user=request.user if isinstance(request.user, User) else None,
             session_id=str(recording.session_id),
@@ -1086,7 +960,9 @@ class SessionRecordingViewSet(
         recording = self.get_object()
 
         deleted_by = cast(User, request.user).email
-        failed_ids = self._delete_via_recording_api([recording.session_id], deleted_by=deleted_by)
+        failed_ids = session_replay_api.delete_recordings(
+            team_id=self.team.id, session_ids=[recording.session_id], deleted_by=deleted_by
+        )
         if failed_ids:
             logger.warning(
                 "single_delete_recording_api_failure",
@@ -1166,7 +1042,11 @@ class SessionRecordingViewSet(
 
         session_ids = [r.session_id for r in accessible_recordings]
         deleted_by = cast(User, request.user).email
-        failed_ids = self._delete_via_recording_api(session_ids, deleted_by=deleted_by) if session_ids else []
+        failed_ids = (
+            session_replay_api.delete_recordings(team_id=self.team.id, session_ids=session_ids, deleted_by=deleted_by)
+            if session_ids
+            else []
+        )
         deleted_count = len(session_ids) - len(failed_ids)
 
         if failed_ids:
@@ -1233,23 +1113,9 @@ class SessionRecordingViewSet(
 
         user = cast(User, request.user)
 
-        # Create SessionRecordingViewed records for all session_recording_ids
-        # ignore_conflicts=True handles duplicates efficiently using the unique_together constraint
-        session_recordings_viewed_to_create = [
-            SessionRecordingViewed(
-                team=self.team,
-                user=user,
-                session_id=session_id,
-                bulk_viewed=True,
-            )
-            for session_id in session_recording_ids
-        ]
-
-        created_records = SessionRecordingViewed.objects.bulk_create(
-            session_recordings_viewed_to_create, ignore_conflicts=True
+        viewed_count = session_replay_api.mark_recordings_viewed(
+            team=self.team, user=user, session_ids=session_recording_ids
         )
-
-        viewed_count = len(created_records)
 
         logger.info(
             "bulk_recordings_viewed",
@@ -1278,11 +1144,9 @@ class SessionRecordingViewSet(
 
         user = cast(User, request.user)
 
-        deleted_count, _ = SessionRecordingViewed.objects.filter(
-            team=self.team,
-            user=user,
-            session_id__in=session_recording_ids,
-        ).delete()
+        deleted_count = session_replay_api.unmark_recordings_viewed(
+            team=self.team, user=user, session_ids=session_recording_ids
+        )
 
         logger.info(
             "bulk_recordings_not_viewed",
@@ -1316,7 +1180,7 @@ class SessionRecordingViewSet(
         if not all(isinstance(sid, str) for sid in session_ids):
             raise exceptions.ValidationError("session_ids must contain only strings")
 
-        results = SessionReplayEvents().batch_exists(session_ids, self.team)
+        results = session_replay_api.batch_session_exists(self.team, session_ids)
         return Response({"results": results})
 
     @tracer.start_as_current_span("replay_snapshots_api")
@@ -1325,12 +1189,6 @@ class SessionRecordingViewSet(
         methods=["GET"],
         detail=True,
         renderer_classes=[SurrogatePairSafeJSONRenderer],
-        throttle_classes=[
-            ClickHouseBurstRateThrottle,
-            ClickHouseSustainedRateThrottle,
-            rate_limits.SnapshotsBurstRateThrottle,
-            rate_limits.SnapshotsSustainedRateThrottle,
-        ],
     )
     def snapshots(self, request: request.Request, **kwargs: Any) -> HttpResponse:
         """
@@ -1365,7 +1223,7 @@ class SessionRecordingViewSet(
 
         decompress: bool = validated_data.get("decompress", True)
 
-        if not SessionReplayEvents().exists(session_id=str(recording.session_id), team=self.team):
+        if not session_replay_api.recording_exists(team=self.team, session_id=str(recording.session_id)):
             raise exceptions.NotFound("Recording not found")
 
         SNAPSHOT_SOURCE_REQUESTED.labels(
@@ -1513,7 +1371,9 @@ class SessionRecordingViewSet(
         with OTEL_PLAYBACK.timed_histogram_twin(GATHER_RECORDING_SOURCES_HISTOGRAM, {"blob_version": "v2"}):
             with timer("list_blocks__gather_session_recording_sources"):
                 # Uncached, so a recording deleted a moment ago fails here before the player asks for any block.
-                blocks = list_blocks(recording, use_cache=False)
+                blocks = session_replay_api.list_recording_blocks_uncached(
+                    team_id=self.team_id, session_id=str(recording.session_id)
+                )
 
             # Only encrypted recordings get refs, so a recording from before encryption has no urls.
             access = (
@@ -1568,12 +1428,12 @@ class SessionRecordingViewSet(
         timer: ServerTimingsGathered,
         min_blob_key: int,
         max_blob_key: int,
-    ) -> BlockList:
+    ) -> builtins.list[RecordingBlock]:
         with (
             timer("list_blocks__stream_blob_v2_to_client"),
             tracer.start_as_current_span("list_blocks__stream_blob_v2_to_client"),
         ):
-            blocks = await list_blocks_async(recording)
+            blocks = await session_replay_api.list_recording_blocks(self.team_id, str(recording.session_id))
             if not blocks:
                 raise exceptions.NotFound("Session recording not found")
 
@@ -1582,101 +1442,31 @@ class SessionRecordingViewSet(
 
         return blocks
 
-    def _delete_via_recording_api(self, session_ids: builtins.list[str], deleted_by: str) -> builtins.list[str]:
-        """Delete recordings via recording-api.
-
-        Returns list of session IDs that failed to delete.
-        """
-
-        queue_training_deletion(self.team.id, "session", session_ids)
-
-        async def _delete_all() -> list[str]:
-            async with recording_api_client() as storage:
-                return await storage.delete_recordings(session_ids, self.team.id, deleted_by=deleted_by)
-
-        try:
-            return asyncio.run(_delete_all())
-        except Exception as e:
-            logger.exception(
-                "recording_api_delete_error",
-                error=str(e),
-                team_id=self.team.id,
-                session_count=len(session_ids),
-            )
-            return session_ids
-
-    async def _fetch_blocks_parallel(
+    async def _fetch_blocks(
         self,
-        blocks: BlockList,
-        min_blob_key: int,
-        max_blob_key: int,
-        recording: SessionRecording,
-        api_client: RecordingApiClient,
-        decompress: bool,
-    ) -> BlockList:
-        # One request can name 100 blocks, and recording-api holds each in memory while it serves it.
-        concurrency = asyncio.Semaphore(SNAPSHOT_BLOCK_FETCH_CONCURRENCY)
-
-        async def fetch_single_block(block_index: int) -> tuple[int, bytes | None]:
-            try:
-                block = blocks[block_index]
-                async with concurrency:
-                    content = await api_client.fetch_block(
-                        block.key,
-                        block.start_byte,
-                        block.end_byte,
-                        recording.session_id,
-                        self.team.id,
-                        decompress=decompress,
-                    )
-                return block_index, content
-            except RecordingDeletedError:
-                # Let this propagate up to return a 410 response
-                raise
-            except BlockFetchError:
-                logger.exception(
-                    "fetch_block_failed",
-                    recording_id=recording.session_id,
-                    team_id=self.team.id,
-                    block_index=block_index,
-                )
-                return block_index, None
-
-        tasks = [fetch_single_block(block_index) for block_index in range(min_blob_key, max_blob_key + 1)]
-        results = await asyncio.gather(*tasks)
-
-        blocks_data: list[bytes] = []
-        block_errors = []
-
-        for block_index, content in results:
-            if content is None:
-                block_errors.append(block_index)
-            else:
-                blocks_data.append(content)
-
-        if block_errors:
-            raise exceptions.APIException("Failed to load recording block")
-
-        return blocks_data
-
-    async def _fetch_blocks_with_storage(
-        self,
-        blocks: BlockList,
+        blocks: builtins.list[RecordingBlock],
         min_blob_key: int,
         max_blob_key: int,
         recording: SessionRecording,
         timer: ServerTimingsGathered,
         decompress: bool,
-    ) -> BlockList:
+    ) -> builtins.list[bytes]:
         compress_label = "decompressed" if decompress else "compressed"
         span_name = f"fetch_{compress_label}_blocks"
 
-        async with recording_api_client() as storage:
-            with OTEL_PLAYBACK.timed_histogram_twin(FETCH_BLOCKS_HISTOGRAM, {"decompress": str(decompress)}):
-                with timer(span_name), tracer.start_as_current_span(span_name):
-                    return await self._fetch_blocks_parallel(
-                        blocks, min_blob_key, max_blob_key, recording, storage, decompress
+        with OTEL_PLAYBACK.timed_histogram_twin(FETCH_BLOCKS_HISTOGRAM, {"decompress": str(decompress)}):
+            with timer(span_name), tracer.start_as_current_span(span_name):
+                try:
+                    return await session_replay_api.fetch_recording_blocks(
+                        team_id=self.team.id,
+                        session_id=str(recording.session_id),
+                        blocks=blocks,
+                        min_blob_key=min_blob_key,
+                        max_blob_key=max_blob_key,
+                        decompress=decompress,
                     )
+                except RecordingBlockFetchError:
+                    raise exceptions.APIException("Failed to load recording block")
 
     @tracer.start_as_current_span("_stream_blob_v2_to_client")
     def _stream_blob_v2_to_client(
@@ -1693,7 +1483,7 @@ class SessionRecordingViewSet(
             ):
                 blocks = await self._fetch_and_validate_blocks(recording, timer, min_blob_key, max_blob_key)
 
-                blocks_data = await self._fetch_blocks_with_storage(
+                blocks_data = await self._fetch_blocks(
                     blocks, min_blob_key, max_blob_key, recording, timer, decompress=decompress
                 )
 
@@ -1726,42 +1516,13 @@ class SessionRecordingViewSet(
         if "regex" not in request.data:
             raise exceptions.ValidationError("Missing required field: regex")
 
-        messages = create_openai_messages(
-            system_content=clean_prompt_whitespace(AI_REGEX_PROMPTS),
-            user_content=clean_prompt_whitespace(request.data["regex"]),
-        )
-
-        if not openai_gateway_configured():
-            raise exceptions.ValidationError("AI features are only available in PostHog Cloud")
-
-        distinct_id = self._distinct_id_from_request(request)
-        client = build_openai_client(
-            ai_product="session_replay",
-            distinct_id=distinct_id,
-            properties={"ai_feature": "ai_regex", "team_id": str(self.team.id)},
-        )
-
-        completion = client.beta.chat.completions.parse(
-            model=SESSION_REPLAY_AI_REGEX_MODEL,
-            messages=messages,
-            response_format=AiRegexSchema,
-            user=distinct_id,
-        )
-
-        if not completion.choices or not completion.choices[0].message.content:
-            raise exceptions.ValidationError("Invalid response from OpenAI")
-
         try:
-            response_data = json.loads(completion.choices[0].message.content)
-        except JSONDecodeError:
-            raise exceptions.ValidationError("Invalid JSON response from OpenAI")
+            response_data = session_replay_api.suggest_regex(
+                team_id=self.team.id,
+                distinct_id=self._distinct_id_from_request(request),
+                description=request.data["regex"],
+            )
+        except RegexSuggestionError as e:
+            raise exceptions.ValidationError(str(e))
 
         return Response(response_data)
-
-
-def create_openai_messages(system_content: str, user_content: str) -> list[ChatCompletionMessageParam]:
-    """Helper function to create properly typed OpenAI messages."""
-    return [
-        ChatCompletionSystemMessageParam(role="system", content=system_content),
-        ChatCompletionUserMessageParam(role="user", content=user_content),
-    ]
