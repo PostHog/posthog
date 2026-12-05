@@ -67,6 +67,13 @@ SCOUT_RUN_CONTEXT_TOOLS = frozenset(
         "scout-messages-list",
         "scout-check-record-result",
         "scout-monitoring-result-submit",
+        "scout-space-get",
+        "scout-space-update",
+        "scout-space-context-update",
+        "scout-space-reports-add",
+        "scout-space-spec-propose",
+        "scout-space-spec-update",
+        "scout-space-setup",
     }
 )
 

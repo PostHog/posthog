@@ -113,6 +113,8 @@ from products.signals.backend.scout_harness.trial_result import export_trial_res
 from products.signals.backend.scout_harness.trial_state import SCOUT_TRIAL_METADATA_KEY, initial_trial_state
 from products.signals.backend.scout_report import scout_report_tags_in_use
 from products.signals.backend.scout_report_actions import granted_report_actions_for_run
+from products.signals.backend.spaces.contracts import ScoutSpace
+from products.signals.backend.spaces.scout_api import find_scout_space, load_space_for_prompt, may_use_space
 from products.signals.backend.spend import record_task_spend
 from products.signals.backend.spend_billing import scout_skill_spend_exempt
 from products.signals.backend.task_profiles import scout_profile
@@ -606,6 +608,18 @@ async def _arun_signals_scout(
     strict_reviewer_selection = await database_sync_to_async(
         team_research_reviewer_selection_enabled, thread_sensitive=False
     )(team.id)
+    # Resolved here for the same reason: whether the space section rendered rides on every lifecycle
+    # event, and `_spawn_and_run` marks it once the prompt is built. A private trial runs in no space,
+    # because the space endpoints refuse a trial run. So does a run in a child environment, which only
+    # the management command dispatches: the run's token is scoped to that environment, and the space
+    # endpoints refuse a token that does not cover the project's main environment. The cases that need
+    # no read are checked first, so that a run in no space waits for no database worker.
+    space = (
+        await database_sync_to_async(_dispatch_space, thread_sensitive=False)(team, config, user_id)
+        if trial is None and config.space_id is not None and team.parent_team_id is None
+        else None
+    )
+    space_section = _SpaceSection()
     # Resolved here for the same reason, so every lifecycle event reports the same cadence. The
     # backoff comes from the lane that runs this config's skill.
     backoff = (
@@ -627,6 +641,8 @@ async def _arun_signals_scout(
             github_guidance=github_guidance,
             business_knowledge_maintained=business_knowledge_maintained,
             strict_reviewer_selection=strict_reviewer_selection,
+            space=space,
+            space_section=space_section,
             background_backoff=backoff,
             model=model,
             runtime_adapter=runtime_adapter,
@@ -669,6 +685,7 @@ async def _arun_signals_scout(
             github_guidance=github_guidance,
             business_knowledge_maintained=business_knowledge_maintained,
             strict_reviewer_selection=strict_reviewer_selection,
+            space_block_rendered=space_section.rendered,
             background_backoff=backoff,
             run_id=run_id,
             task_run_id=task_run_id,
@@ -750,6 +767,7 @@ async def _arun_signals_scout(
                 github_guidance=github_guidance,
                 business_knowledge_maintained=business_knowledge_maintained,
                 strict_reviewer_selection=strict_reviewer_selection,
+                space_block_rendered=space_section.rendered,
                 background_backoff=backoff,
                 run_id=run_id,
                 task_run_id=cancelled_task_run_id,
@@ -824,6 +842,7 @@ async def _arun_signals_scout(
             github_guidance=github_guidance,
             business_knowledge_maintained=business_knowledge_maintained,
             strict_reviewer_selection=strict_reviewer_selection,
+            space_block_rendered=space_section.rendered,
             background_backoff=backoff,
             run_id=run_id,
             task_run_id=failed_task_run_id,
@@ -895,6 +914,7 @@ async def _arun_signals_scout(
             github_guidance=github_guidance,
             business_knowledge_maintained=business_knowledge_maintained,
             strict_reviewer_selection=strict_reviewer_selection,
+            space_block_rendered=space_section.rendered,
             background_backoff=backoff,
             run_id=run_id,
             task_run_id=None,
@@ -995,6 +1015,51 @@ def _project_has_governed_metrics(team: Team, user_id: int) -> bool:
     except Exception as error:
         capture_exception(error)
         return False
+
+
+@frozen(frozen=False)
+class _SpaceSection:
+    """Whether the run's prompt carries the space section. False until a prompt that holds it is built."""
+
+    rendered: bool = False
+
+
+@frozen
+class _DispatchSpace:
+    """The Self-driving space a run works in, as resolved at dispatch."""
+
+    space_id: UUID
+    # None when the read for the prompt failed, so that the prompt has no space section.
+    prompt: ScoutSpace | None
+
+
+def _dispatch_space(team: Team, config: SignalScoutConfig, user_id: int) -> _DispatchSpace | None:
+    """The space the scout runs in, or None.
+
+    Read again at dispatch, so a space deleted after the config loaded counts as no space. None too
+    when the acting user cannot open the project that owns the space, because the space endpoints
+    refuse that user and the prompt must not show what the run cannot read. A failed read is None, and
+    a failed read of the prompt's fields keeps the space without them: the space adds steering and a
+    metadata stamp only, so an outage must not fail the run.
+    """
+    try:
+        space = find_scout_space(team.id, config.id)
+        if space is None:
+            return None
+        user = User.objects.get(id=user_id)
+        if not may_use_space(user, team):
+            return None
+    except Exception as error:
+        capture_exception(error)
+        return None
+    try:
+        # Read as the acting user, the identity the sandbox's MCP token carries, so the prompt never
+        # names a goal insight the run could not open.
+        prompt = load_space_for_prompt(space, team=team, user=user)
+    except Exception as error:
+        capture_exception(error)
+        prompt = None
+    return _DispatchSpace(space_id=space.id, prompt=prompt)
 
 
 def _memory_upkeep_is_live(team: Team) -> bool:
@@ -1249,6 +1314,8 @@ async def _spawn_and_run(
     github_guidance: bool,
     business_knowledge_maintained: bool,
     strict_reviewer_selection: bool,
+    space: _DispatchSpace | None,
+    space_section: _SpaceSection,
     model: str | None,
     background_backoff: BackgroundBackoff | None = None,
     runtime_adapter: str | None = None,
@@ -1398,6 +1465,10 @@ async def _spawn_and_run(
         # them out of the exec-interface rule; empty renders nothing.
         mcp_server_names=mcp_server_names,
         business_knowledge_maintained=business_knowledge_maintained,
+        space=space.prompt if space is not None else None,
+        # The space endpoints refuse a dry run's writes, so its section leaves out the steps that write.
+        # `_create_run_row` stamps the same posture, which the endpoints hold the run to.
+        space_dry_run=not config.emit,
         strict_reviewer_selection=strict_reviewer_selection,
         # Renders the structured-output section (schema + `scout-record-output` contract) only
         # when the config carries a schema AND emit is on — records land solely as project
@@ -1427,6 +1498,7 @@ async def _spawn_and_run(
         precheck_rows=precheck_rows,
         report_tags_in_use=report_tags_in_use,
     )
+    space_section.rendered = space is not None and space.prompt is not None
     logger.info(
         "signals_scout: spawning sandbox",
         extra={
@@ -1466,6 +1538,8 @@ async def _spawn_and_run(
             precheck_query_source=precheck_query_source,
             mcp_tool_allowlist=mcp_tool_allowlist,
             custom_image_id=custom_image_id,
+            space_id=space.space_id if space is not None else None,
+            space_block_rendered=space_section.rendered,
         )
         # Lifecycle start marker. The row + TaskRun now exist and the run has cleared the
         # reap + single-flight guards, so this counts exactly the runs that actually start —
@@ -1480,6 +1554,7 @@ async def _spawn_and_run(
                 github_guidance=github_guidance,
                 business_knowledge_maintained=business_knowledge_maintained,
                 strict_reviewer_selection=strict_reviewer_selection,
+                space_block_rendered=space_section.rendered,
                 background_backoff=background_backoff,
                 run_id=run_id,
                 task_run_id=str(task_run_id),
@@ -1800,6 +1875,8 @@ def _create_run_row(
     precheck_query_source: str | None = None,
     mcp_tool_allowlist: list[str] | None = None,
     custom_image_id: str | None = None,
+    space_id: UUID | None = None,
+    space_block_rendered: bool = False,
 ) -> SignalScoutRun:
     # Stamp the routed model triple (and the OpenAI queue it asked for) onto the row's `metadata`
     # so "which model ran this?" is a column read on the run API, not an analytics-event join. Keys
@@ -1850,6 +1927,9 @@ def _create_run_row(
     # Which reviewer-routing guidance the run got (evidence-only for the trial arm, legacy otherwise),
     # stamped because the flag can change between runs.
     metadata["strict_reviewer_selection"] = strict_reviewer_selection
+    # Whether the space section rendered. `space_id` below cannot tell: a run whose read for the
+    # prompt failed still works in its space, without the section.
+    metadata["space_block_rendered"] = space_block_rendered
     # Stamped only for background-managed scouts, because a person who edits the config takes it over
     # and deleting it nulls `scout_config`. Reports this run authors keep their background origin.
     if config.managed_by == SignalScoutConfig.ManagedBy.BACKGROUND:
@@ -1887,6 +1967,13 @@ def _create_run_row(
     # when the run was repo-less, so absence reads as "no checkout".
     if repositories:
         metadata["repositories"] = list(repositories)
+    # The space the run was dispatched in, and whether it was dispatched dry. Stamped rather than read
+    # off the config, for the same reason as the checkout: a scout can move to another space or leave
+    # it, and its `emit` can change, afterwards. The space endpoints refuse a run whose scout is no
+    # longer in this space, and every write from a run dispatched dry. Omitted when the run works in no space.
+    if space_id is not None:
+        metadata["space_id"] = str(space_id)
+        metadata["space_dry_run"] = not config.emit
     # Omitted on the default path like the model triple, so absence reads as "the schedule".
     # Load-bearing for the workflow path specifically: its 30-minute cooldown counts prior
     # *workflow*-triggered runs of this (team, skill), and this is the only record of which those
@@ -2126,6 +2213,7 @@ def _capture_run_started(
     github_guidance: bool,
     business_knowledge_maintained: bool,
     strict_reviewer_selection: bool,
+    space_block_rendered: bool,
     run_id: Any,
     background_backoff: BackgroundBackoff | None = None,
     task_run_id: str,
@@ -2164,6 +2252,7 @@ def _capture_run_started(
         github_guidance=github_guidance,
         business_knowledge_maintained=business_knowledge_maintained,
         strict_reviewer_selection=strict_reviewer_selection,
+        space_block_rendered=space_block_rendered,
         background_backoff=background_backoff,
         model=model,
         runtime_adapter=runtime_adapter,
@@ -2290,6 +2379,7 @@ def _attach_run_shape_props(
     github_guidance: bool,
     business_knowledge_maintained: bool,
     strict_reviewer_selection: bool,
+    space_block_rendered: bool,
     model: str | None,
     runtime_adapter: str | None,
     service_tier: str | None,
@@ -2321,6 +2411,7 @@ def _attach_run_shape_props(
     properties["github_guidance"] = github_guidance
     properties["business_knowledge_maintained"] = business_knowledge_maintained
     properties["strict_reviewer_selection"] = strict_reviewer_selection
+    properties["space_block_rendered"] = space_block_rendered
     properties["managed_by"] = config.managed_by
     if config.managed_by == SignalScoutConfig.ManagedBy.BACKGROUND and config.background_band is not None:
         properties["background_band"] = config.background_band
@@ -2347,6 +2438,7 @@ def _capture_run_finished(
     github_guidance: bool,
     business_knowledge_maintained: bool,
     strict_reviewer_selection: bool,
+    space_block_rendered: bool,
     run_id: Any,
     background_backoff: BackgroundBackoff | None = None,
     task_run_id: str | None,
@@ -2402,6 +2494,7 @@ def _capture_run_finished(
         github_guidance=github_guidance,
         business_knowledge_maintained=business_knowledge_maintained,
         strict_reviewer_selection=strict_reviewer_selection,
+        space_block_rendered=space_block_rendered,
         background_backoff=background_backoff,
         model=model,
         runtime_adapter=runtime_adapter,

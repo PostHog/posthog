@@ -451,8 +451,13 @@ def delete_goal(space: SignalSpace, goal_id: UUID) -> None:
         _renumber(remaining)
 
 
-def replace_goals(space: SignalSpace, drafts: Sequence[GoalDraft], *, team: Team, user: User | None) -> None:
-    """Replace every goal of the space with `drafts`, in order."""
+def replace_goals(
+    space: SignalSpace, drafts: Sequence[GoalDraft], *, team: Team, user: User | None, created_by: User | None
+) -> None:
+    """Replace every goal of the space with `drafts`, in order.
+
+    Insights resolve with the access of `user`, and the goals record `created_by` as their author.
+    """
     if len(drafts) > SignalSpaceGoal.MAX_PER_SPACE:
         raise serializers.ValidationError({"goals": f"A space holds at most {SignalSpaceGoal.MAX_PER_SPACE} goals."})
     short_ids = {draft.insight_short_id for draft in drafts if draft.insight_short_id}
@@ -469,7 +474,7 @@ def replace_goals(space: SignalSpace, drafts: Sequence[GoalDraft], *, team: Team
                 text=draft.text,
                 insight_id=insight_ids.get(draft.insight_short_id) if draft.insight_short_id else None,
                 position=position,
-                created_by=user,
+                created_by=created_by,
             )
             for position, draft in enumerate(drafts)
         )

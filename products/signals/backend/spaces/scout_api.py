@@ -2,44 +2,135 @@
 
 Every function takes the run that the caller's token belongs to. The space comes from the run's
 scout, never from the request, so a scout reaches its own space only. Each function raises
-`NoSpace` when the scout is in no space.
+`NoSpace` unless the scout is still in the space the run was dispatched in, `PermissionDenied`
+when the person the run acts for can no longer open the project that owns the space, and a
+write refuses a dry run.
+
+Only a run in the project's main environment is dispatched in a space, so the run's team owns the
+space, the reports the scout files or cites, and the insights its goals name.
+
+A document write or a filed report names no person, because the scout made it and not the person
+the run acts for. Goals are the exception: they resolve insights with that person's access.
 """
 
 from __future__ import annotations
 
 from uuid import UUID
 
+from django.db import transaction
+
+from rest_framework import exceptions
+
+from posthog.dataclasses import frozen
+from posthog.models import OrganizationDomain, Team, User
+from posthog.user_permissions import UserPermissions
+
 from products.signals.backend.models import SignalScoutRun
-from products.signals.backend.spaces.contracts import GoalDraft, ScoutSpace, SpaceContext, Spec
+from products.signals.backend.spaces import documents, logic, membership
+from products.signals.backend.spaces.contracts import (
+    GoalDraft,
+    NoSpace,
+    OpenSpec,
+    ScoutSpace,
+    SpaceContext,
+    Spec,
+    SpecChanges,
+)
+from products.signals.backend.spaces.models import SignalSpace, SignalSpaceGoal, SignalSpaceReport
+from products.tasks.backend.facade import api as tasks_facade
+
+_DRY_RUN_REFUSAL = (
+    "This scout is in dry-run (emit off), so this run cannot change its space. A run that started in dry-run "
+    "stays read-only. Enable emit on the scout's config (scout-config-update) so that its next run can write."
+)
+
+
+@frozen
+class _RunAccess:
+    space: SignalSpace
+    user: User
+
+
+def find_scout_space(team_id: int, scout_config_id: UUID) -> SignalSpace | None:
+    """The live space that this scout runs in, or None. One query."""
+    return SignalSpace.live(team_id).filter(scouts__id=scout_config_id).first()
+
+
+def may_use_space(user: User, team: Team) -> bool:
+    """Whether `user` may read and write the spaces of `team`, a project's main environment.
+
+    For that team, the scout endpoints' membership check, `ScoutCanonicalTeamAccessPermission` and
+    `VerifiedDomainEnforcementPermission` come to the same rule: an active user with membership of the
+    team, whose email is not shut out by the organization's verified domains.
+    """
+    return (
+        user.is_active
+        and UserPermissions(user=user, team=team).current_team.effective_membership_level is not None
+        and not OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, team.organization)
+    )
+
+
+def load_space_for_prompt(space: SignalSpace, *, team: Team, user: User) -> ScoutSpace:
+    """The space as a prompt describes it. `open_specs` stays empty, because the prompt does not show them.
+
+    `team` is the run's team, where goal insights live, and `user` is the person the run acts for.
+    The query count does not grow with the number of goals.
+    """
+    return _describe(space, team=team, user=user, open_specs=[])
 
 
 def get_run_space(run: SignalScoutRun) -> ScoutSpace:
-    """The run's space, with the whole context document."""
-    raise NotImplementedError
+    """The run's space, with the whole context document and every open spec."""
+    access = _read_access(run)
+    return _read(run, access)
 
 
 def update_run_space(
     run: SignalScoutRun, *, description: str | None = None, goals: list[GoalDraft] | None = None
 ) -> ScoutSpace:
     """Change the description, replace the goals, or both."""
-    raise NotImplementedError
+    access = _write_access(run)
+    # A refused goal list must not leave a changed description behind.
+    with transaction.atomic():
+        if description is not None:
+            logic.update_space(access.space, team=run.team, user=access.user, description=description)
+        if goals is not None:
+            logic.replace_goals(access.space, goals, team=run.team, user=access.user, created_by=None)
+    return _read(run, access)
 
 
 def replace_run_space_context(run: SignalScoutRun, *, markdown: str, base_version: int) -> SpaceContext:
     """Replace the context document. Raises `ContextConflict` when it changed after `base_version`."""
-    raise NotImplementedError
+    access = _write_access(run)
+    return documents.replace_context(access.space, markdown=markdown, base_version=base_version, user=None)
 
 
 def add_run_space_reports(run: SignalScoutRun, *, report_ids: list[UUID]) -> ScoutSpace:
     """File these reports of the run's project into the space."""
-    raise NotImplementedError
+    access = _write_access(run)
+    membership.add_reports(
+        access.space,
+        report_ids=report_ids,
+        report_team_id=run.team_id,
+        source=SignalSpaceReport.Source.SCOUT,
+    )
+    return _read(run, access)
 
 
 def propose_run_space_spec(
     run: SignalScoutRun, *, title: str, body_markdown: str, evidence_report_ids: list[UUID]
 ) -> Spec:
     """Create a spec in the proposed state, for a person to accept or dismiss."""
-    raise NotImplementedError
+    access = _write_access(run)
+    return documents.create_spec(
+        access.space,
+        title=title,
+        body_markdown=body_markdown,
+        evidence_report_ids=evidence_report_ids,
+        report_team_id=run.team_id,
+        created_by=None,
+        proposed_by_scout=run.skill_name,
+    )
 
 
 def update_run_space_spec(
@@ -51,4 +142,66 @@ def update_run_space_spec(
     evidence_report_ids: list[UUID] | None = None,
 ) -> Spec:
     """Change a spec's body or evidence. A scout never changes a spec's state."""
-    raise NotImplementedError
+    access = _write_access(run)
+    changes = SpecChanges(
+        body_markdown=body_markdown, base_version=base_version, evidence_report_ids=evidence_report_ids
+    )
+    return documents.update_spec(access.space, spec_id, changes, report_team_id=run.team_id, user=None)
+
+
+def _describe(space: SignalSpace, *, team: Team, user: User, open_specs: list[OpenSpec]) -> ScoutSpace:
+    goals = SignalSpaceGoal.all_teams.filter(space_id=space.pk).order_by("position", "created_at", "id")
+    context = documents.get_context(space, reader=None)
+    return ScoutSpace(
+        id=space.id,
+        name=logic.space_name(space),
+        description=space.description,
+        goals=logic.describe_goals(list(goals), team=team, user=user),
+        context_markdown=context.markdown,
+        context_version=context.version,
+        open_specs=open_specs,
+    )
+
+
+def _read(run: SignalScoutRun, access: _RunAccess) -> ScoutSpace:
+    return _describe(access.space, team=run.team, user=access.user, open_specs=documents.list_open_specs(access.space))
+
+
+def _read_access(run: SignalScoutRun) -> _RunAccess:
+    space = _run_space(run)
+    user = _acting_user(run)
+    return _RunAccess(space=space, user=user)
+
+
+def _write_access(run: SignalScoutRun) -> _RunAccess:
+    access = _read_access(run)
+    # Both the posture the run started with and the live config must allow writes. A run that started
+    # dry was told so in its prompt, so turning emit on does not open its writes, and turning emit off
+    # stops a live run. The config is read from the database, because the run's loaded copy can be stale.
+    started_dry = (run.metadata or {}).get("space_dry_run") is not False
+    emit = SignalScoutRun.all_teams.filter(pk=run.pk).values_list("scout_config__emit", flat=True).first()
+    if started_dry or not emit:
+        raise exceptions.ValidationError({"detail": _DRY_RUN_REFUSAL})
+    return access
+
+
+def _run_space(run: SignalScoutRun) -> SignalSpace:
+    # The prompt described the space stamped at dispatch. A scout that moved since, or joined one
+    # after dispatch, would act on a space it was never told about, so it reaches no space at all.
+    stamped = (run.metadata or {}).get("space_id")
+    space = find_scout_space(run.team_id, run.scout_config_id) if stamped and run.scout_config_id else None
+    if space is None or str(space.id) != stamped:
+        raise NoSpace()
+    return space
+
+
+def _acting_user(run: SignalScoutRun) -> User:
+    """The person who started the run's task. The run's token acts for them."""
+    task_run = run.task_run
+    creator_id = tasks_facade.get_task_creator_ids([task_run.task_id], [task_run.team_id]).get(str(task_run.task_id))
+    user = User.objects.filter(pk=creator_id).first() if creator_id else None
+    if user is None or not may_use_space(user, run.team):
+        raise exceptions.PermissionDenied(
+            "The person this scout run acts for can no longer open the project that owns this space."
+        )
+    return user

@@ -6,6 +6,7 @@ import hashlib
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 from pydantic import BaseModel, Field
 
@@ -43,6 +44,8 @@ from products.signals.backend.scout_harness.message_routes import (
     MessageRoute,
 )
 from products.signals.backend.scout_harness.skill_loader import LoadedSkill, SkillAuthor, skill_uses_report_channel
+from products.signals.backend.spaces.contracts import Goal, GoalInsight, ScoutSpace
+from products.signals.backend.spaces.prompt_block import PROMPT_CONTEXT_CHARS, build_space_prompt_block
 from products.tasks.backend.facade.api import SANDBOX_REPOSITORIES_ROOT
 
 # The project-scan step shared by the interactive "Suggest a scout" chat (`scout_chat.py`) and the
@@ -89,8 +92,23 @@ def _compute_harness_prompt_version() -> str:
     return hashlib.sha256(source + rendered_imports.encode()).hexdigest()[:12]
 
 
+# The space block's wording lives in another module, so `_RENDERED_IMPORTS` holds it rendered from this
+# probe, once for each set of rules. The probe reaches every other template of the block: a goal with an
+# insight, and a context past the cut.
+_SPACE_BLOCK_PROBE = ScoutSpace(
+    id=UUID(int=0),
+    name="",
+    description="",
+    goals=[Goal(id=UUID(int=0), text="", position=0, insight=GoalInsight(short_id="", name="", url=""))],
+    context_markdown="x" * (PROMPT_CONTEXT_CHARS + 1),
+    context_version=0,
+    open_specs=[],
+)
+
 # Values imported from other modules that templates in this file render into the prompt.
 _RENDERED_IMPORTS: dict[str, object] = {
+    "build_space_prompt_block": build_space_prompt_block(_SPACE_BLOCK_PROBE),
+    "build_space_prompt_block_dry_run": build_space_prompt_block(_SPACE_BLOCK_PROBE, dry_run=True),
     "ACTIONABILITY_CRITERIA": ACTIONABILITY_CRITERIA,
     "DEFAULT_LIVE_METRIC_DATE_FROM": DEFAULT_LIVE_METRIC_DATE_FROM,
     "MAX_LIVE_METRIC_QUERY_POINTS": MAX_LIVE_METRIC_QUERY_POINTS,
@@ -1913,6 +1931,8 @@ def build_run_prompt(
     report_tags_in_use: Sequence[str] | None = None,
     strict_reviewer_selection: bool = False,
     inbox_reports_search_available: bool = False,
+    space: ScoutSpace | None = None,
+    space_dry_run: bool = False,
 ) -> str:
     """Render the opening prompt for one scout run.
 
@@ -2027,6 +2047,12 @@ def build_run_prompt(
     render only on the report channel, so a scout reuses a slug instead of coining a twin. Empty or
     None renders nothing.
 
+    `space` is the Self-driving space the scout runs in, as `build_space_prompt_block` renders it:
+    its goals, the start of its context document, and how to work in it. It renders in the per-run
+    block, after the other per-team values. None renders nothing, which is every scout in no space
+    and every private trial, because the space endpoints refuse a trial run. `space_dry_run` leaves
+    out the steps that write to the space, because the space endpoints refuse a dry run's writes.
+
     Every prompt carries the self-validation follow-ups section: the scout keeps a `followup:`
     scratchpad queue and decides for itself, run by run, whether to spend the run validating it —
     there is no harness-side cadence or trigger. The section's re-surface guidance is
@@ -2121,6 +2147,7 @@ def build_run_prompt(
             checkout_section,
             structured_output_section,
             _messages_section(message_routes, dry_run=messages_dry_run, message_cap=message_cap),
+            build_space_prompt_block(space, dry_run=space_dry_run) if space is not None else "",
             run_identity,
             _own_scratchpad_section(own_scratchpad, is_private_trial=is_private_trial),
             _precheck_result_section(precheck_rows),
