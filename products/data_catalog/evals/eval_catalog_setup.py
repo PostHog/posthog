@@ -35,10 +35,10 @@ from products.posthog_ai.eval_harness.scorers import NoToolCall
 APP_SETUP_PROMPT = (
     "Set up the data catalog for this project. "
     "Load the setting-up-data-catalog skill first and follow its setup flow. "
-    "Base the metrics on the insights and dashboards this project uses most, and skip any metric the catalog "
-    "already has. "
-    "Leave everything you add as proposed so my team can review it. Do not approve anything. "
-    "When you finish, list what you proposed and why."
+    "Find the measures in the insights, dashboards and notebooks this project uses most, and skip any that the "
+    "catalog already has. "
+    "Show me the shortlist and ask which ones to save before you create anything. "
+    "Leave everything you add as proposed so my team can review it. Do not approve anything."
 )
 
 
