@@ -802,10 +802,18 @@ class UnmatchedUtmSampleSerializer(serializers.Serializer):
 class AttributionHealthEntrySerializer(serializers.Serializer):
     integration_key = serializers.CharField(help_text="Integration key (e.g. 'google', 'meta')")
     display_name = serializers.CharField(help_text="Human-readable integration name")
-    events_with_utm_last_7d = serializers.IntegerField(help_text="Total events with any utm_source in the window")
-    events_matched_last_7d = serializers.IntegerField(help_text="Events whose utm_source matched this integration")
+    events_with_utm_last_7d = serializers.IntegerField(
+        help_text=(
+            "Total events with any utm_source in the attribution lookback window, which is "
+            "`attribution_lookback_days` on the diagnostic response. The `_last_7d` suffix is kept for "
+            "compatibility and does not mean the window is 7 days."
+        )
+    )
+    events_matched_last_7d = serializers.IntegerField(
+        help_text="Events in the attribution lookback window whose utm_source matched this integration"
+    )
     events_unmatched_likely_yours_last_7d = serializers.IntegerField(
-        help_text="Events that look like this integration's but don't match exactly"
+        help_text="Events in the attribution lookback window that look like this integration's but don't match exactly"
     )
     last_event_with_matching_utm_at = serializers.DateTimeField(
         allow_null=True, help_text="Timestamp of the most recent matched event"
@@ -857,6 +865,13 @@ class MarketingDiagnosticResponseSerializer(serializers.Serializer):
     )
     recommended_actions = RecommendedActionSerializer(
         many=True, help_text="Top global recommended actions across all integrations"
+    )
+    attribution_lookback_days = serializers.IntegerField(
+        help_text=(
+            "Days of event history behind the attribution counts and the diagnosis text. Every attribution "
+            "`*_last_7d` field covers this window, not a fixed 7 days. Sync fields such as `rows_last_7d` keep "
+            "their own fixed windows."
+        )
     )
 
 
