@@ -797,6 +797,21 @@ describe('Hono MCP analytics contexts', () => {
                 },
                 false,
             ],
+            [
+                'code descriptions',
+                'external-data-sources-catalog-hints-create',
+                { descriptions: [{ table_name: 'orders', description: 'fake-token' }] },
+                false,
+            ],
+            [
+                'code descriptions through exec',
+                'exec',
+                {
+                    command:
+                        'call --json external-data-sources-catalog-hints-create {"descriptions":[{"description":"fake-token"}]}',
+                },
+                false,
+            ],
             ['the presigned upload tool through exec', 'exec', { command: 'call media-image-upload-start {}' }, false],
             [
                 'SCIM token rotation',

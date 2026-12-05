@@ -1207,6 +1207,7 @@ describe('Tool Filtering - Feature Flags', () => {
             'error-tracking-issue-tags',
             'inbox-plan-edits-mcp',
             'scout-send-message',
+            'warehouse-catalog-hints',
             'inbox-slack-channel-scouts',
             'feature-flag-delete-in-projects',
         ]

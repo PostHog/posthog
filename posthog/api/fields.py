@@ -5,6 +5,7 @@ reuse them instead of redefining local copies.
 """
 
 import json
+from collections.abc import Mapping
 from typing import Any
 
 from drf_spectacular.utils import extend_schema_field
@@ -114,3 +115,38 @@ class LengthFirstListField(serializers.ListField):
         if self.max_length is not None and isinstance(data, list) and len(data) > self.max_length:
             self.fail("max_length", max_length=self.max_length)
         return super().to_internal_value(data)
+
+
+MAX_LISTED_REFUSALS = 20
+
+
+def refused_items_message(name: str, reasons: Mapping[int, str]) -> str:
+    """One message for a refused batch, such as `descriptions[2]: ...`, keyed by the position of each refused item.
+
+    The API error response carries only the first error it finds, so an agent would learn about one bad item per call.
+    """
+    listed = [f"{name}[{index}]: {reason}" for index, reason in sorted(reasons.items())[:MAX_LISTED_REFUSALS]]
+    if len(reasons) > MAX_LISTED_REFUSALS:
+        listed.append(f"{len(reasons) - MAX_LISTED_REFUSALS} more {name} are refused.")
+    return f"Nothing was stored. Fix or remove these {name} and send the batch again. {' '.join(listed)}"
+
+
+def _flat_errors(detail: object) -> list[str]:
+    if isinstance(detail, Mapping):
+        return [f"{field}: {message}" for field, errors in detail.items() for message in _flat_errors(errors)]
+    if isinstance(detail, list):
+        return [message for errors in detail for message in _flat_errors(errors)]
+    return [str(detail)]
+
+
+class BatchListField(LengthFirstListField):
+    """A list that is stored whole or not at all, so its error names every bad item."""
+
+    def to_internal_value(self, data: Any) -> list[Any]:
+        try:
+            return super().to_internal_value(data)
+        except serializers.ValidationError as error:
+            if not isinstance(error.detail, dict):
+                raise
+            reasons = {int(index): " ".join(_flat_errors(errors)) for index, errors in error.detail.items()}
+            raise serializers.ValidationError(refused_items_message(str(self.field_name), reasons))
