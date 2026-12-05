@@ -296,6 +296,7 @@ export type CyclotronV2JanitorConfig = {
     // just recovered. `stallBackoffBaseMs = 0` disables it (immediate retry).
     stallBackoffBaseMs?: number
     stallBackoffMaxMs?: number
+    futureScheduledTimeoutMs?: number
 }
 
 export type CyclotronV2CleanupResult = {

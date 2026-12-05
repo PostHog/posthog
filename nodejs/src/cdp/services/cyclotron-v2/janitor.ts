@@ -7,7 +7,7 @@ import { captureException } from '~/common/utils/posthog'
 
 import { CYCLOTRON_INVOCATION_JOB_QUEUES, CyclotronJobInvocationHogFlow } from '../../types'
 import { HogInvocationResultsService } from '../monitoring/hog-invocation-results.service'
-import { FUTURE_SCHEDULED_COUNT_CAP, FUTURE_SCHEDULED_DEPTHS_SQL, QUEUE_DEPTHS_SQL } from './due-rows-sql'
+import { FUTURE_SCHEDULED_COUNT_CAP, QUEUE_DEPTHS_SQL, futureScheduledDepthsSql } from './due-rows-sql'
 import { v2JobToInvocation } from './job-codec'
 import { createCyclotronPool } from './pg-pool'
 import { CYCLOTRON_COUNTER_MAX, CyclotronV2CleanupResult, CyclotronV2JanitorConfig } from './types'
@@ -132,6 +132,8 @@ export class CyclotronV2Janitor {
     private readonly poisonRecoveryEnabled: boolean
     private readonly stallBackoffBaseMs: number
     private readonly stallBackoffMaxMs: number
+    private readonly futureScheduledTimeoutMs: number
+    private readonly futureScheduledSql: string
 
     constructor(
         config: CyclotronV2JanitorConfig,
@@ -159,6 +161,8 @@ export class CyclotronV2Janitor {
         const backoffMaxMs = config.stallBackoffMaxMs ?? 600000
         this.stallBackoffBaseMs = backoffBaseMs > 0 ? backoffBaseMs : 0
         this.stallBackoffMaxMs = backoffMaxMs > 0 ? backoffMaxMs : 600000
+        this.futureScheduledTimeoutMs = config.futureScheduledTimeoutMs ?? 5000
+        this.futureScheduledSql = futureScheduledDepthsSql(this.futureScheduledTimeoutMs)
 
         if (!this.poisonRecoveryEnabled) {
             logger.warn(
@@ -626,7 +630,8 @@ export class CyclotronV2Janitor {
     }
 
     async measureFutureScheduledDepths(): Promise<Map<string, number>> {
-        const results = (await this.pool.query(FUTURE_SCHEDULED_DEPTHS_SQL)) as unknown as QueryResult<{
+        const query = { text: this.futureScheduledSql, query_timeout: this.futureScheduledTimeoutMs + 1000 }
+        const results = (await this.pool.query(query)) as unknown as QueryResult<{
             queue_name: string
             count: string
         }>[]

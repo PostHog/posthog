@@ -119,9 +119,10 @@ WHERE due.count > 0
 GROUP BY c.queue_name`
 
 export const FUTURE_SCHEDULED_COUNT_CAP = 250_000
-export const FUTURE_SCHEDULED_TIMEOUT_MS = 5_000
 
-export const FUTURE_SCHEDULED_DEPTHS_SQL = `SET LOCAL statement_timeout = ${FUTURE_SCHEDULED_TIMEOUT_MS};
+export const futureScheduledDepthsSql = (
+    timeoutMs: number
+): string => `SET LOCAL statement_timeout = ${Math.max(1, Math.floor(timeoutMs))};
 WITH RECURSIVE ${QUEUE_CLASSES_CTE}
 SELECT c.queue_name, LEAST(SUM(future.count), ${FUTURE_SCHEDULED_COUNT_CAP}) AS count
 FROM queue_classes c

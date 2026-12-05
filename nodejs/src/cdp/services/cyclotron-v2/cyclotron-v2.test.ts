@@ -5009,6 +5009,39 @@ describe('Cyclotron V2', () => {
             expect(await gaugeValueForQueue('queue-later', futureMetric)).toBe(0)
         })
 
+        it('gives up on a future-scheduled count whose reply stalls, and counts again on a fresh connection', async () => {
+            let stalled = false
+            const proxy = createServer((socket) => {
+                const db = connect(5432, 'localhost')
+                socket.pipe(db)
+                db.on('data', (chunk) => {
+                    if (!stalled) {
+                        socket.write(chunk)
+                    }
+                })
+                socket.on('close', () => db.destroy())
+                db.on('close', () => socket.destroy())
+            })
+            await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve))
+            const { port } = proxy.address() as AddressInfo
+            await insertRawJob({ id: uuidv7(), queue_name: 'queue-stall', scheduled: new Date(Date.now() + 60_000) })
+            const janitor = createJanitor({
+                pool: { dbUrl: `postgres://posthog:posthog@127.0.0.1:${port}/test_cyclotron_node` },
+                futureScheduledTimeoutMs: 100,
+            })
+            try {
+                await janitor.measureFutureScheduledDepths()
+                stalled = true
+                await expect(janitor.measureFutureScheduledDepths()).rejects.toThrow()
+                stalled = false
+
+                expect((await janitor.measureFutureScheduledDepths()).get('queue-stall')).toBe(1)
+            } finally {
+                await janitor.stop()
+                proxy.close()
+            }
+        })
+
         it('sweeps expired conversion watchers and idempotency keys and keeps live ones', async () => {
             // The sweep is the only thing that removes a watcher that never converts. If a refactor
             // drops it from runOnce the table grows without bound and nothing else fails, so assert
