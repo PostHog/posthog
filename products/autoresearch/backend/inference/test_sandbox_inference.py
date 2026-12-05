@@ -210,18 +210,41 @@ class TestMaterializeData(TeamScopedTestMixin, BaseTest):
         assert [r["distinct_id"] for r in score_data.rows] == ["s1", "s2"]
         assert score_data.eligible == 2
 
-    def test_score_data_with_fixed_anchors_scores_only_the_live_people(self):
+    @parameterized.expand(
+        [
+            (
+                "one_anchors_reference",
+                1,
+                "SELECT a.person_id AS distinct_id, count() AS events_total FROM {anchors} a GROUP BY a.person_id",
+            ),
+            (
+                "anchors_in_the_feature_sql_cte",
+                1,
+                "WITH f AS (SELECT a.person_id AS person_id FROM {anchors} a) "
+                "SELECT f.person_id AS distinct_id, count() AS events_total FROM f GROUP BY f.person_id",
+            ),
+            # The size of a large deferred shadow run, with feature SQL that joins the anchors many times.
+            (
+                "many_anchors_references_over_many_ids",
+                50_000,
+                "SELECT a.person_id AS distinct_id, count() AS events_total FROM {anchors} a "
+                + " ".join(f"JOIN {{anchors}} a{i} ON a{i}.person_id = a.person_id" for i in range(11))
+                + " GROUP BY a.person_id",
+            ),
+        ]
+    )
+    def test_score_data_with_fixed_anchors_scores_only_the_live_people(self, _name, unknown_ids, feature_sql):
         pipeline = self._pipeline()
         live = [create_person(team=self.team, distinct_ids=[f"live-{i}"], is_identified=True) for i in range(2)]
         deleted = create_person(team=self.team, distinct_ids=["deleted"], is_identified=True)
         delete_person(deleted)
-        people = [str(p.uuid) for p in [*live, deleted]] + [str(uuid.uuid4())]
+        people = [str(p.uuid) for p in [*live, deleted]] + [str(uuid.uuid4()) for _ in range(unknown_ids)]
 
         with patch.object(sandbox_inference, "count_inference_anchors") as count:
             score_data = _materialize_score_data(
                 team=self.team,
                 pipeline=pipeline,
-                feature_sql="SELECT a.person_id AS distinct_id, count() AS events_total FROM {anchors} a GROUP BY a.person_id",
+                feature_sql=feature_sql,
                 cutoff_ts=int(datetime(2026, 9, 11, tzinfo=UTC).timestamp()),
                 anchor_person_ids=people,
             )

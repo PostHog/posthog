@@ -391,6 +391,45 @@ export namespace Schemas {
       frequency: CheckFrequencyEnum;
     }
 
+    export interface AEOHeadToHeadTopic {
+      /** The prompt topic the checks ran with. Spellings that differ only in letter case are one topic. Empty for prompts with no topic. */
+      topic: string;
+      /** Answered checks whose text names both the project's brand and the competitor: the denominator of 'own_first_share'. An answer that only cites one of them is not shared, because it has no mention order. */
+      shared_answers: number;
+      /** Of those, the answers whose text names the project's brand before the competitor. */
+      own_first: number;
+      /** Share (0-1) of the shared answers that name the project's brand first. */
+      own_first_share: number;
+      /** The project's average place in the shared answers, by first mention among the ranked brands. 1 means named before every other ranked brand; lower is better. */
+      own_average_place: number;
+      /** The competitor's average place in the shared answers, by first mention among the ranked brands. Brands named at one offset share a place. */
+      rival_average_place: number;
+    }
+
+    export interface AEOHeadToHead {
+      /** The shared answers per topic, the topics with the most first, and the prompts with no topic last. */
+      topics: AEOHeadToHeadTopic[];
+      /** Answered checks whose text names both the project's brand and the competitor: the denominator of 'own_first_share'. An answer that only cites one of them is not shared, because it has no mention order. */
+      shared_answers: number;
+      /** Of those, the answers whose text names the project's brand before the competitor. */
+      own_first: number;
+      /** Share (0-1) of the shared answers that name the project's brand first. */
+      own_first_share: number;
+    }
+
+    export interface AEOHeadToHeadPrompt {
+      /** ID of the tracked prompt. */
+      prompt_id: string;
+      /** The prompt's current text. */
+      prompt: string;
+      /** Answered checks whose text names both the project's brand and the competitor: the denominator of 'own_first_share'. An answer that only cites one of them is not shared, because it has no mention order. */
+      shared_answers: number;
+      /** Of those, the answers whose text names the project's brand before the competitor. */
+      own_first: number;
+      /** Share (0-1) of the shared answers that name the project's brand first. */
+      own_first_share: number;
+    }
+
     export interface AEOKeyword {
       /** Keyword id. */
       id: string;
@@ -1142,6 +1181,34 @@ export namespace Schemas {
       mentioned: number;
     }
 
+    export interface AEOPromptSetHeadToHeadPrompts {
+      /** Every prompt of the topic with a shared answer, the ones with the most first. */
+      prompts: AEOHeadToHeadPrompt[];
+      /** Length of the window in days. */
+      days: number;
+      /** First day of the window, in the project's timezone. */
+      window_from: string;
+      /** Last day of the window, in the project's timezone. */
+      window_to: string;
+      /** Which checks every count covers: 'all', 'branded' or 'non_branded' prompts, as requested.
+       *
+       * * `all` - All
+       * * `branded` - Branded
+       * * `non_branded` - Non-branded */
+      branded: BrandedSegmentEnum;
+      /**
+         * The answer engine every count covers, as requested. Null when every engine counts.
+         * @nullable
+         */
+      engine: string | null;
+      /** The topic the prompts ran with, as requested. Empty for prompts with no topic. */
+      topic: string;
+      /** The competitor's registrable domain. */
+      domain: string;
+      /** The competitor's name in the brand catalog. */
+      name: string;
+    }
+
     export interface AEOPromptSetMovers {
       /** Up to 5 prompts whose mention rate rose the most against the window before, largest gain first. */
       prompt_gainers: AEOPromptMover[];
@@ -1296,6 +1363,8 @@ export namespace Schemas {
     }
 
     export interface AEORankedBrand {
+      /** Mention order against the project's brand in the answers that name both. Null for the project's own brand, and for a competitor no answer names next to it. */
+      head_to_head: AEOHeadToHead | null;
       /** Registrable domain of the brand, for example 'example.com'. */
       domain: string;
       /** The word an answer must contain to count as naming the brand. For the project's own brand, a comma-separated list where any name counts. */
@@ -15400,7 +15469,7 @@ export namespace Schemas {
     }
 
     /**
-     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
      */
     export type AlertManagedVia = {[key: string]: string};
 
@@ -16107,7 +16176,7 @@ export namespace Schemas {
       investigation_inconclusive_action?: AlertInvestigationInconclusiveActionEnum;
       /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
       readonly search_match_type: SearchMatchTypeEnum | null;
-      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
       readonly managed_via: AlertManagedVia;
     }
 
@@ -24363,34 +24432,40 @@ export namespace Schemas {
       target: string;
     }
 
+    /**
+     * A usage status item as the project routes serve it, without the limit.
+     */
     export interface UsageStatusItem {
       kind: CatalogKindEnum;
       key: string;
       /** @nullable */
       usage_key: string | null;
-      /** @nullable */
-      usage_limit: number | null;
       has_exceeded_limit: boolean;
       approaching_limit: boolean;
       /** @nullable */
       quota_limited_until: string | null;
       /** @nullable */
       quota_limiting_suspended_until: string | null;
+      /** @nullable */
+      usage_limit: number | null;
     }
 
+    /**
+     * A usage status item as the project routes serve it, without the limit.
+     */
     export interface ProductUsageStatus {
       kind: CatalogKindEnum;
       key: string;
       /** @nullable */
       usage_key: string | null;
-      /** @nullable */
-      usage_limit: number | null;
       has_exceeded_limit: boolean;
       approaching_limit: boolean;
       /** @nullable */
       quota_limited_until: string | null;
       /** @nullable */
       quota_limiting_suspended_until: string | null;
+      /** @nullable */
+      usage_limit: number | null;
       addons: UsageStatusItem[];
     }
 
@@ -41743,6 +41818,20 @@ export namespace Schemas {
       snapshots: DecisionRefusal[];
     }
 
+    /**
+     * * `available` - Available
+     * * `ai_data_processing_not_approved` - AI data processing not approved
+     * * `unavailable` - Unavailable
+     */
+    export type DecisionModelRuleAvailabilityEnum = typeof DecisionModelRuleAvailabilityEnum[keyof typeof DecisionModelRuleAvailabilityEnum];
+
+
+    export const DecisionModelRuleAvailabilityEnum = {
+      Available: 'available',
+      AiDataProcessingNotApproved: 'ai_data_processing_not_approved',
+      Unavailable: 'unavailable',
+    } as const;
+
     export interface RunProgress {
       /** Changed, new and removed snapshots that gate the run, plus rejected quarantined ones. */
       total: number;
@@ -48883,6 +48972,18 @@ export namespace Schemas {
       readonly properties?: { [key: string]: unknown };
     } | null;
 
+    /**
+     * * `property` - Properties match
+     * * `decision_model` - Decision model says yes
+     */
+    export type IssueTagRuleKindEnum = typeof IssueTagRuleKindEnum[keyof typeof IssueTagRuleKindEnum];
+
+
+    export const IssueTagRuleKindEnum = {
+      Property: 'property',
+      DecisionModel: 'decision_model',
+    } as const;
+
     export interface ErrorTrackingIssueTagRuleFilterGroup {
       type: FilterLogicalOperator;
       values: EventPropertyFilter[];
@@ -48916,9 +49017,16 @@ export namespace Schemas {
        * * `pink` - Pink
        * * `purple` - Purple */
       color: IssueTagColorEnum | null;
-      /** Property-group filters on event properties. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. */
+      /** How the rule decides which issues get the tag. A `property` rule tags issues whose event properties match `filters`. A `decision_model` rule asks the decision model, an AI model that answers yes/no questions about an error. It reads the first exception of each new issue, and the issue gets the tag when its answer to `question` is yes. Existing issues are not checked. A rule keeps the kind it was created with.
+       *
+       * * `property` - Properties match
+       * * `decision_model` - Decision model says yes */
+      readonly kind: IssueTagRuleKindEnum;
+      /** The yes/no question that a `decision_model` rule asks the decision model about each new issue. Empty for a `property` rule. */
+      readonly question: string;
+      /** Property-group filters on event properties, for a `property` rule. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. A `decision_model` rule has an empty filter group. */
       filters: ErrorTrackingIssueTagRuleFilters;
-      /** Starts at 1, and goes up by one each time the filters change. */
+      /** Starts at 1, and goes up by one each time the filters or the question change. */
       readonly version: number;
       /** Position in the list of tag rules. Lower values come first. Every matching rule applies its tag, whatever its position. */
       order_key: number;
@@ -48955,8 +49063,18 @@ export namespace Schemas {
        * * `pink` - Pink
        * * `purple` - Purple */
       color?: IssueTagColorEnum | null;
-      /** Property-group filters on event properties. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. */
-      filters: ErrorTrackingIssueTagRuleFilters;
+      /** How the rule decides which issues get the tag. A `property` rule tags issues whose event properties match `filters`. A `decision_model` rule asks the decision model, an AI model that answers yes/no questions about an error. It reads the first exception of each new issue, and the issue gets the tag when its answer to `question` is yes. Existing issues are not checked. A rule keeps the kind it was created with. Defaults to `property`.
+       *
+       * * `property` - Properties match
+       * * `decision_model` - Decision model says yes */
+      kind?: IssueTagRuleKindEnum;
+      /** Property-group filters on event properties, for a `property` rule. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. Required for a `property` rule. A `decision_model` rule does not take filters. */
+      filters?: ErrorTrackingIssueTagRuleFilters;
+      /**
+         * The yes/no question of a `decision_model` rule. Required for that kind. A `property` rule does not take a question. Ask what caused the error, for example "Did this error happen because a network request failed or timed out?". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.
+         * @maxLength 500
+         */
+      question?: string;
       /**
          * Position in the list of tag rules. Lower values come first. Defaults to 0.
          * @minimum -2147483648
@@ -48968,6 +49086,12 @@ export namespace Schemas {
     export interface ErrorTrackingIssueTagRuleListResponse {
       /** Tag rules in ascending order key. */
       results: ErrorTrackingIssueTagRule[];
+      /** Whether the project can create `decision_model` rules. `available` means it can. `ai_data_processing_not_approved` means it can after an organization admin approves AI data processing in organization settings. `unavailable` means it cannot.
+       *
+       * * `available` - Available
+       * * `ai_data_processing_not_approved` - AI data processing not approved
+       * * `unavailable` - Unavailable */
+      decision_model_rule_availability: DecisionModelRuleAvailabilityEnum;
     }
 
     export interface ErrorTrackingIssueTagRuleUpdateRequest {
@@ -48992,8 +49116,13 @@ export namespace Schemas {
        * * `pink` - Pink
        * * `purple` - Purple */
       color?: IssueTagColorEnum | null;
-      /** Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. */
+      /** Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. A `decision_model` rule does not take filters. */
       filters?: ErrorTrackingIssueTagRuleFilters;
+      /**
+         * Replacement yes/no question for a `decision_model` rule. Omit to keep the existing question. A `property` rule does not take a question. A new question applies to new issues. Issues that already have the tag keep it, and the rule keeps its key. Ask what caused the error, for example "Did this error happen because a network request failed or timed out?". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.
+         * @maxLength 500
+         */
+      question?: string;
     }
 
     export interface ErrorTrackingIssueValue {
@@ -74775,7 +74904,7 @@ export namespace Schemas {
     export type LogsAlertConfigurationAnnotations = {[key: string]: string};
 
     /**
-     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
      */
     export type LogsAlertConfigurationManagedVia = {[key: string]: string};
 
@@ -74967,7 +75096,7 @@ export namespace Schemas {
       annotations?: LogsAlertConfigurationAnnotations;
       /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
       send_resolved?: boolean;
-      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
       readonly managed_via: LogsAlertConfigurationManagedVia;
       /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
       readonly platform_owned: boolean;
@@ -74997,7 +75126,7 @@ export namespace Schemas {
     export type LogsAlertConfigurationDetailAnnotations = {[key: string]: string};
 
     /**
-     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
      */
     export type LogsAlertConfigurationDetailManagedVia = {[key: string]: string};
 
@@ -75139,7 +75268,7 @@ export namespace Schemas {
       annotations?: LogsAlertConfigurationDetailAnnotations;
       /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
       send_resolved?: boolean;
-      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
       readonly managed_via: LogsAlertConfigurationDetailManagedVia;
       /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
       readonly platform_owned: boolean;
@@ -87258,6 +87387,11 @@ export namespace Schemas {
      */
     export type PlatformAlertConfigurationAnnotations = {[key: string]: string};
 
+    /**
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
+     */
+    export type PlatformAlertConfigurationManagedVia = {[key: string]: string};
+
     export interface PlatformAlertConfiguration {
       /** Unique identifier of the alert configuration. */
       readonly id: string;
@@ -87349,6 +87483,8 @@ export namespace Schemas {
       readonly labels: PlatformAlertConfigurationLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
       readonly annotations: PlatformAlertConfigurationAnnotations;
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
+      readonly managed_via: PlatformAlertConfigurationManagedVia;
       /** Who created the alert. Null when it was created by a system or the user is gone. Set on reads of the list and of one alert. */
       readonly created_by: UserBasic | null;
       /**
@@ -95299,7 +95435,7 @@ export namespace Schemas {
     }
 
     /**
-     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
      */
     export type PatchedAlertManagedVia = {[key: string]: string};
 
@@ -95401,7 +95537,7 @@ export namespace Schemas {
       investigation_inconclusive_action?: AlertInvestigationInconclusiveActionEnum;
       /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
       readonly search_match_type?: SearchMatchTypeEnum | null;
-      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
       readonly managed_via?: PatchedAlertManagedVia;
     }
 
@@ -97549,8 +97685,13 @@ export namespace Schemas {
        * * `pink` - Pink
        * * `purple` - Purple */
       color?: IssueTagColorEnum | null;
-      /** Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. */
+      /** Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. A `decision_model` rule does not take filters. */
       filters?: ErrorTrackingIssueTagRuleFilters;
+      /**
+         * Replacement yes/no question for a `decision_model` rule. Omit to keep the existing question. A `property` rule does not take a question. A new question applies to new issues. Issues that already have the tag keep it, and the rule keeps its key. Ask what caused the error, for example "Did this error happen because a network request failed or timed out?". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.
+         * @maxLength 500
+         */
+      question?: string;
     }
 
     export interface PatchedErrorTrackingIssueTagWrite {
@@ -100016,7 +100157,7 @@ export namespace Schemas {
     export type PatchedLogsAlertConfigurationAnnotations = {[key: string]: string};
 
     /**
-     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
      */
     export type PatchedLogsAlertConfigurationManagedVia = {[key: string]: string};
 
@@ -100113,7 +100254,7 @@ export namespace Schemas {
       annotations?: PatchedLogsAlertConfigurationAnnotations;
       /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
       send_resolved?: boolean;
-      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
       readonly managed_via?: PatchedLogsAlertConfigurationManagedVia;
       /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
       readonly platform_owned?: boolean;
@@ -109751,6 +109892,46 @@ export namespace Schemas {
     }
 
     /**
+     * A usage status item as the project routes serve it, without the limit.
+     */
+    export interface ProjectUsageStatusItem {
+      kind: CatalogKindEnum;
+      key: string;
+      /** @nullable */
+      usage_key: string | null;
+      has_exceeded_limit: boolean;
+      approaching_limit: boolean;
+      /** @nullable */
+      quota_limited_until: string | null;
+      /** @nullable */
+      quota_limiting_suspended_until: string | null;
+    }
+
+    /**
+     * A usage status item as the project routes serve it, without the limit.
+     */
+    export interface ProjectProductUsageStatus {
+      kind: CatalogKindEnum;
+      key: string;
+      /** @nullable */
+      usage_key: string | null;
+      has_exceeded_limit: boolean;
+      approaching_limit: boolean;
+      /** @nullable */
+      quota_limited_until: string | null;
+      /** @nullable */
+      quota_limiting_suspended_until: string | null;
+      addons: ProjectUsageStatusItem[];
+    }
+
+    export interface ProjectBillingUsageStatus {
+      billing_period: BillingPeriod | null;
+      /** @nullable */
+      usage_reported_through: string | null;
+      products: ProjectProductUsageStatus[];
+    }
+
+    /**
      * `inventory.project_context` — free-form orientation about the project's product.
      */
     export interface ProjectContext {
@@ -111230,7 +111411,7 @@ export namespace Schemas {
     }
 
     export interface ProjectUsageSummary {
-      /** The period the usage covers. Null when the organization has no billing period yet, and the usage then covers the current calendar month in UTC. */
+      /** The billing period the usage covers. An organization without a subscription has a rolling 30-day period. Null when billing returns no period, and the usage then covers the current calendar month in UTC. */
       billing_period: BillingPeriod | null;
       /** One entry per usage counter the project reported. */
       results: ProjectUsageItem[];
@@ -146634,6 +146815,60 @@ export namespace Schemas {
 
 
     export const AeoPromptsCitationsBranded = {
+      All: 'all',
+      Branded: 'branded',
+      NonBranded: 'non_branded',
+    } as const;
+
+    export type AeoPromptsHeadToHeadPromptsParams = {
+    /**
+     * Registrable domain of a competitor in the rankings' 'brands', for example 'example.com'.
+     * @minLength 1
+     * @maxLength 253
+     */
+    brand: string;
+    /**
+     * Which checks to count, by the prompt as it ran: 'all' (default), 'branded' (the prompt names the brand) or 'non_branded'. Every count, the window before included, uses the same checks. Use 'non_branded' to judge visibility, since a prompt that names the brand almost always gets an answer that mentions it. A prompt is branded when its text names the brand: the registrable name of a target domain as a word, case ignored, so 'example' and 'example.com' both name example.com. Branded prompts almost always get answers that mention the brand.
+     *
+     * * `all` - All
+     * * `branded` - Branded
+     * * `non_branded` - Non-branded
+     * @minLength 1
+     */
+    branded?: AeoPromptsHeadToHeadPromptsBranded;
+    /**
+     * Count only the checks of prompts that aren't archived. Setup's first results use it, so the answers to prompts archived by a reset don't count.
+     */
+    current_prompts?: boolean;
+    /**
+     * First day of the window. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default '-30d'. The window from date_from to date_to can cover at most 91 days.
+     * @maxLength 32
+     * @nullable
+     */
+    date_from?: string | null;
+    /**
+     * Last day of the window, included. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default today. A later day is read as today.
+     * @maxLength 32
+     * @nullable
+     */
+    date_to?: string | null;
+    /**
+     * Only count checks from this answer engine, for example 'claude-web-search'. Omit to count every engine.
+     * @maxLength 64
+     * @nullable
+     */
+    engine?: string | null;
+    /**
+     * The topic whose prompts to list, as in the competitor's 'head_to_head.topics'. Empty for prompts with no topic.
+     * @maxLength 200
+     */
+    topic: string;
+    };
+
+    export type AeoPromptsHeadToHeadPromptsBranded = typeof AeoPromptsHeadToHeadPromptsBranded[keyof typeof AeoPromptsHeadToHeadPromptsBranded];
+
+
+    export const AeoPromptsHeadToHeadPromptsBranded = {
       All: 'all',
       Branded: 'branded',
       NonBranded: 'non_branded',

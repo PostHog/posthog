@@ -23,6 +23,7 @@ const brand = (
     positive_share: null,
     neutral_share: null,
     negative_share: null,
+    head_to_head: null,
 })
 
 const cell = (
