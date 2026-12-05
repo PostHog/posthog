@@ -12,8 +12,11 @@ import { InboxGithubAccessReasons } from './InboxGithubAccessReasons'
 
 export function InboxGithubAccessExplanation({ children }: { children?: ReactNode }): JSX.Element {
     const { featureFlags } = useValues(featureFlagLogic)
-    const { hasGithubIntegration, isGithubOptionalSetup, isQuickSetup, quickSetupSkipsGithub } =
+    const { draft, hasGithubIntegration, isGithubOptionalSetup, isQuickSetup, quickSetupDraft, quickSetupSkipsGithub } =
         useValues(inboxSetupLogic)
+    const automaticImplementation = isQuickSetup
+        ? quickSetupDraft?.automatic_implementation
+        : draft.automatic_implementation
     const [visible, setVisible] = useState(false)
     const triggerRef = useRef<HTMLButtonElement>(null)
     const contentId = useId()
@@ -53,8 +56,9 @@ export function InboxGithubAccessExplanation({ children }: { children?: ReactNod
                         <InboxGithubAccessReasons
                             pullRequests={{
                                 title: 'You review every change.',
-                                description:
-                                    'Fixes arrive as pull requests for you to review and merge. You can turn off PR generation in settings.',
+                                description: automaticImplementation
+                                    ? 'Fixes arrive as pull requests for you to review and merge. You can turn off PR generation in settings.'
+                                    : 'Fixes arrive as pull requests when you ask for one. You can turn on PR generation in settings.',
                             }}
                             action={
                                 <LemonButton

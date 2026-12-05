@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 from posthog.test.base import APIBaseTest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from django.test import SimpleTestCase
 from django.utils import timezone
@@ -479,6 +479,25 @@ class TestSignalTeamConfigAPI(APIBaseTest):
         assert data["autostart_enabled"] is sent
         self.config.refresh_from_db()
         assert self.config.autostart_enabled is sent
+
+    @parameterized.expand(
+        [
+            ("turns_prs_on", {"autostart_enabled": True}, True),
+            ("other_setting", {"default_slack_notification_channel": "C123|#posthog-signals"}, False),
+        ]
+    )
+    def test_turning_prs_on_queues_a_start_of_ready_reports(self, _name, sent, queued):
+        self.config.autostart_enabled = False
+        self.config.save(update_fields=["autostart_enabled"])
+
+        with (
+            patch("products.signals.backend.tasks.reevaluate_team_autostart.delay") as reevaluate,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            response = self.client.post(self._url(), data=sent, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert reevaluate.call_args_list == ([call(team_id=self.team.id)] if queued else [])
 
     @parameterized.expand(
         [
