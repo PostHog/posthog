@@ -483,8 +483,12 @@ def _typed_edit_serializer(
 @cache
 def edit_serializers() -> dict[str, type[PlatformAlertConfigurationEditSerializer]]:
     """One edit serializer per kind a source registered. Built on first use, because each source's
-    schema loads only then."""
-    return {source.value: _typed_edit_serializer(source, spec) for source, spec in editable_source_configs().items()}
+    schema loads only then. An organization's alerts are written through their source's own API."""
+    return {
+        source.value: _typed_edit_serializer(source, spec)
+        for source, spec in editable_source_configs().items()
+        if source not in ORGANIZATION_SOURCE_KINDS
+    }
 
 
 DEFAULT_ALERT_NAME = "Untitled alert"

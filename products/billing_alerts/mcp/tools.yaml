@@ -20,11 +20,11 @@ tools:
         title: Create billing alert
         description: >
             Create a billing-period spend alert in the active organization. The caller must be an organization Admin or
-            Owner. Billing owns the trigger configuration and evaluation; the shared alerting backend handles lifecycle,
-            scheduling, destinations, and delivery. The metric picks the billing-period total to watch: spend (current
-            period total so far) or projected_spend (projected period-end total). The first version supports only the
-            absolute_value threshold rule with threshold_value, in USD. Optional destination_changes can create Slack,
-            Microsoft Teams, or HTTPS webhook destinations atomically with the alert.
+            Owner. The alert is checked every hour. The metric picks the billing-period total to watch: spend (current
+            period total so far) or projected_spend (projected period-end total). threshold_value is in USD, and the
+            alert fires when the total reaches it. Billing data can lag, because usage reports settle once a day.
+            Optional destination_changes.create adds Slack, Microsoft Teams, or HTTPS webhook destinations in the same
+            transaction as the alert.
         feature_flag: billing-alerts
     billing-alert-update:
         operation: billing_alerts_partial_update
@@ -39,10 +39,7 @@ tools:
         title: Update billing alert
         description: >
             Partially update a billing alert by ID in the active organization. The caller must be an organization Admin
-            or Owner. Change only the supplied trigger fields, alert copy, enabled state, or snooze. The metric picks
-            the billing-period total to watch (spend or projected_spend); the first version supports only the
-            absolute_value threshold rule with threshold_value, in USD. Optional destination_changes applies destination
-            creation or complete-group deletion in the same backend transaction as the configuration update. Repeating a
-            request that creates a destination of the same type is rejected, because an alert allows one destination
-            group per type.
+            or Owner. Change only the supplied fields: name, enabled, metric (spend or projected_spend), or
+            threshold_value in USD. Optional destination_changes adds destinations (create) or removes them by ID
+            (delete) in the same transaction as the update. Mute an alert with the mute endpoint, not this one.
         feature_flag: billing-alerts

@@ -23446,35 +23446,16 @@ export namespace Schemas {
       default_unit_amount_usd: string | null;
     }
 
-    /**
-     * * `check` - Check
-     * * `firing` - Firing
-     * * `resolved` - Resolved
-     * * `errored` - Errored
-     * * `broken_config` - Broken config
-     */
-    export type BillingAlertEventKindEnum = typeof BillingAlertEventKindEnum[keyof typeof BillingAlertEventKindEnum];
-
-
-    export const BillingAlertEventKindEnum = {
-      Check: 'check',
-      Firing: 'firing',
-      Resolved: 'resolved',
-      Errored: 'errored',
-      BrokenConfig: 'broken_config',
-    } as const;
-
-    /**
-     * * `scheduled` - Scheduled
-     * * `manual` - Manual
-     */
-    export type BillingAlertEventSourceEnum = typeof BillingAlertEventSourceEnum[keyof typeof BillingAlertEventSourceEnum];
-
-
-    export const BillingAlertEventSourceEnum = {
-      Scheduled: 'scheduled',
-      Manual: 'manual',
-    } as const;
+    export interface BillingAlertCheckNowResponse {
+      /**
+         * The billing-period total in USD, or null when billing has no total yet.
+         * @nullable
+         * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
+         */
+      current_value: string | null;
+      /** Whether the billing-period total reaches the alert's threshold. */
+      threshold_breached: boolean;
+    }
 
     /**
      * * `spend` - Spend
@@ -23506,183 +23487,28 @@ export namespace Schemas {
       Broken: 'broken',
     } as const;
 
-    export interface BillingAlertEvent {
-      /** Unique identifier for this billing alert event. */
-      readonly id: string;
-      /** Event kind for a check, state transition, or delivery-worthy alert event.
-       *
-       * * `check` - Check
-       * * `firing` - Firing
-       * * `resolved` - Resolved
-       * * `errored` - Errored
-       * * `broken_config` - Broken config */
-      readonly kind: BillingAlertEventKindEnum;
-      /** Whether this evaluation was scheduled or manually requested.
-       *
-       * * `scheduled` - Scheduled
-       * * `manual` - Manual */
-      readonly source: BillingAlertEventSourceEnum;
-      /** Attempt number for this billing date and configuration revision. */
-      readonly attempt_number: number;
-      /** When this event was recorded. */
-      readonly created_at: string;
-      /**
-         * Billing data date evaluated by this event.
-         * @nullable
-         */
-      readonly evaluation_date: string | null;
-      /** Configuration revision used for this evaluation. */
-      readonly configuration_revision: number;
-      /**
-         * Start of the evaluated billing period.
-         * @nullable
-         */
-      readonly period_start: string | null;
-      /**
-         * End of the evaluated billing period.
-         * @nullable
-         */
-      readonly period_end: string | null;
-      /** Billing metric evaluated by this event.
-       *
-       * * `spend` - Spend
-       * * `projected_spend` - Projected spend */
-      readonly metric: BillingAlertConfigurationMetricEnum;
-      /**
-         * Metric value for the evaluated billing date.
-         * @nullable
-         * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
-         */
-      readonly current_value: string | null;
-      /**
-         * Average metric value across the baseline window.
-         * @nullable
-         * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
-         */
-      readonly baseline_value: string | null;
-      /**
-         * Current value minus the baseline value.
-         * @nullable
-         * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
-         */
-      readonly absolute_delta: string | null;
-      /**
-         * Percentage change against the baseline value.
-         * @nullable
-         * @pattern ^-?\d{0,22}(?:\.\d{0,6})?$
-         */
-      readonly relative_delta_percentage: string | null;
-      /** Whether the evaluated value breached the configured threshold. */
-      readonly threshold_breached: boolean;
-      /** Alert state before this event was applied.
-       *
-       * * `not_firing` - Not firing
-       * * `firing` - Firing
-       * * `errored` - Errored
-       * * `snoozed` - Snoozed
-       * * `broken` - Broken */
-      readonly state_before: BillingAlertConfigurationStateEnum | null;
-      /** Alert state after this event was applied.
-       *
-       * * `not_firing` - Not firing
-       * * `firing` - Firing
-       * * `errored` - Errored
-       * * `snoozed` - Snoozed
-       * * `broken` - Broken */
-      readonly state_after: BillingAlertConfigurationStateEnum | null;
-      /**
-         * When notifications for this event were delivered.
-         * @nullable
-         */
-      readonly notification_sent_at: string | null;
-      /** Notification targets recorded for this event. */
-      readonly targets_notified: unknown;
-      /**
-         * Milliseconds spent fetching billing data for this evaluation.
-         * @nullable
-         */
-      readonly query_duration_ms: number | null;
-      /**
-         * Exception class name recorded when the evaluation failed.
-         * @nullable
-         */
-      readonly error_code: string | null;
-      /**
-         * Failure description recorded when the evaluation failed.
-         * @nullable
-         */
-      readonly error_message: string | null;
-      /** Human-readable explanation of the evaluation outcome. */
-      readonly reason: string;
-    }
-
-    export interface BillingAlertCheckNowResponse {
-      /** Evaluation event recorded by the manual check, or null for a paused preview. */
-      event?: BillingAlertEvent | null;
-      /** Number of destination HogFunctions queued. */
-      dispatched_destinations: number;
-      /** True when the alert is paused: it was evaluated but no notifications were sent. */
-      preview: boolean;
-      /** Whether the evaluated billing-period total breached the configured threshold. */
-      threshold_breached: boolean;
-      /**
-         * Evaluated billing-period total, or null when billing data was not available.
-         * @nullable
-         */
-      current_value?: string | null;
-    }
-
     /**
-     * * `USD` - USD
+     * * `slack` - Slack
+     * * `webhook` - Webhook
+     * * `teams` - Microsoft Teams
      */
-    export type CurrencyEnum = typeof CurrencyEnum[keyof typeof CurrencyEnum];
+    export type BillingAlertDestinationTypeEnum = typeof BillingAlertDestinationTypeEnum[keyof typeof BillingAlertDestinationTypeEnum];
 
 
-    export const CurrencyEnum = {
-      Usd: 'USD',
-    } as const;
-
-    /**
-     * * `relative_increase` - Relative increase
-     * * `absolute_value` - Absolute value
-     * * `absolute_increase` - Absolute increase
-     */
-    export type BillingAlertConfigurationThresholdTypeEnum = typeof BillingAlertConfigurationThresholdTypeEnum[keyof typeof BillingAlertConfigurationThresholdTypeEnum];
-
-
-    export const BillingAlertConfigurationThresholdTypeEnum = {
-      RelativeIncrease: 'relative_increase',
-      AbsoluteValue: 'absolute_value',
-      AbsoluteIncrease: 'absolute_increase',
-    } as const;
-
-    /**
-     * * `slack` - slack
-     * * `webhook` - webhook
-     * * `teams` - teams
-     */
-    export type NotificationDestinationTypeEnum = typeof NotificationDestinationTypeEnum[keyof typeof NotificationDestinationTypeEnum];
-
-
-    export const NotificationDestinationTypeEnum = {
+    export const BillingAlertDestinationTypeEnum = {
       Slack: 'slack',
       Webhook: 'webhook',
       Teams: 'teams',
     } as const;
 
-    export interface BillingAlertDestinationSummary {
-      type: NotificationDestinationTypeEnum;
-      hog_function_ids: string[];
-    }
-
     export interface BillingAlertDestinationCreateData {
       /** Destination type.
        *
-       * * `slack` - slack
-       * * `webhook` - webhook
-       * * `teams` - teams */
-      type: NotificationDestinationTypeEnum;
-      /** Slack integration ID in the alert execution project. */
+       * * `slack` - Slack
+       * * `webhook` - Webhook
+       * * `teams` - Microsoft Teams */
+      type: BillingAlertDestinationTypeEnum;
+      /** Slack integration ID in the alert's home project. */
       slack_workspace_id?: number;
       /** Slack channel ID for alert delivery. */
       slack_channel_id?: string;
@@ -23694,77 +23520,39 @@ export namespace Schemas {
 
     export interface BillingAlertDestinationChanges {
       /**
-         * @items.minItems 1
-         * @items.maxItems 100
+         * IDs of destinations to remove. An ID of another alert is ignored.
+         * @maxItems 100
          */
-      delete?: string[][];
+      delete?: string[];
+      /** Destinations to add, at most 5 per alert. */
       create?: BillingAlertDestinationCreateData[];
     }
 
+    /**
+     * A billing alert, read from and written to its platform row.
+     */
     export interface BillingAlertConfiguration {
       /** Unique identifier for this billing alert. */
       readonly id: string;
-      /** Organization this billing alert belongs to. */
-      readonly organization_id: string;
-      /**
-         * Team used as the execution context for internal notification destinations.
-         * @nullable
-         */
-      readonly execution_team_id: number | null;
-      /**
-         * User ID that created this alert.
-         * @nullable
-         */
-      readonly created_by_id: number | null;
-      /**
-         * User ID that last updated this alert.
-         * @nullable
-         */
-      readonly updated_by_id: number | null;
+      /** Project that runs this alert's checks. Its Slack integrations are the ones a Slack destination can use. */
+      readonly home_team_id: number;
       /**
          * Display name for this billing alert.
          * @maxLength 160
          */
       name: string;
-      /** Optional internal description. */
-      description?: string;
-      /** Whether scheduled checks should evaluate this alert. */
+      /** Whether the hourly check evaluates this alert. */
       enabled?: boolean;
-      /** Billing-period total to evaluate: current spend so far, or projected period-end spend.
+      /** Billing-period total to evaluate: spend is the current period's total so far, projected_spend is the projected period-end total with billing limits applied. Both are after discount.
        *
        * * `spend` - Spend
        * * `projected_spend` - Projected spend */
-      metric?: BillingAlertConfigurationMetricEnum;
-      /** Server-controlled currency for spend values.
-       *
-       * * `USD` - USD */
-      readonly currency: CurrencyEnum;
-      /** Revision incremented whenever evaluation behavior changes. */
-      readonly configuration_revision: number;
-      /** Threshold rule type. The first version supports absolute value only.
-       *
-       * * `relative_increase` - Relative increase
-       * * `absolute_value` - Absolute value
-       * * `absolute_increase` - Absolute increase */
-      threshold_type?: BillingAlertConfigurationThresholdTypeEnum;
+      metric: BillingAlertConfigurationMetricEnum;
       /**
-         * Reserved for future increase-over-baseline rules. Not used by absolute value alerts.
-         * @nullable
-         * @pattern ^-?\d{0,6}(?:\.\d{0,2})?$
-         */
-      threshold_percentage?: string | null;
-      /**
-         * Absolute value or absolute increase that triggers absolute threshold alerts.
-         * @nullable
+         * Amount in USD. The alert fires when the billing-period total reaches it.
          * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
          */
-      threshold_value?: string | null;
-      /**
-         * Reserved for future increase-over-baseline rules. Not used by absolute value alerts.
-         * @minimum 1
-         * @maximum 90
-         */
-      baseline_window_days?: number;
+      threshold_value: string;
       /** Current lifecycle state of this alert.
        *
        * * `not_firing` - Not firing
@@ -23774,51 +23562,132 @@ export namespace Schemas {
        * * `broken` - Broken */
       readonly state: BillingAlertConfigurationStateEnum;
       /**
-         * ISO 8601 timestamp until which evaluation and notifications are snoozed, or null to resume.
+         * When the mute ends, or null when the alert is not muted. Set it with the mute endpoint.
          * @nullable
          */
-      snoozed_until?: string | null;
+      readonly snoozed_until: string | null;
       /**
-         * When the next scheduled evaluation is due.
+         * When the next hourly check is due.
          * @nullable
          */
       readonly next_check_at: string | null;
       /**
-         * When this alert was last evaluated.
-         * @nullable
-         */
-      readonly last_checked_at: string | null;
-      /**
-         * When notifications were last delivered for this alert.
+         * When a notification was last sent for this alert.
          * @nullable
          */
       readonly last_notified_at: string | null;
-      /** Number of consecutive failed evaluations. */
+      /** Number of checks in a row that failed to read billing data. */
       readonly consecutive_failures: number;
-      /** Notification destination groups configured for this alert, including their shared HogFunctions. */
-      readonly destinations: readonly BillingAlertDestinationSummary[];
-      /** Destination groups to create or delete in the same transaction as this configuration write. */
+      /** Types of this alert's notification destinations. List them in full with the destinations endpoint. */
+      readonly destination_types: readonly BillingAlertDestinationTypeEnum[];
+      /** Destinations to add or remove in the same transaction as this write. */
       destination_changes?: BillingAlertDestinationChanges;
-      /** When this alert was created. */
-      readonly created_at: string;
       /**
-         * When this alert was last updated.
+         * User ID that created this alert.
          * @nullable
          */
-      readonly updated_at: string | null;
+      readonly created_by_id: number | null;
+      /** When this alert was created. */
+      readonly created_at: string;
+      /** When this alert was last updated. */
+      readonly updated_at: string;
     }
 
-    export interface BillingAlertDeleteDestination {
+    export interface BillingAlertDestination {
+      /** ID of the destination. Send it in destination_changes.delete to remove it. */
+      id: string;
+      /** Destination type.
+       *
+       * * `slack` - Slack
+       * * `webhook` - Webhook
+       * * `teams` - Microsoft Teams */
+      type: BillingAlertDestinationTypeEnum;
       /**
-         * HogFunction IDs to delete as one atomic destination group.
-         * @minItems 1
-         * @maxItems 100
+         * Slack channel name, when type is slack and a name was saved.
+         * @nullable
          */
-      hog_function_ids: string[];
+      slack_channel_name: string | null;
+      /**
+         * Slack channel ID, when type is slack.
+         * @nullable
+         */
+      slack_channel_id: string | null;
+      /**
+         * Webhook endpoint reduced to scheme and host, when type is webhook or teams. The rest can carry a secret.
+         * @nullable
+         */
+      webhook_url: string | null;
     }
 
-    export interface BillingAlertDestinationResponse {
-      hog_function_ids: string[];
+    /**
+     * * `check` - Check
+     * * `enable` - Enable
+     * * `disable` - Disable
+     * * `snooze` - Snooze
+     * * `unsnooze` - Unsnooze
+     * * `reset` - Reset
+     * * `config_change` - Config change
+     */
+    export type BillingAlertEventKindEnum = typeof BillingAlertEventKindEnum[keyof typeof BillingAlertEventKindEnum];
+
+
+    export const BillingAlertEventKindEnum = {
+      Check: 'check',
+      Enable: 'enable',
+      Disable: 'disable',
+      Snooze: 'snooze',
+      Unsnooze: 'unsnooze',
+      Reset: 'reset',
+      ConfigChange: 'config_change',
+    } as const;
+
+    export interface BillingAlertEvent {
+      /** When it happened. */
+      occurred_at: string;
+      /** check for a check that moved the alert's state or failed, else the change a person made.
+       *
+       * * `check` - Check
+       * * `enable` - Enable
+       * * `disable` - Disable
+       * * `snooze` - Snooze
+       * * `unsnooze` - Unsnooze
+       * * `reset` - Reset
+       * * `config_change` - Config change */
+      kind: BillingAlertEventKindEnum;
+      /** The alert's state before it.
+       *
+       * * `not_firing` - Not firing
+       * * `firing` - Firing
+       * * `errored` - Errored
+       * * `snoozed` - Snoozed
+       * * `broken` - Broken */
+      previous_state: BillingAlertConfigurationStateEnum;
+      /** The alert's state after it.
+       *
+       * * `not_firing` - Not firing
+       * * `firing` - Firing
+       * * `errored` - Errored
+       * * `snoozed` - Snoozed
+       * * `broken` - Broken */
+      state: BillingAlertConfigurationStateEnum;
+      /**
+         * The billing-period total in USD the check read. Null for a change or a failed check.
+         * @nullable
+         */
+      value: number | null;
+      /**
+         * Why the check failed. Null when it did not.
+         * @nullable
+         */
+      error_message: string | null;
+    }
+
+    export interface BillingAlertMute {
+      /**
+         * When the mute ends: in the future and at most 30 days away. Null clears the mute. The alert keeps being checked while muted, but sends nothing.
+         * @nullable
+         */
+      until: string | null;
     }
 
     export interface BillingAuthorizationResponse {
@@ -85915,15 +85784,6 @@ export namespace Schemas {
       results: BillingAlertConfiguration[];
     }
 
-    export interface PaginatedBillingAlertEventList {
-      count: number;
-      /** @nullable */
-      next?: string | null;
-      /** @nullable */
-      previous?: string | null;
-      results: BillingAlertEvent[];
-    }
-
     export interface PaginatedBillingSpendTimeSeriesList {
       count: number;
       /** @nullable */
@@ -96000,70 +95860,31 @@ export namespace Schemas {
       readonly import_config?: unknown;
     }
 
+    /**
+     * A billing alert, read from and written to its platform row.
+     */
     export interface PatchedBillingAlertConfiguration {
       /** Unique identifier for this billing alert. */
       readonly id?: string;
-      /** Organization this billing alert belongs to. */
-      readonly organization_id?: string;
-      /**
-         * Team used as the execution context for internal notification destinations.
-         * @nullable
-         */
-      readonly execution_team_id?: number | null;
-      /**
-         * User ID that created this alert.
-         * @nullable
-         */
-      readonly created_by_id?: number | null;
-      /**
-         * User ID that last updated this alert.
-         * @nullable
-         */
-      readonly updated_by_id?: number | null;
+      /** Project that runs this alert's checks. Its Slack integrations are the ones a Slack destination can use. */
+      readonly home_team_id?: number;
       /**
          * Display name for this billing alert.
          * @maxLength 160
          */
       name?: string;
-      /** Optional internal description. */
-      description?: string;
-      /** Whether scheduled checks should evaluate this alert. */
+      /** Whether the hourly check evaluates this alert. */
       enabled?: boolean;
-      /** Billing-period total to evaluate: current spend so far, or projected period-end spend.
+      /** Billing-period total to evaluate: spend is the current period's total so far, projected_spend is the projected period-end total with billing limits applied. Both are after discount.
        *
        * * `spend` - Spend
        * * `projected_spend` - Projected spend */
       metric?: BillingAlertConfigurationMetricEnum;
-      /** Server-controlled currency for spend values.
-       *
-       * * `USD` - USD */
-      readonly currency?: CurrencyEnum;
-      /** Revision incremented whenever evaluation behavior changes. */
-      readonly configuration_revision?: number;
-      /** Threshold rule type. The first version supports absolute value only.
-       *
-       * * `relative_increase` - Relative increase
-       * * `absolute_value` - Absolute value
-       * * `absolute_increase` - Absolute increase */
-      threshold_type?: BillingAlertConfigurationThresholdTypeEnum;
       /**
-         * Reserved for future increase-over-baseline rules. Not used by absolute value alerts.
-         * @nullable
-         * @pattern ^-?\d{0,6}(?:\.\d{0,2})?$
-         */
-      threshold_percentage?: string | null;
-      /**
-         * Absolute value or absolute increase that triggers absolute threshold alerts.
-         * @nullable
+         * Amount in USD. The alert fires when the billing-period total reaches it.
          * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
          */
-      threshold_value?: string | null;
-      /**
-         * Reserved for future increase-over-baseline rules. Not used by absolute value alerts.
-         * @minimum 1
-         * @maximum 90
-         */
-      baseline_window_days?: number;
+      threshold_value?: string;
       /** Current lifecycle state of this alert.
        *
        * * `not_firing` - Not firing
@@ -96073,38 +95894,35 @@ export namespace Schemas {
        * * `broken` - Broken */
       readonly state?: BillingAlertConfigurationStateEnum;
       /**
-         * ISO 8601 timestamp until which evaluation and notifications are snoozed, or null to resume.
+         * When the mute ends, or null when the alert is not muted. Set it with the mute endpoint.
          * @nullable
          */
-      snoozed_until?: string | null;
+      readonly snoozed_until?: string | null;
       /**
-         * When the next scheduled evaluation is due.
+         * When the next hourly check is due.
          * @nullable
          */
       readonly next_check_at?: string | null;
       /**
-         * When this alert was last evaluated.
-         * @nullable
-         */
-      readonly last_checked_at?: string | null;
-      /**
-         * When notifications were last delivered for this alert.
+         * When a notification was last sent for this alert.
          * @nullable
          */
       readonly last_notified_at?: string | null;
-      /** Number of consecutive failed evaluations. */
+      /** Number of checks in a row that failed to read billing data. */
       readonly consecutive_failures?: number;
-      /** Notification destination groups configured for this alert, including their shared HogFunctions. */
-      readonly destinations?: readonly BillingAlertDestinationSummary[];
-      /** Destination groups to create or delete in the same transaction as this configuration write. */
+      /** Types of this alert's notification destinations. List them in full with the destinations endpoint. */
+      readonly destination_types?: readonly BillingAlertDestinationTypeEnum[];
+      /** Destinations to add or remove in the same transaction as this write. */
       destination_changes?: BillingAlertDestinationChanges;
-      /** When this alert was created. */
-      readonly created_at?: string;
       /**
-         * When this alert was last updated.
+         * User ID that created this alert.
          * @nullable
          */
-      readonly updated_at?: string | null;
+      readonly created_by_id?: number | null;
+      /** When this alert was created. */
+      readonly created_at?: string;
+      /** When this alert was last updated. */
+      readonly updated_at?: string;
     }
 
     /**
@@ -144803,17 +144621,7 @@ export namespace Schemas {
     export type BillingAlertsListParams = {
     /**
      * Number of results to return per page.
-     */
-    limit?: number;
-    /**
-     * The initial index from which to return the results.
-     */
-    offset?: number;
-    };
-
-    export type BillingAlertsEventsListParams = {
-    /**
-     * Number of results to return per page.
+     * @maximum 100
      */
     limit?: number;
     /**

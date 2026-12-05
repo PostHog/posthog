@@ -9,3 +9,6 @@ class BillingAlertsConfig(AppConfig):
 
     def ready(self) -> None:
         from products.billing_alerts.backend import team_lifecycle  # noqa: F401, PLC0415
+        from products.billing_alerts.backend.registration import register  # noqa: PLC0415
+
+        register()

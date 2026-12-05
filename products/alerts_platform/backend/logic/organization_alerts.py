@@ -5,7 +5,7 @@ checks that its user may read the organization's alerts. This module only keeps 
 from reaching another's rows, and holds the settings the source does not expose at fixed values.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Final
@@ -140,6 +140,18 @@ def delete_configuration(*, organization_id: UUID, source_kind: SourceKind, conf
         return False
     return platform_writes.delete_configuration(
         team_id=team_id, source_kinds=[source_kind.value], configuration_id=configuration_id
+    )
+
+
+def home_team_ids(
+    *, organization_id: UUID, source_kind: SourceKind, configuration_ids: Collection[UUID]
+) -> dict[UUID, int]:
+    _require_organization_kind(source_kind)
+    return dict(
+        # nosemgrep: idor-lookup-without-team (scoped by organization: the caller names one, and its alerts span its teams)
+        PlatformAlertConfiguration.objects.unscoped()
+        .filter(id__in=configuration_ids, source_kind=source_kind.value, team__organization_id=organization_id)
+        .values_list("id", "team_id")
     )
 
 

@@ -13,10 +13,9 @@ import type {
     BillingActivationResponseApi,
     BillingAlertCheckNowResponseApi,
     BillingAlertConfigurationApi,
-    BillingAlertDeleteDestinationApi,
-    BillingAlertDestinationCreateDataApi,
-    BillingAlertDestinationResponseApi,
-    BillingAlertsEventsListParams,
+    BillingAlertDestinationApi,
+    BillingAlertEventApi,
+    BillingAlertMuteApi,
     BillingAlertsListParams,
     BillingAuthorizationResponseApi,
     BillingAuthorizationStatusRequestApi,
@@ -69,7 +68,6 @@ import type {
     BillingUsageTimeseriesRetrieveParams,
     ClaimCouponApi,
     PaginatedBillingAlertConfigurationListApi,
-    PaginatedBillingAlertEventListApi,
     PaginatedBillingSpendTimeSeriesListApi,
     PaginatedBillingTimeSeriesPointListApi,
     PatchedBillingAlertConfigurationApi,
@@ -664,6 +662,9 @@ export const getBillingAlertsListUrl = (organizationId: string, params?: Billing
         : `/api/organizations/${organizationId}/billing/alerts/`
 }
 
+/**
+ * List the organization's billing alerts, newest first.
+ */
 export const billingAlertsList = async (
     organizationId: string,
     params?: BillingAlertsListParams,
@@ -679,6 +680,9 @@ export const getBillingAlertsCreateUrl = (organizationId: string) => {
     return `/api/organizations/${organizationId}/billing/alerts/`
 }
 
+/**
+ * Create a billing alert. It is checked every hour against the organization's billing-period total. Billing data can lag, because usage reports settle once a day.
+ */
 export const billingAlertsCreate = async (
     organizationId: string,
     billingAlertConfigurationApi: NonReadonly<BillingAlertConfigurationApi>,
@@ -696,6 +700,9 @@ export const getBillingAlertsRetrieveUrl = (organizationId: string, id: string) 
     return `/api/organizations/${organizationId}/billing/alerts/${id}/`
 }
 
+/**
+ * Get one billing alert.
+ */
 export const billingAlertsRetrieve = async (
     organizationId: string,
     id: string,
@@ -707,28 +714,13 @@ export const billingAlertsRetrieve = async (
     })
 }
 
-export const getBillingAlertsUpdateUrl = (organizationId: string, id: string) => {
-    return `/api/organizations/${organizationId}/billing/alerts/${id}/`
-}
-
-export const billingAlertsUpdate = async (
-    organizationId: string,
-    id: string,
-    billingAlertConfigurationApi: NonReadonly<BillingAlertConfigurationApi>,
-    options?: RequestInit
-): Promise<BillingAlertConfigurationApi> => {
-    return apiMutator<BillingAlertConfigurationApi>(getBillingAlertsUpdateUrl(organizationId, id), {
-        ...options,
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(billingAlertConfigurationApi),
-    })
-}
-
 export const getBillingAlertsPartialUpdateUrl = (organizationId: string, id: string) => {
     return `/api/organizations/${organizationId}/billing/alerts/${id}/`
 }
 
+/**
+ * Change the supplied fields of a billing alert, and add or remove destinations in the same transaction.
+ */
 export const billingAlertsPartialUpdate = async (
     organizationId: string,
     id: string,
@@ -747,6 +739,9 @@ export const getBillingAlertsDestroyUrl = (organizationId: string, id: string) =
     return `/api/organizations/${organizationId}/billing/alerts/${id}/`
 }
 
+/**
+ * Delete a billing alert and its destinations.
+ */
 export const billingAlertsDestroy = async (
     organizationId: string,
     id: string,
@@ -763,7 +758,7 @@ export const getBillingAlertsCheckNowCreateUrl = (organizationId: string, id: st
 }
 
 /**
- * Evaluate this billing alert immediately against real billing spend data. An enabled alert can send notifications when the evaluation records a dispatchable event. A paused alert is evaluated as a preview only: it reports the current spend and would-be outcome without sending notifications or recording an evaluation.
+ * Read the organization's billing-period total now and compare it with this alert's threshold. It records nothing and sends no notifications, whether the alert is on or paused.
  */
 export const billingAlertsCheckNowCreate = async (
     organizationId: string,
@@ -776,80 +771,60 @@ export const billingAlertsCheckNowCreate = async (
     })
 }
 
-export const getBillingAlertsDestinationsCreateUrl = (organizationId: string, id: string) => {
+export const getBillingAlertsDestinationsListUrl = (organizationId: string, id: string) => {
     return `/api/organizations/${organizationId}/billing/alerts/${id}/destinations/`
 }
 
 /**
- * Create a notification destination for this alert. One HogFunction is created per alert event kind.
+ * List the notification destinations of a billing alert.
  */
-export const billingAlertsDestinationsCreate = async (
+export const billingAlertsDestinationsList = async (
     organizationId: string,
     id: string,
-    billingAlertDestinationCreateDataApi: BillingAlertDestinationCreateDataApi,
     options?: RequestInit
-): Promise<BillingAlertDestinationResponseApi> => {
-    return apiMutator<BillingAlertDestinationResponseApi>(getBillingAlertsDestinationsCreateUrl(organizationId, id), {
+): Promise<BillingAlertDestinationApi[]> => {
+    return apiMutator<BillingAlertDestinationApi[]>(getBillingAlertsDestinationsListUrl(organizationId, id), {
         ...options,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(billingAlertDestinationCreateDataApi),
+        method: 'GET',
     })
 }
 
-export const getBillingAlertsDestinationsDeleteCreateUrl = (organizationId: string, id: string) => {
-    return `/api/organizations/${organizationId}/billing/alerts/${id}/destinations/delete/`
+export const getBillingAlertsEventsListUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/billing/alerts/${id}/events/`
 }
 
 /**
- * Delete a notification destination by deleting its HogFunction group atomically.
- */
-export const billingAlertsDestinationsDeleteCreate = async (
-    organizationId: string,
-    id: string,
-    billingAlertDeleteDestinationApi: BillingAlertDeleteDestinationApi,
-    options?: RequestInit
-): Promise<void> => {
-    return apiMutator<void>(getBillingAlertsDestinationsDeleteCreateUrl(organizationId, id), {
-        ...options,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(billingAlertDeleteDestinationApi),
-    })
-}
-
-export const getBillingAlertsEventsListUrl = (
-    organizationId: string,
-    id: string,
-    params?: BillingAlertsEventsListParams
-) => {
-    const normalizedParams = new URLSearchParams()
-
-    Object.entries(params || {}).forEach(([key, value]) => {
-        if (value !== undefined) {
-            normalizedParams.append(key, value === null ? 'null' : String(value))
-        }
-    })
-
-    const stringifiedParams = normalizedParams.toString()
-
-    return stringifiedParams.length > 0
-        ? `/api/organizations/${organizationId}/billing/alerts/${id}/events/?${stringifiedParams}`
-        : `/api/organizations/${organizationId}/billing/alerts/${id}/events/`
-}
-
-/**
- * List evaluation and notification events for this billing alert, newest first.
+ * List the last 30 days of checks that moved this billing alert's state or failed, and the changes people made to it, newest first.
  */
 export const billingAlertsEventsList = async (
     organizationId: string,
     id: string,
-    params?: BillingAlertsEventsListParams,
     options?: RequestInit
-): Promise<PaginatedBillingAlertEventListApi> => {
-    return apiMutator<PaginatedBillingAlertEventListApi>(getBillingAlertsEventsListUrl(organizationId, id, params), {
+): Promise<BillingAlertEventApi[]> => {
+    return apiMutator<BillingAlertEventApi[]>(getBillingAlertsEventsListUrl(organizationId, id), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getBillingAlertsMuteCreateUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/billing/alerts/${id}/mute/`
+}
+
+/**
+ * Mute a billing alert until a time, or clear the mute. A firing ends when the mute starts.
+ */
+export const billingAlertsMuteCreate = async (
+    organizationId: string,
+    id: string,
+    billingAlertMuteApi: BillingAlertMuteApi,
+    options?: RequestInit
+): Promise<BillingAlertConfigurationApi> => {
+    return apiMutator<BillingAlertConfigurationApi>(getBillingAlertsMuteCreateUrl(organizationId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(billingAlertMuteApi),
     })
 }
 
