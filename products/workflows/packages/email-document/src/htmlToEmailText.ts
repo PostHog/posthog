@@ -1,3 +1,5 @@
+import { htmlEnvironment } from './htmlEnvironment'
+
 type Piece = { kind: 'text' | 'liquid'; value: string }
 
 interface HtmlTag {
@@ -159,9 +161,7 @@ function decodeEntities(text: string): string {
     if (!text.includes('&')) {
         return text
     }
-    const element = document.createElement('textarea')
-    element.innerHTML = text
-    return element.value
+    return htmlEnvironment().decodeEntities(text)
 }
 
 /** The Liquid tags and the text of a string that holds no markup, such as a link's address. */

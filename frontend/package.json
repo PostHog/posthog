@@ -82,6 +82,7 @@
         "@pierre/diffs": "1.2.11",
         "@posthog/brand": "catalog:",
         "@posthog/docs-onboarding": "workspace:*",
+        "@posthog/email-document": "workspace:*",
         "@posthog/esbuilder": "workspace:*",
         "@posthog/hedgehog-mode": "^0.0.64",
         "@posthog/hogql-parser": "1.3.88",

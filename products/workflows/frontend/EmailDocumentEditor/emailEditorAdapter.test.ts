@@ -1,10 +1,12 @@
 import { Editor } from '@tiptap/core'
 
+import { emailDocumentFromValue } from '@posthog/email-document/emailDocument'
+import { designForDocument } from '@posthog/email-document/renderEmailDocument'
+import * as renderEmailHtmlModule from '@posthog/email-document/renderEmailHtml'
+
 import { EmailBlockKeymap } from './emailCanvasPlugins'
-import { emailDocumentFromValue } from './emailDocument'
-import { createEmailEditorAdapter, designForDocument } from './emailEditorAdapter'
+import { createEmailEditorAdapter } from './emailEditorAdapter'
 import { buildEmailExtensions } from './emailExtensions'
-import * as renderEmailHtmlModule from './renderEmailHtml'
 import { unlayerToEmailDocument } from './unlayerToEmailDocument'
 
 jest.mock('./components/EmailHtmlBlockView', () => ({ EmailHtmlBlockView: () => null }))

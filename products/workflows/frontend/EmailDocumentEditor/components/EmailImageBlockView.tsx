@@ -3,10 +3,10 @@ import { NodeViewProps, NodeViewWrapper } from '@tiptap/react'
 import clsx from 'clsx'
 import { useRef, useState } from 'react'
 
+import { EmailBlockStyle } from '@posthog/email-document/emailDocument'
 import { IconImage } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
-import { EmailBlockStyle } from '../emailDocument'
 import { AUTOMATIC_CHANGE_META } from '../emailEditorAdapter'
 import { useEmailEditorContext } from '../emailEditorContext'
 

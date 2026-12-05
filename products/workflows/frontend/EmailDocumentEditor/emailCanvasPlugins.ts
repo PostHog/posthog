@@ -2,8 +2,9 @@ import { Extension } from '@tiptap/core'
 import { NodeSelection, Plugin, PluginKey, Selection, TextSelection } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 
+import { safeEmailVisibility } from '@posthog/email-document/renderEmailHtml'
+
 import { blockAtPos, moveBlock } from './emailCommands'
-import { safeEmailVisibility } from './renderEmailHtml'
 
 const LIQUID_TAG = /\{%[\s\S]*?%\}/g
 
