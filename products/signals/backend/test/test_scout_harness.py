@@ -2384,6 +2384,12 @@ class TestTrialDispatch(SimpleTestCase):
         assert result.error is not None
 
 
+def _bump_structured_output_count(team_id: int, count: int) -> None:
+    run = SignalScoutRun.objects.unscoped().get(team_id=team_id)
+    run.metadata = {**(run.metadata or {}), "structured_output_count": count}
+    run.save(update_fields=["metadata"])
+
+
 def _fake_start_invoking_hook(session: MagicMock, result: object):
     async def _start(*args, before_task_dispatch=None, **kwargs):
         if before_task_dispatch is not None:
@@ -3733,14 +3739,37 @@ async def test_failed_run_returns_failed_outcome_and_skips_bridge_insert(ateam, 
 
 @pytest.mark.asyncio
 @pytest.mark.django_db
-async def test_successful_run_captures_run_finished_event(ateam, aerrors_skill):
+@pytest.mark.parametrize(
+    "structured_output_schema,records_recorded,expected_structured_output",
+    [
+        (None, None, {}),
+        ({"type": "object"}, None, {"structured_output_count": 0, "has_structured_output": False}),
+        ({"type": "object"}, 3, {"structured_output_count": 3, "has_structured_output": True}),
+    ],
+)
+async def test_successful_run_captures_run_finished_event(
+    ateam, aerrors_skill, structured_output_schema, records_recorded, expected_structured_output
+):
     TaskRun = apps.get_model("tasks", "TaskRun")
     session, result = await database_sync_to_async(_make_fake_session, thread_sensitive=False)(ateam)
+    if structured_output_schema is not None:
+        await database_sync_to_async(SignalScoutConfig.objects.unscoped().create, thread_sensitive=False)(
+            team_id=ateam.id, skill_name="signals-scout-errors", structured_output_schema=structured_output_schema
+        )
+    start_with_hook = _fake_start_invoking_hook(session, result)
+
+    async def start_and_record(*args, **kwargs):
+        started = await start_with_hook(*args, **kwargs)
+        if records_recorded is not None:
+            await database_sync_to_async(_bump_structured_output_count, thread_sensitive=False)(
+                ateam.id, records_recorded
+            )
+        return started
 
     with (
         patch(
             "products.signals.backend.scout_harness.runner.MultiTurnSession.start",
-            new=_fake_start_invoking_hook(session, result),
+            new=start_and_record,
         ),
         patch(
             "products.signals.backend.scout_harness.runner.get_or_create_signals_sandbox_env",
@@ -3775,6 +3804,10 @@ async def test_successful_run_captures_run_finished_event(ateam, aerrors_skill):
     # The prompt-shape fork reaches the lifecycle event too (this team has no knowledge base),
     # so an event-based A/B readout can segment on it without joining back to the run row.
     assert props["business_knowledge_maintained"] is False
+    # A judge run that kept its text close-out but recorded nothing must not read as a healthy run.
+    assert {key: props[key] for key in ("structured_output_count", "has_structured_output") if key in props} == (
+        expected_structured_output
+    )
     # The reviewer-selection trial arm reaches both events and the run row, so the trial can be read per run.
     assert all(c.kwargs["properties"]["strict_reviewer_selection"] is True for c in capture.call_args_list)
     run_id = run_result.run_id
