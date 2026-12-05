@@ -1,4 +1,5 @@
 import { waitFor } from '@testing-library/react'
+import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
 import { FEATURE_FLAGS } from 'lib/constants'
@@ -9,10 +10,14 @@ import { initKeaTests } from '~/test/init'
 
 import type { MessagingMessageApi } from 'products/workflows/frontend/generated/api.schemas'
 
+import { messagingOverviewLogic } from './messagingOverviewLogic'
 import { messagingPeekLogic } from './messagingPeekLogic'
 
 const FLOW_1 = '01a24731-0000-4000-8000-000000000001'
 const FLOW_2 = '01a24731-0000-4000-8000-000000000002'
+const FLOW_HIGHLIGHT = '01a24731-0000-4000-8000-000000000009'
+const FLOW_MISSING = '01a24731-0000-4000-8000-000000000404'
+const FLOW_QUIET = '01a24731-0000-4000-8000-000000000005'
 const OPENED_AT = '2026-12-02T09:00:00.000Z'
 const LOGS_OPENED_AT = '2026-12-02T09:05:00.000Z'
 const IN_FLIGHT = { count: 3, by_action: { email: 2, delay: 1 }, position_unknown: 0 }
@@ -122,6 +127,26 @@ describe('messagingPeekLogic', () => {
                     results: [],
                     has_more: false,
                 })),
+                '/api/projects/:team_id/hog_flows/messaging_overview/': ({ request }: { request: Request }) => {
+                    const workflowId = new URL(request.url).searchParams.get('workflow_ids')
+                    return [
+                        200,
+                        {
+                            messages:
+                                workflowId === FLOW_HIGHLIGHT
+                                    ? [{ ...MESSAGE, workflow_id: FLOW_HIGHLIGHT }]
+                                    : workflowId === FLOW_QUIET
+                                      ? [
+                                            {
+                                                ...MESSAGE,
+                                                workflow_id: FLOW_QUIET,
+                                                counts: { ...MESSAGE.counts, email_sent: 0 },
+                                            },
+                                        ]
+                                      : [],
+                        },
+                    ]
+                },
                 '/api/projects/:team_id/hog_flows/:id/': () => [200, WORKFLOW],
                 '/api/projects/:team_id/hog_flows/:id/in_flight/': () => {
                     inFlightRequests += 1
@@ -264,6 +289,127 @@ describe('messagingPeekLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         expect([onOpen, inFlightRequests, logic.values.inFlight]).toEqual([0, 1, IN_FLIGHT])
+    })
+
+    it.each<[string, string, MessagingMessageApi['kind'], number, string | null, string]>([
+        [
+            'opens the peek for a highlight that is not on the current page',
+            FLOW_HIGHLIGHT,
+            'workflow',
+            200,
+            FLOW_HIGHLIGHT,
+            '/messaging',
+        ],
+        [
+            'opens the peek for a highlight with no sends in the range, which still lists the message',
+            FLOW_QUIET,
+            'workflow',
+            200,
+            FLOW_QUIET,
+            '/messaging',
+        ],
+        [
+            'opens the editor when the workflow behind the highlight is gone',
+            FLOW_MISSING,
+            'workflow',
+            200,
+            null,
+            `/workflows/${FLOW_MISSING}`,
+        ],
+        [
+            'opens the transactional list when the transactional workflow behind the highlight is gone',
+            FLOW_MISSING,
+            'transactional',
+            200,
+            null,
+            '/transactional',
+        ],
+        ['stays on the overview when the lookup fails', FLOW_HIGHLIGHT, 'workflow', 500, null, '/messaging'],
+    ])('%s', async (_, workflowId, kind, status, peekedId, path) => {
+        if (status !== 200) {
+            useMocks({ get: { '/api/projects/:team_id/hog_flows/messaging_overview/': () => [status, {}] } })
+        }
+        router.actions.push('/messaging')
+        logic.actions.openPeekForHighlight({ workflow_id: workflowId, name: 'Hidden', kind, value: 3 }, '30d')
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.message?.workflow_id ?? null).toEqual(peekedId)
+        expect(router.values.location.pathname.includes(path)).toBe(true)
+    })
+
+    it('keeps the message the sender opened while a highlight lookup was still running', async () => {
+        const { held, release } = heldResponse()
+        useMocks({
+            get: {
+                '/api/projects/:team_id/hog_flows/messaging_overview/': async () => {
+                    await held
+                    return [200, { messages: [{ ...MESSAGE, workflow_id: FLOW_HIGHLIGHT }] }]
+                },
+            },
+        })
+
+        logic.actions.openPeekForHighlight(
+            { workflow_id: FLOW_HIGHLIGHT, name: 'Hidden', kind: 'workflow', value: 3 },
+            '30d'
+        )
+        logic.actions.openPeek(MESSAGE)
+        release()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.message?.workflow_id).toEqual(FLOW_1)
+    })
+
+    it('drops a highlight lookup when the sender changes the range before it returns', async () => {
+        const { held, release } = heldResponse()
+        useMocks({
+            get: {
+                '/api/projects/:team_id/hog_flows/messaging_overview/': async () => {
+                    await held
+                    return [200, { messages: [{ ...MESSAGE, workflow_id: FLOW_HIGHLIGHT }] }]
+                },
+            },
+        })
+        const overview = messagingOverviewLogic()
+        overview.mount()
+
+        logic.actions.openPeekForHighlight(
+            { workflow_id: FLOW_HIGHLIGHT, name: 'Hidden', kind: 'workflow', value: 3 },
+            '7d'
+        )
+        overview.actions.setDateRange('30d')
+        release()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect([logic.values.message, logic.values.openingHighlightId]).toEqual([null, null])
+        overview.unmount()
+    })
+
+    it('looks a highlight up once when the sender clicks Open again while it loads', async () => {
+        const { held, release } = heldResponse()
+        let lookups = 0
+        useMocks({
+            get: {
+                '/api/projects/:team_id/hog_flows/messaging_overview/': async () => {
+                    lookups += 1
+                    await held
+                    return [200, { messages: [{ ...MESSAGE, workflow_id: FLOW_HIGHLIGHT }] }]
+                },
+            },
+        })
+        const highlight = { workflow_id: FLOW_HIGHLIGHT, name: 'Hidden', kind: 'workflow' as const, value: 3 }
+
+        logic.actions.openPeekForHighlight(highlight, '30d')
+        logic.actions.openPeekForHighlight(highlight, '30d')
+        const pending = logic.values.openingHighlightId
+        release()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect([pending, lookups, logic.values.openingHighlightId, logic.values.message?.workflow_id]).toEqual([
+            FLOW_HIGHLIGHT,
+            1,
+            null,
+            FLOW_HIGHLIGHT,
+        ])
     })
 
     it('keeps loading a newly opened message when the earlier message fails to load its workflow', async () => {

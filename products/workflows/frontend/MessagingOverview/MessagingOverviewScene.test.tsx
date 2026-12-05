@@ -264,6 +264,7 @@ describe('MessagingOverviewScene', () => {
     let sendingStateWithheld: boolean
     let failuresLeft: number
     let integrationsFail: boolean
+    let needsAttention: number
 
     function open(url: string, flags: string[] = [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]): void {
         featureFlagLogic.actions.setFeatureFlags(flags, Object.fromEntries(flags.map((flag) => [flag, true])))
@@ -314,6 +315,7 @@ describe('MessagingOverviewScene', () => {
         sendingStateWithheld = false
         failuresLeft = 0
         integrationsFail = false
+        needsAttention = 0
         const held = new Promise<void>((resolve) => {
             releaseHeld = resolve
         })
@@ -341,6 +343,12 @@ describe('MessagingOverviewScene', () => {
                     if (sendingStateWithheld) {
                         overview.health.email_sending_paused = null
                     }
+                    const flagged = new Set(options.slice(0, needsAttention).map((option) => option.workflow_id))
+                    overview.messages = overview.messages.map((message) => ({
+                        ...message,
+                        needs_attention: flagged.has(message.workflow_id),
+                    }))
+                    overview.tab_counts.needs_attention = flagged.size
                     return [200, overview]
                 },
                 '/api/projects/:team_id/integrations/': () =>
@@ -597,6 +605,21 @@ describe('MessagingOverviewScene', () => {
         fireEvent.click(element('messaging-overview-back-to-health'))
         expect(element('messaging-overview-health-card')).toHaveTextContent('Messaging health')
         expect(document.querySelector('[data-attr="messaging-overview-channels"]')).toBeNull()
+    })
+
+    it.each([
+        [0, 'All clear', 'No message needs attention'],
+        [2, '2', 'See the Needs attention tab'],
+    ])('the watch-out card, with %s messages that need attention, reads %s', async (count, value, guidance) => {
+        needsAttention = count
+        open('/messaging')
+        await sentTotal('42')
+
+        const card = element('messaging-overview-spotlight-card-watch-out')
+        expect([card.querySelector('.text-xl')?.textContent, card.textContent?.includes(guidance)]).toEqual([
+            value,
+            true,
+        ])
     })
 
     it('says the channels could not load instead of showing none', async () => {
