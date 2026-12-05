@@ -123,13 +123,19 @@ class LiveResult:
     error: str | None = None
 
 
-def _status(body: dict[str, Any]) -> tuple[int | None, str, dict[str, Any]]:
+@frozen
+class _CallStatus:
+    code: int | None
+    message: str
+    task: dict[str, Any]
+
+
+def _status(body: dict[str, Any]) -> _CallStatus:
     """The status that decides the call: the envelope's when it failed as a whole, else the task's."""
     tasks = body.get("tasks")
     task = tasks[0] if isinstance(tasks, list) and tasks and isinstance(tasks[0], dict) else {}
-    if body.get("status_code") != STATUS_OK:
-        return body.get("status_code"), str(body.get("status_message") or ""), task
-    return task.get("status_code"), str(task.get("status_message") or ""), task
+    source = body if body.get("status_code") != STATUS_OK else task
+    return _CallStatus(code=source.get("status_code"), message=str(source.get("status_message") or ""), task=task)
 
 
 def _cost(body: dict[str, Any], task: dict[str, Any]) -> float | None:
@@ -190,15 +196,17 @@ def post_live(path: str, task: dict[str, DataForSEOJSON], sessions: _ThreadSessi
             return LiveResult(error="invalid_response: the body is not JSON")
         if not isinstance(body, dict):
             return LiveResult(error="invalid_response: the body is not an object")
-        code, message, task_body = _status(body)
-        if code in RETRYABLE_STATUS_CODES and not last:
-            logger.info("aeo_dataforseo_retry", status_code=code, attempt=attempt)
+        status = _status(body)
+        if status.code in RETRYABLE_STATUS_CODES and not last:
+            logger.info("aeo_dataforseo_retry", status_code=status.code, attempt=attempt)
             _pause_before_retry(attempt)
             continue
-        cost = _cost(body, task_body)
-        if code != STATUS_OK:
-            return LiveResult(cost_usd=cost, error=f"dataforseo_{code}: {message[:MAX_ERROR_MESSAGE_LENGTH]}")
-        results = task_body.get("result")
+        cost = _cost(body, status.task)
+        if status.code != STATUS_OK:
+            return LiveResult(
+                cost_usd=cost, error=f"dataforseo_{status.code}: {status.message[:MAX_ERROR_MESSAGE_LENGTH]}"
+            )
+        results = status.task.get("result")
         first = results[0] if isinstance(results, list) and results and isinstance(results[0], dict) else None
         return LiveResult(result=first, cost_usd=cost)
     raise AssertionError("unreachable: the last attempt returns")
