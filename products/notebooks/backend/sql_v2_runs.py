@@ -24,6 +24,7 @@ from posthog.hogql.database.database import access_controlled_posthog_tables
 
 from posthog.constants import AvailableFeature, UserType
 from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.user import User
 from posthog.query_status_access import credential_denied_read_scopes
@@ -176,6 +177,9 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[
             "credential_denied_scopes",
             "credential_personal_api_key_id",
             "user_id",
+            "notebook_id",
+            "notebook__created_by_id",
+            "team__organization__enforce_verified_domains",
             "team__organization_id",
             "team__organization__members_can_use_personal_api_keys",
             "key_scopes",
@@ -190,6 +194,9 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[
         snapshot,
         key_id,
         user_id,
+        notebook_id,
+        notebook_created_by_id,
+        enforce_verified_domains,
         organization_id,
         members_can_use_keys,
         key_scopes,
@@ -205,22 +212,41 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[
         or (not members_can_use_keys and _organization_bars_member_key(organization_id, user_id))
     ):
         raise PermissionDenied("The API key that started this run is no longer valid for it.")
-    if user_id is not None and not _user_may_run_queries(team_id, user_id):
-        raise PermissionDenied("The user who started this run no longer has access to query this project.")
+    if user_id is not None and not _user_may_run_queries(team_id, user_id, notebook_id, notebook_created_by_id):
+        raise PermissionDenied("The user who started this run can no longer run queries in this notebook.")
+    if (
+        user_id is not None
+        and enforce_verified_domains
+        and _user_blocked_by_domain_enforcement(user_id, organization_id)
+    ):
+        raise PermissionDenied("The user who started this run is outside this organization's verified domains.")
     denied = set(snapshot or ())
     if key_id is not None:
         denied |= credential_denied_read_scopes(key_scopes)
     return frozenset(denied)
 
 
-def _user_may_run_queries(team_id: int, user_id: int) -> bool:
-    """The project and query access the run endpoints require of the user, checked again for a running run."""
+def _user_may_run_queries(team_id: int, user_id: int, notebook_id: UUID, notebook_created_by_id: int | None) -> bool:
+    """The project, query and notebook access the run endpoints require of the user, checked again for a running run."""
     subject = Subject(user_id=user_id)
-    return authorization.check(
-        resource=Resource.project(team_id), action=Action.VIEW, subject=subject
-    ) and authorization.check(
-        resource=Resource(type=ResourceType.QUERY, project_id=team_id), action=Action.VIEW, subject=subject
+    notebook = Resource(
+        type=ResourceType.NOTEBOOK, id=str(notebook_id), project_id=team_id, created_by_id=notebook_created_by_id
     )
+    return (
+        authorization.check(resource=Resource.project(team_id), action=Action.VIEW, subject=subject)
+        and authorization.check(
+            resource=Resource(type=ResourceType.QUERY, project_id=team_id), action=Action.VIEW, subject=subject
+        )
+        and authorization.check(resource=notebook, action=Action.EDIT, subject=subject)
+    )
+
+
+def _user_blocked_by_domain_enforcement(user_id: int, organization_id: UUID) -> bool:
+    user = User.objects.filter(id=user_id).first()
+    organization = Organization.objects.filter(id=organization_id).first()
+    if user is None or organization is None:
+        return True
+    return OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, organization)
 
 
 def _key_lacks_run_scopes(key_scopes: list[str]) -> bool:

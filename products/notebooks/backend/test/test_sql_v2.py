@@ -938,6 +938,20 @@ class TestSQLV2Run(APIBaseTest):
             ("owner_removed_from_org", ["notebook:write", "query:read", "tracing:read"], "remove_member", None, 403),
             ("owner_lost_query_access", ["notebook:write", "query:read", "tracing:read"], "revoke_query", None, 403),
             ("run_deleted", ["notebook:write", "query:read", "tracing:read"], "delete_run", None, 403),
+            (
+                "owner_lost_notebook_edit",
+                ["notebook:write", "query:read", "tracing:read"],
+                "notebook_viewer",
+                None,
+                403,
+            ),
+            (
+                "org_enforced_verified_domains",
+                ["notebook:write", "query:read", "tracing:read"],
+                "enforce_domains",
+                None,
+                403,
+            ),
         ]
     )
     @patch("products.notebooks.backend.sql_v2_data_plane.get_query_status", return_value=_TRACE_STATUS)
@@ -979,6 +993,14 @@ class TestSQLV2Run(APIBaseTest):
             _restrict_query_access(self)
         elif key_change == "delete_run":
             NotebookNodeRun.objects.filter(id=response.json()["run_id"]).delete()
+        elif key_change == "notebook_viewer":
+            _set_tracing_access(self, "viewer")
+            AccessControl.objects.create(
+                team=self.team, resource="notebook", resource_id=str(self.notebook.id), access_level="viewer"
+            )
+        elif key_change == "enforce_domains":
+            self.organization.enforce_verified_domains = True
+            self.organization.save(update_fields=["enforce_verified_domains"])
         elif key_change == "org_bars_keys":
             self.organization.available_product_features = [
                 {
