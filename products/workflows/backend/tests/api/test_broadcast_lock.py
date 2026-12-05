@@ -10,11 +10,13 @@ import requests
 from parameterized import parameterized
 
 from posthog.models import Team
+from posthog.models.scoping import team_scope
 
 from products.workflows.backend.facade.enums import HogFlowOriginProduct
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.models.hog_flow_schedule import HogFlowSchedule
+from products.workflows.backend.models.workflow_proposal import WorkflowProposal
 
 _DISPATCH = (
     "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
@@ -139,23 +141,39 @@ class TestSentBroadcastLock(_BroadcastFixtures, APIBaseTest):
         self._assert_locked(response, flow_id)
         assert HogFlow.objects.get(pk=flow_id).email_sending_rate_limit is None
 
-    def test_an_agent_cannot_stage_a_graph_edit_on_a_sent_broadcast(self):
+    @parameterized.expand([("agent_graph_edit",), ("revision_restore",), ("suggestion_approval",)])
+    def test_no_draft_can_be_staged_on_a_sent_broadcast(self, stage):
         flow_id = self._create_broadcast(runs=("completed",))
+        flow = HogFlow.objects.get(pk=flow_id)
 
-        response = self.client.patch(
-            self._url(flow_id, "/graph"),
-            {
-                "operations": [
-                    {
-                        "op": "update_action",
-                        "id": "trigger_node",
-                        "patch": {"config": _trigger("@other.com")["config"]},
-                    }
-                ]
-            },
-            format="json",
-            HTTP_X_POSTHOG_CLIENT="mcp",
-        )
+        if stage == "agent_graph_edit":
+            response = self.client.patch(
+                self._url(flow_id, "/graph"),
+                {
+                    "operations": [
+                        {
+                            "op": "update_action",
+                            "id": "trigger_node",
+                            "patch": {"config": _trigger("@other.com")["config"]},
+                        }
+                    ]
+                },
+                format="json",
+                HTTP_X_POSTHOG_CLIENT="mcp",
+            )
+        elif stage == "revision_restore":
+            response = self.client.post(self._url(flow_id, f"/revisions/{flow.version}/restore"), {}, format="json")
+        else:
+            with team_scope(self.team.id):
+                proposal = WorkflowProposal.objects.create(
+                    hog_flow=flow,
+                    title="Widen the audience",
+                    rationale="More people asked for it.",
+                    content={"actions": [_trigger("@other.com")]},
+                    step_id="trigger_node",
+                    base_version=flow.version,
+                )
+            response = self.client.post(self._url(flow_id, f"/proposals/{proposal.id}/approve/"), {}, format="json")
 
         self._assert_locked(response, flow_id)
 

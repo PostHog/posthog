@@ -7354,7 +7354,7 @@ class HogFlowViewSet(
         responses={200: HogFlowSerializer},
     )
     @action(detail=True, methods=["POST"], url_path=r"revisions/(?P<version>\d+)/restore")
-    def restore_revision(self, request: Request, version: Optional[str] = None, *args, **kwargs):
+    def restore_revision(self, request: Request, version: Optional[str] = None, *args: Any, **kwargs: Any) -> Response:
         # Rollback (or roll-forward) = copy the revision's content into the draft, then go through
         # the normal publish preview + confirm. Nothing here touches the live config, so the impact
         # of the rollback is always previewed and confirmed like any other publish.
@@ -7376,6 +7376,8 @@ class HogFlowViewSet(
             raise DraftExistsError()
         except WorkflowDraftChanged:
             raise StaleWorkflowUpdateError()
+        except BroadcastLocked:
+            raise SentBroadcastLockedError()
         locked = self._written_workflow(result)
 
         self._log_activity(
@@ -7596,7 +7598,9 @@ class HogFlowViewSet(
         url_path=r"proposals/(?P<proposal_id>[^/.]+)/approve",
         filter_backends=[],
     )
-    def approve_proposal(self, request: Request, proposal_id: Optional[str] = None, *args, **kwargs):
+    def approve_proposal(
+        self, request: Request, proposal_id: Optional[str] = None, *args: Any, **kwargs: Any
+    ) -> Response:
         # Approval only stages into the draft, like restore_revision; publish still previews and confirms.
         param_serializer = WorkflowProposalApproveRequestSerializer(data=request.data)
         param_serializer.is_valid(raise_exception=True)
@@ -7633,6 +7637,8 @@ class HogFlowViewSet(
             raise ProposalOutOfDateError(conflicts.conflicts)
         except WorkflowDraftChanged:
             raise StaleWorkflowUpdateError()
+        except BroadcastLocked:
+            raise SentBroadcastLockedError()
         locked = workflow_from_fields(
             fields=approval.current,
             user_access_control=None if is_service_auth(request) else self.user_access_control,
