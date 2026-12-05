@@ -528,6 +528,11 @@ class TestInputParts(SimpleTestCase):
             ("unread_state_keeps_the_row", {"pull_request_checks_known": False}, True),
             ("read_state_that_changed", {}, False),
             ("unread_state_and_a_new_title", {"pull_request_checks_known": False, "title": "Renamed"}, False),
+            (
+                "new_blocker_beside_an_unread_pull_request",
+                {"pull_request_checks_known": False, "pull_request_conflict": True, "pull_request_ci_failing": True},
+                False,
+            ),
         ]
     )
     def test_a_row_matches_unless_a_known_input_changed(

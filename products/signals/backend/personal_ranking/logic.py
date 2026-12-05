@@ -411,6 +411,19 @@ def compare_inputs(previous: PersonalInboxRanking | None, current: dict[str, Any
         return InputChanges(changed_parts=(CHANGED_UNKNOWN,))
 
 
+def _possible_checks_hashes(candidate: Candidate) -> set[str]:
+    """The `pull_request_checks` part hashes that agree with a read that missed some of the open pull requests.
+
+    A blocker that GitHub reported is true. A blocker that the read does not show can still be on an unread pull
+    request, so it can be true or false.
+    """
+    return {
+        _part_hash([conflict, ci_failing])
+        for conflict in {candidate.pull_request_conflict, True}
+        for ci_failing in {candidate.pull_request_ci_failing, True}
+    }
+
+
 def matches_row(
     row: PersonalInboxRanking,
     candidates: list[Candidate],
@@ -423,8 +436,9 @@ def matches_row(
 ) -> bool:
     """Whether `row` was built from these inputs.
 
-    A candidate whose live pull request state this read does not know keeps the state that the row was built with.
-    So a throttled, failed or skipped GitHub read never makes a list stale, or calls the model, on that ground alone.
+    A candidate whose live pull request state this read does not know keeps the state that the row was built with,
+    when that state agrees with the blockers GitHub did report. So a throttled, failed or skipped GitHub read never makes
+    a list stale, or calls the model, on that ground alone, and a new blocker on a readable pull request still does.
     """
     current_hash = input_hash(
         candidates,
@@ -447,10 +461,13 @@ def matches_row(
         focus=focus,
         inbox_activity=inbox_activity,
     )
+    by_id = {candidate.report_id: candidate for candidate in candidates}
     try:
         stored_reports: dict[str, dict[str, str]] = row.input_parts["reports"]
         for report_id in unknown & stored_reports.keys():
-            current["reports"][report_id]["pull_request_checks"] = stored_reports[report_id].get("pull_request_checks")
+            stored_checks = stored_reports[report_id].get("pull_request_checks")
+            if stored_checks in _possible_checks_hashes(by_id[report_id]):
+                current["reports"][report_id]["pull_request_checks"] = stored_checks
     except (KeyError, TypeError, AttributeError):
         return False
     # The parts hash the same values as `input_hash`, so no changed part means the same inputs.
