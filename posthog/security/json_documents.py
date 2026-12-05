@@ -152,6 +152,11 @@ def _watch_connections(adapter: HTTPAdapter) -> None:
     adapter.proxy_manager_for = watched_proxy_manager_for  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
 
 
+def _without_credentials(request: requests.PreparedRequest) -> requests.PreparedRequest:
+    """Passed as `auth`, because without one requests adds any `.netrc` login, which would go to the URL's owner."""
+    return request
+
+
 def fetch_json_document(
     url: str, *, what: str, max_size: int, timeout_seconds: float, user_agent: str
 ) -> tuple[dict, requests.Response]:
@@ -178,6 +183,7 @@ def fetch_json_document(
                 response = session.get(
                     url,
                     timeout=timeout_seconds,
+                    auth=_without_credentials,
                     headers={"Accept": "application/json", "Accept-Encoding": "identity", "User-Agent": user_agent},
                     stream=True,
                     allow_redirects=False,

@@ -1,3 +1,4 @@
+import io
 import time
 import socket
 import threading
@@ -7,7 +8,9 @@ from collections.abc import Iterator
 import pytest
 from unittest.mock import patch
 
+import urllib3
 import requests
+from requests.adapters import HTTPAdapter
 
 from posthog.security.json_documents import JSONDocumentFetchError, fetch_json_document
 
@@ -88,3 +91,37 @@ class TestFetchDeadline:
                     )
 
         assert time.monotonic() - started < SERVER_LIFETIME_SECONDS / 2
+
+
+class _RecordingAdapter(HTTPAdapter):
+    def __init__(self) -> None:
+        super().__init__()
+        self.sent: list[requests.PreparedRequest] = []
+
+    def send(self, request: requests.PreparedRequest, *args: object, **kwargs: object) -> requests.Response:
+        self.sent.append(request)
+        raw = urllib3.HTTPResponse(body=io.BytesIO(b"{}"), status=200, preload_content=False)
+        return self.build_response(request, raw)
+
+
+def test_a_netrc_login_is_not_sent_to_the_document_host(tmp_path, monkeypatch) -> None:
+    netrc = tmp_path / "netrc"
+    netrc.write_text("default login someone password not-a-real-password\n")
+    monkeypatch.setenv("NETRC", str(netrc))
+    adapter = _RecordingAdapter()
+    session = requests.Session()
+    session.mount("https://", adapter)
+
+    with patch(
+        "posthog.security.json_documents.pinned_session",
+        side_effect=lambda _url: contextlib.nullcontext(session),
+    ):
+        fetch_json_document(
+            "https://document.example.com/document.json",
+            what="The document",
+            max_size=1_000,
+            timeout_seconds=FETCH_TIMEOUT_SECONDS,
+            user_agent="test",
+        )
+
+    assert "Authorization" not in adapter.sent[0].headers
