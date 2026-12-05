@@ -343,6 +343,7 @@ class TestWorkloadTokenExchange(APIBaseTest):
             ("short_rsa_key", 1024, {"use": "sig"}, "at least 2048 bits"),
             ("encryption_key", 2048, {"use": "enc"}, "isn't published for signing"),
             ("key_ops_without_verify", 2048, {"key_ops": ["encrypt"]}, "isn't published for signing"),
+            ("malformed_key_ops", 2048, {"key_ops": None}, "isn't published for signing"),
         ]
     )
     def test_exchange_refuses_an_unusable_signing_key(

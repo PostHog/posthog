@@ -336,7 +336,8 @@ def _signing_key(provider: WorkloadProvider, subject_token: str) -> PyJWK:
         )
     # PyJWT reads neither field, so a key the issuer marked for encryption would otherwise verify signatures.
     jwk_data = key._jwk_data
-    if jwk_data.get("use", "sig") != "sig" or "verify" not in jwk_data.get("key_ops", ["verify"]):
+    key_ops = jwk_data.get("key_ops", ["verify"])
+    if jwk_data.get("use", "sig") != "sig" or not isinstance(key_ops, list) or "verify" not in key_ops:
         raise WorkloadExchangeError(
             WorkloadExchangeErrorCode.TOKEN_INVALID, "The OIDC token's signing key isn't published for signing."
         )
