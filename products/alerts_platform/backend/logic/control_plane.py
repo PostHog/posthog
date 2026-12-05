@@ -140,7 +140,8 @@ def resolve_instance(
 
     Unlike `end_firings`, the row is a resolve, so the group's destinations get the resolved message
     a check that found the group clear would send, in the firing's thread, and an incident manager
-    gets its close. A mute holds the message as it holds a check's, and the close still goes out.
+    gets its close. A mute holds the message as it holds a check's, an alert set to send no resolve message
+    sends none, and the close still goes out either way.
     None when the instance had no firing open, so there is nothing to announce. Its row is still
     recorded, after the caller's transaction commits.
     """
@@ -148,7 +149,9 @@ def resolve_instance(
     episode_started_at = alert.firing_started_at
     was_firing = alert.state == PlatformAlertState.FIRING or episode_started_at is not None
     muted = found.snooze_until is not None and found.snooze_until > now
-    announces = was_firing and not muted
+    # An alert set to send no resolve message stores this row as a check's resolve is stored for it.
+    sends_resolved = configuration.send_resolved
+    announces = was_firing and not muted and sends_resolved
     end_instance(configuration, alert, notified=announces, now=now)
     row = event_row(
         configuration,
@@ -160,7 +163,7 @@ def resolve_instance(
         episode_started_at=episode_started_at,
         labels=alert.labels,
         consecutive_failures=configuration.consecutive_failures,
-        muted_notification=NotificationAction.RESOLVE.value if was_firing and muted else "",
+        muted_notification=NotificationAction.RESOLVE.value if was_firing and muted and sends_resolved else "",
         now=now,
     )
     pending = PendingClose(

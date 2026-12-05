@@ -181,9 +181,11 @@ class TestNativeAlerts(ClickhouseTestMixin, APIBaseTest):
 
         assert snoozed == [(until, (PlatformAlertState.NOT_FIRING,)), (None, (PlatformAlertState.NOT_FIRING,))]
 
-    @parameterized.expand([("unmuted", False), ("muted_group", True)])
+    @parameterized.expand(
+        [("unmuted", False, True), ("muted_group", True, True), ("resolve_message_off", False, False)]
+    )
     def test_resolving_a_firing_group_announces_it_in_its_firing_and_fences_a_running_check(
-        self, _name: str, muted: bool
+        self, _name: str, muted: bool, send_resolved: bool
     ) -> None:
         spec = replace(self.spec, event_ids_by_kind={AlertEventKind.RESOLVED.value: "$x_alert_resolved"})
         configuration_id = self._create()
@@ -194,6 +196,8 @@ class TestNativeAlerts(ClickhouseTestMixin, APIBaseTest):
                 PlatformAlert.objects.filter(configuration_id=configuration_id).update(
                     snooze_until=django_timezone.now() + timedelta(hours=1)
                 )
+            PlatformAlertConfiguration.objects.filter(id=configuration_id).update(send_resolved=send_resolved)
+        silent = muted or not send_resolved
         sent: list[AlertDeliveryRequest] = []
 
         with (
@@ -212,8 +216,8 @@ class TestNativeAlerts(ClickhouseTestMixin, APIBaseTest):
         assert group is not None and group.state == PlatformAlertState.NOT_FIRING
         (request,) = sent
         assert (request.sends_messages, request.event_ids_by_kind, request.incident_actions) == (
-            not muted,
-            {} if muted else {AlertEventKind.RESOLVED.value: "$x_alert_resolved"},
+            not silent,
+            {} if silent else {AlertEventKind.RESOLVED.value: "$x_alert_resolved"},
             {"": IncidentAction.RESOLVE},
         )
         announced = announcement(
@@ -225,12 +229,12 @@ class TestNativeAlerts(ClickhouseTestMixin, APIBaseTest):
         )
         assert announced is not None
         assert [(t.kind, t.episode_started_at) for t in announced.transitions] == [
-            (AlertEventKind.CHECK if muted else AlertEventKind.RESOLVED, fired_at)
+            (AlertEventKind.CHECK if silent else AlertEventKind.RESOLVED, fired_at)
         ]
         with team_scope(self.team.id):
             assert platform_testing.count_still_due([configuration_id], at=django_timezone.now()) == 0
             notified_at = PlatformAlert.objects.get(configuration_id=configuration_id).last_notified_at
-        assert (notified_at is not None) == (not muted)
+        assert (notified_at is not None) == (not silent)
 
     @parameterized.expand(
         [
