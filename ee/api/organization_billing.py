@@ -9,6 +9,7 @@ the caller may read (ee.billing.grants); billing checks the token and returns th
 from __future__ import annotations
 
 import json
+import dataclasses
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any, Optional, cast
@@ -27,10 +28,14 @@ from rest_framework.exceptions import APIException, NotFound, PermissionDenied
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.streaming import streaming_response
+from posthog.billing.self_build_cost import Estimate, EstimateRequest, estimate, org_billing_from_payloads
 from posthog.cloud_utils import get_cached_instance_license
+from posthog.event_usage import report_user_action
 from posthog.models import Organization, OrganizationIntegration, Team, User
+from posthog.models.activity_logging.utils import ACTIVITY_LOG_INTENT_HEADER, ACTIVITY_LOG_INTENT_MAX_LENGTH
 from posthog.permissions import OrganizationMemberPermissions
 from posthog.rate_limit import BillingReadBurstRateThrottle, BillingReadSustainedRateThrottle
 from posthog.utils import get_trusted_client_ip
@@ -421,6 +426,248 @@ class BillingForecastSerializer(serializers.Serializer):
     projected_total_amount_usd_with_limit_after_discount = serializers.CharField(allow_null=True)
     products = ProductForecastSerializer(many=True)
     computed_at = serializers.DateTimeField()
+
+
+SELF_BUILD_COST_EVENT = "self build cost estimated"
+
+
+class SelfBuildCostProduct(models.TextChoices):
+    PRODUCT_ANALYTICS = "product_analytics", "Product analytics"
+    SESSION_REPLAY = "session_replay", "Session replay"
+    FEATURE_FLAGS = "feature_flags", "Feature flags"
+
+
+class SelfBuildCostOption(models.TextChoices):
+    BUILD = "build", "Build their own"
+    SELF_HOST = "self_host", "Self-host PostHog"
+
+
+class SelfBuildCostEngineerLocation(models.TextChoices):
+    UNITED_STATES = "united_states", "United States"
+    CANADA_UK_AUSTRALIA = "canada_uk_australia", "Canada, UK, Australia"
+    WESTERN_NORTHERN_EUROPE = "western_northern_europe", "Western and Northern Europe"
+    EASTERN_EUROPE_LATIN_AMERICA = "eastern_europe_latin_america", "Eastern Europe, Latin America"
+    INDIA_SOUTHEAST_ASIA = "india_southeast_asia", "India, Southeast Asia"
+
+
+class SelfBuildCostReplaySearch(models.TextChoices):
+    TWO_STEP = "two_step", "Two-step search"
+    NATIVE = "native", "Native search"
+
+
+class SelfBuildCostFlagNeed(models.TextChoices):
+    TOGGLES = "toggles", "Toggles, rollouts and targeting on sent properties"
+    STORED_PROPERTIES = "stored_properties", "Stored person and group properties and static cohorts"
+    FLAG_CALL_EVENTS = "flag_call_events", "Flag call events for analysis"
+
+
+class SelfBuildCostReductionStatus(models.TextChoices):
+    ESTIMATED = "estimated", "Estimated"
+    ALREADY_APPLIED = "already_applied", "Already applied"
+    NEEDS_INPUT = "needs_input", "Needs input"
+    NOT_ESTIMATED = "not_estimated", "Not estimated"
+
+
+class SelfBuildCostInputSource(models.TextChoices):
+    AGENT = "agent", "Passed in the call"
+    ORGANIZATION = "organization", "Read from the organization's billing"
+    DEFAULT = "default", "Build-vs-buy guide default"
+
+
+class SelfBuildCostStaffingSource(models.TextChoices):
+    AGENT = "agent", "The team's own estimate"
+    DEFAULT = "default", "The guide's staffing default"
+
+
+class SelfBuildCostVerdict(models.TextChoices):
+    CANNOT_WIN_ON_COST = "cannot_win_on_cost", "Cannot win on cost"
+    CANNOT_WIN_IN_PRACTICE = "cannot_win_in_practice", "Cannot win on cost in practice"
+    DEPENDS_ON_TEAM = "depends_on_team", "Depends on the team"
+    CAN_WIN_ON_COST = "can_win_on_cost", "Can win on cost"
+
+
+class SelfBuildCostRequestSerializer(serializers.Serializer):
+    """Every field is optional. A missing field comes from the organization's billing, or else from the
+    defaults in PostHog's build-vs-buy guide, and the response labels which."""
+
+    products_replaced = serializers.ListField(
+        child=serializers.ChoiceField(choices=SelfBuildCostProduct.choices),
+        required=False,
+        allow_empty=False,
+        help_text="The PostHog products the build or self-host would replace. Defaults to product_analytics.",
+    )
+    option = serializers.ChoiceField(
+        choices=SelfBuildCostOption.choices,
+        required=False,
+        help_text="build: replace PostHog with their own system. self_host: run PostHog on their own "
+        "infrastructure. Defaults to build. Use self_host only when the user asks about self-hosting.",
+    )
+    events_per_month = serializers.IntegerField(
+        min_value=0,
+        required=False,
+        help_text="Events a month. Omit to use this billing period's projected events from the organization's bill.",
+    )
+    recordings_per_month = serializers.IntegerField(
+        min_value=0,
+        required=False,
+        help_text="Web and mobile recordings a month. Omit to use the projected recordings from the bill.",
+    )
+    feature_flag_requests_per_month = serializers.IntegerField(
+        min_value=0,
+        required=False,
+        help_text="Feature flag requests a month. Omit to use the projected requests from the bill.",
+    )
+    retention_months = serializers.IntegerField(
+        min_value=1,
+        max_value=120,
+        required=False,
+        help_text="Months of data the team needs to keep. Recorded with the estimate but not priced: pass "
+        "storage_monthly_usd to price storage.",
+    )
+    engineer_cost_per_year_usd = serializers.FloatField(
+        min_value=1,
+        required=False,
+        help_text="What one engineer costs the company a year, all in (salary, taxes, benefits, equipment), in USD. "
+        "Omit to use the default for engineer_location.",
+    )
+    engineer_location = serializers.ChoiceField(
+        choices=SelfBuildCostEngineerLocation.choices,
+        required=False,
+        help_text="Where the engineers are based, or would be hired. Picks the engineer cost default.",
+    )
+    build_engineer_months = serializers.FloatField(
+        min_value=0,
+        required=False,
+        help_text="Engineer-months to build or set up the alternative. Omit to use the guide's default. Pass 0 to "
+        "check the result when the user expects a very fast build.",
+    )
+    maintenance_fte = serializers.FloatField(
+        min_value=0,
+        required=False,
+        help_text="The team's own estimate of ongoing headcount, in full-time engineers, including on-call. Omit to "
+        "use the guide's staffing default for the volume.",
+    )
+    infra_monthly_usd = serializers.FloatField(
+        min_value=0,
+        required=False,
+        help_text="Monthly infrastructure cost of the alternative, in USD. Omit to use the guide's default, which "
+        "exists only for events.",
+    )
+    storage_monthly_usd = serializers.FloatField(
+        min_value=0,
+        required=False,
+        help_text="Monthly storage cost in USD, on top of infra_monthly_usd. The infrastructure default already "
+        "includes storage, so pass this only with the team's own figure.",
+    )
+    replay_search = serializers.ChoiceField(
+        choices=SelfBuildCostReplaySearch.choices,
+        required=False,
+        help_text="Session replay only. two_step: another analytics tool finds sessions. native: filtering inside "
+        "the replay tool. Defaults to two_step.",
+    )
+    mobile_platforms = serializers.IntegerField(
+        min_value=0,
+        max_value=2,
+        required=False,
+        help_text="Session replay only. Mobile platforms (iOS, Android) a replay build must record. Defaults to 0.",
+    )
+    flag_needs = serializers.ListField(
+        child=serializers.ChoiceField(choices=SelfBuildCostFlagNeed.choices),
+        required=False,
+        allow_empty=False,
+        help_text="Feature flags only. What the flag build must do. toggles is always included. Defaults to "
+        "toggles only.",
+    )
+    sampling_rate = serializers.FloatField(
+        min_value=0.01,
+        max_value=1,
+        required=False,
+        help_text="Share of events and recordings the user would keep with sampling, between 0.01 and 1. Used to "
+        "price the sampling reduction on the organization's own tiers.",
+    )
+    drop_events_share = serializers.FloatField(
+        min_value=0,
+        max_value=0.99,
+        required=False,
+        help_text="Share of events the user could stop sending because nobody uses them. Used to price that "
+        "reduction on the organization's own tiers.",
+    )
+
+
+class SelfBuildCostRangeSerializer(serializers.Serializer):
+    low = serializers.FloatField(help_text="The cheapest end of the guide's ranges.")
+    mid = serializers.FloatField(help_text="The middle of the ranges. Lead with this one.")
+    high = serializers.FloatField(help_text="The most expensive end of the ranges.")
+
+
+class SelfBuildCostLineItemSerializer(serializers.Serializer):
+    key = serializers.CharField()
+    label = serializers.CharField()  # type: ignore[assignment]
+    one_time_usd = SelfBuildCostRangeSerializer()
+    yearly_usd = SelfBuildCostRangeSerializer()
+    basis = serializers.CharField(help_text="How the line is worked out.")
+
+
+class SelfBuildCostBuildSerializer(serializers.Serializer):
+    one_time_usd = SelfBuildCostRangeSerializer()
+    yearly_usd = SelfBuildCostRangeSerializer()
+    total_over_horizon_usd = SelfBuildCostRangeSerializer()
+    line_items = SelfBuildCostLineItemSerializer(many=True)
+
+
+class SelfBuildCostPostHogSerializer(serializers.Serializer):
+    monthly_usd = serializers.FloatField(help_text="After the organization's discount.")
+    monthly_usd_before_discount = serializers.FloatField()
+    yearly_usd = serializers.FloatField()
+    total_over_horizon_usd = serializers.FloatField()
+    lines = serializers.DictField(child=serializers.FloatField(), help_text="Monthly cost per bill line.")
+
+
+class SelfBuildCostReductionSerializer(serializers.Serializer):
+    key = serializers.CharField()
+    label = serializers.CharField()  # type: ignore[assignment]
+    status = serializers.ChoiceField(choices=SelfBuildCostReductionStatus.choices)
+    monthly_saving_usd = serializers.FloatField(allow_null=True)
+    note = serializers.CharField()
+
+
+class SelfBuildCostBreakEvenSerializer(serializers.Serializer):
+    fte_vs_current_bill = SelfBuildCostRangeSerializer(
+        help_text="How few engineers the alternative must need before it saves money against the current bill."
+    )
+    fte_vs_reduced_bill = SelfBuildCostRangeSerializer()
+    fte_vs_current_bill_without_one_off = SelfBuildCostRangeSerializer()
+    staffing_compared_with_fte = serializers.FloatField()
+    staffing_compared_with_source = serializers.ChoiceField(choices=SelfBuildCostStaffingSource.choices)
+    ownership_floor_fte = serializers.FloatField()
+    verdict = serializers.ChoiceField(choices=SelfBuildCostVerdict.choices)
+    verdict_after_reductions = serializers.ChoiceField(choices=SelfBuildCostVerdict.choices)
+
+
+class SelfBuildCostInputSerializer(serializers.Serializer):
+    name = serializers.CharField()
+    value = serializers.JSONField(allow_null=True)
+    source = serializers.ChoiceField(  # type: ignore[assignment]
+        choices=SelfBuildCostInputSource.choices,
+        help_text="agent: passed in the call. organization: read from the organization's billing. default: the "
+        "build-vs-buy guide's default.",
+    )
+    note = serializers.CharField(allow_null=True)
+
+
+class SelfBuildCostSerializer(serializers.Serializer):
+    model_version = serializers.CharField()
+    option = serializers.ChoiceField(choices=SelfBuildCostOption.choices)
+    products_replaced = serializers.ListField(child=serializers.ChoiceField(choices=SelfBuildCostProduct.choices))
+    horizon_months = serializers.IntegerField()
+    self_build = SelfBuildCostBuildSerializer()
+    posthog_current = SelfBuildCostPostHogSerializer()
+    posthog_after_reductions = SelfBuildCostPostHogSerializer()
+    reductions = SelfBuildCostReductionSerializer(many=True)
+    break_even = SelfBuildCostBreakEvenSerializer()
+    inputs = SelfBuildCostInputSerializer(many=True)
+    caveats = serializers.ListField(child=serializers.CharField())
+    summary = serializers.CharField()
 
 
 class BillingInvoiceSerializer(serializers.Serializer):
@@ -830,6 +1077,7 @@ class OrganizationBillingViewSet(BillingReadViewSet):
         "invoice_content",
         "limits",
         "projects",
+        "self_build_cost",
     ]
     permission_classes = [permissions.IsAuthenticated, OrganizationMemberPermissions]
     # The project billing routes share these paths' suffixes, but they read one project, not the organization.
@@ -1126,6 +1374,109 @@ class OrganizationBillingViewSet(BillingReadViewSet):
         grants = self._grants(request, organization)
         self._require(grants, BillingEntitlement.FULL_ACCESS, whole_organization=True)
         return Response({"results": self._manager().get_organization_limits(organization, grants).get("results", [])})
+
+    @validated_request(
+        SelfBuildCostRequestSerializer,
+        responses={200: OpenApiResponse(response=SelfBuildCostSerializer)},
+        operation_id="billing_self_build_cost_create",
+        summary="Estimate what building or self-hosting would cost against PostHog",
+        description="Runs PostHog's build-vs-buy cost model on the organization's own usage, bill and price tiers. "
+        "It reads only, despite the POST.",
+    )
+    @action(methods=["POST"], detail=False, url_path="self_build_cost")
+    def self_build_cost(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
+        organization = self.organization
+        grants = self._grants(request, organization)
+        self._require(grants, BillingEntitlement.FULL_ACCESS, whole_organization=True)
+        manager = self._manager()
+        billing = org_billing_from_payloads(
+            manager.get_organization_forecast(organization, grants),
+            manager.get_organization_products(organization, grants).get("products", []),
+            manager.get_organization_limits(organization, grants).get("results", []),
+        )
+        data = request.validated_data
+        products_replaced = data.get("products_replaced")
+        flag_needs = data.get("flag_needs")
+        result = estimate(
+            EstimateRequest(
+                products_replaced=tuple(products_replaced) if products_replaced else None,
+                option=data.get("option"),
+                events_per_month=data.get("events_per_month"),
+                recordings_per_month=data.get("recordings_per_month"),
+                feature_flag_requests_per_month=data.get("feature_flag_requests_per_month"),
+                retention_months=data.get("retention_months"),
+                engineer_cost_per_year_usd=data.get("engineer_cost_per_year_usd"),
+                engineer_location=data.get("engineer_location"),
+                build_engineer_months=data.get("build_engineer_months"),
+                maintenance_fte=data.get("maintenance_fte"),
+                infra_monthly_usd=data.get("infra_monthly_usd"),
+                storage_monthly_usd=data.get("storage_monthly_usd"),
+                replay_search=data.get("replay_search"),
+                mobile_platforms=data.get("mobile_platforms"),
+                flag_needs=tuple(flag_needs) if flag_needs else None,
+                sampling_rate=data.get("sampling_rate"),
+                drop_events_share=data.get("drop_events_share"),
+            ),
+            billing,
+        )
+        payload = dataclasses.asdict(result)
+        self._report_self_build_cost(request, organization, data, result, payload)
+        return Response(payload)
+
+    def _report_self_build_cost(
+        self,
+        request: Request,
+        organization: Organization,
+        data: dict[str, Any],
+        result: Estimate,
+        payload: dict[str, Any],
+    ) -> None:
+        """One event per estimate, so a funnel can run from the guide being read (`skill invoked`) to
+        the estimate to what the organization did next. Names stay stable: dashboards depend on them."""
+        intent = request.headers.get(ACTIVITY_LOG_INTENT_HEADER, "").strip()[:ACTIVITY_LOG_INTENT_MAX_LENGTH]
+        # The route names no project, so the project is the caller's current one when it belongs to this
+        # organization. report_user_action falls back to the current team when given none, which could be
+        # another organization's, so a team from this organization is always passed.
+        current_team = request.user.current_team if isinstance(request.user, User) else None
+        team = current_team if current_team and current_team.organization_id == organization.id else None
+        report_user_action(
+            request.user,
+            SELF_BUILD_COST_EVENT,
+            {
+                "organization_id": str(organization.id),
+                "project_id": team.id if team else None,
+                "intent": intent or None,
+                "model_version": result.model_version,
+                "option": result.option,
+                "products_replaced": list(result.products_replaced),
+                "inputs_supplied": data,
+                "inputs_resolved": {i["name"]: i["value"] for i in payload["inputs"]},
+                "defaulted_inputs": result.defaulted_inputs,
+                "org_sourced_inputs": result.org_sourced_inputs,
+                "agent_supplied_inputs": result.agent_supplied_inputs,
+                "self_build_one_time_usd": result.self_build.one_time_usd.mid,
+                "self_build_yearly_usd": result.self_build.yearly_usd.mid,
+                "self_build_total_over_horizon_usd": result.self_build.total_over_horizon_usd.mid,
+                "posthog_monthly_usd": result.posthog_current.monthly_usd,
+                "posthog_monthly_usd_after_reductions": result.posthog_after_reductions.monthly_usd,
+                "break_even_fte": result.break_even.fte_vs_current_bill.mid,
+                "break_even_fte_after_reductions": result.break_even.fte_vs_reduced_bill.mid,
+                "staffing_fte": result.break_even.staffing_compared_with_fte,
+                "verdict": result.break_even.verdict,
+                "verdict_after_reductions": result.break_even.verdict_after_reductions,
+                "reductions": {
+                    r["key"]: {"status": r["status"], "monthly_saving_usd": r["monthly_saving_usd"]}
+                    for r in payload["reductions"]
+                },
+                "outputs": {
+                    key: payload[key]
+                    for key in ("self_build", "posthog_current", "posthog_after_reductions", "break_even")
+                },
+            },
+            organization=organization,
+            team=team or Team.objects.filter(organization=organization).order_by("id").first(),
+            request=request,
+        )
 
     @extend_schema(
         operation_id="billing_usage_summary_retrieve",

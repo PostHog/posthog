@@ -125399,6 +125399,316 @@ export namespace Schemas {
     }
 
     /**
+     * * `build` - Build their own
+     * * `self_host` - Self-host PostHog
+     */
+    export type SelfBuildCostOptionEnum = typeof SelfBuildCostOptionEnum[keyof typeof SelfBuildCostOptionEnum];
+
+
+    export const SelfBuildCostOptionEnum = {
+      Build: 'build',
+      SelfHost: 'self_host',
+    } as const;
+
+    /**
+     * * `product_analytics` - Product analytics
+     * * `session_replay` - Session replay
+     * * `feature_flags` - Feature flags
+     */
+    export type SelfBuildCostProductEnum = typeof SelfBuildCostProductEnum[keyof typeof SelfBuildCostProductEnum];
+
+
+    export const SelfBuildCostProductEnum = {
+      ProductAnalytics: 'product_analytics',
+      SessionReplay: 'session_replay',
+      FeatureFlags: 'feature_flags',
+    } as const;
+
+    export interface SelfBuildCostRange {
+      /** The cheapest end of the guide's ranges. */
+      low: number;
+      /** The middle of the ranges. Lead with this one. */
+      mid: number;
+      /** The most expensive end of the ranges. */
+      high: number;
+    }
+
+    export interface SelfBuildCostLineItem {
+      key: string;
+      label: string;
+      one_time_usd: SelfBuildCostRange;
+      yearly_usd: SelfBuildCostRange;
+      /** How the line is worked out. */
+      basis: string;
+    }
+
+    export interface SelfBuildCostBuild {
+      one_time_usd: SelfBuildCostRange;
+      yearly_usd: SelfBuildCostRange;
+      total_over_horizon_usd: SelfBuildCostRange;
+      line_items: SelfBuildCostLineItem[];
+    }
+
+    /**
+     * Monthly cost per bill line.
+     */
+    export type SelfBuildCostPostHogLines = {[key: string]: number};
+
+    export interface SelfBuildCostPostHog {
+      /** After the organization's discount. */
+      monthly_usd: number;
+      monthly_usd_before_discount: number;
+      yearly_usd: number;
+      total_over_horizon_usd: number;
+      /** Monthly cost per bill line. */
+      lines: SelfBuildCostPostHogLines;
+    }
+
+    /**
+     * * `estimated` - Estimated
+     * * `already_applied` - Already applied
+     * * `needs_input` - Needs input
+     * * `not_estimated` - Not estimated
+     */
+    export type SelfBuildCostReductionStatusEnum = typeof SelfBuildCostReductionStatusEnum[keyof typeof SelfBuildCostReductionStatusEnum];
+
+
+    export const SelfBuildCostReductionStatusEnum = {
+      Estimated: 'estimated',
+      AlreadyApplied: 'already_applied',
+      NeedsInput: 'needs_input',
+      NotEstimated: 'not_estimated',
+    } as const;
+
+    export interface SelfBuildCostReduction {
+      key: string;
+      label: string;
+      status: SelfBuildCostReductionStatusEnum;
+      /** @nullable */
+      monthly_saving_usd: number | null;
+      note: string;
+    }
+
+    /**
+     * * `agent` - The team's own estimate
+     * * `default` - The guide's staffing default
+     */
+    export type SelfBuildCostStaffingSourceEnum = typeof SelfBuildCostStaffingSourceEnum[keyof typeof SelfBuildCostStaffingSourceEnum];
+
+
+    export const SelfBuildCostStaffingSourceEnum = {
+      Agent: 'agent',
+      Default: 'default',
+    } as const;
+
+    /**
+     * * `cannot_win_on_cost` - Cannot win on cost
+     * * `cannot_win_in_practice` - Cannot win on cost in practice
+     * * `depends_on_team` - Depends on the team
+     * * `can_win_on_cost` - Can win on cost
+     */
+    export type SelfBuildCostVerdictEnum = typeof SelfBuildCostVerdictEnum[keyof typeof SelfBuildCostVerdictEnum];
+
+
+    export const SelfBuildCostVerdictEnum = {
+      CannotWinOnCost: 'cannot_win_on_cost',
+      CannotWinInPractice: 'cannot_win_in_practice',
+      DependsOnTeam: 'depends_on_team',
+      CanWinOnCost: 'can_win_on_cost',
+    } as const;
+
+    export interface SelfBuildCostBreakEven {
+      /** How few engineers the alternative must need before it saves money against the current bill. */
+      fte_vs_current_bill: SelfBuildCostRange;
+      fte_vs_reduced_bill: SelfBuildCostRange;
+      fte_vs_current_bill_without_one_off: SelfBuildCostRange;
+      staffing_compared_with_fte: number;
+      staffing_compared_with_source: SelfBuildCostStaffingSourceEnum;
+      ownership_floor_fte: number;
+      verdict: SelfBuildCostVerdictEnum;
+      verdict_after_reductions: SelfBuildCostVerdictEnum;
+    }
+
+    /**
+     * * `agent` - Passed in the call
+     * * `organization` - Read from the organization's billing
+     * * `default` - Build-vs-buy guide default
+     */
+    export type SelfBuildCostInputSourceEnum = typeof SelfBuildCostInputSourceEnum[keyof typeof SelfBuildCostInputSourceEnum];
+
+
+    export const SelfBuildCostInputSourceEnum = {
+      Agent: 'agent',
+      Organization: 'organization',
+      Default: 'default',
+    } as const;
+
+    export interface SelfBuildCostInput {
+      name: string;
+      value: unknown;
+      /** agent: passed in the call. organization: read from the organization's billing. default: the build-vs-buy guide's default.
+       *
+       * * `agent` - Passed in the call
+       * * `organization` - Read from the organization's billing
+       * * `default` - Build-vs-buy guide default */
+      source: SelfBuildCostInputSourceEnum;
+      /** @nullable */
+      note: string | null;
+    }
+
+    export interface SelfBuildCost {
+      model_version: string;
+      option: SelfBuildCostOptionEnum;
+      products_replaced: SelfBuildCostProductEnum[];
+      horizon_months: number;
+      self_build: SelfBuildCostBuild;
+      posthog_current: SelfBuildCostPostHog;
+      posthog_after_reductions: SelfBuildCostPostHog;
+      reductions: SelfBuildCostReduction[];
+      break_even: SelfBuildCostBreakEven;
+      inputs: SelfBuildCostInput[];
+      caveats: string[];
+      summary: string;
+    }
+
+    /**
+     * * `united_states` - United States
+     * * `canada_uk_australia` - Canada, UK, Australia
+     * * `western_northern_europe` - Western and Northern Europe
+     * * `eastern_europe_latin_america` - Eastern Europe, Latin America
+     * * `india_southeast_asia` - India, Southeast Asia
+     */
+    export type SelfBuildCostEngineerLocationEnum = typeof SelfBuildCostEngineerLocationEnum[keyof typeof SelfBuildCostEngineerLocationEnum];
+
+
+    export const SelfBuildCostEngineerLocationEnum = {
+      UnitedStates: 'united_states',
+      CanadaUkAustralia: 'canada_uk_australia',
+      WesternNorthernEurope: 'western_northern_europe',
+      EasternEuropeLatinAmerica: 'eastern_europe_latin_america',
+      IndiaSoutheastAsia: 'india_southeast_asia',
+    } as const;
+
+    /**
+     * * `toggles` - Toggles, rollouts and targeting on sent properties
+     * * `stored_properties` - Stored person and group properties and static cohorts
+     * * `flag_call_events` - Flag call events for analysis
+     */
+    export type SelfBuildCostFlagNeedEnum = typeof SelfBuildCostFlagNeedEnum[keyof typeof SelfBuildCostFlagNeedEnum];
+
+
+    export const SelfBuildCostFlagNeedEnum = {
+      Toggles: 'toggles',
+      StoredProperties: 'stored_properties',
+      FlagCallEvents: 'flag_call_events',
+    } as const;
+
+    /**
+     * * `two_step` - Two-step search
+     * * `native` - Native search
+     */
+    export type SelfBuildCostReplaySearchEnum = typeof SelfBuildCostReplaySearchEnum[keyof typeof SelfBuildCostReplaySearchEnum];
+
+
+    export const SelfBuildCostReplaySearchEnum = {
+      TwoStep: 'two_step',
+      Native: 'native',
+    } as const;
+
+    /**
+     * Every field is optional. A missing field comes from the organization's billing, or else from the
+     * defaults in PostHog's build-vs-buy guide, and the response labels which.
+     */
+    export interface SelfBuildCostRequest {
+      /** The PostHog products the build or self-host would replace. Defaults to product_analytics. */
+      products_replaced?: SelfBuildCostProductEnum[];
+      /** build: replace PostHog with their own system. self_host: run PostHog on their own infrastructure. Defaults to build. Use self_host only when the user asks about self-hosting.
+       *
+       * * `build` - Build their own
+       * * `self_host` - Self-host PostHog */
+      option?: SelfBuildCostOptionEnum;
+      /**
+         * Events a month. Omit to use this billing period's projected events from the organization's bill.
+         * @minimum 0
+         */
+      events_per_month?: number;
+      /**
+         * Web and mobile recordings a month. Omit to use the projected recordings from the bill.
+         * @minimum 0
+         */
+      recordings_per_month?: number;
+      /**
+         * Feature flag requests a month. Omit to use the projected requests from the bill.
+         * @minimum 0
+         */
+      feature_flag_requests_per_month?: number;
+      /**
+         * Months of data the team needs to keep. Recorded with the estimate but not priced: pass storage_monthly_usd to price storage.
+         * @minimum 1
+         * @maximum 120
+         */
+      retention_months?: number;
+      /**
+         * What one engineer costs the company a year, all in (salary, taxes, benefits, equipment), in USD. Omit to use the default for engineer_location.
+         * @minimum 1
+         */
+      engineer_cost_per_year_usd?: number;
+      /** Where the engineers are based, or would be hired. Picks the engineer cost default.
+       *
+       * * `united_states` - United States
+       * * `canada_uk_australia` - Canada, UK, Australia
+       * * `western_northern_europe` - Western and Northern Europe
+       * * `eastern_europe_latin_america` - Eastern Europe, Latin America
+       * * `india_southeast_asia` - India, Southeast Asia */
+      engineer_location?: SelfBuildCostEngineerLocationEnum;
+      /**
+         * Engineer-months to build or set up the alternative. Omit to use the guide's default. Pass 0 to check the result when the user expects a very fast build.
+         * @minimum 0
+         */
+      build_engineer_months?: number;
+      /**
+         * The team's own estimate of ongoing headcount, in full-time engineers, including on-call. Omit to use the guide's staffing default for the volume.
+         * @minimum 0
+         */
+      maintenance_fte?: number;
+      /**
+         * Monthly infrastructure cost of the alternative, in USD. Omit to use the guide's default, which exists only for events.
+         * @minimum 0
+         */
+      infra_monthly_usd?: number;
+      /**
+         * Monthly storage cost in USD, on top of infra_monthly_usd. The infrastructure default already includes storage, so pass this only with the team's own figure.
+         * @minimum 0
+         */
+      storage_monthly_usd?: number;
+      /** Session replay only. two_step: another analytics tool finds sessions. native: filtering inside the replay tool. Defaults to two_step.
+       *
+       * * `two_step` - Two-step search
+       * * `native` - Native search */
+      replay_search?: SelfBuildCostReplaySearchEnum;
+      /**
+         * Session replay only. Mobile platforms (iOS, Android) a replay build must record. Defaults to 0.
+         * @minimum 0
+         * @maximum 2
+         */
+      mobile_platforms?: number;
+      /** Feature flags only. What the flag build must do. toggles is always included. Defaults to toggles only. */
+      flag_needs?: SelfBuildCostFlagNeedEnum[];
+      /**
+         * Share of events and recordings the user would keep with sampling, between 0.01 and 1. Used to price the sampling reduction on the organization's own tiers.
+         * @minimum 0.01
+         * @maximum 1
+         */
+      sampling_rate?: number;
+      /**
+         * Share of events the user could stop sending because nobody uses them. Used to price that reduction on the organization's own tiers.
+         * @minimum 0
+         * @maximum 0.99
+         */
+      drop_events_share?: number;
+    }
+
+    /**
      * * `not_claimed` - Not claimed
      * * `active` - Active
      * * `exhausted` - Exhausted

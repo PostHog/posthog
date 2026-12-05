@@ -1,0 +1,110 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Every field is optional. A missing field comes from the organization's billing, or else from the\ndefaults in PostHog's build-vs-buy guide, and the response labels which.",
+    "properties": {
+        "build_engineer_months": {
+            "description": "Engineer-months to build or set up the alternative. Omit to use the guide's default. Pass 0 to check the result when the user expects a very fast build.",
+            "minimum": 0,
+            "type": "number"
+        },
+        "drop_events_share": {
+            "description": "Share of events the user could stop sending because nobody uses them. Used to price that reduction on the organization's own tiers.",
+            "maximum": 0.99,
+            "minimum": 0,
+            "type": "number"
+        },
+        "engineer_cost_per_year_usd": {
+            "description": "What one engineer costs the company a year, all in (salary, taxes, benefits, equipment), in USD. Omit to use the default for engineer_location.",
+            "minimum": 1,
+            "type": "number"
+        },
+        "engineer_location": {
+            "description": "Where the engineers are based, or would be hired. Picks the engineer cost default.\n\n* `united_states` - United States\n* `canada_uk_australia` - Canada, UK, Australia\n* `western_northern_europe` - Western and Northern Europe\n* `eastern_europe_latin_america` - Eastern Europe, Latin America\n* `india_southeast_asia` - India, Southeast Asia",
+            "enum": [
+                "united_states",
+                "canada_uk_australia",
+                "western_northern_europe",
+                "eastern_europe_latin_america",
+                "india_southeast_asia"
+            ],
+            "type": "string"
+        },
+        "events_per_month": {
+            "description": "Events a month. Omit to use this billing period's projected events from the organization's bill.",
+            "minimum": 0,
+            "type": "number"
+        },
+        "feature_flag_requests_per_month": {
+            "description": "Feature flag requests a month. Omit to use the projected requests from the bill.",
+            "minimum": 0,
+            "type": "number"
+        },
+        "flag_needs": {
+            "description": "Feature flags only. What the flag build must do. toggles is always included. Defaults to toggles only.",
+            "items": {
+                "description": "* `toggles` - Toggles, rollouts and targeting on sent properties\n* `stored_properties` - Stored person and group properties and static cohorts\n* `flag_call_events` - Flag call events for analysis",
+                "enum": ["toggles", "stored_properties", "flag_call_events"],
+                "type": "string"
+            },
+            "type": "array"
+        },
+        "infra_monthly_usd": {
+            "description": "Monthly infrastructure cost of the alternative, in USD. Omit to use the guide's default, which exists only for events.",
+            "minimum": 0,
+            "type": "number"
+        },
+        "maintenance_fte": {
+            "description": "The team's own estimate of ongoing headcount, in full-time engineers, including on-call. Omit to use the guide's staffing default for the volume.",
+            "minimum": 0,
+            "type": "number"
+        },
+        "mobile_platforms": {
+            "description": "Session replay only. Mobile platforms (iOS, Android) a replay build must record. Defaults to 0.",
+            "maximum": 2,
+            "minimum": 0,
+            "type": "number"
+        },
+        "option": {
+            "description": "build: replace PostHog with their own system. self_host: run PostHog on their own infrastructure. Defaults to build. Use self_host only when the user asks about self-hosting.\n\n* `build` - Build their own\n* `self_host` - Self-host PostHog",
+            "enum": ["build", "self_host"],
+            "type": "string"
+        },
+        "products_replaced": {
+            "description": "The PostHog products the build or self-host would replace. Defaults to product_analytics.",
+            "items": {
+                "description": "* `product_analytics` - Product analytics\n* `session_replay` - Session replay\n* `feature_flags` - Feature flags",
+                "enum": ["product_analytics", "session_replay", "feature_flags"],
+                "type": "string"
+            },
+            "type": "array"
+        },
+        "recordings_per_month": {
+            "description": "Web and mobile recordings a month. Omit to use the projected recordings from the bill.",
+            "minimum": 0,
+            "type": "number"
+        },
+        "replay_search": {
+            "description": "Session replay only. two_step: another analytics tool finds sessions. native: filtering inside the replay tool. Defaults to two_step.\n\n* `two_step` - Two-step search\n* `native` - Native search",
+            "enum": ["two_step", "native"],
+            "type": "string"
+        },
+        "retention_months": {
+            "description": "Months of data the team needs to keep. Recorded with the estimate but not priced: pass storage_monthly_usd to price storage.",
+            "maximum": 120,
+            "minimum": 1,
+            "type": "number"
+        },
+        "sampling_rate": {
+            "description": "Share of events and recordings the user would keep with sampling, between 0.01 and 1. Used to price the sampling reduction on the organization's own tiers.",
+            "maximum": 1,
+            "minimum": 0.01,
+            "type": "number"
+        },
+        "storage_monthly_usd": {
+            "description": "Monthly storage cost in USD, on top of infra_monthly_usd. The infrastructure default already includes storage, so pass this only with the team's own figure.",
+            "minimum": 0,
+            "type": "number"
+        }
+    },
+    "type": "object"
+}

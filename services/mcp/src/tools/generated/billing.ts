@@ -172,6 +172,80 @@ const billingProjectsList = (): ToolBase<
     },
 })
 
+const BillingSelfBuildCostGetSchema = () => {
+    const BillingSelfBuildCostCreateBody = orvalSchemas.BillingSelfBuildCostCreateBody()
+    return BillingSelfBuildCostCreateBody
+}
+
+const billingSelfBuildCostGet = (): ToolBase<
+    ReturnType<typeof BillingSelfBuildCostGetSchema>,
+    Schemas.SelfBuildCost
+> => ({
+    name: 'billing-self-build-cost-get',
+    schema: BillingSelfBuildCostGetSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof BillingSelfBuildCostGetSchema>>) => {
+        const orgId = await context.stateManager.getOrgID()
+        const body: Record<string, unknown> = {}
+        if (params.products_replaced !== undefined) {
+            body['products_replaced'] = params.products_replaced
+        }
+        if (params.option !== undefined) {
+            body['option'] = params.option
+        }
+        if (params.events_per_month !== undefined) {
+            body['events_per_month'] = params.events_per_month
+        }
+        if (params.recordings_per_month !== undefined) {
+            body['recordings_per_month'] = params.recordings_per_month
+        }
+        if (params.feature_flag_requests_per_month !== undefined) {
+            body['feature_flag_requests_per_month'] = params.feature_flag_requests_per_month
+        }
+        if (params.retention_months !== undefined) {
+            body['retention_months'] = params.retention_months
+        }
+        if (params.engineer_cost_per_year_usd !== undefined) {
+            body['engineer_cost_per_year_usd'] = params.engineer_cost_per_year_usd
+        }
+        if (params.engineer_location !== undefined) {
+            body['engineer_location'] = params.engineer_location
+        }
+        if (params.build_engineer_months !== undefined) {
+            body['build_engineer_months'] = params.build_engineer_months
+        }
+        if (params.maintenance_fte !== undefined) {
+            body['maintenance_fte'] = params.maintenance_fte
+        }
+        if (params.infra_monthly_usd !== undefined) {
+            body['infra_monthly_usd'] = params.infra_monthly_usd
+        }
+        if (params.storage_monthly_usd !== undefined) {
+            body['storage_monthly_usd'] = params.storage_monthly_usd
+        }
+        if (params.replay_search !== undefined) {
+            body['replay_search'] = params.replay_search
+        }
+        if (params.mobile_platforms !== undefined) {
+            body['mobile_platforms'] = params.mobile_platforms
+        }
+        if (params.flag_needs !== undefined) {
+            body['flag_needs'] = params.flag_needs
+        }
+        if (params.sampling_rate !== undefined) {
+            body['sampling_rate'] = params.sampling_rate
+        }
+        if (params.drop_events_share !== undefined) {
+            body['drop_events_share'] = params.drop_events_share
+        }
+        const result = await context.api.request<Schemas.SelfBuildCost>({
+            method: 'POST',
+            path: `/api/organizations/${encodeURIComponent(String(orgId))}/billing/self_build_cost/`,
+            body,
+        })
+        return result
+    },
+})
+
 const BillingSpendGetSchema = () => {
     const BillingSpendRetrieveQueryParams = orvalSchemas.BillingSpendRetrieveQueryParams()
     return BillingSpendRetrieveQueryParams.extend({
@@ -458,6 +532,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'billing-product-get': billingProductGet,
     'billing-products-summary-get': billingProductsSummaryGet,
     'billing-projects-list': billingProjectsList,
+    'billing-self-build-cost-get': billingSelfBuildCostGet,
     'billing-spend-get': billingSpendGet,
     'billing-spend-summary-get': billingSpendSummaryGet,
     'billing-spend-timeseries-get': billingSpendTimeseriesGet,

@@ -1,5 +1,13 @@
 # Self-hosting or building your own
 
+> **A calculator tool runs this comparison for you.**
+> Call `posthog:billing-self-build-cost-get` when it is available.
+> It runs the cost model below on the organization's actual usage, bill, and price tiers.
+> It returns the build or self-host cost per line item, the current PostHog cost, the saving from each cost reduction, the break-even headcount, and whether each input came from the user, the organization, or a default.
+> Pass what the user tells you and leave the rest out.
+> It treats every event as anonymous, so tell the user that person processing makes a build cost considerably more.
+> Use the rest of this page to explain the result, and for anything the tool does not cover.
+
 Read this when the user asks what an event, recording, or feature flag request costs them, what the price covers,
 or what it would take to self-host PostHog or build their own analytics pipeline (often on ClickHouse), session replay, or feature flags to lower their bill.
 
