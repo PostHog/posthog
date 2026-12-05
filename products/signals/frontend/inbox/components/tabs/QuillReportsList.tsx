@@ -7,6 +7,8 @@ import { Button, Skeleton, Text } from '@posthog/quill'
 
 import 'scenes/project-homepage/today/Today.scss'
 
+import { ReportSpacesDialog } from '../../../spaces/reports/ReportSpacesDialog'
+import { useSelfDrivingSpacesEnabled } from '../../../spaces/selfDrivingSpaces'
 import { inboxFiltersLogic } from '../../logics/inboxFiltersLogic'
 import type { MergedReportRow } from '../../utils/flatReportList'
 import { QuillReportRow, QuillReportRowDisplay } from '../cards/QuillReportRow'
@@ -112,6 +114,7 @@ export function QuillReportsList({
 }): JSX.Element {
     const { hasActiveFilters } = useValues(inboxFiltersLogic)
     const { clearFilters } = useActions(inboxFiltersLogic)
+    const spacesEnabled = useSelfDrivingSpacesEnabled()
     const rows = [...forYou, ...others]
     // The server total covers unloaded pages, which can hold more For you reports. Grouped headings count
     // loaded rows, so the two groups share one basis.
@@ -208,6 +211,7 @@ export function QuillReportsList({
                     </div>
                 )}
                 <QuillInboxBulkSelectionBar reports={rows.map(({ report }) => report)} />
+                {spacesEnabled && <ReportSpacesDialog surface="inbox_row" />}
             </div>
         </div>
     )

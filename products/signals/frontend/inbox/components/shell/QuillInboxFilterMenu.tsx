@@ -25,6 +25,8 @@ import { teamLogic } from 'scenes/teamLogic'
 import { userLogic } from 'scenes/userLogic'
 
 import { signalsReportsTagOptionsRetrieve } from '../../../generated/api'
+import { SpaceFilterSubMenu } from '../../../spaces/reports/SpaceFilterSubMenu'
+import { useSelfDrivingSpacesEnabled } from '../../../spaces/selfDrivingSpaces'
 import {
     INBOX_CREATED_WINDOW_OPTIONS,
     INBOX_MODEL_SORT_OPTIONS,
@@ -202,6 +204,7 @@ export function QuillInboxFilterMenu(): JSX.Element {
     const { scoutConfigs, scoutConfigsLoading, scoutNamesBySkill } = useValues(scoutFleetLogic)
     const { loadScoutConfigs } = useActions(scoutFleetLogic)
     const { isStaff } = useValues(inboxSceneLogic)
+    const spacesEnabled = useSelfDrivingSpacesEnabled()
     const tagOptions = useTagOptions()
 
     const sortOptions = [...INBOX_SORT_OPTIONS, ...(modelSortAvailable ? INBOX_MODEL_SORT_OPTIONS : [])]
@@ -379,6 +382,7 @@ export function QuillInboxFilterMenu(): JSX.Element {
                         dataAttr="inbox-filter-tags"
                     />
                 )}
+                {spacesEnabled && <SpaceFilterSubMenu />}
                 <FilterClearItem active={filtersOn} onClear={() => clearFilters()} dataAttr="inbox-filter-clear" />
             </DropdownMenuContent>
         </DropdownMenu>

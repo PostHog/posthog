@@ -13,6 +13,8 @@ import { urls } from 'scenes/urls'
 import { SidebarPinButton } from '~/layout/today/sidebar/SidebarPinButton'
 import { TODAY_REPORT_RECORD_TYPE } from '~/layout/today/todayRecordTypes'
 
+import { ReportSpacesDialog } from '../../../spaces/reports/ReportSpacesDialog'
+import { useSelfDrivingSpacesEnabled } from '../../../spaces/selfDrivingSpaces'
 import { captureInboxReportAction } from '../../inboxAnalytics'
 import { inboxReportDetailLogic } from '../../logics/inboxReportDetailLogic'
 import { SignalReport } from '../../types'
@@ -54,6 +56,7 @@ export function QuillReportDetail({
     activityDetails?: ReactNode
 } & QuillReportStageSlots): JSX.Element {
     const detailLogic = inboxReportDetailLogic({ reportId: report.id, report })
+    const spacesEnabled = useSelfDrivingSpacesEnabled()
     const { report: currentReport, reportArtefacts, prioritySaving } = useValues(detailLogic)
     const { updatePriority } = useActions(detailLogic)
     const { reportChanged } = useActions(todayReportLogic({ reportId: report.id }))
@@ -123,6 +126,7 @@ export function QuillReportDetail({
                             {activityDetails}
                         </ReportStageActivity>
                     </article>
+                    {spacesEnabled && <ReportSpacesDialog surface="report_page" />}
                 </QuillSurfaceContext.Provider>
             </div>
         </div>

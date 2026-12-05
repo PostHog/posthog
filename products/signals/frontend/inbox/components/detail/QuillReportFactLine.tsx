@@ -78,7 +78,7 @@ export function QuillReportFactLine({
                     <TZLabel time={report.updated_at} />
                 </span>
             </Text>
-            <QuillReportFactActions claim={claim} actions={actions} />
+            <QuillReportFactActions report={report} claim={claim} actions={actions} />
         </div>
     )
 }

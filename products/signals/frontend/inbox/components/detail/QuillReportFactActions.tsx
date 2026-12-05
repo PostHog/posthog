@@ -5,6 +5,9 @@ import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMe
 
 import { todayShellLogic } from '~/layout/today/todayShellLogic'
 
+import { ReportAddToSpaceMenuItem } from '../../../spaces/reports/ReportSpacesDialog'
+import { useSelfDrivingSpacesEnabled } from '../../../spaces/selfDrivingSpaces'
+import { SignalReport } from '../../types'
 import { ReportDetailAction } from './ReportDetailActions'
 import { QuillReportClaim } from './useQuillReportClaim'
 
@@ -13,13 +16,17 @@ const INLINE_ACTION_LIMIT = 2
 const OWNER_ACTION_KEYS = ['takeover']
 
 export function QuillReportFactActions({
+    report,
     claim,
     actions,
 }: {
+    report?: SignalReport
     claim: QuillReportClaim
     actions: ReportDetailAction[]
 }): JSX.Element {
     const { phoneLayout } = useValues(todayShellLogic)
+    const spacesEnabled = useSelfDrivingSpacesEnabled()
+    const showAddToSpace = spacesEnabled && !!report
     const listed = actions.filter((action) => !OWNER_ACTION_KEYS.includes(action.key))
     const inlineActions = phoneLayout ? [] : listed.slice(0, INLINE_ACTION_LIMIT)
     const menuActions = phoneLayout ? listed : listed.slice(INLINE_ACTION_LIMIT)
@@ -61,7 +68,7 @@ export function QuillReportFactActions({
                     {action.label}
                 </Button>
             ))}
-            {menuActions.length + claimMenuItems.length > 0 && (
+            {(menuActions.length + claimMenuItems.length > 0 || showAddToSpace) && (
                 <DropdownMenu>
                     <DropdownMenuTrigger
                         render={
@@ -98,6 +105,7 @@ export function QuillReportFactActions({
                                 {action.label}
                             </DropdownMenuItem>
                         ))}
+                        {showAddToSpace && report && <ReportAddToSpaceMenuItem report={report} />}
                     </DropdownMenuContent>
                 </DropdownMenu>
             )}

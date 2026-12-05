@@ -1,17 +1,20 @@
 import { MOCK_USER_UUID } from 'lib/api.mock'
 
 /* oxlint-disable react-hooks/rules-of-hooks -- useMocks is a test helper, not a React hook */
+import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
-import api from 'lib/api'
+import api, { ApiConfig } from 'lib/api'
 import { ApiError, NetworkError, ResponseBodyReadError } from 'lib/api-error'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
+import { reportSpaceIds, spaceReportsListLogicProps } from '../../spaces/reports/reportSpaceIds'
 import { myClaim } from '../__mocks__/inboxMocks'
 import {
     INBOX_SCOPE_CLAIMED_BY_YOU,
@@ -25,6 +28,7 @@ import {
 } from '../types'
 import { inboxBulkActionsLogic } from './inboxBulkActionsLogic'
 import { inboxFiltersLogic } from './inboxFiltersLogic'
+import { prCiStatusLogic } from './prCiStatusLogic'
 import {
     INBOX_REPORT_SECTION_LIST_PARAMS,
     reportListLogic,
@@ -1079,6 +1083,698 @@ describe('reportListLogic', () => {
             expect(requests[0].method).toEqual(method)
             if (reason) {
                 expect(requests[0].body).toEqual({ removal_reason: reason })
+            }
+        })
+    })
+
+    describe('space_id filtering', () => {
+        const SPACE_UUID = '11111111-1111-4111-8111-111111111111'
+        const FLAGS_ON = {
+            [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+            [FEATURE_FLAGS.SELF_DRIVING_QUILL_UI]: 'test',
+            [FEATURE_FLAGS.SELF_DRIVING_SPACES]: true,
+        }
+        const FLAGS_OFF = {
+            [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+            [FEATURE_FLAGS.SELF_DRIVING_QUILL_UI]: 'test',
+            [FEATURE_FLAGS.SELF_DRIVING_SPACES]: false,
+        }
+
+        beforeEach(() => {
+            localStorage.clear()
+            initKeaTests()
+            featureFlagLogic.mount()
+        })
+
+        it('sends space_id in both list and section count requests when spaces are enabled', async () => {
+            const countSpaceIds: Array<string | null> = []
+            const listSpaceIds: Array<string | null> = []
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/reports/available_reviewers': {},
+                    [REPORTS_URL]: ({ request }) => {
+                        const params = new URL(request.url).searchParams
+                        if (params.get('count_only') === 'true') {
+                            countSpaceIds.push(params.get('space_id'))
+                        } else {
+                            listSpaceIds.push(params.get('space_id'))
+                        }
+                        return [200, { count: 1, next: null, previous: null, results: [makeReport('r1')] }]
+                    },
+                },
+                post: {
+                    '/api/projects/:team_id/signals/reports/source_metadata/': () => [200, { reports: [] }],
+                },
+            })
+            featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+
+            const filters = inboxFiltersLogic()
+            filters.mount()
+            const countOnlySection = reportListLogic(sectionListLogicProps('resolved'))
+            countOnlySection.mount()
+            const loadedSection = reportListLogic(sectionListLogicProps('needs-decision'))
+            loadedSection.mount()
+
+            try {
+                await expectLogic(countOnlySection).toFinishAllListeners()
+                await expectLogic(loadedSection, () => loadedSection.actions.ensureLoaded()).toFinishAllListeners()
+
+                countSpaceIds.length = 0
+                listSpaceIds.length = 0
+
+                filters.actions.setSpaceId(SPACE_UUID)
+                await expectLogic(countOnlySection).toFinishAllListeners()
+                await expectLogic(loadedSection).toFinishAllListeners()
+
+                expect(countSpaceIds).toEqual([SPACE_UUID])
+                expect(listSpaceIds).toEqual([SPACE_UUID])
+            } finally {
+                countOnlySection.unmount()
+                loadedSection.unmount()
+                filters.unmount()
+            }
+        })
+
+        it('matches unknown-key request multiplicity when the spaces flag is off and sends nothing on same-filter navigation after disable', async () => {
+            const runGateOffSequence = async (extraParam: Record<string, string>): Promise<string[]> => {
+                initKeaTests()
+                featureFlagLogic.mount()
+                const requestedUrls: string[] = []
+                useMocks({
+                    get: {
+                        '/api/projects/:team_id/signals/reports/available_reviewers': {},
+                        [REPORTS_URL]: ({ request }) => {
+                            requestedUrls.push(request.url)
+                            return [200, { count: 1, next: null, previous: null, results: [makeReport('r1')] }]
+                        },
+                    },
+                    post: {
+                        '/api/projects/:team_id/signals/reports/source_metadata/': () => [200, { reports: [] }],
+                    },
+                })
+                featureFlagLogic.actions.setFeatureFlags([], FLAGS_OFF)
+
+                const filters = inboxFiltersLogic()
+                filters.mount()
+                router.actions.push(urls.inbox('reports'), extraParam)
+                const logic = reportListLogic(sectionListLogicProps('needs-decision'))
+                logic.mount()
+
+                try {
+                    await expectLogic(logic, () => logic.actions.ensureLoaded()).toFinishAllListeners()
+                    router.actions.push(urls.inbox('reports'), { scope: 'entire-project', ...extraParam })
+                    await expectLogic(filters).toFinishAllListeners()
+                    await expectLogic(logic).toFinishAllListeners()
+                    return requestedUrls
+                } finally {
+                    logic.unmount()
+                    filters.unmount()
+                }
+            }
+
+            const spaceIdRequests = await runGateOffSequence({ space_id: SPACE_UUID })
+            const unknownKeyRequests = await runGateOffSequence({ unknown_key: '1' })
+
+            expect(spaceIdRequests.length).toBeGreaterThan(0)
+            expect(spaceIdRequests).toEqual(unknownKeyRequests)
+            expect(spaceIdRequests.every((url) => new URL(url).searchParams.get('space_id') === null)).toBe(true)
+
+            // Also verify navigation with the same ordinary filters sends zero requests after a live gate disable.
+            initKeaTests()
+            featureFlagLogic.mount()
+            const postDisableRequests: string[] = []
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/reports/available_reviewers': {},
+                    [REPORTS_URL]: ({ request }) => {
+                        postDisableRequests.push(request.url)
+                        return [200, { count: 1, next: null, previous: null, results: [makeReport('r1')] }]
+                    },
+                },
+                post: {
+                    '/api/projects/:team_id/signals/reports/source_metadata/': () => [200, { reports: [] }],
+                },
+            })
+            featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+            const filters = inboxFiltersLogic()
+            filters.mount()
+            filters.actions.setScope('entire-project')
+            filters.actions.setSpaceId(SPACE_UUID)
+            const logic = reportListLogic(sectionListLogicProps('needs-decision'))
+            logic.mount()
+
+            try {
+                await expectLogic(logic, () => logic.actions.ensureLoaded()).toFinishAllListeners()
+                featureFlagLogic.actions.setFeatureFlags([], FLAGS_OFF)
+                await expectLogic(filters).toFinishAllListeners()
+                await expectLogic(logic).toFinishAllListeners()
+
+                postDisableRequests.length = 0
+                router.actions.push(urls.inbox('reports'), { scope: 'entire-project', space_id: SPACE_UUID })
+                await expectLogic(filters).toFinishAllListeners()
+                await expectLogic(logic).toFinishAllListeners()
+                expect(postDisableRequests).toEqual([])
+            } finally {
+                logic.unmount()
+                filters.unmount()
+            }
+        })
+
+        it('sends no requests for a space section while flags are pending or off, and loads ignoring inbox filters once enabled', async () => {
+            const requestedUrls: string[] = []
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/reports/available_reviewers': {},
+                    [REPORTS_URL]: ({ request }) => {
+                        requestedUrls.push(request.url)
+                        return [200, { count: 1, next: null, previous: null, results: [makeReport('r1')] }]
+                    },
+                },
+                post: {
+                    '/api/projects/:team_id/signals/reports/source_metadata/': () => [200, { reports: [] }],
+                },
+            })
+
+            const filters = inboxFiltersLogic()
+            filters.mount()
+            filters.actions.setPriorityFilter(['P0'])
+            filters.actions.setSearchQuery('checkout')
+
+            // Cold mount while flags have not arrived: sends zero requests.
+            const spaceLogicInstance = reportListLogic(spaceReportsListLogicProps(SPACE_UUID))
+            spaceLogicInstance.mount()
+            try {
+                await expectLogic(spaceLogicInstance, () =>
+                    spaceLogicInstance.actions.ensureLoaded()
+                ).toFinishAllListeners()
+                expect(requestedUrls).toEqual([])
+
+                // Gate resolves off: still sends zero requests.
+                featureFlagLogic.actions.setFeatureFlags([], FLAGS_OFF)
+                await expectLogic(spaceLogicInstance, () =>
+                    spaceLogicInstance.actions.ensureLoaded()
+                ).toFinishAllListeners()
+                expect(requestedUrls).toEqual([])
+
+                // Gate resolves on: loads with fixed space_id and ignores Inbox filters.
+                featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+                await expectLogic(spaceLogicInstance).toFinishAllListeners()
+                expect(requestedUrls).toHaveLength(1)
+                const params = new URL(requestedUrls[0]).searchParams
+                expect(params.get('space_id')).toBe(SPACE_UUID)
+                expect(params.get('priority')).toBeNull()
+                expect(params.get('search')).toBeNull()
+            } finally {
+                spaceLogicInstance.unmount()
+                filters.unmount()
+            }
+        })
+
+        it('pins complete count, first-page, and next-page queries when no space is active and uses the same request path with space_id', async () => {
+            const requests: Array<{ teamId: string; params: Record<string, string> }> = []
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/reports/available_reviewers': {},
+                    [REPORTS_URL]: ({ params, request }) => {
+                        const url = new URL(request.url)
+                        requests.push({
+                            teamId: String(params.team_id),
+                            params: Object.fromEntries(url.searchParams.entries()),
+                        })
+                        const isCount = url.searchParams.get('count_only') === 'true'
+                        const offset = Number(url.searchParams.get('offset') ?? '0')
+                        return [
+                            200,
+                            isCount
+                                ? { count: 2, next: null, previous: null, results: [] }
+                                : offset === 0
+                                  ? {
+                                        count: 2,
+                                        next: `http://localhost/api/projects/${params.team_id}/signals/reports/?offset=1&limit=50`,
+                                        previous: null,
+                                        results: [makeReport('r1')],
+                                    }
+                                  : { count: 2, next: null, previous: null, results: [makeReport('r2')] },
+                        ]
+                    },
+                },
+                post: {
+                    '/api/projects/:team_id/signals/reports/source_metadata/': () => [200, { reports: [] }],
+                },
+            })
+
+            const originalProjectId = ApiConfig.getCurrentProjectId()
+            const listSpy = jest.spyOn(api.signalReports, 'list')
+            ApiConfig.setCurrentProjectId(99)
+
+            try {
+                // Without space_id (gate off): pin every query parameter on count, first page, and next page.
+                featureFlagLogic.actions.setFeatureFlags([], FLAGS_OFF)
+                const unfiltered = reportListLogic(sectionListLogicProps('needs-decision'))
+                unfiltered.mount()
+                try {
+                    await expectLogic(unfiltered).toFinishAllListeners()
+                    await expectLogic(unfiltered, () => unfiltered.actions.ensureLoaded()).toFinishAllListeners()
+                    await expectLogic(unfiltered, () => unfiltered.actions.loadMore()).toFinishAllListeners()
+
+                    expect(listSpy).toHaveBeenCalledTimes(3)
+                    expect(requests).toEqual([
+                        {
+                            teamId: '99',
+                            params: {
+                                view: 'needs_decision',
+                                sort: 'recommended',
+                                for_you_first: 'true',
+                                include_source_metadata: 'false',
+                                limit: '1',
+                                count_only: 'true',
+                            },
+                        },
+                        {
+                            teamId: '99',
+                            params: {
+                                view: 'needs_decision',
+                                sort: 'recommended',
+                                for_you_first: 'true',
+                                include_source_metadata: 'false',
+                                offset: '0',
+                                limit: '50',
+                            },
+                        },
+                        {
+                            teamId: '99',
+                            params: {
+                                view: 'needs_decision',
+                                sort: 'recommended',
+                                for_you_first: 'true',
+                                include_source_metadata: 'false',
+                                offset: '1',
+                                limit: '50',
+                            },
+                        },
+                    ])
+                } finally {
+                    unfiltered.unmount()
+                }
+
+                // With fixed space_id (Space tab) and Inbox space filter: uses the same api.signalReports.list path with space_id added.
+                requests.length = 0
+                listSpy.mockClear()
+                featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+                const spaceTab = reportListLogic(spaceReportsListLogicProps(SPACE_UUID))
+                spaceTab.mount()
+                try {
+                    await expectLogic(spaceTab, () => spaceTab.actions.ensureLoaded()).toFinishAllListeners()
+                    await expectLogic(spaceTab, () => spaceTab.actions.loadMore()).toFinishAllListeners()
+
+                    expect(listSpy).toHaveBeenCalledTimes(2)
+                    expect(requests).toEqual([
+                        {
+                            teamId: '99',
+                            params: {
+                                space_id: SPACE_UUID,
+                                ordering: '-updated_at,status',
+                                include_source_metadata: 'false',
+                                offset: '0',
+                                limit: '50',
+                            },
+                        },
+                        {
+                            teamId: '99',
+                            params: {
+                                space_id: SPACE_UUID,
+                                ordering: '-updated_at,status',
+                                include_source_metadata: 'false',
+                                offset: '1',
+                                limit: '50',
+                            },
+                        },
+                    ])
+                } finally {
+                    spaceTab.unmount()
+                }
+            } finally {
+                listSpy.mockRestore()
+                ApiConfig.setCurrentProjectId(originalProjectId)
+            }
+        })
+
+        it.each([
+            ['gate resolves on', 'on' as const],
+            ['gate resolves off', 'off' as const],
+        ])(
+            'loads unfiltered while flags are pending on ?space_id= and handles %s without deferral',
+            async (_label, outcome) => {
+                const requestedSpaceIds: Array<string | null> = []
+                useMocks({
+                    get: {
+                        '/api/projects/:team_id/signals/reports/available_reviewers': {},
+                        [REPORTS_URL]: ({ request }) => {
+                            const url = new URL(request.url)
+                            requestedSpaceIds.push(url.searchParams.get('space_id'))
+                            return [200, { count: 1, next: null, previous: null, results: [makeReport('r1')] }]
+                        },
+                    },
+                    post: {
+                        '/api/projects/:team_id/signals/reports/source_metadata/': () => [200, { reports: [] }],
+                    },
+                })
+
+                router.actions.push(urls.inbox('reports'), { space_id: SPACE_UUID })
+                const filters = inboxFiltersLogic()
+                filters.mount()
+                const countOnly = reportListLogic(sectionListLogicProps('resolved'))
+                countOnly.mount()
+                const loaded = reportListLogic(sectionListLogicProps('needs-decision'))
+                loaded.mount()
+
+                try {
+                    await expectLogic(countOnly).toFinishAllListeners()
+                    await expectLogic(loaded, () => loaded.actions.ensureLoaded()).toFinishAllListeners()
+
+                    // Loads immediately without space_id while flags are pending.
+                    expect(loaded.values.isLoaded).toBe(true)
+                    expect(requestedSpaceIds.length).toBeGreaterThan(0)
+                    expect(requestedSpaceIds.every((id) => id === null)).toBe(true)
+
+                    requestedSpaceIds.length = 0
+
+                    if (outcome === 'on') {
+                        featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+                        await expectLogic(filters).toFinishAllListeners()
+                        await expectLogic(countOnly).toFinishAllListeners()
+                        await expectLogic(loaded).toFinishAllListeners()
+
+                        // Gate resolved on: read space_id from URL once and reloaded both sections with it.
+                        expect(requestedSpaceIds).toEqual([SPACE_UUID, SPACE_UUID])
+                    } else {
+                        featureFlagLogic.actions.setFeatureFlags([], FLAGS_OFF)
+                        await expectLogic(filters).toFinishAllListeners()
+                        await expectLogic(countOnly).toFinishAllListeners()
+                        await expectLogic(loaded).toFinishAllListeners()
+
+                        // Gate resolved off: no space_id is ever sent even if other flags trigger a scope refresh.
+                        expect(requestedSpaceIds.every((id) => id === null)).toBe(true)
+                    }
+                } finally {
+                    countOnly.unmount()
+                    loaded.unmount()
+                    filters.unmount()
+                }
+            }
+        )
+
+        it('reloads a space-filtered list from page 1 on an involved membership change, discarding an in-flight next page, while unfiltered lists only patch space_ids', async () => {
+            const SPACE_OTHER = '22222222-2222-4222-8222-222222222222'
+            let resolvePendingPage2: ((value: [number, any]) => void) | null = null
+            let notifyPage2Started: (() => void) | null = null
+            const page2Started = new Promise<void>((resolve) => {
+                notifyPage2Started = resolve
+            })
+            let serverHasR2InSpace = true
+            const unfilteredFetches: number[] = []
+            const countOnlyFetches: number[] = []
+
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/reports/available_reviewers': {},
+                    [REPORTS_URL]: ({ request }) => {
+                        const url = new URL(request.url)
+                        const isCount = url.searchParams.get('count_only') === 'true'
+                        const spaceId = url.searchParams.get('space_id')
+                        const offset = Number(url.searchParams.get('offset') ?? '0')
+                        const isResolved = url.searchParams.get('status') === 'resolved'
+                        if (isCount && isResolved) {
+                            countOnlyFetches.push(serverHasR2InSpace ? 2 : 1)
+                            return [200, { count: serverHasR2InSpace ? 2 : 1, next: null, previous: null, results: [] }]
+                        }
+                        if (!spaceId) {
+                            if (!isCount) {
+                                unfilteredFetches.push(offset)
+                            }
+                            return [
+                                200,
+                                {
+                                    count: 1,
+                                    next: null,
+                                    previous: null,
+                                    results: [{ ...makeReport('r2'), space_ids: [SPACE_UUID, SPACE_OTHER] }],
+                                },
+                            ]
+                        }
+                        if (offset > 0) {
+                            return new Promise((resolve) => {
+                                resolvePendingPage2 = resolve
+                                notifyPage2Started?.()
+                            })
+                        }
+                        return [
+                            200,
+                            serverHasR2InSpace
+                                ? {
+                                      count: 2,
+                                      next: `http://localhost/api/projects/99/signals/reports/?offset=1&limit=50&space_id=${SPACE_UUID}`,
+                                      previous: null,
+                                      results: [{ ...makeReport('r1'), space_ids: [SPACE_UUID] }],
+                                  }
+                                : {
+                                      count: 1,
+                                      next: null,
+                                      previous: null,
+                                      results: [{ ...makeReport('r1'), space_ids: [SPACE_UUID] }],
+                                  },
+                        ]
+                    },
+                },
+                post: {
+                    '/api/projects/:team_id/signals/reports/source_metadata/': () => [200, { reports: [] }],
+                },
+            })
+            featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+
+            const filters = inboxFiltersLogic()
+            filters.mount()
+            const unfilteredInbox = reportListLogic(sectionListLogicProps('needs-decision'))
+            unfilteredInbox.mount()
+            const spaceList = reportListLogic(spaceReportsListLogicProps(SPACE_UUID))
+            spaceList.mount()
+
+            try {
+                await expectLogic(unfilteredInbox, () => unfilteredInbox.actions.ensureLoaded()).toFinishAllListeners()
+                await expectLogic(spaceList, () => spaceList.actions.ensureLoaded()).toFinishAllListeners()
+                expect(spaceList.values.count).toBe(2)
+                expect(spaceList.values.reports.map((r) => r.id)).toEqual(['r1'])
+                expect(reportSpaceIds(unfilteredInbox.values.reports[0])).toEqual([SPACE_UUID, SPACE_OTHER])
+
+                unfilteredFetches.length = 0
+
+                // Start loading page 2 of the space list (holds r2 on the server before removal).
+                spaceList.actions.loadMore()
+                await page2Started
+                expect(resolvePendingPage2).not.toBeNull()
+
+                // Remove r2 from SPACE_UUID while page 2 is in flight.
+                serverHasR2InSpace = false
+                const change = {
+                    kind: 'delta' as const,
+                    addedSpaceIds: [],
+                    removedSpaceIds: [SPACE_UUID],
+                }
+                // Wait for the replacement page 1 to land before settling the stale in-flight page 2 late.
+                await expectLogic(spaceList, () => {
+                    spaceList.actions.setReportSpaceIds('r2', change)
+                    unfilteredInbox.actions.setReportSpaceIds('r2', change)
+                }).toDispatchActions(['setReportSpaceIds', 'loadReports', 'loadReportsSuccess'])
+                expect(spaceList.values.count).toBe(1)
+                expect(spaceList.values.hasMore).toBe(false)
+
+                await expectLogic(spaceList, () => {
+                    resolvePendingPage2!([
+                        200,
+                        {
+                            count: 2,
+                            next: null,
+                            previous: null,
+                            results: [{ ...makeReport('r2'), space_ids: [SPACE_UUID] }],
+                        },
+                    ])
+                })
+                    .toDispatchActions(['loadMoreReportsSuccess'])
+                    .toFinishAllListeners()
+                await expectLogic(unfilteredInbox).toFinishAllListeners()
+
+                // Space list reloaded from page 1, discarded late page 2, and kept the corrected count.
+                expect(spaceList.values.reports.map((r) => r.id)).toEqual(['r1'])
+                expect(spaceList.values.count).toBe(1)
+                expect(spaceList.values.hasMore).toBe(false)
+
+                // Unfiltered list only patched space_ids in place without reloading.
+                expect(unfilteredFetches).toEqual([])
+                expect(reportSpaceIds(unfilteredInbox.values.reports[0])).toEqual([SPACE_OTHER])
+
+                // Also verify a count-only space-filtered Inbox section refreshes its count.
+                filters.actions.setSpaceId(SPACE_UUID)
+                const countOnlySection = reportListLogic(sectionListLogicProps('resolved'))
+                countOnlySection.mount()
+                try {
+                    await expectLogic(countOnlySection).toFinishAllListeners()
+                    countOnlyFetches.length = 0
+                    countOnlySection.actions.setReportSpaceIds('r2', change)
+                    await expectLogic(countOnlySection).toFinishAllListeners()
+                    expect(countOnlyFetches).toEqual([1])
+                } finally {
+                    countOnlySection.unmount()
+                }
+            } finally {
+                unfilteredInbox.unmount()
+                spaceList.unmount()
+                filters.unmount()
+            }
+        })
+
+        it('clears PR status polling source when a space report list unmounts', async () => {
+            const SPACE_B = '22222222-2222-4222-8222-222222222222'
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/reports/available_reviewers': {},
+                    [REPORTS_URL]: ({ request }) => {
+                        const spaceId = new URL(request.url).searchParams.get('space_id')
+                        if (spaceId === SPACE_UUID) {
+                            return [
+                                200,
+                                {
+                                    count: 1,
+                                    next: null,
+                                    previous: null,
+                                    results: [
+                                        {
+                                            ...makeReport('r-pr-a'),
+                                            implementation_pr_url: 'https://github.com/example/repo/pull/1',
+                                            implementation_pr_state: 'open',
+                                        },
+                                    ],
+                                },
+                            ]
+                        }
+                        if (spaceId === SPACE_B) {
+                            return [
+                                200,
+                                {
+                                    count: 1,
+                                    next: null,
+                                    previous: null,
+                                    results: [
+                                        {
+                                            ...makeReport('r-pr-b'),
+                                            implementation_pr_url: 'https://github.com/example/repo/pull/2',
+                                            implementation_pr_state: 'open',
+                                        },
+                                    ],
+                                },
+                            ]
+                        }
+                        return [200, { count: 0, next: null, previous: null, results: [] }]
+                    },
+                },
+                post: {
+                    '/api/projects/:team_id/signals/reports/source_metadata/': () => [200, { reports: [] }],
+                    '/api/projects/:team_id/signals/reports/pr_ci_statuses/': () => [200, { statuses: {} }],
+                },
+            })
+            featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+
+            const ciLogic = prCiStatusLogic()
+            ciLogic.mount()
+            const spaceAList = reportListLogic(spaceReportsListLogicProps(SPACE_UUID))
+            spaceAList.mount()
+            try {
+                await expectLogic(spaceAList, () => spaceAList.actions.ensureLoaded()).toFinishAllListeners()
+                expect(ciLogic.values.trackedReportIds).toEqual(['r-pr-a'])
+
+                spaceAList.unmount()
+                expect(ciLogic.values.trackedReportIds).toEqual([])
+
+                const spaceBList = reportListLogic(spaceReportsListLogicProps(SPACE_B))
+                spaceBList.mount()
+                try {
+                    await expectLogic(spaceBList, () => spaceBList.actions.ensureLoaded()).toFinishAllListeners()
+                    expect(ciLogic.values.trackedReportIds).toEqual(['r-pr-b'])
+                } finally {
+                    spaceBList.unmount()
+                }
+            } finally {
+                ciLogic.unmount()
+            }
+        })
+
+        it('preserves space_ids written while a list refresh is in flight', async () => {
+            const SPACE_OTHER = '22222222-2222-4222-8222-222222222222'
+            let resolveSecondFetch: ((value: [number, any]) => void) | null = null
+            let notifySecondFetchStarted: (() => void) | null = null
+            const secondFetchStarted = new Promise<void>((resolve) => {
+                notifySecondFetchStarted = resolve
+            })
+            let listCalls = 0
+
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/reports/available_reviewers': {},
+                    [REPORTS_URL]: ({ request }) => {
+                        const url = new URL(request.url)
+                        if (url.searchParams.get('count_only') === 'true') {
+                            return [200, { count: 1, next: null, previous: null, results: [] }]
+                        }
+                        listCalls += 1
+                        const staleRow = { ...makeReport('r1'), space_ids: [SPACE_UUID] } as SignalReport
+                        if (listCalls === 1) {
+                            return [200, { count: 1, next: null, previous: null, results: [staleRow] }]
+                        }
+                        return new Promise((resolve) => {
+                            resolveSecondFetch = resolve
+                            notifySecondFetchStarted?.()
+                        })
+                    },
+                },
+                post: {
+                    '/api/projects/:team_id/signals/reports/source_metadata/': () => [200, { reports: [] }],
+                },
+            })
+            featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+
+            const logic = reportListLogic(sectionListLogicProps('needs-decision'))
+            logic.mount()
+            try {
+                await expectLogic(logic, () => logic.actions.ensureLoaded()).toFinishAllListeners()
+                expect(reportSpaceIds(logic.values.reports[0])).toEqual([SPACE_UUID])
+
+                // Start a refresh that will return stale `space_ids: [SPACE_UUID]`.
+                logic.actions.refresh()
+                await secondFetchStarted
+                expect(resolveSecondFetch).not.toBeNull()
+
+                // Membership save commits locally while the refresh is still in flight.
+                logic.actions.setReportSpaceIds('r1', {
+                    kind: 'delta',
+                    addedSpaceIds: [SPACE_OTHER],
+                    removedSpaceIds: [],
+                })
+                expect(reportSpaceIds(logic.values.reports[0])).toEqual([SPACE_UUID, SPACE_OTHER])
+
+                // Now the older list response lands.
+                resolveSecondFetch!([
+                    200,
+                    {
+                        count: 1,
+                        next: null,
+                        previous: null,
+                        results: [{ ...makeReport('r1'), space_ids: [SPACE_UUID] }],
+                    },
+                ])
+                await expectLogic(logic).toFinishAllListeners()
+
+                expect(reportSpaceIds(logic.values.reports[0])).toEqual([SPACE_UUID, SPACE_OTHER])
+            } finally {
+                logic.unmount()
             }
         })
     })

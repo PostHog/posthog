@@ -2,8 +2,27 @@ import { objectsEqual } from 'lib/utils/objects'
 
 import { SignalReport } from '../types'
 
-type ReportCopy = Pick<SignalReport, 'id' | 'assignee' | 'priority'>
-type WrittenFields = Partial<Pick<SignalReport, 'assignee' | 'priority'>>
+type ReportCopy = Pick<SignalReport, 'id' | 'assignee' | 'priority'> & {
+    space_ids?: readonly string[]
+}
+type WrittenFields = Partial<Pick<SignalReport, 'assignee' | 'priority'> & { space_ids?: readonly string[] }>
+
+function sameSpaceIds(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+    if (a === b) {
+        return true
+    }
+    const left = new Set(a ?? [])
+    const right = new Set(b ?? [])
+    if (left.size !== right.size) {
+        return false
+    }
+    for (const id of left) {
+        if (!right.has(id)) {
+            return false
+        }
+    }
+    return true
+}
 
 function fieldsWrittenBetween(before: ReportCopy, current: ReportCopy): WrittenFields {
     const written: WrittenFields = {}
@@ -12,6 +31,9 @@ function fieldsWrittenBetween(before: ReportCopy, current: ReportCopy): WrittenF
     }
     if (current.priority !== before.priority) {
         written.priority = current.priority
+    }
+    if (!sameSpaceIds(before.space_ids, current.space_ids)) {
+        written.space_ids = current.space_ids
     }
     return written
 }
