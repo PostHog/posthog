@@ -92,6 +92,17 @@ class TestModifiers(BaseTest):
             ("new_org", datetime(2026, 11, 3, tzinfo=UTC), True, "US", True, None, None, "v3"),
             ("new_org_stored_auto", datetime(2026, 12, 1, tzinfo=UTC), True, "US", True, "auto", None, "v3"),
             ("org_before_cutoff", datetime(2026, 11, 2, tzinfo=UTC), True, "US", True, None, None, "auto"),
+            (
+                "project_moved_from_an_older_org",
+                datetime(2026, 12, 1, tzinfo=UTC),
+                True,
+                "US",
+                True,
+                None,
+                None,
+                "auto",
+                datetime(2026, 9, 30, tzinfo=UTC),
+            ),
             ("team_pins_v2", datetime(2026, 12, 1, tzinfo=UTC), True, "US", True, "v2", None, "v2"),
             ("query_pins_v2", datetime(2026, 12, 1, tzinfo=UTC), True, "US", True, None, "v2", "v2"),
             ("flag_off", datetime(2026, 12, 1, tzinfo=UTC), False, "US", True, None, None, "auto"),
@@ -109,9 +120,12 @@ class TestModifiers(BaseTest):
         team_version: str | None,
         query_version: str | None,
         expected: str,
+        team_created_at: datetime = datetime(2026, 12, 1, tzinfo=UTC),
     ) -> None:
         self.organization.created_at = org_created_at
         self.organization.save()
+        self.team.created_at = team_created_at
+        self.team.save()
         if team_version:
             self.team.modifiers = {"sessionTableVersion": team_version}
             self.team.save()

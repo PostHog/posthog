@@ -212,7 +212,8 @@ def _default_session_table_version(version: SessionTableVersion | None, team: "T
 def _team_defaults_to_sessions_v3(team: "Team") -> bool:
     # raw_sessions_v3 is complete only from the region's coverage start, so only an organization created on or
     # after that day is sure to find all of its sessions in v3. The check uses the organization's creation date,
-    # not the team's, so that every project of an organization reads the same table.
+    # so that every project of an organization reads the same table. A project moved into a new organization
+    # keeps its older sessions, so the project's own creation date must also fall inside the coverage.
     if not is_cloud():
         return False
 
@@ -221,7 +222,7 @@ def _team_defaults_to_sessions_v3(team: "Team") -> bool:
     )
 
     coverage_start = SESSIONS_V3_COVERAGE_START_BY_REGION.get((settings.CLOUD_DEPLOYMENT or "").upper())
-    if coverage_start is None:
+    if coverage_start is None or team.created_at < coverage_start:
         return False
 
     from posthog.ph_client import (
