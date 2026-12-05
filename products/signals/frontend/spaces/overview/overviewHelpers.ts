@@ -16,7 +16,6 @@ import {
 
 import { isGraphicalSqlNode } from '../../inbox/utils/reportChartQuery'
 import { reportFactStatus } from '../../inbox/utils/reportFacts'
-import { parseSpaceApiError } from '../spaceErrors'
 
 export const MAX_GOALS_PER_SPACE = 10
 export const MAX_GOAL_TEXT_LENGTH = 500
@@ -25,12 +24,7 @@ export const NEEDS_YOU_ITEMS_LIMIT = 10
 
 export type GoalErrorField = 'text' | 'insight_short_id'
 
-export interface ParsedGoalApiError {
-    field: GoalErrorField | null
-    code: string | null
-    status: number | null
-    message: string
-}
+export const GOAL_ERROR_FIELDS: readonly GoalErrorField[] = ['text', 'insight_short_id']
 
 export interface OverviewLoadError {
     status: number | null
@@ -78,28 +72,12 @@ export function mergeById<T extends { id: string }>(existing: readonly T[], inco
     return merged
 }
 
-export function parseGoalApiError(error: unknown, fallbackMessage: string): ParsedGoalApiError {
-    const parsed = parseSpaceApiError(error, fallbackMessage)
-    const apiError = error instanceof ApiError ? error : null
-    const rawAttr =
-        apiError?.attr ??
-        (error as { attr?: unknown; data?: { attr?: unknown } } | null)?.attr ??
-        (error as { data?: { attr?: unknown } } | null)?.data?.attr
-    const field: GoalErrorField | null = rawAttr === 'text' || rawAttr === 'insight_short_id' ? rawAttr : null
-    return {
-        field,
-        code: parsed.code,
-        status: parsed.status,
-        message: parsed.message,
-    }
-}
-
 export function validateGoalTextLocal(rawText: string): string | null {
     const trimmed = rawText.trim()
     if (!trimmed) {
         return 'Describe what this space is trying to achieve.'
     }
-    if (trimmed.length > MAX_GOAL_TEXT_LENGTH) {
+    if (Array.from(trimmed).length > MAX_GOAL_TEXT_LENGTH) {
         return `Use ${MAX_GOAL_TEXT_LENGTH} characters or fewer.`
     }
     return null

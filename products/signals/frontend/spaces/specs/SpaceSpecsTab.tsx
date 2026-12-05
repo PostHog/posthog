@@ -3,6 +3,11 @@ import { useActions, useValues } from 'kea'
 import { IconDocument, IconLock, IconPlus } from '@posthog/icons'
 import {
     Button,
+    Callout,
+    CalloutActions,
+    CalloutContent,
+    CalloutDescription,
+    CalloutIcon,
     CardGroup,
     DropdownMenu,
     DropdownMenuCheckboxItem,
@@ -134,6 +139,35 @@ export function SpaceSpecsTab({ spaceId }: SpaceSpecsTabProps): JSX.Element | nu
                     New spec
                 </Button>
             </div>
+
+            {specsUnavailable && specsLoaded && (
+                <Callout tone="destructive" role="alert" data-attr="inbox-space-specs-refresh-error">
+                    <CalloutIcon />
+                    <CalloutContent>
+                        <CalloutDescription>
+                            {specsForbidden
+                                ? 'You don’t have access to refresh specs in this space.'
+                                : specsErrorStatus === 404
+                                  ? 'Space not found. This space may have been deleted or belongs to another project.'
+                                  : 'Couldn’t refresh specs. Check your connection and try again.'}
+                        </CalloutDescription>
+                    </CalloutContent>
+                    {!specsForbidden && specsErrorStatus !== 404 && (
+                        <CalloutActions>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                loading={specsResponseLoading}
+                                onClick={() => loadSpecs()}
+                                data-attr="inbox-space-specs-retry"
+                            >
+                                Try again
+                            </Button>
+                        </CalloutActions>
+                    )}
+                </Callout>
+            )}
 
             {specsLoading && !specsLoaded ? (
                 <div

@@ -44,6 +44,8 @@ export interface SpaceContextLogicProps {
     spaceId: SpaceId
 }
 
+export type SpaceMemorySection = 'learned' | 'scratchpads'
+
 export interface SpaceMemoryPageState {
     entries: SpaceMemoryEntryApi[]
     totalCount: number
@@ -66,6 +68,7 @@ export interface spaceContextLogicValues {
     memoryEntries: SpaceMemoryEntryApi[] | null
     memoryError: string | null
     memoryLoadMoreError: string | null
+    memoryLoadMoreErrorSource: SpaceMemorySection | null
     memoryLoadingMore: boolean
     memoryResolving: boolean
     memoryState: SpaceMemoryPageState | null
@@ -119,14 +122,18 @@ export interface spaceContextLogicActions {
         } | null
         payload?: void
     }
-    loadMoreMemory: () => {
-        value: true
+    loadMoreMemory: (source?: SpaceMemorySection) => {
+        source: SpaceMemorySection
     }
-    loadMoreMemoryFailure: (error: string) => {
+    loadMoreMemoryFailure: (
+        error: string,
+        source: SpaceMemorySection
+    ) => {
         error: string
+        source: SpaceMemorySection
     }
-    loadMoreMemoryStarted: () => {
-        value: true
+    loadMoreMemoryStarted: (source: SpaceMemorySection) => {
+        source: SpaceMemorySection
     }
     loadMoreMemorySuccess: (
         page: PaginatedSpaceMemoryEntryListApi,
@@ -185,13 +192,13 @@ export const spaceContextLogic: LogicWrapper<spaceContextLogicType> = kea<spaceC
     })),
 
     actions({
-        loadMoreMemory: true,
-        loadMoreMemoryStarted: true,
+        loadMoreMemory: (source: SpaceMemorySection = 'learned') => ({ source }),
+        loadMoreMemoryStarted: (source: SpaceMemorySection) => ({ source }),
         loadMoreMemorySuccess: (page: PaginatedSpaceMemoryEntryListApi, requestedOffset: number) => ({
             page,
             requestedOffset,
         }),
-        loadMoreMemoryFailure: (error: string) => ({ error }),
+        loadMoreMemoryFailure: (error: string, source: SpaceMemorySection) => ({ error, source }),
         setScratchpadsOpen: (open: boolean) => ({ open }),
     }),
 
@@ -308,6 +315,15 @@ export const spaceContextLogic: LogicWrapper<spaceContextLogicType> = kea<spaceC
                 loadMoreMemoryFailure: (_, { error }) => error,
             },
         ],
+        memoryLoadMoreErrorSource: [
+            null as SpaceMemorySection | null,
+            {
+                loadMemory: () => null,
+                loadMoreMemoryStarted: () => null,
+                loadMoreMemorySuccess: () => null,
+                loadMoreMemoryFailure: (_, { source }) => source,
+            },
+        ],
         scratchpadsOpen: [
             false,
             {
@@ -416,7 +432,7 @@ export const spaceContextLogic: LogicWrapper<spaceContextLogicType> = kea<spaceC
                     captureSpaceContextScratchpadsToggled(props.spaceId, open)
                 }
             },
-            loadMoreMemory: async () => {
+            loadMoreMemory: async ({ source }) => {
                 const nextParams = values.memoryState?.nextParams
                 if (
                     cache.loadingMoreMemory ||
@@ -433,7 +449,7 @@ export const spaceContextLogic: LogicWrapper<spaceContextLogicType> = kea<spaceC
                 const disposables = cache.disposables
                 const requestedOffset = nextParams.offset ?? values.memoryState?.entries.length ?? 0
                 cache.loadingMoreMemory = true
-                actions.loadMoreMemoryStarted()
+                actions.loadMoreMemoryStarted(source)
                 try {
                     const page = await signalsSpacesMemoryList(String(values.currentTeamId), props.spaceId, nextParams)
                     if (
@@ -456,7 +472,7 @@ export const spaceContextLogic: LogicWrapper<spaceContextLogicType> = kea<spaceC
                     }
                     revalidateSpaceOnNotFound(error)
                     const parsed = parseSpaceApiError(error, 'Could not load more memory entries. Try again.')
-                    actions.loadMoreMemoryFailure(parsed.message)
+                    actions.loadMoreMemoryFailure(parsed.message, source)
                 } finally {
                     if (cache.loadMoreToken === loadMoreToken) {
                         cache.loadingMoreMemory = false

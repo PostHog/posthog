@@ -137,7 +137,7 @@ export const Empty: Story = {
 
 export const PopulatedPhoneWidth: Story = {
     render: () => (
-        <div className="w-[390px] border border-border bg-background">
+        <div className="w-full max-w-[390px] border border-border bg-background">
             <SpacesList />
         </div>
     ),

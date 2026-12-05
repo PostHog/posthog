@@ -1,12 +1,9 @@
-import { ApiError } from 'lib/api-error'
-
 import {
     type SignalReportStatusEnumApi,
     SignalSpaceSpecStateEnumApi,
     type SpaceSpecApi,
 } from 'products/signals/frontend/generated/api.schemas'
 
-import { parseSpaceApiError } from '../spaceErrors'
 import type { SpaceId } from '../spaceTypes'
 
 export const SPEC_TITLE_MAX_LENGTH = 200
@@ -14,6 +11,7 @@ export const SPEC_BODY_MAX_BYTES = 100_000
 
 export type SpaceSpecViewFilter = 'all' | 'needs_you'
 export type SpecErrorField = 'title' | 'body_markdown' | 'state'
+export const SPEC_ERROR_FIELDS: readonly SpecErrorField[] = ['title', 'body_markdown', 'state']
 export type SpecBadgeVariant = 'default' | 'info' | 'destructive' | 'warning' | 'success' | 'completed'
 
 export const SPEC_ACTIVE_STATE_ORDER: readonly SignalSpaceSpecStateEnumApi[] = [
@@ -147,42 +145,6 @@ export function validateSpecDraft(rawTitle: string, bodyMarkdown: string): SpecD
         return { field: 'body_markdown', message: 'Keep the body under 100,000 bytes.' }
     }
     return null
-}
-
-export interface ParsedSpecApiError {
-    field: SpecErrorField | null
-    code: string | null
-    status: number | null
-    message: string
-    currentVersion: number | null
-}
-
-function asSpecErrorField(attr: unknown): SpecErrorField | null {
-    if (attr === 'title' || attr === 'body_markdown' || attr === 'state') {
-        return attr
-    }
-    return null
-}
-
-export function parseSpecApiError(error: unknown, fallbackMessage: string): ParsedSpecApiError {
-    const parsed = parseSpaceApiError(error, fallbackMessage)
-    const apiError = error instanceof ApiError ? error : null
-    const rawAttr =
-        apiError?.attr ??
-        (error as { attr?: unknown; data?: { attr?: unknown } } | null)?.attr ??
-        (error as { data?: { attr?: unknown } } | null)?.data?.attr
-    const rawCurrentVersion =
-        (error as { extra?: { current_version?: unknown } } | null)?.extra?.current_version ??
-        (error as { data?: { extra?: { current_version?: unknown } } } | null)?.data?.extra?.current_version
-    const currentVersion = typeof rawCurrentVersion === 'number' ? rawCurrentVersion : null
-
-    return {
-        field: asSpecErrorField(rawAttr),
-        code: parsed.code,
-        status: parsed.status,
-        message: parsed.message,
-        currentVersion,
-    }
 }
 
 export function specTransitionToastTitle(nextState: SignalSpaceSpecStateEnumApi): string {

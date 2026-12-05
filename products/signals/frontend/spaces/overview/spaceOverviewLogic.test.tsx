@@ -8,6 +8,7 @@ import { expectLogic } from 'kea-test-utils'
 import { TooltipProvider } from '@posthog/quill'
 
 import { FEATURE_FLAGS } from 'lib/constants'
+import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -540,7 +541,7 @@ describe('spaceOverviewLogic', () => {
             'saveGoalSucceeded',
             'goalWriteCommitted',
             'loadSpaceSuccess',
-            'goalWriteSettled',
+            'markWriteSettled',
         ])
         await expectLogic(logic).toFinishAllListeners()
 
@@ -590,7 +591,7 @@ describe('spaceOverviewLogic', () => {
         logic.actions.setGoalText('Zero payment retry loops on Safari and Firefox.')
         logic.actions.saveGoal()
         await expectLogic(logic)
-            .toDispatchActions(['saveGoalSucceeded', 'loadSpaceSuccess', 'goalWriteSettled'])
+            .toDispatchActions(['saveGoalSucceeded', 'loadSpaceSuccess', 'markWriteSettled'])
             .toFinishAllListeners()
 
         expect(patchBodies[0]).toEqual({
@@ -604,7 +605,7 @@ describe('spaceOverviewLogic', () => {
         logic.actions.setGoalInsight('ins-new2', 'Checkout funnel')
         logic.actions.saveGoal()
         await expectLogic(logic)
-            .toDispatchActions(['saveGoalSucceeded', 'loadSpaceSuccess', 'goalWriteSettled'])
+            .toDispatchActions(['saveGoalSucceeded', 'loadSpaceSuccess', 'markWriteSettled'])
             .toFinishAllListeners()
 
         expect(patchBodies[1]).toEqual({
@@ -618,7 +619,7 @@ describe('spaceOverviewLogic', () => {
         logic.actions.setGoalInsight(null, null)
         logic.actions.saveGoal()
         await expectLogic(logic)
-            .toDispatchActions(['saveGoalSucceeded', 'loadSpaceSuccess', 'goalWriteSettled'])
+            .toDispatchActions(['saveGoalSucceeded', 'loadSpaceSuccess', 'markWriteSettled'])
             .toFinishAllListeners()
 
         expect(patchBodies[2]).toEqual({
@@ -634,6 +635,48 @@ describe('spaceOverviewLogic', () => {
 
         expect(logic.values.goalEditorOpen).toBe(false)
         expect(patchBodies).toHaveLength(3)
+
+        // An API-created goal with 499 ASCII chars + 1 emoji (500 code points, 501 UTF-16 units) or >500 chars:
+        // no-op edit closes and insight-only edit sends PATCH without triggering text validation.
+        const emoji500CodePoints = `${'a'.repeat(499)}🚀`
+        const over500CodePoints = `${'a'.repeat(500)}🚀`
+        const longGoal = makeGoal({ id: GOAL_2_ID, text: over500CodePoints, insight: null })
+        logic.actions.openEditGoal(longGoal)
+        logic.actions.saveGoal()
+        await expectLogic(logic).toDispatchActions(['closeGoalEditor']).toFinishAllListeners()
+        expect(logic.values.goalEditorOpen).toBe(false)
+        expect(logic.values.goalEditorTextError).toBeNull()
+        expect(patchBodies).toHaveLength(3)
+
+        logic.actions.openEditGoal(longGoal)
+        logic.actions.setGoalInsight('ins-new3', 'Funnel insight')
+        logic.actions.saveGoal()
+        await expectLogic(logic)
+            .toDispatchActions(['saveGoalSucceeded', 'loadSpaceSuccess', 'markWriteSettled'])
+            .toFinishAllListeners()
+        expect(patchBodies[3]).toEqual({
+            goalId: GOAL_2_ID,
+            body: { insight_short_id: 'ins-new3' },
+        })
+        expect('text' in patchBodies[3].body).toBe(false)
+
+        // Editing text validates code points: 500 code points (501 UTF-16 units) passes, 501 code points fails.
+        logic.actions.openEditGoal(goalWithInsight)
+        logic.actions.setGoalText(over500CodePoints)
+        logic.actions.saveGoal()
+        await expectLogic(logic).toDispatchActions(['saveGoalFailed']).toFinishAllListeners()
+        expect(logic.values.goalEditorTextError).toBe('Use 500 characters or fewer.')
+        expect(patchBodies).toHaveLength(4)
+
+        logic.actions.setGoalText(emoji500CodePoints)
+        logic.actions.saveGoal()
+        await expectLogic(logic)
+            .toDispatchActions(['saveGoalSucceeded', 'loadSpaceSuccess', 'markWriteSettled'])
+            .toFinishAllListeners()
+        expect(patchBodies[4]).toEqual({
+            goalId: GOAL_1_ID,
+            body: { text: emoji500CodePoints },
+        })
     })
 
     it('reorders and removes goals via the API and refreshes the parent space', async () => {
@@ -678,7 +721,7 @@ describe('spaceOverviewLogic', () => {
 
         logic.actions.moveGoal(GOAL_2_ID, 0)
         await expectLogic(logic)
-            .toDispatchActions(['goalWriteCommitted', 'loadSpaceSuccess', 'goalWriteSettled'])
+            .toDispatchActions(['goalWriteCommitted', 'loadSpaceSuccess', 'markWriteSettled'])
             .toFinishAllListeners()
 
         expect(patchPayload).toEqual({ goalId: GOAL_2_ID, body: { position: 0 } })
@@ -687,7 +730,7 @@ describe('spaceOverviewLogic', () => {
         logic.actions.requestRemoveGoal(logic.values.goals[0])
         logic.actions.confirmRemoveGoal()
         await expectLogic(logic)
-            .toDispatchActions(['removeGoalSucceeded', 'goalWriteCommitted', 'loadSpaceSuccess', 'goalWriteSettled'])
+            .toDispatchActions(['removeGoalSucceeded', 'goalWriteCommitted', 'loadSpaceSuccess', 'markWriteSettled'])
             .toFinishAllListeners()
 
         expect(deletedGoalId).toBe(GOAL_1_ID)
@@ -938,11 +981,97 @@ describe('spaceOverviewLogic', () => {
         expect(isDisabled(getAddButton())).toBe(true)
 
         reloadGate.resolve()
-        await expectLogic(logic).toDispatchActions(['loadSpaceSuccess', 'goalWriteSettled']).toFinishAllListeners()
+        await expectLogic(logic).toDispatchActions(['loadSpaceSuccess', 'markWriteSettled']).toFinishAllListeners()
         expect(logic.values.goalWriteInFlight).toBe(false)
+        expect(postCalls).toBe(0)
         await waitFor(() => {
             expect(isDisabled(getAddButton())).toBe(false)
         })
+    })
+
+    it('keeps the goal-write lock across an Overview tab switch until both write and readback settle', async () => {
+        const firstMoveGate = createDeferred<void>()
+        const reloadGate = createDeferred<void>()
+        let spaceFetchCount = 0
+        let patchCalls = 0
+        const goal3Id = '33333333-3333-4333-8333-333333333339'
+
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/spaces/:id/': async () => {
+                    spaceFetchCount += 1
+                    if (spaceFetchCount === 2) {
+                        await reloadGate.promise
+                    }
+                    return [
+                        200,
+                        makeSpace({
+                            goals: [
+                                makeGoal({ id: GOAL_1_ID, position: 0, insight: null }),
+                                makeGoal({ id: GOAL_2_ID, text: 'Middle goal', position: 1, insight: null }),
+                                makeGoal({ id: goal3Id, text: 'Third goal', position: 2, insight: null }),
+                            ],
+                        }),
+                    ]
+                },
+                '/api/projects/:team_id/signals/spaces/:id/reports/': () => [200, paginatedReports([])],
+                '/api/projects/:team_id/signals/spaces/:id/specs/': () => [200, paginatedSpecs([])],
+            },
+            patch: {
+                '/api/projects/:team_id/signals/spaces/:id/goals/:goal_id/': async ({ params }) => {
+                    patchCalls += 1
+                    if (patchCalls === 1) {
+                        await firstMoveGate.promise
+                    }
+                    return [200, makeGoal({ id: String(params.goal_id), position: 0, insight: null })]
+                },
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+
+        parentLogic = spaceLogic({ spaceId: SPACE_UUID })
+        parentLogic.mount()
+        logic = spaceOverviewLogic({ spaceId: SPACE_UUID })
+        logic.mount()
+        await expectLogic(parentLogic).toDispatchActions(['loadSpaceSuccess'])
+        await expectLogic(logic).toFinishAllListeners()
+
+        // Start a move, then unmount and remount Overview (tab switch) while the PATCH is still in flight.
+        logic.actions.moveGoal(GOAL_2_ID, 0)
+        await expectLogic(logic).toDispatchActions(['moveGoalStarted'])
+        expect(logic.values.goalWriteInFlight).toBe(true)
+
+        logic.unmount()
+        logic = spaceOverviewLogic({ spaceId: SPACE_UUID })
+        logic.mount()
+        await expectLogic(logic).toDispatchActionsInAnyOrder([
+            'loadNeedsYouReportsSuccess',
+            'loadProposedSpecsSuccess',
+            'loadRecentReportsSuccess',
+        ])
+
+        expect(logic.values.goalWriteInFlight).toBe(true)
+        expect(logic.values.goalsSyncing).toBe(true)
+
+        // A second move on the new mount is refused while the first PATCH is pending.
+        logic.actions.moveGoal(GOAL_2_ID, 2)
+        expect(patchCalls).toBe(1)
+
+        // Release the PATCH; lock stays held through the space readback, even if Overview unmounts again.
+        logic.unmount()
+        firstMoveGate.resolve()
+        await waitFor(() => {
+            expect(spaceFetchCount).toBe(2)
+        })
+        expect(parentLogic.values.inFlightWrites.goals).toBe(true)
+
+        reloadGate.resolve()
+        await expectLogic(parentLogic)
+            .toDispatchActions(['loadSpaceSuccess', 'markWriteSettled'])
+            .toFinishAllListeners()
+
+        expect(parentLogic.values.inFlightWrites.goals).toBeUndefined()
+        expect(patchCalls).toBe(1)
     })
 
     it.each([
@@ -950,6 +1079,9 @@ describe('spaceOverviewLogic', () => {
             'the current team becomes unknown',
             () => {
                 teamLogic.actions.loadCurrentTeamSuccess(null)
+            },
+            () => {
+                teamLogic.actions.loadCurrentTeamSuccess(MOCK_DEFAULT_TEAM)
             },
         ],
         [
@@ -960,6 +1092,9 @@ describe('spaceOverviewLogic', () => {
                     [FEATURE_FLAGS.SELF_DRIVING_SPACES]: false,
                 })
             },
+            () => {
+                featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+            },
         ],
         [
             'self-driving-quill-ui turns to control',
@@ -969,41 +1104,78 @@ describe('spaceOverviewLogic', () => {
                     [FEATURE_FLAGS.SELF_DRIVING_QUILL_UI]: 'control',
                 })
             },
-        ],
-    ])('does not request insights after search debounce when %s', async (_label, invalidateDuringDebounce) => {
-        let insightRequests = 0
-        useMocks({
-            get: {
-                '/api/projects/:team_id/signals/spaces/:id/': () => [200, makeSpace()],
-                '/api/projects/:team_id/signals/spaces/:id/reports/': () => [200, paginatedReports([])],
-                '/api/projects/:team_id/signals/spaces/:id/specs/': () => [200, paginatedSpecs([])],
-                '/api/projects/:team_id/insights/': () => {
-                    insightRequests += 1
-                    return [200, { count: 0, next: null, previous: null, results: [] }]
-                },
+            () => {
+                featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
             },
-        })
-        featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+        ],
+    ])(
+        'leaves a skipped insight search unresolved when %s and runs it when restored',
+        async (_label, invalidateDuringDebounce, restore) => {
+            const seenSearches: Array<string | null> = []
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/spaces/:id/': () => [200, makeSpace()],
+                    '/api/projects/:team_id/signals/spaces/:id/reports/': () => [200, paginatedReports([])],
+                    '/api/projects/:team_id/signals/spaces/:id/specs/': () => [200, paginatedSpecs([])],
+                    '/api/projects/:team_id/insights/': ({ request }) => {
+                        const search = new URL(request.url).searchParams.get('search')
+                        seenSearches.push(search)
+                        return [
+                            200,
+                            {
+                                count: 1,
+                                next: null,
+                                previous: null,
+                                results: [
+                                    { short_id: 'ins-chk1', name: 'Checkout completion rate', derived_name: null },
+                                ],
+                            },
+                        ]
+                    },
+                },
+            })
+            featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
 
-        logic = spaceOverviewLogic({ spaceId: SPACE_UUID })
-        logic.mount()
-        await expectLogic(logic).toFinishAllListeners()
+            logic = spaceOverviewLogic({ spaceId: SPACE_UUID })
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
 
-        jest.useFakeTimers()
-        try {
-            logic.actions.setInsightSearch('checkout')
-            jest.advanceTimersByTime(100)
-            invalidateDuringDebounce()
-            jest.advanceTimersByTime(250)
-        } finally {
-            jest.useRealTimers()
+            logic.actions.openAddGoal()
+            await expectLogic(logic).toDispatchActions(['loadInsightOptionsSuccess']).toFinishAllListeners()
+            seenSearches.length = 0
+
+            jest.useFakeTimers()
+            try {
+                logic.actions.setInsightSearch('checkout')
+                jest.advanceTimersByTime(100)
+                invalidateDuringDebounce()
+                jest.advanceTimersByTime(250)
+            } finally {
+                jest.useRealTimers()
+            }
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(seenSearches).toEqual([])
+            expect(logic.values.insightOptionsResolvedQuery).toBeNull()
+            expect(logic.values.insightOptionsUnavailable).toBe(false)
+            expect(logic.values.insightOptionsError).toBeNull()
+
+            jest.useFakeTimers()
+            try {
+                restore()
+                jest.advanceTimersByTime(250)
+            } finally {
+                jest.useRealTimers()
+            }
+            await expectLogic(logic).toDispatchActions(['loadInsightOptionsSuccess']).toFinishAllListeners()
+
+            expect(seenSearches).toEqual(['checkout'])
+            expect(logic.values.insightOptionsResolvedQuery).toBe('checkout')
+            expect(logic.values.resolvedInsightOptions).toEqual([
+                { shortId: 'ins-chk1', name: 'Checkout completion rate' },
+            ])
         }
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(insightRequests).toBe(0)
-        expect(logic.values.insightOptionsUnavailable).toBe(false)
-        expect(logic.values.insightOptionsError).toBeNull()
-    })
+    )
 
     it('drops a rejected insight search and rejected list reads from superseded requests or earlier mounts', async () => {
         const staleSearch = createDeferred<void>()
@@ -1301,7 +1473,7 @@ describe('spaceOverviewLogic', () => {
             expect(logic.values.goalsSyncing).toBe(true)
 
             reloadGate.resolve()
-            await expectLogic(logic).toDispatchActions(['loadSpaceFailure', 'goalWriteSettled']).toFinishAllListeners()
+            await expectLogic(logic).toDispatchActions(['loadSpaceFailure', 'markWriteSettled']).toFinishAllListeners()
 
             expect(logic.values.goalWriteInFlight).toBe(false)
             expect(logic.values.goalsRefreshFailure).toEqual({ status: 500 })
@@ -1432,12 +1604,67 @@ describe('spaceOverviewLogic', () => {
         expect(seenNeedsYouOffsets).toEqual(['0', '10'])
     })
 
-    it.each([
-        ['403 forbidden', 403, false],
-        ['500 server error', 500, true],
+    it('preserves a 403 refresh status across an Overview remount without reverting to a retryable error', async () => {
+        let spaceFetchCount = 0
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/spaces/:id/': () => {
+                    spaceFetchCount += 1
+                    if (spaceFetchCount === 1) {
+                        return [200, makeSpace({ goals: [makeGoal({ id: GOAL_2_ID, insight: null })] })]
+                    }
+                    return [403, { detail: 'Forbidden' }]
+                },
+                '/api/projects/:team_id/signals/spaces/:id/reports/': () => [200, paginatedReports([])],
+                '/api/projects/:team_id/signals/spaces/:id/specs/': () => [200, paginatedSpecs([])],
+            },
+            patch: {
+                '/api/projects/:team_id/signals/spaces/:id/goals/:goal_id/': ({ params }) => [
+                    200,
+                    makeGoal({ id: String(params.goal_id), text: 'Updated goal', insight: null }),
+                ],
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+
+        parentLogic = spaceLogic({ spaceId: SPACE_UUID })
+        parentLogic.mount()
+        const firstRender = renderOverviewTab()
+        logic = spaceOverviewLogic({ spaceId: SPACE_UUID })
+
+        await waitFor(() => {
+            expect(firstRender.container.querySelector('[data-attr="inbox-space-goals-list"]')).not.toBeNull()
+        })
+
+        logic.actions.openEditGoal(logic.values.goals[0])
+        logic.actions.setGoalText('Updated goal')
+        logic.actions.saveGoal()
+        await expectLogic(parentLogic)
+            .toDispatchActions(['loadSpaceFailure', 'markWriteSettled'])
+            .toFinishAllListeners()
+        firstRender.unmount()
+
+        // Remount Overview while parentLogic stays mounted: the 403 status must survive with no retry button.
+        const secondRender = renderOverviewTab()
+        logic = spaceOverviewLogic({ spaceId: SPACE_UUID })
+        await waitFor(() => {
+            expect(secondRender.container.querySelector('[data-attr="inbox-space-goals-refresh-error"]')).not.toBeNull()
+        })
+
+        expect(logic.values.goalsRefreshFailure).toEqual({ status: 403 })
+        expect(
+            secondRender.container.querySelector('[data-attr="inbox-space-goals-refresh-error"]')?.textContent
+        ).toContain('You don’t have access to reload this space’s goals.')
+        expect(secondRender.container.querySelector('[data-attr="inbox-space-goals-refresh-retry"]')).toBeNull()
+    })
+
+    it.each<[string, number, boolean, 'specs' | 'reports']>([
+        ['403 forbidden, specs fail first', 403, false, 'specs'],
+        ['500 server error, specs fail first', 500, true, 'specs'],
+        ['500 server error, reports fail first', 500, true, 'reports'],
     ])(
-        'hides Show more while its load-more error is displayed after a %s on page two',
-        async (_label, status, expectRetry) => {
+        'hides only the failed list Show more button while keeping the healthy list Show more after %s',
+        async (_label, status, expectRetry, firstToFail) => {
             const firstSpecs = Array.from({ length: 10 }, (_, index) =>
                 makeSpec({
                     id: `77777777-7777-4777-8777-${String(index + 1).padStart(12, '0')}`,
@@ -1501,16 +1728,30 @@ describe('spaceOverviewLogic', () => {
                 expect(container.querySelector('[data-attr="inbox-space-needs-you-more-reports"]')).not.toBeNull()
             })
 
-            fireEvent.click(
-                container.querySelector('[data-attr="inbox-space-needs-you-more-specs"]') as HTMLButtonElement
-            )
-            fireEvent.click(
-                container.querySelector('[data-attr="inbox-space-needs-you-more-reports"]') as HTMLButtonElement
-            )
+            const firstButtonAttr =
+                firstToFail === 'specs' ? 'inbox-space-needs-you-more-specs' : 'inbox-space-needs-you-more-reports'
+            const firstErrorAttr =
+                firstToFail === 'specs'
+                    ? 'inbox-space-needs-you-more-specs-error'
+                    : 'inbox-space-needs-you-more-reports-error'
+            const secondButtonAttr =
+                firstToFail === 'specs' ? 'inbox-space-needs-you-more-reports' : 'inbox-space-needs-you-more-specs'
+            const secondErrorAttr =
+                firstToFail === 'specs'
+                    ? 'inbox-space-needs-you-more-reports-error'
+                    : 'inbox-space-needs-you-more-specs-error'
 
+            fireEvent.click(container.querySelector(`[data-attr="${firstButtonAttr}"]`) as HTMLButtonElement)
             await waitFor(() => {
-                expect(container.querySelector('[data-attr="inbox-space-needs-you-more-specs-error"]')).not.toBeNull()
-                expect(container.querySelector('[data-attr="inbox-space-needs-you-more-reports-error"]')).not.toBeNull()
+                expect(container.querySelector(`[data-attr="${firstErrorAttr}"]`)).not.toBeNull()
+            })
+
+            expect(container.querySelector(`[data-attr="${firstButtonAttr}"]`)).toBeNull()
+            expect(container.querySelector(`[data-attr="${secondButtonAttr}"]`)).not.toBeNull()
+
+            fireEvent.click(container.querySelector(`[data-attr="${secondButtonAttr}"]`) as HTMLButtonElement)
+            await waitFor(() => {
+                expect(container.querySelector(`[data-attr="${secondErrorAttr}"]`)).not.toBeNull()
             })
 
             expect(container.querySelector('[data-attr="inbox-space-needs-you-more-specs"]')).toBeNull()
@@ -1524,6 +1765,52 @@ describe('spaceOverviewLogic', () => {
             }
         }
     )
+
+    it('renders the recent reports error inline on a failed refresh while rows remain on screen without a global toast', async () => {
+        const toastSpy = jest.spyOn(lemonToast, 'error').mockReturnValue('')
+        let recentCalls = 0
+        try {
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/spaces/:id/': () => [
+                        200,
+                        makeSpace({ goals: [makeGoal({ id: GOAL_2_ID, insight: null })] }),
+                    ],
+                    '/api/projects/:team_id/signals/spaces/:id/reports/': ({ request }) => {
+                        const search = new URL(request.url).searchParams
+                        if (search.get('needs_you') === 'true') {
+                            return [200, paginatedReports([])]
+                        }
+                        recentCalls += 1
+                        if (recentCalls === 1) {
+                            return [200, paginatedReports([makeReport({ title: 'Existing recent report' })])]
+                        }
+                        return [500, { detail: 'Refresh failed' }]
+                    },
+                    '/api/projects/:team_id/signals/spaces/:id/specs/': () => [200, paginatedSpecs([])],
+                },
+            })
+            featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+
+            const { container } = renderOverviewTab()
+            logic = spaceOverviewLogic({ spaceId: SPACE_UUID })
+
+            await waitFor(() => {
+                expect(container.querySelector('[data-attr="inbox-space-recent-reports-list"]')).not.toBeNull()
+            })
+
+            logic.actions.loadRecentReports()
+            await expectLogic(logic).toDispatchActions(['loadRecentReportsFailure']).toFinishAllListeners()
+
+            await waitFor(() => {
+                expect(container.querySelector('[data-attr="inbox-space-recent-reports-error"]')).not.toBeNull()
+            })
+            expect(container.querySelector('[data-attr="inbox-space-recent-reports-list"]')).not.toBeNull()
+            expect(toastSpy).not.toHaveBeenCalled()
+        } finally {
+            toastSpy.mockRestore()
+        }
+    })
 
     it.each([
         [

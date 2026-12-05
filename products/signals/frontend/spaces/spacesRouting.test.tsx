@@ -28,7 +28,10 @@ import { InboxScene } from '../inbox/InboxScene'
 import { inboxSceneLogic } from '../inbox/inboxSceneLogic'
 import { inboxReportBackLabel } from '../inbox/utils/inboxReportUrls'
 import { isSelfDrivingSpacesEnabled, SPACES_LABEL } from './selfDrivingSpaces'
+import { spaceLogic } from './spaceLogic'
 import { SpacePage } from './SpacePage'
+import { SpacesList } from './SpacesList'
+import { spacesListLogic } from './spacesListLogic'
 import { inboxSpacesUrl, inboxSpaceSpecUrl, inboxSpaceUrl } from './spaceUrls'
 
 const SPACE_UUID = '11111111-1111-4111-8111-111111111111'
@@ -803,7 +806,8 @@ describe('Self-driving spaces gating and routing', () => {
     )
 
     it('closes an open report and restores the Reports fallback on Back to a timed-out spaces deep link', async () => {
-        const mockReport = makeReport({ id: 'report-1', title: 'Checkout API timeout' })
+        const reportTitle = 'Checkout API timeout'
+        const mockReport = makeReport({ id: 'report-1', title: reportTitle })
         useMocks({
             get: {
                 [`/api/projects/:team_id/signals/reports/${mockReport.id}/`]: mockReport,
@@ -837,7 +841,7 @@ describe('Self-driving spaces gating and routing', () => {
             router.actions.push(reportPath)
             await waitFor(() => {
                 expect(logic?.values.selectedReport?.id).toBe(mockReport.id)
-                expect(screen.getByText(mockReport.title)).toBeInTheDocument()
+                expect(screen.getByText(reportTitle)).toBeInTheDocument()
             })
             expect(logic.values.selectedReportId).toBe(mockReport.id)
             expect(window.location.pathname.endsWith(reportPath)).toBe(true)
@@ -859,7 +863,7 @@ describe('Self-driving spaces gating and routing', () => {
                 expect.objectContaining({ report_id: mockReport.id, close_method: 'deselected' }),
                 undefined
             )
-            expect(screen.queryByText(mockReport.title)).not.toBeInTheDocument()
+            expect(screen.queryByText(reportTitle)).not.toBeInTheDocument()
             expect(screen.getByText('Self-driving inbox')).toBeInTheDocument()
             expect(spaceListRequests).toBe(0)
             expect(spaceRetrieveIds).toEqual([])
@@ -867,5 +871,61 @@ describe('Self-driving spaces gating and routing', () => {
         } finally {
             captureSpy.mockRestore()
         }
+    })
+
+    it('renders refresh failures inline on SpacesList and non-Overview SpacePage tabs when rows are already on screen', async () => {
+        let listCalls = 0
+        let spaceCalls = 0
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/spaces/': () => {
+                    listCalls += 1
+                    return listCalls === 1
+                        ? [200, { count: 1, next: null, previous: null, results: [MOCK_SPACE] }]
+                        : [500, { detail: 'Spaces refresh failed' }]
+                },
+                '/api/projects/:team_id/signals/spaces/setup/': () => [
+                    200,
+                    { status: SpaceSetupStatusEnumApi.None, run_id: null, space_id: null },
+                ],
+                '/api/projects/:team_id/signals/spaces/:id/': () => {
+                    spaceCalls += 1
+                    return spaceCalls === 1 ? [200, MOCK_SPACE] : [500, { detail: 'Space refresh failed' }]
+                },
+                '/api/projects/:team_id/signals/spaces/:id/specs/': () => [
+                    200,
+                    { count: 0, next: null, previous: null, results: [] },
+                ],
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+
+        const listRender = render(<SpacesList />)
+        await waitFor(() => {
+            expect(listRender.container.querySelector('[data-attr="inbox-spaces-list"]')).not.toBeNull()
+            expect(screen.getByText(MOCK_SPACE.name)).toBeInTheDocument()
+        })
+
+        const listLogic = spacesListLogic()
+        listLogic.actions.loadSpaces()
+        await expectLogic(listLogic).toDispatchActions(['loadSpacesFailure']).toFinishAllListeners()
+        await waitFor(() => {
+            expect(listRender.container.querySelector('[data-attr="inbox-spaces-refresh-error"]')).not.toBeNull()
+        })
+        expect(screen.getByText(MOCK_SPACE.name)).toBeInTheDocument()
+        listRender.unmount()
+
+        router.actions.push(inboxSpaceUrl(SPACE_UUID, 'specs'))
+        const pageRender = render(<SpacePage spaceId={SPACE_UUID} />)
+        await waitFor(() => {
+            expect(pageRender.container.querySelector('[data-attr="inbox-space-page"]')).not.toBeNull()
+        })
+
+        const pageLogic = spaceLogic({ spaceId: SPACE_UUID })
+        pageLogic.actions.loadSpace()
+        await expectLogic(pageLogic).toDispatchActions(['loadSpaceFailure']).toFinishAllListeners()
+        await waitFor(() => {
+            expect(pageRender.container.querySelector('[data-attr="inbox-space-refresh-error"]')).not.toBeNull()
+        })
     })
 })

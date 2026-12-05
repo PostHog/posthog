@@ -44,6 +44,7 @@ export function SpacesList({ visible = true }: SpacesListProps): JSX.Element | n
         spaces,
         spacesCount,
         spacesLoading,
+        spacesResponseLoading,
         spacesUnavailable,
         setupStarting,
         setupStatus,
@@ -91,7 +92,7 @@ export function SpacesList({ visible = true }: SpacesListProps): JSX.Element | n
                         <EmptyContent>
                             <Button
                                 variant="outline"
-                                loading={spacesLoading}
+                                loading={spacesResponseLoading}
                                 onClick={() => loadSpaces()}
                                 data-attr="inbox-spaces-retry"
                             >
@@ -201,6 +202,27 @@ export function SpacesList({ visible = true }: SpacesListProps): JSX.Element | n
                     </div>
                 ) : (
                     <section className="flex flex-col gap-2" aria-label={SPACES_LABEL}>
+                        {spacesUnavailable && (
+                            <Callout tone="destructive" role="alert" data-attr="inbox-spaces-refresh-error">
+                                <CalloutIcon />
+                                <CalloutContent>
+                                    <CalloutDescription>
+                                        Couldn’t refresh spaces. Check your connection and try again.
+                                    </CalloutDescription>
+                                </CalloutContent>
+                                <CalloutActions>
+                                    <Button
+                                        variant="outline"
+                                        size="sm"
+                                        loading={spacesResponseLoading}
+                                        onClick={() => loadSpaces()}
+                                        data-attr="inbox-spaces-retry"
+                                    >
+                                        Try again
+                                    </Button>
+                                </CalloutActions>
+                            </Callout>
+                        )}
                         {createdSpaceId && (
                             <Callout tone="success" role="status" data-attr="inbox-spaces-setup-done">
                                 <CalloutIcon />

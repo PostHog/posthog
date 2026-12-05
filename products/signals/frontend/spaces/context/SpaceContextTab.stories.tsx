@@ -218,7 +218,7 @@ export const PopulatedPhoneWidth: Story = {
         }),
     ],
     render: (args) => (
-        <div className="w-[360px] border border-border bg-background p-4">
+        <div className="w-full max-w-[360px] border border-border bg-background p-4">
             <SpaceContextTab {...args} />
         </div>
     ),

@@ -183,19 +183,44 @@ export const spacesListLogic = kea<spacesListLogicType>([
             null as PaginatedSpaceListApi | null,
             {
                 loadSpaces: async (_: void, breakpoint) => {
-                    if (!values.spacesEnabled || !values.currentTeamId) {
-                        return null
-                    }
-                    const teamId = String(values.currentTeamId)
                     const requestSeq: number = cache.spacesMutationSeq ?? 0
                     const mergedById = new Map<string, SpaceApi>()
                     const seenOffsets = new Set<number>([0])
                     let params: SignalsSpacesListParams | undefined
                     let serverCount = 0
+                    let expectedTeamId: string | null = null
 
                     while (true) {
-                        const page = await signalsSpacesList(teamId, params)
+                        if (!values.spacesEnabled || !values.currentTeamId) {
+                            return null
+                        }
+                        const teamId = String(values.currentTeamId)
+                        if (expectedTeamId !== null && teamId !== expectedTeamId) {
+                            return null
+                        }
+                        expectedTeamId = teamId
+                        let page: PaginatedSpaceListApi
+                        try {
+                            page = await signalsSpacesList(teamId, params)
+                        } catch (error) {
+                            breakpoint()
+                            if (
+                                !values.spacesEnabled ||
+                                !values.currentTeamId ||
+                                String(values.currentTeamId) !== expectedTeamId
+                            ) {
+                                return null
+                            }
+                            throw error
+                        }
                         breakpoint()
+                        if (
+                            !values.spacesEnabled ||
+                            !values.currentTeamId ||
+                            String(values.currentTeamId) !== expectedTeamId
+                        ) {
+                            return null
+                        }
                         serverCount = page.count
                         for (const space of page.results) {
                             mergedById.set(space.id, space)

@@ -52,6 +52,7 @@ export function SpaceContextTab({ spaceId }: SpaceContextTabProps): JSX.Element 
         hasMoreMemory,
         memoryLoadingMore,
         memoryLoadMoreError,
+        memoryLoadMoreErrorSource,
         learnedEntries,
         scratchpadEntries,
         scratchpadsOpen,
@@ -64,7 +65,10 @@ export function SpaceContextTab({ spaceId }: SpaceContextTabProps): JSX.Element 
 
     const memoryShowLoading = memoryResolving || (memoryStateLoading && memoryEntries === null)
     const memoryInitialError = memoryError !== null && memoryEntries === null
+    const memoryRefreshError = memoryError !== null && memoryEntries !== null
     const loadedMemoryCount = memoryEntries?.length ?? 0
+    const learnedLoadMoreError = memoryLoadMoreErrorSource === 'learned' ? memoryLoadMoreError : null
+    const scratchpadsLoadMoreError = memoryLoadMoreErrorSource === 'scratchpads' ? memoryLoadMoreError : null
 
     return (
         <div
@@ -98,6 +102,26 @@ export function SpaceContextTab({ spaceId }: SpaceContextTabProps): JSX.Element 
                         </Badge>
                     )}
                 </div>
+
+                {memoryRefreshError && (
+                    <Callout tone="destructive" role="alert" data-attr="inbox-space-context-memory-refresh-error">
+                        <CalloutIcon />
+                        <CalloutContent>
+                            <CalloutDescription>{memoryError}</CalloutDescription>
+                        </CalloutContent>
+                        <CalloutActions>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                loading={memoryStateLoading}
+                                onClick={() => loadMemory()}
+                                data-attr="inbox-space-context-memory-retry"
+                            >
+                                Try again
+                            </Button>
+                        </CalloutActions>
+                    </Callout>
+                )}
 
                 {memoryShowLoading ? (
                     <div
@@ -145,7 +169,7 @@ export function SpaceContextTab({ spaceId }: SpaceContextTabProps): JSX.Element 
                                     <Button
                                         variant="outline"
                                         loading={memoryLoadingMore}
-                                        onClick={() => loadMoreMemory()}
+                                        onClick={() => loadMoreMemory('learned')}
                                         data-attr="inbox-space-context-learned-load-more"
                                     >
                                         Load more
@@ -153,7 +177,7 @@ export function SpaceContextTab({ spaceId }: SpaceContextTabProps): JSX.Element 
                                 </EmptyContent>
                             )}
                         </Empty>
-                        {memoryLoadMoreError && (
+                        {learnedLoadMoreError && (
                             <Callout
                                 tone="destructive"
                                 role="alert"
@@ -161,13 +185,13 @@ export function SpaceContextTab({ spaceId }: SpaceContextTabProps): JSX.Element 
                             >
                                 <CalloutIcon />
                                 <CalloutContent>
-                                    <CalloutDescription>{memoryLoadMoreError}</CalloutDescription>
+                                    <CalloutDescription>{learnedLoadMoreError}</CalloutDescription>
                                 </CalloutContent>
                                 <CalloutActions>
                                     <Button
                                         variant="outline"
                                         loading={memoryLoadingMore}
-                                        onClick={() => loadMoreMemory()}
+                                        onClick={() => loadMoreMemory('learned')}
                                     >
                                         Try again
                                     </Button>
@@ -182,8 +206,8 @@ export function SpaceContextTab({ spaceId }: SpaceContextTabProps): JSX.Element 
                         loadedTotalCount={loadedMemoryCount}
                         totalCount={memoryTotalCount}
                         loadingMore={memoryLoadingMore}
-                        loadMoreError={memoryLoadMoreError}
-                        onLoadMore={() => loadMoreMemory()}
+                        loadMoreError={learnedLoadMoreError}
+                        onLoadMore={() => loadMoreMemory('learned')}
                         listDataAttr="inbox-space-context-learned-list"
                         loadMoreDataAttr="inbox-space-context-learned-load-more"
                     />
@@ -231,7 +255,7 @@ export function SpaceContextTab({ spaceId }: SpaceContextTabProps): JSX.Element 
                                                 <Button
                                                     variant="outline"
                                                     loading={memoryLoadingMore}
-                                                    onClick={() => loadMoreMemory()}
+                                                    onClick={() => loadMoreMemory('scratchpads')}
                                                     data-attr="inbox-space-context-scratchpads-load-more"
                                                 >
                                                     Load more
@@ -239,7 +263,7 @@ export function SpaceContextTab({ spaceId }: SpaceContextTabProps): JSX.Element 
                                             </EmptyContent>
                                         )}
                                     </Empty>
-                                    {memoryLoadMoreError && (
+                                    {scratchpadsLoadMoreError && (
                                         <Callout
                                             tone="destructive"
                                             role="alert"
@@ -247,13 +271,13 @@ export function SpaceContextTab({ spaceId }: SpaceContextTabProps): JSX.Element 
                                         >
                                             <CalloutIcon />
                                             <CalloutContent>
-                                                <CalloutDescription>{memoryLoadMoreError}</CalloutDescription>
+                                                <CalloutDescription>{scratchpadsLoadMoreError}</CalloutDescription>
                                             </CalloutContent>
                                             <CalloutActions>
                                                 <Button
                                                     variant="outline"
                                                     loading={memoryLoadingMore}
-                                                    onClick={() => loadMoreMemory()}
+                                                    onClick={() => loadMoreMemory('scratchpads')}
                                                 >
                                                     Try again
                                                 </Button>
@@ -268,8 +292,8 @@ export function SpaceContextTab({ spaceId }: SpaceContextTabProps): JSX.Element 
                                     loadedTotalCount={loadedMemoryCount}
                                     totalCount={memoryTotalCount}
                                     loadingMore={memoryLoadingMore}
-                                    loadMoreError={memoryLoadMoreError}
-                                    onLoadMore={() => loadMoreMemory()}
+                                    loadMoreError={scratchpadsLoadMoreError}
+                                    onLoadMore={() => loadMoreMemory('scratchpads')}
                                     listDataAttr="inbox-space-context-scratchpads-list"
                                     loadMoreDataAttr="inbox-space-context-scratchpads-load-more"
                                 />

@@ -8,6 +8,7 @@ import posthog from 'posthog-js'
 import { TooltipProvider } from '@posthog/quill'
 
 import { FEATURE_FLAGS } from 'lib/constants'
+import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -825,6 +826,123 @@ describe('spaceContextLogic', () => {
         [null, 'Unknown scout'],
     ])('formats scout name %o -> %s', (scoutName, expected) => {
         expect(formatScoutName(scoutName)).toBe(expected)
+    })
+
+    it.each([
+        [
+            'learned',
+            'inbox-space-context-learned-load-more',
+            'inbox-space-context-learned-section',
+            'inbox-space-context-scratchpads-section',
+        ],
+        [
+            'scratchpads',
+            'inbox-space-context-scratchpads-load-more',
+            'inbox-space-context-scratchpads-section',
+            'inbox-space-context-learned-section',
+        ],
+    ])(
+        'renders a failed memory Load more alert only in the %s list when both lists are open',
+        async (_section, buttonAttr, expectedSectionAttr, otherSectionAttr) => {
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/spaces/:id/context/': () => [200, makeContext()],
+                    '/api/projects/:team_id/signals/spaces/:id/memory/': ({ request }) => {
+                        const offset = new URL(request.url).searchParams.get('offset')
+                        if (offset === '2') {
+                            return [500, { detail: 'Could not load next memory page.' }]
+                        }
+                        return [
+                            200,
+                            makeMemoryPage(
+                                [
+                                    makeMemoryEntry({ key: 'learned:first', kind: SpaceMemoryKindEnumApi.Learned }),
+                                    makeMemoryEntry({ key: 'scratch:first', kind: SpaceMemoryKindEnumApi.Other }),
+                                ],
+                                {
+                                    count: 4,
+                                    next: `/api/projects/997/signals/spaces/${SPACE_UUID}/memory/?limit=20&offset=2`,
+                                }
+                            ),
+                        ]
+                    },
+                },
+            })
+            featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+
+            const { container } = render(
+                <TooltipProvider>
+                    <SpaceContextTab spaceId={SPACE_UUID} />
+                </TooltipProvider>
+            )
+
+            await waitFor(() => {
+                expect(container.querySelector('[data-attr="inbox-space-context-learned-list"]')).not.toBeNull()
+            })
+
+            fireEvent.click(
+                container.querySelector('[data-attr="inbox-space-context-scratchpads-toggle"]') as HTMLButtonElement
+            )
+            await waitFor(() => {
+                expect(container.querySelector('[data-attr="inbox-space-context-scratchpads-list"]')).not.toBeNull()
+            })
+
+            fireEvent.click(container.querySelector(`[data-attr="${buttonAttr}"]`) as HTMLButtonElement)
+            await waitFor(() => {
+                expect(
+                    container.querySelectorAll('[data-attr="inbox-space-context-memory-load-more-error"]')
+                ).toHaveLength(1)
+            })
+
+            const expectedSection = container.querySelector(`[data-attr="${expectedSectionAttr}"]`)
+            const otherSection = container.querySelector(`[data-attr="${otherSectionAttr}"]`)
+            expect(
+                expectedSection?.querySelector('[data-attr="inbox-space-context-memory-load-more-error"]')?.textContent
+            ).toContain('Could not load next memory page.')
+            expect(otherSection?.querySelector('[data-attr="inbox-space-context-memory-load-more-error"]')).toBeNull()
+        }
+    )
+
+    it('renders the memory refresh error inline when a reload fails while rows are on screen without a global toast', async () => {
+        const toastSpy = jest.spyOn(lemonToast, 'error').mockReturnValue('')
+        let memoryCalls = 0
+        try {
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/spaces/:id/context/': () => [200, makeContext()],
+                    '/api/projects/:team_id/signals/spaces/:id/memory/': () => {
+                        memoryCalls += 1
+                        if (memoryCalls === 1) {
+                            return [200, makeMemoryPage([makeMemoryEntry({ key: 'learned:first' })])]
+                        }
+                        return [500, { detail: 'Memory refresh failed.' }]
+                    },
+                },
+            })
+            featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+
+            const { container } = render(
+                <TooltipProvider>
+                    <SpaceContextTab spaceId={SPACE_UUID} />
+                </TooltipProvider>
+            )
+            logic = spaceContextLogic({ spaceId: SPACE_UUID })
+
+            await waitFor(() => {
+                expect(container.querySelector('[data-attr="inbox-space-context-learned-list"]')).not.toBeNull()
+            })
+
+            logic.actions.loadMemory()
+            await expectLogic(logic).toDispatchActions(['loadMemoryFailure']).toFinishAllListeners()
+
+            await waitFor(() => {
+                expect(container.querySelector('[data-attr="inbox-space-context-memory-refresh-error"]')).not.toBeNull()
+            })
+            expect(container.querySelector('[data-attr="inbox-space-context-learned-list"]')).not.toBeNull()
+            expect(toastSpy).not.toHaveBeenCalled()
+        } finally {
+            toastSpy.mockRestore()
+        }
     })
 
     it.each([

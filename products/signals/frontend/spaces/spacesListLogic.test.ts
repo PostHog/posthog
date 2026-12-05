@@ -5,6 +5,7 @@ import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
 import { FEATURE_FLAGS } from 'lib/constants'
+import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -231,10 +232,64 @@ describe('spacesListLogic', () => {
         expect(logic.values.spaces.find((s) => s.id === SPACE_UUID_2)?.name).toBe('Website')
     })
 
-    it('sets spacesUnavailable when the list request fails', async () => {
+    it('sets spacesUnavailable when the list request fails without firing the global loader toast', async () => {
+        const toastSpy = jest.spyOn(lemonToast, 'error').mockReturnValue('')
+        try {
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/spaces/': () => [500, { detail: 'Server error' }],
+                    '/api/projects/:team_id/signals/spaces/setup/': () => [
+                        200,
+                        { status: SpaceSetupStatusEnumApi.None, run_id: null, space_id: null },
+                    ],
+                },
+            })
+            featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+
+            logic = spacesListLogic()
+            logic.mount()
+
+            await expectLogic(logic).toDispatchActions(['loadSpacesFailure']).toFinishAllListeners()
+
+            expect(logic.values.spaces).toEqual([])
+            expect(logic.values.spacesUnavailable).toBe(true)
+            expect(logic.values.spacesLoading).toBe(false)
+            expect(toastSpy).not.toHaveBeenCalled()
+        } finally {
+            toastSpy.mockRestore()
+        }
+    })
+
+    it.each([
+        [
+            'the current team becomes unknown',
+            () => {
+                teamLogic.actions.loadCurrentTeamSuccess(null)
+            },
+        ],
+        [
+            'self-driving-spaces turns off',
+            () => {
+                featureFlagLogic.actions.setFeatureFlags([], {
+                    ...BOTH_FLAGS_ON,
+                    [FEATURE_FLAGS.SELF_DRIVING_SPACES]: false,
+                })
+            },
+        ],
+    ])('stops paginating spaces without entering an error state when %s', async (_label, invalidate) => {
+        const page1Deferred = createDeferred<PaginatedSpaceListApi>()
+        const requestedOffsets: Array<string | null> = []
+
         useMocks({
             get: {
-                '/api/projects/:team_id/signals/spaces/': () => [500, { detail: 'Server error' }],
+                '/api/projects/:team_id/signals/spaces/': async ({ request }) => {
+                    const offset = new URL(request.url).searchParams.get('offset')
+                    requestedOffsets.push(offset)
+                    if (!offset) {
+                        return [200, await page1Deferred.promise]
+                    }
+                    return [200, { count: 2, next: null, previous: null, results: [makeSpace({ id: SPACE_UUID_2 })] }]
+                },
                 '/api/projects/:team_id/signals/spaces/setup/': () => [
                     200,
                     { status: SpaceSetupStatusEnumApi.None, run_id: null, space_id: null },
@@ -246,11 +301,55 @@ describe('spacesListLogic', () => {
         logic = spacesListLogic()
         logic.mount()
 
-        await expectLogic(logic).toDispatchActions(['loadSpacesFailure']).toFinishAllListeners()
+        invalidate()
+        page1Deferred.resolve({
+            count: 2,
+            next: 'http://localhost/api/projects/997/signals/spaces/?limit=1&offset=1',
+            previous: null,
+            results: [makeSpace({ id: SPACE_UUID_1 })],
+        })
+        await expectLogic(logic).toDispatchActions(['loadSpacesSuccess']).toFinishAllListeners()
 
-        expect(logic.values.spaces).toEqual([])
-        expect(logic.values.spacesUnavailable).toBe(true)
-        expect(logic.values.spacesLoading).toBe(false)
+        expect(requestedOffsets).toEqual([null])
+        expect(logic.values.spacesUnavailable).toBe(false)
+        expect(logic.values.spacesResponse).toBeNull()
+    })
+
+    it('drops a superseded loadSpaces rejection without replacing fresh spaces with an error', async () => {
+        const staleFirstPage = createDeferred<[number, Record<string, any>]>()
+        const freshSpace = makeSpace({ id: SPACE_UUID_2, name: 'Fresh space' })
+        let calls = 0
+
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/spaces/': () => {
+                    calls += 1
+                    if (calls === 1) {
+                        return staleFirstPage.promise
+                    }
+                    return [200, { count: 1, next: null, previous: null, results: [freshSpace] }]
+                },
+                '/api/projects/:team_id/signals/spaces/setup/': () => [
+                    200,
+                    { status: SpaceSetupStatusEnumApi.None, run_id: null, space_id: null },
+                ],
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+
+        logic = spacesListLogic()
+        logic.mount()
+        logic.actions.loadSpaces()
+        await expectLogic(logic).toDispatchActions(['loadSpacesSuccess'])
+
+        expect(logic.values.spaces).toEqual([freshSpace])
+        expect(logic.values.spacesUnavailable).toBe(false)
+
+        staleFirstPage.resolve([500, { detail: 'Stale error' }])
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.spaces).toEqual([freshSpace])
+        expect(logic.values.spacesUnavailable).toBe(false)
     })
 
     it('captures the list-viewed event only once the list is visible, not when a hidden list loads', async () => {

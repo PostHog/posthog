@@ -1,7 +1,7 @@
 import { MOCK_DEFAULT_TEAM } from '~/lib/api.mock'
 
 /* oxlint-disable react-hooks/rules-of-hooks -- useMocks is a test helper, not a React hook */
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, render, waitFor } from '@testing-library/react'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
@@ -9,6 +9,7 @@ import posthog from 'posthog-js'
 import { toast } from '@posthog/quill'
 
 import { FEATURE_FLAGS } from 'lib/constants'
+import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { writeToClipboard } from 'lib/utils/writeToClipboard'
 import { teamLogic } from 'scenes/teamLogic'
@@ -625,6 +626,8 @@ describe('spaceSpecsLogic', () => {
             router.actions.push(inboxSpaceUrl(SPACE_UUID, 'specs'))
 
             if (mode === 'across remount') {
+                parentSpaceLogic = spaceLogic({ spaceId: SPACE_UUID })
+                parentSpaceLogic.mount()
                 const firstMount = spaceSpecsLogic({ spaceId: SPACE_UUID })
                 firstMount.mount()
                 await expectLogic(firstMount).toDispatchActions(['loadSpecsSuccess'])
@@ -753,33 +756,25 @@ describe('spaceSpecsLogic', () => {
         expect(logic.values.currentSpecDetail?.body_markdown).toBe('Keep this body.')
         expect(spaceFetchCount).toBeGreaterThan(fetchesBefore)
 
-        // Staying on spec A reports the failure inline only (no duplicate toast).
+        // Staying on spec A reports the failure inline in the open drawer alert only (no duplicate toast).
         specAPatchDeferred = createDeferred<[number, Record<string, any>]>()
         logic.actions.transitionSpecState(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Done, 'drawer')
         specAPatchDeferred.resolve([400, { detail: 'Cannot move from draft to done.' }])
         await expectLogic(logic).toDispatchActions(['specStateUpdateFailed']).toFinishAllListeners()
 
         expect(logic.values.actionError).toBe('Cannot move from draft to done.')
+        await waitFor(() => {
+            const drawerAlert = document.querySelector('[data-attr="inbox-space-spec-drawer-action-error"]')
+            expect(drawerAlert).not.toBeNull()
+            expect(drawerAlert?.textContent).toContain('Cannot move from draft to done.')
+        })
         expect(toast.error).not.toHaveBeenCalled()
 
-        // Move to spec B while A's PATCH is in flight: A's error stays off B and toasts naming A by title.
-        specAPatchDeferred = createDeferred<[number, Record<string, any>]>()
-        logic.actions.transitionSpecState(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Done, 'drawer')
+        // Navigating to spec B hides A's inline error; a successful write on B does not clear A's drawer error.
         logic.actions.openSpec(SPEC_DRAFT_UUID, 'nav')
         await expectLogic(logic).toDispatchActions(['loadSpecDetailSuccess'])
-
-        specAPatchDeferred.resolve([400, { detail: 'Cannot move from draft to done.' }])
-        await expectLogic(logic).toDispatchActions(['specStateUpdateFailed']).toFinishAllListeners()
-
         expect(logic.values.actionError).toBeNull()
-        expect(logic.values.actionErrorsBySpecId[SPEC_PROPOSED_UUID]).toBe('Cannot move from draft to done.')
-        expect(toast.error).toHaveBeenCalledTimes(1)
-        expect(toast.error).toHaveBeenCalledWith({
-            title: `Could not update "${proposed.title}"`,
-            description: 'Cannot move from draft to done.',
-        })
 
-        // A successful write on spec B must not clear spec A's error.
         logic.actions.transitionSpecState(SPEC_DRAFT_UUID, SignalSpaceSpecStateEnumApi.Ready, 'drawer')
         await expectLogic(logic).toDispatchActions(['specStateUpdated']).toFinishAllListeners()
         expect(logic.values.actionErrorsBySpecId[SPEC_PROPOSED_UUID]).toBe('Cannot move from draft to done.')
@@ -788,7 +783,30 @@ describe('spaceSpecsLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
         expect(logic.values.actionError).toBe('Cannot move from draft to done.')
 
-        // With no drawer open, a failing transition reports once via a toast naming the spec (no inline row alert).
+        // Move to spec B while A's PATCH is in flight: A's failure toasts naming A and is NOT kept inline.
+        specAPatchDeferred = createDeferred<[number, Record<string, any>]>()
+        logic.actions.transitionSpecState(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Done, 'drawer')
+        logic.actions.openSpec(SPEC_DRAFT_UUID, 'nav')
+        await expectLogic(logic).toDispatchActions(['loadSpecDetailSuccess'])
+
+        specAPatchDeferred.resolve([400, { detail: 'Cannot move from draft to done.' }])
+        await expectLogic(parentSpaceLogic).toDispatchActions(['markWriteSettled']).toFinishAllListeners()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.actionError).toBeNull()
+        expect(logic.values.actionErrorsBySpecId[SPEC_PROPOSED_UUID]).toBeUndefined()
+        expect(toast.error).toHaveBeenCalledTimes(1)
+        expect(toast.error).toHaveBeenCalledWith({
+            title: `Could not update "${proposed.title}"`,
+            description: 'Cannot move from draft to done.',
+        })
+
+        logic.actions.openSpec(SPEC_PROPOSED_UUID, 'nav')
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.actionError).toBeNull()
+        expect(document.querySelector('[data-attr="inbox-space-spec-drawer-action-error"]')).toBeNull()
+
+        // With no drawer open, a failing row transition reports once via toast and does not linger in the drawer.
         jest.mocked(toast.error).mockClear()
         logic.actions.closeSpec()
         await expectLogic(logic).toFinishAllListeners()
@@ -796,15 +814,169 @@ describe('spaceSpecsLogic', () => {
         specAPatchDeferred = createDeferred<[number, Record<string, any>]>()
         logic.actions.transitionSpecState(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Done, 'row')
         specAPatchDeferred.resolve([400, { detail: 'Cannot move from draft to done.' }])
-        await expectLogic(logic).toDispatchActions(['specStateUpdateFailed']).toFinishAllListeners()
+        await expectLogic(parentSpaceLogic).toDispatchActions(['markWriteSettled']).toFinishAllListeners()
+        await expectLogic(logic).toFinishAllListeners()
 
         expect(logic.values.selectedSpecId).toBeNull()
+        expect(logic.values.actionErrorsBySpecId[SPEC_PROPOSED_UUID]).toBeUndefined()
         expect(toast.error).toHaveBeenCalledTimes(1)
         expect(toast.error).toHaveBeenCalledWith({
             title: `Could not update "${proposed.title}"`,
             description: 'Cannot move from draft to done.',
         })
         expect(container.querySelector('[data-attr="inbox-space-spec-row-error"]')).toBeNull()
+
+        logic.actions.openSpec(SPEC_PROPOSED_UUID, 'row')
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.actionError).toBeNull()
+        expect(document.querySelector('[data-attr="inbox-space-spec-drawer-action-error"]')).toBeNull()
+    })
+
+    it('keeps a spec transition locked across a Specs tab switch so a second write cannot race the first PATCH', async () => {
+        const acceptDeferred = createDeferred<[number, SpaceSpecApi]>()
+        const proposed = makeSpec(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Proposed)
+        const draft = makeSpec(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Draft)
+        const ready = makeSpec(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Ready)
+        let serverState: SpaceSpecApi = proposed
+        let patchCount = 0
+
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/spaces/:id/': () => [200, makeSpace()],
+                '/api/projects/:team_id/signals/spaces/:id/specs/': () => [
+                    200,
+                    { count: 1, next: null, previous: null, results: [serverState] },
+                ],
+            },
+            patch: {
+                '/api/projects/:team_id/signals/spaces/:id/specs/:spec_id/': async ({ request }) => {
+                    patchCount += 1
+                    const body = (await request.json()) as PatchedSpaceSpecUpdateApi
+                    if (patchCount === 1) {
+                        serverState = draft
+                        return await acceptDeferred.promise
+                    }
+                    serverState = body.state === SignalSpaceSpecStateEnumApi.Ready ? ready : draft
+                    return [200, serverState]
+                },
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+        router.actions.push(inboxSpaceUrl(SPACE_UUID, 'specs'))
+
+        parentSpaceLogic = spaceLogic({ spaceId: SPACE_UUID })
+        parentSpaceLogic.mount()
+        const firstMount = spaceSpecsLogic({ spaceId: SPACE_UUID })
+        firstMount.mount()
+        await expectLogic(firstMount).toDispatchActions(['loadSpecsSuccess']).toFinishAllListeners()
+
+        // Start Accept PATCH, leave Specs tab, and return while the server already committed Draft.
+        firstMount.actions.transitionSpecState(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Draft, 'row')
+        await waitFor(() => {
+            expect(patchCount).toBe(1)
+        })
+        firstMount.unmount()
+
+        logic = spaceSpecsLogic({ spaceId: SPACE_UUID })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadSpecsSuccess'])
+
+        // The remounted tab still sees the spec as updating and refuses a competing Mark ready PATCH.
+        expect(logic.values.updatingSpecIds[SPEC_PROPOSED_UUID]).toBe(true)
+        logic.actions.transitionSpecState(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Ready, 'row')
+        expect(patchCount).toBe(1)
+
+        // Release the first PATCH; once settled, Mark ready can proceed and lands in Ready.
+        acceptDeferred.resolve([200, draft])
+        await expectLogic(parentSpaceLogic).toDispatchActions(['markWriteSettled']).toFinishAllListeners()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.updatingSpecIds[SPEC_PROPOSED_UUID]).toBeUndefined()
+        expect(patchCount).toBe(1)
+
+        logic.actions.transitionSpecState(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Ready, 'row')
+        await expectLogic(logic).toDispatchActions(['specStateUpdated']).toFinishAllListeners()
+        expect(patchCount).toBe(2)
+        expect(logic.values.specs[0].state).toBe(SignalSpaceSpecStateEnumApi.Ready)
+    })
+
+    it.each<[string, 'success' | 'failure', () => void]>([
+        [
+            'succeeds after self-driving-spaces turns off',
+            'success',
+            () => {
+                featureFlagLogic.actions.setFeatureFlags([], {
+                    ...BOTH_FLAGS_ON,
+                    [FEATURE_FLAGS.SELF_DRIVING_SPACES]: false,
+                })
+            },
+        ],
+        [
+            'fails after self-driving-spaces turns off',
+            'failure',
+            () => {
+                featureFlagLogic.actions.setFeatureFlags([], {
+                    ...BOTH_FLAGS_ON,
+                    [FEATURE_FLAGS.SELF_DRIVING_SPACES]: false,
+                })
+            },
+        ],
+        [
+            'succeeds after the current team becomes unknown',
+            'success',
+            () => {
+                teamLogic.actions.loadCurrentTeamSuccess(null)
+            },
+        ],
+        [
+            'fails after the current team becomes unknown',
+            'failure',
+            () => {
+                teamLogic.actions.loadCurrentTeamSuccess(null)
+            },
+        ],
+    ])('shows no toast when a spec PATCH %s', async (_label, outcome, invalidate) => {
+        const patchDeferred = createDeferred<[number, Record<string, any>]>()
+        const proposed = makeSpec(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Proposed)
+        const accepted = makeSpec(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Draft)
+        let spaceFetchCount = 0
+
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/spaces/:id/': () => {
+                    spaceFetchCount += 1
+                    return [200, makeSpace()]
+                },
+                '/api/projects/:team_id/signals/spaces/:id/specs/': () => [
+                    200,
+                    { count: 1, next: null, previous: null, results: [proposed] },
+                ],
+            },
+            patch: {
+                '/api/projects/:team_id/signals/spaces/:id/specs/:spec_id/': async () => await patchDeferred.promise,
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+        router.actions.push(inboxSpaceUrl(SPACE_UUID, 'specs'))
+
+        parentSpaceLogic = spaceLogic({ spaceId: SPACE_UUID })
+        parentSpaceLogic.mount()
+        logic = spaceSpecsLogic({ spaceId: SPACE_UUID })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadSpecsSuccess']).toFinishAllListeners()
+        const fetchesBefore = spaceFetchCount
+
+        logic.actions.transitionSpecState(SPEC_PROPOSED_UUID, SignalSpaceSpecStateEnumApi.Draft, 'row')
+        invalidate()
+        logic.unmount()
+        logic = null
+
+        patchDeferred.resolve(outcome === 'success' ? [200, accepted] : [500, { detail: 'Server error' }])
+        await expectLogic(parentSpaceLogic).toDispatchActions(['markWriteSettled']).toFinishAllListeners()
+
+        expect(toast.success).not.toHaveBeenCalled()
+        expect(toast.error).not.toHaveBeenCalled()
+        expect(spaceFetchCount).toBe(fetchesBefore)
     })
 
     it('copies the agent prompt naming inbox-space-specs-get, space id, and spec id', async () => {
@@ -1066,5 +1238,49 @@ describe('spaceSpecsLogic', () => {
 
         expect(logic.values.specsErrorStatus).toBe(404)
         expect(parentSpaceLogic.values.spaceMissing).toBe(true)
+    })
+
+    it('renders the specs refresh error inline when a reload fails while rows are on screen without a global toast', async () => {
+        const toastSpy = jest.spyOn(lemonToast, 'error').mockReturnValue('')
+        let calls = 0
+        try {
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/spaces/:id/': () => [200, makeSpace()],
+                    '/api/projects/:team_id/signals/spaces/:id/specs/': () => {
+                        calls += 1
+                        if (calls === 1) {
+                            return [
+                                200,
+                                {
+                                    count: 1,
+                                    next: null,
+                                    previous: null,
+                                    results: [makeSpec(SPEC_DRAFT_UUID, SignalSpaceSpecStateEnumApi.Draft)],
+                                },
+                            ]
+                        }
+                        return [500, { detail: 'Refresh failed' }]
+                    },
+                },
+            })
+            featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+            router.actions.push(inboxSpaceUrl(SPACE_UUID, 'specs'))
+
+            const { container } = render(<SpaceSpecsTab spaceId={SPACE_UUID} />)
+            logic = spaceSpecsLogic({ spaceId: SPACE_UUID })
+            await expectLogic(logic).toDispatchActions(['loadSpecsSuccess']).toFinishAllListeners()
+
+            logic.actions.loadSpecs()
+            await expectLogic(logic).toDispatchActions(['loadSpecsFailure']).toFinishAllListeners()
+
+            await waitFor(() => {
+                expect(container.querySelector('[data-attr="inbox-space-specs-refresh-error"]')).not.toBeNull()
+            })
+            expect(container.querySelector('[data-attr="inbox-space-specs-groups"]')).not.toBeNull()
+            expect(toastSpy).not.toHaveBeenCalled()
+        } finally {
+            toastSpy.mockRestore()
+        }
     })
 })

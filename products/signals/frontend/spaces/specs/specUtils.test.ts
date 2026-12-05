@@ -7,13 +7,14 @@ import {
     SpaceSpecProposerKindEnumApi,
 } from 'products/signals/frontend/generated/api.schemas'
 
+import { parseSpaceApiError } from '../spaceErrors'
 import {
     buildSpecAgentPrompt,
     formatReportStatusLabel,
     formatSpecEvidenceCount,
     groupSpecsByState,
-    parseSpecApiError,
     SPEC_BODY_MAX_BYTES,
+    SPEC_ERROR_FIELDS,
     SPEC_TITLE_MAX_LENGTH,
     validateSpecDraft,
 } from './specUtils'
@@ -126,7 +127,7 @@ describe('specUtils', () => {
             attr: 'title',
             detail: 'Title is required.',
         })
-        expect(parseSpecApiError(titleError, 'Fallback')).toEqual({
+        expect(parseSpaceApiError(titleError, 'Fallback', SPEC_ERROR_FIELDS)).toEqual({
             field: 'title',
             code: 'invalid_input',
             status: 400,
@@ -140,7 +141,7 @@ describe('specUtils', () => {
             detail: 'The spec body changed after version 2.',
             extra: { current_version: 3 },
         }
-        expect(parseSpecApiError(conflictError, 'Fallback')).toEqual({
+        expect(parseSpaceApiError(conflictError, 'Fallback', SPEC_ERROR_FIELDS)).toEqual({
             field: null,
             code: 'spec_conflict',
             status: 409,

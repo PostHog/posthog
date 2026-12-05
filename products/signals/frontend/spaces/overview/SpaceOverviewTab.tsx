@@ -650,52 +650,60 @@ export function SpaceOverviewTab({ spaceId }: SpaceOverviewTabProps): JSX.Elemen
                         <Skeleton className="h-14 w-full rounded-md" />
                         <Skeleton className="h-14 w-full rounded-md" />
                     </div>
-                ) : recentReportsError !== null && recentReports.length === 0 ? (
-                    <Callout tone="destructive" role="alert" data-attr="inbox-space-recent-reports-error">
-                        <CalloutIcon />
-                        <CalloutContent>
-                            <CalloutDescription>
-                                {recentReportsForbidden
-                                    ? 'You don’t have access to view reports in this space.'
-                                    : 'Recent reports didn’t load. Check your connection and try again.'}
-                            </CalloutDescription>
-                        </CalloutContent>
-                        {!recentReportsForbidden && (
-                            <CalloutActions>
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    loading={recentReportsResponseLoading}
-                                    onClick={() => loadRecentReports()}
-                                    data-attr="inbox-space-recent-reports-retry"
-                                >
-                                    Try again
-                                </Button>
-                            </CalloutActions>
-                        )}
-                    </Callout>
-                ) : recentReports.length === 0 ? (
-                    <Empty className="py-8" data-attr="inbox-space-recent-reports-empty">
-                        <EmptyHeader>
-                            <EmptyTitle>No reports in this space yet</EmptyTitle>
-                            <EmptyDescription>
-                                Reports from scouts in this space and reports you add here will appear in this list.
-                            </EmptyDescription>
-                        </EmptyHeader>
-                    </Empty>
                 ) : (
-                    <CardGroup data-attr="inbox-space-recent-reports-list">
-                        {recentReports.map((report) => (
-                            <SpaceOverviewReportRow
-                                key={report.id}
-                                spaceId={spaceId}
-                                report={report}
-                                timestampField="created_at"
-                                section="recent_report"
-                            />
-                        ))}
-                    </CardGroup>
+                    <>
+                        {recentReportsError !== null && (
+                            <Callout tone="destructive" role="alert" data-attr="inbox-space-recent-reports-error">
+                                <CalloutIcon />
+                                <CalloutContent>
+                                    <CalloutDescription>
+                                        {recentReportsForbidden
+                                            ? 'You don’t have access to view reports in this space.'
+                                            : 'Recent reports didn’t load. Check your connection and try again.'}
+                                    </CalloutDescription>
+                                </CalloutContent>
+                                {!recentReportsForbidden && (
+                                    <CalloutActions>
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="sm"
+                                            loading={recentReportsResponseLoading}
+                                            onClick={() => loadRecentReports()}
+                                            data-attr="inbox-space-recent-reports-retry"
+                                        >
+                                            Try again
+                                        </Button>
+                                    </CalloutActions>
+                                )}
+                            </Callout>
+                        )}
+                        {recentReports.length === 0 ? (
+                            recentReportsError === null ? (
+                                <Empty className="py-8" data-attr="inbox-space-recent-reports-empty">
+                                    <EmptyHeader>
+                                        <EmptyTitle>No reports in this space yet</EmptyTitle>
+                                        <EmptyDescription>
+                                            Reports from scouts in this space and reports you add here will appear in
+                                            this list.
+                                        </EmptyDescription>
+                                    </EmptyHeader>
+                                </Empty>
+                            ) : null
+                        ) : (
+                            <CardGroup data-attr="inbox-space-recent-reports-list">
+                                {recentReports.map((report) => (
+                                    <SpaceOverviewReportRow
+                                        key={report.id}
+                                        spaceId={spaceId}
+                                        report={report}
+                                        timestampField="created_at"
+                                        section="recent_report"
+                                    />
+                                ))}
+                            </CardGroup>
+                        )}
+                    </>
                 )}
             </section>
 

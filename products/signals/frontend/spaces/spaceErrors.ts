@@ -11,21 +11,28 @@ export const SPACE_DESCRIPTION_MAX_LENGTH = 2000
 
 export type SpaceErrorField = 'name' | 'collection_id' | 'description'
 
-export interface ParsedSpaceApiError {
-    field: SpaceErrorField | null
+export const SPACE_ERROR_FIELDS: readonly SpaceErrorField[] = ['name', 'collection_id', 'description']
+
+export interface ParsedSpaceApiError<TField extends string = SpaceErrorField> {
+    field: TField | null
     code: string | null
     status: number | null
     message: string
+    currentVersion: number | null
 }
 
-function asSpaceErrorField(attr: unknown): SpaceErrorField | null {
-    if (attr === 'name' || attr === 'collection_id' || attr === 'description') {
-        return attr
+function matchErrorField<TField extends string>(attr: unknown, allowedFields: readonly TField[]): TField | null {
+    if (typeof attr === 'string' && (allowedFields as readonly string[]).includes(attr)) {
+        return attr as TField
     }
     return null
 }
 
-export function parseSpaceApiError(error: unknown, fallbackMessage: string): ParsedSpaceApiError {
+export function parseSpaceApiError<TField extends string = SpaceErrorField>(
+    error: unknown,
+    fallbackMessage: string,
+    allowedFields: readonly TField[] = SPACE_ERROR_FIELDS as readonly TField[]
+): ParsedSpaceApiError<TField> {
     const apiError = error instanceof ApiError ? error : null
     const status =
         apiError?.status ??
@@ -40,6 +47,10 @@ export function parseSpaceApiError(error: unknown, fallbackMessage: string): Par
         apiError?.attr ??
         (error as { attr?: unknown; data?: { attr?: unknown } } | null)?.attr ??
         (error as { data?: { attr?: unknown } } | null)?.data?.attr
+    const rawCurrentVersion =
+        (error as { extra?: { current_version?: unknown } } | null)?.extra?.current_version ??
+        (error as { data?: { extra?: { current_version?: unknown } } } | null)?.data?.extra?.current_version
+    const currentVersion = typeof rawCurrentVersion === 'number' ? rawCurrentVersion : null
     const detail =
         apiError?.detail ??
         (typeof (error as { data?: { detail?: unknown } })?.data?.detail === 'string'
@@ -49,10 +60,11 @@ export function parseSpaceApiError(error: unknown, fallbackMessage: string): Par
 
     if (status === 409 && code === 'folder_exists') {
         return {
-            field: 'name',
+            field: matchErrorField('name', allowedFields),
             code: 'folder_exists',
             status,
             message: detail || 'A collection with this name already exists. Choose another name.',
+            currentVersion,
         }
     }
 
@@ -62,24 +74,17 @@ export function parseSpaceApiError(error: unknown, fallbackMessage: string): Par
             code: code ?? 'not_implemented',
             status,
             message: detail || 'Automatic space setup is not available yet.',
+            currentVersion,
         }
     }
 
-    const field = asSpaceErrorField(rawAttr)
-    if (status === 400) {
-        return {
-            field,
-            code,
-            status,
-            message: detail || fallbackMessage,
-        }
-    }
-
+    const field = matchErrorField(rawAttr, allowedFields)
     return {
         field,
         code,
         status,
         message: detail || fallbackMessage,
+        currentVersion,
     }
 }
 

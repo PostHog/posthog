@@ -5,6 +5,7 @@ import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
 import { FEATURE_FLAGS } from 'lib/constants'
+import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -18,7 +19,7 @@ import {
     SpaceSetupStatusEnumApi,
 } from 'products/signals/frontend/generated/api.schemas'
 
-import { spaceLogic } from './spaceLogic'
+import { SPACE_GOALS_WRITE_KEY, spaceLogic } from './spaceLogic'
 import { spacesListLogic } from './spacesListLogic'
 import type { SpaceSection } from './spaceTypes'
 import { inboxSpaceUrl } from './spaceUrls'
@@ -270,5 +271,103 @@ describe('spaceLogic', () => {
         expect(logic.values.editingName).toBe(true)
         expect(logic.values.savingName).toBe(false)
         expect(logic.values.nameError).toBe(expectedMessage)
+    })
+
+    it('keeps the rename draft when a background loadSpace succeeds while editing', async () => {
+        const initial = makeSpace({ name: 'Checkout' })
+        const refreshed = makeSpace({ name: 'Checkout', counts: { open_reports: 5, scouts: 2, open_specs: 2 } })
+        let calls = 0
+
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/spaces/:id/': () => {
+                    calls += 1
+                    return [200, calls === 1 ? initial : refreshed]
+                },
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+
+        logic = spaceLogic({ spaceId: SPACE_UUID })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadSpaceSuccess'])
+
+        logic.actions.startEditingName()
+        logic.actions.setNameDraft('Checkout & Billing')
+        logic.actions.loadSpace()
+        await expectLogic(logic).toDispatchActions(['loadSpaceSuccess']).toFinishAllListeners()
+
+        expect(logic.values.editingName).toBe(true)
+        expect(logic.values.nameDraft).toBe('Checkout & Billing')
+        expect(logic.values.space?.counts.open_reports).toBe(5)
+    })
+
+    it('drops a superseded loadSpace rejection without overwriting fresh space state', async () => {
+        let rejectFirst!: (response: [number, Record<string, any>]) => void
+        const firstRead = new Promise<[number, Record<string, any>]>((resolve) => {
+            rejectFirst = resolve
+        })
+        let calls = 0
+
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/spaces/:id/': () => {
+                    calls += 1
+                    return calls === 1 ? firstRead : [200, makeSpace({ name: 'Fresh space' })]
+                },
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+
+        logic = spaceLogic({ spaceId: SPACE_UUID })
+        logic.mount()
+        logic.actions.loadSpace()
+        await expectLogic(logic).toDispatchActions(['loadSpaceSuccess'])
+
+        expect(logic.values.space?.name).toBe('Fresh space')
+        expect(logic.values.spaceUnavailable).toBe(false)
+
+        rejectFirst([403, { detail: 'Forbidden' }])
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.space?.name).toBe('Fresh space')
+        expect(logic.values.spaceUnavailable).toBe(false)
+        expect(logic.values.spaceErrorStatus).toBeNull()
+    })
+
+    it('records the failing status on loadSpace failure without firing the global loader toast, and settles readback write keys', async () => {
+        const toastSpy = jest.spyOn(lemonToast, 'error').mockReturnValue('')
+        let calls = 0
+        try {
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/spaces/:id/': () => {
+                        calls += 1
+                        if (calls === 1) {
+                            return [200, makeSpace()]
+                        }
+                        return [500, { detail: 'Server error' }]
+                    },
+                },
+            })
+            featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+
+            logic = spaceLogic({ spaceId: SPACE_UUID })
+            logic.mount()
+            await expectLogic(logic).toDispatchActions(['loadSpaceSuccess'])
+
+            logic.actions.markWriteStarted(SPACE_GOALS_WRITE_KEY)
+            expect(logic.values.inFlightWrites[SPACE_GOALS_WRITE_KEY]).toBe(true)
+
+            logic.actions.loadSpace({ settleWriteKey: SPACE_GOALS_WRITE_KEY })
+            await expectLogic(logic).toDispatchActions(['loadSpaceFailure', 'markWriteSettled']).toFinishAllListeners()
+
+            expect(logic.values.spaceUnavailable).toBe(true)
+            expect(logic.values.spaceErrorStatus).toBe(500)
+            expect(logic.values.inFlightWrites[SPACE_GOALS_WRITE_KEY]).toBeUndefined()
+            expect(toastSpy).not.toHaveBeenCalled()
+        } finally {
+            toastSpy.mockRestore()
+        }
     })
 })

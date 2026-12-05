@@ -4,6 +4,11 @@ import { router } from 'kea-router'
 import { IconArrowLeft } from '@posthog/icons'
 import {
     Button,
+    Callout,
+    CalloutActions,
+    CalloutContent,
+    CalloutDescription,
+    CalloutIcon,
     Empty,
     EmptyContent,
     EmptyDescription,
@@ -38,7 +43,8 @@ export interface SpacePageProps {
 export function SpacePage({ spaceId }: SpacePageProps): JSX.Element | null {
     const spacesEnabled = useSelfDrivingSpacesEnabled()
     const logic = spaceLogic({ spaceId })
-    const { space, spaceLoading, spaceResolving, spaceUnavailable, spaceMissing, activeSection } = useValues(logic)
+    const { space, spaceLoading, spaceResolving, spaceUnavailable, spaceErrorStatus, spaceMissing, activeSection } =
+        useValues(logic)
     const { loadSpace } = useActions(logic)
 
     if (!spacesEnabled) {
@@ -90,25 +96,34 @@ export function SpacePage({ spaceId }: SpacePageProps): JSX.Element | null {
     }
 
     if (spaceUnavailable && !space) {
+        const spaceForbidden = spaceErrorStatus === 403
         return (
             <TooltipProvider>
                 <div className="mx-auto flex w-full max-w-4xl flex-col gap-4 px-4 py-4" data-quill>
                     {backLink}
                     <Empty className="py-12">
                         <EmptyHeader>
-                            <EmptyTitle>This space didn’t load</EmptyTitle>
-                            <EmptyDescription>Check your connection and try again.</EmptyDescription>
+                            <EmptyTitle>
+                                {spaceForbidden ? 'You don’t have access to this space' : 'This space didn’t load'}
+                            </EmptyTitle>
+                            <EmptyDescription>
+                                {spaceForbidden
+                                    ? 'Ask a project admin if you should be able to view it.'
+                                    : 'Check your connection and try again.'}
+                            </EmptyDescription>
                         </EmptyHeader>
-                        <EmptyContent>
-                            <Button
-                                variant="outline"
-                                loading={spaceLoading}
-                                onClick={() => loadSpace()}
-                                data-attr="inbox-space-retry"
-                            >
-                                Try again
-                            </Button>
-                        </EmptyContent>
+                        {!spaceForbidden && (
+                            <EmptyContent>
+                                <Button
+                                    variant="outline"
+                                    loading={spaceLoading}
+                                    onClick={() => loadSpace()}
+                                    data-attr="inbox-space-retry"
+                                >
+                                    Try again
+                                </Button>
+                            </EmptyContent>
+                        )}
                     </Empty>
                 </div>
             </TooltipProvider>
@@ -149,6 +164,33 @@ export function SpacePage({ spaceId }: SpacePageProps): JSX.Element | null {
             >
                 {backLink}
                 <SpaceHeader spaceId={spaceId} />
+
+                {spaceUnavailable && activeSection !== 'overview' && (
+                    <Callout tone="destructive" role="alert" data-attr="inbox-space-refresh-error">
+                        <CalloutIcon />
+                        <CalloutContent>
+                            <CalloutDescription>
+                                {spaceErrorStatus === 403
+                                    ? 'You don’t have access to refresh this space.'
+                                    : 'Couldn’t refresh this space. Check your connection and try again.'}
+                            </CalloutDescription>
+                        </CalloutContent>
+                        {spaceErrorStatus !== 403 && (
+                            <CalloutActions>
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    loading={spaceLoading}
+                                    onClick={() => loadSpace()}
+                                    data-attr="inbox-space-retry"
+                                >
+                                    Try again
+                                </Button>
+                            </CalloutActions>
+                        )}
+                    </Callout>
+                )}
 
                 <Tabs
                     value={activeSection}
