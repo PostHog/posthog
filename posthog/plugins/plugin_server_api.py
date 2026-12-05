@@ -12,10 +12,28 @@ from posthog.jwt import PosthogJwtAudience
 from posthog.models.utils import UUIDT
 from posthog.redis import get_client
 from posthog.scoped_service_jwt import ScopedServiceJwtPurpose
-from posthog.security.outbound_proxy import internal_requests
+from posthog.security.outbound_proxy import internal_requests_session
 from posthog.settings import CDP_API_URL, INTERNAL_API_SECRET, PLUGINS_RELOAD_REDIS_URL
 
 logger = structlog.get_logger(__name__)
+
+
+class _ConnectionPerCall:
+    def request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
+        with internal_requests_session() as session:
+            return session.request(method, url, **kwargs)
+
+    def get(self, url: str, **kwargs: Any) -> requests.Response:
+        return self.request("GET", url, **kwargs)
+
+    def post(self, url: str, **kwargs: Any) -> requests.Response:
+        return self.request("POST", url, **kwargs)
+
+    def patch(self, url: str, **kwargs: Any) -> requests.Response:
+        return self.request("PATCH", url, **kwargs)
+
+
+internal_requests = _ConnectionPerCall()
 
 # NOTE: Any message publishing to the workers should be done here so that it is easy to find and update if needed
 
