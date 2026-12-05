@@ -1,21 +1,39 @@
 import io
 import decimal
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import replace
 
 import pytest
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from google.api_core.exceptions import BadRequest, Forbidden, NotFound, ServiceUnavailable
-from google.auth.exceptions import RefreshError
+from google.api_core.exceptions import BadRequest
 from google.cloud import bigquery
 from parameterized import parameterized
 
+from posthog.credentials_service.callers import CredentialsCaller
+from posthog.integrations.testing import fake_integrations_backend
+
+from products.warehouse_destinations.backend.facade.api import open_bigquery_client
+from products.warehouse_destinations.backend.facade.contracts import TableReference
+from products.warehouse_destinations.backend.facade.destinations.bigquery import (
+    BigQueryBillingNotEnabled,
+    BigQueryClient,
+    BigQueryError,
+    BigQueryImpersonationDenied,
+    BigQueryPermissionDenied,
+    BigQueryTable,
+)
 from products.warehouse_sources.backend.temporal.data_imports.destinations.contracts import (
     BatchWriteOutcome,
     DestinationBatchContext,
     DestinationRunContext,
+)
+from products.warehouse_sources.backend.temporal.data_imports.destinations.registry import resolve_destination_writer
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.builtin_writers import (
+    ensure_builtin_destination_writers_registered,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.errors import (
     DestinationConfigurationError,
@@ -29,14 +47,10 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     BigQueryDestinationConfigurationError,
     BigQueryDestinationWriter,
     UnrelatedTableExistsError,
-    _ddl_type,
     staging_table_name,
 )
 
-_IMPERSONATION_DENIED_BODY = (
-    '{"error": {"code": 403, "message": "Permission \'iam.serviceAccounts.getAccessToken\' denied on resource '
-    '(or it may not exist).", "status": "PERMISSION_DENIED"}}'
-)
+CHARGES = TableReference("charges", ("proj", "dataset"))
 
 
 def _ctx(
@@ -61,10 +75,29 @@ def _ctx(
     )
 
 
-def _table(labels: dict | None = None) -> MagicMock:
-    table = MagicMock()
-    table.labels = labels
-    return table
+def _table(labels: dict[str, str] | None = None) -> BigQueryTable:
+    return BigQueryTable(CHARGES.name, (), CHARGES.parents, labels=labels)
+
+
+@contextmanager
+def _use_test_sdk(sdk: FakeBigQueryClient, team_id: int) -> Iterator[int]:
+    with (
+        fake_integrations_backend() as integrations,
+        patch("google.oauth2.service_account.Credentials.from_service_account_info"),
+        patch("google.cloud.bigquery.Client", return_value=sdk),
+    ):
+        integration = integrations.seed(
+            team_id=team_id,
+            kind="google-cloud-service-account",
+            external_id="warehouse@example.com",
+            config={"project_id": sdk.project, "service_account_email": "warehouse@example.com"},
+            sensitive_config={
+                "private_key": "test-key",
+                "private_key_id": "test",
+                "token_uri": "https://oauth2.googleapis.com/token",
+            },
+        )
+        yield integration.id
 
 
 class LocalBigQueryWriter(BigQueryDestinationWriter):
@@ -74,8 +107,13 @@ class LocalBigQueryWriter(BigQueryDestinationWriter):
         super().__init__(ctx)
         self._fake = client
 
-    def _get_client(self) -> bigquery.Client:
-        return self._fake  # type: ignore[return-value]  # ty: ignore[invalid-return-type]
+    @asynccontextmanager
+    async def _open_client(self) -> AsyncIterator[BigQueryClient]:
+        with _use_test_sdk(self._fake, self._ctx.team_id) as integration_id:
+            async with open_bigquery_client(
+                team_id=self._ctx.team_id, integration_id=integration_id, caller=CredentialsCaller.WAREHOUSE_SOURCES
+            ) as client:
+                yield client
 
 
 async def _batches(*record_batches: pa.RecordBatch) -> AsyncIterator[pa.RecordBatch]:
@@ -95,7 +133,7 @@ def _parquet(batch: pa.RecordBatch) -> io.BytesIO:
 
 
 def _read(client: FakeBigQueryClient, table: str = "charges") -> list[tuple]:
-    rows = client.get_table(f"proj.dataset.{table}").rows
+    rows = client.tables[f"proj.dataset.{table}"].rows
     return sorted((row["id"], row["name"]) for row in rows)
 
 
@@ -106,120 +144,50 @@ async def _deliver(
     batch_index: int,
     *,
     is_final: bool = False,
-) -> None:
+) -> BatchWriteOutcome:
     await writer.prepare_run(ctx)
-    await writer.write_batch(
+    outcome = await writer.write_batch(
         _batches(batch), DestinationBatchContext(run=ctx, batch_index=batch_index, is_final_batch=is_final)
     )
     if is_final:
         await writer.finalize_run(ctx)
 
-
-class TestSchemaLabel:
-    def test_the_same_schema_id_always_hashes_to_the_same_label(self) -> None:
-        writer = BigQueryDestinationWriter(_ctx("schema-a"))
-
-        assert writer._schema_label() == writer._schema_label()
-
-    def test_different_schema_ids_hash_to_different_labels(self) -> None:
-        first = BigQueryDestinationWriter(_ctx("schema-a"))
-        second = BigQueryDestinationWriter(_ctx("schema-b"))
-
-        assert first._schema_label() != second._schema_label()
-
-    def test_the_label_only_uses_characters_bigquery_labels_allow(self) -> None:
-        # Lowercase letters, digits, underscores and dashes only, at most 63 bytes — unlike
-        # `schema_id` itself, which carries no such guarantee.
-        writer = BigQueryDestinationWriter(_ctx("Schema/With Odd Characters!"))
-        label = writer._schema_label()
-
-        assert len(label.encode()) <= 63
-        assert all(c.islower() or c.isdigit() or c in "_-" for c in label)
+    return outcome
 
 
-class TestDdlType:
-    @parameterized.expand(
-        [
-            ("STRING", "STRING"),
-            # The legacy names `get_table` reports have no DDL alias for FLOAT, unlike INTEGER
-            # (INT64) and BOOLEAN (BOOL) — an unmapped FLOAT fails the ALTER TABLE outright.
-            ("INTEGER", "INT64"),
-            ("FLOAT", "FLOAT64"),
-            ("BOOLEAN", "BOOL"),
-        ]
-    )
-    def test_a_scalar_field_renders_its_standard_sql_type(self, field_type: str, expected: str) -> None:
-        assert _ddl_type(bigquery.SchemaField("clicks", field_type)) == expected
-
-    def test_a_repeated_field_renders_as_an_array(self) -> None:
-        # Dropping `mode` here would add the element type as a scalar column, which is
-        # incompatible with the array BigQuery already autodetected for the scratch table.
-        field = bigquery.SchemaField("tags", "STRING", mode="REPEATED")
-
-        assert _ddl_type(field) == "ARRAY<STRING>"
-
-    def test_a_record_field_renders_as_a_struct_of_its_subfields(self) -> None:
-        # A bare `RECORD` is not valid DDL; the subfields must be spelled out.
-        field = bigquery.SchemaField(
-            "address",
-            "RECORD",
-            fields=[bigquery.SchemaField("city", "STRING"), bigquery.SchemaField("zip", "INTEGER")],
-        )
-
-        assert _ddl_type(field) == "STRUCT<`city` STRING, `zip` INT64>"
-
-    def test_a_repeated_record_field_renders_as_an_array_of_structs(self) -> None:
-        field = bigquery.SchemaField(
-            "addresses", "RECORD", mode="REPEATED", fields=[bigquery.SchemaField("city", "STRING")]
-        )
-
-        assert _ddl_type(field) == "ARRAY<STRUCT<`city` STRING>>"
-
-
-class TestCheckOwnedOrAbsent:
-    def test_a_table_that_does_not_exist_is_reported_absent(self) -> None:
+@pytest.mark.asyncio
+class TestOwnedTable:
+    async def test_a_table_that_does_not_exist_is_reported_absent(self) -> None:
         writer = BigQueryDestinationWriter(_ctx())
-        client = MagicMock()
-        client.get_table.side_effect = NotFound("no such table")
+        client = AsyncMock(spec=BigQueryClient)
+        client.get_table_if_exists.return_value = None
 
-        assert writer._check_owned_or_absent(client, "proj.dataset.charges", "write to it") is True
+        assert await writer._owned_table(client, CHARGES, "write to it") is None
 
-    def test_a_table_this_schema_marked_owned_is_reported_present_but_not_absent(self) -> None:
+    async def test_returns_the_owned_table(self) -> None:
         writer = BigQueryDestinationWriter(_ctx("schema-a"))
-        client = MagicMock()
-        client.get_table.return_value = _table({_OWNERSHIP_LABEL_KEY: writer._schema_label()})
+        client = AsyncMock(spec=BigQueryClient)
+        table = _table({_OWNERSHIP_LABEL_KEY: writer._schema_label()})
+        client.get_table_if_exists.return_value = table
 
-        assert writer._check_owned_or_absent(client, "proj.dataset.charges", "write to it") is False
+        assert await writer._owned_table(client, CHARGES, "write to it") is table
 
-    def test_a_table_with_no_labels_at_all_raises(self) -> None:
+    async def test_a_table_with_no_labels_at_all_raises(self) -> None:
         writer = BigQueryDestinationWriter(_ctx())
-        client = MagicMock()
-        client.get_table.return_value = _table(None)
+        client = AsyncMock(spec=BigQueryClient)
+        client.get_table_if_exists.return_value = _table(None)
 
         with pytest.raises(UnrelatedTableExistsError):
-            writer._check_owned_or_absent(client, "proj.dataset.charges", "write to it")
+            await writer._owned_table(client, CHARGES, "write to it")
 
-    def test_a_table_owned_by_a_different_schema_raises(self) -> None:
+    async def test_a_table_owned_by_a_different_schema_raises(self) -> None:
         writer = BigQueryDestinationWriter(_ctx("schema-a"))
         other = BigQueryDestinationWriter(_ctx("schema-b"))
-        client = MagicMock()
-        client.get_table.return_value = _table({_OWNERSHIP_LABEL_KEY: other._schema_label()})
+        client = AsyncMock(spec=BigQueryClient)
+        client.get_table_if_exists.return_value = _table({_OWNERSHIP_LABEL_KEY: other._schema_label()})
 
         with pytest.raises(UnrelatedTableExistsError):
-            writer._check_owned_or_absent(client, "proj.dataset.charges", "write to it")
-
-
-class TestMarkOwned:
-    def test_marking_a_table_owned_preserves_its_other_labels(self) -> None:
-        writer = BigQueryDestinationWriter(_ctx("schema-a"))
-        client = MagicMock()
-        client.get_table.return_value = _table({"team": "data"})
-
-        writer._mark_owned(client, "proj.dataset.charges")
-
-        (updated_table, fields), _kwargs = client.update_table.call_args
-        assert fields == ["labels"]
-        assert updated_table.labels == {"team": "data", _OWNERSHIP_LABEL_KEY: writer._schema_label()}
+            await writer._owned_table(client, CHARGES, "write to it")
 
 
 class TestConfigValidation:
@@ -242,23 +210,9 @@ class TestConfigValidation:
             BigQueryDestinationWriter(ctx)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "denial",
-        [
-            RefreshError("Unable to acquire impersonated credentials", _IMPERSONATION_DENIED_BODY),
-            # The same refusal raised inside a gRPC auth plugin, which reaches the caller as a 503.
-            ServiceUnavailable(
-                f"Getting metadata from plugin failed with error: "
-                f"('Unable to acquire impersonated credentials', '{_IMPERSONATION_DENIED_BODY}')"
-            ),
-        ],
-        ids=["rest", "grpc"],
-    )
-    async def test_a_service_account_posthog_cannot_impersonate_is_a_configuration_error(
-        self, denial: Exception
-    ) -> None:
+    async def test_a_service_account_posthog_cannot_impersonate_is_a_configuration_error(self) -> None:
         client = FakeBigQueryClient()
-        client.create_dataset = MagicMock(side_effect=denial)  # type: ignore[method-assign]
+        client.create_dataset = Mock(side_effect=BigQueryImpersonationDenied("access denied"))  # type: ignore[method-assign]
         writer = LocalBigQueryWriter(_ctx(), client)
 
         with pytest.raises(DestinationConfigurationError, match="Token Creator"):
@@ -267,11 +221,7 @@ class TestConfigValidation:
     @pytest.mark.asyncio
     async def test_a_service_account_missing_an_iam_permission_is_a_configuration_error(self) -> None:
         client = FakeBigQueryClient()
-        client.create_dataset = MagicMock(  # type: ignore[method-assign]
-            side_effect=Forbidden(
-                "Access Denied: Project proj: User does not have bigquery.datasets.create permission in project proj."
-            )
-        )
+        client.create_dataset = Mock(side_effect=BigQueryPermissionDenied("access denied"))  # type: ignore[method-assign]
         writer = LocalBigQueryWriter(_ctx(), client)
 
         with pytest.raises(DestinationConfigurationError, match="Data Editor"):
@@ -282,13 +232,7 @@ class TestConfigValidation:
         # Without this, a free-tier project's DML rejection reads as transient and the sync
         # retries forever instead of telling the customer to enable billing.
         client = FakeBigQueryClient()
-        client.create_dataset = MagicMock(  # type: ignore[method-assign]
-            side_effect=Forbidden(
-                "403 Billing has not been enabled for this project. Enable billing at "
-                "https://console.cloud.google.com/billing.; reason: billingNotEnabled, message: Billing has not "
-                "been enabled for this project."
-            )
-        )
+        client.create_dataset = Mock(side_effect=BigQueryBillingNotEnabled("billing disabled"))  # type: ignore[method-assign]
         writer = LocalBigQueryWriter(_ctx(), client)
 
         with pytest.raises(DestinationConfigurationError, match="Enable billing"):
@@ -301,19 +245,62 @@ class TestConfigValidation:
     [("full_refresh", ()), ("incremental", ("id",)), ("incremental", ())],
     ids=["full_refresh", "merge", "append"],
 )
-async def test_bytes_written_sums_every_parquet_file_loaded(sync_type: str, primary_keys: tuple[str, ...]) -> None:
+async def test_write_outcome_sums_delivered_rows_and_uploaded_bytes(
+    sync_type: str, primary_keys: tuple[str, ...]
+) -> None:
     client = FakeBigQueryClient()
+    config = {"dataset": "dataset"}
+    if primary_keys:
+        config["project"] = "target-project"
     ctx = _ctx(sync_type=sync_type, primary_keys=primary_keys)
-    writer = LocalBigQueryWriter(ctx, client)
+    with (
+        _use_test_sdk(client, ctx.team_id) as integration_id,
+        patch(f"{BigQueryDestinationWriter.__module__}.open_bigquery_client", wraps=open_bigquery_client) as factory,
+    ):
+        ctx = replace(ctx, config=config, integration_id=integration_id)
+        ensure_builtin_destination_writers_registered()
+        writer = resolve_destination_writer(ctx)
+        await writer.prepare_run(ctx)
+        outcome = await writer.write_batch(
+            _batches(_rows([1], ["a"]), _rows([2], ["b"])),
+            DestinationBatchContext(run=ctx, batch_index=0, is_final_batch=True),
+        )
+        await writer.finalize_run(ctx)
+        factory.assert_called_with(
+            team_id=ctx.team_id, integration_id=integration_id, caller=CredentialsCaller.WAREHOUSE_SOURCES
+        )
 
-    await writer.prepare_run(ctx)
-    outcome = await writer.write_batch(
-        _batches(_rows([1], ["a"]), _rows([2], ["b"])),
-        DestinationBatchContext(run=ctx, batch_index=0, is_final_batch=False),
-    )
-
+    dataset = f"{config.get('project', client.project)}.dataset"
+    assert client.datasets == {dataset}
+    assert list(client.tables) == [f"{dataset}.charges"]
+    assert sorted((row["id"], row["name"]) for row in client.tables[f"{dataset}.charges"].rows) == [(1, "a"), (2, "b")]
     assert len(client.uploaded_bytes) == 2
     assert outcome == BatchWriteOutcome(rows_written=2, bytes_written=sum(client.uploaded_bytes))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["create_table", "load_table_from_file"])
+async def test_first_staging_write_can_retry_after_create_or_load_fails(operation: str) -> None:
+    client = FakeBigQueryClient()
+    ctx = _ctx()
+    writer = LocalBigQueryWriter(ctx, client)
+    batch = _rows([1], ["a"])
+    staging = f"proj.dataset.{staging_table_name(ctx)}"
+
+    failure = BadRequest("invalid request")
+    with patch.object(client, operation, side_effect=failure):
+        with pytest.raises(BigQueryError) as exc:
+            await _deliver(writer, ctx, batch, 0)
+    assert str(exc.value) == str(failure)
+
+    if operation == "create_table":
+        assert staging not in client.tables
+        assert not client.uploaded_bytes
+    else:
+        assert client.tables[staging].rows == []
+
+    await _deliver(writer, ctx, batch, 0, is_final=True)
+    assert _read(client) == [(1, "a")]
 
 
 @pytest.mark.asyncio
@@ -324,8 +311,7 @@ class TestFullRefresh:
         writer = LocalBigQueryWriter(ctx, client)
 
         await _deliver(writer, ctx, _rows([1], ["a"]), 0)
-        with pytest.raises(NotFound):
-            client.get_table("proj.dataset.charges")
+        assert "proj.dataset.charges" not in client.tables
 
         await _deliver(writer, ctx, _rows([2], ["b"]), 1, is_final=True)
 
@@ -356,8 +342,9 @@ class TestFullRefresh:
         await _deliver(writer, ctx, _rows([3], ["c"]), 1, is_final=True)
         assert _read(client) == [(1, "a"), (2, "b"), (3, "c")]
 
-        await _deliver(writer, ctx, _rows([3], ["c"]), 1, is_final=True)
+        replay = await _deliver(writer, ctx, _rows([3], ["c"]), 1, is_final=True)
 
+        assert replay == BatchWriteOutcome(rows_written=0, bytes_written=0)
         assert _read(client) == [(1, "a"), (2, "b"), (3, "c")]
 
     async def test_the_published_table_does_not_carry_the_batch_index_column(self) -> None:
@@ -369,7 +356,7 @@ class TestFullRefresh:
 
         await _deliver(writer, ctx, _rows([1], ["a"]), 0, is_final=True)
 
-        assert client.get_table("proj.dataset.charges").columns == ["id", "name"]
+        assert client.tables["proj.dataset.charges"].columns == ["id", "name"]
 
     async def test_a_run_that_never_finishes_leaves_the_previous_data_in_place(self) -> None:
         client = FakeBigQueryClient()
@@ -383,19 +370,15 @@ class TestFullRefresh:
         await LocalBigQueryWriter(second, client).abort_run(second)
 
         assert _read(client) == [(1, "old")]
-        with pytest.raises(NotFound):
-            client.get_table(f"proj.dataset.{staging_table_name(second)}")
+        assert f"proj.dataset.{staging_table_name(second)}" not in client.tables
 
-    async def test_redelivering_a_batch_after_a_crash_before_the_ownership_label_does_not_raise(self) -> None:
-        # A crash (or a dropped connection) between the staging table's creation and its
-        # ownership label leaves the table unlabeled. Without reclaiming it, the retry reads
-        # that gap as a foreign table and refuses its own staging table forever.
+    async def test_redelivering_a_batch_reclaims_its_unlabeled_staging_table(self) -> None:
         client = FakeBigQueryClient()
         ctx = _ctx()
         writer = LocalBigQueryWriter(ctx, client)
 
         await _deliver(writer, ctx, _rows([1], ["a"]), 0)
-        client.get_table(f"proj.dataset.{staging_table_name(ctx)}").labels = {}
+        client.tables[f"proj.dataset.{staging_table_name(ctx)}"].labels = {}
 
         await _deliver(writer, ctx, _rows([1], ["a"]), 0)
         await _deliver(writer, ctx, _rows([2], ["b"]), 1, is_final=True)
@@ -416,7 +399,7 @@ class TestFullRefresh:
         await _deliver(writer, ctx, pa.RecordBatch.from_pydict({"id": [1], "note": [None]}), 0)
         await _deliver(writer, ctx, pa.RecordBatch.from_pydict({"id": [2], "note": [42]}), 1, is_final=True)
 
-        table = client.get_table("proj.dataset.charges")
+        table = client.tables["proj.dataset.charges"]
         assert table.types["note"] == "INTEGER"
         assert sorted((row["id"], row["note"]) for row in table.rows) == [(1, None), (2, 42)]
 
@@ -432,7 +415,7 @@ class TestFullRefresh:
         await _deliver(writer, ctx, pa.RecordBatch.from_pydict({"id": [1], "rate": [1]}), 0)
         await _deliver(writer, ctx, pa.RecordBatch.from_pydict({"id": [2], "rate": [0.5]}), 1, is_final=True)
 
-        table = client.get_table("proj.dataset.charges")
+        table = client.tables["proj.dataset.charges"]
         assert table.types["rate"] == "FLOAT"
         assert sorted((row["id"], row["rate"]) for row in table.rows) == [(1, 1), (2, 0.5)]
 
@@ -460,8 +443,7 @@ class TestFullRefresh:
         # contract that it is raised before anything is staged. This one fires after the first
         # batch already loaded real rows into the staging table, so without deleting it here the
         # table would never be cleaned up and would sit in the customer's dataset forever.
-        with pytest.raises(NotFound):
-            client.get_table(f"proj.dataset.{staging_table_name(ctx)}")
+        assert f"proj.dataset.{staging_table_name(ctx)}" not in client.tables
 
 
 @pytest.mark.asyncio
@@ -495,8 +477,9 @@ class TestIncremental:
         writer = LocalBigQueryWriter(ctx, client)
 
         await _deliver(writer, ctx, _rows([1], ["first"]), 0)
-        await _deliver(writer, ctx, _rows([1, 1], ["stale", "latest"]), 1, is_final=True)
+        outcome = await _deliver(writer, ctx, _rows([1, 1], ["stale", "latest"]), 1, is_final=True)
 
+        assert outcome.rows_written == 1
         assert _read(client) == [(1, "latest")]
 
     async def test_the_fake_rejects_a_duplicated_key_the_way_bigquery_does(self) -> None:
@@ -535,16 +518,13 @@ class TestIncremental:
             is_final=True,
         )
 
-        table = client.get_table("proj.dataset.charges")
+        table = client.tables["proj.dataset.charges"]
         assert table.types["delivered_at"] == "INTEGER"
         assert sorted((row["id"], row["delivered_at"]) for row in table.rows) == [(1, 1700000500), (2, None)]
 
     @parameterized.expand(
         [
             ("clicks", 10),
-            # Regression: FLOAT64 has no "FLOAT" DDL alias, so adding a float column here used
-            # to fail the ALTER TABLE with "Type not found: FLOAT" before `_evolve_table`
-            # normalized the legacy type name `get_table` reports.
             ("rate", 0.5),
         ]
     )
@@ -566,7 +546,7 @@ class TestIncremental:
             is_final=True,
         )
 
-        table = client.get_table("proj.dataset.charges")
+        table = client.tables["proj.dataset.charges"]
         assert table.columns == ["id", "name", column]
         assert sorted((row["id"], row["name"], row.get(column)) for row in table.rows) == [
             (1, "a", None),
@@ -574,8 +554,6 @@ class TestIncremental:
         ]
 
     def test_the_fake_rejects_a_ddl_type_with_no_alias_the_way_bigquery_does(self) -> None:
-        # Guards the float case above: if the fake accepted FLOAT in an ALTER TABLE, that case
-        # would pass with or without `_ddl_type` normalizing it to FLOAT64 first.
         client = FakeBigQueryClient()
         client.load_table_from_file(
             _parquet(_rows([1], ["a"])),
@@ -615,7 +593,7 @@ class TestAppend:
         await _deliver(writer, ctx, pa.RecordBatch.from_pydict({"id": [1], "count": [1]}), 0)
         await _deliver(writer, ctx, pa.RecordBatch.from_pydict({"id": [2], "count": [2.0]}), 1, is_final=True)
 
-        table = client.get_table("proj.dataset.charges")
+        table = client.tables["proj.dataset.charges"]
         assert table.types["count"] == "INTEGER"
         assert sorted(row["count"] for row in table.rows) == [1, 2]
 
@@ -659,7 +637,7 @@ class TestDecimalColumns:
 
         await _deliver(writer, ctx, batch, 0, is_final=True)
 
-        assert client.get_table("proj.dataset.charges").types["amount"] == "BIGNUMERIC"
+        assert client.tables["proj.dataset.charges"].types["amount"] == "BIGNUMERIC"
 
     def test_the_fake_rejects_the_wide_decimal_without_bignumeric_the_way_bigquery_does(self) -> None:
         # Guards the case above: if the fake accepted a wide-scale decimal regardless of
