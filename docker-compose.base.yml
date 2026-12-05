@@ -359,7 +359,9 @@ services:
         # with object_storage_root_user, so SeaweedFS refuses unsigned requests and any
         # other key. The store holds session recordings, and a web page the developer opens
         # can send requests to localhost. That key is public, so a page could also sign its
-        # own, which is why CORS only answers the dev app's origins. Set
+        # own. CORS only answers the dev app's origins, so other pages cannot read responses.
+        # A form POST it signed still writes, because SeaweedFS cannot refuse a request by
+        # origin and presigned POST uploads need that path. Set
         # OBJECT_STORAGE_ALLOWED_ORIGINS when the app runs on another SITE_URL.
         # Pin >= 4.05: that's the first release that persists Content-Encoding metadata
         # (4.03/4.04 silently drop it, breaking gzipped objects that rely on the header
@@ -421,7 +423,7 @@ services:
                                 && [ "$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:19000/posthog/)" = 403 ] \
                                 && foreign_origin_refused; then
                             touch /tmp/objectstorage-ready
-                            echo "Objectstorage SeaweedFS ready, and it refuses unsigned requests and other origins"
+                            echo "Objectstorage SeaweedFS ready, and it refuses unsigned requests and cross-origin reads"
                             break
                         fi
                         sleep 1
