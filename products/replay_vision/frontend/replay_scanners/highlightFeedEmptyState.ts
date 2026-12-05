@@ -1,5 +1,8 @@
+import { urls } from 'scenes/urls'
+
 import type { ReplayScannerApi, VisionQuotaApi } from '../generated/api.schemas'
 import type { RecordingsBlock } from '../logics/replayRecordingsLogic'
+import { type ScannerStatus, scannerStatus } from './scannerStatus'
 
 /**
  * Why the highlight feed came back with nothing. Each value is a different answer for the
@@ -12,11 +15,25 @@ export type HighlightFeedEmptyReason =
     | 'quota-exhausted'
     | 'all-disabled'
     | 'all-capped'
-    | 'filtered'
+    | 'filter-error'
+    | 'no-matches'
+    | 'no-sampling'
+    | 'experiment-paused'
+    | 'stuck'
+    | 'first-scan'
+    | 'delayed'
     | 'quiet-window'
 
 /** The reasons no new sessions can reach the feed, whether or not it still has older ones to show. */
 export type HighlightFeedBlockReason = 'quota-exhausted' | 'all-disabled' | 'all-capped'
+
+const SEE_USAGE = {
+    label: 'See usage',
+    url: urls.replayVisionUsage,
+    // Pinned: data-attr values feed autocapture insights.
+    dataAttr: 'vision-highlight-feed-see-usage',
+    bannerDataAttr: 'vision-highlight-feed-banner-see-usage',
+}
 
 /** What blocks the feed, and where the reader lifts the block. Both the banner and the empty note use it. */
 export const HIGHLIGHT_FEED_BLOCKS: Record<
@@ -24,35 +41,24 @@ export const HIGHLIGHT_FEED_BLOCKS: Record<
     {
         cause: string
         fix: string
-        actionLabel: string
-        tab: 'scanners' | 'usage'
-        dataAttr: string
-        bannerDataAttr: string
+        /** Null where the fix is already on screen, like the scanner rail beside the feed. */
+        action: { label: string; url: () => string; dataAttr: string; bannerDataAttr: string } | null
     }
 > = {
     'all-disabled': {
         cause: 'All scanners on this project are off.',
         fix: 'Turn one on to scan new recordings again.',
-        actionLabel: 'See scanners',
-        tab: 'scanners',
-        dataAttr: 'vision-highlight-feed-see-scanners',
-        bannerDataAttr: 'vision-highlight-feed-banner-see-scanners',
+        action: null,
     },
     'quota-exhausted': {
         cause: 'Your Replay Vision credits are used up for this period.',
         fix: 'Raise the limit to scan new recordings again.',
-        actionLabel: 'See usage',
-        tab: 'usage',
-        dataAttr: 'vision-highlight-feed-see-usage',
-        bannerDataAttr: 'vision-highlight-feed-banner-see-usage',
+        action: SEE_USAGE,
     },
     'all-capped': {
         cause: 'Every running scanner has reached its credit limit for this period.',
         fix: "Raise a scanner's limit to scan new recordings again.",
-        actionLabel: 'See usage',
-        tab: 'usage',
-        dataAttr: 'vision-highlight-feed-see-usage',
-        bannerDataAttr: 'vision-highlight-feed-banner-see-usage',
+        action: SEE_USAGE,
     },
 }
 
@@ -66,18 +72,16 @@ export interface HighlightFeedEmptyInput {
     quota: VisionQuotaApi | null
     /** Null when recordings reach the scanners, or when nothing has answered yet. */
     recordingsBlock: RecordingsBlock | null
-    hasFeedFilters: boolean
 }
 
 /**
- * Resolves the one reason to show. A block the reader cannot lift from this tab is checked before
- * their own filters, because clearing those would leave the feed just as empty.
+ * Resolves the one reason to show. Project-wide blocks come first, then scanners that are on but
+ * cannot scan, so a quiet window is only claimed when something is actually scanning.
  */
 export function resolveHighlightFeedEmptyReason({
     scanners,
     quota,
     recordingsBlock,
-    hasFeedFilters,
 }: HighlightFeedEmptyInput): HighlightFeedEmptyReason {
     if (recordingsBlock === 'replay-off') {
         return 'replay-off'
@@ -101,8 +105,45 @@ export function resolveHighlightFeedEmptyReason({
     if (enabledScanners.every((scanner) => scanner.limit_reached)) {
         return 'all-capped'
     }
-    if (hasFeedFilters) {
-        return 'filtered'
+    if (recordingsBlock === 'no-recordings') {
+        return 'no-recordings'
     }
-    return recordingsBlock === 'no-recordings' ? 'no-recordings' : 'quiet-window'
+    const kinds = enabledScanners.map((scanner) => stuckKind(scannerStatus(scanner)))
+    // Every scanner that is on is stopped, so the feed says what each one needs rather than calling the window quiet.
+    if (kinds.every((kind) => kind !== null)) {
+        return kinds.every((kind) => kind === kinds[0]) ? (kinds[0] as HighlightFeedEmptyReason) : 'stuck'
+    }
+    const statuses = enabledScanners.map((scanner) => scannerStatus(scanner).kind)
+    if (statuses.some((kind) => kind === 'starting') && !statuses.some(isScanning)) {
+        return 'first-scan'
+    }
+    return statuses.includes('delayed') ? 'delayed' : 'quiet-window'
+}
+
+/** The reason a scanner that is on cannot scan, or null when it can. */
+export function stuckKind(status: ScannerStatus): HighlightFeedEmptyReason | null {
+    switch (status.kind) {
+        case 'limit_reached':
+            return 'all-capped'
+        case 'filter_error':
+            return 'filter-error'
+        case 'no_matches':
+            return 'no-matches'
+        case 'no_sampling':
+            return 'no-sampling'
+        case 'paused':
+            return status.reason === 'experiment_not_running'
+                ? 'experiment-paused'
+                : status.reason === 'filter_error'
+                  ? 'filter-error'
+                  : status.reason === 'credit_limit'
+                    ? 'all-capped'
+                    : 'stuck'
+        default:
+            return null
+    }
+}
+
+function isScanning(kind: ScannerStatus['kind']): boolean {
+    return kind === 'running' || kind === 'delayed' || kind === 'throttled'
 }

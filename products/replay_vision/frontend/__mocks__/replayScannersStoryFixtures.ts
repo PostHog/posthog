@@ -270,11 +270,6 @@ export const monitorOverviewScanner: ReplayScannerApi = {
     experiment_targeting: { experiment_id: 11, variant: 'test' },
 }
 
-export const rootCauseFormScanner: ReplayScannerApi = {
-    ...monitorOverviewScanner,
-    id: '00000000-0000-0000-0000-0000000000aa',
-}
-
 export const monitorOverviewStats: ObservationStatsApi = {
     ...summarizerStats,
     monitor: { yes_total: 38, no_total: 97, inconclusive_total: 7 },

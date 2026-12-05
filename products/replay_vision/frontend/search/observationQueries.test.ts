@@ -53,7 +53,7 @@ describe('observationQueries', () => {
 
     it('hands the prose off to the one navigation that armed it, never through the URL', () => {
         const source = observation({ summary: 'stuck at checkout' })
-        expect(similarSearchUrl(source)).toBe('/replay-vision?tab=search&similar=obs-1')
+        expect(similarSearchUrl(source)).toBe('/replay-vision/search?similar=obs-1')
 
         markSimilarSearchIntent(source)
         expect(readSimilarSearchIntent('another-observation')).toBeNull()

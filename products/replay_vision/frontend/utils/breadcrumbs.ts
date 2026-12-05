@@ -20,9 +20,8 @@ export const VISION_ROOT_BREADCRUMB: Breadcrumb = {
  * rather than the scanner. Absent for observations opened from a scanner's own list.
  */
 export const OBSERVATION_ORIGIN_PARAM = 'from'
-/** The home tab that shows the highlight feed, also the `from` value of an observation opened from it. */
-export const HIGHLIGHTS_TAB = 'highlights'
-export const HIGHLIGHT_FEED_ORIGIN = HIGHLIGHTS_TAB
+// Pinned: the `from` value of an observation opened from the highlight feed, carried in shared links.
+export const HIGHLIGHT_FEED_ORIGIN = 'highlights'
 export const RECORDING_ORIGIN = 'recording'
 export const POSTHOG_AI_ORIGIN = 'ai'
 /** The in-app page the reader left, such as a playlist or the scene a PostHog AI side panel was open over. */
@@ -59,7 +58,7 @@ export function highlightFeedBreadcrumb(): Breadcrumb {
     return {
         key: 'replay-vision-watch',
         name: 'Highlights',
-        path: combineUrl(urls.replayVision(), { tab: HIGHLIGHTS_TAB }).url,
+        path: urls.replayVision(),
     }
 }
 

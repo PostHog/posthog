@@ -11,7 +11,7 @@ export const manifest: ProductManifest = {
     scenes: {
         ReplayVision: {
             name: 'Replay vision',
-            import: () => import('./frontend/replay_scanners/ReplayScannersScene'),
+            import: () => import('./frontend/replay_scanners/VisionHomeScene'),
             projectBased: true,
             cloudOnly: true,
             description:
@@ -19,6 +19,22 @@ export const manifest: ProductManifest = {
             iconType: 'replay_vision',
             layout: 'app-container',
             docsHref: 'https://posthog.com/docs/replay-vision',
+        },
+        ReplayVisionSearch: {
+            name: 'Replay vision search',
+            import: () => import('./frontend/search/VisionSearchScene'),
+            projectBased: true,
+            cloudOnly: true,
+            iconType: 'replay_vision',
+            layout: 'app-container',
+        },
+        ReplayVisionUsage: {
+            name: 'Replay vision usage',
+            import: () => import('./frontend/replay_scanners/VisionUsageScene'),
+            projectBased: true,
+            cloudOnly: true,
+            iconType: 'replay_vision',
+            layout: 'app-container',
         },
         ReplayVisionScanner: {
             name: 'Replay vision scanner',
@@ -47,6 +63,9 @@ export const manifest: ProductManifest = {
     },
     routes: {
         '/replay-vision': ['ReplayVision', 'replayVision'],
+        // Listed before `/replay-vision/:id`, which would otherwise read these as scanner ids.
+        '/replay-vision/search': ['ReplayVisionSearch', 'replayVisionSearch'],
+        '/replay-vision/usage': ['ReplayVisionUsage', 'replayVisionUsage'],
         '/replay-vision/observations/:observationId': ['ReplayVisionObservation', 'replayVisionObservation'],
         '/replay-vision/:id/goal': ['ReplayVisionScannerEditor', 'replayVisionScannerGoal'],
         '/replay-vision/:id/overview': ['ReplayVisionScannerEditor', 'replayVisionScannerOverview'],
@@ -68,7 +87,8 @@ export const manifest: ProductManifest = {
         replayVision:
             /** @param id A UUID or 'new'. Omit for the scanner list page. */
             (id?: string): string => (id ? `/replay-vision/${id}` : '/replay-vision'),
-        replayVisionTab: (tab: 'search' | 'usage'): string => `/replay-vision?tab=${tab}`,
+        replayVisionSearch: (): string => '/replay-vision/search',
+        replayVisionUsage: (): string => '/replay-vision/usage',
         replayVisionNewScanner: (): string => '/replay-vision/new/goal',
         replayVisionScannerGoal: (id: string): string => `/replay-vision/${id}/goal`,
         replayVisionScannerOverview: (id: string): string => `/replay-vision/${id}/overview`,
@@ -94,11 +114,11 @@ export const manifest: ProductManifest = {
             href: urls.replayVision(),
             searchKeywords: ['scanners', 'observations'],
             searchTabs: [
-                { name: 'Search', href: urls.replayVisionTab('search') },
-                { name: 'Usage', href: urls.replayVisionTab('usage') },
+                { name: 'Search', href: urls.replayVisionSearch() },
+                { name: 'Usage', href: urls.replayVisionUsage() },
             ],
             sceneKey: 'ReplayVision',
-            sceneKeys: ['ReplayVision', 'ReplayVisionScanner'],
+            sceneKeys: ['ReplayVision', 'ReplayVisionSearch', 'ReplayVisionUsage', 'ReplayVisionScanner'],
         },
     ],
 }

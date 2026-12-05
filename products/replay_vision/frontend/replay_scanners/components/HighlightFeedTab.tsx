@@ -11,17 +11,17 @@ import { teamLogic } from 'scenes/teamLogic'
 import { observationThumbnailSrc, preloadObservationThumbnail } from '../../components/ObservationThumbnail'
 import { HighlightFeedItemApi } from '../../generated/api.schemas'
 import { isHighlightFeedBlock } from '../highlightFeedEmptyState'
-import { FEED_PAGE_SIZE, feedWindowPhrase, highlightFeedLogic } from '../highlightFeedLogic'
+import { FEED_PAGE_SIZE, highlightFeedLogic } from '../highlightFeedLogic'
+import { FeedOnlyFillerNote } from './FeedOnlyFillerNote'
 import { HighlightFeedBlockedBanner } from './HighlightFeedBlockedBanner'
 import { FILLER_REASON_KINDS, HighlightFeedRow } from './HighlightFeedCard'
 import { HighlightFeedEmptyState } from './HighlightFeedEmptyState'
-import { HighlightFeedHeader } from './HighlightFeedHeader'
 
 /**
  * Columns follow the scene's width, so cards stay a similar size and a wide window fills with them rather than empty margin.
  * A narrow window keeps two cards across, and a wide laptop window gets three.
  */
-const FEED_GRID = 'grid grid-cols-1 items-start gap-4 @[44rem]:grid-cols-2 @[72rem]:grid-cols-3 @[120rem]:grid-cols-4'
+const FEED_GRID = 'grid grid-cols-1 items-start gap-4 @[44rem]:grid-cols-2 @[72rem]:grid-cols-3'
 
 const POSTER_WAIT_CAP_MS = 10000
 const SKIP_POSTER_WAIT = inStorybookTestRunner()
@@ -156,7 +156,7 @@ function FeedEnd({ itemCount, pendingCount }: { itemCount: number; pendingCount:
 }
 
 export function HighlightFeedTab(): JSX.Element {
-    const { feedItems, feedItemsLoading, feedReloading, feedFailed, dateFrom, emptyReason, feedLoad } =
+    const { feedItems, feedItemsLoading, feedReloading, feedFailed, emptyReason, feedLoad } =
         useValues(highlightFeedLogic)
     const { loadFeed } = useActions(highlightFeedLogic)
     // A callback ref, because a child's layout effect runs before React attaches the parent's object ref.
@@ -173,8 +173,6 @@ export function HighlightFeedTab(): JSX.Element {
 
     return (
         <div className="@container flex flex-col gap-4">
-            {/* The empty state explains the feed on its own, and a project without scanners has nothing to filter. */}
-            {!(emptyReason === 'no-scanners' && items.length === 0) && <HighlightFeedHeader />}
             {/* The first render comes before the mount starts the load, and a filter change keeps the last
                 result until the new one lands, so an empty screen is only drawn from a finished load. */}
             {(feedItems === null && !feedFailed) || (feedItemsLoading && items.length === 0) || firstReveal ? (
@@ -196,13 +194,9 @@ export function HighlightFeedTab(): JSX.Element {
                     )}
                     {/* kea-loaders keeps the last value on failure, so a later filter or date change can fail
                         with cards still on screen. Show the error above them rather than replacing them. */}
-                    {feedFailed && (
+                    {feedFailed && items.length > 0 && (
                         <div className="flex items-center gap-2 text-sm text-secondary border rounded p-4">
-                            <span>
-                                {items.length > 0
-                                    ? "Couldn't refresh the feed. Showing the last results."
-                                    : "Couldn't load the feed."}
-                            </span>
+                            <span>Couldn't refresh the feed. Showing the last results.</span>
                             <LemonButton size="small" type="secondary" onClick={() => loadFeed()}>
                                 Try again
                             </LemonButton>
@@ -221,11 +215,7 @@ export function HighlightFeedTab(): JSX.Element {
                         >
                             {/* Three newest clips and nothing else is the answer, not a half-loaded feed, so say so
                             rather than leaving the reader to infer it from three identical reason lines. */}
-                            {onlyFiller && (
-                                <p className="col-span-full text-sm text-secondary m-0">
-                                    No sessions stood out {feedWindowPhrase(dateFrom)}. These are the newest ones.
-                                </p>
-                            )}
+                            {onlyFiller && <FeedOnlyFillerNote />}
                             {items.map((item, index) => (
                                 // Keyed by the observation alone, so a card that stays across a reload keeps its loaded poster.
                                 <HighlightFeedRow
@@ -238,8 +228,10 @@ export function HighlightFeedTab(): JSX.Element {
                             ))}
                             <FeedEnd itemCount={items.length} pendingCount={pendingCount} />
                         </div>
-                    ) : feedFailed ? null : emptyReason ? (
-                        <div className="mx-auto w-full max-w-xl">
+                    ) : feedFailed ? (
+                        <HighlightFeedEmptyState reason="feed-failed" />
+                    ) : emptyReason ? (
+                        <div className={emptyReason === 'no-scanners' ? 'mx-auto w-full max-w-xl' : 'w-full'}>
                             <HighlightFeedEmptyState reason={emptyReason} />
                         </div>
                     ) : (
