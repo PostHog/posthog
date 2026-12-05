@@ -20,7 +20,10 @@ from posthog.hogql.property import property_to_expr
 from posthog.hogql_queries.query_runner import AR, AnalyticsQueryRunner
 from posthog.hogql_queries.utils.query_date_range import QueryDateRange
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.access_control.backend.facade.user_access_control import UserAccessControlError
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.mcp_analytics.backend.constants import MCP_FEEDBACK_EVENT, MCP_MISSING_CAPABILITY_EVENT
 from products.mcp_analytics.backend.custom_harnesses import custom_harness_rules
 
@@ -149,7 +152,13 @@ def display_person_properties(*, email: str, name: str) -> str:
 # Gates these runners behind the same RBAC resource the product's DRF endpoints require, so the
 # generic /query/ endpoint can't bypass it (see the "mcp_analytics" entry in ACCESS_CONTROL_RESOURCES).
 def validate_mcp_analytics_access(team: "Team", user: "User") -> bool:
-    return UserAccessControl(user=user, team=team).assert_access_level_for_resource("mcp_analytics", "viewer")
+    if not authorization.check(
+        resource=Resource(type=ResourceType.MCP_ANALYTICS, project_id=team.pk),
+        action=Action.VIEW,
+        subject=Subject(user_id=user.pk),
+    ):
+        raise UserAccessControlError("mcp_analytics", "viewer")
+    return True
 
 
 def mcp_query_date_range(

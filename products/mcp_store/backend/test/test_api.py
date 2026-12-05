@@ -1050,8 +1050,8 @@ class TestMCPGatewayMemberAPI(APIBaseTest):
 
     def test_list_paginates_organization_members(self) -> None:
         self._make_admin()
-        self._create_user("alice-gateway-member@posthog.com", first_name="Alice")
-        self._create_user("zoe-gateway-member@posthog.com", first_name="Zoe")
+        alice = self._create_user("alice-gateway-member@posthog.com", first_name="Alice")
+        zoe = self._create_user("zoe-gateway-member@posthog.com", first_name="Zoe")
 
         first_response = self.client.get(self._api_url(), {"limit": 1})
 
@@ -1067,6 +1067,20 @@ class TestMCPGatewayMemberAPI(APIBaseTest):
         second_page = second_response.json()
         assert len(second_page["results"]) == 1
         assert second_page["results"][0]["user"]["id"] != first_page["results"][0]["user"]["id"]
+
+        with CaptureQueriesContext(connection) as queries:
+            full_response = self.client.get(self._api_url(), {"limit": 3})
+        assert full_response.status_code == status.HTTP_200_OK
+        assert {row["user"]["id"]: row["is_org_admin"] for row in full_response.json()["results"]} == {
+            self.user.id: True,
+            alice.id: False,
+            zoe.id: False,
+        }
+        assert not [
+            query["sql"]
+            for query in queries
+            if any(f'WHERE "posthog_user"."id" = {user_id} ' in query["sql"] for user_id in (alice.id, zoe.id))
+        ]
 
     def test_retrieve_returns_one_members_connections_and_revocations(self) -> None:
         self._make_admin()
