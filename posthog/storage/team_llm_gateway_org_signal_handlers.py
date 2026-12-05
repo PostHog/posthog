@@ -44,9 +44,9 @@ def _project_team(sender: type[Team], instance: Team, created: bool, **kwargs: A
         from posthog.tasks.team_llm_gateway_org import update_team_llm_gateway_org_cache_task  # noqa: PLC0415
 
         try:
-            update_team_llm_gateway_org_cache_task.delay(team_id)
+            update_team_llm_gateway_org_cache_task.delay(team_id, moved=moved)
         except Exception as e:
-            # warm_llm_gateway_org_cache writes a missing entry. A moved team's stale entry waits for the refresh.
+            # The backfill can restore a missing entry. With the destination flag off, only the move task corrects ownership.
             logger.exception("Failed to enqueue the llm-gateway organization entry", team_id=team_id, error=str(e))
 
     transaction.on_commit(enqueue_task)

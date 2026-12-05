@@ -244,11 +244,11 @@ class TestLLMGatewayOrgProjectionTask(BaseTest):
 class TestLLMGatewayOrgSignals(BaseTest):
     @override_settings(AI_GATEWAY_REDIS_URL=GATEWAY_REDIS)
     @patch("posthog.tasks.team_llm_gateway_org.update_team_llm_gateway_org_cache_task.delay")
-    def test_a_new_team_gets_its_entry(self, delay: MagicMock):
+    def test_a_new_team_gets_its_entry(self, delay: MagicMock) -> None:
         with self.captureOnCommitCallbacks(execute=True):
             team = Team.objects.create(organization=self.organization, name="New")
 
-        delay.assert_called_once_with(team.id)
+        delay.assert_called_once_with(team.id, moved=False)
 
     @override_settings(AI_GATEWAY_REDIS_URL=GATEWAY_REDIS)
     @patch("posthog.tasks.team_llm_gateway_org.update_team_llm_gateway_org_cache_task.delay")
@@ -259,17 +259,38 @@ class TestLLMGatewayOrgSignals(BaseTest):
 
         delay.assert_not_called()
 
+    @parameterized.expand(
+        [
+            ("destination_on", False, True),
+            ("destination_off_existing_entry", True, False),
+            ("destination_off_no_entry", False, False),
+        ]
+    )
     @override_settings(AI_GATEWAY_REDIS_URL=GATEWAY_REDIS)
-    @patch("posthog.tasks.team_llm_gateway_org.update_team_llm_gateway_org_cache_task.delay")
-    def test_a_team_moved_to_another_organization_gets_its_entry(self, delay: MagicMock):
+    def test_a_team_moved_to_another_organization_gets_its_entry(
+        self, _name: str, existing_entry: bool, destination_enabled: bool
+    ) -> None:
         other = Organization.objects.create(name="Other")
         team = Team.objects.get(id=self.team.id)
+        clear_team_llm_gateway_org_cache(team, kinds=["redis"])
+        if existing_entry:
+            with org_wallet_flag(self.organization):
+                assert update_team_llm_gateway_org_cache(team)
 
-        with self.captureOnCommitCallbacks(execute=True):
+        with (
+            org_wallet_flag(other) if destination_enabled else org_wallet_flag(),
+            patch.object(update_team_llm_gateway_org_cache_task, "delay", update_team_llm_gateway_org_cache_task.run),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
             team.organization_id = other.id
             team.save()
 
-        delay.assert_called_once_with(team.id)
+        entry, _ = team_llm_gateway_org_hypercache.peek_from_cache_with_source(team)
+        if existing_entry or destination_enabled:
+            assert entry is not None
+            assert entry["organization_id"] == str(other.id)
+        else:
+            assert entry is None
 
     @override_settings(AI_GATEWAY_REDIS_URL=GATEWAY_REDIS)
     def test_a_deleted_team_loses_its_entry(self):

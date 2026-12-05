@@ -302,6 +302,10 @@ class HyperCache:
         data, _ = self.get_from_cache_with_source(key)
         return data
 
+    def has_redis_value(self, key: KeyType) -> bool:
+        """Check Redis for a value. A cached miss does not count. Read errors propagate."""
+        return self.cache_client.get(self.get_cache_key(key)) not in (None, _HYPER_CACHE_EMPTY_VALUE)
+
     def get_from_cache_with_source(self, key: KeyType) -> tuple[dict | None, str]:
         # Call-time import: hypercache loads at django.setup() (via group_type_mapping) and botocore
         # is only needed to classify S3 read failures.

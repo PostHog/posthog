@@ -17,14 +17,12 @@ Shape:
             "has_active_subscription": true | false
         }
 
-PostHog writes an organization's entries only while the `ai-gateway-org-wallet` flag is on for it. The gateway
-charges the calls of a team with an entry to its organization's wallet. On the team's first call, it also moves the
-team's balance to that wallet. So the flag decides which organizations move to the org wallet. Turning the flag off
-stops the writes, and each entry stays until its TTL ends. The hourly refresh drops a team's expiry marker when its
-organization has the flag off, so it stops picking the team. When PostHog can't load its flag definitions, a write
-changes nothing and fails. Each entry and its marker stay as they were until a read has an answer. After the first
-move, the gateway's ledger records the organization for the team, so the team stays on the org wallet without an
-entry.
+PostHog creates entries for organizations with the `ai-gateway-org-wallet` flag. The gateway charges calls
+from a team with an entry to its organization's wallet. On the team's first call, the gateway also moves the
+team's balance to that wallet. The gateway's ledger records the organization, so the team still uses its wallet
+after the entry expires. If a team with an entry moves, PostHog rewrites the entry even when the new
+organization has the flag off. With the flag off, the hourly refresh removes the expiry marker and lets the
+entry expire. If PostHog cannot load its flag definitions, the write fails and preserves the entry and its marker.
 
 `version` is the entry's schema. The entry isn't signed. Every team of an organization carries the same
 organization values. Admission reads the billed team's entry, so one read gives the gateway the organization
@@ -32,8 +30,7 @@ and its settings. The values come from billing's status, which `BillingManager.u
 organization. PostHog skips a status that billing computed before the status that PostHog applied. The threshold
 comes from billing's dollars, in whole micro-dollars. A change of a value rewrites every team of the
 organization. A new team gets its entry when PostHog creates it, and the hourly refresh rewrites entries before
-they expire. A project moved to another organization gets its new organization's entry when PostHog saves the
-move.
+they expire.
 
 `settings_computed_at` is the `computed_at` of the last status that changed the organization before PostHog
 wrote the entry, as an ISO 8601 UTC string. It is null until PostHog applies a status with a `computed_at`, and
@@ -223,16 +220,17 @@ def get_team_llm_gateway_org(team: Team | int) -> dict[str, Any] | None:
     return team_llm_gateway_org_hypercache.get_from_cache(team)
 
 
-def update_team_llm_gateway_org_cache(team: Team | int, ttl: int | None = None) -> bool:
-    """Writes nothing for an organization without the flag. That isn't a failure, so the refresh doesn't count it
-    as one. The team's expiry marker goes, so the hourly refresh stops picking the team, and its entry stays until
-    its TTL ends. When PostHog can't tell whether the organization has the flag, it changes nothing and reports a
-    failure, so the refresh tries the team again."""
+def update_team_llm_gateway_org_cache(team: Team | int, ttl: int | None = None, *, moved: bool = False) -> bool:
+    """Rewrite an existing entry on a move, even if the new organization has the flag off.
+
+    Other updates skip teams without the flag and remove their expiry markers. An unknown flag leaves the
+    entry and its marker intact and returns False so the caller can retry.
+    """
     flag = llm_gateway_org_flag(_team_organization_id(team))
     if flag is None:
         logger.warning("llm_gateway_org_flag_unknown", team_id=getattr(team, "id", team))
         return False
-    if not flag:
+    if not flag and not (moved and team_llm_gateway_org_hypercache.has_redis_value(team)):
         # A marker that stays due would come back in every refresh, and enough of them fill the refresh's limit.
         team_llm_gateway_org_hypercache._remove_expiry_tracking(team)
         return True

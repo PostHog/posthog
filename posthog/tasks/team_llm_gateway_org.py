@@ -35,11 +35,11 @@ class LLMGatewayOrgEntryNotWritten(Exception):
     max_retries=3,
 )
 @skip_team_scope_audit
-def update_team_llm_gateway_org_cache_task(team_id: int) -> None:
+def update_team_llm_gateway_org_cache_task(team_id: int, *, moved: bool = False) -> None:
     team = Team.objects.filter(id=team_id).only("id", "organization_id").first()
     if team is None:
         return
-    if not update_team_llm_gateway_org_cache(team):
+    if not update_team_llm_gateway_org_cache(team, moved=moved):
         raise LLMGatewayOrgEntryNotWritten(str(team_id))
 
 
