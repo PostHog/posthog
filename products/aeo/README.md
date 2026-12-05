@@ -28,7 +28,7 @@ Environment (all default empty — the runner is a no-op until configured):
 | `AEO_ANTHROPIC_MODEL` / `AEO_OPENAI_MODEL` | Engine model overrides. The OpenAI engine defaults to `gpt-6-luna`, the cheapest OpenAI model that supports the `web_search` tool. |
 
 The scheduled tasks cover the teams with active prompts whose organization is active, not pending deletion, and approved AI data processing.
-The API, MCP tools and page are gated per user by the `web-analytics-content-autopilot` flag, which the early-access feature controls, so only those users can add or turn on prompts.
+The API, MCP tools and page are gated per user by the `web-analytics-content-autopilot` flag, which targets PostHog staff and a list of named people, so only those people can add or turn on prompts.
 An active prompt therefore means someone with access set the project up, so a project gets its first run after setup and its scheduled runs with no second flag.
 PostHog pays for every engine call, so each project can keep at most `AEOTeamConfig.max_active_prompts` prompts turned on (100 by default).
 A change that would turn on more is refused with a 400, and setup saves the prompts past the limit paused.
