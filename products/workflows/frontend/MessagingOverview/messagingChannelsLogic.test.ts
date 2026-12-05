@@ -70,19 +70,20 @@ describe('messagingChannelsLogic', () => {
         logic.unmount()
     })
 
-    it('stops an earlier check when the integrations refresh, and keeps the newer statuses', async () => {
-        let release = (): void => {}
-        const held = new Promise<void>((resolve) => {
-            release = resolve
-        })
+    it('stops an earlier check when the integrations refresh, and shows only the newer statuses', async () => {
+        const releases: (() => void)[] = []
+        const helds = [0, 1].map(
+            () =>
+                new Promise<void>((resolve) => {
+                    releases.push(resolve)
+                })
+        )
         let checks = 0
         useIntegrationMocks(async () => {
             checks += 1
-            if (checks <= 4) {
-                await held
-                return [200, domainStatus(false)]
-            }
-            return [200, domainStatus(true)]
+            const first = checks <= 4
+            await helds[first ? 0 : 1]
+            return [200, domainStatus(!first)]
         })
         initKeaTests()
         const logic = messagingChannelsLogic()
@@ -90,11 +91,14 @@ describe('messagingChannelsLogic', () => {
         await waitFor(() => expect(checks).toBe(4))
 
         logic.actions.loadDomainStatuses()
+        await waitFor(() => expect(checks).toBe(8))
+        releases[0]()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        const whileNewerRuns = [logic.values.domainStatusesLoading, Object.keys(logic.values.domainStatuses).length]
+        releases[1]()
         await expectLogic(logic).toDispatchActions(['loadDomainStatusesSuccess'])
-        release()
-        await expectLogic(logic).toFinishAllListeners()
 
-        expect(checks).toBe(4 + DOMAINS.length)
+        expect([whileNewerRuns, checks]).toEqual([[true, 0], 4 + DOMAINS.length])
         expect(Object.values(logic.values.domainStatuses).every((status) => status?.verified)).toBe(true)
         logic.unmount()
     })

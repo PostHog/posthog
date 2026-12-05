@@ -18,16 +18,19 @@ const FLOW_COPY = '01a24731-0000-4000-8000-0000000000c0'
 const OPENED_AT = '2026-12-02T09:00:00.000Z'
 const LOGS_OPENED_AT = '2026-12-02T09:05:00.000Z'
 const IN_FLIGHT = { count: 3, by_action: { email: 2, delay: 1 }, position_unknown: 0 }
-const SENDS = Array.from({ length: 25 }, (_, index) => ({
-    invocation_id: `run-${index + 1}`,
-    action_id: 'email',
-    recipient: `person-${index + 1}@example.com`,
-    subject: 'Welcome',
-    status: 'delivered',
-    sent_at: '2026-12-01T00:00:00Z',
-    opened: false,
-    clicked: false,
-}))
+const sendsFor = (workflowId: string): Record<string, unknown>[] =>
+    Array.from({ length: 25 }, (_, index) => ({
+        workflow_id: workflowId,
+        invocation_id: `run-${index + 1}`,
+        action_id: 'email',
+        distinct_id: `person-${index + 1}`,
+        recipient: `person-${index + 1}@${workflowId.slice(-3)}.example.com`,
+        subject: 'Welcome',
+        status: 'delivered',
+        sent_at: '2026-12-01T00:00:00Z',
+        opened: false,
+        clicked: false,
+    }))
 
 const MESSAGE: MessagingMessageApi = {
     workflow_id: FLOW_1,
@@ -80,7 +83,7 @@ describe('messagingPeekLogic', () => {
     let inFlightRequests: number
 
     const recordLogRequest =
-        (endpoint: string, body: (offset: number, limit: number) => Record<string, unknown>) =>
+        (endpoint: string, body: (offset: number, limit: number, workflowId: string) => Record<string, unknown>) =>
         ({ request }: { request: Request }): [number, Record<string, unknown>] => {
             const params = new URL(request.url).searchParams
             logRequests.push({
@@ -89,7 +92,10 @@ describe('messagingPeekLogic', () => {
                 offset: params.get('offset'),
                 until: params.get('date_to'),
             })
-            return [200, body(Number(params.get('offset')), Number(params.get('limit')))]
+            return [
+                200,
+                body(Number(params.get('offset')), Number(params.get('limit')), params.get('workflow_id') ?? ''),
+            ]
         }
 
     beforeEach(() => {
@@ -97,16 +103,29 @@ describe('messagingPeekLogic', () => {
         inFlightRequests = 0
         useMocks({
             get: {
-                '/api/projects/:team_id/workflow_email_log/': recordLogRequest('workflow', (offset, limit) => ({
-                    results: SENDS.slice(offset, offset + limit),
-                    has_more: offset + limit < SENDS.length,
-                    engagement_events_enabled: true,
-                })),
+                '/api/projects/:team_id/workflow_email_log/': recordLogRequest(
+                    'workflow',
+                    (offset, limit, workflowId) => ({
+                        results: sendsFor(workflowId).slice(offset, offset + limit),
+                        has_more: offset + limit < 25,
+                        engagement_events_enabled: true,
+                    })
+                ),
                 '/api/projects/:team_id/transactional_email_log/': recordLogRequest('transactional', () => ({
                     results: [],
                     has_more: false,
                 })),
-                '/api/projects/:team_id/hog_flows/:id/': () => [200, { id: FLOW_1, name: 'Welcome' }],
+                '/api/projects/:team_id/hog_flows/:id/': () => [
+                    200,
+                    {
+                        id: FLOW_1,
+                        name: 'Welcome',
+                        status: 'active',
+                        trigger: { type: 'event' },
+                        actions: [],
+                        edges: [],
+                    },
+                ],
                 '/api/projects/:team_id/hog_flows/:id/in_flight/': () => {
                     inFlightRequests += 1
                     return [200, IN_FLIGHT]
@@ -172,8 +191,14 @@ describe('messagingPeekLogic', () => {
         logic.actions.openPeek({ ...MESSAGE, workflow_id: FLOW_2 })
         logic.actions.setPeekTab('logs')
         await expectLogic(logic).toFinishAllListeners()
+        const reopened = logic.values.logs?.state === 'loaded' ? logic.values.logs.rows[0].recipient : null
 
-        expect(secondPage).toEqual(SENDS.slice(20).map((send) => send.recipient))
+        expect(secondPage).toEqual(
+            sendsFor(FLOW_1)
+                .slice(20)
+                .map((send) => send.recipient)
+        )
+        expect(reopened).toEqual(sendsFor(FLOW_2)[0].recipient)
         expect(logRequests.map(({ workflowId, offset }) => [workflowId, offset])).toEqual([
             [FLOW_1, '0'],
             [FLOW_1, '20'],
@@ -254,6 +279,11 @@ describe('messagingPeekLogic', () => {
             },
         ],
         [
+            'left for the editor while the overview was still mounted',
+            `/workflows/${FLOW_1}/workflow`,
+            () => router.actions.push(`/workflows/${FLOW_1}/workflow`),
+        ],
+        [
             'left for the editor',
             `/workflows/${FLOW_1}/workflow`,
             () => {
@@ -312,7 +342,7 @@ describe('messagingPeekLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         expect([copies, busyWhilePending, logic.values.duplicatingId]).toEqual([
-            [expect.objectContaining({ name: 'Welcome (copy)', status: 'draft' })],
+            [expect.objectContaining({ name: 'Welcome (copy)', status: 'draft', actions: [], edges: [] })],
             FLOW_1,
             null,
         ])

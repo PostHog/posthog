@@ -29,7 +29,7 @@ export interface messagingChannelsLogicActions {
         integrations: IntegrationType[]
         payload?: any
     } // integrationsLogic
-    loadDomainStatuses: () => any
+    loadDomainStatuses: (_: void) => void
     loadDomainStatusesFailure: (
         error: string,
         errorObject?: any
@@ -39,10 +39,10 @@ export interface messagingChannelsLogicActions {
     }
     loadDomainStatusesSuccess: (
         domainStatuses: Record<string, EmailDomainStatusApi | null>,
-        payload?: any
+        payload?: void
     ) => {
         domainStatuses: Record<string, EmailDomainStatusApi | null>
-        payload?: any
+        payload?: void
     }
 }
 
@@ -77,7 +77,7 @@ export const messagingChannelsLogic = kea<messagingChannelsLogicType>([
         domainStatuses: [
             {} as Record<string, EmailDomainStatusApi | null>,
             {
-                loadDomainStatuses: async () => {
+                loadDomainStatuses: async (_: void, breakpoint) => {
                     // Each status check can call the email provider and DNS, so a project with many domains checks a few at a time.
                     const groups = values.domainGroupedEmailIntegrations
                     const run = (cache.statusRun = (cache.statusRun ?? 0) + 1)
@@ -99,7 +99,8 @@ export const messagingChannelsLogic = kea<messagingChannelsLogicType>([
                     await Promise.all(
                         Array.from({ length: Math.min(DOMAIN_STATUS_CONCURRENCY, groups.length) }, checkNext)
                     )
-                    return cache.statusRun === run ? statuses : values.domainStatuses
+                    breakpoint()
+                    return statuses
                 },
             },
         ],

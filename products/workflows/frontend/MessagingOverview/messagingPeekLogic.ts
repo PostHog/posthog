@@ -300,7 +300,10 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
                     const inFlight = await hogFlowsInFlightRetrieve(
                         String(values.currentProjectId),
                         values.message.workflow_id
-                    )
+                    ).catch((error) => {
+                        breakpoint()
+                        throw error
+                    })
                     breakpoint()
                     return cache.peek === peek ? inFlight : values.inFlight
                 },
@@ -336,7 +339,9 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
             const peek = cache.peek
             // Leaving the overview unmounts this logic without a closePeek. A later mount gets a new manager.
             const disposables = cache.disposables
-            const current = (): boolean => !disposables.isDisposed && cache.peek === peek
+            const path = router.values.location.pathname
+            const current = (): boolean =>
+                !disposables.isDisposed && cache.peek === peek && router.values.location.pathname === path
             actions.setDuplicatingId(source.id)
             try {
                 const created = await hogFlowsCreate(

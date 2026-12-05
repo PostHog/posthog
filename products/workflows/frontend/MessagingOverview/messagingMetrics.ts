@@ -37,15 +37,17 @@ const BROADCAST_STATUS_LABELS: Partial<Record<MessagingBroadcastStateEnumApi, st
 export function messageStatusLabels(
     message: Pick<MessagingMessageApi, 'paused' | 'email_sending_paused' | 'broadcast_state' | 'status'>
 ): string[] {
-    const lifecycle = message.broadcast_state
-        ? BROADCAST_STATUS_LABELS[message.broadcast_state]
-        : message.status === 'draft'
-          ? message.paused && !message.email_sending_paused
-              ? 'Paused'
-              : 'Draft'
-          : message.status === 'archived'
-            ? 'Archived'
-            : undefined
+    const pausedBySender = message.status === 'draft' && message.paused && !message.email_sending_paused
+    const lifecycle =
+        pausedBySender && (!message.broadcast_state || message.broadcast_state === 'draft')
+            ? 'Paused'
+            : message.broadcast_state
+              ? BROADCAST_STATUS_LABELS[message.broadcast_state]
+              : message.status === 'draft'
+                ? 'Draft'
+                : message.status === 'archived'
+                  ? 'Archived'
+                  : undefined
     return [lifecycle, message.email_sending_paused ? 'Email paused' : undefined].filter(
         (label): label is string => !!label
     )
@@ -55,12 +57,13 @@ export function ratio(part: number, whole: number): number | null {
     return whole > 0 ? part / whole : null
 }
 
-/** Each bucket's count per send, so a rate column's sparkline follows the rate rather than the volume. */
+/** Each bucket's count per send, so a rate column's sparkline follows the rate rather than the volume. A bucket with no sends has no rate, so it is left out. */
 export function perSendSeries(part: number[] | null, sent: number[] | null): number[] | null {
     if (!part || !sent || part.length !== sent.length) {
         return null
     }
-    return part.map((value, index) => (sent[index] > 0 ? value / sent[index] : 0))
+    const series = part.flatMap((value, index) => (sent[index] > 0 ? [value / sent[index]] : []))
+    return series.length > 0 ? series : null
 }
 
 export function sentCount(counts: MessagingCountsApi): number {

@@ -25,7 +25,8 @@ describe('messagingMetrics', () => {
 
     it.each([
         ['follows the rate while volume grows', [1, 2, 4], [10, 40, 160], [0.1, 0.05, 0.025]],
-        ['reads a bucket with no sends as zero', [0, 3], [0, 30], [0, 0.1]],
+        ['leaves out a bucket with no sends', [2, 3], [0, 30], [0.1]],
+        ['has no series when no bucket has sends', [2, 3], [0, 0], null],
         ['has no series without sends', [1, 2], null, null],
         ['has no series when the buckets differ', [1, 2], [10], null],
     ])('perSendSeries %s', (_, part, sent, series) => {
@@ -47,6 +48,11 @@ describe('messagingMetrics', () => {
             'a live workflow whose email PostHog paused',
             { status: 'active', paused: true, email_sending_paused: true, broadcast_state: null },
             ['Email paused'],
+        ],
+        [
+            'a broadcast its sender moved back to draft',
+            { status: 'draft', paused: true, email_sending_paused: false, broadcast_state: 'draft' },
+            ['Paused'],
         ],
         [
             'a draft workflow',
