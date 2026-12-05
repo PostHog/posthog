@@ -2145,22 +2145,33 @@ class TestAICreditsBillingAPI(APILicensedTest):
         printed = "".join(traceback.format_exception(raised.exception))
         assert AI_CREDIT_CHECKOUT["client_secret"] not in printed
 
+    @parameterized.expand(
+        [
+            ("balance", {"balance_micros": 45_000_000}),
+            ("history", {"in_progress": [], "results": [], "has_more": False}),
+        ]
+    )
     @patch("ee.billing.billing_manager.http_session.request")
-    def test_a_member_reads_the_balance(self, mock_request: MagicMock) -> None:
+    def test_a_member_reads_the_balance_and_the_history(
+        self, read: str, answer: dict[str, Any], mock_request: MagicMock
+    ) -> None:
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()
-        mock_request.return_value = _billing_answer(200, {"balance_micros": 45_000_000, "note": "billing's own words"})
+        mock_request.return_value = _billing_answer(200, {**answer, "note": "billing's own words"})
 
-        response = self.client.get("/api/billing/ai_credits/balance")
+        response = self.client.get(f"/api/billing/ai_credits/{read}")
 
-        assert (response.status_code, response.json()) == (status.HTTP_200_OK, {"balance_micros": 45_000_000})
-        assert mock_request.call_args.args == ("GET", f"{BILLING_SERVICE_URL}/api/ai-credits/balance")
+        assert (response.status_code, response.json()) == (status.HTTP_200_OK, answer)
+        assert mock_request.call_args.args == ("GET", f"{BILLING_SERVICE_URL}/api/ai-credits/{read}")
 
+    @parameterized.expand([("balance",), ("history",)])
     @patch("ee.billing.billing_manager.http_session.request")
-    def test_the_balance_of_an_organization_the_person_is_not_in_is_refused(self, mock_request: MagicMock) -> None:
+    def test_a_read_for_an_organization_the_person_is_not_in_is_refused(
+        self, read: str, mock_request: MagicMock
+    ) -> None:
         foreign_organization = Organization.objects.create(name="Foreign organization")
 
-        response = self.client.get(f"/api/organizations/{foreign_organization.id}/billing/ai_credits/balance")
+        response = self.client.get(f"/api/organizations/{foreign_organization.id}/billing/ai_credits/{read}")
 
         assert (response.status_code, mock_request.call_count) == (status.HTTP_403_FORBIDDEN, 0)
 
@@ -2488,7 +2499,14 @@ class TestPartnerBillingLockCoverage(SimpleTestCase):
 
 
 class TestBillingAccessCoverage(SimpleTestCase):
-    MEMBER_READ_ACTIONS = {"list", "period", "credits_overview", "coupons_overview", "ai_credit_balance"}
+    MEMBER_READ_ACTIONS = {
+        "list",
+        "period",
+        "credits_overview",
+        "coupons_overview",
+        "ai_credit_balance",
+        "ai_credit_history",
+    }
     USAGE_SPEND_READ_ACTIONS = {"usage", "usage_team_options", "spend", "usage_export", "spend_export"}
     CHECKS_ACCESS_IN_METHOD_ACTIONS = {"apply_startup_program", "claim_coupon"}
 

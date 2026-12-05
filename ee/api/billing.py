@@ -1949,12 +1949,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         query_serializer=AICreditHistoryRequestSerializer,
         responses={200: OpenApiResponse(response=AICreditHistoryResponseSerializer)},
     )
-    @action(
-        methods=["GET"],
-        detail=False,
-        url_path="ai_credits/history",
-        permission_classes=[permissions.IsAuthenticated, HasBillingAccess],
-    )
+    @action(methods=["GET"], detail=False, url_path="ai_credits/history")
     def ai_credit_history(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
         query = request.validated_query_data
         answer = self._ai_credits(
