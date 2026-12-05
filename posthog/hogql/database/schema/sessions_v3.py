@@ -292,6 +292,7 @@ class RawSessionsTableV3(Table):
             {
                 *get_binary_fields(self),  # our clickhouse driver can't return aggregate states
                 "session_id_v7",  # HogQL insights currently don't support returning uint128s due to json serialisation
+                "emails",  # email addresses are personal data, returned only when a query names the column
             }
         )
 
@@ -563,6 +564,9 @@ class SessionsTableV3(LazyTable):
                 "$exit_pathname",
                 "$has_autocapture",
                 "$entry_channel_type_properties",
+                # Email addresses are personal data, so a query returns them only when it names the column. v2 has no such
+                # column, and a "*" query that moves from v2 to v3 must not start returning them.
+                "$emails",
             }
         )
 
