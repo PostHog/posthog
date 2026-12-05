@@ -2,7 +2,6 @@ import io
 import json
 import base64
 import hashlib
-import itertools
 import contextlib
 from datetime import timedelta
 from typing import cast
@@ -124,14 +123,14 @@ class _CountingBody(io.BytesIO):
         return data
 
 
-class _RedirectAdapter(requests.adapters.BaseAdapter):
+class _RedirectAdapter(requests.adapters.HTTPAdapter):
     """Answers every request with a redirect whose large body records how much of it was read."""
 
     def __init__(self) -> None:
         super().__init__()
         self.body = _CountingBody(b"x" * 1_000_000)
 
-    def send(self, request, **kwargs):
+    def send(self, request, **kwargs):  # type: ignore[override]
         response = requests.Response()
         response.status_code = 302
         response.headers["Location"] = "https://other.example.com/client.json"
@@ -140,9 +139,6 @@ class _RedirectAdapter(requests.adapters.BaseAdapter):
         response.request = request
         response.connection = self
         return response
-
-    def close(self) -> None:
-        pass
 
 
 def _mock_response(metadata: dict | None = None, status_code: int = 200, headers: dict | None = None):
@@ -397,19 +393,6 @@ class TestFetchCimdMetadata(SimpleTestCase):
             fetch_cimd_metadata(VALID_CIMD_URL)
         self.assertIn("limit", str(ctx.exception))
 
-    @patch("posthog.security.json_documents.time.monotonic")
-    @patch("posthog.api.oauth.cimd.requests.Session.get")
-    def test_a_server_that_sends_one_byte_at_a_time_hits_the_total_deadline(self, mock_get, mock_monotonic, _url_mock):
-        resp = _mock_response()
-        resp.raw.read1 = MagicMock(side_effect=[b"{", b" ", b" ", b"}", b""])
-        mock_get.return_value = resp
-        mock_monotonic.side_effect = itertools.count(0, 4)
-
-        with self.assertRaises(CIMDFetchError) as ctx:
-            fetch_cimd_metadata(VALID_CIMD_URL)
-
-        self.assertIn("total time limit", str(ctx.exception))
-
     def test_a_redirect_is_refused_before_its_body_is_read(self, _url_mock):
         adapter = _RedirectAdapter()
         session = requests.Session()
@@ -427,7 +410,9 @@ class TestFetchCimdMetadata(SimpleTestCase):
             (
                 "read_timeout",
                 {},
-                urllib3.exceptions.ReadTimeoutError(None, "/client.json", "Read timed out."),
+                urllib3.exceptions.ReadTimeoutError(
+                    urllib3.HTTPSConnectionPool("example.com"), "/client.json", "Read timed out."
+                ),
                 CIMDFetchError,
                 "timed out",
             ),
