@@ -78,6 +78,7 @@ Five reads give you the whole picture. Run the independent ones together.
    SELECT name, status, substringUTF8(description, 1, 200) AS description
    FROM system.information_schema.metrics
    ORDER BY name
+   LIMIT 500
    ```
 
 2. `posthog:insights-trending-retrieve` with `days: 30` and `limit: 20`. `view_count` is the number of people who opened
@@ -85,7 +86,9 @@ Five reads give you the whole picture. Run the independent ones together.
    once.
    A dashboard view counts as a view of each tile, so the tiles of a busy dashboard all get the same count and fill
    the list. When all rows come from one or two dashboards, read one more page with `offset: 20`.
-3. The query kind of those insights, an active alert, and the start of each query. Pass `truncate: false`:
+   On a tie, the tool lists the insight that someone edited most recently first. Keep that order.
+3. The query kind of every insight on the pages you read, an active alert, and the start of each query.
+   Pass `truncate: false`:
 
    ```sql
    SELECT short_id, name,
@@ -123,8 +126,9 @@ Five reads give you the whole picture. Run the independent ones together.
 
 ### 2. Choose up to 10 measures
 
-Rank by viewers, then by the number of dashboards, then by an active alert. Take at most 5 measures from one dashboard,
-so that the shortlist covers more than the busiest dashboard. Then drop:
+Rank by viewers, then by the number of dashboards, then by an active alert. First drop the insights below. Then take
+at most 5 of the remaining measures from one dashboard, so that the shortlist covers more than the busiest dashboard.
+Drop:
 
 - **What the catalog covers.** Compare what the metrics compute, not their names. Read `query_head` against the
   metric descriptions. A metric "Completed orders" can be the same measure as a tile "Checkouts per day".
@@ -149,7 +153,9 @@ Show one table that the user can decide from without other context:
 | --------------------- | -------------------------- | -------------------------------------- |
 | `checkout_conversion` | Insight "Cart to purchase" | 12 viewers in 30 days, on 3 dashboards |
 
-Below it, name what you skipped and why. Then ask which measures to save as proposed metrics.
+Link each source. When all tiles of one dashboard share a count, the count measures views of that dashboard, so say
+that once below the table. Below it, name what you skipped and why, and each catalog metric that is close to a measure
+on the shortlist. Then ask which measures to save as proposed metrics.
 Stop there. Create nothing, and propose no certification or join, until the user answers.
 
 ### 4. Create the metrics the user chose
