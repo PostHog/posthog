@@ -366,11 +366,15 @@ jobs:
                       echo "Lane telemetry was not sent: capture answered HTTP $status."
                       exit 0
                   fi
-                  not_stored="$(jq -r --arg uuid "$uuid" \
-                      '.results[$uuid] | select(.result == "drop" or .result == "retry") | "\(.result) (\(.details // "no details"))"' \
-                      "$response" 2>/dev/null || true)"
-                  if [ -n "$not_stored" ]; then
-                      echo "Lane telemetry was not stored: capture answered $not_stored."
+                  # A missing or unreadable result leaves delivery unconfirmed. Only capture's reason-code shape is logged.
+                  outcome="$(jq -r --arg uuid "$uuid" '
+                      .results[$uuid] as $r
+                      | if $r == null then "unconfirmed (no result for the event)"
+                        elif ($r.result == "ok" or $r.result == "warning") then ""
+                        else "\(if ($r.result == "drop" or $r.result == "retry") then $r.result else "unrecognized" end) (\(if (($r.details // "") | test("^[a-z0-9_]{1,80}$")) then $r.details else "no details" end))"
+                        end' "$response" 2>/dev/null || echo "unconfirmed (unreadable response)")"
+                  if [ -n "$outcome" ]; then
+                      echo "Lane telemetry was not stored: capture answered $outcome."
                   fi
 
     cross-lane:

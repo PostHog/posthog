@@ -181,6 +181,8 @@ describe('monitor-github-rate-limit', () => {
         ['a failed request', () => Promise.resolve(new Response('boom', { status: 500 })), 'capture 500: boom'],
         ['an event capture dropped', captureAnswer('drop', 'invalid_options'), 'capture drop (invalid_options)'],
         ['an event capture asks to retry', captureAnswer('retry', 'kafka_unavailable'), 'capture retry'],
+        ['an unreadable response', () => Promise.resolve(new Response('not json', { status: 200 })), 'capture unconfirmed'],
+        ['a response without the event', () => Promise.resolve(new Response('{"results":{}}', { status: 200 })), 'capture unconfirmed'],
     ]) {
         it(`counts ${name} as a failure without aborting later emissions`, async () => {
             process.env.POSTHOG_DEVEX_PROJECT_API_TOKEN = 'devex-key'

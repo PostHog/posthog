@@ -65,7 +65,17 @@ describe('captureEvent', () => {
   test.each([
     ['ok', resultFor('ok'), null],
     ['a warning, which capture stored', resultFor('warning', 'personless'), null],
-    ['a body it cannot parse', () => new Response('not json', {status: 200}), null],
+    [
+      'a body it cannot parse',
+      () => new Response('not json', {status: 200}),
+      'capture unconfirmed (unreadable response)'
+    ],
+    [
+      'no result for the event',
+      () => new Response('{"results":{}}', {status: 200}),
+      'capture unconfirmed (no result for the event)'
+    ],
+    ['a reason that is not a reason code', resultFor('drop', 'bad\n::set-output'), 'capture drop (no details)'],
     ['a dropped event', resultFor('drop', 'invalid_options'), 'capture drop (invalid_options)'],
     ['an event to retry', resultFor('retry', 'kafka_unavailable'), 'capture retry (kafka_unavailable)'],
     ['a drop without details', resultFor('drop'), 'capture drop (no details)'],

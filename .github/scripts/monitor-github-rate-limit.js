@@ -42,16 +42,22 @@ async function captureEvent({ fetchImpl, posthogToken, event, distinctId, proper
         const body = await res.text().catch(() => '')
         throw new Error(`capture ${res.status}: ${body.slice(0, 200)}`)
     }
-    // An unreadable body counts as stored, since the 2xx already says capture accepted it.
+    // Capture answers with one result per event, so a missing or unreadable result leaves delivery unconfirmed.
     let outcome
     try {
         outcome = (await res.json())?.results?.[uuid]
     } catch {
-        outcome = undefined
+        throw new Error('capture unconfirmed (unreadable response)')
     }
-    if (outcome?.result === 'drop' || outcome?.result === 'retry') {
-        throw new Error(`capture ${outcome.result} (${outcome.details ?? 'no details'})`)
+    if (outcome?.result === 'ok' || outcome?.result === 'warning') {
+        return
     }
+    if (!outcome) {
+        throw new Error('capture unconfirmed (no result for the event)')
+    }
+    const result = outcome.result === 'drop' || outcome.result === 'retry' ? outcome.result : 'unrecognized'
+    const details = typeof outcome.details === 'string' && /^[a-z0-9_]{1,80}$/.test(outcome.details) ? outcome.details : 'no details'
+    throw new Error(`capture ${result} (${details})`)
 }
 
 // The workflow runs on every PR open/synchronize and master push, so each sample

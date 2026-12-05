@@ -39,17 +39,24 @@ export async function captureEvent(apiKey: string, event: CaptureEvent, timeoutM
   }
 }
 
-// An unreadable body counts as stored, since the 2xx already says capture accepted it.
+// Capture answers with one result per event, so a missing or unreadable result leaves delivery unconfirmed.
+// `details` is logged, so only capture's reason-code shape passes through.
 async function notStored(response: Response, uuid: string): Promise<string | null> {
   let outcome: {result?: string; details?: string} | undefined
   try {
     const body = (await response.json()) as {results?: Record<string, {result?: string; details?: string}>}
     outcome = body.results?.[uuid]
   } catch {
+    return 'unconfirmed (unreadable response)'
+  }
+  if (outcome?.result === 'ok' || outcome?.result === 'warning') {
     return null
   }
-  if (outcome?.result === 'drop' || outcome?.result === 'retry') {
-    return `${outcome.result} (${outcome.details ?? 'no details'})`
+  if (!outcome) {
+    return 'unconfirmed (no result for the event)'
   }
-  return null
+  const result = outcome.result === 'drop' || outcome.result === 'retry' ? outcome.result : 'unrecognized'
+  const details =
+    typeof outcome.details === 'string' && /^[a-z0-9_]{1,80}$/.test(outcome.details) ? outcome.details : 'no details'
+  return `${result} (${details})`
 }
