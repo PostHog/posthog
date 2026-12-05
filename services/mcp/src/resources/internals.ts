@@ -1,6 +1,13 @@
 import { type Unzipped, strFromU8, strToU8, zipSync } from 'fflate'
+import { parse as parseYaml } from 'yaml'
 
-import { type ExtractionBudget, parseFrontmatter, type SkillHeader, unzipUntrusted } from '@/skills/skill-catalog'
+import {
+    type ExtractionBudget,
+    parseFrontmatter,
+    SKILL_NAME,
+    type SkillHeader,
+    unzipUntrusted,
+} from '@/skills/skill-catalog'
 
 import { loadContextMillManifest } from './manifest-loader'
 import type { ContextMillManifest, ContextMillResource } from './manifest-types'
@@ -90,7 +97,7 @@ export function filterValidEntries(
 // The omnibus zips share one extraction budget, so a release can't pass the limits by splitting its files.
 export function omnibusSkillFiles(archive: Unzipped): Unzipped {
     const budget: ExtractionBudget = { files: 0, bytes: 0 }
-    const skills: { name: string; aliases: readonly string[]; files: Unzipped }[] = []
+    const skills: OmnibusSkill[] = []
 
     for (const [entryName, entryBytes] of Object.entries(archive)) {
         const match = OMNIBUS_ARCHIVE_PATTERN.exec(entryName)
@@ -113,18 +120,17 @@ export function omnibusSkillFiles(archive: Unzipped): Unzipped {
         skills.push({
             name: skillName,
             aliases: header.aliases ?? [],
+            body: splitFrontmatter(servedSkillFile)[1],
             files: { ...inner, 'SKILL.md': strToU8(servedSkillFile) },
         })
     }
 
-    // context-mill also ships a renamed skill under each former name, as its own zip. The catalog resolves
-    // that name through the new skill's aliases, so serving the zip too would list the skill twice.
-    const formerNames = new Set(skills.flatMap((skill) => skill.aliases))
     const files: Unzipped = {}
     for (const skill of skills) {
-        if (formerNames.has(skill.name)) {
+        if (isRenameCopy(skill, skills)) {
             continue
         }
+
         for (const [path, bytes] of Object.entries(skill.files)) {
             files[`${skill.name}/${path}`] = bytes
         }
@@ -133,21 +139,77 @@ export function omnibusSkillFiles(archive: Unzipped): Unzipped {
     return files
 }
 
+interface OmnibusSkill {
+    name: string
+    aliases: readonly string[]
+    body: string
+    files: Unzipped
+}
+
+// context-mill ships a renamed skill again under each former name, as a copy whose SKILL.md lists no aliases.
+// The catalog resolves that name through the renamed skill's aliases, so serving the copy would list the skill
+// twice. A zip with other files is a different skill, so an alias in another skill's header must not hide it.
+function isRenameCopy(copy: OmnibusSkill, skills: readonly OmnibusSkill[]): boolean {
+    const renamed = skills.filter((skill) => skill.aliases.includes(copy.name))
+    if (renamed.length === 0) {
+        return false
+    }
+
+    if (copy.aliases.length === 0 && renamed.some((skill) => sameFiles(skill, copy))) {
+        return true
+    }
+
+    console.warn(
+        `[context-mill] serving "${copy.name}": another skill lists its name as an alias, but its files differ`
+    )
+    return false
+}
+
+function sameFiles(left: OmnibusSkill, right: OmnibusSkill): boolean {
+    const entries = Object.entries(left.files)
+    return (
+        left.body === right.body &&
+        entries.length === Object.keys(right.files).length &&
+        entries.every(([path, bytes]) => path === 'SKILL.md' || sameBytes(bytes, right.files[path]))
+    )
+}
+
+function sameBytes(left: Uint8Array, right: Uint8Array | undefined): boolean {
+    return right !== undefined && left.length === right.length && left.every((byte, index) => byte === right[index])
+}
+
 // context-mill names an omnibus skill and its aliases `omnibus-<name>`, and the catalog serves both as `<name>`.
 // Only the frontmatter is rewritten, so a matching line in the skill's text stays as written.
 function withoutOmnibusPrefix(skillFile: string): string {
+    const [frontmatter, rest] = splitFrontmatter(skillFile)
+    const served = frontmatter
+        .replace(/^(name:[ \t]*["']?)omnibus-/m, '$1')
+        .replace(/^([ \t]+aliases:[ \t]*)(.+)$/m, (line, key: string, value: string) => {
+            const aliases = servedAliases(value)
+            return aliases.length > 0 ? key + aliases.join(', ') : line
+        })
+    return served + rest
+}
+
+function servedAliases(value: string): string[] {
+    let parsed: unknown
+    try {
+        parsed = parseYaml(value)
+    } catch {
+        return []
+    }
+
+    return typeof parsed === 'string'
+        ? parsed
+              .split(',')
+              .map((alias) => alias.trim().replace(/^omnibus-/, ''))
+              .filter((alias) => SKILL_NAME.test(alias))
+        : []
+}
+
+function splitFrontmatter(skillFile: string): [frontmatter: string, rest: string] {
     const end = skillFile.indexOf('\n---', 3)
-    const frontmatter = end === -1 ? skillFile : skillFile.slice(0, end)
-    const served = frontmatter.replace(/^(name:[ \t]*)omnibus-/m, '$1').replace(
-        /^([ \t]+aliases:[ \t]*)(.+)$/m,
-        (_line, key: string, list: string) =>
-            key +
-            list
-                .split(',')
-                .map((alias) => alias.trim().replace(/^omnibus-/, ''))
-                .join(', ')
-    )
-    return served + skillFile.slice(frontmatter.length)
+    return end === -1 ? [skillFile, ''] : [skillFile.slice(0, end), skillFile.slice(end)]
 }
 
 // Inflates only manifest.json, so a resource or omnibus file past the extraction limits can't stop the

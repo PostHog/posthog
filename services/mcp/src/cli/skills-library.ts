@@ -236,9 +236,7 @@ function servedOmnibus(
 // The flags of the skills the CLI would serve with their flag on, so no other skill's flag is asked for.
 function cliFeatureFlags(catalog: SkillCatalog | undefined): string[] {
     return (catalog?.listHeaders() ?? []).flatMap(({ featureFlag, ...header }) =>
-        featureFlag && isHeaderServedToCli({ ...header, featureFlag }, { [featureFlag]: true })
-            ? [featureFlag]
-            : []
+        featureFlag && isHeaderServedToCli({ ...header, featureFlag }, { [featureFlag]: true }) ? [featureFlag] : []
     )
 }
 
@@ -510,8 +508,9 @@ function combineSkills(
             return false
         }
 
+        const aliases = skill.aliases?.filter((alias) => !product?.hasOwnName(alias))
         kinds.set(skill.name, kind)
-        definitions.push(skill)
+        definitions.push(aliases ? { ...skill, aliases } : skill)
         return true
     }
 
