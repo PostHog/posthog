@@ -1,11 +1,12 @@
 """Django models for today. Keep models thin; logic lives in logic/."""
 
 from django.db import models
+from django.utils import timezone
 
 from posthog.models.scoping.product_mixin import ProductTeamModel
 from posthog.models.utils import uuid7
 
-from .facade.enums import HighlightsStatus
+from .facade.enums import HighlightsStatus, WrappedStatus
 
 
 class TodayHighlights(ProductTeamModel):
@@ -81,3 +82,23 @@ class TodayPlaces(ProductTeamModel):
 
     def __str__(self) -> str:
         return f"{self.user_id} places v{self.version}"
+
+
+class TodayWrapped(ProductTeamModel):
+    id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
+    year = models.PositiveSmallIntegerField()
+    status = models.CharField(max_length=16, choices=WrappedStatus.choices, default=WrappedStatus.COMPUTING.value)
+    script = models.JSONField(default=dict)
+    stats = models.JSONField(default=dict)
+    requested_by_user_id = models.BigIntegerField(null=True, blank=True)
+    # When the current attempt started. A restart reuses the row and sets this again.
+    created_at = models.DateTimeField(default=timezone.now)
+    ready_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta(ProductTeamModel.Meta):
+        constraints = [
+            models.UniqueConstraint(fields=["team_id", "year"], name="today_wrapped_unique_year"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.year} {self.status}"

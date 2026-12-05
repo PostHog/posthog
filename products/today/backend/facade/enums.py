@@ -35,6 +35,13 @@ class HighlightsStatus(LabeledStrEnum):
     FAILED = "failed", "Failed"
 
 
+class WrappedStatus(LabeledStrEnum):
+    NOT_STARTED = "not_started", "Not started"
+    COMPUTING = "computing", "Computing"
+    READY = "ready", "Ready"
+    FAILED = "failed", "Failed"
+
+
 class HighlightPriority(LabeledStrEnum):
     P1 = "P1", "P1"
     P2 = "P2", "P2"

@@ -1,0 +1,94 @@
+.TodayWrappedPlayer {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    align-items: center;
+
+    &__stage {
+        position: relative;
+        max-width: 100%;
+    }
+
+    // The picture is drawn for a 9:16 frame; the height leaves room for the dialog's title and the controls.
+    &__canvas {
+        display: block;
+        max-width: 100%;
+        height: var(--wrapped-height, min(70vh, 45rem));
+        aspect-ratio: 9 / 16;
+        border-radius: 1.25rem;
+    }
+
+    // One line per section across the top of the picture. White over any ground the picture can have.
+    &__sections {
+        position: absolute;
+        top: 0.625rem;
+        right: 0.75rem;
+        left: 0.75rem;
+        display: flex;
+        gap: 0.25rem;
+    }
+
+    // The line is thin, so the button around it is taller to stay easy to hit.
+    &__section {
+        position: relative;
+        flex: 1;
+        height: 0.875rem;
+        padding: 0;
+        cursor: pointer;
+        background: none;
+        border: 0;
+
+        &::before,
+        .TodayWrappedPlayer__section-fill {
+            position: absolute;
+            top: 0.3125rem;
+            left: 0;
+            height: 0.1875rem;
+            border-radius: 0.125rem;
+        }
+
+        &::before {
+            width: 100%;
+            content: '';
+            background: rgb(255 255 255 / 35%);
+        }
+    }
+
+    &__section-fill {
+        width: 0;
+        background: #fff;
+    }
+
+    &__actions {
+        position: absolute;
+        top: 1.75rem;
+        right: 0.75rem;
+        display: flex;
+        gap: 0.375rem;
+    }
+
+    &__action {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 1.75rem;
+        height: 1.75rem;
+        padding: 0;
+        font-size: 1rem;
+        color: #fff;
+        cursor: pointer;
+        background: rgb(0 0 0 / 28%);
+        border: 0;
+        border-radius: 50%;
+
+        &:hover {
+            background: rgb(0 0 0 / 45%);
+        }
+    }
+
+    &__scrubber {
+        width: 100%;
+        accent-color: var(--color-accent);
+        cursor: pointer;
+    }
+}
