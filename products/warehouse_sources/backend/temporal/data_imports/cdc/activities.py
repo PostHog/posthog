@@ -37,6 +37,7 @@ from products.warehouse_sources.backend.models.external_data_job import External
 from products.warehouse_sources.backend.models.external_data_schema import (
     CDC_SNAPSHOT_LANE_KEY,
     ExternalDataSchema,
+    known_columns_under_include,
     update_sync_type_config_keys,
 )
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
@@ -256,6 +257,8 @@ class CDCExtractActivity:
         self.split_key_columns: dict[str, list[str]] = {}
         # Missing entry = sync all columns; otherwise the set is the projection (always includes PKs).
         self.enabled_columns_by_table: dict[str, set[str]] = {}
+        # Known columns of `include` tables. Any other column is new and syncs until it joins the selection.
+        self.known_columns_by_table: dict[str, set[str]] = {}
         # Folded names of the columns to mask. Missing entry = mask nothing.
         self.masked_columns_by_table: dict[str, set[str]] = {}
         # Whether each raw column name is masked, per table. Folding a name costs too much per event.
@@ -780,20 +783,27 @@ class CDCExtractActivity:
                 self.history_naming_by_table[schema.name] = (
                     history_namings.naming_unless_taken(schema) or HISTORY_NAMING
                 )
-            enabled = schema.enabled_columns
-            # `None` = sync all; `[]` = retain PKs + incremental only. Match the
-            # invariant used by build_select_clause / pipeline_sync / filter_dwh_columns.
-            if isinstance(enabled, list):
-                retained: set[str] = {str(c) for c in enabled}
-                # PKs must stay even if the user dropped them from enabled_columns — merges break otherwise.
-                for pk in self.pk_columns_by_table.get(schema.name, []):
-                    retained.add(pk)
-                inc = schema.incremental_field
-                if isinstance(inc, str) and inc:
-                    retained.add(inc)
-                self.enabled_columns_by_table[schema.name] = retained
-
+            self._load_enabled_columns(schema)
             self._load_masked_columns(schema)
+
+    def _load_enabled_columns(self, schema: ExternalDataSchema) -> None:
+        enabled = schema.enabled_columns
+        # `None` = sync all; `[]` = retain PKs + incremental only. Match the
+        # invariant used by build_select_clause / pipeline_sync / filter_dwh_columns.
+        if not isinstance(enabled, list):
+            return
+        retained: set[str] = {str(c) for c in enabled}
+        # PKs must stay even if the user dropped them from enabled_columns — merges break otherwise.
+        for pk in self.pk_columns_by_table.get(schema.name, []):
+            retained.add(pk)
+        inc = schema.incremental_field
+        if isinstance(inc, str) and inc:
+            retained.add(inc)
+        self.enabled_columns_by_table[schema.name] = retained
+        assert self.source is not None
+        known = known_columns_under_include(schema, self.source)
+        if known is not None:
+            self.known_columns_by_table[schema.name] = known
 
     def _read_masked_columns(self, schema: ExternalDataSchema) -> list[str] | None:
         return (
@@ -861,10 +871,15 @@ class CDCExtractActivity:
         retained = self.enabled_columns_by_table.get(event.table_name)
         if retained is None:
             return event
-        filtered = {name: value for name, value in event.columns.items() if name in retained}
+        known = self.known_columns_by_table.get(event.table_name)
+
+        def keep(name: str) -> bool:
+            return name in retained or (known is not None and name not in known)
+
+        filtered = {name: value for name, value in event.columns.items() if keep(name)}
         # Omitted (unchanged-TOAST) markers for disabled columns must go too, or the
         # batcher would materialize a disabled column just to carry the marker.
-        filtered_omitted = frozenset(name for name in event.omitted_columns if name in retained)
+        filtered_omitted = frozenset(name for name in event.omitted_columns if keep(name))
         if filtered.keys() == event.columns.keys() and filtered_omitted == event.omitted_columns:
             return event
         return ChangeEvent(

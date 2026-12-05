@@ -523,6 +523,12 @@ class _BaseSource(ABC, Generic[ConfigType]):
         """
         raise NotImplementedError()
 
+    def get_schemas_for_sync(
+        self, config: ConfigType, source: "ExternalDataSource", names: list[str]
+    ) -> list[SourceSchema]:
+        """`get_schemas` for the named tables, over a connection as secure as the source's sync uses."""
+        return self.get_schemas(config, source.team_id, names=names)
+
     def describe_pinned_schema(
         self, config: ConfigType, team_id: int, name: str, schema_metadata: Mapping[str, Any]
     ) -> SourceSchema | None:

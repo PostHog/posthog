@@ -71,6 +71,7 @@ from products.warehouse_sources.backend.temporal.data_imports.metrics import (
     get_progressless_stand_down_metric,
     get_worker_shutdown_handoff_metric,
 )
+from products.warehouse_sources.backend.temporal.data_imports.new_column_policy import include_new_columns_before_sync
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.common.extract import (
     KeptTableCorruptError,
     count_worker_deaths,
@@ -918,6 +919,17 @@ async def _import_data_with_reporting(
                         skip_post_import_activities=True,
                         fast_returned=True,
                     )
+
+            try:
+                enabled_columns = await database_sync_to_async_pool(include_new_columns_before_sync)(
+                    new_source, config, schema, model.pipeline
+                )
+            except Exception:
+                # The run still syncs the stored selection, and the next discovery pass adds the columns.
+                await logger.aexception("Failed to add new source columns to the column selection before the sync")
+            else:
+                schema.enabled_columns = enabled_columns
+                source_inputs.enabled_columns = enabled_columns
 
             resumable_source_manager: ResumableSourceManager | None = None
             continued_workflow_run_id: str | None = None
