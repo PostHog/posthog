@@ -1587,16 +1587,35 @@ _PRECOMPUTE_TABLES = ["sharded_experiment_exposures_preaggregated", "sharded_exp
                 "sharded_events",
                 "sharded_events_json",
                 "sharded_flag_evaluations",
+                "sharded_flag_evaluations_json",
                 "sharded_ai_events",
                 *_PRECOMPUTE_TABLES,
             ],
         ),
         (
             ["sharded_events_json"],
-            ["sharded_events", "sharded_flag_evaluations", "sharded_ai_events", *_PRECOMPUTE_TABLES],
+            [
+                "sharded_events",
+                "sharded_flag_evaluations",
+                "sharded_flag_evaluations_json",
+                "sharded_ai_events",
+                *_PRECOMPUTE_TABLES,
+            ],
         ),
-        (["events_json"], ["sharded_events", "sharded_flag_evaluations", "sharded_ai_events", *_PRECOMPUTE_TABLES]),
-        (["events_json", "sharded_flag_evaluations", "ai_events"], ["sharded_events", *_PRECOMPUTE_TABLES]),
+        (
+            ["events_json"],
+            [
+                "sharded_events",
+                "sharded_flag_evaluations",
+                "sharded_flag_evaluations_json",
+                "sharded_ai_events",
+                *_PRECOMPUTE_TABLES,
+            ],
+        ),
+        (
+            ["events_json", "sharded_flag_evaluations", "ai_events"],
+            ["sharded_events", "sharded_flag_evaluations_json", *_PRECOMPUTE_TABLES],
+        ),
     ],
     ids=["nothing_skipped", "by_storage_table", "by_read_table", "two_targets"],
 )
@@ -1616,6 +1635,7 @@ def test_events_json_is_swept_by_default() -> None:
         "sharded_events",
         "sharded_events_json",
         "sharded_flag_evaluations",
+        "sharded_flag_evaluations_json",
         "sharded_ai_events",
         *_PRECOMPUTE_TABLES,
     ]
