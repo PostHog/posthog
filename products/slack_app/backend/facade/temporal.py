@@ -10,6 +10,26 @@ from products.slack_app.backend.temporal.registry import (
     WORKFLOWS as _WORKFLOWS,
 )
 from products.slack_app.backend.temporal.schedule import create_slack_app_daily_focus_sweep_schedule
+from products.slack_app.backend.temporal.sync_weak_member_links import (
+    SYNC_WEAK_MEMBER_LINKS_TIMEOUT_SECONDS,
+    SYNC_WEAK_MEMBER_LINKS_WORKFLOW_NAME,
+    SyncWeakSlackMemberLinksInputs,
+    SyncWeakSlackMemberLinksResult,
+    a_start_weak_slack_member_sync,
+    start_weak_slack_member_sync,
+    weak_slack_member_sync_workflow_id,
+)
+
+__all__ = [
+    "SYNC_WEAK_MEMBER_LINKS_TIMEOUT_SECONDS",
+    "SYNC_WEAK_MEMBER_LINKS_WORKFLOW_NAME",
+    "SyncWeakSlackMemberLinksInputs",
+    "SyncWeakSlackMemberLinksResult",
+    "TEMPORAL",
+    "a_start_weak_slack_member_sync",
+    "start_weak_slack_member_sync",
+    "weak_slack_member_sync_workflow_id",
+]
 
 TEMPORAL = TemporalRegistration(
     queues=(

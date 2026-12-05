@@ -343,10 +343,10 @@ def _team_notification_target(team_id: int, *, priority: str | None) -> tuple[In
     return (integration, channel) if integration is not None else None
 
 
-def _team_notification_integration(team_id: int, config: SignalTeamConfig) -> IntegrationRecord | None:
+def _team_notification_integration(team_id: int, config: SignalTeamConfig | None) -> IntegrationRecord | None:
     # Standard `slack` kind (not `slack-posthog-code`), matching the per-user path.
     slack_rows = IntegrationManager.slack.any
-    bound_id = config.default_slack_notification_integration_id
+    bound_id = config.default_slack_notification_integration_id if config is not None else None
     if bound_id is not None and (integration := slack_rows.get_many(team_id, [bound_id]).get(bound_id)):
         return integration
     # A channel saved before the binding existed, or bound to a removed workspace, keeps the old

@@ -21,6 +21,7 @@ resulting credential on a ``UserIntegration(kind="slack")`` row in symmetry
 with the GitHub personal integration.
 """
 
+from collections.abc import Iterable
 from dataclasses import field
 from typing import Any, Literal, TypeVar
 from urllib.parse import urlencode
@@ -80,6 +81,27 @@ def linked_slack_user_ids(*, user_ids: QuerySet[Any] | list[int], slack_team_id:
             ).values_list("integration_id", flat=True)
         )
     )
+
+
+def linked_slack_user_ids_by_user(*, user_ids: Iterable[int], slack_team_id: str) -> dict[int, str]:
+    """Map each PostHog user id to their most recently linked Slack user id in this workspace."""
+    ids = list(user_ids)
+    if not ids or not slack_team_id:
+        return {}
+    rows = (
+        UserIntegration.objects.filter(
+            kind=UserIntegration.IntegrationKind.SLACK,
+            user_id__in=ids,
+            config__slack_team_id=slack_team_id,
+        )
+        .order_by("-created_at")
+        .values_list("user_id", "integration_id")
+    )
+    linked: dict[int, str] = {}
+    for user_id, integration_id in rows:
+        if user_id not in linked and integration_id:
+            linked[user_id] = integration_id
+    return linked
 
 
 def granted_user_scopes(user_scopes: str) -> frozenset[str]:

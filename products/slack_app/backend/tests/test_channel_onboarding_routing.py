@@ -318,3 +318,33 @@ class TestTeamJoinRouting(_SlackRoutingTestBase):
 
         assert result == ROUTE_HANDLED_LOCALLY
         assert cache.get(_team_join_onboarding_cache_key(self.SLACK_TEAM_ID, self.JOINER_ID)) is None
+
+
+class TestSlackInstallMemberSyncSignal(TestCase):
+    def setUp(self) -> None:
+        self.organization = Organization.objects.create(name="Sync Org")
+        self.team = Team.objects.create(organization=self.organization, name="Sync Team")
+        self.user = User.objects.create(email="sync@example.com", distinct_id="sync-user-1")
+
+    def test_slack_install_and_reauth_request_member_sync_on_commit(self) -> None:
+        with (
+            patch("products.signals.backend.facade.api.request_slack_member_sync") as request_sync,
+            patch("products.slack_app.backend.signals._capture_install"),
+            patch("products.slack_app.backend.signals._start_installer_onboarding"),
+            patch("products.slack_app.backend.signals._start_inbox_onboarding_workflow"),
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                integration = Integration.objects.create(
+                    team=self.team,
+                    kind="slack",
+                    integration_id="T_NEW_SYNC",
+                    config={"team": {"id": "T_NEW_SYNC"}, "scope": "channels:manage,chat:write"},
+                    sensitive_config={"access_token": "xoxb-new"},
+                    created_by=self.user,
+                )
+            with self.captureOnCommitCallbacks(execute=True):
+                integration.config = {**integration.config, "scope": "channels:manage,chat:write,users:read.email"}
+                integration.save()
+
+        assert request_sync.call_count == 2
+        request_sync.assert_called_with(self.team.id)

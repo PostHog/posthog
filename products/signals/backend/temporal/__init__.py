@@ -145,6 +145,11 @@ from products.signals.backend.temporal.signal_queries import (
     run_signal_semantic_search_activity,
     wait_for_signal_in_clickhouse_activity,
 )
+from products.signals.backend.temporal.slack_member_sync import (
+    SignalsSlackMemberSyncWorkflow,
+    SweepSlackMemberLinksWorkflow,
+    find_stale_slack_member_sync_targets_activity,
+)
 from products.signals.backend.temporal.spend import (
     UpdateSignalSpendWorkflow,
     confirm_signal_spend_activity,
@@ -301,6 +306,8 @@ SELF_DRIVING_WORKFLOWS = [
     PersonalRankingTickWorkflow,
     AnomalyScoringTickWorkflow,
     AnomalyScoringDueListRefreshWorkflow,
+    SignalsSlackMemberSyncWorkflow,
+    SweepSlackMemberLinksWorkflow,
 ]
 SELF_DRIVING_ACTIVITIES: list[ActivityDefinition] = [
     score_inbox_reports_activity,
@@ -314,4 +321,5 @@ SELF_DRIVING_ACTIVITIES: list[ActivityDefinition] = [
     score_anomaly_insight_activity,
     capture_anomaly_scoring_tick_activity,
     refresh_anomaly_scoring_due_list_activity,
+    find_stale_slack_member_sync_targets_activity,
 ]

@@ -18,6 +18,7 @@ from products.slack_app.backend.temporal.slack_app_work_focus import (
     SlackAppWorkFocusAgentWorkflow,
     SlackAppWorkFocusWorkflow,
 )
+from products.slack_app.backend.temporal.sync_weak_member_links import SyncWeakSlackMemberLinksWorkflow
 
 if TYPE_CHECKING:
     from posthog.temporal.common.registration import ActivityDefinition
@@ -34,6 +35,7 @@ WORKFLOWS = [
     SlackAppDailyFocusSweepWorkflow,
     SlackAppDailyFocusAgentWorkflow,
     SlackAppWorkFocusAgentWorkflow,
+    SyncWeakSlackMemberLinksWorkflow,
 ]
 
 ACTIVITIES: list[ActivityDefinition] = [*SLACK_APP_ACTIVITIES]
