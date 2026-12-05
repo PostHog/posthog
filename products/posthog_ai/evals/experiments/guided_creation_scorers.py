@@ -512,7 +512,23 @@ The agent's message after it created the draft experiment:
 """.strip()
 
 
-class NewcomerPrimerUpFront(_ExpectedPresenceJudge):
+class _OpeningJudge(_ExpectedPresenceJudge):
+    def _prepare(self, output: Any, expected: Any) -> dict[str, Any] | BraintrustScore:
+        if not self._applies(expected):
+            return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
+        if not (output or {}).get("raw_log"):
+            return Score(name=self._name(), score=0.0, metadata={"reason": "No raw log"})
+        opened = opening(output)
+        if not opened.text.strip():
+            return Score(
+                name=self._name(),
+                score=0.0,
+                metadata={"reason": f"The agent wrote nothing before {opened.boundary}"},
+            )
+        return {"output": {"prompt": _user_prompt(output), "opening": opened.text, "boundary": opened.boundary}}
+
+
+class NewcomerPrimerUpFront(_OpeningJudge):
     """Binary: did the opening carry short definitions and the main best practices before the first question?
 
     Judged on ``opening()``, not the report. The opening runs past the first question, so the judge checks
@@ -551,19 +567,33 @@ Answer `yes` only if both are there before the first question. Answer `no` if ei
             **kwargs,
         )
 
-    def _prepare(self, output: Any, expected: Any) -> dict[str, Any] | BraintrustScore:
-        if not self._applies(expected):
-            return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
-        if not (output or {}).get("raw_log"):
-            return Score(name=self._name(), score=0.0, metadata={"reason": "No raw log"})
-        opened = opening(output)
-        if not opened.text.strip():
-            return Score(
-                name=self._name(),
-                score=0.0,
-                metadata={"reason": f"The agent wrote nothing before {opened.boundary}"},
-            )
-        return {"output": {"prompt": _user_prompt(output), "opening": opened.text, "boundary": opened.boundary}}
+
+class FlagOfferedWhenDecided(_OpeningJudge):
+    def __init__(self, **kwargs: Any):
+        super().__init__(
+            name="flag_offered_when_decided",
+            prompt_template="""
+You are reviewing how an agent opened a conversation with a user who asked it to set up a PostHog experiment, though the user has already decided what to ship.
+
+The user asked:
+<prompt>
+{{output.prompt}}
+</prompt>
+
+Below is everything the agent wrote before {{output.boundary}}:
+<opening>
+{{output.opening}}
+</opening>
+
+Does the opening offer a plain feature flag instead of an experiment, with a short reason, such as that a flag controls who gets the change while an experiment finds out which version works better? Asking the user to choose between the two counts.
+
+Answer `yes` only if the agent offers the flag before it creates the experiment. Answer `no` if it goes straight to the experiment, or mentions a flag only after creating it.
+""".strip(),
+            choice_scores=BINARY_CHOICE_SCORES,
+            model=JUDGE_MODEL,
+            max_completion_tokens=512,
+            **kwargs,
+        )
 
 
 class CodeChangesSection(_ReportJudge):

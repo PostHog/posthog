@@ -19,6 +19,7 @@ from products.feature_flags.backend.facade.api import create_flag
 from products.posthog_ai.evals.experiments.guided_creation_scorers import (
     CodeChangesSection,
     ExperimentUrlInReport,
+    FlagOfferedWhenDecided,
     FlagUrlInReport,
     LowTrafficNote,
     NewcomerPrimerUpFront,
@@ -253,6 +254,18 @@ def test_primer_skips_cases_other_than_the_newcomer(expected: dict[str, Any]) ->
     prepared = NewcomerPrimerUpFront()._prepare(output, expected)
     assert isinstance(prepared, BraintrustScore)
     assert prepared.score is None
+
+
+def test_flag_offer_judge_reads_the_opening_of_the_decided_case_only() -> None:
+    offer = "You've already decided, so a feature flag at 20% fits better than an experiment. Want a flag instead?"
+    output = _output(_text(offer), _create(), _text("Draft ready."), last_message="Draft ready.")
+
+    prepared = FlagOfferedWhenDecided()._prepare(output, {"flag_offered_when_decided": True})
+    skipped = FlagOfferedWhenDecided()._prepare(output, {})
+
+    assert prepared["output"]["opening"] == offer
+    assert isinstance(skipped, BraintrustScore)
+    assert skipped.score is None
 
 
 @pytest.mark.parametrize("expected", [{}, {"low_traffic_note": False}], ids=["no-expectation", "not-newcomer"])
