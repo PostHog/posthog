@@ -53,8 +53,7 @@ PROFILE_TTL = timedelta(hours=1)
 # answers across back-to-back hourly rows, and drops the answers a daily scout would read.
 SURFACES_COPY_MAX_AGE = 2 * PROFILE_TTL
 
-# A team whose newest profile is older than this is not in use, so a schema bump does not warm
-# its profile. Its next read builds one, as for a new team.
+# A schema bump warms only teams with a profile built inside this window.
 PROFILE_WARM_ACTIVE_WINDOW = timedelta(days=7)
 
 # Keep the last N profiles per team. The table is append-only on cache miss; without

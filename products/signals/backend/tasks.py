@@ -1509,8 +1509,7 @@ def build_signal_project_profile(team_id: int) -> None:
     refresh_project_profile_surfaces(team_id=team_id)
 
 
-# A team in use already gets about one build per hour, so 100 builds per 10-minute run add a
-# bounded load. A bump warms N active teams in about N / 100 runs.
+# Small next to steady state, where each team in use gets about one build per hour.
 _PROFILE_WARM_BATCH_SIZE = 100
 
 

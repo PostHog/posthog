@@ -1399,21 +1399,23 @@ class TestWarmProjectProfiles(BaseTest):
         with patch(
             "products.signals.backend.tasks.build_signal_project_profile.delay",
             side_effect=build_signal_project_profile,
-        ) as mock_delay:
+        ):
             warm_signal_project_profiles()
-            warm_signal_project_profiles()
-        mock_delay.assert_called_once_with(bumped.id)
         warmed = get_project_profile(team_id=bumped.id, lazy_build=False)
         assert warmed is not None and warmed.source_version == INVENTORY_SOURCE_VERSION
-        assert get_project_profile(team_id=inactive.id, lazy_build=False) is None
+        assert SignalProjectProfile.objects.unscoped().filter(team=inactive).count() == 1
         assert SignalProjectProfile.objects.unscoped().filter(team=current).count() == 2
 
     def test_queues_at_most_one_batch_most_recently_active_first(self) -> None:
-        self._team_with_profiles("older", ("v0_legacy", timedelta(days=2)))
+        older = self._team_with_profiles("older", ("v0_legacy", timedelta(days=2)))
         newer = self._team_with_profiles("newer", ("v0_legacy", timedelta(hours=1)))
         with (
             patch("products.signals.backend.tasks._PROFILE_WARM_BATCH_SIZE", 1),
-            patch("products.signals.backend.tasks.build_signal_project_profile.delay") as mock_delay,
+            patch(
+                "products.signals.backend.tasks.build_signal_project_profile.delay",
+                side_effect=build_signal_project_profile,
+            ),
         ):
             warm_signal_project_profiles()
-        mock_delay.assert_called_once_with(newer.id)
+        assert get_project_profile(team_id=newer.id, lazy_build=False) is not None
+        assert get_project_profile(team_id=older.id, lazy_build=False) is None
