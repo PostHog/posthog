@@ -1,8 +1,8 @@
 from products.warehouse_sources.sources.sdk import CanonicalDescriptions
 
 _DOCS_URL = "https://ezo.io/ezofficeinventory/developers/"
-# Work orders, custom roles, reservation requests and the history sub-resources are documented on
-# the v2 reference only.
+# Work orders, custom roles, reservation requests, the history sub-resources, bundles, projects,
+# depreciation methods and retire reasons are documented from the v2 reference.
 _DOCS_URL_V2 = "https://ezo.io/ezofficeinventory/api-v2/"
 
 CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
@@ -264,6 +264,67 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "columns": {
             "id": "Unique identifier for the purchase order.",
             "created_at": "Timestamp when the purchase order was created.",
+        },
+    },
+    "bundles": {
+        "description": "Bundles — named sets of assets and stock that are reserved or checked out together.",
+        "docs_url": _DOCS_URL_V2,
+        "columns": {
+            "id": "Unique identifier for the bundle.",
+            "name": "Display name of the bundle.",
+            "description": "Free-text description of the bundle.",
+            "identification_number": "Identification number of the bundle, unique within the company.",
+            "location_id": "Identifier of the location the bundle belongs to.",
+            "state": "State of the bundle (active or retired).",
+            "documents_count": "Number of documents attached to the bundle.",
+            "comments_count": "Number of comments on the bundle.",
+            "enable_items_restricted_by_location": "Whether items are taken only from the bundle's location when the bundle is added to a cart.",
+            "allow_add_bundle_without_specifying_items": "Whether the bundle can be added to a cart before its items are chosen.",
+            "custom_fields": "Custom field values set on the bundle.",
+            "created_at": "Timestamp when the bundle was created.",
+            "updated_at": "Timestamp when the bundle was last updated.",
+        },
+    },
+    "projects": {
+        "description": "Projects that assets, carts, reservations and work orders can be linked to, for cost attribution.",
+        "docs_url": _DOCS_URL_V2,
+        "columns": {
+            "id": "Unique identifier for the project.",
+            "name": "Display name of the project.",
+            "description": "Short description of the project.",
+            "identifier": "User-facing identifier of the project.",
+            "state": "State of the project (e.g. completed).",
+            "created_by_id": "Identifier of the member who created the project.",
+            "expected_start_date": "Date the project is expected to start.",
+            "expected_end_date": "Date the project is expected to end.",
+            "actual_start_date": "Date the project actually started.",
+            "actual_end_date": "Date the project actually ended.",
+            "documents_count": "Number of documents attached to the project.",
+            "created_at": "Timestamp when the project was created.",
+            "updated_at": "Timestamp when the project was last updated.",
+        },
+    },
+    "depreciation_methods": {
+        "description": "Depreciation methods used to value assets over time.",
+        "docs_url": _DOCS_URL_V2,
+        "columns": {
+            "id": "Unique identifier for the depreciation method.",
+            "name": "Display name of the depreciation method.",
+            "depreciation_type": "Kind of depreciation the method applies (e.g. straight_line).",
+            "active": "Whether the depreciation method is active.",
+        },
+    },
+    "retire_reasons": {
+        "description": "Reasons that can be given when an asset is retired. Resolves the retire reason on retired assets.",
+        "docs_url": _DOCS_URL_V2,
+        "columns": {
+            "id": "Unique identifier for the retire reason.",
+            "name": "Display name of the retire reason (e.g. Damage).",
+            "active": "Whether the retire reason is active.",
+            "system_generated": "Whether the retire reason is a default that EZOfficeInventory created.",
+            "include_in_shrinkage": "Whether assets retired for this reason count toward shrinkage.",
+            "created_at": "Timestamp when the retire reason was created.",
+            "updated_at": "Timestamp when the retire reason was last updated.",
         },
     },
 }
