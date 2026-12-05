@@ -5011,8 +5011,10 @@ describe('Cyclotron V2', () => {
 
         it('gives up on a future-scheduled count whose reply stalls, and counts again on a fresh connection', async () => {
             let stalled = false
+            const open = new Set<Socket>()
             const proxy = createServer((socket) => {
                 const db = connect(5432, 'localhost')
+                open.add(socket).add(db)
                 socket.pipe(db)
                 db.on('data', (chunk) => {
                     if (!stalled) {
@@ -5037,6 +5039,7 @@ describe('Cyclotron V2', () => {
 
                 expect((await janitor.measureFutureScheduledDepths()).get('queue-stall')).toBe(1)
             } finally {
+                open.forEach((socket) => socket.destroy())
                 await janitor.stop()
                 proxy.close()
             }
