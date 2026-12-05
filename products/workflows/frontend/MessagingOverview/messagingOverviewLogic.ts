@@ -41,6 +41,10 @@ export const DEFAULT_MESSAGING_PARAMS: MessagingOverviewParams = {
     page: 1,
 }
 
+const SELECTION_DEBOUNCE_MS = 300
+const SELECTION_DEBOUNCE_KEY = 'selectionDebounce'
+const COMPACT_UUID = /^([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$/
+
 export function paramsFromSearchParams(searchParams: Record<string, any>): MessagingOverviewParams {
     const dateRange = MESSAGING_DATE_RANGES.find((range) => range === searchParams.date_from) ?? DEFAULT_DATE_RANGE
     const tab = MESSAGING_TABS.find((value) => value === searchParams.tab) ?? 'all'
@@ -51,7 +55,7 @@ export function paramsFromSearchParams(searchParams: Record<string, any>): Messa
                       searchParams.messages
                           .toLowerCase()
                           .split(',')
-                          .map((id) => id.trim())
+                          .map((id) => id.trim().replace(COMPACT_UUID, '$1-$2-$3-$4-$5'))
                           .filter(isUUIDLike)
                   ),
               ]
@@ -248,7 +252,7 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
                 overview !== null && overview.filter_options.length === 0,
         ],
     }),
-    listeners(({ actions, values }) => ({
+    listeners(({ actions, values, cache }) => ({
         checkAccess: () => {
             if (!values.flagResolved) {
                 return
@@ -268,10 +272,13 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
             }
         },
         setFeatureFlags: () => actions.checkAccess(),
+        loadOverview: () => cache.disposables.dispose(SELECTION_DEBOUNCE_KEY),
         setDateRange: () => actions.loadOverview(),
-        setWorkflowIds: async (_, breakpoint) => {
-            await breakpoint(300)
-            actions.loadOverview()
+        setWorkflowIds: () => {
+            cache.disposables.add(() => {
+                const timer = setTimeout(() => actions.loadOverview(), SELECTION_DEBOUNCE_MS)
+                return () => clearTimeout(timer)
+            }, SELECTION_DEBOUNCE_KEY)
         },
         setTab: () => actions.loadOverview(),
         setPage: () => actions.loadOverview(),

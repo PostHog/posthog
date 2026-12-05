@@ -1,7 +1,6 @@
-import { IconBolt, IconDecisionTree, IconMegaphone, IconPhone, IconPlus, IconServer } from '@posthog/icons'
+import { IconBolt, IconDecisionTree, IconMegaphone, IconPlus, IconServer } from '@posthog/icons'
 import { LemonButton, LemonMenu } from '@posthog/lemon-ui'
 
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { urls } from 'scenes/urls'
 
@@ -9,7 +8,6 @@ import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 export function MessagingNewMenu(): JSX.Element {
     const disabledReason = getAccessControlDisabledReason(AccessControlResourceType.Workflow, AccessControlLevel.Editor)
-    const pushEnabled = useFeatureFlag('WORKFLOWS_PUSH_NOTIFICATIONS')
     return (
         <LemonMenu
             items={[
@@ -31,14 +29,6 @@ export function MessagingNewMenu(): JSX.Element {
                     to: urls.transactionalNew(),
                     'data-attr': 'messaging-overview-new-transactional',
                 },
-                pushEnabled
-                    ? {
-                          label: 'Push notification',
-                          icon: <IconPhone />,
-                          to: urls.workflowNew(),
-                          'data-attr': 'messaging-overview-new-push',
-                      }
-                    : null,
                 {
                     label: 'Add channel',
                     icon: <IconServer />,

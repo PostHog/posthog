@@ -14,7 +14,7 @@ const STARTERS = [
     {
         icon: <IconDecisionTree />,
         title: 'Workflow',
-        body: 'Send an email or push notification when someone does something, such as signing up.',
+        body: 'Send an email when someone does something, such as signing up.',
         action: 'Create a workflow',
         to: urls.workflowNew(),
         dataAttr: 'messaging-overview-onboarding-workflow',
@@ -118,6 +118,17 @@ function WaitingPreview(): JSX.Element {
 
 export function MessagingOnboarding(): JSX.Element {
     const disabledReason = getAccessControlDisabledReason(AccessControlResourceType.Workflow, AccessControlLevel.Editor)
+    if (disabledReason) {
+        return (
+            <section
+                className="flex flex-col gap-1 rounded-lg border border-dashed p-6 text-center"
+                data-attr="messaging-overview-empty-read-only"
+            >
+                <h3 className="m-0 text-base font-semibold">No messages to show</h3>
+                <p className="m-0 text-sm text-secondary">Messages you can view show up here with how they perform.</p>
+            </section>
+        )
+    }
     return (
         <section className="flex flex-col gap-3" data-attr="messaging-overview-onboarding">
             <div>
@@ -143,7 +154,6 @@ export function MessagingOnboarding(): JSX.Element {
                                     type="secondary"
                                     size="small"
                                     to={starter.to}
-                                    disabledReason={disabledReason}
                                     className="mt-auto self-start"
                                     data-attr={starter.dataAttr}
                                 >

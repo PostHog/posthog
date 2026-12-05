@@ -45,7 +45,8 @@ function OverviewBody({ overview }: { overview: MessagingOverviewApi }): JSX.Ele
             ) : (
                 <div
                     className={clsx('transition-opacity', (overviewLoading || selectionPending) && 'opacity-50')}
-                    aria-busy={overviewLoading}
+                    aria-busy={overviewLoading || selectionPending}
+                    data-attr="messaging-overview-results"
                 >
                     <MessagingSentChart overview={overview} />
                 </div>

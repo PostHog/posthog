@@ -11,7 +11,18 @@ import { TODAY_RECENTS_LIMIT } from './todayRecents'
 
 function automateSpecs(): TodayPaneProductSpec[] {
     return [
-        { href: urls.messaging(), key: 'messaging' },
+        {
+            href: urls.messaging(),
+            key: 'messaging',
+            item: {
+                path: 'Messaging',
+                iconType: 'broadcasts' as FileSystemIconType,
+                iconColor: ['var(--color-product-broadcasts-light)', 'var(--color-product-broadcasts-dark)'],
+                href: urls.messaging(),
+                flag: FEATURE_FLAGS.EMAIL_MESSAGING_HOME,
+                sceneKey: 'MessagingOverview',
+            },
+        },
         { href: urls.workflows() },
         { href: urls.transactional() },
         // Batch export pages live under /pipeline and open from the Batch exports tab of Destinations.

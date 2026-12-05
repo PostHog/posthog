@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 
+import { Tooltip } from '@posthog/lemon-ui'
 import { Series, TimeSeriesLineChart } from '@posthog/quill-charts'
 
 import { useChartTheme } from 'lib/charts/hooks'
@@ -55,7 +56,10 @@ export function MessagingSentChart({ overview }: { overview: MessagingOverviewAp
                     <div>
                         <div className="text-xs text-tertiary">Sent</div>
                         <div className="flex items-baseline justify-end gap-1.5">
-                            <span className="text-base font-semibold tabular-nums">
+                            <span
+                                className="text-base font-semibold tabular-nums"
+                                data-attr="messaging-overview-sent-total"
+                            >
                                 {humanFriendlyNumber(sentCount(overview.totals))}
                             </span>
                             <MessagingDelta
@@ -64,7 +68,9 @@ export function MessagingSentChart({ overview }: { overview: MessagingOverviewAp
                         </div>
                     </div>
                     <div>
-                        <div className="text-xs text-tertiary">Click rate</div>
+                        <Tooltip title="Email clicks divided by deliveries. Repeat clicks count, so it can pass 100%.">
+                            <div className="text-xs text-tertiary underline decoration-dotted">Click rate</div>
+                        </Tooltip>
                         <div className="text-base font-semibold tabular-nums">
                             {rate === null ? '-' : percentage(rate, 1)}
                         </div>

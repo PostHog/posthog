@@ -25,6 +25,11 @@ describe('MessagingMessageFilter', () => {
     it.each([
         ['every message when the URL names none', '/messaging', 'Messages: All (2)'],
         ['the listed messages a saved link names', `/messaging?messages=${OPTIONS[0].workflow_id}`, 'Messages: 1 of 2'],
+        [
+            'a saved link that names every message, which leaves out messages added later',
+            `/messaging?messages=${OPTIONS.map((option) => option.workflow_id).join(',')}`,
+            'Messages: 2 of 2',
+        ],
         ['no messages when a saved link names only removed ones', `/messaging?messages=${REMOVED}`, 'Messages: 0 of 2'],
     ])('counts %s', (_, url, label) => {
         initKeaTests()
