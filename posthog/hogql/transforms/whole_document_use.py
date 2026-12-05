@@ -103,6 +103,15 @@ def _leaf_types(select_type: ast.SelectQueryType | ast.SelectSetQueryType) -> li
     return [leaf for branch in select_type.types for leaf in _leaf_types(branch)]
 
 
+def _leaf_selects(node: ast.SelectQuery | ast.SelectSetQuery) -> list[ast.SelectQuery]:
+    if isinstance(node, ast.SelectQuery):
+        return [node]
+    selects = _leaf_selects(node.initial_select_query)
+    for branch in node.subsequent_select_queries:
+        selects.extend(_leaf_selects(branch.select_query))
+    return selects
+
+
 def _reads_one_key(call: ast.Call) -> bool:
     """Whether a JSON function reads the key that a constant argument names from its first argument."""
     if call.name not in JSON_KEY_PATH_FUNCTIONS or not call.args:
@@ -269,12 +278,3 @@ class _WholeDocumentUse(TraversingVisitor):
                     for select in selects
                 )
         return reads_events_json_document(field_type, self.context)
-
-
-def _leaf_selects(node: ast.SelectQuery | ast.SelectSetQuery) -> list[ast.SelectQuery]:
-    if isinstance(node, ast.SelectQuery):
-        return [node]
-    selects = _leaf_selects(node.initial_select_query)
-    for branch in node.subsequent_select_queries:
-        selects.extend(_leaf_selects(branch.select_query))
-    return selects

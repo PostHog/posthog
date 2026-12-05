@@ -37,6 +37,8 @@ from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
+from posthog.hogql.database.models import TableNode
+from posthog.hogql.database.schema.events_with_flag_calls import EVENTS_WITH_FLAG_CALLS_TABLE, EventsWithFlagCallsTable
 from posthog.hogql.errors import QueryError
 from posthog.hogql.escape_sql import escape_hogql_string
 from posthog.hogql.functions.clickhouse.json import JSON_FUNCTIONS
@@ -55,7 +57,13 @@ from posthog.hogql.property_planner import (
 )
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.resolver import resolve_types
-from posthog.hogql.test.utils import as_app_query, json_dynamic_read_sql, native_stored_document, pretty_print_in_tests
+from posthog.hogql.test.utils import (
+    QUERY_API_ROUTE,
+    as_app_query,
+    json_dynamic_read_sql,
+    native_stored_document,
+    pretty_print_in_tests,
+)
 from posthog.hogql.transforms.property_types import PropertySwapper, build_property_swapper
 from posthog.hogql.type_system import ComparisonCompatibility
 
@@ -89,9 +97,6 @@ class FakeMaterializedColumn:
 
 def _normalize_snapshot_sql(sql: str) -> str:
     return "\n".join(line.rstrip() for line in sql.splitlines())
-
-
-_QUERY_ROUTE = "api/environments/<team_id>/query/"
 
 
 class _NewEventsSchemaArraySubcolumnsHelpers:
@@ -709,19 +714,44 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
         legacy = self._print_select(select, use_new_events_schema=False)
         assert "properties" in legacy, legacy
 
+    def test_native_events_table_rejects_a_whole_document_calculation_on_events_read_with_flag_calls(self) -> None:
+        context = self._context(use_new_events_schema=True)
+        database = context.database
+        assert database is not None
+        database._flag_calls_union_enabled = True
+        union_table = EventsWithFlagCallsTable()
+        union_table.fields = database.get_table("events").fields
+        database.tables.children["posthog"].children[EVENTS_WITH_FLAG_CALLS_TABLE] = TableNode(
+            name=EVENTS_WITH_FLAG_CALLS_TABLE, table=union_table, hidden=True
+        )
+        select = parse_select(
+            "SELECT count() FROM events WHERE event IN ('signup', '$feature_flag_called') "
+            "AND toString(properties) ILIKE '%pricing%'"
+        )
+
+        with (
+            patch("posthog.hogql.printer.utils.build_property_swapper"),
+            pytest.raises(QueryError, match="Can't filter, sort or calculate on the whole properties column"),
+        ):
+            prepare_and_print_ast(select, context, "clickhouse")
+
     @parameterized.expand(
         [
-            ("person_in_the_app", {"route_id": _QUERY_ROUTE}, True),
-            ("shared_link", {"route_id": _QUERY_ROUTE, "access_method": AccessMethod.SHARING_TOKEN}, True),
+            ("person_in_the_app", {"route_id": QUERY_API_ROUTE}, True),
+            ("shared_link", {"route_id": QUERY_API_ROUTE, "access_method": AccessMethod.SHARING_TOKEN}, True),
             ("alert_check", {"feature": Feature.ALERTING}, True),
             ("dashboard_cache_refresh", {"feature": Feature.CACHE_WARMUP}, True),
             ("view_build", {"feature": Feature.DATA_MODELING}, True),
             ("subscription_image", {"export_format": "image/png"}, True),
             ("data_export", {"export_format": "text/csv"}, False),
-            ("personal_api_key", {"route_id": _QUERY_ROUTE, "access_method": AccessMethod.PERSONAL_API_KEY}, False),
-            ("endpoint_call", {"route_id": _QUERY_ROUTE, "access_method": AccessMethod.PROJECT_SECRET_API_KEY}, False),
-            ("oauth_token", {"route_id": _QUERY_ROUTE, "access_method": AccessMethod.OAUTH}, False),
-            ("posthog_ai_in_the_app", {"route_id": _QUERY_ROUTE, "product": Product.MAX_AI}, False),
+            ("personal_api_key", {"route_id": QUERY_API_ROUTE, "access_method": AccessMethod.PERSONAL_API_KEY}, False),
+            (
+                "endpoint_call",
+                {"route_id": QUERY_API_ROUTE, "access_method": AccessMethod.PROJECT_SECRET_API_KEY},
+                False,
+            ),
+            ("oauth_token", {"route_id": QUERY_API_ROUTE, "access_method": AccessMethod.OAUTH}, False),
+            ("posthog_ai_in_the_app", {"route_id": QUERY_API_ROUTE, "product": Product.MAX_AI}, False),
         ]
     )
     def test_native_events_table_exempts_whole_document_calculations_by_origin(

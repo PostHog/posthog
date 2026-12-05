@@ -9,6 +9,7 @@ from posthog.hogql import ast
 from posthog.hogql.base import AST
 from posthog.hogql.database.models import StringJSONDatabaseField
 from posthog.hogql.database.schema.events import EVENTS_TABLE_TYPES
+from posthog.hogql.database.schema.events_with_flag_calls import EventsWithFlagCallsTable
 from posthog.hogql.errors import QueryError
 from posthog.hogql.functions.clickhouse.json import JSON_KEY_PATH_FUNCTIONS
 from posthog.hogql.functions.mapping import find_hogql_aggregation
@@ -22,6 +23,10 @@ if TYPE_CHECKING:
 
 # The clauses that see the grouped rows. FROM, WHERE, PREWHERE and ARRAY JOIN see the source rows.
 GROUPED_CLAUSES = ("select", "group_by", "having", "order_by", "qualify", "window_exprs", "limit_by", "interpolate")
+
+# `flag_calls_union` renames a scan of `events` that reads flag calls with other events to the union table before
+# types resolve. The union table has the events fields, and its events branch reads the same documents.
+_EVENTS_DOCUMENT_TABLE_TYPES = (*EVENTS_TABLE_TYPES, EventsWithFlagCallsTable)
 
 
 def is_grouped(node: ast.SelectQuery) -> bool:
@@ -270,7 +275,7 @@ def reads_events_json_document(field_type: ast.Type | None, context: "HogQLConte
     database_field = field_type.resolve_database_field(context)
     # The native table stores the columns that have a null-keys companion as JSON and reads their keys as subcolumns.
     return (
-        isinstance(table_type.resolve_database_table(context), EVENTS_TABLE_TYPES)
+        isinstance(table_type.resolve_database_table(context), _EVENTS_DOCUMENT_TABLE_TYPES)
         and isinstance(database_field, StringJSONDatabaseField)
         and database_field.name in NULL_KEYS_COLUMNS
     )

@@ -17,6 +17,8 @@ from posthog.hogql.query import execute_hogql_query
 from posthog.clickhouse.events_json import EVENTS_PROPERTIES_JSON_SUBCOLUMNS, PERSON_PROPERTIES_JSON_SUBCOLUMNS
 from posthog.clickhouse.query_tagging import tags_context
 
+QUERY_API_ROUTE = "api/environments/<team_id>/query/"
+
 
 def as_app_query() -> ContextDecorator:
     """Decorates a test so that what it compiles counts as a query a person runs in the app.
@@ -25,7 +27,7 @@ def as_app_query() -> ContextDecorator:
     see `may_calculate_on_whole_document`. A query that a test compiles has no origin, so a test of how such a
     calculation prints or reads needs this.
     """
-    return tags_context(route_id="api/environments/<team_id>/query/")
+    return tags_context(route_id=QUERY_API_ROUTE)
 
 
 def execute_hogql_query_with_timings(*args, **kwargs):
