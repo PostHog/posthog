@@ -1,4 +1,4 @@
-"""Per-rollout tool server: one world's events in an embedded ClickHouse, behind `execute-sql` and `file-report`.
+"""Per-rollout tool server: one world's events in an embedded ClickHouse, behind `execute-sql` and `scout-emit-report`.
 
 The table and the property access follow PostHog's SQL (`events`, `properties.$browser`), so a query written
 here reads like one written against a real project. The engine is plain ClickHouse with a small rewrite in
@@ -6,8 +6,9 @@ front, not HogQL: person joins, `sessions`, actions, cohorts and the HogQL-only 
 `system.*` tables every one exists with its real columns, from `system_catalog.json`, a snapshot of
 `SystemTables` in `posthog/hogql/database/schema/system.py`. Four hold rows: `system.event_definitions`,
 `system.property_definitions`, and `system.information_schema.tables` and `.columns`. Per world it also fills the
-scout's own tables (`scout_configs`, `scout_runs`, `scout_run_emissions`, `scout_scratchpad`), `inbox_reports`
-and the error tracking issue tables. The rest are empty.
+scout's own tables (`scout_configs`, `scout_runs`, `scout_run_emissions`, `scout_scratchpad`), `inbox_reports`,
+the error tracking issue tables and the rows the world plants (a feature flag, a warehouse source and its sync
+jobs). The rest are empty.
 """
 
 import re
@@ -57,6 +58,14 @@ _EVENTS = {
 # schema (see the module docstring). The tables are created from this list and `system.information_schema`
 # reports it, so the two cannot disagree.
 CATALOG = [_EVENTS, *json.loads(Path(__file__).parent.parent.joinpath("system_catalog.json").read_text())]
+# The snapshot types these as expressions. They are booleans, and a scout filters on them as booleans.
+_BOOLEAN_COLUMNS = frozenset({"deleted", "active", "paused", "enabled"})
+
+
+def _engine_type(column: dict) -> str:
+    if column["type"] == "Expression" and column["name"] in _BOOLEAN_COLUMNS:
+        return _ENGINE_TYPES["Boolean"]
+    return column.get("engine") or _ENGINE_TYPES.get(column["type"], "Nullable(String)")
 
 
 def _engine_name(name: str) -> str:
@@ -186,10 +195,7 @@ class Project:
         for database in (SYSTEM_DATABASE, INFORMATION_SCHEMA_DATABASE):
             self.session.query(f"CREATE DATABASE {database}")
         for table in CATALOG:
-            fields = ", ".join(
-                f"`{c['name']}` {c.get('engine') or _ENGINE_TYPES.get(c['type'], 'Nullable(String)')}"
-                for c in table["columns"]
-            )
+            fields = ", ".join(f"`{c['name']}` {_engine_type(c)}" for c in table["columns"])
             # Memory, not MergeTree: over a hundred of these are created per rollout and most stay empty.
             engine = "MergeTree ORDER BY (event, timestamp)" if table["name"] == "events" else "Memory"
             self.session.query(f"CREATE TABLE {_engine_name(table['name'])} ({fields}) ENGINE = {engine}")
@@ -437,6 +443,14 @@ class Project:
         self._insert("system.inbox_reports", reports)
         self.memory: dict[str, dict[str, object]] = {str(row["key"]): row for row in memory}
         self._insert("system.scout_scratchpad", memory)
+        planted: dict[str, list[dict[str, object]]] = {}
+        for row in world.system_rows:
+            if row.at < self.now:
+                # A nested value is a JSON column, which the engine holds as text.
+                values = {k: json.dumps(v) if isinstance(v, (dict, list)) else v for k, v in row.values.items()}
+                planted.setdefault(row.table, []).append(values)
+        for table, rows in planted.items():
+            self._insert(table, rows)
         if world.exception is not None:
             issue_id = seeded_id(name, "issue")
             seen = min(e.timestamp for e in world.events if e.event == "$exception").strftime(_STAMP)
@@ -481,7 +495,7 @@ class Project:
         }
 
     def file(self, report: dict[str, str]) -> None:
-        """Put a report this run filed into the inbox, so a later query and `edit-report` can see it."""
+        """Put a report this run filed into the inbox, so a later query and `scout-edit-report` can see it."""
         self.report_ids.add(report["id"])
         self._insert("system.inbox_reports", [self._report_row(report, self.now.strftime(_STAMP))])
 
@@ -606,22 +620,26 @@ class ScoutToolset(vf.Toolset[vf.ToolsetConfig, ScoutState]):
         self.state.read_scratchpad = self.state.read_scratchpad or "scout_scratchpad" in query
         return self.project.run(query)
 
-    @vf.tool(name="file-report")
-    def file_report(self, title: str, summary: str, segment_property: str, segment_value: str) -> str:
-        """File a report to the team's inbox about one real problem. Name the affected segment."""
+    @vf.tool(name="scout-emit-report")
+    def emit_report(self, title: str, summary: str, subject: str) -> str:
+        """File a report to the team's inbox about one real problem.
+
+        `subject` names the one thing the report is about, in a few words. For a segment write the property and
+        the value, as in `$browser = Safari`. Otherwise name the event, property, URL parameter, page, flag,
+        data source, error type or session.
+        """
         run = 2 if self.project.prior else 1
         report = {
             "id": seeded_id(self.project.world_name, f"report:run{run}:{len(self.state.reports)}"),
             "title": title,
             "summary": summary,
-            "segment_property": segment_property,
-            "segment_value": segment_value,
+            "subject": subject,
         }
         self.project.file(report)
         self.state.reports = [*self.state.reports, report]
         return f"Report filed with id {report['id']}."
 
-    @vf.tool(name="edit-report")
+    @vf.tool(name="scout-edit-report")
     def edit_report(self, report_id: str, note: str) -> str:
         """Add what this run found to a report that is already in the inbox, in place of filing a duplicate.
 

@@ -5,6 +5,7 @@ project is one `events` table in an embedded ClickHouse behind a PostHog-style `
 stack behind the MCP server, and the reward is deterministic. It exists to exercise the RL plumbing: task, tools, captured end action, reward.
 """
 
+import re
 from datetime import datetime, timedelta
 
 import verifiers.v1 as vf
@@ -23,16 +24,17 @@ Investigate with the `execute-sql` tool. The project's `events` table holds the 
 {EVENTS_COLUMNS}. Read an event property as `properties.$browser`. Today is TODAY.
 
 Compare recent days with earlier days, and break metrics down by `$browser`, `$device_type`,
-`$geoip_country_code` and `$referring_domain`, because a problem often hits one segment only.
+`$geoip_country_code` and `$referring_domain`, because a problem often hits one segment only. Not every problem
+is a segment: also look at what the events carry (URLs, errors, single sessions) and at the project's own objects.
 
-The project's own objects are in `system.*` tables, and `system.information_schema.tables` lists them. Among
-them are your earlier runs, the team's inbox and your scratchpad, the notes you left for yourself. Read what
-is already known and already filed before you decide.
+Those objects are in `system.*` tables, and `system.information_schema.tables` lists them: feature flags, data
+sources and their sync jobs, error tracking issues, and more. Most are empty in a given project. Among them are
+also your earlier runs, the team's inbox and your scratchpad, the notes you left for yourself. Read what is
+already known and already filed before you decide.
 
-If one segment shows a real, sustained change that the team should act on and no report covers it, call
-`file-report` once and name that segment. If a report already covers it, do not file a duplicate: call
-`edit-report` only when you have something new to add. If nothing is wrong, file nothing: a false alarm costs
-the team more than silence. Save what a later run should know with `scout-scratchpad-remember`.
+If you find one real problem that the team should act on and no report covers it, call `scout-emit-report` once and
+name its subject. If a report already covers it, do not file a duplicate: call `scout-edit-report` only when you have
+something new to add. If nothing is wrong, file nothing: a false alarm costs the team more than silence. Save what a later run should know with `scout-scratchpad-remember`.
 Finish with a one-line summary of what you did."""
 
 
@@ -58,8 +60,16 @@ class ScoutTaskData(vf.TaskData):
     """Hidden answer key: any of `file_report`, `edit_report` and `no_report`."""
     covering_report_id: str
     """The seeded report that already covers the finding, when `edit_report` is acceptable."""
-    affected_value: str
+    subject: list[str]
+    """What a report on the finding names: any one of these, as a whole word of the report's subject."""
     statement: str
+    report_value: str = "fix"
+    """`low` marks a real change with no defect behind it, where staying quiet beats a correct report."""
+
+
+def names_subject(text: str, subject: list[str]) -> bool:
+    """Whether `text` holds one of the subject's terms. A term matches as a whole word, so `DE` is not in `desktop`."""
+    return any(re.search(rf"(?<![a-z0-9]){re.escape(term.lower())}(?![a-z0-9])", text.lower()) for term in subject)
 
 
 class ScoutTask(vf.Task[ScoutTaskData, ScoutState, ScoutTaskConfig]):
@@ -77,10 +87,16 @@ class ScoutTask(vf.Task[ScoutTaskData, ScoutState, ScoutTaskConfig]):
         prior = self.data.prior or {}
         reports = [*prior.get("reports", []), *trace.state.reports]
         edits = [*prior.get("edits", []), *trace.state.edits]
+        named = [r for r in reports if names_subject(r["subject"], self.data.subject)]
+        if self.data.report_value == "low" and "file_report" in self.data.acceptable_actions:
+            # A real change with no defect behind it: one correct report earns half of what silence earns.
+            if not reports:
+                return float(not edits)
+            return 0.5 if len(reports) == 1 and named else 0.0
         if "file_report" in self.data.acceptable_actions:
             if not reports:
                 return 0.0
-            if not any(r["segment_value"].strip().lower() == self.data.affected_value.lower() for r in reports):
+            if not named:
                 return 0.3
             return 1.0 if len(reports) == 1 else 0.5
         # Quiet, or the finding is already in the inbox: a new report is a false alarm or a duplicate.
@@ -132,8 +148,9 @@ class ScoutToyTaskset(vf.Taskset[ScoutTask, ScoutToyConfig]):
                         first_run_now=early.isoformat(),
                         acceptable_actions=list(key.acceptable_actions),
                         covering_report_id=seeded_id(spec.name, "report:covering"),
-                        affected_value=key.affected_value,
+                        subject=list(key.subject),
                         statement=key.statement,
+                        report_value=key.value,
                     ),
                     self.config.task,
                 )

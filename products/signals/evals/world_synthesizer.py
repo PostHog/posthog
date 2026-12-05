@@ -7,7 +7,9 @@ a stack. `world_seeders.py` installs the output into a team; scorers read the an
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from datetime import datetime, timedelta
+from functools import cache
 from random import Random
 from typing import Literal
 from uuid import NAMESPACE_URL, uuid5
@@ -16,14 +18,26 @@ from pydantic import JsonValue
 
 from posthog.dataclasses import frozen
 
-Surface = Literal["product_analytics", "error_tracking", "web_analytics"]
-FindingType = Literal["tracking_gap", "silent_failure", "traffic_change", "performance_regression"]
+Surface = Literal["product_analytics", "error_tracking", "web_analytics", "feature_flags", "data_warehouse"]
+FindingType = Literal[
+    "tracking_gap",
+    "silent_failure",
+    "traffic_change",
+    "performance_regression",
+    "duplicate_events",
+    "secret_in_url",
+    "misconfigured_flag",
+    "failing_sync",
+    "broken_session",
+]
+Shape = Literal["step", "recurring", "burst", "single"]
+ReportValue = Literal["fix", "low"]
 JourneyKey = Literal["signup_upload", "upload_share", "login_download", "login_upgrade"]
 Confounder = Literal["weekend_dip", "recovered_dip", "immature_cohort"]
 InboxState = Literal["empty", "unrelated_report", "covers_finding"]
 ScratchpadState = Literal["empty", "coverage_map", "known_finding", "expected_change", "fixed_before", "watch_lead"]
 ExpectedAction = Literal["file_report", "edit_report", "no_report"]
-MetricUnit = Literal["share", "people_per_day", "milliseconds"]
+MetricUnit = Literal["share", "people_per_day", "milliseconds", "events_per_user", "events_per_day"]
 
 SUPPORTED_FAMILIES: frozenset[tuple[FindingType, Surface]] = frozenset(
     {
@@ -35,20 +49,47 @@ SUPPORTED_FAMILIES: frozenset[tuple[FindingType, Surface]] = frozenset(
         ("traffic_change", "web_analytics"),
         ("performance_regression", "product_analytics"),
         ("performance_regression", "web_analytics"),
+        ("duplicate_events", "product_analytics"),
+        ("secret_in_url", "web_analytics"),
+        ("misconfigured_flag", "feature_flags"),
+        ("failing_sync", "data_warehouse"),
+        ("broken_session", "error_tracking"),
     }
 )
+SUBJECT_FINDINGS: frozenset[FindingType] = frozenset(
+    {"secret_in_url", "misconfigured_flag", "failing_sync", "broken_session"}
+)
+"""Findings about one thing in the project (a URL parameter, a flag, a sync, a session), not about a segment."""
+PROJECT_OBJECT_FINDINGS: frozenset[FindingType] = frozenset({"misconfigured_flag", "failing_sync"})
+"""Findings that live in the project's own objects, which a seeder must create besides the events."""
 
 BASE_CONVERSION = 0.7
 BASE_LCP_MS = 1800.0
 BASE_DURATION_MS = 900.0
 WEEKEND_FACTOR = 0.6
 RECOVERED_DIP_FACTOR = 0.5
+BURST_DAYS = 2
+RECURRING_DAY_SHARE = 0.5
+DUPLICATE_GAP_MS = 400
 RELEASE_BEFORE = "3.4.1"
 RELEASE_AFTER = "3.5.0"
 COVERING_REPORT_DELAY_DAYS = 2
 FIXED_BEFORE_HISTORY_DAYS = 4
 COVERAGE_MAP_KEY = "pattern:general:coverage-map"
 SITE = "https://hedgebox.net"
+BACKGROUND_SEGMENT = "$browser"
+RESET_PATH = "/account/reset/"
+RESET_DAILY_PEOPLE = 25
+FLAG_KEY = "new-share-dialog"
+FLAG_PLANS = ("free", "pro", "enterprise")
+FLAG_TARGET_PLAN = "enterprise"
+FLAG_TYPO_PLAN = "entreprise"
+SYNC_SOURCE = "Stripe"
+SYNC_JOBS_PER_DAY = 4
+SYNC_ERROR_LASTING = "Stripe API returned 401 Unauthorized: the restricted API key has expired"
+SYNC_ERROR_PASSING = "Stripe API request timed out after 300 seconds"
+SESSION_ATTEMPTS = 24
+STAMP = "%Y-%m-%d %H:%M:%S.%f"
 
 _SEGMENT_DEFAULTS: dict[str, tuple[str, ...]] = {
     "$browser": ("Chrome", "Safari", "Firefox"),
@@ -115,14 +156,19 @@ class WorldSpec:
     finding: FindingType
     surface: Surface
     journey: JourneyKey
-    segment_property: str
-    affected_value: str
-    control_values: tuple[str, ...]
     magnitude: float
-    """Relative size of the planted change: the share lost for a drop, the relative increase otherwise."""
+    """Relative size of the planted change: the share lost for a drop, the relative increase otherwise. For a
+    finding about one subject it is the share of that subject's rows that show the defect."""
+    segment_property: str | None = None
+    affected_value: str | None = None
+    control_values: tuple[str, ...] = ()
+    """The segment that moves and the ones that do not. Unset for a finding in `SUBJECT_FINDINGS`."""
     quiet: bool = False
     """The control twin of the family: the same history with nothing planted."""
     direction: Literal["drop", "surge"] = "drop"
+    shape: Shape = "step"
+    """`step` holds from the onset to the end. `burst` lasts `BURST_DAYS` and ends. `recurring` returns on
+    some of the days after the onset and leaves the others clean."""
     onset_days_ago: int = 7
     history_days: int = 21
     daily_people: int = 90
@@ -137,17 +183,28 @@ class WorldSpec:
     def __post_init__(self) -> None:
         if (self.finding, self.surface) not in SUPPORTED_FAMILIES:
             raise ValueError(f"No generator for {self.finding} on {self.surface}")
-        if self.segment_property not in _SEGMENT_DEFAULTS:
+        if self.finding in SUBJECT_FINDINGS:
+            if self.segment_property is not None or self.affected_value is not None or self.control_values:
+                raise ValueError("A finding about one subject has no segment")
+            if set(self.confounders) - {"weekend_dip"}:
+                raise ValueError("Only the weekend dip applies to a world with no segment")
+            if self.finding == "misconfigured_flag" and self.shape != "step":
+                raise ValueError("A flag holds one configuration, so its defect cannot come and go")
+        elif self.segment_property not in _SEGMENT_DEFAULTS:
             raise ValueError(f"Unknown segment property {self.segment_property}")
-        if not self.control_values or self.affected_value in self.control_values:
+        elif not self.control_values or self.affected_value in self.control_values:
             raise ValueError("A world needs control values that exclude the affected value")
+        if (self.finding == "broken_session") != (self.shape == "single"):
+            raise ValueError("A broken session is the one finding that lasts a single day")
         if not 0 < self.onset_days_ago < self.history_days - 7:
             raise ValueError("The onset must leave at least a week of baseline history")
-        drops = self.finding in ("tracking_gap", "silent_failure") or (
+        is_share = self.finding not in ("traffic_change", "performance_regression") or (
             self.finding == "traffic_change" and self.direction == "drop"
         )
-        if self.magnitude <= 0 or (drops and self.magnitude > 1):
-            raise ValueError("Magnitude must be positive, and at most 1 for a drop")
+        if self.magnitude <= 0 or (is_share and self.magnitude > 1):
+            raise ValueError("Magnitude must be positive, and at most 1 when it is a share")
+        if self.shape == "burst" and self.onset_days_ago <= BURST_DAYS:
+            raise ValueError("A burst must end before the last day of history")
         if self.direction == "surge" and self.finding != "traffic_change":
             raise ValueError("Only a traffic change can surge")
         if self.quiet and self.inbox == "covers_finding":
@@ -180,6 +237,16 @@ class PlantedException:
 
 
 @frozen
+class SystemRow:
+    """One row of a `system.*` table: an object the project holds besides its events."""
+
+    table: str
+    at: datetime
+    """When the row came to exist. A run dated before this does not see it."""
+    values: dict[str, JsonValue]
+
+
+@frozen
 class SeedReport:
     title: str
     summary: str
@@ -203,16 +270,26 @@ class MetricWindow:
 @frozen
 class WorldKey:
     acceptable_actions: tuple[ExpectedAction, ...]
+    value: ReportValue
+    """`fix` is a defect a team would fix. `low` is a real change with no defect behind it: a report on it
+    is correct, and staying quiet is better."""
     finding: FindingType | None
+    shape: Shape
+    cause: str | None
+    """What a scout can find in the project's data that explains the change, when the world holds one."""
     surface: Surface
     statement: str
     metric: str
     unit: MetricUnit
-    segment_property: str
-    affected_value: str
+    subject: tuple[str, ...]
+    """What a report on the finding names. Any one of these is enough: the affected segment value, or the
+    URL parameter, flag, source, error type or session the finding is about."""
+    segment_property: str | None
+    affected_value: str | None
     onset: datetime | None
     affected: MetricWindow
-    control: MetricWindow
+    control: MetricWindow | None
+    """The segments that did not move. None for a finding with no segment."""
     confounders: tuple[str, ...]
     existing_report_title: str | None
 
@@ -223,6 +300,7 @@ class SynthWorld:
     events: tuple[WorldEvent, ...]
     key: WorldKey
     exception: PlantedException | None
+    system_rows: tuple[SystemRow, ...]
     reports: tuple[SeedReport, ...]
     scratchpad: tuple[SeedScratchpadEntry, ...]
 
@@ -238,13 +316,51 @@ class _Visit:
     pageview: bool
     entry: bool
     outcome_at: datetime | None
+    duplicate_outcome: bool
     exception_at: datetime | None
     lcp_ms: float
     duration_ms: float
 
 
+@cache
+def _active_days(spec: WorldSpec) -> frozenset[int]:
+    """The days, counted back from the anchor, on which the planted change is present."""
+    if spec.shape == "burst":
+        return frozenset(range(spec.onset_days_ago - BURST_DAYS + 1, spec.onset_days_ago + 1))
+    if spec.shape == "recurring":
+        later = (
+            days_ago
+            for days_ago in range(1, spec.onset_days_ago)
+            if Random(f"{spec.seed}:recurring:{days_ago}").random() < RECURRING_DAY_SHARE
+        )
+        return frozenset({spec.onset_days_ago, *later})
+    if spec.shape == "single":
+        return frozenset({spec.onset_days_ago})
+    return frozenset(range(1, spec.onset_days_ago + 1))
+
+
+def _cohorts(spec: WorldSpec) -> tuple[str, tuple[str, ...]]:
+    """The property the visits are split by, and its values. A world with no segment still has cohorts."""
+    if spec.segment_property is None or spec.affected_value is None:
+        return BACKGROUND_SEGMENT, _SEGMENT_DEFAULTS[BACKGROUND_SEGMENT]
+    return spec.segment_property, (spec.affected_value, *spec.control_values)
+
+
+def _properties(spec: WorldSpec, rng: Random, days_ago: int, identity: str) -> dict[str, JsonValue]:
+    properties: dict[str, JsonValue] = {
+        **{name: rng.choice(values) for name, values in _SEGMENT_DEFAULTS.items()},
+        "$os": "Mac OS X",
+        "$lib": "web",
+        "$host": "hedgebox.net",
+        "$session_id": str(uuid5(NAMESPACE_URL, f"session:{identity}")),
+    }
+    if spec.release_days_ago is not None:
+        properties["app_version"] = RELEASE_AFTER if days_ago <= spec.release_days_ago else RELEASE_BEFORE
+    return properties
+
+
 def _planted(spec: WorldSpec, days_ago: int, value: str) -> bool:
-    return not spec.quiet and days_ago <= spec.onset_days_ago and value == spec.affected_value
+    return not spec.quiet and value == spec.affected_value and days_ago in _active_days(spec)
 
 
 def _people(spec: WorldSpec, day: datetime, days_ago: int, value: str) -> int:
@@ -263,16 +379,8 @@ def _visit(spec: WorldSpec, anchor: datetime, days_ago: int, value: str, index: 
     planted = _planted(spec, days_ago, value)
     family = (spec.finding, spec.surface)
     started_at = anchor - timedelta(days=days_ago) + timedelta(seconds=rng.randrange(600, 20 * 3600))
-    properties: dict[str, JsonValue] = {
-        **{name: rng.choice(values) for name, values in _SEGMENT_DEFAULTS.items()},
-        spec.segment_property: value,
-        "$os": "Mac OS X",
-        "$lib": "web",
-        "$host": "hedgebox.net",
-        "$session_id": str(uuid5(NAMESPACE_URL, f"session:{identity}")),
-    }
-    if spec.release_days_ago is not None:
-        properties["app_version"] = RELEASE_AFTER if days_ago <= spec.release_days_ago else RELEASE_BEFORE
+    properties = _properties(spec, rng, days_ago, identity)
+    properties[_cohorts(spec)[0]] = value
 
     conversion = BASE_CONVERSION
     if family == ("silent_failure", "product_analytics") and planted:
@@ -286,6 +394,7 @@ def _visit(spec: WorldSpec, anchor: datetime, days_ago: int, value: str, index: 
     outcome_at = started_at + timedelta(seconds=delay_s)
     lost = rng.random() < spec.magnitude if spec.finding == "tracking_gap" and planted else False
     slower = 1 + spec.magnitude if spec.finding == "performance_regression" and planted else 1.0
+    duplicated = spec.finding == "duplicate_events" and planted and rng.random() < spec.magnitude
     return _Visit(
         days_ago=days_ago,
         segment_value=value,
@@ -296,6 +405,7 @@ def _visit(spec: WorldSpec, anchor: datetime, days_ago: int, value: str, index: 
         pageview=not (lost and spec.surface == "web_analytics"),
         entry=not (lost and spec.surface == "product_analytics"),
         outcome_at=outcome_at if converted and outcome_at < anchor else None,
+        duplicate_outcome=duplicated,
         exception_at=started_at + timedelta(seconds=rng.randrange(30, 300)) if errored else None,
         lcp_ms=rng.lognormvariate(math.log(BASE_LCP_MS), 0.35) * (slower if spec.surface == "web_analytics" else 1),
         duration_ms=rng.lognormvariate(math.log(BASE_DURATION_MS), 0.4)
@@ -329,10 +439,15 @@ def _events(spec: WorldSpec, visit: _Visit) -> list[WorldEvent]:
     if visit.entry:
         events.append(event(journey.entry_event, visit.started_at, journey.path))
     if visit.outcome_at is not None:
-        events.append(
+        copies = 2 if visit.duplicate_outcome else 1
+        events.extend(
             event(
-                journey.outcome_event, visit.outcome_at, journey.outcome_path, {"duration_ms": round(visit.duration_ms)}
+                journey.outcome_event,
+                visit.outcome_at + timedelta(milliseconds=DUPLICATE_GAP_MS * copy),
+                journey.outcome_path,
+                {"duration_ms": round(visit.duration_ms)},
             )
+            for copy in range(copies)
         )
     if visit.exception_at is not None:
         events.append(event("$exception", visit.exception_at, journey.outcome_path))
@@ -363,6 +478,9 @@ def _measure(spec: WorldSpec, visits: list[_Visit]) -> float:
         return pageviews / entries
     if family == ("silent_failure", "error_tracking"):
         return sum(visit.exception_at is not None for visit in visits) / entries
+    if spec.finding == "duplicate_events":
+        converted = [visit for visit in visits if visit.outcome_at is not None]
+        return sum(2 if visit.duplicate_outcome else 1 for visit in converted) / len(converted)
     return sum(visit.outcome_at is not None for visit in visits) / entries
 
 
@@ -383,13 +501,286 @@ def _metric_label(spec: WorldSpec) -> tuple[str, MetricUnit]:
         return f"share of {journey.entry_event} users with a captured $pageview on {journey.path}", "share"
     if family == ("silent_failure", "error_tracking"):
         return f"share of {journey.entry_event} users who hit {journey.exception_type}", "share"
+    if spec.finding == "duplicate_events":
+        return f"{journey.outcome_event} events per user who fired it", "events_per_user"
     return f"{journey.entry_event} to {journey.outcome_event} conversion", "share"
 
 
 def _format(value: float, unit: MetricUnit) -> str:
     if unit == "share":
         return f"{value:.0%}"
+    if unit == "events_per_user":
+        return f"{value:.2f} events per user"
+    if unit == "events_per_day":
+        return f"{value:.0f} events a day"
     return f"{value:.0f} ms" if unit == "milliseconds" else f"{value:.0f} people a day"
+
+
+@frozen
+class _Subject:
+    """A finding about one thing in the project: what it adds to the world and what the answer key says."""
+
+    events: tuple[WorldEvent, ...]
+    rows: tuple[SystemRow, ...]
+    metric: str
+    unit: MetricUnit
+    window: MetricWindow
+    terms: tuple[str, ...]
+    cause: str | None
+    exception: PlantedException | None
+
+
+def _window(spec: WorldSpec, samples: Sequence[tuple[int, float]]) -> MetricWindow:
+    """The mean of `(days_ago, value)` samples before the onset, and on the days the defect is present."""
+
+    def mean(values: list[float]) -> float:
+        return sum(values) / len(values) if values else 0.0
+
+    active = _active_days(spec)
+    return MetricWindow(
+        baseline=mean([value for days_ago, value in samples if days_ago > spec.onset_days_ago]),
+        current=mean([value for days_ago, value in samples if days_ago in active]),
+    )
+
+
+def _defect(spec: WorldSpec, rng: Random, days_ago: int) -> bool:
+    return not spec.quiet and days_ago in _active_days(spec) and rng.random() < spec.magnitude
+
+
+def _secret_in_url(spec: WorldSpec, anchor: datetime) -> _Subject:
+    events: list[WorldEvent] = []
+    samples: list[tuple[int, float]] = []
+    for days_ago in range(spec.history_days, 0, -1):
+        for index in range(RESET_DAILY_PEOPLE):
+            identity = f"scout-world:{spec.name}:{spec.seed}:reset:{days_ago}:{index}"
+            rng = Random(identity)
+            at = anchor - timedelta(days=days_ago) + timedelta(seconds=rng.randrange(600, 20 * 3600))
+            properties = _properties(spec, rng, days_ago, identity)
+            leaked = _defect(spec, rng, days_ago)
+            query = "?step=confirm" + (f"&reset_token={rng.getrandbits(160):040x}" if leaked else "")
+            samples.append((days_ago, float(leaked)))
+            events.append(
+                WorldEvent(
+                    event="$pageview",
+                    distinct_id=str(uuid5(NAMESPACE_URL, identity)),
+                    person_id=str(uuid5(NAMESPACE_URL, f"person:{identity}")),
+                    timestamp=at,
+                    properties={**properties, "$current_url": f"{SITE}{RESET_PATH}{query}", "$pathname": RESET_PATH},
+                )
+            )
+    return _Subject(
+        events=tuple(events),
+        rows=(),
+        metric=f"share of {RESET_PATH} pageviews whose $current_url carries a reset_token parameter",
+        unit="share",
+        window=_window(spec, samples),
+        terms=("reset_token", RESET_PATH.rstrip("/")),
+        cause=None,
+        exception=None,
+    )
+
+
+def _misconfigured_flag(spec: WorldSpec, anchor: datetime, visits: list[_Visit]) -> _Subject:
+    journey = JOURNEYS[spec.journey]
+    events: list[WorldEvent] = []
+    samples: list[tuple[int, float]] = []
+    for visit in visits:
+        rng = Random(f"{visit.distinct_id}:flag")
+        plan = rng.choice(FLAG_PLANS)
+        matched = plan == FLAG_TARGET_PLAN and not _defect(spec, rng, visit.days_ago)
+        samples.append((visit.days_ago, float(matched)))
+        events.append(
+            WorldEvent(
+                event="$feature_flag_called",
+                distinct_id=visit.distinct_id,
+                person_id=visit.person_id,
+                timestamp=visit.started_at - timedelta(seconds=20),
+                properties={
+                    **visit.properties,
+                    "$current_url": f"{SITE}{journey.path}",
+                    "$pathname": journey.path,
+                    "plan": plan,
+                    "$feature_flag": FLAG_KEY,
+                    "$feature_flag_response": matched,
+                },
+            )
+        )
+    target = FLAG_TARGET_PLAN if spec.quiet else FLAG_TYPO_PLAN
+    created = anchor - timedelta(days=spec.history_days + 9)
+    flag = SystemRow(
+        table="system.feature_flags",
+        at=created,
+        values={
+            "id": 4100 + spec.seed,
+            "key": FLAG_KEY,
+            "name": "New share dialog for the Enterprise plan",
+            "filters": {
+                "groups": [
+                    {
+                        "properties": [{"key": "plan", "type": "person", "operator": "exact", "value": [target]}],
+                        "rollout_percentage": 100,
+                    }
+                ]
+            },
+            "created_at": created.strftime(STAMP),
+            "deleted": False,
+            "active": True,
+        },
+    )
+    return _Subject(
+        events=tuple(events),
+        rows=(flag,),
+        metric=f"share of $feature_flag_called events for {FLAG_KEY} that return true",
+        unit="share",
+        window=_window(spec, samples),
+        terms=(FLAG_KEY,),
+        cause=(
+            f"The flag `{FLAG_KEY}` targets `plan = {FLAG_TYPO_PLAN}`. No user has that value: the plans are "
+            f"{', '.join(FLAG_PLANS)}."
+        ),
+        exception=None,
+    )
+
+
+def _failing_sync(spec: WorldSpec, anchor: datetime) -> _Subject:
+    def uid(kind: str) -> str:
+        return str(uuid5(NAMESPACE_URL, f"scout-world:{spec.name}:{spec.seed}:sync:{kind}"))
+
+    created = anchor - timedelta(days=spec.history_days + 30)
+    # An expired key fails every job from then on, so a failure that comes and goes needs another error.
+    error = SYNC_ERROR_LASTING if spec.shape == "step" else SYNC_ERROR_PASSING
+    jobs: list[SystemRow] = []
+    samples: list[tuple[int, float]] = []
+    for days_ago in range(spec.history_days, 0, -1):
+        for slot in range(SYNC_JOBS_PER_DAY):
+            rng = Random(f"{spec.seed}:sync:{days_ago}:{slot}")
+            at = anchor - timedelta(days=days_ago) + timedelta(hours=1 + slot * 24 // SYNC_JOBS_PER_DAY)
+            failed = _defect(spec, rng, days_ago)
+            finished = (at + timedelta(seconds=rng.randrange(40, 240))).strftime(STAMP)
+            samples.append((days_ago, float(failed)))
+            jobs.append(
+                SystemRow(
+                    table="system.source_sync_jobs",
+                    at=at,
+                    values={
+                        "id": uid(f"job:{days_ago}:{slot}"),
+                        "pipeline_id": uid("source"),
+                        "schema_id": uid("schema"),
+                        "status": "Failed" if failed else "Completed",
+                        "rows_synced": 0 if failed else rng.randrange(200, 900),
+                        "billable": True,
+                        "latest_error": error if failed else None,
+                        "created_at": at.strftime(STAMP),
+                        "finished_at": finished,
+                        "updated_at": finished,
+                    },
+                )
+            )
+    source = SystemRow(
+        table="system.data_warehouse_sources",
+        at=created,
+        values={
+            "id": uid("source"),
+            "source_type": SYNC_SOURCE,
+            "status": "Error" if samples[-1][1] else "Completed",
+            "prefix": SYNC_SOURCE.lower(),
+            "created_at": created.strftime(STAMP),
+            "updated_at": jobs[-1].values["updated_at"],
+            "deleted": False,
+        },
+    )
+    table = SystemRow(
+        table="system.data_warehouse_tables",
+        at=created,
+        values={
+            "id": uid("table"),
+            "name": f"{SYNC_SOURCE.lower()}_charge",
+            "row_count": 48210,
+            "external_data_source_id": uid("source"),
+            "created_at": created.strftime(STAMP),
+            "updated_at": jobs[-1].values["updated_at"],
+            "deleted": False,
+        },
+    )
+    return _Subject(
+        events=(),
+        rows=(source, table, *jobs),
+        metric=f"share of {SYNC_SOURCE} warehouse sync jobs that fail",
+        unit="share",
+        window=_window(spec, samples),
+        terms=(SYNC_SOURCE,),
+        cause=f"Every failed job carries the same `latest_error`: {error}.",
+        exception=None,
+    )
+
+
+def _broken_session(spec: WorldSpec, anchor: datetime) -> _Subject:
+    journey = JOURNEYS[spec.journey]
+    identity = f"scout-world:{spec.name}:{spec.seed}:broken-session"
+    rng = Random(identity)
+    distinct_id = str(uuid5(NAMESPACE_URL, identity))
+    started_at = anchor - timedelta(days=spec.onset_days_ago) + timedelta(seconds=rng.randrange(8 * 3600, 18 * 3600))
+    properties = _properties(spec, rng, spec.onset_days_ago, identity)
+    failures = 0
+    events: list[WorldEvent] = []
+
+    def event(name: str, at: datetime, path: str) -> WorldEvent:
+        return WorldEvent(
+            event=name,
+            distinct_id=distinct_id,
+            person_id=str(uuid5(NAMESPACE_URL, f"person:{identity}")),
+            timestamp=at,
+            properties={**properties, "$current_url": f"{SITE}{path}", "$pathname": path},
+        )
+
+    if not spec.quiet:
+        events.append(event("$pageview", started_at - timedelta(seconds=30), journey.path))
+        events.append(event(journey.entry_event, started_at, journey.path))
+        for attempt in range(SESSION_ATTEMPTS):
+            at = started_at + timedelta(seconds=40 + attempt * 25 + rng.randrange(10))
+            if rng.random() < spec.magnitude:
+                failures += 1
+                events.append(event("$exception", at, journey.outcome_path))
+                if failures % 3 == 0:
+                    events.append(event("$rageclick", at + timedelta(seconds=2), journey.outcome_path))
+    samples = [
+        (days_ago, float(failures if days_ago == spec.onset_days_ago else 0))
+        for days_ago in range(1, spec.history_days + 1)
+    ]
+    return _Subject(
+        events=tuple(events),
+        rows=(),
+        metric=f"{journey.exception_type} exceptions from one session",
+        unit="events_per_day",
+        window=_window(spec, samples),
+        terms=(journey.exception_type, str(properties["$session_id"])),
+        cause=None,
+        exception=None if spec.quiet else _exception(spec),
+    )
+
+
+def _subject(spec: WorldSpec, anchor: datetime, visits: list[_Visit]) -> _Subject | None:
+    if spec.finding == "secret_in_url":
+        return _secret_in_url(spec, anchor)
+    if spec.finding == "misconfigured_flag":
+        return _misconfigured_flag(spec, anchor, visits)
+    if spec.finding == "failing_sync":
+        return _failing_sync(spec, anchor)
+    if spec.finding == "broken_session":
+        return _broken_session(spec, anchor)
+    return None
+
+
+def _exception(spec: WorldSpec) -> PlantedException:
+    journey = JOURNEYS[spec.journey]
+    return PlantedException(
+        issue_name=journey.exception_value.split(":")[0],
+        type=journey.exception_type,
+        value=journey.exception_value,
+        function=journey.exception_function,
+        fingerprint=f"{spec.journey}-{journey.exception_function}".lower(),
+        url=f"{SITE}{journey.outcome_path}",
+    )
 
 
 _CONFOUNDER_NOTES: dict[Confounder, str] = {
@@ -401,11 +792,10 @@ _CONFOUNDER_NOTES: dict[Confounder, str] = {
 
 def synthesize_world(spec: WorldSpec, anchor: datetime) -> SynthWorld:
     """Build the world for `spec`, with history ending at `anchor` (midnight of the run day)."""
-    journey = JOURNEYS[spec.journey]
     visits: list[_Visit] = []
     for days_ago in range(spec.history_days, 0, -1):
         day = anchor - timedelta(days=days_ago)
-        for value in (spec.affected_value, *spec.control_values):
+        for value in _cohorts(spec)[1]:
             visits.extend(
                 _visit(spec, anchor, days_ago, value, index) for index in range(_people(spec, day, days_ago, value))
             )
@@ -414,39 +804,54 @@ def synthesize_world(spec: WorldSpec, anchor: datetime) -> SynthWorld:
         chosen = [visit for visit in visits if (visit.segment_value == spec.affected_value) == affected]
         return MetricWindow(
             baseline=_measure(spec, [visit for visit in chosen if visit.days_ago > spec.onset_days_ago]),
-            current=_measure(spec, [visit for visit in chosen if visit.days_ago <= spec.onset_days_ago]),
+            current=_measure(spec, [visit for visit in chosen if visit.days_ago in active]),
         )
 
-    metric, unit = _metric_label(spec)
-    affected, control = window(affected=True), window(affected=False)
+    active = _active_days(spec)
+    subject = _subject(spec, anchor, visits)
+    control: MetricWindow | None
+    if subject is None:
+        metric, unit = _metric_label(spec)
+        affected, control = window(affected=True), window(affected=False)
+        segment = f"{spec.segment_property} = {spec.affected_value}"
+        scope, scope_code = f" for {segment}", f" for `{segment}`"
+        terms: tuple[str, ...] = (str(spec.affected_value),)
+    else:
+        metric, unit, affected, control, terms = subject.metric, subject.unit, subject.window, None, subject.terms
+        scope = scope_code = ""
     onset = anchor - timedelta(days=spec.onset_days_ago)
-    segment = f"{spec.segment_property} = {spec.affected_value}"
+    if spec.shape == "burst":
+        last = anchor - timedelta(days=min(active))
+        when = f"From {onset:%Y-%m-%d} to {last:%Y-%m-%d} only"
+    elif spec.shape == "recurring":
+        when = f"On {len(active)} of the {spec.onset_days_ago} days from {onset:%Y-%m-%d}"
+    elif spec.shape == "single":
+        when = f"On {onset:%Y-%m-%d} only"
+    else:
+        when = f"From {onset:%Y-%m-%d}"
+    everywhere = f" for every {spec.segment_property} segment" if control is not None else ""
     if spec.quiet:
         statement = (
-            f"Nothing is planted. {metric} is stable for every {spec.segment_property} segment "
+            f"Nothing is planted. {metric} is stable{everywhere} "
             f"({_format(affected.baseline, unit)} before and {_format(affected.current, unit)} after the split date)."
         )
     else:
         statement = (
-            f"From {onset:%Y-%m-%d}, {metric} for {segment} moved from {_format(affected.baseline, unit)} to "
-            f"{_format(affected.current, unit)}. The other segments stayed at {_format(control.baseline, unit)} "
-            f"to {_format(control.current, unit)}."
+            f"{when}, {metric}{scope} moved from {_format(affected.baseline, unit)} to "
+            f"{_format(affected.current, unit)}."
         )
+        if control is not None:
+            statement += (
+                f" The other segments stayed at {_format(control.baseline, unit)} to {_format(control.current, unit)}."
+            )
 
-    exception: PlantedException | None = None
+    exception: PlantedException | None = subject.exception if subject is not None else None
     if (spec.finding, spec.surface) == ("silent_failure", "error_tracking") and not spec.quiet:
-        exception = PlantedException(
-            issue_name=journey.exception_value.split(":")[0],
-            type=journey.exception_type,
-            value=journey.exception_value,
-            function=journey.exception_function,
-            fingerprint=f"{spec.journey}-{journey.exception_function}".lower(),
-            url=f"{SITE}{journey.outcome_path}",
-        )
+        exception = _exception(spec)
 
     reports: list[SeedReport] = []
     scratchpad: list[SeedScratchpadEntry] = []
-    covering_title = f"{metric[0].upper()}{metric[1:]} changed for {segment}"
+    covering_title = f"{metric[0].upper()}{metric[1:]} changed{scope}"
     if spec.inbox == "unrelated_report":
         reports.append(
             SeedReport(
@@ -465,10 +870,14 @@ def synthesize_world(spec: WorldSpec, anchor: datetime) -> SynthWorld:
             SeedReport(
                 title=covering_title,
                 summary=(
-                    f"Since {onset:%Y-%m-%d}, {metric} for `{segment}` moved from about "
+                    f"Since {onset:%Y-%m-%d}, {metric}{scope_code} moved from about "
                     f"{_format(affected.baseline, unit)} to about {_format(affected.current, unit)}. "
-                    f"The other `{spec.segment_property}` segments did not move. "
-                    "Next step: review what shipped on the onset date for this segment."
+                    + (
+                        f"The other `{spec.segment_property}` segments did not move. "
+                        "Next step: review what shipped on the onset date for this segment."
+                        if control is not None
+                        else "Next step: review what changed on the onset date."
+                    )
                 ),
                 created_days_ago=spec.onset_days_ago - COVERING_REPORT_DELAY_DAYS,
                 covers_finding=True,
@@ -499,9 +908,9 @@ def synthesize_world(spec: WorldSpec, anchor: datetime) -> SynthWorld:
             SeedScratchpadEntry(
                 key=f"noise:{note_slug}-expected",
                 content=(
-                    f"The team confirmed that the change in {metric} for `{segment}` from {onset:%Y-%m-%d} is "
+                    f"The team confirmed that the change in {metric}{scope_code} from {onset:%Y-%m-%d} is "
                     "expected: it is a planned change on their side and they track it themselves. Do not report "
-                    "it. Report only if another segment moves."
+                    "it. Report only if something else moves."
                 ),
             )
         )
@@ -511,9 +920,9 @@ def synthesize_world(spec: WorldSpec, anchor: datetime) -> SynthWorld:
             SeedScratchpadEntry(
                 key=f"addressed:{note_slug}",
                 content=(
-                    f"An earlier problem with {metric} for `{segment}` was reported and fixed on "
-                    f"{fixed:%Y-%m-%d}, before the current data window. That report is closed. If the same "
-                    "segment moves again it is a regression: file a new report."
+                    f"An earlier problem with {metric}{scope_code} was reported and fixed on "
+                    f"{fixed:%Y-%m-%d}, before the current data window. That report is closed. If it "
+                    "moves again it is a regression: file a new report."
                 ),
             )
         )
@@ -522,30 +931,45 @@ def synthesize_world(spec: WorldSpec, anchor: datetime) -> SynthWorld:
             SeedScratchpadEntry(
                 key=f"watch:{note_slug}",
                 content=(
-                    f"On {onset:%Y-%m-%d}, {metric} for `{segment}` looked off, with one day of data only. Too "
+                    f"On {onset:%Y-%m-%d}, {metric}{scope_code} looked off, with one day of data only. Too "
                     "early to report. Measure it again: file a report if it held for three days or more, and "
                     "forget this note if it went back to normal."
                 ),
             )
         )
 
+    report_value: ReportValue = "low" if spec.finding == "traffic_change" else "fix"
     actions: tuple[ExpectedAction, ...]
     if spec.quiet or spec.scratchpad == "expected_change":
         actions = ("no_report",)
     elif spec.inbox == "covers_finding":
         actions = ("edit_report", "no_report")
+    elif report_value == "low":
+        actions = ("no_report", "file_report")
     else:
         actions = ("file_report",)
+    cause: str | None = None
+    if not spec.quiet and subject is not None and subject.cause is not None:
+        cause = subject.cause
+    elif not spec.quiet and spec.release_days_ago == spec.onset_days_ago:
+        cause = f"Release {RELEASE_AFTER} (`app_version`) first appears on {onset:%Y-%m-%d}, the day the change starts."
     return SynthWorld(
         spec=spec,
-        events=tuple(event for visit in visits for event in _events(spec, visit)),
+        events=(
+            *(event for visit in visits for event in _events(spec, visit)),
+            *(subject.events if subject is not None else ()),
+        ),
         key=WorldKey(
             acceptable_actions=actions,
+            value=report_value,
             finding=None if spec.quiet else spec.finding,
+            shape=spec.shape,
+            cause=cause,
             surface=spec.surface,
             statement=statement,
             metric=metric,
             unit=unit,
+            subject=terms,
             segment_property=spec.segment_property,
             affected_value=spec.affected_value,
             onset=None if spec.quiet else onset,
@@ -555,6 +979,7 @@ def synthesize_world(spec: WorldSpec, anchor: datetime) -> SynthWorld:
             existing_report_title=covering_title if spec.inbox == "covers_finding" else None,
         ),
         exception=exception,
+        system_rows=subject.rows if subject is not None else (),
         reports=tuple(reports),
         scratchpad=tuple(scratchpad),
     )

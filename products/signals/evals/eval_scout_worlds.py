@@ -10,6 +10,7 @@ from .world_catalog import WORLDS
 from .world_runner import run_world_scout
 from .world_scorers import ExpectedAction, NoDuplicateReport, NoFalseAlarm, PlantedFindingRecall
 from .world_seeders import seed_world
+from .world_synthesizer import PROJECT_OBJECT_FINDINGS
 
 
 async def eval_scout_worlds(ctx: EvalContext) -> None:
@@ -26,6 +27,8 @@ async def eval_scout_worlds(ctx: EvalContext) -> None:
                 expected={"finding": None if spec.quiet else spec.finding, "inbox": spec.inbox},
             )
             for spec in WORLDS
+            # The seeder installs events, the inbox and the scratchpad. It does not create flags or sources yet.
+            if spec.finding not in PROJECT_OBJECT_FINDINGS
         ],
         scorers=[ExpectedAction(), PlantedFindingRecall(), NoDuplicateReport(), NoFalseAlarm()],
         case_runner=run_world_scout,

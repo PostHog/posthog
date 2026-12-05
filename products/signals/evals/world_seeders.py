@@ -28,7 +28,7 @@ from products.tasks.backend.facade.agents import CustomPromptSandboxContext
 from products.warehouse_sources.backend.facade.api import all_queryable_table_names, soft_delete_tables
 
 from .first_report_seeders import insert_events
-from .world_synthesizer import JOURNEYS, SynthWorld, WorldEvent, WorldSpec, synthesize_world
+from .world_synthesizer import SynthWorld, WorldEvent, WorldSpec, synthesize_world
 
 
 def _with_exception_payload(world: SynthWorld, issue_id: str) -> list[WorldEvent]:
@@ -78,8 +78,7 @@ def _seed_inbox(team: Team, world: SynthWorld, anchor: datetime) -> dict[str, st
 
 
 def _assert_queryable(team: Team, world: SynthWorld) -> None:
-    journey = JOURNEYS[world.spec.journey]
-    wanted = (journey.entry_event, journey.outcome_event, "$pageview", "$web_vitals", "$exception")
+    wanted = sorted({event.event for event in world.events})
     seeded = {event.distinct_id for event in world.events}
     result = execute_hogql_query(
         """SELECT event, count() FROM events
@@ -89,7 +88,7 @@ def _assert_queryable(team: Team, world: SynthWorld) -> None:
         workload=Workload.OFFLINE,
         placeholders={
             "days": ast.Constant(value=world.spec.history_days + 1),
-            "events": ast.Constant(value=list(wanted)),
+            "events": ast.Constant(value=wanted),
             "people": ast.Constant(value=sorted(seeded)),
         },
     )
@@ -108,6 +107,8 @@ def seed_world(context: CustomPromptSandboxContext, *, spec: WorldSpec) -> dict[
     User.objects.filter(id=context.user_id).update(email=f"analyst-{context.user_id}@hedgebox.example")
     anchor = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
     world = synthesize_world(spec, anchor)
+    if world.system_rows:
+        raise NotImplementedError(f"No seeder for the project objects of a {spec.finding} world")
     # The copied warehouse CSVs are immutable snapshots and would contradict this world's event history.
     soft_delete_tables(team.id, list(all_queryable_table_names(team.id).values()))
     issue_id: str | None = None

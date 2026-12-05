@@ -7,7 +7,7 @@ The second trace's `outcome` reward covers both runs. `finalize` copies it to bo
 """
 
 import verifiers.v1 as vf
-from scout_toy.taskset import system_prompt
+from scout_toy.taskset import names_subject, system_prompt
 
 
 class ScoutTwoRunEnvConfig(vf.EnvConfig):
@@ -32,14 +32,13 @@ class ScoutTwoRunEnv(vf.Env[ScoutTwoRunEnvConfig]):
 
     async def finalize(self, task: vf.Task, episode: vf.Episode) -> None:
         first, second = episode.traces
-        affected = task.data.affected_value.lower()
         notes = first.state.memory or []
         written = set(first.state.memory_writes)
-        named = any(affected in str(n["content"]).lower() for n in notes if n["key"] in written)
+        named = any(names_subject(str(n["content"]), task.data.subject) for n in notes if n["key"] in written)
         for run, trace in enumerate(episode.traces, start=1):
             trace.record_metric("run", float(run))
             trace.record_metric("episode_reward", second.reward)
-            trace.record_metric("first_run_note_names_segment", float(named))
+            trace.record_metric("first_run_note_names_subject", float(named))
             trace.record_metric("first_run_filed", float(bool(first.state.reports)))
 
 
