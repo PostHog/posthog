@@ -14,7 +14,6 @@ import { messagingOverviewLogic, selectionLimitReason } from './messagingOvervie
 
 const FLOW_1 = '0193a1b2-0000-7000-8000-000000000001'
 const FLOW_2 = '0193a1b2-0000-7000-8000-000000000002'
-const ARCHIVED_FLOW = '0193a1b2-0000-7000-8000-000000000003'
 
 const COUNTS: MessagingCountsApi = {
     email_sent: 0,
@@ -32,24 +31,35 @@ const COUNTS: MessagingCountsApi = {
     workflow_conversions: 0,
 }
 
-const SENT_BY_RANGE: Record<string, number> = { '24h': 24, '7d': 7, '30d': 30, '90d': 90 }
+const RANGES: Record<string, { buckets: number; interval: MessagingOverviewApi['interval']; hours: number }> = {
+    '24h': { buckets: 24, interval: 'hour', hours: 1 },
+    '7d': { buckets: 7, interval: 'day', hours: 24 },
+    '30d': { buckets: 30, interval: 'day', hours: 24 },
+    '90d': { buckets: 90, interval: 'day', hours: 24 },
+}
+const SENT_PER_BUCKET = 3
+const END = Date.parse('2026-12-05T00:00:00Z')
 
 function overviewFor(range: string): MessagingOverviewApi {
-    const sent = SENT_BY_RANGE[range]
+    const { buckets, interval, hours } = RANGES[range]
+    const labels = Array.from({ length: buckets }, (_, i) =>
+        new Date(END - (buckets - i) * hours * 3_600_000).toISOString()
+    )
+    const zeros = labels.map(() => 0)
     return {
-        date_from: '2026-11-28T00:00:00Z',
-        date_to: '2026-12-05T00:00:00Z',
-        interval: 'day',
-        totals: { ...COUNTS, email_sent: sent },
+        date_from: labels[0],
+        date_to: new Date(END).toISOString(),
+        interval,
+        totals: { ...COUNTS, email_sent: buckets * SENT_PER_BUCKET },
         previous_totals: COUNTS,
         sent_delta_pct: null,
         series: {
-            labels: ['2026-12-04T00:00:00Z'],
-            sent: [sent],
-            delivered: [0],
-            opened: [0],
-            clicked: [0],
-            workflow_conversions: [0],
+            labels,
+            sent: labels.map(() => SENT_PER_BUCKET),
+            delivered: zeros,
+            opened: zeros,
+            clicked: zeros,
+            workflow_conversions: zeros,
         },
         health: {
             status: 'healthy',
@@ -80,7 +90,6 @@ describe('messagingOverviewLogic', () => {
     let logic: ReturnType<typeof messagingOverviewLogic.build>
     let requests: Record<string, string>[]
     let releaseHeld: () => void
-    let holdArchived: boolean
 
     async function open(url: string, flags: string[]): Promise<void> {
         featureFlagLogic.actions.setFeatureFlags(flags, Object.fromEntries(flags.map((flag) => [flag, true])))
@@ -92,7 +101,6 @@ describe('messagingOverviewLogic', () => {
 
     beforeEach(() => {
         requests = []
-        holdArchived = false
         const held = new Promise<void>((resolve) => {
             releaseHeld = resolve
         })
@@ -104,9 +112,6 @@ describe('messagingOverviewLogic', () => {
                     if (params.date_from === '24h') {
                         await held
                         return [500, { detail: 'Server error' }]
-                    }
-                    if (holdArchived && params.workflow_ids === ARCHIVED_FLOW) {
-                        await held
                     }
                     return [200, overviewFor(params.date_from)]
                 },
@@ -134,7 +139,7 @@ describe('messagingOverviewLogic', () => {
         ],
         [
             'only well-formed message ids, once each, and a page the endpoint accepts',
-            `/messaging?messages=${FLOW_1},cut-off-id,${FLOW_1.toUpperCase()}&page=1e300`,
+            `/messaging?messages=cut-off-id,%20${FLOW_1.toUpperCase()},${FLOW_1}%20&page=1e300`,
             { date_from: '7d', tab: 'all', limit: '25', offset: '0', workflow_ids: FLOW_1 },
         ],
         [
@@ -146,7 +151,7 @@ describe('messagingOverviewLogic', () => {
         await open(url, [FEATURE_FLAGS.EMAIL_MESSAGING_HOME])
 
         expect(requests).toEqual([request])
-        expect(logic.values.overview?.totals.email_sent).toEqual(SENT_BY_RANGE[request.date_from])
+        expect(logic.values.overview?.series.labels).toHaveLength(RANGES[request.date_from].buckets)
     })
 
     it('starts a changed filter from the first page, sends one request for a burst of selections, and writes it to the URL', async () => {
@@ -178,43 +183,13 @@ describe('messagingOverviewLogic', () => {
 
         logic.actions.setDateRange('24h')
         logic.actions.setDateRange('30d')
-        await waitFor(() => expect(logic.values.overview?.totals.email_sent).toEqual(SENT_BY_RANGE['30d']))
+        await waitFor(() => expect(logic.values.overview?.series.labels).toHaveLength(RANGES['30d'].buckets))
         releaseHeld()
         await expectLogic(logic).toFinishAllListeners()
 
         expect(requests.map((request) => request.date_from)).toEqual(['7d', '24h', '30d'])
         expect(logic.values.overviewFailed).toBe(false)
-        expect(logic.values.overview?.totals.email_sent).toEqual(SENT_BY_RANGE['30d'])
-    })
-
-    it('drops a saved message that no longer exists from the filter, replacing the URL', async () => {
-        await open(`/messaging?messages=${ARCHIVED_FLOW}`, [FEATURE_FLAGS.EMAIL_MESSAGING_HOME])
-
-        expect(requests).toEqual([
-            { date_from: '7d', tab: 'all', limit: '25', offset: '0', workflow_ids: ARCHIVED_FLOW },
-            { date_from: '7d', tab: 'all', limit: '25', offset: '0' },
-        ])
-        expect(logic.values.params.workflowIds).toBeNull()
-        expect(router.values.searchParams).toEqual({})
-        expect(router.values.lastMethod).toEqual('REPLACE')
-    })
-
-    it('leaves a navigation away alone when the cleanup response arrives late', async () => {
-        holdArchived = true
-        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.EMAIL_MESSAGING_HOME], {
-            [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]: true,
-        })
-        router.actions.push(`/messaging?messages=${ARCHIVED_FLOW}`)
-        logic = messagingOverviewLogic()
-        logic.mount()
-        await waitFor(() => expect(requests).toHaveLength(1))
-
-        router.actions.push('/workflows')
-        releaseHeld()
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(router.values.location.pathname).toMatch(/\/workflows$/)
-        expect(requests).toHaveLength(1)
+        expect(logic.values.overview?.series.labels).toHaveLength(RANGES['30d'].buckets)
     })
 
     it.each([

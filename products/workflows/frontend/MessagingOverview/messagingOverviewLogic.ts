@@ -5,7 +5,6 @@ import { actionToUrl, router, urlToAction } from 'kea-router'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { isUUIDLike } from 'lib/utils/guards'
-import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { withForwardedSearchParams } from 'scenes/sceneLogic'
 import { forwardedRedirectQueryParams } from 'scenes/scenes'
 import { teamLogic } from 'scenes/teamLogic'
@@ -47,9 +46,17 @@ export function paramsFromSearchParams(searchParams: Record<string, any>): Messa
     const tab = MESSAGING_TABS.find((value) => value === searchParams.tab) ?? 'all'
     const ids =
         typeof searchParams.messages === 'string'
-            ? [...new Set(searchParams.messages.toLowerCase().split(',').filter(isUUIDLike))]
+            ? [
+                  ...new Set(
+                      searchParams.messages
+                          .toLowerCase()
+                          .split(',')
+                          .map((id) => id.trim())
+                          .filter(isUUIDLike)
+                  ),
+              ]
             : []
-    const page = Number(searchParams.page)
+    const page = ['string', 'number'].includes(typeof searchParams.page) ? Number(searchParams.page) : 1
     return {
         dateRange,
         workflowIds: ids.length > 0 && ids.length <= MESSAGING_MAX_SELECTED ? ids : null,
@@ -109,9 +116,6 @@ export interface messagingOverviewLogicActions {
     } // featureFlagLogic
     checkAccess: () => {
         value: true
-    }
-    dropUnknownWorkflowIds: (workflowIds: string[] | null) => {
-        workflowIds: string[] | null
     }
     loadOverview: (_: void) => void
     loadOverviewFailure: (
@@ -173,7 +177,6 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
         setTab: (tab: MessagingTab) => ({ tab }),
         setPage: (page: number) => ({ page }),
         setParamsFromUrl: (params: MessagingOverviewParams) => ({ params }),
-        dropUnknownWorkflowIds: (workflowIds: string[] | null) => ({ workflowIds }),
         checkAccess: true,
     }),
     loaders(({ values }) => ({
@@ -208,7 +211,6 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
                 setTab: (state, { tab }) => ({ ...state, tab, page: 1 }),
                 setPage: (state, { page }) => ({ ...state, page }),
                 setParamsFromUrl: (_, { params }) => params,
-                dropUnknownWorkflowIds: (state, { workflowIds }) => ({ ...state, workflowIds, page: 1 }),
             },
         ],
         selectionPending: [
@@ -266,18 +268,6 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
             }
         },
         setFeatureFlags: () => actions.checkAccess(),
-        loadOverviewSuccess: ({ overview }) => {
-            const workflowIds = values.params.workflowIds
-            const onOverview = removeProjectIdIfPresent(router.values.location.pathname) === urls.messaging()
-            if (!overview || !workflowIds || !onOverview) {
-                return
-            }
-            const known = new Set(overview.filter_options.map((option) => option.workflow_id))
-            const kept = workflowIds.filter((id) => known.has(id))
-            if (kept.length < workflowIds.length) {
-                actions.dropUnknownWorkflowIds(kept.length > 0 ? kept : null)
-            }
-        },
         setDateRange: () => actions.loadOverview(),
         setWorkflowIds: async (_, breakpoint) => {
             await breakpoint(300)
@@ -286,24 +276,15 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
         setTab: () => actions.loadOverview(),
         setPage: () => actions.loadOverview(),
         setParamsFromUrl: () => actions.loadOverview(),
-        dropUnknownWorkflowIds: () => actions.loadOverview(),
     })),
     actionToUrl(({ values }) => {
-        const toUrl = (
-            replace = false
-        ): [string, Record<string, string | number>, Record<string, any>, { replace: boolean }] => [
+        const toUrl = (): [string, Record<string, string | number>, Record<string, any>, { replace: boolean }] => [
             urls.messaging(),
             searchParamsFromParams(values.params),
             router.values.hashParams,
-            { replace },
+            { replace: false },
         ]
-        return {
-            setDateRange: () => toUrl(),
-            setWorkflowIds: () => toUrl(),
-            setTab: () => toUrl(),
-            setPage: () => toUrl(),
-            dropUnknownWorkflowIds: () => toUrl(true),
-        }
+        return { setDateRange: toUrl, setWorkflowIds: toUrl, setTab: toUrl, setPage: toUrl }
     }),
     urlToAction(({ actions, values }) => ({
         [urls.messaging()]: (_, searchParams) => {

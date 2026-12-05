@@ -26,7 +26,7 @@ export function MessagingMessageFilter({ options }: { options: MessagingFilterOp
     const [shownCount, setShownCount] = useState(OPTIONS_PAGE_SIZE)
     const optionIds = options.map((option) => option.workflow_id)
     const selectedIds = params.workflowIds?.filter((id) => optionIds.includes(id)) ?? []
-    const selected = new Set(selectedIds.length > 0 ? selectedIds : optionIds)
+    const selected = new Set(params.workflowIds ? selectedIds : optionIds)
     const allSelected = selected.size === options.length
     const query = search.trim().toLowerCase()
     const matches = options.filter((option) => option.name.toLowerCase().includes(query))
