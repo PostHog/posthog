@@ -13,6 +13,8 @@ from django.test import override_settings
 from django.utils import timezone
 
 import jwt
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from oauth2_provider.utils import jwk_from_pem
 from parameterized import parameterized
 from rest_framework import status
@@ -335,6 +337,20 @@ class TestWorkloadTokenExchange(APIBaseTest):
         response = self._exchange(_oidc_token(signing_key=_OTHER_KEY_PEM))
 
         assert response.json()["error_code"] == "workload_token_invalid"
+
+    def test_exchange_refuses_a_short_rsa_signing_key(self) -> None:
+        short_key = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+        short_key_pem = short_key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()
+        ).decode()
+        public_jwk = json.loads(jwk_from_pem(short_key_pem).export_public())
+        keys = {"keys": [{**public_jwk, "kid": _PROVIDER_KEY_ID, "alg": "RS256", "use": "sig"}]}
+
+        with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(keys, None)):
+            response = self._exchange(_oidc_token(signing_key=short_key_pem))
+
+        assert response.json()["error_code"] == "workload_token_invalid", response.json()
+        assert "at least 2048 bits" in response.json()["error_description"]
 
     def test_exchange_matches_only_policies_of_the_named_project(self) -> None:
         other_team = Team.objects.create(organization=self.organization, name="Other")

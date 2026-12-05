@@ -224,12 +224,6 @@ def _team_id_from_resource(resource: str) -> int:
     return int(match.group(1))
 
 
-def _project_team(team_id: int) -> Team | None:
-    team = Team.objects.select_related("organization").filter(pk=team_id).first()
-    # Policies live on a project's own team, so an environment id never has one.
-    return team if team is not None and team.project_id == team.id else None
-
-
 def _issuer_not_allowed(issuer: str) -> WorkloadExchangeError:
     supported = [provider.name for provider in get_supported_workload_providers()]
     return WorkloadExchangeError(
@@ -284,6 +278,8 @@ def _claim_string(value: Any) -> str | None:
     return None
 
 
+MIN_RSA_KEY_BITS = 2048
+
 # Bounds the lookup a token with many claims can cause. A custom issuer's workload tokens carry far fewer.
 FREE_CONDITION_CLAIMS_MAX = 100
 
@@ -335,6 +331,12 @@ def _signing_key(provider: WorkloadProvider, subject_token: str) -> PyJWK:
     ):
         raise WorkloadExchangeError(
             WorkloadExchangeErrorCode.TOKEN_INVALID, "The OIDC token's signing key isn't an RSA or EC key."
+        )
+    # PyJWT accepts any RSA key size unless told otherwise.
+    if isinstance(key.key, RSAPublicKey) and key.key.key_size < MIN_RSA_KEY_BITS:
+        raise WorkloadExchangeError(
+            WorkloadExchangeErrorCode.TOKEN_INVALID,
+            f"The OIDC token's RSA signing key must be at least {MIN_RSA_KEY_BITS} bits long.",
         )
     return key
 
@@ -505,7 +507,7 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
             oauth_error="invalid_request",
         )
     team_id = _team_id_from_resource(resource)
-    team = _project_team(team_id)
+    team = Team.objects.select_related("organization").filter(pk=team_id).first()
     provider = _provider_for(subject_token, team)
     workload, oidc_expires_at = _verify_subject_token(subject_token, provider)
 

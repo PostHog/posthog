@@ -65,13 +65,9 @@ def custom_issuer_url_error(issuer: str) -> str | None:
     return None
 
 
-def custom_issuers_included(team: Team) -> bool:
-    return team.organization.is_feature_available(AvailableFeature.CUSTOM_OIDC_ISSUERS)
-
-
 def custom_issuers_unavailable_reason(team: Team, distinct_id: str) -> str | None:
     """Why the project can't add or change custom issuer policies, or None when it can."""
-    if not custom_issuers_included(team):
+    if not team.organization.is_feature_available(AvailableFeature.CUSTOM_OIDC_ISSUERS):
         return "Custom OIDC issuers aren't included in this organization's plan."
     if not posthog_feature_flag_enabled(
         CUSTOM_OIDC_ISSUERS_FLAG, distinct_id, organization_id=team.organization_id, team_id=team.id
@@ -147,7 +143,7 @@ def custom_issuer_provider_for(team: Team, issuer: str) -> WorkloadProvider | No
     issuer = normalize_issuer(issuer)
     if custom_issuer_url_error(issuer) is not None:
         return None
-    if not custom_issuers_included(team):
+    if not team.organization.is_feature_available(AvailableFeature.CUSTOM_OIDC_ISSUERS):
         return None
     trusted = (
         WorkloadTrustPolicy.objects.for_team(team.id)
