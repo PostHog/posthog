@@ -1510,9 +1510,9 @@ def get_rows(
                     # A cursor saved by a previous run, or the SDK's own `auto_paging_iter()` cursor
                     # mid-run (it resumes with `starting_after=<last listed item's id>`), can outlive
                     # the object it names, e.g. the invoice_payment it pointed at was deleted between
-                    # the page that listed it and the next-page request. Stripe names the parameter it
-                    # refused, so a 404 on any other parameter is a different failure. It also omits
-                    # the parameter on some 404s, so an absent one is decided by the state below.
+                    # the page that listed it and the next-page request. Stripe names the parameter
+                    # it refused when it has one, so a 404 on another parameter is a different
+                    # failure. An unnamed 404 is left to the state checks below.
                     if not _is_stripe_resource_missing_error(e) or getattr(e, "param", None) not in (
                         None,
                         "starting_after",
