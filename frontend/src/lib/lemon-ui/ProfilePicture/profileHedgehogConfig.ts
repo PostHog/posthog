@@ -2,6 +2,10 @@ import { HedgehogConfig, MinimalHedgehogConfig } from '~/types'
 
 import type { ProfilePictureProps } from './ProfilePicture'
 
+// Far above the handful a real hedgehog wears, and low enough that a stored list cannot make the renderer draw
+// thousands of elements.
+const MAX_ACCESSORIES = 32
+
 function isOptionalString(value: unknown): boolean {
     return value === undefined || value === null || typeof value === 'string'
 }
@@ -22,7 +26,9 @@ export function profileHedgehogConfig(
         typeof options === 'object' &&
         (accessories === undefined ||
             accessories === null ||
-            (Array.isArray(accessories) && accessories.every((item) => typeof item === 'string'))) &&
+            (Array.isArray(accessories) &&
+                accessories.length <= MAX_ACCESSORIES &&
+                accessories.every((item) => typeof item === 'string'))) &&
         isOptionalString(options.skin) &&
         isOptionalString(options.color)
     return valid ? (config as HedgehogConfig | MinimalHedgehogConfig) : null
