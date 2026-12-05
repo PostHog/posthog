@@ -19,7 +19,7 @@ import { errorTrackingEditAccessDisabledReason } from '../../../utils'
 import { QuillRuleList } from './QuillRuleList'
 import { rulesLogic } from './rulesLogic'
 import { SortableRuleItem } from './SortableRuleItem'
-import { ErrorTrackingRule, ErrorTrackingRuleType } from './types'
+import { ErrorTrackingRule, ErrorTrackingRuleSummary, ErrorTrackingRuleType } from './types'
 
 interface RuleListProps {
     ruleType: ErrorTrackingRuleType
@@ -29,6 +29,8 @@ interface RuleListProps {
     pageKeyPrefix: string
     description?: ReactNode
     renderCardHeaderExtra?: (rule: any) => ReactNode
+    /** For a rule that does not match on filters: what its card shows in place of the match label and the filters. */
+    summarizeRule?: (rule: any) => ErrorTrackingRuleSummary | null
     onMount?: () => void
     /** Extra actions rendered to the left of the Reorder/Add rule buttons (e.g. bulk import). */
     headerActions?: ReactNode
@@ -42,6 +44,7 @@ export function RuleList({
     pageKeyPrefix,
     description,
     renderCardHeaderExtra,
+    summarizeRule,
     onMount,
     headerActions,
 }: RuleListProps): JSX.Element {
@@ -98,6 +101,7 @@ export function RuleList({
                 pageKeyPrefix={pageKeyPrefix}
                 description={description}
                 renderCardHeaderExtra={renderCardHeaderExtra}
+                summarizeRule={summarizeRule}
                 headerActions={headerActions}
                 onDeleteSelected={confirmDeleteSelectedRules}
             />
@@ -208,6 +212,10 @@ export function RuleList({
                     <div className="flex flex-col mt-2 gap-2">
                         {displayRules.map((rule) => {
                             const disabled = !!rule.disabled_data
+                            const summary = summarizeRule?.(rule)
+                            const matchLabel =
+                                summary?.label ??
+                                `Match ${rule.filters.type === FilterLogicalOperator.And ? 'all' : 'any'}`
 
                             return (
                                 <SortableRuleItem
@@ -237,17 +245,13 @@ export function RuleList({
                                             {renderCardHeaderExtra ? (
                                                 <div className="flex items-center gap-2">
                                                     <span className="text-xs font-semibold uppercase text-secondary">
-                                                        Match{' '}
-                                                        {rule.filters.type === FilterLogicalOperator.And
-                                                            ? 'all'
-                                                            : 'any'}
+                                                        {matchLabel}
                                                     </span>
                                                     {renderCardHeaderExtra(rule)}
                                                 </div>
                                             ) : (
                                                 <span className="text-xs font-semibold uppercase text-secondary">
-                                                    Match{' '}
-                                                    {rule.filters.type === FilterLogicalOperator.And ? 'all' : 'any'}
+                                                    {matchLabel}
                                                 </span>
                                             )}
                                             <span className="flex items-center gap-1 text-xs text-muted">
@@ -271,7 +275,9 @@ export function RuleList({
                                         </div>
                                         <LemonDivider className="my-0" />
                                         <div className="px-3 py-2">
-                                            {(rule.filters.values as AnyPropertyFilter[])?.length > 0 ? (
+                                            {summary ? (
+                                                <span className="text-sm break-words">{summary.text}</span>
+                                            ) : (rule.filters.values as AnyPropertyFilter[])?.length > 0 ? (
                                                 <PropertyFilters
                                                     editable={false}
                                                     propertyFilters={(rule.filters.values as AnyPropertyFilter[]) ?? []}

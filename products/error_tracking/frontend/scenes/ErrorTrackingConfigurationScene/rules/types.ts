@@ -40,9 +40,15 @@ export type ErrorTrackingSeverityRuleNew = Omit<ErrorTrackingSeverityRule, 'id' 
 }
 
 export type ErrorTrackingTagRule = Omit<ErrorTrackingBaseRule, 'disabled_data'> &
-    Pick<ErrorTrackingIssueTagRuleApi, 'key' | 'label' | 'description' | 'color' | 'disabled_data'>
+    Pick<
+        ErrorTrackingIssueTagRuleApi,
+        'key' | 'label' | 'description' | 'color' | 'kind' | 'question' | 'disabled_data'
+    >
 
 export type ErrorTrackingTagRuleNew = Omit<ErrorTrackingTagRule, 'id' | 'key'> & { id: 'new' }
+
+/** What a rule list shows for a rule that does not match on filters. */
+export type ErrorTrackingRuleSummary = { label: string; text: string }
 
 export type ErrorTrackingRule =
     | ErrorTrackingSuppressionRule
