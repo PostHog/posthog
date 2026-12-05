@@ -121,17 +121,18 @@ GROUP BY c.queue_name`
 export const FUTURE_SCHEDULED_COUNT_CAP = 250_000
 
 export const futureScheduledDepthsSql = (
-    timeoutMs: number
+    timeoutMs: number,
+    cap = FUTURE_SCHEDULED_COUNT_CAP
 ): string => `SET LOCAL statement_timeout = ${Math.max(1, Math.floor(timeoutMs))};
 WITH RECURSIVE ${QUEUE_CLASSES_CTE}
-SELECT c.queue_name, LEAST(SUM(future.count), ${FUTURE_SCHEDULED_COUNT_CAP}) AS count
+SELECT c.queue_name, LEAST(SUM(future.count), ${Math.max(1, Math.floor(cap))}) AS count
 FROM queue_classes c
 CROSS JOIN LATERAL (
     SELECT COUNT(*) AS count FROM (
         SELECT 1 FROM cyclotron_jobs j
         WHERE j.status = 'available' AND j.queue_name = c.queue_name AND j.priority = c.priority AND j.scheduled > NOW()
         ORDER BY j.scheduled
-        LIMIT ${FUTURE_SCHEDULED_COUNT_CAP}
+        LIMIT ${Math.max(1, Math.floor(cap))}
     ) capped
 ) future
 WHERE future.count > 0

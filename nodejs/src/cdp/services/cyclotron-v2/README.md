@@ -86,6 +86,8 @@ Responsibilities:
   life.
 - **Queue depth metrics** — Prometheus gauges per queue. `cdp_cyclotron_v2_queue_depth` counts available jobs that are due now.
   `cdp_cyclotron_v2_queue_future_scheduled` counts available jobs scheduled for later, capped at 250,000 per queue.
+  When that count fails, the gauge drops its series rather than keep a stale value.
+  These gauges only read, so they never advance `cdp_cyclotron_v2_janitor_last_success_timestamp_seconds`.
 
 ## Integration
 

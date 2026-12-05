@@ -297,6 +297,7 @@ export type CyclotronV2JanitorConfig = {
     stallBackoffBaseMs?: number
     stallBackoffMaxMs?: number
     futureScheduledTimeoutMs?: number
+    futureScheduledCap?: number
 }
 
 export type CyclotronV2CleanupResult = {
