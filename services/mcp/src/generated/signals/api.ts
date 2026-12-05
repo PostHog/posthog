@@ -581,6 +581,7 @@ export const SignalsReportsListParams = () => zod.object({
 export const signalsReportsListQueryCountOnlyDefault = false
 export const signalsReportsListQueryExcludeMax = 100
 
+export const signalsReportsListQueryForYouFirstDefault = false
 export const signalsReportsListQueryIncludeSourceMetadataDefault = true
 export const signalsReportsListQueryIncludeUnlistedDefault = false
 export const signalsReportsListQueryLimitMax = 1000
@@ -640,6 +641,12 @@ export const SignalsReportsListQueryParams = () => zod.object({
         .optional()
         .describe(
             'Report ids to leave out of the results and counts, for example the reports a client already shows, as repeated parameters or comma-separated. The other reports keep their order. At most 100.'
+        ),
+    for_you_first: zod
+        .boolean()
+        .default(signalsReportsListQueryForYouFirstDefault)
+        .describe(
+            'Put the reports `view=for_you` returns before every other report, each part in the requested order. Lets a client that shows a For you group page through it before the rest. Defaults to false.'
         ),
     has_implementation_pr: zod
         .boolean()
