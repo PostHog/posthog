@@ -10,15 +10,17 @@ import { LinkExtension } from 'lib/components/RichContentEditor/LinkExtension'
 
 import { EmailHtmlBlockView } from './components/EmailHtmlBlockView'
 import { EmailImageBlockView } from './components/EmailImageBlockView'
+import { EmailMenuBlockView } from './components/EmailMenuBlockView'
 import { EmailSocialBlockView } from './components/EmailSocialBlockView'
 import { EmailVariableChip } from './components/EmailVariableChip'
 import { EmailBlockStyle, SECTION_PADDING } from './emailDocument'
+import { safeMenuAttrs } from './emailMenu'
 import { DEFAULT_SOCIAL_ICON_SIZE, DEFAULT_SOCIAL_SPACING, safeSocialAttrs } from './emailSocialIcons'
 import { parseLiquidOutput } from './emailVariables'
 import { lineHeightCss, safeColor, safeEmailLink, safeEmailStyle, safeEmailVisibility } from './renderEmailHtml'
 
 const COLUMN_BLOCKS =
-    'paragraph | heading | bulletList | orderedList | blockquote | horizontalRule | emailImage | emailButton | emailSpacer | emailHtml | emailSocial'
+    'paragraph | heading | bulletList | orderedList | blockquote | horizontalRule | emailImage | emailButton | emailSpacer | emailHtml | emailSocial | emailMenu'
 const STYLED_BLOCKS = [
     'paragraph',
     'bulletList',
@@ -32,6 +34,7 @@ const STYLED_BLOCKS = [
     'emailSection',
     'emailHtml',
     'emailSocial',
+    'emailMenu',
 ]
 
 function sidesCss(sides: EmailBlockStyle['padding']): string | undefined {
@@ -381,6 +384,50 @@ export const EmailSocial = Node.create({
     },
 })
 
+export const EmailMenu = Node.create({
+    name: 'emailMenu',
+    group: 'block',
+    atom: true,
+    draggable: true,
+    selectable: true,
+    addAttributes() {
+        return {
+            // Kept as data attributes so a copied menu pastes with its links.
+            items: {
+                default: [],
+                parseHTML: (element) => {
+                    try {
+                        return safeMenuAttrs({ items: JSON.parse(element.getAttribute('data-items') ?? '[]') }).items
+                    } catch {
+                        return []
+                    }
+                },
+                renderHTML: (attributes) => ({ 'data-items': JSON.stringify(attributes.items ?? []) }),
+            },
+            layout: {
+                default: 'horizontal',
+                parseHTML: (element) =>
+                    element.getAttribute('data-layout') === 'vertical' ? 'vertical' : 'horizontal',
+                renderHTML: (attributes) => ({ 'data-layout': attributes.layout }),
+            },
+            separator: {
+                default: '',
+                parseHTML: (element) => element.getAttribute('data-separator') ?? '',
+                renderHTML: (attributes) => ({ 'data-separator': attributes.separator }),
+            },
+        }
+    },
+    parseHTML() {
+        return [{ tag: 'div[data-email-menu]' }]
+    },
+    renderHTML({ HTMLAttributes }) {
+        return ['div', mergeAttributes(HTMLAttributes, { 'data-email-menu': '' })]
+    },
+    addNodeView() {
+        return ReactNodeViewRenderer(EmailMenuBlockView)
+    },
+})
+
 export const EmailColumn = Node.create({
     name: 'emailColumn',
     content: `(${COLUMN_BLOCKS})+`,
@@ -601,6 +648,7 @@ export const emailSchemaExtensions = [
     EmailSpacer,
     EmailHtmlBlock,
     EmailSocial,
+    EmailMenu,
     EmailColumn,
     withCanvasStyle(EmailColumns),
     withCanvasStyle(EmailSection),

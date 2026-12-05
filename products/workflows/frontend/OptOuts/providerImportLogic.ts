@@ -40,6 +40,7 @@ import {
     ImportedDomainSender,
     importedDomainSenders,
 } from './importedDomainRecords'
+import { ImportNextAction, ImportNextActionKey, importNextActions } from './importRunNextActions'
 import { optOutCategoriesLogic } from './optOutCategoriesLogic'
 import { ImportEntryPoint, sortProvidersByName } from './providerImportOrder'
 
@@ -56,7 +57,7 @@ export interface ImportFormValues {
     api_key: string
 }
 
-const isActive = (run: ProviderImportRunApi): boolean => ACTIVE_IMPORT_RUN_STATUSES.includes(run.status)
+export const isActive = (run: ProviderImportRunApi): boolean => ACTIVE_IMPORT_RUN_STATUSES.includes(run.status)
 
 type RunDetailsCache = { runDetails?: Record<string, ProviderImportRunApi>; runDetailRetries?: number }
 
@@ -115,6 +116,7 @@ export interface providerImportLogicValues {
     entryPoint: ImportEntryPoint
     hasPushChannel: boolean
     hasSeveralProviders: boolean
+    hasVerifiedSender: boolean | null
     ignoreCloseRequests: boolean
     importButtonLabel: string
     importError: string | null
@@ -127,6 +129,7 @@ export interface providerImportLogicValues {
     importFormTouched: boolean
     importFormTouches: Record<string, boolean>
     importFormValidationErrors: DeepPartialMap<ImportFormValues, ValidationErrorType>
+    importNextActions: ImportNextAction[]
     importProviders: ImportProviderOptionApi[] | null
     importProvidersLoading: boolean
     importRuns: ProviderImportRunApi[] | null
@@ -146,6 +149,7 @@ export interface providerImportLogicValues {
     latestImportRunByProvider: Record<string, ProviderImportRunApi>
     missingImportSetting: ImportSettingOptionApi | null
     orderedImportProviders: ImportProviderOptionApi[]
+    runBannerCount: number
     selectedImportSteps: string[]
     selectedProvider: ImportProviderOptionApi | null
     showImportAgainForm: boolean
@@ -184,6 +188,12 @@ export interface providerImportLogicActions {
     }
     closeImportModal: () => {
         value: true
+    }
+    importNextActionClicked: (action: ImportNextActionKey | 'setup') => {
+        action: ImportNextActionKey | 'setup'
+    }
+    importRunFinished: (run: ProviderImportRunApi) => {
+        run: ProviderImportRunApi
     }
     importedDataChanged: () => {
         value: true
@@ -263,9 +273,11 @@ export interface providerImportLogicActions {
     }
     openImportModal: (
         providerKey?: string | null,
-        entryPoint?: ImportEntryPoint
+        entryPoint?: ImportEntryPoint,
+        fromRunBanner?: boolean
     ) => {
         entryPoint: ImportEntryPoint
+        fromRunBanner: boolean
         providerKey: string | null
     }
     resetImport: () => {
@@ -302,6 +314,9 @@ export interface providerImportLogicActions {
     ) => {
         key: string
         value: string
+    }
+    setRunBannerMounted: (mounted: boolean) => {
+        mounted: boolean
     }
     setShowImportAgainForm: (show: boolean) => {
         show: boolean
@@ -385,6 +400,14 @@ export interface providerImportLogicMeta {
             importedDomainSenders: ImportedDomainSender[],
             importedDomainStatuses: Record<number, EmailDomainStatusApi> | null
         ) => ImportedDomainRecord[]
+        hasVerifiedSender: (integrations: IntegrationType[] | null) => boolean | null
+        importNextActions: (
+            latestImportRun: ProviderImportRunApi | null,
+            importedDomainSenders: ImportedDomainSender[],
+            importedDomainStatuses: Record<number, EmailDomainStatusApi> | null,
+            importedDomainStatusesLoading: boolean,
+            hasVerifiedSender: boolean | null
+        ) => ImportNextAction[]
         importSettings: (
             selectedProvider: ImportProviderOptionApi | null,
             chosenImportSettings: Record<string, string>
@@ -427,9 +450,14 @@ export const providerImportLogic = kea<providerImportLogicType>([
         ],
     })),
     actions({
-        openImportModal: (providerKey: string | null = null, entryPoint: ImportEntryPoint = 'opt-outs') => ({
+        openImportModal: (
+            providerKey: string | null = null,
+            entryPoint: ImportEntryPoint = 'opt-outs',
+            fromRunBanner: boolean = false
+        ) => ({
             providerKey,
             entryPoint,
+            fromRunBanner,
         }),
         closeImportModal: true,
         selectProvider: (providerKey: string | null) => ({ providerKey }),
@@ -445,6 +473,9 @@ export const providerImportLogic = kea<providerImportLogicType>([
         clearDomainSetupCheck: true,
         setImportSetting: (key: string, value: string) => ({ key, value }),
         importedDataChanged: true,
+        importRunFinished: (run: ProviderImportRunApi) => ({ run }),
+        importNextActionClicked: (action: ImportNextActionKey | 'setup') => ({ action }),
+        setRunBannerMounted: (mounted: boolean) => ({ mounted }),
     }),
     loaders(({ values, cache }) => ({
         importRuns: [
@@ -466,7 +497,8 @@ export const providerImportLogic = kea<providerImportLogicType>([
                         )
                     )
                     const listed = [...runs, ...fetched.filter((run): run is ProviderImportRunApi => run !== null)]
-                    const loaded = await withLatestRunDetails(teamId, listed, cache)
+                    // Only the window shows a run's items, so the run banner polls the list alone.
+                    const loaded = values.isImportModalOpen ? await withLatestRunDetails(teamId, listed, cache) : listed
                     // A run started while this request was in flight isn't in its response, so keep it and its polling.
                     const startedMeanwhile = (values.importRuns ?? []).filter(
                         (run) =>
@@ -531,7 +563,13 @@ export const providerImportLogic = kea<providerImportLogicType>([
                     try {
                         const check = await messagingProviderImportsDomainSetupCheckCreate(
                             String(values.currentTeamIdStrict),
-                            { provider, api_key: apiKey }
+                            {
+                                provider,
+                                api_key: apiKey,
+                                ...(Object.keys(values.importSettings).length
+                                    ? { settings: values.importSettings }
+                                    : {}),
+                            }
                         )
                         breakpoint()
                         return check
@@ -573,6 +611,13 @@ export const providerImportLogic = kea<providerImportLogicType>([
         ],
     })),
     reducers({
+        // How many run banners are on screen. While one is, it reports a run's end instead of a toast.
+        runBannerCount: [
+            0,
+            {
+                setRunBannerMounted: (count, { mounted }) => Math.max(0, count + (mounted ? 1 : -1)),
+            },
+        ],
         isImportModalOpen: [
             false,
             {
@@ -755,6 +800,40 @@ export const providerImportLogic = kea<providerImportLogicType>([
                     return status && !status.verified ? status.records.map((record) => ({ ...record, domain })) : []
                 }),
         ],
+        hasVerifiedSender: [
+            (s) => [s.integrations],
+            (integrations: IntegrationType[] | null): boolean | null =>
+                integrations === null
+                    ? null
+                    : integrations.some(
+                          (integration) => integration.kind === 'email' && integration.config?.verified === true
+                      ),
+        ],
+        importNextActions: [
+            (s) => [
+                s.latestImportRun,
+                s.importedDomainSenders,
+                s.importedDomainStatuses,
+                s.importedDomainStatusesLoading,
+                s.hasVerifiedSender,
+            ],
+            (
+                latestImportRun: ProviderImportRunApi | null,
+                domainSenders: ImportedDomainSender[],
+                domainStatuses: Record<number, EmailDomainStatusApi> | null,
+                domainStatusesLoading: boolean,
+                hasVerifiedSender: boolean | null
+            ): ImportNextAction[] =>
+                latestImportRun && !isActive(latestImportRun)
+                    ? importNextActions({
+                          run: latestImportRun,
+                          domainSenders,
+                          domainStatuses,
+                          domainStatusesLoading,
+                          hasVerifiedSender,
+                      })
+                    : [],
+        ],
         importSettings: [
             (s) => [s.selectedProvider, s.chosenImportSettings],
             (
@@ -827,6 +906,12 @@ export const providerImportLogic = kea<providerImportLogicType>([
                 actions.loadDomainSetupCheck()
             }
         },
+        setImportSetting: () => {
+            if (values.isDomainSetupSelected) {
+                actions.clearDomainSetupCheck()
+                actions.loadDomainSetupCheck()
+            }
+        },
         toggleImportStep: ({ step }) => {
             if (step === DOMAIN_SETUP_STEP) {
                 actions.clearDomainSetupCheck()
@@ -836,9 +921,12 @@ export const providerImportLogic = kea<providerImportLogicType>([
         resetImportForm: () => {
             actions.clearDomainSetupCheck()
         },
-        openImportModal: ({ entryPoint }) => {
+        openImportModal: ({ entryPoint, fromRunBanner }) => {
             // pinned: analytics event name - renaming breaks dashboards
-            posthog.capture('workflows import window opened', { entry_point: entryPoint })
+            posthog.capture('workflows import window opened', {
+                entry_point: entryPoint,
+                ...(fromRunBanner ? { from_run_banner: true } : {}),
+            })
             cache.runDetailRetries = 0
             actions.loadImportRuns()
             actions.loadImportProviders()
@@ -902,7 +990,10 @@ export const providerImportLogic = kea<providerImportLogicType>([
             for (const run of runs) {
                 if (values.trackedImportRunIds.includes(run.id) && !activeIds.includes(run.id)) {
                     const label = values.importProviders?.find((provider) => provider.key === run.provider)?.label
-                    if (run.status === 'completed') {
+                    const shownInWindow = values.isImportModalOpen && values.selectedProvider?.key === run.provider
+                    if (!shownInWindow && values.runBannerCount > 0) {
+                        actions.importRunFinished(run)
+                    } else if (run.status === 'completed') {
                         lemonToast.success(`${label ?? 'The'} import finished.`)
                     } else {
                         lemonToast.error(
@@ -915,9 +1006,9 @@ export const providerImportLogic = kea<providerImportLogicType>([
             actions.setTrackedImportRunIds(activeIds)
             actions.loadMissingImportedDomainStatuses()
             // A finished run whose details failed to load would otherwise show no items, so retry a few times.
-            const missingDetails = Object.values(values.latestImportRunByProvider).some(
-                (run) => !isActive(run) && !hasDetails(run, cache)
-            )
+            const missingDetails =
+                values.isImportModalOpen &&
+                Object.values(values.latestImportRunByProvider).some((run) => !isActive(run) && !hasDetails(run, cache))
             cache.runDetailRetries = missingDetails ? (cache.runDetailRetries ?? 0) + 1 : 0
             if (cache.runDetailRetries === MAX_RUN_DETAIL_RETRIES + 1) {
                 lemonToast.error("Couldn't load the import results. Open the import again to retry.")
@@ -962,6 +1053,15 @@ export const providerImportLogic = kea<providerImportLogicType>([
             if (values.trackedImportRunIds.length > 0) {
                 actions.importedDataChanged()
             }
+        },
+        importNextActionClicked: ({ action }) => {
+            // pinned: analytics event name - renaming breaks dashboards
+            posthog.capture('workflows import next action clicked', {
+                source: values.selectedProvider?.key,
+                action,
+                entry_point: values.entryPoint,
+            })
+            actions.closeImportModal()
         },
         importedDataChanged: () => {
             optOutCategoriesLogic.findMounted()?.actions.loadCategories()

@@ -56,6 +56,17 @@ class AutoresearchPipeline(TeamScopedRootMixin, UUIDModel):
         PAUSED = "paused", "Paused"
         ARCHIVED = "archived", "Archived"
 
+    class ResearchMode(models.TextChoices):
+        SEARCH = "search", "Search"
+        REFRESH = "refresh", "Refresh"
+        WAITING_FOR_OUTCOMES = "waiting_for_outcomes", "Waiting for outcomes"
+        NEEDS_ATTENTION = "needs_attention", "Needs attention"
+
+    class ResearchModeSource(models.TextChoices):
+        BACKEND = "backend", "Backend"
+        AGENT = "agent", "Agent"
+        PERSON = "person", "Person"
+
     id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
     # db_constraint=False on team/user FKs: creating a real constraint takes a
     # SHARE ROW EXCLUSIVE lock on the hot parent table (see /django-migrations).
@@ -164,6 +175,14 @@ class AutoresearchPipeline(TeamScopedRootMixin, UUIDModel):
     )
 
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.DRAFT)
+    # What the next scheduled research run is. Separate from status, which says whether the pipeline scores.
+    # The source, reason and change time are null until the mode first changes.
+    research_mode = models.CharField(
+        max_length=20, choices=ResearchMode.choices, default=ResearchMode.SEARCH, db_default=ResearchMode.SEARCH
+    )
+    research_mode_source = models.CharField(max_length=20, choices=ResearchModeSource.choices, null=True, blank=True)
+    research_mode_reason = models.TextField(null=True, blank=True)
+    research_mode_changed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     last_scored_at = models.DateTimeField(null=True, blank=True)
@@ -349,6 +368,7 @@ class AutoresearchTrainingRun(PipelineScopedModel):
         SCHEDULED = "scheduled", "Scheduled"
         RESCUE = "rescue", "Rescue"
         MANUAL = "manual", "Manual"
+        REFRESH = "refresh", "Refresh"
 
     class Verdict(models.TextChoices):
         CONTINUE = "continue", "Continue"
@@ -385,7 +405,8 @@ class AutoresearchTrainingRun(PipelineScopedModel):
     headline = models.TextField(null=True, blank=True)
     next_steps = models.JSONField(null=True, blank=True)
     # The agent's advice on what the pipeline's research should do next. Evidence, not a decision:
-    # nothing schedules from it. Null when the agent gave none or the run completed without the agent.
+    # completion applies it to the pipeline's research mode only when the backend's own evidence
+    # supports it. Null when the agent gave none or the run completed without the agent.
     verdict = models.CharField(max_length=20, choices=Verdict.choices, null=True, blank=True)
     verdict_reason = models.TextField(null=True, blank=True)
     verdict_next_run_in_days = models.PositiveSmallIntegerField(

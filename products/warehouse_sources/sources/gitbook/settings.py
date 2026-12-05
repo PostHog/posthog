@@ -30,8 +30,8 @@ class GitBookEndpointConfig:
 
 
 # GitBook REST API v1 list endpoints (https://gitbook.com/docs/developers). All are full refresh
-# except `site_answers`: per the published OpenAPI spec, it is the only list endpoint whose
-# timestamp filter (`from`) restricts the rows returned. `site_questions` also takes `from`, but
+# except `site_answers` and `site_findings`: per the published OpenAPI spec, they are the only list
+# endpoints whose timestamp filters (`from`, `updatedAfter`) restrict the rows returned. `site_questions` also takes `from`, but
 # there it only narrows the embedded stats, not which questions are listed.
 #
 # Primary keys: space and collection ids are globally addressable (`/spaces/{id}`,
@@ -113,6 +113,28 @@ GITBOOK_ENDPOINTS: dict[str, GitBookEndpointConfig] = {
         incremental_fields=[incremental_field("createdAt")],
         incremental_param="from",
         sort_mode="desc",
+    ),
+    # The API lists findings newest-updated first, grouped per site, so as with `site_answers` the
+    # watermark is persisted only when a sync completes. `updatedAfter` is inclusive.
+    "site_findings": GitBookEndpointConfig(
+        name="site_findings",
+        path="/orgs/{organization_id}/sites/{parent_id}/findings",
+        parent="site",
+        parent_id_key="site_id",
+        primary_keys=["organization_id", "site_id", "id"],
+        partition_key="createdAt",
+        incremental_fields=[incremental_field("updatedAt")],
+        incremental_param="updatedAfter",
+        sort_mode="desc",
+    ),
+    # Links between a site and the spaces it publishes. The embedded `space` object's id is lifted
+    # to a top-level `space_id` column so the table joins to `spaces`.
+    "site_spaces": GitBookEndpointConfig(
+        name="site_spaces",
+        path="/orgs/{organization_id}/sites/{parent_id}/site-spaces",
+        parent="site",
+        parent_id_key="site_id",
+        primary_keys=["organization_id", "site_id", "id"],
     ),
     # Team membership rows nest the user under `organization.user`; its id is lifted to a top-level
     # `user_id` column so it can key the table.

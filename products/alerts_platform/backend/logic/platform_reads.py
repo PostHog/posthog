@@ -131,6 +131,7 @@ def _configuration_view(configuration: PlatformAlertConfiguration) -> PlatformAl
         annotations=configuration.annotations,
         created_by_id=configuration.created_by_id,
         first_enabled_at=configuration.first_enabled_at,
+        managed_via=managed_clients.managed_via_of(configuration.managed_via),
     )
 
 

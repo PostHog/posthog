@@ -528,6 +528,11 @@ class TestParseChartDate:
             ("iso", "2025-12-30", date(2026, 1, 5), date(2025, 12, 30)),
             ("dated_label_same_year", "Jan 04, 2026", date(2026, 1, 5), date(2026, 1, 4)),
             ("dated_label_previous_year", "Dec 31, 2025", date(2026, 1, 5), date(2025, 12, 31)),
+            ("month_day_year_comma", "Dec 04, 2026", date(2026, 12, 4), date(2026, 12, 4)),
+            ("month_single_day_year_comma", "Jan 5, 2026", date(2026, 1, 5), date(2026, 1, 5)),
+            ("month_day_year_no_comma", "Jan 05 2026", date(2026, 1, 5), date(2026, 1, 5)),
+            ("full_month_day_year_comma", "December 04, 2026", date(2026, 12, 4), date(2026, 12, 4)),
+            ("explicit_year_ahead_of_utc_end", "Jan 06, 2026", date(2026, 1, 5), date(2026, 1, 6)),
             ("label_same_year", "Jan 04", date(2026, 1, 5), date(2026, 1, 4)),
             ("label_previous_year", "Dec 31", date(2026, 1, 5), date(2025, 12, 31)),
             ("label_on_end_date", "Jan 5", date(2026, 1, 5), date(2026, 1, 5)),
@@ -549,20 +554,27 @@ class TestDashboardCharts:
         with time_machine.travel("2026-01-05 12:00:00", tick=False):
             yield
 
-    @parameterized.expand([("Dec 31",), ("Dec 31, 2025",)])
-    def test_retention_sends_default_chart_and_emits_one_row_per_cohort_day(self, label: str) -> None:
+    @parameterized.expand(
+        [
+            ("month_day", "Dec 31", "Jan 05"),
+            ("month_day_year", "Dec 31, 2025", "Jan 05, 2026"),
+        ]
+    )
+    def test_retention_sends_default_chart_and_emits_one_row_per_cohort_day(
+        self, _name: str, cohort_label: str, today_label: str
+    ) -> None:
         body = {
             "data": {
                 "series": [
                     {
-                        "dates": ["Jan 05", label],
+                        "dates": [today_label, cohort_label],
                         "values": {
-                            label: [
+                            cohort_label: [
                                 {"count": 100, "outof": 100, "incomplete": False},
                                 {"count": 40, "outof": 100, "incomplete": False},
                                 {"count": 25, "outof": 100, "incomplete": True},
                             ],
-                            "Jan 05": [{"count": 80, "outof": 80, "incomplete": False}],
+                            today_label: [{"count": 80, "outof": 80, "incomplete": False}],
                         },
                     }
                 ],
@@ -594,12 +606,21 @@ class TestDashboardCharts:
             "paying": {"series": [[3, 9]], "xValues": [True, False]},
         }
 
+        rejected = ScriptedResponse(
+            status=400,
+            json={
+                "error": {
+                    "http_code": 400,
+                    "type": "invalid",
+                    "message": "Invalid chart definition",
+                    "metadata": {"details": "Invalid user property", "reason": "user_property_not_found"},
+                }
+            },
+        )
         result = _driver().run(
             COMPOSITION_ENDPOINT,
             [
-                ScriptedResponse(status=400, json={"error": "invalid property"})
-                if prop == rejected_property
-                else ScriptedResponse(json={"data": charts.get(prop, {})})
+                rejected if prop == rejected_property else ScriptedResponse(json={"data": charts.get(prop, {})})
                 for prop in COMPOSITION_PROPERTIES
             ],
         )
@@ -616,6 +637,36 @@ class TestDashboardCharts:
             {"property": "paying", "value": "False", "users": 9},
         ]
         assert result.rows == [row for row in expected_rows if row["property"] != rejected_property]
+
+    def test_composition_skips_missing_user_property(self) -> None:
+        not_found = ScriptedResponse(
+            status=400,
+            json={
+                "error": {
+                    "http_code": 400,
+                    "type": "invalid",
+                    "message": "Invalid chart definition",
+                    "metadata": {"details": "Invalid user property DMA", "reason": "user_property_not_found"},
+                }
+            },
+        )
+        charts = {
+            "version": ScriptedResponse(json={"data": {"series": [[50]], "xValues": ["1.0"]}}),
+            "DMA": not_found,
+            "paying": ScriptedResponse(json={"data": {"series": [[3]], "xValues": [True]}}),
+        }
+
+        result = _driver().run(
+            COMPOSITION_ENDPOINT,
+            [charts.get(prop, ScriptedResponse(json={"data": {}})) for prop in COMPOSITION_PROPERTIES],
+        )
+
+        assert result.raised is None
+        assert result.params("p") == list(COMPOSITION_PROPERTIES)
+        assert result.rows == [
+            {"property": "version", "value": "1.0", "users": 50},
+            {"property": "paying", "value": "True", "users": 3},
+        ]
 
     def test_revenue_ltv_queries_each_metric_and_stamps_it_onto_rows(self) -> None:
         def ltv_body(r1d: float) -> dict[str, Any]:
@@ -650,6 +701,7 @@ class TestDashboardCharts:
     @parameterized.expand(
         [
             (RETENTION_ENDPOINT, 400),
+            (COMPOSITION_ENDPOINT, 400),
             (COMPOSITION_ENDPOINT, 401),
             (COMPOSITION_ENDPOINT, 403),
             (COMPOSITION_ENDPOINT, 404),

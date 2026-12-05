@@ -877,6 +877,25 @@ jobs:
             # vendor or anything but the SDK. A finding on a line the pull request adds or edits
             # becomes a warning annotation, an advisory row on such a line becomes a notice, and the
             # step summary lists the rest. Hoglint's exit decides the step.
+            #
+            # Hoglint keeps a fact per file in a SQLite database and extracts again every file it
+            # has no fact for. `hoglint compare` reads the base tree and the head tree, so a cold
+            # run extracts both; that extraction is most of this step. Backend CI's repo-checks
+            # already installs the database master publishes and reads facts instead. This job ran
+            # the same command cold. A pull request only: the merge queue and the scheduled run
+            # stay cold. The artifact is untrusted, so `hoglint_fact_cache.py` checks every member
+            # and each database before Hoglint's root sees it, and any failure starts cold.
+            - name: Install the Hoglint fact database
+              id: hoglint-facts
+              if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
+              timeout-minutes: 4
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  python .github/scripts/hoglint_fact_cache.py download "$RUNNER_TEMP/hoglint-facts.zip"
+                  python .github/scripts/hoglint_fact_cache.py install "$RUNNER_TEMP/hoglint-facts.zip" "$RUNNER_TEMP/hoglint-facts"
+
             - name: Check boundaries (hoglint)
               run: |
                   output="$RUNNER_TEMP/hoglint.txt"
@@ -927,7 +946,9 @@ jobs:
 
             # These tests load the full vendor catalog, so a change to one vendor can fail them.
             # A vendors run keeps the tests of the whole catalog and runs the tests that check one
-            # source at a time only for the selected vendors.
+            # source at a time only for the selected vendors. They read the tree and write nothing,
+            # so a full run's 36,000 rows spread over the runner's cores: the collection is done
+            # once, by the controller, and each worker imports only the modules it runs.
             - name: Run vendor catalog tests
               env:
                   MODE: ${{ steps.select.outputs.mode }}
@@ -937,7 +958,7 @@ jobs:
                   if [ "$MODE" = "vendors" ]; then
                       narrow=("--source-vendors=${VENDORS// /,}")
                   fi
-                  pytest -p no:cacheprovider products/warehouse_sources/backend/temporal/data_imports/sources/tests --tb=short "${narrow[@]}"
+                  pytest -p no:cacheprovider -n auto products/warehouse_sources/backend/temporal/data_imports/sources/tests --tb=short "${narrow[@]}"
 
             # These suites check that every vendor declares a valid, unique credential kind and an
             # auth type. A vendors run skips Backend CI, so they run in both modes. The check that
