@@ -256,7 +256,7 @@ def resolve_window(
             raise OverviewRangeError("date_to must be after date_from.")
         start, end = _floor_hour(date_from.astimezone(UTC)), _ceil_hour(date_to)
         if start < retention_start:
-            raise OverviewRangeError(f"date_from can be at most {APP_METRICS2_TTL_DAYS} days ago.")
+            raise OverviewRangeError(f"date_from must be on or after {retention_start:%Y-%m-%d} UTC.")
         interval: Interval = "hour" if end - start <= HOURLY_UP_TO else "day"
     else:
         days = PRESET_DAYS[MessagingOverviewPreset(preset or MessagingOverviewPreset.LAST_7_DAYS)]
@@ -679,6 +679,7 @@ def _code_email_ids(team_id: int, page: Sequence[MessageRow]) -> dict[str, str]:
 def _page_row(row: MessageRow, points: Sequence[MetricCounts], code_email_id: str | None) -> MessageRow:
     return replace(
         row,
+        is_code_send=code_email_id is not None,
         code_email_id=code_email_id,
         sent_series=tuple(point.sent for point in points),
         bounce_series=tuple(point.email_bounced for point in points),

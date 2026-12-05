@@ -75,6 +75,8 @@ class MessagingOverviewQuerySerializer(serializers.Serializer):
         raw_from: str = data["date_from"]
         try:
             if raw_from in MessagingOverviewPreset.values:
+                if data.get("date_to") is not None:
+                    raise serializers.ValidationError({"date_to": "Use date_to only with a datetime date_from."})
                 window = resolve_window(now=timezone.now(), preset=raw_from)
             else:
                 window = resolve_window(

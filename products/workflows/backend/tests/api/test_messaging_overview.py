@@ -97,6 +97,7 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
         batch_job_id = create_batch_job_for_test(team_id=self.team.pk, workflow_id=str(broadcast.id))
         code_send = self._flow("password-reset", origin_product=HogFlow.OriginProduct.TRANSACTIONAL_EMAIL_KEYS)
         code_email_id = create_code_email_for_test(team_id=self.team.pk, key="password-reset", workflow_id=code_send.id)
+        self._flow("unlinked-key", origin_product=HogFlow.OriginProduct.TRANSACTIONAL_EMAIL_KEYS)
         self._flow(
             "Receipt",
             origin_product=HogFlow.OriginProduct.TRANSACTIONAL_EMAILS,
@@ -122,15 +123,17 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
             "Receipt": ("transactional", 0, ["email"]),
             "Onboarding": ("workflow", 3, ["email", "push"]),
             "Reminder": ("workflow", 4, []),
+            "unlinked-key": ("transactional", 0, ["email"]),
         }
         assert rows["password-reset"]["is_code_send"] is True
         assert rows["password-reset"]["code_email_id"] == str(code_email_id)
+        assert (rows["unlinked-key"]["is_code_send"], rows["unlinked-key"]["code_email_id"]) == (False, None)
         assert rows["Receipt"]["template_id"] == "0193a1b2-0000-7000-8000-00000000abcd"
         assert body["totals"]["email_sent"] == 119
         assert body["totals"]["push_sent"] == 2
         assert sum(body["series"]["sent"]) == 121
         assert body["highlights"]["top_volume"]["name"] == "Launch"
-        assert len(body["filter_options"]) == 5
+        assert len(body["filter_options"]) == 6
 
     def test_a_workflow_the_member_cannot_view_counts_nowhere(self) -> None:
         visible = self._flow("Visible")
@@ -297,6 +300,7 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
             ("expired_day", {"date_from": "2026-08-22T13:00:00Z"}),
             ("reversed_within_an_hour", {"date_from": "2026-11-20T10:40:00Z", "date_to": "2026-11-20T10:20:00Z"}),
             ("bad_workflow_id", {"workflow_ids": "not-a-uuid"}),
+            ("date_to_with_preset", {"date_from": "7d", "date_to": "2026-11-01T00:00:00Z"}),
             ("page_too_large", {"limit": "500"}),
         ]
     )
