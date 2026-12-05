@@ -1,4 +1,5 @@
 import copy
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Optional
@@ -140,7 +141,7 @@ def convert_insight_query_to_hogql(
     return result
 
 
-@dataclass
+@dataclass(frozen=False)
 class MaterializableVariable:
     """Info about a variable that can be materialized"""
 
@@ -155,12 +156,19 @@ class MaterializableVariable:
 
     bucket_fn: Optional[str] = None  # e.g. "toStartOfDay" for range variables on timestamp
 
+    # Set when the variable sits inside an expression in WHERE (a lambda, NOT, if(...)) instead of a
+    # direct `column <op> value` comparison. The transform removes every WHERE term that uses the
+    # variable and stores the one column those terms read under code_name. At read time,
+    # read_predicate() rebuilds the terms against that stored column. The template reads the
+    # column as Field([code_name]) and keeps the {variables.<code_name>} placeholder.
+    predicate_template: Optional[ast.Expr] = None
+
     # Plans for propagating this variable's column through each downstream CTE.
     # Keyed by downstream CTE name. Populated by the analyzer; consumed by the transformer.
     downstream_plans: dict[str, "DownstreamCTEPlan"] = field(default_factory=dict)
 
 
-@dataclass
+@frozen
 class VariableUsageInWhere:
     """Details of how a variable is used in a WHERE clause"""
 
@@ -170,6 +178,7 @@ class VariableUsageInWhere:
     column_ast: Optional[ast.Expr] = None
     value_wrapper_fns: Optional[list[str]] = None
     in_or: bool = False  # True when this usage sits inside an OR within the WHERE clause
+    comparison: Optional[ast.CompareOperation] = None
 
 
 @frozen
@@ -178,6 +187,8 @@ class VariableWhereUsages:
 
     usages: list[tuple[Optional[str], VariableUsageInWhere]]
     seen_unmatched: bool
+    # WHERE terms that use the variable inside an expression the transform can rebuild at read time.
+    template_terms: list[tuple[Optional[str], ast.Expr]] = field(default_factory=list)
 
 
 RANGE_OPS = frozenset(
@@ -321,7 +332,11 @@ def analyze_variables_for_materialization(
 
     # Whole-query gates, in the order their messages should win. Each returns the reason
     # the query as a whole can't be materialized, or None.
-    rejection = _reaggregation_rejection(ast_node, result_vars) or _cte_join_rejection(ast_node, result_vars)
+    rejection = (
+        _reaggregation_rejection(ast_node, result_vars)
+        or _template_shape_rejection(ast_node, result_vars)
+        or _cte_join_rejection(ast_node, result_vars)
+    )
     if rejection is not None:
         return False, rejection, []
 
@@ -372,22 +387,21 @@ def _materializable_variable(
         return None, reason
 
     all_usages = where_usages.usages
-    cte_names = {cte for cte, _ in all_usages}
+    cte_names = {cte for cte, _ in all_usages} | {cte for cte, _ in where_usages.template_terms}
     reason = _usage_rejection(where_usages) or _context_rejection(cte_names)
     if reason is not None:
         return None, reason
 
     cte_name = next(iter(cte_names))
+    if where_usages.template_terms:
+        return _template_variable(where_usages, code_name, cte_name, variables_dict)
     # Use the first usage for column info (all usages of the same variable should be consistent)
     variable_usage = all_usages[0][1]
 
     if variable_usage.operator not in SUPPORTED_MATERIALIZATION_OPS:
         return None, f"Unsupported operator {variable_usage.operator}, supported: =, >=, >, <, <="
 
-    variable_id = next(
-        (var_id for var_id, var_data in variables_dict.items() if var_data.get("code_name") == code_name),
-        None,
-    )
+    variable_id = _variable_id(variables_dict, code_name)
     if not variable_id:
         return None, "Variable metadata not found"
 
@@ -433,13 +447,17 @@ def _usage_rejection(where_usages: VariableWhereUsages) -> Optional[str]:
     if any(usage.in_or for _, usage in all_usages):
         return "Variables in OR conditions are not supported for materialization"
 
-    # The transform removes the whole predicate and filters `column <op> value` at read time,
-    # so any other use of the variable would be silently dropped.
+    # The transform removes every WHERE term that uses the variable and rebuilds those terms at
+    # read time, so a use it can't rebuild would be silently dropped.
     if where_usages.seen_unmatched:
         return (
-            "Variable must be compared directly to a column, for example column = {variables.name}. "
-            "Using a variable inside another function or expression in WHERE is not supported for materialization."
+            "Variable must be compared directly to a column, or used in an expression that reads one column, "
+            "for example NOT (column = {variables.name}). Expressions with a subquery, an OR, or another "
+            "variable are not supported for materialization."
         )
+
+    if where_usages.template_terms:
+        return None
 
     if not all_usages:
         return "Variable not used in WHERE clause"
@@ -455,6 +473,78 @@ def _usage_rejection(where_usages: VariableWhereUsages) -> Optional[str]:
     return None
 
 
+def _variable_id(variables_dict: Mapping[str, Mapping[str, object]], code_name: str) -> Optional[str]:
+    return next(
+        (var_id for var_id, var_data in variables_dict.items() if var_data.get("code_name") == code_name),
+        None,
+    )
+
+
+def _template_variable(
+    where_usages: VariableWhereUsages,
+    code_name: str,
+    cte_name: Optional[str],
+    variables_dict: Mapping[str, Mapping[str, object]],
+) -> tuple[Optional[MaterializableVariable], Optional[str]]:
+    """Build a variable that is filtered at read time by rebuilding every WHERE term that uses it.
+
+    Direct comparisons of the same variable join the template, because the transform removes
+    them too. All terms together must read exactly one column: the materialized table stores
+    that column, and the read rebuilds the terms against it.
+    """
+    terms: list[ast.Expr] = [usage.comparison for _, usage in where_usages.usages if usage.comparison is not None]
+    terms.extend(term for _, term in where_usages.template_terms)
+
+    # The read can't re-aggregate rows a CTE passes up, and a template matches many of them.
+    if cte_name is not None:
+        return None, (
+            "A variable used inside an expression in a CTE is not supported for materialization. "
+            "Use it in the top-level query, or compare it directly to a column."
+        )
+
+    scanner = _scan_template_terms(terms)
+    if code_name in scanner.lambda_arg_names:
+        return None, (
+            f"Variable '{code_name}' has the same name as a lambda argument in WHERE. "
+            "Rename the variable or the lambda argument to materialize it."
+        )
+
+    columns = scanner.free_columns
+    if len(columns) != 1:
+        used_with = f"{len(columns)} columns" if columns else "no columns"
+        return None, (
+            "Variable must be used with exactly one column in WHERE to be materialized, for example "
+            f"column = {{variables.name}} or NOT (column = {{variables.name}}). It is used with {used_with}."
+        )
+
+    variable_id = _variable_id(variables_dict, code_name)
+    if not variable_id:
+        return None, "Variable metadata not found"
+
+    column_chain = list(next(iter(columns)))
+    template = terms[0] if len(terms) == 1 else ast.And(exprs=terms)
+    return (
+        MaterializableVariable(
+            variable_id=variable_id,
+            code_name=code_name,
+            column_chain=column_chain,
+            column_expression=".".join(column_chain),
+            cte_name=cte_name,
+            predicate_template=_FreeColumnRenamer(column_chain, code_name).visit(template),
+        ),
+        None,
+    )
+
+
+def read_predicate(var: MaterializableVariable, value: ast.Expr) -> ast.Expr:
+    """The template variable's original WHERE terms, reading the stored column, with `value` in place of
+    the placeholder. Build `value` with ReplaceVariables so lists, multi-select and relative dates
+    resolve as they do for an inline run."""
+    if var.predicate_template is None:
+        raise ValueError(f"Variable '{var.code_name}' has no predicate template")
+    return _PlaceholderValueSubstituter(var.code_name, value).visit(var.predicate_template)
+
+
 def _context_rejection(cte_names: set[Optional[str]]) -> Optional[str]:
     """Reject a variable used in more than one place (two CTEs, or a CTE and the top level)."""
     if len(cte_names) <= 1:
@@ -467,8 +557,9 @@ def _context_rejection(cte_names: set[Optional[str]]) -> Optional[str]:
 def _reaggregation_rejection(
     ast_node: ast.SelectQuery | ast.SelectSetQuery, result_vars: list[MaterializableVariable]
 ) -> Optional[str]:
-    """With range variables the table is bucketed, so every SELECT aggregate must re-aggregate."""
-    if not any(v.bucket_fn is not None for v in result_vars):
+    """Range and template variables match many materialized rows, so every SELECT aggregate must re-aggregate."""
+    has_range = any(v.bucket_fn is not None for v in result_vars)
+    if not has_range and not any(v.predicate_template is not None for v in result_vars):
         return None
     if not isinstance(ast_node, ast.SelectQuery):
         return None
@@ -476,8 +567,105 @@ def _reaggregation_rejection(
     for expr in ast_node.select or []:
         agg_name = _extract_aggregate_name(expr)
         if agg_name and get_reaggregation(agg_name) is None:
-            return f"Aggregate function '{agg_name}' cannot be re-aggregated for range variable materialization"
+            if has_range:
+                return f"Aggregate function '{agg_name}' cannot be re-aggregated for range variable materialization"
+            return (
+                f"Aggregate function '{agg_name}' cannot be re-aggregated, so a variable used inside an "
+                "expression can't be materialized with it"
+            )
     return None
+
+
+def _template_shape_rejection(
+    ast_node: ast.SelectQuery | ast.SelectSetQuery, result_vars: list[MaterializableVariable]
+) -> Optional[str]:
+    """A template matches many stored rows, and the read only merges them back by re-aggregating
+    through GROUP BY. DISTINCT, HAVING and LIMIT act on the stored rows before that merge, so they
+    would give different results than the inline query."""
+    template_vars = [v for v in result_vars if v.predicate_template is not None]
+    if not template_vars:
+        return None
+    if not isinstance(ast_node, ast.SelectQuery):
+        return None
+    if ast_node.limit is not None:
+        return "LIMIT with a variable used inside an expression is not supported for materialization."
+    select = ast_node.select or []
+    if (
+        ast_node.limit_by is not None
+        or ast_node.qualify is not None
+        or ast_node.window_exprs
+        or any(_contains_window_function(expr) for expr in select)
+    ):
+        return (
+            "LIMIT BY, QUALIFY and window functions with a variable used inside an expression are not "
+            "supported for materialization."
+        )
+    # A stored group where the If condition never held keeps the type's default (0), and min or max
+    # over the stored groups then returns that default instead of the inline result.
+    for expr in select:
+        agg_name = _extract_aggregate_name(expr)
+        if (
+            agg_name
+            and agg_name not in REAGGREGATABLE_BASE_FUNCTIONS
+            and _strip_combinators(agg_name) in ("min", "max")
+        ):
+            return (
+                f"Aggregate function '{agg_name}' can't be materialized with a variable used inside an expression. "
+                "Use min or max without a combinator."
+            )
+    # The transform groups by each variable's column once per column, so a template's raw column and a
+    # range variable's bucketed column on the same source column can't both be stored.
+    bucketed_columns = {tuple(v.column_chain) for v in result_vars if v.bucket_fn is not None}
+    if any(tuple(v.column_chain) in bucketed_columns for v in template_vars):
+        return "A variable used inside an expression can't share a column with a range variable for materialization."
+    if ast_node.distinct:
+        return (
+            "SELECT DISTINCT with a variable used inside an expression is not supported for materialization. "
+            "Use GROUP BY instead."
+        )
+    if ast_node.having is not None:
+        return "HAVING with a variable used inside an expression is not supported for materialization."
+    if any(_extract_aggregate_name(expr) is None and _contains_aggregate(expr) for expr in select):
+        return (
+            "An aggregate inside another expression in SELECT, like round(count() / 2), can't be re-aggregated, "
+            "so a variable used inside an expression can't be materialized with it. "
+            "Select the aggregate as its own column."
+        )
+    if not _group_by_keys_selected(ast_node):
+        return "Every GROUP BY column must also be in SELECT to materialize a variable used inside an expression."
+    return None
+
+
+class _WindowFunctionFinder(TraversingVisitor):
+    def __init__(self) -> None:
+        super().__init__()
+        self.found = False
+
+    def visit_window_function(self, node: ast.WindowFunction) -> None:
+        self.found = True
+
+
+def _contains_window_function(expr: ast.Expr) -> bool:
+    finder = _WindowFunctionFinder()
+    finder.visit(expr)
+    return finder.found
+
+
+def _contains_aggregate(expr: ast.Expr) -> bool:
+    finder = _AggregateFinder()
+    finder.visit(expr)
+    return finder.found
+
+
+def _group_by_keys_selected(select_query: ast.SelectQuery) -> bool:
+    """Whether each GROUP BY key is a SELECT column, because the read re-groups by SELECT columns only."""
+    selected: set[str] = set()
+    for expr in select_query.select or []:
+        if isinstance(expr, ast.Alias):
+            selected.add(expr.alias)
+            expr = expr.expr
+        selected.add(expr.to_hogql())
+    return all(key.to_hogql() in selected for key in select_query.group_by or [])
 
 
 def _cte_join_rejection(
@@ -1086,6 +1274,98 @@ class VariablePlaceholderFinder(TraversingVisitor):
             self.variable_placeholders.append(node)
 
 
+class _TemplateTermScanner(TraversingVisitor):
+    """Collects what decides whether a WHERE term can become a predicate template."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.free_columns: set[tuple[str, ...]] = set()
+        self.placeholder_chains: list[list[str | int]] = []
+        self.has_subquery = False
+        self.has_or = False
+        self.lambda_arg_names: set[str] = set()
+        self._lambda_args: list[set[str]] = []
+
+    def visit_field(self, node: ast.Field) -> None:
+        if not any(node.chain[0] in args for args in self._lambda_args):
+            self.free_columns.add(tuple(str(part) for part in node.chain))
+
+    def visit_lambda(self, node: ast.Lambda) -> None:
+        self.lambda_arg_names.update(node.args)
+        self._lambda_args.append(set(node.args))
+        self.visit(node.expr)
+        self._lambda_args.pop()
+
+    def visit_placeholder(self, node: ast.Placeholder) -> None:
+        self.placeholder_chains.append(list(node.chain or []))
+
+    def visit_or(self, node: ast.Or) -> None:
+        self.has_or = True
+        super().visit_or(node)
+
+    def visit_select_query(self, node: ast.SelectQuery) -> None:
+        self.has_subquery = True
+
+    def visit_select_set_query(self, node: ast.SelectSetQuery) -> None:
+        self.has_subquery = True
+
+
+def _scan_template_terms(terms: list[ast.Expr]) -> _TemplateTermScanner:
+    scanner = _TemplateTermScanner()
+    for term in terms:
+        scanner.visit(term)
+    return scanner
+
+
+def _is_template_term(term: ast.Expr, target: ast.Placeholder) -> bool:
+    """Whether a WHERE term can be removed at materialization and rebuilt at read time.
+
+    A subquery would run at read time against different data. An OR keeps the existing
+    OR rejection. Another placeholder would have no value at read time.
+    """
+    scanner = _scan_template_terms([term])
+    return (
+        not scanner.has_subquery
+        and not scanner.has_or
+        and all(chain == target.chain for chain in scanner.placeholder_chains)
+    )
+
+
+class _FreeColumnRenamer(CloningVisitor):
+    """Clones a template so it reads the materialized column (code_name) instead of the source column."""
+
+    def __init__(self, column_chain: list[str], code_name: str) -> None:
+        super().__init__()
+        self._column_chain = column_chain
+        self._code_name = code_name
+        self._lambda_args: list[set[str]] = []
+
+    def visit_lambda(self, node: ast.Lambda) -> ast.Lambda:
+        self._lambda_args.append(set(node.args))
+        try:
+            return super().visit_lambda(node)
+        finally:
+            self._lambda_args.pop()
+
+    def visit_field(self, node: ast.Field) -> ast.Field:
+        is_lambda_arg = any(node.chain[0] in args for args in self._lambda_args)
+        if not is_lambda_arg and [str(part) for part in node.chain] == self._column_chain:
+            return ast.Field(chain=[self._code_name])
+        return super().visit_field(node)
+
+
+class _PlaceholderValueSubstituter(CloningVisitor):
+    def __init__(self, code_name: str, value: ast.Expr) -> None:
+        super().__init__()
+        self._code_name = code_name
+        self._value = value
+
+    def visit_placeholder(self, node: ast.Placeholder) -> ast.Expr:
+        if node.chain != ["variables", self._code_name]:
+            return super().visit_placeholder(node)
+        return clone_expr(self._value)
+
+
 def _contains_placeholder(node: ast.Expr) -> bool:
     found = find_placeholders(node)
     return bool(found.has_filters or found.placeholder_fields or found.placeholder_expressions)
@@ -1116,17 +1396,22 @@ def find_all_variable_usages(
         return VariableWhereUsages(usages=[], seen_unmatched=False)
     finder = VariableInWhereFinder(placeholder)
     finder.visit(ast_node)
-    return VariableWhereUsages(usages=finder.all_results, seen_unmatched=finder.seen_unmatched_in_where)
+    return VariableWhereUsages(
+        usages=finder.all_results,
+        seen_unmatched=finder.seen_unmatched_in_where,
+        template_terms=finder.template_terms,
+    )
 
 
 class VariableInWhereFinder(TraversingVisitor):
     """Find how a variable is used in WHERE clause, including inside CTEs."""
 
-    def __init__(self, target_placeholder: ast.Placeholder):
+    def __init__(self, target_placeholder: ast.Placeholder) -> None:
         super().__init__()
         self.target = target_placeholder
         self.all_results: list[tuple[Optional[str], VariableUsageInWhere]] = []
         self.seen_unmatched_in_where = False
+        self.template_terms: list[tuple[Optional[str], ast.Expr]] = []
         self.in_where = False
         self._removable_compare_ids: set[int] = set()
         self._or_depth = 0
@@ -1137,7 +1422,7 @@ class VariableInWhereFinder(TraversingVisitor):
         """Backward-compat: return first match's usage."""
         return self.all_results[0][1] if self.all_results else None
 
-    def visit_select_query(self, node: ast.SelectQuery):
+    def visit_select_query(self, node: ast.SelectQuery) -> None:
         if node.having:
             finder = VariablePlaceholderFinder()
             finder.visit(node.having)
@@ -1159,8 +1444,38 @@ class VariableInWhereFinder(TraversingVisitor):
             # comparison that is the whole WHERE or a direct term of a top-level AND.
             terms = node.where.exprs if isinstance(node.where, ast.And) else [node.where]
             self._removable_compare_ids = {id(term) for term in terms if isinstance(term, ast.CompareOperation)}
-            self.visit(node.where)
+            for term in terms:
+                self._visit_where_term(term)
             self.in_where, self._or_depth, self._removable_compare_ids = prev_in_where, prev_or_depth, prev_removable
+
+    def _visit_where_term(self, term: ast.Expr) -> None:
+        """Visit one term of the top-level WHERE AND, and keep it whole as a template when it can't be lifted.
+
+        The transform removes whole top-level terms, so a term with a use of the variable that a direct
+        `column <op> value` filter can't express is removed and rebuilt at read time instead.
+        """
+        # A subquery's own WHERE would be visited as a nested context, so a template found there
+        # would hide that the outer term filters through the subquery. No transform can rebuild
+        # such a term at read time.
+        if _scan_template_terms([term]).has_subquery and self._contains_target_placeholder_anywhere(term):
+            self.seen_unmatched_in_where = True
+            return
+
+        results_before = len(self.all_results)
+        unmatched_before = self.seen_unmatched_in_where
+        self.seen_unmatched_in_where = False
+        self.visit(term)
+        term_unmatched = self.seen_unmatched_in_where
+        self.seen_unmatched_in_where = unmatched_before
+
+        if not term_unmatched:
+            return
+        term_in_or = any(usage.in_or for _, usage in self.all_results[results_before:])
+        if not term_in_or and _is_template_term(term, self.target):
+            del self.all_results[results_before:]
+            self.template_terms.append((self._current_cte_name, term))
+        else:
+            self.seen_unmatched_in_where = True
 
     def visit_or(self, node: ast.Or):
         # Only OR nesting within a WHERE clause matters for materialization.
@@ -1172,7 +1487,7 @@ class VariableInWhereFinder(TraversingVisitor):
         if track:
             self._or_depth -= 1
 
-    def visit_compare_operation(self, node: ast.CompareOperation):
+    def visit_compare_operation(self, node: ast.CompareOperation) -> None:
         if not self.in_where:
             return
 
@@ -1216,6 +1531,7 @@ class VariableInWhereFinder(TraversingVisitor):
                         operator=node.op,
                         value_wrapper_fns=wrapper_fns,
                         in_or=self._or_depth > 0,
+                        comparison=node,
                     ),
                 )
             )
@@ -1231,6 +1547,7 @@ class VariableInWhereFinder(TraversingVisitor):
                         column_ast=field_side if not column_chain else None,
                         value_wrapper_fns=wrapper_fns,
                         in_or=self._or_depth > 0,
+                        comparison=node,
                     ),
                 )
             )
@@ -1238,6 +1555,11 @@ class VariableInWhereFinder(TraversingVisitor):
     def visit_placeholder(self, node: ast.Placeholder):
         if self.in_where and node.chain == self.target.chain:
             self.seen_unmatched_in_where = True
+
+    def _contains_target_placeholder_anywhere(self, node: ast.Expr) -> bool:
+        finder = VariablePlaceholderFinder()
+        finder.visit(node)
+        return any(p.chain == self.target.chain for p in finder.variable_placeholders)
 
     def _is_wrapped_target(self, node: Optional[ast.Expr]) -> bool:
         """Whether the node is the target placeholder, optionally inside single-argument calls."""
@@ -1676,15 +1998,8 @@ class MaterializationTransformer(CloningVisitor):
         if where_node is None:
             return None
 
-        if isinstance(where_node, ast.CompareOperation):
-            return None if self._is_variable_comparison(where_node) else where_node
-
         if isinstance(where_node, ast.And):
-            filtered_exprs = [
-                expr
-                for expr in where_node.exprs
-                if not (isinstance(expr, ast.CompareOperation) and self._is_variable_comparison(expr))
-            ]
+            filtered_exprs = [expr for expr in where_node.exprs if not self._is_variable_term(expr)]
             if not filtered_exprs:
                 return None
             if len(filtered_exprs) == 1:
@@ -1694,7 +2009,19 @@ class MaterializationTransformer(CloningVisitor):
         if isinstance(where_node, ast.Or):
             raise MaterializationNotSupportedError("Variables in OR conditions not supported")
 
-        return where_node
+        return None if self._is_variable_term(where_node) else where_node
+
+    def _is_variable_term(self, term: ast.Expr) -> bool:
+        if isinstance(term, ast.CompareOperation) and self._is_variable_comparison(term):
+            return True
+        template_names = {v.code_name for v in self._vars_for_current_context() if v.predicate_template is not None}
+        if not template_names:
+            return False
+        finder = VariablePlaceholderFinder()
+        finder.visit(term)
+        return any(
+            str(p.chain[1]) in template_names for p in finder.variable_placeholders if p.chain and len(p.chain) > 1
+        )
 
     def _is_variable_comparison(self, node: ast.CompareOperation) -> bool:
         return any(self._expr_contains_variable(side) for side in (node.left, node.right))

@@ -2280,12 +2280,17 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("multi_arg_concat_equality", "properties.label = concat('x-', {variables.item})"),
-            ("like_concat", "properties.$current_url LIKE concat('%', {variables.item}, '%')"),
-            ("multi_arg_range_wrapper", "timestamp >= toDateTime64({variables.item}, 6, 'UTC')"),
+            ("two_columns", "properties.label = concat(distinct_id, {variables.item})", "exactly one column"),
+            (
+                "subquery",
+                "person_id IN (SELECT id FROM persons WHERE properties.email = {variables.item})",
+                "compared directly",
+            ),
         ]
     )
-    def test_prepare_executable_query_turns_off_version_that_no_longer_materializes(self, _name: str, predicate: str):
+    def test_prepare_executable_query_turns_off_version_that_no_longer_materializes(
+        self, _name: str, predicate: str, expected_reason: str
+    ):
         saved_query, version = self._unmaterializable_endpoint_version(_name, predicate)
         previously_built = saved_query.query
 
@@ -2303,11 +2308,11 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
         )
         self.assertIsNone(log.user)
         assert log.detail is not None
-        self.assertIn("compared directly", log.detail["context"]["reason"])
+        self.assertIn(expected_reason, log.detail["context"]["reason"])
 
     def test_prepare_executable_query_keeps_version_another_endpoint_reads(self):
         saved_query, version = self._unmaterializable_endpoint_version(
-            "read_by_other", "properties.label = concat('x-', {variables.item})"
+            "read_by_other", "properties.label = concat(distinct_id, {variables.item})"
         )
         reader = Endpoint.objects.create(name="reader", team=self.team, created_by=self.user)
         EndpointVersion.objects.create(
