@@ -22,8 +22,8 @@ import {
     VMState,
 } from './types'
 import {
-    calculateCost,
     convertHogToJS,
+    CostCache,
     convertJSToHog,
     getNestedValue,
     HogVMException,
@@ -84,6 +84,10 @@ function compareValues(left: any, right: any, operation: Operation): boolean {
     ) {
         return false
     }
+    const leftType = typeof left
+    if (leftType === typeof right && (leftType === 'number' || leftType === 'string' || leftType === 'boolean')) {
+        return comparePrimitives(left, right, operation)
+    }
     ;[left, right] = unifyComparisonTypes(left, right)
 
     if (Array.isArray(left) && Array.isArray(right) && left.every(Number.isFinite) && right.every(Number.isFinite)) {
@@ -114,6 +118,10 @@ function compareValues(left: any, right: any, operation: Operation): boolean {
         }
     }
 
+    return comparePrimitives(left, right, operation)
+}
+
+function comparePrimitives(left: any, right: any, operation: Operation): boolean {
     switch (operation) {
         case Operation.EQ:
             return left === right
@@ -176,6 +184,8 @@ export async function execAsync(bytecode: any[] | VMState | Bytecodes, options?:
         }
     }
 }
+
+const isObject = (value: unknown): boolean => typeof value === 'object' && value !== null
 
 const isIndex = (value: unknown): boolean => Number.isInteger(value) && (value as number) >= 0
 
@@ -244,7 +254,8 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
         upvaluesById[upvalue.id] = upvalue
     }
     const stack: any[] = vmState ? vmState.stack.map((v) => convertJSToHog(v)) : []
-    const memStack: number[] = stack.map((s) => calculateCost(s))
+    const costs = new CostCache()
+    const memStack: number[] = stack.map((s) => costs.costOf(s))
     const callStack: CallFrame[] = vmState
         ? vmState.callStack.map((v) => ({ ...v, closure: convertJSToHog(v.closure) }))
         : []
@@ -315,6 +326,16 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
     }
     setChunkBytecode()
 
+    // Code outside the VM can only change the values it is handed, and only an object can change in place.
+    function forgetCostsIfShared(args: any[]): void {
+        for (let i = 0; i < args.length; i++) {
+            if (isObject(args[i])) {
+                costs.clear()
+                return
+            }
+        }
+    }
+
     function popStack(): any {
         if (stack.length === 0) {
             logTelemetry()
@@ -332,8 +353,9 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
     }
 
     function pushStack(value: any): any {
-        memStack.push(calculateCost(value))
-        memUsed += memStack[memStack.length - 1]
+        const cost = costs.costOf(value)
+        memStack.push(cost)
+        memUsed += cost
         maxMemUsed = Math.max(maxMemUsed, memUsed)
         if (memUsed > memLimit && memLimit > 0) {
             throw memoryLimitExceeded(memUsed)
@@ -348,6 +370,9 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
             if (attempted > memLimit) {
                 throw memoryLimitExceeded(attempted)
             }
+        }
+        if (!stlFn.pure) {
+            forgetCostsIfShared(args)
         }
         return callStl(stlFn.fn, args, name, options)
     }
@@ -364,7 +389,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
         return upvalue.location
     }
 
-    function stackKeepFirstElements(count: number): any[] {
+    function closeUpValuesFrom(count: number): void {
         if (count < 0 || stack.length < count) {
             throw new HogVMException('Stack underflow', 'contract')
         }
@@ -379,8 +404,21 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
                 break
             }
         }
+    }
+
+    function stackKeepFirstElements(count: number): any[] {
+        closeUpValuesFrom(count)
         memUsed -= memStack.splice(count).reduce((acc, val) => acc + val, 0)
         return stack.splice(count)
+    }
+
+    function truncateStack(count: number): void {
+        closeUpValuesFrom(count)
+        for (let i = count; i < memStack.length; i++) {
+            memUsed -= memStack[i]
+        }
+        memStack.length = count
+        stack.length = count
     }
 
     function unwindThrowStack(): void {
@@ -405,15 +443,17 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
         }
     }
 
-    function getVMState(): VMState {
+    function getVMState(withFrames = true): VMState {
+        const frames = withFrames
+            ? {
+                  bytecodes,
+                  stack: stack.map((v) => convertHogToJS(v)),
+                  upvalues: sortedUpValues.map((v) => ({ ...v, value: convertHogToJS(v.value) })),
+                  callStack: callStack.map((v) => ({ ...v, closure: convertHogToJS(v.closure) })),
+              }
+            : { bytecodes: {}, stack: [], upvalues: [], callStack: [] }
         return {
-            bytecodes: bytecodes,
-            stack: stack.map((v) => convertHogToJS(v)),
-            upvalues: sortedUpValues.map((v) => ({ ...v, value: convertHogToJS(v.value) })),
-            callStack: callStack.map((v) => ({
-                ...v,
-                closure: convertHogToJS(v.closure),
-            })),
+            ...frames,
             throwStack,
             declaredFunctions,
             ops,
@@ -522,7 +562,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
                         state: getVMState(),
                     } satisfies ExecResult
                 }
-                stackKeepFirstElements(lastCallFrame.stackStart)
+                truncateStack(lastCallFrame.stackStart)
                 pushStack(null)
                 frame = callStack[callStack.length - 1]
                 setChunkBytecode()
@@ -707,7 +747,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
                     popStack()
                     break
                 case Operation.CLOSE_UPVALUE:
-                    stackKeepFirstElements(stack.length - 1)
+                    truncateStack(stack.length - 1)
                     break
                 case Operation.RETURN: {
                     const result = popStack()
@@ -717,11 +757,11 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
                         return {
                             result,
                             finished: true,
-                            state: { ...getVMState(), bytecodes: {}, stack: [], callStack: [], upvalues: [] },
+                            state: getVMState(false),
                         } satisfies ExecResult
                     }
                     const stackStart = lastCallFrame.stackStart
-                    stackKeepFirstElements(stackStart)
+                    truncateStack(stackStart)
                     pushStack(result)
                     frame = callStack[callStack.length - 1]
                     setChunkBytecode()
@@ -735,7 +775,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
                     temp = (callStack.length > 0 ? callStack[callStack.length - 1].stackStart : 0) + next()
                     stack[temp] = popStack()
                     temp2 = memStack[temp]
-                    memStack[temp] = calculateCost(stack[temp])
+                    memStack[temp] = costs.costOf(stack[temp])
                     memUsed += memStack[temp] - temp2
                     maxMemUsed = Math.max(maxMemUsed, memUsed)
                     break
@@ -750,6 +790,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
                 case Operation.SET_PROPERTY:
                     temp = popStack() // value
                     temp2 = popStack() // field
+                    costs.clear()
                     onValues(() => setNestedValue(popStack(), [temp2], temp))
                     break
                 case Operation.DICT:
@@ -949,6 +990,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
                                           .fill(null)
                                           .map(() => popStack())
                                     : stackKeepFirstElements(stack.length - temp)
+                            forgetCostsIfShared(args)
                             pushStack(convertJSToHog(options.functions[name](...args.map((v) => convertHogToJS(v)))))
                         } else if (
                             name !== 'toString' &&

@@ -1,5 +1,12 @@
 import { toHogDate, toHogDateTime } from '../stl/date'
-import { calculateCost, convertHogToJS, convertJSToHog, getNestedValue, unifyComparisonTypes } from '../utils'
+import {
+    calculateCost,
+    convertHogToJS,
+    convertJSToHog,
+    CostCache,
+    getNestedValue,
+    unifyComparisonTypes,
+} from '../utils'
 
 const PTR_COST = 8
 
@@ -100,6 +107,43 @@ describe('hogvm utils', () => {
         const obj: Record<string, any> = {}
         obj['key'] = obj
         expect(calculateCost(obj)).toBe(PTR_COST * 3 + 3)
+    })
+
+    describe('CostCache', () => {
+        const leaf = new Map<any, any>([['name', 'leaf']])
+        const selfLoop: Record<string, any> = { pad: 'padding' }
+        selfLoop.self = selfLoop
+        const first = new Map<any, any>([['name', 'first']])
+        const second = new Map<any, any>([['first', first]])
+        first.set('second', second)
+        const sparse: any[] = [leaf, 'text']
+        sparse[5] = undefined
+        sparse[9] = 1
+
+        test.each([
+            ['a value held in several places', [[leaf, leaf, { again: leaf }], leaf]],
+            ['an object used as a map key', [new Map<any, any>([[leaf, [leaf]]]), leaf]],
+            ['a sparse array', [sparse, leaf]],
+            ['a loop reached from outside it', [[selfLoop, { inner: selfLoop }], selfLoop]],
+            ['a loop of two values, each asked for', [[first, second], second, first]],
+        ])('agrees with calculateCost for %s, in any order and on repeat', (_label, values) => {
+            for (const order of [values, [...values].reverse()]) {
+                const cache = new CostCache()
+                for (const value of [...order, ...order]) {
+                    expect(cache.costOf(value)).toBe(calculateCost(value))
+                }
+            }
+        })
+
+        test('gives the new cost of a holder after clear, when a value inside it has changed', () => {
+            const inner = new Map<any, any>([['k', 'v']])
+            const holder = [inner, [inner]]
+            const cache = new CostCache()
+            cache.costOf(holder)
+            inner.set('k', 'a much longer value')
+            cache.clear()
+            expect(cache.costOf(holder)).toBe(calculateCost(holder))
+        })
     })
 
     test('convertJSToHog preserves circular references', () => {

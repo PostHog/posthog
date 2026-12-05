@@ -162,6 +162,9 @@ export interface STLFunction {
     maxArgs?: number
     // Memory the result will cost, so the VM can refuse the call before the function builds the result
     memoryCost?: (args: any[]) => number
+    // Set only when the function never changes an argument, or anything an argument holds, in place.
+    // The VM keeps the memory costs it has worked out across a call to such a function.
+    pure?: boolean
 }
 
 export interface AsyncSTLFunction {
