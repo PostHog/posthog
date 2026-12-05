@@ -412,10 +412,11 @@ def fetch_client_json_document(url: str, *, what: str) -> tuple[dict, requests.R
             timeout_seconds=CIMD_FETCH_TIMEOUT_SECONDS,
             user_agent="PostHog-CIMD/1.0",
         )
+    # The underlying exception stays the cause, because the resolution failure log records it.
     except JSONDocumentRejectedError as e:
-        raise CIMDValidationError(str(e)) from e
+        raise CIMDValidationError(str(e)) from (e.__cause__ or e)
     except JSONDocumentFetchError as e:
-        raise CIMDFetchError(str(e)) from e
+        raise CIMDFetchError(str(e)) from (e.__cause__ or e)
 
 
 def _resolve_grant_type(metadata: CIMDMetadataDocument) -> str:
