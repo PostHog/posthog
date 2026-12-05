@@ -1,3 +1,5 @@
+import { MOCK_TEAM_ID } from 'lib/api.mock'
+
 import '@testing-library/jest-dom'
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -212,7 +214,7 @@ describe('MessagingOverviewScene', () => {
                                     done: false,
                                     title: 'Connect a channel',
                                     next_step: 'Connect an email channel to send from.',
-                                    app_url: '/workflows/channels',
+                                    app_url: `https://app.example.com/project/${MOCK_TEAM_ID}/workflows/onboarding?path=messaging&step=channel`,
                                 },
                             ],
                             ready_to_send_email: false,
@@ -364,7 +366,9 @@ describe('MessagingOverviewScene', () => {
             expect(setupRequests).toEqual(expectedSetupRequests)
             expect(
                 document.querySelector('[data-attr="messaging-overview-onboarding-next-step"]')?.getAttribute('href')
-            ).toEqual(showsNextStep ? expect.stringMatching(/\/workflows\/channels$/) : undefined)
+            ).toEqual(
+                showsNextStep ? `/project/${MOCK_TEAM_ID}/workflows/onboarding?path=messaging&step=channel` : undefined
+            )
         } finally {
             window.POSTHOG_APP_CONTEXT = priorAppContext
         }
