@@ -96,6 +96,7 @@ from products.messaging.backend.services.refusal_explanations import (
 from products.messaging.backend.services.refused_send_status import record_refused_sends
 from products.messaging.backend.services.transactional_email_status import keyed_message_id
 from products.messaging.backend.tasks import detect_code_email_source_task
+from products.notifications.backend.facade.api import publish_resource_edited
 from products.workflows.backend.facade.api import WorkflowNotFound, get_workflow_summary
 from products.workflows.backend.facade.sandbox_email import provision_sandbox_sender
 from products.workflows.backend.facade.transactional_emails import (
@@ -672,10 +673,25 @@ def _keep_template_sender(template: MessageTemplate, sender_id: int | None) -> N
     if sender_id is None or _template_sender(email).get("integrationId") == sender_id:
         return
     content = {**template.content, "email": {**email, "from": {**_template_sender(email), "integrationId": sender_id}}}
-    # Moving updated_at lets an open editor see the change instead of saving over it.
+    updated_at = timezone.now()
     MessageTemplate.objects.filter(team_id=template.team_id, id=template.id).update(
-        content=content, updated_at=timezone.now()
+        content=content, updated_at=updated_at
     )
+    # An open editor still holds the test sender, and a save from it would fail, so it is told to refresh.
+    transaction.on_commit(lambda: _announce_template_edited(template, updated_at))
+
+
+def _announce_template_edited(template: MessageTemplate, updated_at: datetime) -> None:
+    try:
+        publish_resource_edited(
+            team=Team.objects.get(id=template.team_id),
+            resource_type="MessageTemplate",
+            resource_id=str(template.id),
+            updated_at=updated_at.isoformat(),
+            ac_resource_type="hog_flow",
+        )
+    except Exception as e:
+        logger.warning("transactional_email_test_sender_move_not_announced", template_id=str(template.id), error=str(e))
 
 
 def _has_sender_for(team_id: int, address: str) -> bool:
@@ -697,7 +713,7 @@ def move_test_sender_emails(team_id: int) -> int:
     ).values_list("id", "content")
     moved = 0
     for template_id, content in templates:
-        address = parseaddr(_template_sender((content or {}).get("email") or {}).get("email") or "")[1]
+        address = (_template_sender((content or {}).get("email") or {}).get("email") or "").strip()
         # Only an email that can move is saved, so a verification doesn't write a version for every other one.
         if not _has_sender_for(team_id, address):
             continue

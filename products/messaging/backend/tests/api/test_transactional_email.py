@@ -2998,9 +2998,17 @@ class TestTransactionalEmail(APIBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
 
-        verified = self.client.post(f"/api/projects/{self.team.id}/integrations/{sender.id}/email/verify/")
+        with (
+            patch("products.messaging.backend.services.transactional_email.publish_resource_edited") as published,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            verified = self.client.post(f"/api/projects/{self.team.id}/integrations/{sender.id}/email/verify/")
 
         assert verified.status_code == status.HTTP_200_OK, verified.json()
+        # An editor open on a moved template is told to refresh, so it doesn't save the old sender over the move.
+        assert {call.kwargs["resource_id"] for call in published.call_args_list} == {
+            str(templates[name].id) for name in ("welcome", "billing", "no_address")
+        }
         moved = {}
         for name, template in templates.items():
             shown = self.client.get(f"/api/projects/{self.team.id}/messaging_templates/{template.id}/").json()

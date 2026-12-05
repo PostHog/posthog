@@ -154,7 +154,7 @@ describe('the transactional email wizard without a verified sender', () => {
         fireEvent.click(await screen.findByText('Use the PostHog test sender'))
 
         expect(nextButton()).toHaveAttribute('aria-disabled', 'true')
-        expect(logic.values.currentStepErrors).toEqual([TEST_SENDER_SENSITIVE_REASON])
+        expect(await screen.findByText(TEST_SENDER_SENSITIVE_REASON, { exact: false })).toBeVisible()
     })
 
     it.each<[string, () => void]>([
