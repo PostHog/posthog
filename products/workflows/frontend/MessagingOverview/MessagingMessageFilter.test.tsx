@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom'
 
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render } from '@testing-library/react'
 import { Provider } from 'kea'
 import { router } from 'kea-router'
 
@@ -32,13 +32,13 @@ describe('MessagingMessageFilter', () => {
         const logic = messagingOverviewLogic()
         logic.mount()
 
-        render(
+        const { container } = render(
             <Provider>
                 <MessagingMessageFilter options={OPTIONS} />
             </Provider>
         )
 
-        expect(screen.getByRole('button', { name: label })).toBeInTheDocument()
+        expect(container.querySelector('[data-attr="messaging-overview-message-filter"]')).toHaveTextContent(label)
         logic.unmount()
     })
 })
