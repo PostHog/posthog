@@ -111,12 +111,15 @@ Five reads give you the whole picture. Run the independent ones together.
    GROUP BY short_id
    ```
 
-5. The SQL cells of the notebooks that changed in the last 30 days. The ones with the most days between creation and
-   the last edit come first. Pass `truncate: false`:
+5. The SQL cells of the notebooks that changed in the last 30 days. The query drops the cells that run on a direct
+   connection, because a metric runs in PostHog. The ones with the most days between creation and the last edit come
+   first. Pass `truncate: false`:
 
    ```sql
    SELECT short_id, title, dateDiff('day', created_at, last_modified_at) AS days_from_create_to_edit,
-       arraySlice(arrayMap(x -> substringUTF8(x, 1, 600), extractAll(markdown, '<SQLV2[^>]*? code="((?:[^"\\\\]|\\\\.)*)"')), 1, 5) AS sql_cells
+       arraySlice(arrayMap(cell -> substringUTF8(cell[2], 1, 600),
+           arrayFilter(cell -> NOT (cell[1] LIKE '%connectionId=%' OR cell[3] LIKE '%connectionId=%'),
+               extractAllGroupsVertical(markdown, '<SQLV2([^>]*?) code="((?:[^"\\\\]|\\\\.)*)"([^>]*)'))), 1, 5) AS sql_cells
    FROM system.notebooks
    WHERE deleted = 0 AND visibility = 'default' AND markdown LIKE '%<SQLV2 %'
        AND last_modified_at > now() - INTERVAL 30 DAY
@@ -139,9 +142,9 @@ Drop:
   lifecycle, stickiness and paths insights do not, so leave them out of the first batch and say so in the report.
 
 From a notebook, take a query only when it is an aggregate with a clear grain, such as a rate or a total over a period.
-Skip exploration queries, row lists, and queries fixed to one date or one customer. Skip a notebook that reads as a
-one-off report or investigation. For a notebook, the evidence is its title and the days from its creation to its last edit,
-because notebooks have no view count.
+Skip exploration queries, row lists, queries fixed to one date or one customer, and queries that read the result of
+another cell. Skip a notebook that reads as a one-off report or investigation. For a notebook, the evidence is its title
+and the days from its creation to its last edit, because notebooks have no view count.
 
 When the team has few viewed insights, propose fewer metrics. Do not fill the list to 10.
 
@@ -163,6 +166,8 @@ Stop there. Create nothing, and propose no certification or join, until the user
 Follow the field rules in [Save one metric](#save-one-metric).
 Use `source_insight_short_id` for everything that comes from an insight.
 Use a `HogQLQuery` definition for a notebook cell or a canvas query.
+Read 5 cuts each cell at 600 characters. Before you save a notebook cell, read its full `code` with
+`posthog:notebooks-get`. Skip the cell when its `depends_on` list is not empty.
 If a create fails, report it and continue with the next measure.
 
 Leave every metric `proposed`. Do not start an approval during setup.
