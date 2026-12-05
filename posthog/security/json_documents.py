@@ -114,8 +114,12 @@ def _read_body(response: requests.Response, *, what: str, max_size: int, timeout
     if response.status_code != 200:
         raise JSONDocumentFetchError(f"{what} endpoint did not return HTTP 200")
 
-    content_length = response.headers.get("Content-Length")
-    if content_length and content_length.isdigit() and int(content_length) > max_size:
+    # A malformed Content-Length is ignored, and the size check while reading still applies.
+    try:
+        content_length = int(response.headers.get("Content-Length") or 0)
+    except ValueError:
+        content_length = 0
+    if content_length > max_size:
         raise JSONDocumentRejectedError(f"{what} exceeds {max_size} byte limit")
 
     # The per-read timeout alone lets a server that sends one byte just inside it keep the connection open
