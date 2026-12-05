@@ -792,6 +792,18 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
             ("ip_address_issuer", {"issuer": "https://203.0.113.7"}, {}, "issuer"),
             ("issuer_with_a_query", {"issuer": f"{_CUSTOM_ISSUER}?tenant=1"}, {}, "issuer"),
             (
+                "issuer_with_an_empty_query",
+                {"issuer": f"{_CUSTOM_ISSUER}?"},
+                {"discovery_issuer": f"{_CUSTOM_ISSUER}?"},
+                "issuer",
+            ),
+            (
+                "issuer_with_an_empty_fragment",
+                {"issuer": f"{_CUSTOM_ISSUER}#"},
+                {"discovery_issuer": f"{_CUSTOM_ISSUER}#"},
+                "issuer",
+            ),
+            (
                 "registry_providers_issuer",
                 {"issuer": FAKE_WORKLOAD_ISSUER},
                 {"discovery_issuer": FAKE_WORKLOAD_ISSUER},

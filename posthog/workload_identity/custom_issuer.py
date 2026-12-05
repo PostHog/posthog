@@ -58,8 +58,10 @@ def custom_issuer_url_error(issuer: str) -> str | None:
     if not issuer.isprintable():
         return "Issuer must not contain control characters."
     parsed = urlparse(issuer)
-    if parsed.query or parsed.params:
-        return "Issuer must not contain a query string."
+    # Checked on the text, because urlparse reports an empty query or fragment for a trailing "?" or "#", which
+    # would swallow the discovery path appended to the issuer.
+    if "?" in issuer or "#" in issuer or parsed.params:
+        return "Issuer must not contain a query string or a fragment."
     host = parsed.hostname or ""
     if not host:
         return "Issuer must name a host."
