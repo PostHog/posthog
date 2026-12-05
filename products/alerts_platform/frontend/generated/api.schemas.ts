@@ -577,7 +577,7 @@ export type PlatformAlertConfigurationApiSourceConfig = { [key: string]: unknown
 export type PlatformAlertConfigurationApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type PlatformAlertConfigurationApiAnnotations = { [key: string]: string }
 
@@ -670,7 +670,7 @@ export interface PlatformAlertConfigurationApi {
     readonly alerts: readonly PlatformAlertApi[]
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     readonly labels: PlatformAlertConfigurationApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     readonly annotations: PlatformAlertConfigurationApiAnnotations
     /** Who created the alert. Null when it was created by a system or the user is gone. Set on reads of the list and of one alert. */
     readonly created_by: UserBasicApi | null
@@ -752,7 +752,7 @@ export interface ErrorTrackingPlatformAlertConfigApi {
 export type ErrorTrackingPlatformAlertConfigurationCreateApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type ErrorTrackingPlatformAlertConfigurationCreateApiAnnotations = { [key: string]: string }
 
@@ -797,7 +797,7 @@ export interface ErrorTrackingPlatformAlertConfigurationCreateApi {
     send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: ErrorTrackingPlatformAlertConfigurationCreateApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     annotations?: ErrorTrackingPlatformAlertConfigurationCreateApiAnnotations
 }
 
@@ -1244,7 +1244,7 @@ export interface LogsPlatformAlertSourceConfigApi {
 export type LogsPlatformAlertConfigurationCreateApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type LogsPlatformAlertConfigurationCreateApiAnnotations = { [key: string]: string }
 
@@ -1289,7 +1289,7 @@ export interface LogsPlatformAlertConfigurationCreateApi {
     send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: LogsPlatformAlertConfigurationCreateApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     annotations?: LogsPlatformAlertConfigurationCreateApiAnnotations
 }
 
@@ -1353,7 +1353,7 @@ export interface MetricsPlatformAlertConfigApi {
 export type MetricsPlatformAlertConfigurationCreateApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type MetricsPlatformAlertConfigurationCreateApiAnnotations = { [key: string]: string }
 
@@ -1398,7 +1398,7 @@ export interface MetricsPlatformAlertConfigurationCreateApi {
     send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: MetricsPlatformAlertConfigurationCreateApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     annotations?: MetricsPlatformAlertConfigurationCreateApiAnnotations
     /**
      * Minutes between scheduled checks. One of: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60. Defaults to 1 on a create. An edit that leaves it out keeps the stored value.
@@ -1487,7 +1487,7 @@ export interface TracesPlatformAlertConfigApi {
 export type TracesPlatformAlertConfigurationCreateApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type TracesPlatformAlertConfigurationCreateApiAnnotations = { [key: string]: string }
 
@@ -1532,7 +1532,7 @@ export interface TracesPlatformAlertConfigurationCreateApi {
     send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: TracesPlatformAlertConfigurationCreateApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     annotations?: TracesPlatformAlertConfigurationCreateApiAnnotations
 }
 
@@ -1562,7 +1562,7 @@ export interface WarehouseDestinationAlertConfigApi {
 export type WarehouseDestinationPlatformAlertConfigurationCreateApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type WarehouseDestinationPlatformAlertConfigurationCreateApiAnnotations = { [key: string]: string }
 
@@ -1607,7 +1607,7 @@ export interface WarehouseDestinationPlatformAlertConfigurationCreateApi {
     send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: WarehouseDestinationPlatformAlertConfigurationCreateApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     annotations?: WarehouseDestinationPlatformAlertConfigurationCreateApiAnnotations
 }
 
@@ -1649,7 +1649,7 @@ export interface WarehouseSourceAlertConfigApi {
 export type WarehouseSourcePlatformAlertConfigurationCreateApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type WarehouseSourcePlatformAlertConfigurationCreateApiAnnotations = { [key: string]: string }
 
@@ -1694,7 +1694,7 @@ export interface WarehouseSourcePlatformAlertConfigurationCreateApi {
     send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: WarehouseSourcePlatformAlertConfigurationCreateApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     annotations?: WarehouseSourcePlatformAlertConfigurationCreateApiAnnotations
 }
 
@@ -1722,7 +1722,7 @@ export const ErrorTrackingPlatformAlertConfigurationEditApiSourceKind = {
 export type ErrorTrackingPlatformAlertConfigurationEditApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type ErrorTrackingPlatformAlertConfigurationEditApiAnnotations = { [key: string]: string }
 
@@ -1767,7 +1767,7 @@ export interface ErrorTrackingPlatformAlertConfigurationEditApi {
     send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: ErrorTrackingPlatformAlertConfigurationEditApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     annotations?: ErrorTrackingPlatformAlertConfigurationEditApiAnnotations
 }
 
@@ -1873,7 +1873,7 @@ export interface InsightPlatformAlertSourceConfigApi {
 export type InsightPlatformAlertConfigurationEditApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type InsightPlatformAlertConfigurationEditApiAnnotations = { [key: string]: string }
 
@@ -1918,7 +1918,7 @@ export interface InsightPlatformAlertConfigurationEditApi {
     send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: InsightPlatformAlertConfigurationEditApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     annotations?: InsightPlatformAlertConfigurationEditApiAnnotations
 }
 
@@ -1938,7 +1938,7 @@ export const LogsPlatformAlertConfigurationEditApiSourceKind = {
 export type LogsPlatformAlertConfigurationEditApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type LogsPlatformAlertConfigurationEditApiAnnotations = { [key: string]: string }
 
@@ -1983,7 +1983,7 @@ export interface LogsPlatformAlertConfigurationEditApi {
     send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: LogsPlatformAlertConfigurationEditApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     annotations?: LogsPlatformAlertConfigurationEditApiAnnotations
 }
 
@@ -2003,7 +2003,7 @@ export const MetricsPlatformAlertConfigurationEditApiSourceKind = {
 export type MetricsPlatformAlertConfigurationEditApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type MetricsPlatformAlertConfigurationEditApiAnnotations = { [key: string]: string }
 
@@ -2048,7 +2048,7 @@ export interface MetricsPlatformAlertConfigurationEditApi {
     send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: MetricsPlatformAlertConfigurationEditApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     annotations?: MetricsPlatformAlertConfigurationEditApiAnnotations
     /**
      * Minutes between scheduled checks. One of: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60. Defaults to 1 on a create. An edit that leaves it out keeps the stored value.
@@ -2073,7 +2073,7 @@ export const TracesPlatformAlertConfigurationEditApiSourceKind = {
 export type TracesPlatformAlertConfigurationEditApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type TracesPlatformAlertConfigurationEditApiAnnotations = { [key: string]: string }
 
@@ -2118,7 +2118,7 @@ export interface TracesPlatformAlertConfigurationEditApi {
     send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: TracesPlatformAlertConfigurationEditApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     annotations?: TracesPlatformAlertConfigurationEditApiAnnotations
 }
 
@@ -2138,7 +2138,7 @@ export const WarehouseDestinationPlatformAlertConfigurationEditApiSourceKind = {
 export type WarehouseDestinationPlatformAlertConfigurationEditApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type WarehouseDestinationPlatformAlertConfigurationEditApiAnnotations = { [key: string]: string }
 
@@ -2183,7 +2183,7 @@ export interface WarehouseDestinationPlatformAlertConfigurationEditApi {
     send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: WarehouseDestinationPlatformAlertConfigurationEditApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     annotations?: WarehouseDestinationPlatformAlertConfigurationEditApiAnnotations
 }
 
@@ -2203,7 +2203,7 @@ export const WarehouseSourcePlatformAlertConfigurationEditApiSourceKind = {
 export type WarehouseSourcePlatformAlertConfigurationEditApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type WarehouseSourcePlatformAlertConfigurationEditApiAnnotations = { [key: string]: string }
 
@@ -2248,7 +2248,7 @@ export interface WarehouseSourcePlatformAlertConfigurationEditApi {
     send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: WarehouseSourcePlatformAlertConfigurationEditApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     annotations?: WarehouseSourcePlatformAlertConfigurationEditApiAnnotations
 }
 
@@ -2277,7 +2277,7 @@ export const PatchedErrorTrackingPlatformAlertConfigurationEditApiSourceKind = {
 export type PatchedErrorTrackingPlatformAlertConfigurationEditApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type PatchedErrorTrackingPlatformAlertConfigurationEditApiAnnotations = { [key: string]: string }
 
@@ -2322,7 +2322,7 @@ export interface PatchedErrorTrackingPlatformAlertConfigurationEditApi {
     send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: PatchedErrorTrackingPlatformAlertConfigurationEditApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     annotations?: PatchedErrorTrackingPlatformAlertConfigurationEditApiAnnotations
 }
 
@@ -2342,7 +2342,7 @@ export const PatchedInsightPlatformAlertConfigurationEditApiSourceKind = {
 export type PatchedInsightPlatformAlertConfigurationEditApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type PatchedInsightPlatformAlertConfigurationEditApiAnnotations = { [key: string]: string }
 
@@ -2387,7 +2387,7 @@ export interface PatchedInsightPlatformAlertConfigurationEditApi {
     send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: PatchedInsightPlatformAlertConfigurationEditApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     annotations?: PatchedInsightPlatformAlertConfigurationEditApiAnnotations
 }
 
@@ -2407,7 +2407,7 @@ export const PatchedLogsPlatformAlertConfigurationEditApiSourceKind = {
 export type PatchedLogsPlatformAlertConfigurationEditApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type PatchedLogsPlatformAlertConfigurationEditApiAnnotations = { [key: string]: string }
 
@@ -2452,7 +2452,7 @@ export interface PatchedLogsPlatformAlertConfigurationEditApi {
     send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: PatchedLogsPlatformAlertConfigurationEditApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     annotations?: PatchedLogsPlatformAlertConfigurationEditApiAnnotations
 }
 
@@ -2472,7 +2472,7 @@ export const PatchedMetricsPlatformAlertConfigurationEditApiSourceKind = {
 export type PatchedMetricsPlatformAlertConfigurationEditApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type PatchedMetricsPlatformAlertConfigurationEditApiAnnotations = { [key: string]: string }
 
@@ -2517,7 +2517,7 @@ export interface PatchedMetricsPlatformAlertConfigurationEditApi {
     send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: PatchedMetricsPlatformAlertConfigurationEditApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     annotations?: PatchedMetricsPlatformAlertConfigurationEditApiAnnotations
     /**
      * Minutes between scheduled checks. One of: 1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60. Defaults to 1 on a create. An edit that leaves it out keeps the stored value.
@@ -2542,7 +2542,7 @@ export const PatchedTracesPlatformAlertConfigurationEditApiSourceKind = {
 export type PatchedTracesPlatformAlertConfigurationEditApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type PatchedTracesPlatformAlertConfigurationEditApiAnnotations = { [key: string]: string }
 
@@ -2587,7 +2587,7 @@ export interface PatchedTracesPlatformAlertConfigurationEditApi {
     send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: PatchedTracesPlatformAlertConfigurationEditApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     annotations?: PatchedTracesPlatformAlertConfigurationEditApiAnnotations
 }
 
@@ -2607,7 +2607,7 @@ export const PatchedWarehouseDestinationPlatformAlertConfigurationEditApiSourceK
 export type PatchedWarehouseDestinationPlatformAlertConfigurationEditApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type PatchedWarehouseDestinationPlatformAlertConfigurationEditApiAnnotations = { [key: string]: string }
 
@@ -2652,7 +2652,7 @@ export interface PatchedWarehouseDestinationPlatformAlertConfigurationEditApi {
     send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: PatchedWarehouseDestinationPlatformAlertConfigurationEditApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     annotations?: PatchedWarehouseDestinationPlatformAlertConfigurationEditApiAnnotations
 }
 
@@ -2672,7 +2672,7 @@ export const PatchedWarehouseSourcePlatformAlertConfigurationEditApiSourceKind =
 export type PatchedWarehouseSourcePlatformAlertConfigurationEditApiLabels = { [key: string]: string }
 
 /**
- * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value.
  */
 export type PatchedWarehouseSourcePlatformAlertConfigurationEditApiAnnotations = { [key: string]: string }
 
@@ -2717,7 +2717,7 @@ export interface PatchedWarehouseSourcePlatformAlertConfigurationEditApi {
     send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: PatchedWarehouseSourcePlatformAlertConfigurationEditApiLabels
-    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values use Go templates, as in Prometheus: {{ $labels.<name> }} reads a grouping key or label of the alert, {{ $value }} the checked value, with if, else, with, and the functions humanize, humanize1024, humanizeDuration, humanizePercentage, printf, print, reReplaceAll, match, toUpper, toLower, len, eq, ne, lt, le, gt, ge, and, or and not. An annotation whose name ends in _url must start with https://, and its host cannot use a label or the value. */
     annotations?: PatchedWarehouseSourcePlatformAlertConfigurationEditApiAnnotations
 }
 

@@ -72,7 +72,7 @@ IMAGE_REFUSAL: Final = "invalid_blocks"
 # `<url>` link. The URL is the visible text of its link, so it shows where it goes, and a host holds no
 # `user@` prefix that could make it read as another site.
 # Only a rule detail whose label ends `_url` becomes a link, so ingested data cannot choose the site it
-# opens: a rule label takes no template, and `validate_annotations` lets none into a `_url` host.
+# opens: a rule label takes no template, and `validate_annotations` lets no label or value into a `_url` host.
 # A rule label takes no URL check, so the value must be `https` with a plain host, as a `_url` annotation
 # must (`_LINK_HOST` in `rule_metadata.py`), and hold no format character, which could reverse what the
 # link shows.

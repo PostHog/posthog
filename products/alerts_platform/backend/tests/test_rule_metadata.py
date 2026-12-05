@@ -17,6 +17,8 @@ from products.alerts_platform.backend.logic.rule_metadata import (
         ("one_label", "{{ $labels.service_name }} is down", ["service_name"]),
         ("tight_spacing", "{{$labels.team}}", ["team"]),
         ("two_labels", "{{ $labels.team }}/{{ $labels.env }}", ["team", "env"]),
+        ("inside_a_condition", '{{ if eq $labels.team "a" }}a{{ end }}', ["team"]),
+        ("as_a_field_of_dot", "{{ .Labels.team | toUpper }}", ["team"]),
     ]
 )
 def test_a_template_needs_every_label_it_references(_name: str, value: str, referenced: list[str]) -> None:
@@ -27,14 +29,13 @@ def test_a_template_needs_every_label_it_references(_name: str, value: str, refe
 
 @parameterized.expand(
     [
-        ("function", "{{ humanize $value }}"),
-        ("control_flow", '{{ if eq $labels.team "a" }}a{{ end }}'),
-        ("index_syntax", '{{ index $labels "team" }}'),
+        ("unsupported_function", '{{ index $labels "team" }}'),
         ("unclosed", "{{ $labels.team is down"),
         ("unclosed_after_a_valid_one", "{{ $value }} then {{ humanize $value"),
+        ("invalid_pattern", '{{ reReplaceAll "(" "" $labels.team }}'),
     ]
 )
-def test_a_template_beyond_substitution_is_refused(_name: str, value: str) -> None:
+def test_a_template_that_cannot_render_is_refused(_name: str, value: str) -> None:
     with pytest.raises(InvalidRuleMetadata):
         validate_annotations({"summary": value}, {"team"})
 
@@ -55,8 +56,14 @@ def test_an_invalid_label_is_refused(_name: str, labels: dict[str, str]) -> None
         validate_labels(labels)
 
 
-def test_a_link_may_template_its_path() -> None:
-    validate_annotations({"runbook_url": "https://runbooks.example.com/{{ $labels.team }}"}, {"team"})
+@parameterized.expand(
+    [
+        ("path", "https://runbooks.example.com/{{ $labels.team }}"),
+        ("host_from_constants", 'https://grafana.{{ if eq "prod-us" "prod-eu" }}eu{{ else }}us{{ end }}.example.com/d'),
+    ]
+)
+def test_a_link_may_template_its_path_and_a_constant_host(_name: str, value: str) -> None:
+    validate_annotations({"runbook_url": value}, {"team"})
 
 
 @parameterized.expand(
@@ -66,6 +73,8 @@ def test_a_link_may_template_its_path() -> None:
         ("templated_subdomain", "https://{{ $labels.team }}.example.com/runbook"),
         ("backslash_for_a_host", "https://\\/{{ $labels.team }}"),
         ("credentials_before_the_host", "https://user@{{ $labels.team }}/runbook"),
+        ("host_from_a_function_of_a_label", 'https://{{ reReplaceAll "a" "b" $labels.team }}.example.com/'),
+        ("constant_host_with_a_slash", 'https://{{ "evil.example/x" }}.example.com/'),
     ]
 )
 def test_a_link_may_not_template_its_site(_name: str, value: str) -> None:
@@ -77,6 +86,14 @@ def test_a_link_may_not_template_its_site(_name: str, value: str) -> None:
     [
         ("label", "summary", "{{ $labels.service }} is down", "checkout is down"),
         ("value", "summary", "{{$value}} errors", "312 errors"),
+        ("function", "summary", "{{ $value | humanize }} errors", "312 errors"),
+        ("condition", "summary", '{{ if eq $labels.service "checkout" }}shop{{ else }}other{{ end }}', "shop"),
+        (
+            "link_quotes_what_an_action_prints_but_not_its_own_text",
+            "runbook_url",
+            "https://r.example.com/{{ if $labels.service }}team/a?b{{ end }}/{{ $labels.path }}",
+            "https://r.example.com/team/a?b/a%2F..%3Fx%3D1",
+        ),
         ("label_the_group_lacks", "summary", "{{ $labels.region }} is down", " is down"),
         (
             "link_value_cannot_leave_the_path",
@@ -84,7 +101,8 @@ def test_a_link_may_not_template_its_site(_name: str, value: str) -> None:
             "https://r.example.com/{{ $labels.path }}",
             "https://r.example.com/a%2F..%3Fx%3D1",
         ),
-        ("template_that_no_longer_validates", "summary", "{{ humanize $value }}", None),
+        ("template_that_no_longer_validates", "summary", "{{ query $value }}", None),
+        ("template_that_fails_for_this_group", "summary", "{{ humanize $labels.service }}", None),
         ("link_value_that_climbs_the_path", "runbook_url", "https://r.example.com/a/{{ $labels.up }}/b", None),
         (
             "link_value_beside_an_encoded_dot",
