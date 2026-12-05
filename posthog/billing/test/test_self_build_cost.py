@@ -5,8 +5,11 @@ import pytest
 
 from posthog.billing.self_build_cost import (
     PERSON_PROCESSING_CAVEAT,
+    Estimate,
     EstimateRequest,
+    OrgBilling,
     PriceTier,
+    ResolvedInput,
     Span,
     estimate,
     org_billing_from_payloads,
@@ -29,7 +32,7 @@ def _billing(
     limit_usd: int | None = None,
     with_limit_amount: str | None = None,
     total_after_discount: str | None = None,
-):
+) -> OrgBilling:
     addons = []
     if identified_amount is not None:
         addons.append(
@@ -54,7 +57,7 @@ def _billing(
     return org_billing_from_payloads(forecast, products, limits)
 
 
-def _input(result, name: str):
+def _input(result: Estimate, name: str) -> ResolvedInput:
     return next(i for i in result.inputs if i.name == name)
 
 

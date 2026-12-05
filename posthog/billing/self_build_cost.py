@@ -231,11 +231,14 @@ class LineItem:
     basis: str
 
 
+ReductionStatus = Literal["estimated", "already_applied", "needs_input", "not_estimated"]
+
+
 @frozen
 class ReductionOption:
     key: str
     label: str
-    status: Literal["estimated", "already_applied", "needs_input", "not_estimated"]
+    status: ReductionStatus
     monthly_saving_usd: Optional[float]
     note: str
 
@@ -486,163 +489,154 @@ def _verdict(break_even: float, staffing: float, floor: float, agent_staffing: b
     return "depends_on_team"
 
 
-def estimate(request: EstimateRequest, billing: OrgBilling) -> Estimate:
-    inputs: list[ResolvedInput] = []
+class _InputLog:
+    def __init__(self) -> None:
+        self.inputs: list[ResolvedInput] = []
 
-    def resolve(name: str, given: Any, fallback: Any, fallback_source: InputSource, note: Optional[str] = None) -> Any:
+    def resolve(
+        self, name: str, given: Any, fallback: Any, fallback_source: InputSource, note: Optional[str] = None
+    ) -> Any:
         if given is not None:
-            inputs.append(
-                ResolvedInput(name=name, value=list(given) if isinstance(given, tuple) else given, source="agent")
-            )
+            self.inputs.append(ResolvedInput(name=name, value=_loggable(given), source="agent"))
             return given
-        inputs.append(
-            ResolvedInput(
-                name=name,
-                value=list(fallback) if isinstance(fallback, tuple) else fallback,
-                source=fallback_source,
-                note=note,
-            )
-        )
+        self.inputs.append(ResolvedInput(name=name, value=_loggable(fallback), source=fallback_source, note=note))
         return fallback
 
-    products: tuple[ProductKey, ...] = tuple(
-        dict.fromkeys(resolve("products_replaced", request.products_replaced, ("product_analytics",), "default"))
-    )
-    option: Option = resolve("option", request.option, "build", "default")
-    caveats: list[str] = [PERSON_PROCESSING_CAVEAT] if "product_analytics" in products else []
 
-    volumes: dict[ProductKey, float] = {}
-    for product in products:
-        given = getattr(request, VOLUME_INPUT_NAMES[product])
-        billed = [billing.lines[k].projected_usage for k in VOLUME_LINES[product] if k in billing.lines]
-        billed_total = sum(u for u in billed if u is not None) if any(u is not None for u in billed) else None
-        if given is None and billed_total is None:
-            volumes[product] = float(
-                resolve(VOLUME_INPUT_NAMES[product], None, 0, "default", "No usage on the bill, so the floor is used.")
-            )
-        elif given is None:
-            volumes[product] = float(
-                resolve(
-                    VOLUME_INPUT_NAMES[product],
-                    None,
-                    billed_total,
-                    "organization",
-                    "Projected usage for the current billing period.",
-                )
-            )
-        else:
-            volumes[product] = float(resolve(VOLUME_INPUT_NAMES[product], given, None, "agent"))
+def _loggable(value: Any) -> InputValue:
+    return list(value) if isinstance(value, tuple) else value
 
-    resolve(
-        "retention_months",
-        request.retention_months,
-        None,
-        "default",
-        "Not priced: the doc has no retention-driven storage cost. Pass storage_monthly_usd to price storage.",
-    )
 
+def _billed_usage(billing: OrgBilling, product: ProductKey) -> Optional[float]:
+    billed = [billing.lines[k].projected_usage for k in VOLUME_LINES[product] if k in billing.lines]
+    known = [u for u in billed if u is not None]
+    return sum(known) if known else None
+
+
+def _resolve_volume(log: _InputLog, request: EstimateRequest, billing: OrgBilling, product: ProductKey) -> float:
+    name = VOLUME_INPUT_NAMES[product]
+    given = getattr(request, name)
+    if given is not None:
+        return float(log.resolve(name, given, None, "agent"))
+    billed = _billed_usage(billing, product)
+    if billed is None:
+        return float(log.resolve(name, None, 0, "default", "No usage on the bill, so the floor is used."))
+    return float(log.resolve(name, None, billed, "organization", "Projected usage for the current billing period."))
+
+
+def _resolve_engineer_cost(log: _InputLog, request: EstimateRequest) -> Span:
     if request.engineer_cost_per_year_usd is not None:
-        engineer_cost = Span.exact(
-            resolve("engineer_cost_per_year_usd", request.engineer_cost_per_year_usd, None, "agent")
-        )
-        resolve("engineer_location", request.engineer_location, None, "default", "Not used: the agent gave a cost.")
-    elif request.engineer_location is not None:
-        location = resolve("engineer_location", request.engineer_location, None, "agent")
-        engineer_cost = ENGINEER_COST_BY_LOCATION[location]
-        resolve("engineer_cost_per_year_usd", None, engineer_cost.mid, "default", "The doc's default for the location.")
-    else:
-        resolve("engineer_location", None, None, "default", "Unknown, so the US default is the middle estimate.")
-        engineer_cost = ENGINEER_COST_NO_LOCATION
-        resolve(
-            "engineer_cost_per_year_usd",
-            None,
-            engineer_cost.mid,
-            "default",
-            "US default. The low estimate uses the middle of the lowest-cost row, as the doc says.",
-        )
+        cost = Span.exact(log.resolve("engineer_cost_per_year_usd", request.engineer_cost_per_year_usd, None, "agent"))
+        log.resolve("engineer_location", request.engineer_location, None, "default", "Not used: the agent gave a cost.")
+        return cost
+    if request.engineer_location is not None:
+        location = log.resolve("engineer_location", request.engineer_location, None, "agent")
+        cost = ENGINEER_COST_BY_LOCATION[location]
+        log.resolve("engineer_cost_per_year_usd", None, cost.mid, "default", "The doc's default for the location.")
+        return cost
+    log.resolve("engineer_location", None, None, "default", "Unknown, so the US default is the middle estimate.")
+    log.resolve(
+        "engineer_cost_per_year_usd",
+        None,
+        ENGINEER_COST_NO_LOCATION.mid,
+        "default",
+        "US default. The low estimate uses the middle of the lowest-cost row, as the doc says.",
+    )
+    return ENGINEER_COST_NO_LOCATION
 
-    replay_search: ReplaySearch = "two_step"
-    mobile_platforms = 0
-    if "session_replay" in products:
-        replay_search = resolve("replay_search", request.replay_search, "two_step", "default")
-        mobile_platforms = resolve("mobile_platforms", request.mobile_platforms, 0, "default")
-    flag_needs: tuple[FlagNeed, ...] = ("toggles",)
-    if "feature_flags" in products:
-        flag_needs = tuple(resolve("flag_needs", request.flag_needs, ("toggles",), "default"))
 
-    # Per-product defaults, then combined. Building replaces each product with its own system, so the
-    # figures add up. Self-hosting runs one PostHog stack, so the largest product's figures stand for it.
+def _product_defaults(
+    log: _InputLog,
+    request: EstimateRequest,
+    products: Sequence[ProductKey],
+    volumes: Mapping[ProductKey, float],
+    option: Option,
+) -> dict[ProductKey, _ProductDefaults]:
     per_product: dict[ProductKey, _ProductDefaults] = {}
-    for product in products:
-        if product == "product_analytics":
-            per_product[product] = _events_defaults(volumes[product], option)
-        elif product == "session_replay":
-            per_product[product] = _replay_defaults(volumes[product], option, replay_search, mobile_platforms)
-        else:
-            per_product[product] = _flags_defaults(volumes[product], option, flag_needs)
-        caveats.extend(per_product[product].notes)
+    if "product_analytics" in products:
+        per_product["product_analytics"] = _events_defaults(volumes["product_analytics"], option)
+    if "session_replay" in products:
+        search = log.resolve("replay_search", request.replay_search, "two_step", "default")
+        mobile_platforms = log.resolve("mobile_platforms", request.mobile_platforms, 0, "default")
+        per_product["session_replay"] = _replay_defaults(volumes["session_replay"], option, search, mobile_platforms)
+    if "feature_flags" in products:
+        needs = tuple(log.resolve("flag_needs", request.flag_needs, ("toggles",), "default"))
+        per_product["feature_flags"] = _flags_defaults(volumes["feature_flags"], option, needs)
+    return {product: per_product[product] for product in products}
 
-    default_fte, default_one_off, floor = ZERO, ZERO, 0.0
-    for defaults in per_product.values():
-        if option == "build":
-            default_fte = default_fte.plus(defaults.fte)
-            default_one_off = default_one_off.plus(defaults.one_off_engineer_months)
-            floor += defaults.floor_fte
-        else:
-            default_fte = default_fte.maximum(defaults.fte)
-            default_one_off = default_one_off.maximum(defaults.one_off_engineer_months)
-            floor = max(floor, defaults.floor_fte)
-    if option == "self_host" and len(products) > 1:
-        caveats.append("Self-hosting runs one PostHog stack, so headcount uses the largest product's figure.")
 
+@frozen
+class _Staffing:
+    fte: Span
+    one_off_engineer_months: Span
+    floor_fte: float
+
+
+def _combine(per_product: Mapping[ProductKey, _ProductDefaults], option: Option) -> _Staffing:
+    """Building replaces each product with its own system, so the figures add up. Self-hosting runs one PostHog
+    stack, so the largest product's figures stand for it."""
+    defaults = list(per_product.values())
+    if option == "build":
+        fte, one_off = ZERO, ZERO
+        for d in defaults:
+            fte, one_off = fte.plus(d.fte), one_off.plus(d.one_off_engineer_months)
+        return _Staffing(fte=fte, one_off_engineer_months=one_off, floor_fte=sum(d.floor_fte for d in defaults))
+    fte, one_off = ZERO, ZERO
+    for d in defaults:
+        fte, one_off = fte.maximum(d.fte), one_off.maximum(d.one_off_engineer_months)
+    return _Staffing(
+        fte=fte, one_off_engineer_months=one_off, floor_fte=max((d.floor_fte for d in defaults), default=0.0)
+    )
+
+
+def _resolve_staffing(log: _InputLog, request: EstimateRequest, defaults: _Staffing) -> _Staffing:
     if request.maintenance_fte is not None:
-        fte = Span.exact(resolve("maintenance_fte", request.maintenance_fte, None, "agent"))
+        fte = Span.exact(log.resolve("maintenance_fte", request.maintenance_fte, None, "agent"))
     else:
-        fte = default_fte
-        resolve(
+        fte = defaults.fte
+        log.resolve(
             "maintenance_fte", None, _round(fte.mid), "default", f"Doc staffing default, range {fte.low}-{fte.high}."
         )
     if request.build_engineer_months is not None:
-        one_off_months = Span.exact(resolve("build_engineer_months", request.build_engineer_months, None, "agent"))
+        one_off = Span.exact(log.resolve("build_engineer_months", request.build_engineer_months, None, "agent"))
     else:
-        one_off_months = default_one_off
-        resolve(
+        one_off = defaults.one_off_engineer_months
+        log.resolve(
             "build_engineer_months",
             None,
-            one_off_months.mid,
+            one_off.mid,
             "default",
-            f"Doc one-off default, range {one_off_months.low}-{one_off_months.high}. Migration work is extra and unpriced.",
+            f"Doc one-off default, range {one_off.low}-{one_off.high}. Migration work is extra and unpriced.",
         )
+    return _Staffing(fte=fte, one_off_engineer_months=one_off, floor_fte=defaults.floor_fte)
 
-    default_infra = per_product["product_analytics"].infra_monthly_usd if "product_analytics" in per_product else None
+
+def _resolve_infra(
+    log: _InputLog, request: EstimateRequest, per_product: Mapping[ProductKey, _ProductDefaults]
+) -> float:
     if request.infra_monthly_usd is not None:
-        infra = float(resolve("infra_monthly_usd", request.infra_monthly_usd, None, "agent"))
-    elif default_infra is not None:
-        infra = float(
-            resolve(
+        return float(log.resolve("infra_monthly_usd", request.infra_monthly_usd, None, "agent"))
+    analytics = per_product.get("product_analytics")
+    if analytics is not None and analytics.infra_monthly_usd is not None:
+        return float(
+            log.resolve(
                 "infra_monthly_usd",
                 None,
-                _round(default_infra),
+                _round(analytics.infra_monthly_usd),
                 "default",
                 "Doc default for a production ClickHouse Cloud build, anonymous events, interpolated by volume.",
             )
         )
-    else:
-        infra = float(resolve("infra_monthly_usd", None, 0, "default", "No doc default for this product."))
-    if any(p != "product_analytics" for p in products) and request.infra_monthly_usd is None:
-        caveats.append(
-            "Session replay and feature flags have no infrastructure default, so the build cost counts people only "
-            "for them. The real cost is higher and the real break-even headcount is lower."
-        )
-    storage = float(
-        resolve("storage_monthly_usd", request.storage_monthly_usd, 0, "default", "Counted inside infrastructure.")
-    )
+    return float(log.resolve("infra_monthly_usd", None, 0, "default", "No doc default for this product."))
 
+
+def _self_build_cost(staffing: _Staffing, engineer_cost: Span, infra: float, storage: float) -> SelfBuildCost:
     monthly_engineer = engineer_cost.times(1 / 12)
+    one_off, fte = staffing.one_off_engineer_months, staffing.fte
     one_time_people = Span(
-        low=one_off_months.low * monthly_engineer.low,
-        mid=one_off_months.mid * monthly_engineer.mid,
-        high=one_off_months.high * monthly_engineer.high,
+        low=one_off.low * monthly_engineer.low,
+        mid=one_off.mid * monthly_engineer.mid,
+        high=one_off.high * monthly_engineer.high,
     )
     yearly_people = Span(
         low=fte.low * engineer_cost.low, mid=fte.mid * engineer_cost.mid, high=fte.high * engineer_cost.high
@@ -680,179 +674,189 @@ def estimate(request: EstimateRequest, billing: OrgBilling) -> Estimate:
                 basis="storage_monthly_usd x 12",
             )
         )
-    one_time = ZERO
-    yearly = ZERO
+    one_time, yearly = ZERO, ZERO
     for item in line_items:
-        one_time = one_time.plus(item.one_time_usd)
-        yearly = yearly.plus(item.yearly_usd)
-    self_build = SelfBuildCost(
+        one_time, yearly = one_time.plus(item.one_time_usd), yearly.plus(item.yearly_usd)
+    return SelfBuildCost(
         one_time_usd=_rounded(one_time),
         yearly_usd=_rounded(yearly),
         total_over_horizon_usd=_rounded(one_time.plus(yearly.times(HORIZON_MONTHS / 12))),
         line_items=tuple(line_items),
     )
 
-    scope = [billing.lines[k] for p in products for k in SCOPE_LINES[p] if k in billing.lines]
-    current_amounts = {line.key: line.projected_amount_usd for line in scope}
-    reduced = dict(current_amounts)
-    reductions: list[ReductionOption] = []
-    discount = billing.discount_factor
 
-    def record(key: str, label: str, before: Mapping[str, float], note: str) -> None:
-        saving = (sum(before.values()) - sum(reduced.values())) * discount
-        reductions.append(
-            ReductionOption(key=key, label=label, status="estimated", monthly_saving_usd=_round(saving), note=note)
+class _Reductions:
+    """Applies the reductions in order, so each saving is measured on the bill the earlier ones left."""
+
+    def __init__(self, scope: Sequence[BilledLine], discount: float) -> None:
+        self.current = {line.key: line.projected_amount_usd for line in scope}
+        self.reduced = dict(self.current)
+        self.discount = discount
+        self.options: list[ReductionOption] = []
+
+    def apply(self, key: str, label: str, status: ReductionStatus, note: str, new_amounts: Mapping[str, float]) -> None:
+        before = sum(self.reduced.values())
+        self.reduced.update(new_amounts)
+        saving = (before - sum(self.reduced.values())) * self.discount
+        self.options.append(
+            ReductionOption(key=key, label=label, status=status, monthly_saving_usd=_round(saving), note=note)
         )
 
-    sampling = resolve(
-        "sampling_rate", request.sampling_rate, None, "default", "Share of events or recordings kept. Not applied."
+    def unpriced(self, key: str, label: str, status: ReductionStatus, note: str) -> None:
+        self.options.append(ReductionOption(key=key, label=label, status=status, monthly_saving_usd=None, note=note))
+
+
+_SAMPLING_LABEL = "Sample events and recordings"
+_DROP_LABEL = "Stop sending events nobody uses"
+_LIMIT_LABEL = "Billing limits"
+
+
+def _sampling(r: _Reductions, volume_lines: Sequence[BilledLine], sampling: Optional[float]) -> None:
+    if not volume_lines:
+        return
+    if sampling is None:
+        r.unpriced(
+            "sampling",
+            _SAMPLING_LABEL,
+            "needs_input",
+            "Pass sampling_rate (the share kept) to price this on the organization's tiers.",
+        )
+        return
+    amounts = {}
+    for line in volume_lines:
+        units = float(line.projected_usage or 0)
+        amounts[line.key] = _reprice(line, r.reduced[line.key], units, units * sampling)
+    r.apply("sampling", _SAMPLING_LABEL, "estimated", f"Keeps {sampling:.0%} of volume, priced on your tiers.", amounts)
+
+
+def _drop_unused(
+    r: _Reductions, analytics_line: Optional[BilledLine], drop_share: Optional[float], sampling: Optional[float]
+) -> None:
+    if analytics_line is None:
+        return
+    if drop_share is None:
+        r.unpriced(
+            "drop_unused_events",
+            _DROP_LABEL,
+            "needs_input",
+            "Pass drop_events_share after finding unused events with billing-usage-get and event definitions.",
+        )
+        return
+    units = float(analytics_line.projected_usage or 0) * (sampling if sampling is not None else 1.0)
+    amount = _reprice(analytics_line, r.reduced[analytics_line.key], units, units * (1 - drop_share))
+    r.apply(
+        "drop_unused_events",
+        _DROP_LABEL,
+        "estimated",
+        f"Drops {drop_share:.0%} of events, priced on your tiers.",
+        {analytics_line.key: amount},
     )
-    drop_share = resolve(
-        "drop_events_share", request.drop_events_share, None, "default", "Share of events dropped. Not applied."
+
+
+def _person_processing_off(r: _Reductions, identified: Optional[BilledLine]) -> None:
+    if identified is None or identified.projected_amount_usd <= 0:
+        return
+    r.apply(
+        "person_processing_off",
+        "Turn off person processing for events that don't need it",
+        "estimated",
+        "The most this saves: it removes the identified events line. Events sent without person processing "
+        "lose per-user funnels and retention, cohorts, and joining anonymous activity to logged-in users.",
+        {identified.key: 0.0},
     )
 
-    volume_lines = [line for line in scope if any(line.key in VOLUME_LINES[p] for p in products)]
-    if sampling is not None and volume_lines:
-        before = dict(reduced)
-        for line in volume_lines:
-            units = float(line.projected_usage or 0)
-            reduced[line.key] = _reprice(line, reduced[line.key], units, units * sampling)
-        record(
-            "sampling", "Sample events and recordings", before, f"Keeps {sampling:.0%} of volume, priced on your tiers."
-        )
-    elif volume_lines:
-        reductions.append(
-            ReductionOption(
-                key="sampling",
-                label="Sample events and recordings",
-                status="needs_input",
-                monthly_saving_usd=None,
-                note="Pass sampling_rate (the share kept) to price this on the organization's tiers.",
-            )
-        )
 
-    analytics_line = billing.lines.get("product_analytics") if "product_analytics" in products else None
-    if analytics_line is not None:
-        if drop_share is not None:
-            before = dict(reduced)
-            units = float(analytics_line.projected_usage or 0) * (sampling if sampling is not None else 1.0)
-            reduced[analytics_line.key] = _reprice(
-                analytics_line, reduced[analytics_line.key], units, units * (1 - drop_share)
-            )
-            record(
-                "drop_unused_events",
-                "Stop sending events nobody uses",
-                before,
-                f"Drops {drop_share:.0%} of events, priced on your tiers.",
-            )
-        else:
-            reductions.append(
-                ReductionOption(
-                    key="drop_unused_events",
-                    label="Stop sending events nobody uses",
-                    status="needs_input",
-                    monthly_saving_usd=None,
-                    note="Pass drop_events_share after finding unused events with billing-usage-get and event definitions.",
-                )
-            )
-
-    identified = billing.lines.get("enhanced_persons") if "product_analytics" in products else None
-    if identified is not None and identified.projected_amount_usd > 0:
-        before = dict(reduced)
-        reduced[identified.key] = 0.0
-        record(
-            "person_processing_off",
-            "Turn off person processing for events that don't need it",
-            before,
-            "The most this saves: it removes the identified events line. Events sent without person processing "
-            "lose per-user funnels and retention, cohorts, and joining anonymous activity to logged-in users.",
-        )
-
-    limited = [line for line in scope if line.limit_usd is not None]
-    if limited:
-        before = dict(reduced)
-        for line in limited:
-            if line.limit_usd is not None:
-                reduced[line.key] = min(reduced[line.key], float(line.limit_usd))
-        saving = (sum(before.values()) - sum(reduced.values())) * discount
-        reductions.append(
-            ReductionOption(
-                key="billing_limit",
-                label="Billing limits",
-                status="already_applied",
-                monthly_saving_usd=_round(saving),
-                note="Limits are already set. Past a limit, data stops being ingested, which a build would keep.",
-            )
+def _billing_limit(r: _Reductions, scope: Sequence[BilledLine]) -> None:
+    limits = {line.key: float(line.limit_usd) for line in scope if line.limit_usd is not None}
+    if limits:
+        r.apply(
+            "billing_limit",
+            _LIMIT_LABEL,
+            "already_applied",
+            "Limits are already set. Past a limit, data stops being ingested, which a build would keep.",
+            {key: min(r.reduced[key], limit) for key, limit in limits.items()},
         )
     elif scope:
-        reductions.append(
-            ReductionOption(
-                key="billing_limit",
-                label="Billing limits",
-                status="not_estimated",
-                monthly_saving_usd=None,
-                note="No limit is set. A limit caps spend at the amount chosen, and data past it stops being ingested.",
-            )
+        r.unpriced(
+            "billing_limit",
+            _LIMIT_LABEL,
+            "not_estimated",
+            "No limit is set. A limit caps spend at the amount chosen, and data past it stops being ingested.",
         )
 
-    if "feature_flags" in products:
-        reductions.append(
-            ReductionOption(
-                key="flags_local_evaluation",
-                label="Local evaluation, a shared cache, bootstrapping and fewer client-side requests",
-                status="not_estimated",
-                monthly_saving_usd=None,
-                note="Read the feature flags cutting-costs page: the saving depends on SDK version and poll interval.",
-            )
-        )
 
-    def posthog_cost(amounts: Mapping[str, float]) -> PostHogCost:
-        list_total = sum(amounts.values())
-        monthly = list_total * discount
-        return PostHogCost(
-            monthly_usd=_round(monthly),
-            monthly_usd_before_discount=_round(list_total),
-            yearly_usd=_round(monthly * 12),
-            total_over_horizon_usd=_round(monthly * HORIZON_MONTHS),
-            lines={key: _round(value * discount) for key, value in amounts.items()},
-        )
-
-    current = posthog_cost(current_amounts)
-    after = posthog_cost(reduced)
-
-    # "Break-even headcount".
-    def break_even(monthly_spend: float, include_one_off: bool = True) -> Span:
-        def at(cost_per_year: float, months: float) -> float:
-            months = months if include_one_off else 0
-            monthly_eng = cost_per_year / 12
-            return (monthly_spend - infra - storage - months * monthly_eng / HORIZON_MONTHS) / monthly_eng
-
-        # The low end is the cheapest build, so it gives the highest break-even, and the other way round.
-        values = sorted(
-            (
-                at(engineer_cost.low, one_off_months.low),
-                at(engineer_cost.mid, one_off_months.mid),
-                at(engineer_cost.high, one_off_months.high),
-            )
-        )
-        return Span(
-            low=round(values[0], 2), mid=round(at(engineer_cost.mid, one_off_months.mid), 2), high=round(values[2], 2)
-        )
-
-    be_current = break_even(current.monthly_usd)
-    be_after = break_even(after.monthly_usd)
-    agent_staffing = request.maintenance_fte is not None
-    staffing = fte.mid
-    break_even_result = BreakEven(
-        fte_vs_current_bill=be_current,
-        fte_vs_reduced_bill=be_after,
-        fte_vs_current_bill_without_one_off=break_even(current.monthly_usd, include_one_off=False),
-        staffing_compared_with_fte=_round(staffing),
-        staffing_compared_with_source="agent" if agent_staffing else "default",
-        ownership_floor_fte=_round(floor),
-        verdict=_verdict(be_current.mid, staffing, floor, agent_staffing),
-        verdict_after_reductions=_verdict(be_after.mid, staffing, floor, agent_staffing),
+def _reductions(
+    log: _InputLog, request: EstimateRequest, billing: OrgBilling, products: Sequence[ProductKey]
+) -> _Reductions:
+    scope = [billing.lines[k] for p in products for k in SCOPE_LINES[p] if k in billing.lines]
+    r = _Reductions(scope, billing.discount_factor)
+    sampling = log.resolve(
+        "sampling_rate", request.sampling_rate, None, "default", "Share of events or recordings kept. Not applied."
     )
+    drop_share = log.resolve(
+        "drop_events_share", request.drop_events_share, None, "default", "Share of events dropped. Not applied."
+    )
+    analytics = "product_analytics" in products
+    _sampling(r, [line for line in scope if any(line.key in VOLUME_LINES[p] for p in products)], sampling)
+    _drop_unused(r, billing.lines.get("product_analytics") if analytics else None, drop_share, sampling)
+    _person_processing_off(r, billing.lines.get("enhanced_persons") if analytics else None)
+    _billing_limit(r, scope)
+    if "feature_flags" in products:
+        r.unpriced(
+            "flags_local_evaluation",
+            "Local evaluation, a shared cache, bootstrapping and fewer client-side requests",
+            "not_estimated",
+            "Read the feature flags cutting-costs page: the saving depends on SDK version and poll interval.",
+        )
+    return r
+
+
+def _posthog_cost(amounts: Mapping[str, float], discount: float) -> PostHogCost:
+    list_total = sum(amounts.values())
+    monthly = list_total * discount
+    return PostHogCost(
+        monthly_usd=_round(monthly),
+        monthly_usd_before_discount=_round(list_total),
+        yearly_usd=_round(monthly * 12),
+        total_over_horizon_usd=_round(monthly * HORIZON_MONTHS),
+        lines={key: _round(value * discount) for key, value in amounts.items()},
+    )
+
+
+def _break_even(
+    monthly_spend: float, staffing: _Staffing, engineer_cost: Span, running_monthly_usd: float, include_one_off: bool
+) -> Span:
+    """The doc's "Break-even headcount"."""
+    one_off = staffing.one_off_engineer_months
+
+    def at(cost_per_year: float, months: float) -> float:
+        monthly_eng = cost_per_year / 12
+        one_off_monthly = (months if include_one_off else 0) * monthly_eng / HORIZON_MONTHS
+        return (monthly_spend - running_monthly_usd - one_off_monthly) / monthly_eng
+
+    # The low end is the cheapest build, so it gives the highest break-even, and the other way round.
+    values = sorted(
+        (at(engineer_cost.low, one_off.low), at(engineer_cost.mid, one_off.mid), at(engineer_cost.high, one_off.high))
+    )
+    return Span(low=round(values[0], 2), mid=round(at(engineer_cost.mid, one_off.mid), 2), high=round(values[2], 2))
+
+
+def _caveats(
+    products: Sequence[ProductKey],
+    option: Option,
+    request: EstimateRequest,
+    per_product: Mapping[ProductKey, _ProductDefaults],
+) -> tuple[str, ...]:
+    caveats: list[str] = [PERSON_PROCESSING_CAVEAT] if "product_analytics" in products else []
+    for defaults in per_product.values():
+        caveats.extend(defaults.notes)
+    if option == "self_host" and len(products) > 1:
+        caveats.append("Self-hosting runs one PostHog stack, so headcount uses the largest product's figure.")
+    if any(p != "product_analytics" for p in products) and request.infra_monthly_usd is None:
+        caveats.append(
+            "Session replay and feature flags have no infrastructure default, so the build cost counts people only "
+            "for them. The real cost is higher and the real break-even headcount is lower."
+        )
     caveats.append(
         "Staffing, one-off and infrastructure defaults are planning judgements from PostHog's build-vs-buy guide, "
         "not quotes or benchmarks. Replace them with the team's own figures where it has them."
@@ -860,22 +864,67 @@ def estimate(request: EstimateRequest, billing: OrgBilling) -> Estimate:
     caveats.append(
         "Not priced: migration, follow-on feature requests, people leaving, and what the engineers would otherwise build."
     )
+    return tuple(dict.fromkeys(caveats))
 
-    result = Estimate(
-        model_version=MODEL_VERSION,
-        option=option,
-        products_replaced=products,
-        horizon_months=HORIZON_MONTHS,
-        self_build=self_build,
-        posthog_current=current,
-        posthog_after_reductions=after,
-        reductions=tuple(reductions),
-        break_even=break_even_result,
-        inputs=tuple(inputs),
-        caveats=tuple(dict.fromkeys(caveats)),
-        summary="",
+
+def estimate(request: EstimateRequest, billing: OrgBilling) -> Estimate:
+    log = _InputLog()
+    products: tuple[ProductKey, ...] = tuple(
+        dict.fromkeys(log.resolve("products_replaced", request.products_replaced, ("product_analytics",), "default"))
     )
-    return _with_summary(result)
+    option: Option = log.resolve("option", request.option, "build", "default")
+    volumes = {product: _resolve_volume(log, request, billing, product) for product in products}
+    log.resolve(
+        "retention_months",
+        request.retention_months,
+        None,
+        "default",
+        "Not priced: the doc has no retention-driven storage cost. Pass storage_monthly_usd to price storage.",
+    )
+    engineer_cost = _resolve_engineer_cost(log, request)
+    per_product = _product_defaults(log, request, products, volumes, option)
+    staffing = _resolve_staffing(log, request, _combine(per_product, option))
+    infra = _resolve_infra(log, request, per_product)
+    storage = float(
+        log.resolve("storage_monthly_usd", request.storage_monthly_usd, 0, "default", "Counted inside infrastructure.")
+    )
+    reductions = _reductions(log, request, billing, products)
+    current = _posthog_cost(reductions.current, billing.discount_factor)
+    after = _posthog_cost(reductions.reduced, billing.discount_factor)
+
+    running = infra + storage
+    be_current = _break_even(current.monthly_usd, staffing, engineer_cost, running, include_one_off=True)
+    be_after = _break_even(after.monthly_usd, staffing, engineer_cost, running, include_one_off=True)
+    agent_staffing = request.maintenance_fte is not None
+    staffing_fte = staffing.fte.mid
+    break_even = BreakEven(
+        fte_vs_current_bill=be_current,
+        fte_vs_reduced_bill=be_after,
+        fte_vs_current_bill_without_one_off=_break_even(
+            current.monthly_usd, staffing, engineer_cost, running, include_one_off=False
+        ),
+        staffing_compared_with_fte=_round(staffing_fte),
+        staffing_compared_with_source="agent" if agent_staffing else "default",
+        ownership_floor_fte=_round(staffing.floor_fte),
+        verdict=_verdict(be_current.mid, staffing_fte, staffing.floor_fte, agent_staffing),
+        verdict_after_reductions=_verdict(be_after.mid, staffing_fte, staffing.floor_fte, agent_staffing),
+    )
+    return _with_summary(
+        Estimate(
+            model_version=MODEL_VERSION,
+            option=option,
+            products_replaced=products,
+            horizon_months=HORIZON_MONTHS,
+            self_build=_self_build_cost(staffing, engineer_cost, infra, storage),
+            posthog_current=current,
+            posthog_after_reductions=after,
+            reductions=tuple(reductions.options),
+            break_even=break_even,
+            inputs=tuple(log.inputs),
+            caveats=_caveats(products, option, request, per_product),
+            summary="",
+        )
+    )
 
 
 _COST_DRIVING_INPUTS = (

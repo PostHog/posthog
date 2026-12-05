@@ -5,6 +5,7 @@ from typing import Any, cast
 import time_machine
 from unittest.mock import MagicMock, patch
 
+from django.db import models
 from django.utils import timezone
 
 import jwt
@@ -1196,7 +1197,9 @@ def _billing_reads(url: str, **kwargs: Any) -> MagicMock:
 class TestOrganizationBillingSelfBuildCost(OrganizationBillingTestMixin, APILicensedTest):
     @patch("ee.api.organization_billing.report_user_action")
     @patch("ee.billing.billing_manager.http_session.get")
-    def test_estimate_uses_the_bill_labels_defaults_and_reports_the_event(self, mock_get, mock_report):
+    def test_estimate_uses_the_bill_labels_defaults_and_reports_the_event(
+        self, mock_get: MagicMock, mock_report: MagicMock
+    ) -> None:
         mock_get.side_effect = _billing_reads
 
         response = self.client.post(
@@ -1230,7 +1233,7 @@ class TestOrganizationBillingSelfBuildCost(OrganizationBillingTestMixin, APILice
         self.assertEqual(kwargs["organization"], self.organization)
 
     @patch("ee.billing.billing_manager.http_session.get")
-    def test_estimate_reads_only_the_callers_organization(self, mock_get):
+    def test_estimate_reads_only_the_callers_organization(self, mock_get: MagicMock) -> None:
         mock_get.side_effect = _billing_reads
         other_org = Organization.objects.create(name="Someone else")
 
@@ -1253,11 +1256,13 @@ class TestOrganizationBillingSelfBuildCost(OrganizationBillingTestMixin, APILice
             ("flag_needs", SelfBuildCostFlagNeed, FLAG_NEEDS),
         ]
     )
-    def test_api_choices_match_what_the_model_prices(self, _name, choices, model_values):
+    def test_api_choices_match_what_the_model_prices(
+        self, _name: str, choices: type[models.TextChoices], model_values: tuple[str, ...]
+    ) -> None:
         self.assertEqual(set(choices.values), set(model_values))
 
     @patch("ee.billing.billing_manager.http_session.get")
-    def test_estimate_needs_full_billing_access(self, mock_get):
+    def test_estimate_needs_full_billing_access(self, mock_get: MagicMock) -> None:
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()
 
