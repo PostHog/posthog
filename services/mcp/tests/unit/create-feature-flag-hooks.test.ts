@@ -1,11 +1,28 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { isFeatureFlagEnabled, resolveFeatureFlagOverrides } from '@/lib/posthog/flags'
 import createFeatureFlagHooks, {
     AUTO_RELEASE_NOTE,
+    CLIENT_CHECK_NOTE,
+    FULL_ROLLOUT_NOTE,
+    NEXT_STEP_TAIL,
+    NO_AUDIENCE_NOTE,
+    OFF_CHECK_NOTE,
+    OFF_FLAG_NOTE,
+    OFF_KILL_SWITCH_NOTE,
+    ON_CHECK_NOTE,
+    PARTIAL_ROLLOUT_NOTE,
     RELEASE_SUGGESTIONS_NOTE,
     RELEASE_SUGGESTIONS_TIMEOUT_MS,
+    SCHEDULE_TIME_ZONE_NOTE,
 } from '@/tools/featureFlags/createFeatureFlagHooks'
+import { FEATURE_FLAGS_LAUNCH_FLAG, LAUNCH_FLAG_TIMEOUT_MS } from '@/tools/featureFlags/launchFlag'
 import type { Context } from '@/tools/types'
+
+vi.mock('@/lib/posthog/flags', () => ({
+    isFeatureFlagEnabled: vi.fn(async () => false),
+    resolveFeatureFlagOverrides: vi.fn(() => ({})),
+}))
 
 const FLAG = { id: 42, key: 'checkout-redesign', filters: { groups: [{ properties: [], rollout_percentage: 100 }] } }
 const SUGGESTION = { id: 'release-1', name: 'Checkout redesign', matched_terms: ['checkout', 'redesign'] }
@@ -16,11 +33,17 @@ function contextWith(request: (opts: { signal?: AbortSignal }) => Promise<unknow
 } {
     const requestMock = vi.fn(request)
     const context = {
-        stateManager: { getProjectId: async () => '7' },
+        stateManager: {
+            getProjectId: async () => '7',
+            getAnalyticsContext: async () => ({ organizationId: 'org-1', projectUuid: 'project-1' }),
+        },
+        getDistinctId: async () => 'user-1',
         api: { request: requestMock },
     } as unknown as Context
     return { context, request: requestMock }
 }
+
+const OFF_NOTE = OFF_FLAG_NOTE + SCHEDULE_TIME_ZONE_NOTE + OFF_CHECK_NOTE + NEXT_STEP_TAIL
 
 describe('createFeatureFlagHooks.afterResponse', () => {
     afterEach(() => {
@@ -101,5 +124,136 @@ describe('createFeatureFlagHooks.afterResponse', () => {
 
         await expect(pending).resolves.not.toHaveProperty('release_suggestions')
         expect(aborted).toBe(true)
+    })
+})
+
+describe('createFeatureFlagHooks next-step note', () => {
+    function launchContext(suggestions: unknown[] = []): Context {
+        return contextWith(async () => ({ feature_flag_id: 42, auto_release: false, current: [], suggestions })).context
+    }
+
+    afterEach(() => {
+        vi.useRealTimers()
+        vi.mocked(isFeatureFlagEnabled).mockReset().mockResolvedValue(false)
+        vi.mocked(resolveFeatureFlagOverrides).mockReset().mockReturnValue({})
+    })
+
+    it.each([
+        { name: 'off', flag: { ...FLAG, active: false }, note: OFF_NOTE },
+        {
+            name: 'an off kill switch',
+            flag: { ...FLAG, key: 'disable-checkout-redesign', active: false },
+            note: OFF_KILL_SWITCH_NOTE + OFF_CHECK_NOTE + NEXT_STEP_TAIL,
+        },
+        {
+            name: 'on for part of its audience',
+            flag: { ...FLAG, active: true, filters: { groups: [{ properties: [], rollout_percentage: 25 }] } },
+            note: PARTIAL_ROLLOUT_NOTE + SCHEDULE_TIME_ZONE_NOTE + ON_CHECK_NOTE + NEXT_STEP_TAIL,
+        },
+        {
+            name: 'on for everyone it matches',
+            flag: { ...FLAG, active: true },
+            note: FULL_ROLLOUT_NOTE + ON_CHECK_NOTE + NEXT_STEP_TAIL,
+        },
+        {
+            name: 'on with a condition that has no rollout',
+            flag: { ...FLAG, active: true, filters: { groups: [{ properties: [], rollout_percentage: null }] } },
+            note: FULL_ROLLOUT_NOTE + ON_CHECK_NOTE + NEXT_STEP_TAIL,
+        },
+        {
+            name: 'on at a 0% rollout',
+            flag: { ...FLAG, active: true, filters: { groups: [{ properties: [], rollout_percentage: 0 }] } },
+            note: NO_AUDIENCE_NOTE + ON_CHECK_NOTE + NEXT_STEP_TAIL,
+        },
+        {
+            name: 'on with no conditions',
+            flag: { ...FLAG, active: true, filters: { groups: [] } },
+            note: NO_AUDIENCE_NOTE + ON_CHECK_NOTE + NEXT_STEP_TAIL,
+        },
+        {
+            name: 'on and evaluated only on the client',
+            flag: { ...FLAG, active: true, evaluation_runtime: 'client' },
+            note: FULL_ROLLOUT_NOTE + CLIENT_CHECK_NOTE + NEXT_STEP_TAIL,
+        },
+    ])('adds the next step for a flag that is $name when the launch flag is on', async ({ flag, note }) => {
+        vi.mocked(isFeatureFlagEnabled).mockResolvedValue(true)
+
+        const result = (await createFeatureFlagHooks.afterResponse(launchContext(), {}, flag)) as Record<
+            string,
+            unknown
+        >
+
+        expect(result._agentNote).toBe(note)
+        expect(isFeatureFlagEnabled).toHaveBeenCalledWith(FEATURE_FLAGS_LAUNCH_FLAG, 'user-1', {
+            organization: 'org-1',
+            project: 'project-1',
+        })
+    })
+
+    it('adds no note when the launch flag is off', async () => {
+        const result = (await createFeatureFlagHooks.afterResponse(
+            launchContext(),
+            {},
+            { ...FLAG, active: false }
+        )) as Record<string, unknown>
+
+        expect(result).not.toHaveProperty('_agentNote')
+    })
+
+    it('returns the created flag with no note when the flag check fails', async () => {
+        vi.mocked(isFeatureFlagEnabled).mockResolvedValue(true)
+        const context = {
+            ...launchContext(),
+            getDistinctId: async () => {
+                throw new Error('user lookup failed')
+            },
+        } as unknown as Context
+
+        const result = (await createFeatureFlagHooks.afterResponse(context, {}, FLAG)) as Record<string, unknown>
+
+        expect(result.key).toBe(FLAG.key)
+        expect(result).not.toHaveProperty('_agentNote')
+    })
+
+    it('adds no note when the flag check outlasts the timeout', async () => {
+        vi.useFakeTimers()
+        vi.mocked(isFeatureFlagEnabled).mockReturnValue(new Promise<boolean>(() => {}))
+
+        const pending = createFeatureFlagHooks.afterResponse(launchContext(), {}, { ...FLAG, active: false })
+        await vi.advanceTimersByTimeAsync(LAUNCH_FLAG_TIMEOUT_MS)
+
+        const result = (await pending) as Record<string, unknown>
+        expect(result.key).toBe(FLAG.key)
+        expect(result).not.toHaveProperty('_agentNote')
+    })
+
+    it.each([
+        { override: true, note: OFF_NOTE },
+        { override: false, note: undefined },
+    ])('follows a flag override of $override without evaluating the flag', async ({ override, note }) => {
+        vi.mocked(resolveFeatureFlagOverrides).mockReturnValue({ [FEATURE_FLAGS_LAUNCH_FLAG]: override })
+        vi.mocked(isFeatureFlagEnabled).mockResolvedValue(true)
+
+        const result = (await createFeatureFlagHooks.afterResponse(
+            launchContext(),
+            {},
+            { ...FLAG, active: false }
+        )) as Record<string, unknown>
+
+        expect(result._agentNote).toBe(note)
+        expect(isFeatureFlagEnabled).not.toHaveBeenCalled()
+    })
+
+    it('keeps the release suggestions next to the next-step note', async () => {
+        vi.mocked(isFeatureFlagEnabled).mockResolvedValue(true)
+
+        const result = (await createFeatureFlagHooks.afterResponse(launchContext([SUGGESTION]), {}, FLAG)) as Record<
+            string,
+            unknown
+        >
+
+        expect(result.release_suggestions).toEqual([SUGGESTION])
+        expect(result.release_suggestions_note).toBe(RELEASE_SUGGESTIONS_NOTE)
+        expect(result._agentNote).toBe(FULL_ROLLOUT_NOTE + ON_CHECK_NOTE + NEXT_STEP_TAIL)
     })
 })
