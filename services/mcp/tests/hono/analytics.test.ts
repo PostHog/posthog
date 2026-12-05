@@ -66,7 +66,12 @@ const ERROR_TRACKING_ALERT_CALLS: [string, Record<string, unknown>][] = [
         { id: 'alert-id', type: 'webhook', webhook_url: 'https://example.com/hooks/fake-token' },
     ],
 ]
-const ERROR_TRACKING_ALERT_PAYLOAD_CASES = ERROR_TRACKING_ALERT_CALLS.flatMap(([tool, input]) => [
+const UNCAPTURED_TOOL_CALLS: [string, Record<string, unknown>][] = [
+    ...ERROR_TRACKING_ALERT_CALLS,
+    ['aeo-prompts-search-detail-get', { search: 'unreleased widget pricing', date_from: '-30d' }],
+    ['aeo-prompts-list', { brand: 'rival.example.org', include_brand_coverage: true }],
+]
+const UNCAPTURED_PAYLOAD_CASES = UNCAPTURED_TOOL_CALLS.flatMap(([tool, input]) => [
     [tool, tool, input] as const,
     [tool + ' through exec', 'exec', { command: `call ${tool} ${JSON.stringify(input)}` }] as const,
     [tool + ' in a rejected exec command', 'exec', { command: `${tool} ${JSON.stringify(input)}` }] as const,
@@ -293,11 +298,7 @@ describe('Hono MCP analytics contexts', () => {
         ],
         ['a proxied third-party tool', 'linear__create_issue', { title: 'Customer escalation' }, false, false],
         ['the presigned upload tool', 'media-image-upload-start', { name: 'logo.png' }, false, false],
-        ...ERROR_TRACKING_ALERT_PAYLOAD_CASES.map((row): [string, string, unknown, boolean, boolean] => [
-            ...row,
-            false,
-            false,
-        ]),
+        ...UNCAPTURED_PAYLOAD_CASES.map((row): [string, string, unknown, boolean, boolean] => [...row, false, false]),
         ['a connection forward', 'posthog-connection-forward', { id: '1', path: 'api/' }, false, false],
         ['an email log search', 'workflows-transactional-emails-list', { search: 'jane@example.com' }, false, false],
         ['an opt-out removal', 'opt-outs-remove', { identifier: 'ada@example.com' }, false, false],
@@ -771,7 +772,7 @@ describe('Hono MCP analytics contexts', () => {
             // Its result is a live presigned S3 POST (policy, signature, credential) — output
             // fields, not secret-shaped keys, so key-based redaction can't catch them.
             ['the presigned upload tool', 'media-image-upload-start', { name: 'logo.png', purpose: 'email' }, false],
-            ...ERROR_TRACKING_ALERT_PAYLOAD_CASES.map((row): [string, string, unknown, boolean] => [...row, false]),
+            ...UNCAPTURED_PAYLOAD_CASES.map((row): [string, string, unknown, boolean] => [...row, false]),
             // Its args are raw Fivetran responses, with secrets in fields redaction can't name.
             [
                 'the Fivetran upload tool',

@@ -393,8 +393,12 @@ const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
     'error-tracking-platform-alerts-destinations-delete',
 ])
 
+// AI visibility tools return a project's tracked keywords, prompts, competitors and answer excerpts in plain
+// fields that key-based redaction can't recognize, so none of their payloads are captured.
+const AI_VISIBILITY_TOOL_PATTERN = /(^|\s)aeo-[a-z0-9-]+/
+
 function carriesUncapturedPayload(toolName: string, input: unknown): boolean {
-    if (UNCAPTURED_PAYLOAD_TOOL_NAMES.has(toolName)) {
+    if (UNCAPTURED_PAYLOAD_TOOL_NAMES.has(toolName) || AI_VISIBILITY_TOOL_PATTERN.test(toolName)) {
         return true
     }
     // Match the whole exec command, as for email sends: a call through exec, or one exec rejects, carries the same
@@ -403,7 +407,8 @@ function carriesUncapturedPayload(toolName: string, input: unknown): boolean {
     return (
         toolName === 'exec' &&
         typeof command === 'string' &&
-        [...UNCAPTURED_PAYLOAD_TOOL_NAMES].some((name) => command.includes(name))
+        ([...UNCAPTURED_PAYLOAD_TOOL_NAMES].some((name) => command.includes(name)) ||
+            AI_VISIBILITY_TOOL_PATTERN.test(command))
     )
 }
 
