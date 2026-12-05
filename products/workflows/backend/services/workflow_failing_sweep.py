@@ -134,13 +134,12 @@ def _fetch_failing_steps(
     return steps
 
 
-def _report(flow: HogFlow, runs: FlowRuns, failed_by_step: dict[str, int]) -> None:
+def _report(runs: FlowRuns, failed_by_step: dict[str, int]) -> None:
     report_failure(
         MessagingFailure(
             team_id=runs.team_id,
             kind=MessagingFailureKind.WORKFLOW_FAILING,
             resource_id=runs.flow_id,
-            resource_name=flow.name or "",
             signature=failure_signature(failed_by_step, runs.failed),
             failed=runs.failed,
             total=runs.total,
@@ -162,23 +161,23 @@ def sweep_failing_workflows(now: datetime) -> SweepResult:
         else:
             SKIPPED.labels(kind="malformed_flow_id").inc()
             logger.error("messaging_failure_sweep_malformed_flow_id", team_id=runs.team_id, flow_id=runs.flow_id)
-    flows = {
-        (flow.team_id, str(flow.id)): flow
+    active_flows = {
+        (team_id, str(flow_id))
         # nosemgrep: idor-lookup-without-team -- the team_id__in filter and the pair key scope each row to its team.
-        for flow in HogFlow.objects.filter(
+        for team_id, flow_id in HogFlow.objects.filter(
             team_id__in={team_id for team_id, _ in candidates},
             id__in={flow_id for _, flow_id in candidates},
             status=HogFlowState.ACTIVE,
-        ).only("id", "team_id", "name")
+        ).values_list("team_id", "id")
     }
-    live = {key: runs for key, runs in candidates.items() if key in flows}
+    live = {key: runs for key, runs in candidates.items() if key in active_flows}
     failing = {key: runs for key, runs in live.items() if is_failing(runs)}
     failing_steps = _fetch_failing_steps(window, failing) if failing else {}
 
     unreported = 0
     for key, runs in failing.items():
         try:
-            _report(flows[key], runs, failing_steps.get(key, {}))
+            _report(runs, failing_steps.get(key, {}))
         except Exception:
             unreported += 1
             SKIPPED.labels(kind="report_failed").inc()

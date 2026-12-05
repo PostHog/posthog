@@ -221,25 +221,31 @@ def sweep_enabled() -> bool:
     )
 
 
-def notices_enabled(team: Team, *, only_evaluate_locally: bool = False) -> bool:
+class FlagEvaluationUnavailable(Exception):
+    pass
+
+
+def notices_enabled(team: Team, *, only_evaluate_locally: bool = False, raise_when_unknown: bool = False) -> bool:
     organization_id = str(team.organization_id)
-    return bool(
-        posthoganalytics.feature_enabled(
-            MESSAGING_FAILURE_NOTICES_FLAG,
-            str(team.uuid),
-            groups={"organization": organization_id, "project": str(team.uuid)},
-            group_properties={
-                "organization": {"id": organization_id},
-                "project": {"id": team.id, "uuid": str(team.uuid)},
-            },
-            only_evaluate_locally=only_evaluate_locally,
-            send_feature_flag_events=False,
-        )
+    enabled = posthoganalytics.feature_enabled(
+        MESSAGING_FAILURE_NOTICES_FLAG,
+        str(team.uuid),
+        groups={"organization": organization_id, "project": str(team.uuid)},
+        group_properties={
+            "organization": {"id": organization_id},
+            "project": {"id": team.id, "uuid": str(team.uuid)},
+        },
+        only_evaluate_locally=only_evaluate_locally,
+        send_feature_flag_events=False,
     )
+    if enabled is None and raise_when_unknown:
+        raise FlagEvaluationUnavailable(f"Could not evaluate {MESSAGING_FAILURE_NOTICES_FLAG} for team {team.id}")
+    return bool(enabled)
 
 
 def is_muted(user: User, team: Team) -> bool:
-    return bool(user.notification_settings.get("messaging_failures_disabled", {}).get(str(team.project_id), False))
+    disabled = user.notification_settings.get("messaging_failures_disabled", {})
+    return bool(disabled.get(str(team.project_id), False) or disabled.get(str(team.id), False))
 
 
 def still_wanted(user: User, entries: Collection[MessagingFailureDigestEntry]) -> dict[tuple[int, str], str]:
@@ -259,7 +265,7 @@ def still_wanted(user: User, entries: Collection[MessagingFailureDigestEntry]) -
                 or team.organization.is_pending_deletion
                 or team.organization.is_active is False
                 or is_muted(user, team)
-                or not notices_enabled(team)
+                or not notices_enabled(team, raise_when_unknown=True)
             ):
                 continue
             workflows = [

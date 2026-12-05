@@ -568,6 +568,63 @@ class TestUserAPI(APIBaseTest):
         self.user.refresh_from_db()
         assert self.user.partial_notification_settings == after_own
 
+    def test_member_api_key_cannot_mute_workflow_failures_when_org_disables_member_keys(self) -> None:
+        self.organization.available_product_features = [
+            {
+                "key": AvailableFeature.ORGANIZATION_SECURITY_SETTINGS,
+                "name": AvailableFeature.ORGANIZATION_SECURITY_SETTINGS,
+            }
+        ]
+        self.organization.members_can_use_personal_api_keys = False
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        self._authenticate_with_scoped_key(scoped_teams=[self.team.id])
+
+        response = self.client.patch(
+            "/api/users/@me/",
+            {"notification_settings": {"messaging_failures_disabled": {str(self.team.id): True}}},
+            format="json",
+        )
+
+        assert response.status_code == 403, response.content
+
+    def test_scoped_key_checks_failure_notice_type_on_scoped_team_not_out_of_scope_current_team(self) -> None:
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+        self.user.current_team = other_team
+        self.user.save()
+        self._authenticate_with_scoped_key(scoped_teams=[self.team.id])
+
+        with patch(
+            "products.workflows.backend.facade.api.messaging_failure_notices_enabled",
+            side_effect=lambda team, **_kwargs: team.id == other_team.id,
+        ):
+            response = self.client.get("/api/users/@me/")
+        assert response.status_code == 200, response.content
+        assert "messaging_workflow_failing" not in response.json()["active_realtime_notification_types"]
+
+        with patch(
+            "products.workflows.backend.facade.api.messaging_failure_notices_enabled",
+            side_effect=lambda team, **_kwargs: team.id == self.team.id,
+        ):
+            response = self.client.get("/api/users/@me/")
+        assert response.status_code == 200, response.content
+        assert "messaging_workflow_failing" in response.json()["active_realtime_notification_types"]
+
+    def test_environment_scoped_key_cannot_mute_project_with_unscoped_sibling_environment(self) -> None:
+        Team.objects.create(
+            organization=self.organization, project=self.project, parent_team=self.team, name="Sibling staging"
+        )
+        self._authenticate_with_scoped_key(scoped_teams=[self.team.id])
+
+        response = self.client.patch(
+            "/api/users/@me/",
+            {"notification_settings": {"messaging_failures_disabled": {str(self.team.project_id): True}}},
+            format="json",
+        )
+
+        assert response.status_code == 403, response.content
+
     def test_switching_organization_with_a_team_scoped_key_picks_a_scoped_project(self) -> None:
         other_organization, _, first_team = Organization.objects.bootstrap(self.user)
         scoped_team = Team.objects.create(organization=other_organization, name="Scoped")

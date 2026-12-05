@@ -25,6 +25,7 @@ from products.workflows.backend.facade.api import report_messaging_failure
 from products.workflows.backend.facade.contracts import MessagingFailure
 from products.workflows.backend.facade.enums import MessagingFailureKind
 from products.workflows.backend.models import HogFlow
+from products.workflows.backend.models.messaging_notices import MessagingFailureDigestEntry
 from products.workflows.backend.services.messaging_failure_digest import send_due_digests
 from products.workflows.backend.services.messaging_failure_notices import (
     MESSAGING_FAILURE_NOTICES_FLAG,
@@ -63,7 +64,6 @@ class TestMessagingFailureDigest(BaseTest):
                 team_id=flow.team_id,
                 kind=MessagingFailureKind.WORKFLOW_FAILING,
                 resource_id=str(flow.id),
-                resource_name=name,
                 signature="send_email",
                 failed=12,
                 total=20,
@@ -382,3 +382,33 @@ class TestMessagingFailureDigest(BaseTest):
         self.run_sender()
         [_, next_day] = self.emails_to_admin()
         assert "Nurture" in next_day
+
+    def test_sending_purges_digest_payload_fields_after_delivery(self) -> None:
+        self.report("Welcome")
+        self.clock.move_to("2026-12-03T15:07:00Z")
+        self.run_sender()
+
+        entry = MessagingFailureDigestEntry.objects.for_team(self.team.id).get(user=self.admin)
+        assert entry.sent_at is not None
+        assert entry.resource_name == ""
+        assert entry.fix_url == ""
+        assert entry.failed is None
+        assert entry.total is None
+
+    def test_unavailable_flag_evaluation_preserves_entries_for_next_run(self) -> None:
+        self.report("Welcome")
+        self.clock.move_to("2026-12-03T15:07:00Z")
+        evaluate = posthoganalytics.feature_enabled
+        with patch(
+            "posthoganalytics.feature_enabled",
+            side_effect=lambda key, *args, **kwargs: (
+                None if key == MESSAGING_FAILURE_NOTICES_FLAG else evaluate(key, *args, **kwargs)
+            ),
+        ):
+            self.run_sender()
+        assert self.emails_to_admin() == []
+
+        self.clock.move_to("2026-12-03T16:07:00Z")
+        self.run_sender()
+        [body] = self.emails_to_admin()
+        assert "Workflow 'Welcome' is failing" in body
