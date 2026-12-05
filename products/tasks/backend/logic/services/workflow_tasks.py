@@ -28,8 +28,10 @@ from products.cdp.backend.workflow_step_resume import RESULT_STRING_CAP
 from products.mcp_store.backend.facade.api import resolve_agent_gateway_server_ids
 from products.slack_app.backend.facade.api import (
     slack_artifact_delivery_state_updates,
+    slack_reaction_for,
     slack_shared_channel_allows_replies,
 )
+from products.slack_app.backend.facade.enums import SlackReactionKind
 from products.slack_app.backend.models import SlackThreadTaskMapping
 from products.slack_app.backend.slack_thread import SlackThreadContext
 from products.tasks.backend.facade import contracts
@@ -64,10 +66,6 @@ ACTIVE_RUN_STATUSES = [TaskRun.Status.NOT_STARTED, TaskRun.Status.QUEUED, TaskRu
 # Caps how much of the triggering event enters the agent's prompt. Slack Block Kit payloads
 # are the usual offender; the flat properties beside them carry the same content.
 EVENT_PROMPT_MAX_CHARS = 16_000
-
-# Matches the in-progress marker the task's own Slack updates use, so the later swap to
-# `x` replaces this rather than stacking a second reaction beside it.
-TRIGGER_ACK_EMOJI = "eyes"
 
 # Daily ceilings on created tasks (trailing 24h) on top of the in-flight cap: a workflow
 # triggered by a common event can otherwise sustain hundreds of agent runs a day through
@@ -758,6 +756,13 @@ def _acknowledge_trigger_message(binding: _SlackBinding) -> None:
 
     def _react() -> None:
         try:
+            # The task's own Slack updates later swap this reaction for the done or error one, so it has to be
+            # the working reaction they resolve, not a literal.
+            working = slack_reaction_for(
+                binding.integration, thread.mentioning_slack_user_id, SlackReactionKind.WORKING
+            )
+            if not working.enabled:
+                return
             client = SlackIntegration(binding.integration).client
             client.timeout = 10  # keep a slow Slack workspace from pinning the request worker
             client.reactions_add(
@@ -765,7 +770,7 @@ def _acknowledge_trigger_message(binding: _SlackBinding) -> None:
                 # `_resolve_slack_binding` always sets this, but the shared context types
                 # it optional, and the thread is the right target if it ever is not.
                 timestamp=thread.user_message_ts or thread.thread_ts,
-                name=TRIGGER_ACK_EMOJI,
+                name=working.emoji,
             )
         except Exception:
             logger.warning("workflow_task_slack_ack_failed", channel=thread.channel, ts=thread.user_message_ts)
