@@ -108,7 +108,8 @@ If you also changed the app's PostHog SDK setup so it requests flags, say this a
 
 ## Step 7: Close with one question
 
-End with one question about the next step, and mark one option as recommended.
+End with one question that offers two or more next steps inside it, and mark one as recommended, for example "Should I schedule the flag to turn on the day your code ships (recommended), turn it on now, or add the flag check to your code first?".
+Don't add options or questions after it.
 Offer the options that fit this flag:
 
 - Turning the flag on, recommended for a flag created off to release something: now, at a set time such as the day its code ships, or when the person comes back once the code is live.
@@ -120,7 +121,8 @@ Offer the options that fit this flag:
   - When you already wrote the code, offer to open the PR, so the code and the flag land together.
 - An experiment, only when the person sounds unsure which version works better.
 
-For a flag created on, or a `disable-` kill switch, recommend the flag's code instead. Never offer to turn on a `disable-` flag.
+For a flag created off, always include turning it on at a set time. PostHog makes that change itself as a scheduled change, and it can schedule each step of a rollout plan the same way.
+For a flag created on, or a `disable-` kill switch, recommend the flag's code, and still offer two or more options, such as adding the check, opening the PR when you already wrote the code, or adding the check wherever else the feature shows. Never offer to turn on a `disable-` flag.
 
 Turn the flag on or schedule a change only after the person confirms.
 Before you call `scheduled-changes-create`, read [references/scheduled-changes.md](references/scheduled-changes.md) for its payloads.
