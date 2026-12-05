@@ -1,20 +1,17 @@
-import json
 import secrets
 from dataclasses import dataclass, field
 from typing import Optional
 from uuid import UUID
 
-from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
-from django.core.signing import BadSignature, TimestampSigner
 from django.db import router
-from django.utils.crypto import constant_time_compare, salted_hmac
+from django.utils.crypto import constant_time_compare
 
 from rest_framework import exceptions
 from rest_framework.authentication import BaseAuthentication
 from rest_framework.request import Request
 
-from posthog.caching.scim_token_verification import SCIM_TOKEN_VERIFICATION_TTL_SECONDS, SCIMTokenVerificationCache
+from posthog.caching.scim_token_verification import SCIMTokenVerificationCache
 from posthog.constants import AvailableFeature
 from posthog.ip_restrictions import enforce_ip_restrictions
 from posthog.models.activity_logging.utils import ActivityCredentialMixin
@@ -22,37 +19,18 @@ from posthog.models.identity_provider_config import IdentityProviderConfig
 from posthog.models.utils import hash_key_value
 
 
-def _proof_matches(signer: TimestampSigner, proof: str | None, fingerprints: list[str]) -> bool:
-    if proof is None or not proof.isascii():
-        return False
-    try:
-        fingerprint = signer.unsign(proof, max_age=SCIM_TOKEN_VERIFICATION_TTL_SECONDS)
-    except BadSignature:
-        return False
-    return any(constant_time_compare(fingerprint, expected) for expected in fingerprints)
-
-
-def _verify_bearer_token(config_id: UUID, token: str, encoded_token: str, *, digest_matches: bool) -> bool:
-    keys = settings.SCIM_TOKEN_CACHE_SIGNING_KEYS
-    if not digest_matches or not keys:
+def _verify_bearer_token(config_id: UUID, token: str, encoded_token: str, *, matching_digest: str | None) -> bool:
+    if matching_digest is None:
         return check_password(token, encoded_token)
 
     cache = SCIMTokenVerificationCache(config_id, encoded_token)
-    signer = TimestampSigner(key=keys[0], salt="posthog.scim.token_verification.proof.v1", fallback_keys=[*keys[1:]])
-    # A proof only applies to the supplied token under the current credential and hasher policy.
-    credential = json.dumps((str(config_id), token, encoded_token, settings.PASSWORD_HASHERS), separators=(",", ":"))
-    fingerprints = [
-        salted_hmac(
-            "posthog.scim.token_verification.credential.v1", credential, secret=key, algorithm="sha256"
-        ).hexdigest()
-        for key in keys
-    ]
-    if _proof_matches(signer, cache.get(), fingerprints):
+    cached_digest = cache.get()
+    if cached_digest is not None and constant_time_compare(cached_digest, matching_digest):
         return True
     if not check_password(token, encoded_token):
         return False
 
-    cache.set(signer.sign(fingerprints[0]))
+    cache.set(matching_digest)
     return True
 
 
@@ -112,10 +90,10 @@ class SCIMBearerTokenAuthentication(ActivityCredentialMixin, BaseAuthentication)
         if not config.organization.is_feature_available(AvailableFeature.SCIM):
             raise exceptions.AuthenticationFailed("Your organization does not have the required license to use SCIM")
 
-        # The stored lookup digest can only be established by a fresh password check.
+        # Use Redis only for tokens that already match the current database digest.
         digest = hash_key_value(token)
         digest_matches = constant_time_compare(config.scim_token_digest or "", digest)
-        if not _verify_bearer_token(config.id, token, hashed_token, digest_matches=digest_matches):
+        if not _verify_bearer_token(config.id, token, hashed_token, matching_digest=digest if digest_matches else None):
             raise exceptions.AuthenticationFailed("Invalid bearer token")
 
         # Tokens issued before `scim_token_digest` existed can only be resolved by slug (the stored
@@ -150,7 +128,7 @@ class SCIMBearerTokenAuthentication(ActivityCredentialMixin, BaseAuthentication)
                 raise exceptions.AuthenticationFailed("Invalid SCIM slug")
 
         # Unsalted SHA-256, as personal API keys use: safe to index only because a SCIM token is 256
-        # bits of `secrets` output. `check_password` below is still what verifies it.
+        # bits of `secrets` output. The same credential must then pass verification or hit the cache.
         try:
             return configs.get(scim_token_digest=hash_key_value(token))
         except IdentityProviderConfig.DoesNotExist:
