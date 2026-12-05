@@ -9437,7 +9437,7 @@ Note (2026-11-19): Listed the GET operations from the Mailgun docs sitemap and c
 
 ## Mailjet — gaps
 
-Today (15): `bouncestatistics`, `campaign`, `campaigndraft`, `clickstatistics`, `contact`, `contactdata`, `contactmetadata`, `contactslist`, `listrecipient`, `message`, `messageevent`, `messageinformation`, `openinformation`, `statcounters`, `template`
+Today (17): `bouncestatistics`, `campaign`, `campaigndraft`, `clickstatistics`, `contact`, `contactdata`, `contactmetadata`, `contactslist`, `listrecipient`, `listrecipientstatistics`, `message`, `messageevent`, `messageinformation`, `openinformation`, `sender`, `statcounters`, `template`
 
 Diffed against: <https://dev.mailjet.com/email/reference/messages/>
 
@@ -9449,10 +9449,10 @@ Diffed against: <https://dev.mailjet.com/email/reference/messages/>
 - [x] `contactdata` — Actual custom property values per contact - we sync contactmetadata (the schema) but not the values (high). Added as `contactdata`: full refresh, because the API has no change filter.
 - [ ] `openstatistics` — skipped: Mailjet's OpenAPI spec marks it as a deprecated legacy endpoint and points to `/statcounters`, which we already sync.
 - [x] `messageinformation` — Per-message metadata linking messages to campaigns, senders and spam assassin scores (medium). Added as `messageinformation`: incremental on `CreatedAt` through `FromTS`.
-- [ ] `newsletter` — Newsletter objects that campaign and campaigndraft rows reference (medium)
-- [ ] `sender` — Lookup table resolving the sender IDs carried on campaigns and messages (medium)
-- [ ] `listrecipientstatistics` — Engagement metrics per list subscription, joining to the listrecipient rows we sync (medium)
-- [ ] `toplinkclicked` — Link-level click breakdown per campaign (medium)
+- [ ] `newsletter` — Newsletter objects that campaign and campaigndraft rows reference (medium). Skipped: Mailjet's OpenAPI spec marks it deprecated (legacy template builder objects) and recommends `campaigndraft`, which we already sync.
+- [x] `sender` — Lookup table resolving the sender IDs carried on campaigns and messages (medium). Added as `sender`: full refresh with `ShowDeleted=true`, so the IDs of deleted senders still resolve.
+- [x] `listrecipientstatistics` — Engagement metrics per list subscription, joining to the listrecipient rows we sync (medium). Added as `listrecipientstatistics`: full refresh, because `LastActivityAt` is empty until a recipient's first activity.
+- [ ] `toplinkclicked` — Link-level click breakdown per campaign (medium). Skipped: it returns aggregates for one filter window, so a per-campaign table needs one request per campaign; `clickstatistics` (`Url`, `MessageID`) joined to `messageinformation` (`CampaignID`) gives the same breakdown.
 
 Note: The dev.mailjet.com Gatsby site 404s on most direct HTML fetches; the full REST resource nav is readable from https://dev.mailjet.com/page-data/email/reference/messages/page-data.json. Cross-checked against the vendor's official PHP wrapper resource registry (https://raw.githubusercontent.com/mailjet/mailjet-apiv3-php/master/src/Mailjet/Resources.php), which enumerates ~90 v3 resources. PostHog exposes 10 static tables; the entire statistics family is absent.
 

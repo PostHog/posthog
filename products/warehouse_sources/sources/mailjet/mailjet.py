@@ -92,7 +92,7 @@ def _build_base_params(
     The FromTS value is fixed for the whole sync, so it's a plain static param rather than
     the framework's per-page incremental machinery.
     """
-    params: dict[str, Any] = {}
+    params: dict[str, Any] = dict(config.params)
     if config.sort:
         params["Sort"] = config.sort
 
