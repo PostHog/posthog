@@ -3143,7 +3143,6 @@ facade-no-drf	products.feature_flags.backend.facade.api	products.feature_flags.b
 facade-no-drf	products.feature_flags.backend.facade.api	rest_framework.exceptions	1
 facade-no-drf	products.logs.backend.facade.retention_views	products.logs.backend.presentation.views.retention_api	1
 facade-no-drf	products.managed_warehouse.backend.facade.api	products.managed_warehouse.backend.presentation.views	1
-facade-no-drf	products.session_replay.backend.facade.api	products.session_replay.backend.presentation.rate_limits	1
 facade-no-drf	products.signals.backend.facade.api	products.skills.backend.api.skill_services	1
 facade-no-drf	products.signals.backend.facade.scout_access	?	1
 facade-no-drf	products.skills.backend.facade.api	products.skills.backend.api.skill_services	1
