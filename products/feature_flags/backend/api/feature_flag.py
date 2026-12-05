@@ -2100,6 +2100,39 @@ class FeatureFlagSerializer(
         except serializers.ValidationError as exc:
             raise serializers.ValidationError({"filters": exc.detail}) from exc
 
+    def _reject_blocked_delete(self, attrs: dict) -> None:
+        """Refuse a soft delete that an early access feature, a running experiment, a dependent flag or a replay setting blocks.
+
+        This runs in validate() rather than update(), so the approval gate never opens a change
+        request for a delete that cannot land.
+        """
+        flag = cast(FeatureFlag | None, self.instance)
+        if flag is None or attrs.get("deleted") is not True:
+            return
+
+        if flag.features.exists():
+            raise exceptions.ValidationError(
+                "Cannot delete a feature flag that is in use with early access features. Please delete the early access feature before deleting the flag."
+            )
+
+        # Check for linked running experiments. Draft, stopped, and completed
+        # experiments may keep the flag so their historical results are preserved;
+        # only a currently running experiment blocks deletion.
+        running_experiments = [exp for exp in flag.experiment_set.filter(deleted=False) if exp.is_running]
+        if running_experiments:
+            experiment_names = ", ".join(f'"{exp.name}" (ID: {exp.id})' for exp in running_experiments)
+            raise exceptions.ValidationError(
+                f"Cannot delete a feature flag that is linked to running experiment(s): {experiment_names}. Please stop the experiment(s) before deleting the flag."
+            )
+
+        raise_if_flag_has_dependents(flag, action="delete")
+
+        # Asks the database rather than reading `is_used_in_replay_settings`. That field is
+        # annotated on the list action alone, so a delete never sees it today, and querying
+        # here keeps the guard reading live state if the annotation ever widens.
+        if teams_gating_replay_on_flag(flag, key=flag.key).exists():
+            raise exceptions.ValidationError(REPLAY_GATE_DELETE_ERROR)
+
     def validate(self, attrs):
         """Validate feature flag creation/update including evaluation tag requirements."""
         # `filters` is declared with source="get_filters", so its absence means the request
@@ -2127,6 +2160,7 @@ class FeatureFlagSerializer(
         self._validate_encrypted_payloads_require_remote_config(attrs)
         self._validate_archived_flags_are_disabled(attrs)
         self._validate_reactivated_references(attrs)
+        self._reject_blocked_delete(attrs)
         self._requested_bucketing = {
             field: attrs[field] for field in (*_BUCKETING_FIELDS, "active", "deleted") if field in attrs
         }
@@ -3456,32 +3490,6 @@ class FeatureFlagSerializer(
         # With the gate off, the contexts are never written, and the stale-write check does not compare them either.
         if "evaluation_contexts" in validated_data and not self._is_evaluation_contexts_feature_enabled():
             validated_data.pop("evaluation_contexts")
-
-        if "deleted" in validated_data and validated_data["deleted"] is True:
-            # Check for linked early access features
-            if instance.features.exists():
-                raise exceptions.ValidationError(
-                    "Cannot delete a feature flag that is in use with early access features. Please delete the early access feature before deleting the flag."
-                )
-
-            # Check for linked running experiments. Draft, stopped, and completed
-            # experiments may keep the flag so their historical results are preserved;
-            # only a currently running experiment blocks deletion.
-            running_experiments = [exp for exp in instance.experiment_set.filter(deleted=False) if exp.is_running]
-            if running_experiments:
-                experiment_names = ", ".join(f'"{exp.name}" (ID: {exp.id})' for exp in running_experiments)
-                raise exceptions.ValidationError(
-                    f"Cannot delete a feature flag that is linked to running experiment(s): {experiment_names}. Please stop the experiment(s) before deleting the flag."
-                )
-
-            # Check for other flags that depend on this flag
-            raise_if_flag_has_dependents(instance, action="delete")
-
-            # Asks the database rather than reading `is_used_in_replay_settings`. That field is
-            # annotated on the list action alone, so a delete never sees it today, and querying
-            # here keeps the guard reading live state if the annotation ever widens.
-            if teams_gating_replay_on_flag(instance, key=instance.key).exists():
-                raise exceptions.ValidationError(REPLAY_GATE_DELETE_ERROR)
 
         # Check for dependency conflicts when disabling a flag
         if "active" in validated_data and validated_data["active"] is False and instance.active is True:

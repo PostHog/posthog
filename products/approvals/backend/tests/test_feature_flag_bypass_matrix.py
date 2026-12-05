@@ -9,6 +9,7 @@ policy guards it.
 
 Each closed bypass below maps to a fix on this branch:
   - direct PATCH enable/disable/update        -> the baseline control the gate exists for
+  - direct PATCH delete of an enabled flag     -> a soft delete turns the flag off, so the disable policy gates it
   - lifecycle enable/disable/archive actions   -> thin state endpoints routed through the same gate
   - experiment launch / pause / resume        -> flag flips routed through FeatureFlagSerializer
   - experiment ship_variant                   -> variant rollout rewrite gated by feature_flag.update
@@ -115,17 +116,52 @@ class TestDirectAndCreateBypassMatrix(FeatureFlagBypassMatrixBase):
         assert flag.active is False
         self._assert_one_pending_zero_applied()
 
-    def test_direct_patch_disable_is_gated(self, _mock_enabled):
+    @parameterized.expand(
+        [
+            ("disable", {"active": False}),
+            # A deleted flag serves no one, so deleting an enabled flag is a disable.
+            ("delete", {"deleted": True}),
+        ]
+    )
+    def test_direct_patch_disable_is_gated(self, _mock_enabled, _name, data):
         _enable_policy_for(self, "feature_flag.disable")
         flag = self._flag(active=True)
 
-        response = self._patch(flag, {"active": False})
+        response = self._patch(flag, data)
 
         assert response.status_code == 409
         assert response.json().get("code") == "approval_required"
         flag.refresh_from_db()
         assert flag.active is True
+        assert flag.deleted is False
         self._assert_one_pending_zero_applied()
+
+    def test_approving_a_gated_delete_deletes_the_flag(self, _mock_enabled):
+        _enable_policy_for(self, "feature_flag.disable")
+        flag = self._flag(active=True)
+
+        response = self._patch(flag, {"deleted": True})
+        assert response.status_code == 409
+        cr = ChangeRequest.objects.get(id=response.json()["change_request_id"])
+        assert (
+            DisableFeatureFlagAction.get_display_data(cr.intent)["description"] == "Delete feature flag 'matrix-flag'"
+        )
+
+        assert ChangeRequestService(cr, self.user).approve().status == "applied"
+
+        flag.refresh_from_db()
+        assert flag.deleted is True
+
+    def test_deleting_a_disabled_flag_under_disable_policy_is_not_gated(self, _mock_enabled):
+        _enable_policy_for(self, "feature_flag.disable")
+        flag = self._flag(active=False)
+
+        response = self._patch(flag, {"deleted": True})
+
+        assert response.status_code == 200
+        flag.refresh_from_db()
+        assert flag.deleted is True
+        assert ChangeRequest.objects.count() == 0
 
     @parameterized.expand(
         [

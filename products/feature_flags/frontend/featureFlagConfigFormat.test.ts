@@ -1,3 +1,5 @@
+import { waitFor } from '@testing-library/react'
+
 import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 
@@ -150,16 +152,18 @@ describe('featureFlagConfigFormat', () => {
 
 describe('featureFlagDeleteOptions', () => {
     const stale = { status: 409, detail: 'This feature flag has changed.' }
+    const approvalRequired = { status: 409, data: { change_request_id: 'cr-1', code: 'approval_required' } }
 
     beforeEach(() => {
         jest.spyOn(lemonToast, 'error').mockImplementation(() => 'toast-id')
+        jest.spyOn(lemonToast, 'info').mockImplementation(() => 'toast-id')
     })
 
     afterEach(() => {
         jest.restoreAllMocks()
     })
 
-    it('sends no row version for a v1 flag, offers Undo and leaves a 409 to the error toast', () => {
+    it('sends no row version for a v1 flag, offers Undo, leaves a stale 409 to the error toast and shows a gated delete as an approval', async () => {
         const reload = jest.fn()
         const options = featureFlagDeleteOptions({ filters: { groups: [] }, version: 4 }, reload)
 
@@ -167,6 +171,9 @@ describe('featureFlagDeleteOptions', () => {
         expect(options.undoable).toBe(true)
         expect(options.handleError(stale)).toBe(false)
         expect(reload).not.toHaveBeenCalled()
+        expect(options.handleError(approvalRequired)).toBe(true)
+        expect(lemonToast.error).not.toHaveBeenCalled()
+        await waitFor(() => expect(lemonToast.info).toHaveBeenCalledTimes(1))
     })
 
     it('sends the row version for a v2 flag, offers no Undo and reloads on a stale row version', () => {
