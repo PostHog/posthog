@@ -22,6 +22,17 @@ This shape does three things:
 - A stale document is detectable. The HTML block holds the html the document rendered. If `html` differs, something else changed the email, so the document is ignored and the old editor opens. See `emailDocumentFromValue`.
 - `html_wrap_design_needs_refresh` (backend) and `editorDesignForEmail` (frontend) refresh a stale wrap and drop the document.
 
+## Rendering on the server
+
+The document model and both renderers live in the `@posthog/email-document` package (`products/workflows/packages/email-document/`), so the editor and the server run the same code.
+Django runs its bundle (`pnpm --filter=@posthog/email-document build`, which `bin/start-backend` runs too) with `node` to render an email that an agent, PostHog AI or the API writes as a document, in a library template or a workflow step.
+
+- A save that sends `design.emailDocument.doc` and leaves `html` out gets `html`, `text` and the rest of `design` written as the editor would save them, so it opens here as a current document.
+- The editor always sends `html`. An empty one is a plain-text email, and stays one.
+- `text` is written from the document, unless the document sets `ownPlainText` and the save sends `text`.
+- The design patch endpoints take operations that address a block by its path in the document. A document with a block or mark the editor's schema lacks, or a block where the schema doesn't allow it, is refused. `emailServerRender.test.ts` keeps those rules in step with the schema.
+- The browser parses html with the DOM. On the server, `nodeHtmlEnvironment` does the same with parse5, the spec's parser.
+
 ## Which editor opens
 
 `usesDocumentEditor` in `emailTemplaterLogic` decides, and only with the flag on:

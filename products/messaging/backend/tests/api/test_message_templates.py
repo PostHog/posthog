@@ -12,6 +12,7 @@ from posthog.api.tagged_item import set_tags_on_object
 from posthog.models import Organization, Team, User
 
 from products.cdp.backend.presentation.hog_functions import build_html_wrap_design
+from products.messaging.backend.facade.testing import EMAIL_DOCUMENT_RENDERER, fake_render_email_document
 from products.messaging.backend.models.message_category import MessageCategory
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.unlayer import UnlayerNotConfiguredError, UnlayerRenderError
@@ -28,6 +29,13 @@ OLD_EDITOR_HTML = "<p>Old editor export</p>"
 RENDERED = "<p>Rendered from the edited design</p>"
 STORED_DOCUMENT = {"version": 2, "doc": {"type": "doc", "content": []}, "html": STORED_HTML}
 EDITOR_DOCUMENT = {**STORED_DOCUMENT, "html": EDITOR_HTML}
+AGENT_DOC: dict[str, Any] = {
+    "type": "doc",
+    "content": [
+        {"type": "heading", "attrs": {"level": 1}, "content": [{"type": "text", "text": "Hi"}]},
+        {"type": "paragraph", "content": [{"type": "text", "text": "Body"}]},
+    ],
+}
 EDITED_DESIGN: dict[str, Any] = {
     **MINIMAL_DESIGN,
     "body": {**MINIMAL_DESIGN["body"], "values": {"backgroundColor": "#000"}},
@@ -538,6 +546,59 @@ class TestMessageTemplatesAPI(APIBaseTest):
         assert email["html"] == "<html><body>Rendered</body></html>"
         assert email["design"] == MINIMAL_DESIGN
 
+    @patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
+    def test_create_with_document_only_stores_what_the_editor_would(self, _renderer):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/messaging_templates/",
+            data={
+                "name": "Agent template",
+                "content": {"email": {"subject": "Hi", "design": {"emailDocument": {"doc": AGENT_DOC}}}},
+                "type": "email",
+            },
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        stored = MessageTemplate.objects.get(pk=response.json()["id"]).content["email"]
+        rendered = fake_render_email_document(AGENT_DOC)
+        assert (stored["html"], stored["text"], stored["design"]) == (rendered.html, rendered.text, rendered.design)
+
+    @patch("products.messaging.backend.presentation.views.message_templates.render_design_html")
+    @patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
+    def test_resending_the_document_of_a_plain_text_template_keeps_it_plain_text(self, _renderer, unlayer_render):
+        stored = fake_render_email_document(AGENT_DOC)
+        self.message_template.content = {
+            "email": {"subject": "Hi", "html": "", "text": "Plain only", "design": stored.design}
+        }
+        self.message_template.save()
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/messaging_templates/{self.message_template.id}/",
+            data={"content": {"email": {"subject": "New subject", "design": {"emailDocument": {"doc": AGENT_DOC}}}}},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        self.message_template.refresh_from_db()
+        email = self.message_template.content["email"]
+        assert (email["subject"], email["html"], email["text"]) == ("New subject", "", "Plain only")
+        unlayer_render.assert_not_called()
+
+    @patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
+    def test_create_with_invalid_document_returns_400(self, _renderer):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/messaging_templates/",
+            data={
+                "name": "Agent template",
+                "content": {"email": {"subject": "Hi", "design": {"emailDocument": {"doc": {"type": "doc"}}}}},
+                "type": "email",
+            },
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "can't open in the editor" in str(response.json())
+
     @patch("products.messaging.backend.presentation.views.message_templates.render_design_html")
     def test_create_with_design_and_html_keeps_submitted_html(self, mock_render):
         """The visual editor exports html from the design client-side and submits both —
@@ -839,6 +900,27 @@ class TestMessageTemplatesAPI(APIBaseTest):
         assert email["html"] == "<html>patched</html>"
         mock_render.assert_called_once()
         self._assert_resource_edited_emitted(mock_emit)
+
+    @patch("products.messaging.backend.presentation.views.message_templates.publish_resource_edited")
+    @patch(EMAIL_DOCUMENT_RENDERER, side_effect=fake_render_email_document)
+    def test_design_patch_with_document_operations_renders_the_edited_document(self, _renderer, _emit):
+        rendered = fake_render_email_document(AGENT_DOC)
+        self.message_template.content = {
+            "email": {"subject": "Hi", "html": rendered.html, "text": rendered.text, "design": rendered.design}
+        }
+        self.message_template.save()
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/messaging_templates/{self.message_template.id}/design/",
+            data={"operations": [{"op": "remove_node", "path": [1]}]},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        self.message_template.refresh_from_db()
+        edited = fake_render_email_document({**AGENT_DOC, "content": AGENT_DOC["content"][:1]})
+        email = self.message_template.content["email"]
+        assert (email["html"], email["text"], email["design"]) == (edited.html, edited.text, edited.design)
 
     @patch("products.messaging.backend.presentation.views.message_templates.publish_resource_edited")
     @patch("products.messaging.backend.presentation.views.message_templates.render_design_html")

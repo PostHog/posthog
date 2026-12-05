@@ -6,6 +6,8 @@ from langchain_community.document_loaders import WebBaseLoader
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
+from products.messaging.backend.facade.api import InvalidEmailDocument, render_email_document
+
 from ee.hogai.chat_agent.schema_generator.parsers import PydanticOutputParserException
 from ee.hogai.llm import MaxChatOpenAI
 from ee.hogai.tool import MaxTool
@@ -33,6 +35,42 @@ class TemplateOutput(BaseModel):
     content: ContentModel
 
 
+class DraftEmail(BaseModel):
+    subject: str
+    doc: dict[str, Any]
+
+
+class DraftContent(BaseModel):
+    email: DraftEmail
+    templating: str = "liquid"
+
+
+class DraftTemplate(BaseModel):
+    name: str
+    description: Optional[str] = ""
+    content: DraftContent
+
+
+EMAIL_DOCUMENT_GUIDE = """
+"doc" is a TipTap JSON document: {"type": "doc", "attrs": {"page": {...}}, "content": [blocks]}.
+Page style keys in attrs.page (all optional): previewText, backgroundColor, bodyBackgroundColor, bodyWidth (px),
+bodyPadding ({top, right, bottom, left} px), bodyBorderRadius, fontFamily, textColor, fontSize, lineHeight (percent),
+linkColor, h1Size, h2Size, h3Size, buttonBackgroundColor, buttonTextColor, buttonBorderRadius.
+Block types: paragraph and heading (attrs.level 1-3) hold inline content; bulletList/orderedList hold listItem blocks
+that hold paragraphs; blockquote; horizontalRule; emailButton (attrs.href, label as inline text); emailImage (attrs.src
+https url, alt, href); emailSpacer (attrs.height px); emailHtml (attrs.html, only for markup the other blocks can't do);
+emailColumns holds two or more emailColumn blocks (attrs.ratio) that hold blocks; emailSection holds blocks in a
+colored box.
+Inline content: {"type": "text", "text": "...", "marks": [...]}, {"type": "hardBreak"}, and
+{"type": "variable", "attrs": {"expression": "person.properties.first_name", "fallback": "there"}}.
+Marks: bold, italic, underline, strike, code, link (attrs.href), textStyle (attrs.color, fontSize, fontFamily, fontWeight).
+Any block can have attrs.emailStyle with: color, backgroundColor, fontSize, fontWeight, lineHeight (percent),
+textAlign (left, center, right), padding ({top, right, bottom, left} px), borderRadius, borderWidth, borderColor,
+width (px, images), buttonWidth (percent, buttons).
+Liquid works anywhere in text and links. Marketing emails end with a link to {{ unsubscribe_url }}.
+"""
+
+
 class CreateMessageTemplateTool(MaxTool):
     name: str = "create_message_template"
     description: str = "Create an email/message template in the workflows messaging library from the user's instructions, optionally fetching a URL to match their branding and content."
@@ -42,17 +80,20 @@ class CreateMessageTemplateTool(MaxTool):
         url_match = re.search(r"https" r"?://\S+", instructions)
         url = url_match.group(0) if url_match else None
 
-        system_content = """
+        system_content = (
+            """
 You are an expert at writing marketing copy and designing branded email templates.
 The user will provide instructions for a message template.
 You should generate a JSON object with the template details.
 The JSON object should have the following keys: "name", "description", and "content".
 The "content" field should be a JSON object with two keys: "email" and "templating".
-The "email" field should be a JSON object with "html", "text", "design", and "subject" keys.
-The "design" object should use Unlayer's JSON format to represent the email's visual structure. Make sure this is a valid Unlayer JSON structure.
-The "templating" field should usually be set to "hog".
+The "email" field should be a JSON object with "subject" and "doc" keys, where "doc" is the email in PostHog's email
+editor format described below.
+The "templating" field should be set to "liquid".
 Return ONLY the JSON object. Do not add any other text or explanation.
 """
+            + EMAIL_DOCUMENT_GUIDE
+        )
         user_content = f"Create a template for these instructions: {instructions}"
         messages: list[SystemMessage | HumanMessage] = [SystemMessage(content=system_content)]
 
@@ -114,6 +155,25 @@ Now, create a template for these instructions: {instructions}
         )
 
     def _parse_output(self, output: str) -> TemplateOutput:
+        draft = self._parse_draft(output)
+        try:
+            rendered = render_email_document(draft.content.email.doc)
+        except InvalidEmailDocument as e:
+            raise PydanticOutputParserException(
+                llm_output=output, validation_message=f"The email document is invalid: {e}"
+            )
+        return TemplateOutput(
+            name=draft.name,
+            description=draft.description,
+            content=ContentModel(
+                email=EmailContent(
+                    html=rendered.html, text=rendered.text, design=rendered.design, subject=draft.content.email.subject
+                ),
+                templating=draft.content.templating,
+            ),
+        )
+
+    def _parse_draft(self, output: str) -> DraftTemplate:
         match = re.search(r"<template>(.*?)</template>", output, re.DOTALL)
         if not match:
             json_str = re.sub(
@@ -134,4 +194,7 @@ Now, create a template for these instructions: {instructions}
                 llm_output=json_str, validation_message=f"The template JSON failed to parse: {str(e)}"
             )
 
-        return TemplateOutput(**template)
+        try:
+            return DraftTemplate(**template)
+        except ValueError as e:
+            raise PydanticOutputParserException(llm_output=json_str, validation_message=str(e))

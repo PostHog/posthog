@@ -143,6 +143,7 @@ from products.cdp.backend.presentation.serializers import (
     require_viewer_access_to_added_actions,
 )
 from products.cohorts.backend.facade.api import get_cohort_ref
+from products.messaging.backend.facade.api import edit_document_email, render_document_email
 from products.messaging.backend.facade.categories import MessageCategoryMissing, get_category
 from products.messaging.backend.facade.contracts import MarketingTemplate, TemplateNotSendable
 from products.messaging.backend.facade.templates import (
@@ -2520,6 +2521,11 @@ class HogFlowActionSerializer(serializers.Serializer):
         # (MCP/API) get full validation even on drafts so a broken or unsupported config fails at create
         # time rather than being silently stored and surfacing only at enable.
         strict = _should_validate_strictly(self.context, is_draft)
+
+        email_value = ((data.get("config") or {}).get("inputs") or {}).get("email")
+        if isinstance(email_value, dict) and isinstance(email_value.get("value"), dict):
+            # A document without html comes from an agent writing in the email editor's format.
+            render_document_email(email_value["value"], None, error_key="inputs")
 
         if data.get("type") == SANDBOX_EMAIL_ACTION_TYPE:
             return self._validate_sandbox_email(data, strict=strict)
@@ -5168,6 +5174,8 @@ class _RenderedActionEmailDesign:
     base_design: dict
     design: dict
     html: str
+    # Set when the edit was to the editor document, whose plain text is written again with it.
+    text: Optional[str] = None
 
 
 def _render_action_email_operations(
@@ -5185,6 +5193,11 @@ def _render_action_email_operations(
                 "config.inputs.email.value.design with a graph update_action first, then use surgical "
                 "operations."
             }
+        )
+    edited_email = edit_document_email(value, operations)
+    if edited_email is not None:
+        return _RenderedActionEmailDesign(
+            base_design=design, design=edited_email.design, html=edited_email.html, text=edited_email.text
         )
     edited = apply_email_design_operations(design, operations)
     new_design = edited.design
@@ -5249,6 +5262,8 @@ def _apply_action_email_edit(
             raise StaleWorkflowUpdateError()
         value["design"] = rendered.design
         value["html"] = rendered.html
+        if rendered.text is not None:
+            value["text"] = rendered.text
 
     if email_patch:
         deep_merge(value, email_patch)
