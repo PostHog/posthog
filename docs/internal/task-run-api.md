@@ -174,7 +174,9 @@ A task with no profile never becomes done.
 A task with a cloud run in progress refuses another run or a cloud resume with `409`.
 A run that is being canceled does not count.
 A run that is waiting for its first message does not count until a message is on its way to it.
-Neither does a run with no writes for 24 hours, which is marked failed when the next run starts.
+A run with no writes for 24 hours still counts until it is ended. Starting a new run does not end it.
+The stale-run sweep fails in-progress cloud runs with no writes for 24 hours on profiles set to `enforce` in the `tasks-stale-run-sweep` feature flag payload.
+The hourly `kill_stale_queued_task_runs` job fails stale queued runs.
 A scheduled run that comes due while another run is in progress still starts.
 
 ## MCP tools
