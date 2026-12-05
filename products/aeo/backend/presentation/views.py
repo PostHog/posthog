@@ -31,6 +31,8 @@ from posthog.rate_limit import (
     AEOHeadToHeadPromptsSustainedRateThrottle,
     AEOLastRunBurstRateThrottle,
     AEOLastRunSustainedRateThrottle,
+    AEOMoversBurstRateThrottle,
+    AEOMoversSustainedRateThrottle,
     AEOPromptSuggestionsBurstRateThrottle,
     AEOPromptSuggestionsSustainedRateThrottle,
     AEORankingsBurstRateThrottle,
@@ -2369,7 +2371,12 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         responses={200: OpenApiResponse(response=AEOPromptSetMoversSerializer)},
         tags=["web_analytics"],
     )
-    @action(detail=False, methods=["get"], pagination_class=None)
+    @action(
+        detail=False,
+        methods=["get"],
+        pagination_class=None,
+        throttle_classes=[AEOMoversBurstRateThrottle, AEOMoversSustainedRateThrottle],
+    )
     def movers(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         with date_range_errors():
             movers = get_prompt_set_movers(
