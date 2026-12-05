@@ -32,6 +32,7 @@ _REUSE_WINDOW_TRIGGERS = frozenset(
         ExperimentMetricsRecalculation.Trigger.METRIC_CONFIG_CHANGE,
         ExperimentMetricsRecalculation.Trigger.MANUAL_RETRY,
         ExperimentMetricsRecalculation.Trigger.HEAL_LATEST_RUN,
+        ExperimentMetricsRecalculation.Trigger.API_RETRY,
     }
 )
 
