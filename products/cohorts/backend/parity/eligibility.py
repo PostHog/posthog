@@ -3,15 +3,19 @@
 Predicts, per cohort, the `class` label the processor reports in
 `cohort_eligibility_total` (single_leaf / stage2_composable / stage2_composable_ref /
 excluded_*), plus the max behavioral window in days.
-Mirrors `rust/cohort-stream-processor/src/filters/{leaf_classifier,tree,cohort_graph}.rs`
-and `src/stage1/pick_state.rs` + `src/stage2/eligibility.rs` — including known quirks
-(e.g. a string `time_value` reads as absent), because the screen must predict what the
-processor actually emits, not what it ideally should.
+Mirrors `rust/cohort-core/src/filters/{leaf_classifier,tree,cohort_graph}.rs`,
+`src/leaf_state/select.rs` and `src/eligibility.rs`, including known quirks (for
+example, a string `time_value` reads as absent), because the screen must predict what
+the processor actually emits, not what it ideally should.
 
-Mirrored at Rust commit 659e670e917; when those files change, re-check this module and
-the golden fixture against the Rust unit tests. This screen is a stopgap: retire it in
-favor of a processor `/debug/catalog` endpoint once one exists (building that endpoint
-is already the plan if `excluded_*` classes ever appear in `cohort_eligibility_total`).
+`test/fixtures/eligibility_golden.json` holds the expected class for each case.
+`test_eligibility.py` runs it here and `rust/cohort-core/tests/eligibility_golden.rs`
+runs it against the Rust classifier, so a change to one side that the other does not
+make fails a test. The Rust test compares the class only, so `expected_window_days` is
+checked on this side alone. Add a case there for every rule either side gains.
+
+This screen is a stopgap: retire it in favor of a processor `/debug/catalog` endpoint once
+one exists (building that endpoint is already the plan if `excluded_*` classes ever appear in `cohort_eligibility_total`).
 """
 
 from __future__ import annotations
