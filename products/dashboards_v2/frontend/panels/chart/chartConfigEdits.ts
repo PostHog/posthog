@@ -25,7 +25,6 @@ export function changeVizType(
     setConfig({ ...config, viz: { type } })
 }
 
-/** `key` is the option's path in `viz.options`, such as `legend.position`. */
 export function changeVizOption(
     config: ChartConfig,
     key: string,

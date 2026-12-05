@@ -16,7 +16,6 @@ export function ChartOption({
 }: {
     field: ChartOptionField
     value: unknown
-    /** The chart kind's own form, for a `custom` field. */
     Editor?: ComponentType<OptionEditorProps<unknown>>
     accepts: (value: unknown) => boolean
     onChange: (value: unknown) => void

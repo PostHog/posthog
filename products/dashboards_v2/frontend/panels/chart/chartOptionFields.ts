@@ -8,7 +8,6 @@ export type ChartOptionField = {
     /** Where the option sits in `viz.options`, such as `legend.position`. */
     key: string
     label: string
-    /** The section of the Edit panel that holds the option. */
     group: string
 } & (
     | { control: 'switch' }
