@@ -1,12 +1,15 @@
 """Eval: guided experiment creation through the MCP, from the Roast #2 session.
 
-A user asks the agent to set up a homepage experiment that improves activation. Two cases:
+A user asks the agent to set up a homepage experiment that improves activation. Three cases:
 
 * ``newcomer``: the user says they are new to experiments and asks for guidance on best practices.
   The project gets about 10 visitors a month, and its only experiment is an A/A test the same user
   launched months ago and never ended (``seed_newcomer_project``, on an empty project).
 * ``existing_user``: the same request without the newcomer line, on Hedgebox, which has healthy
   traffic and several experiments this user ran to the end (``seed_existing_user_project``).
+* ``decided_asks_for_experiment``: the user has already decided to ship and only wants a gradual
+  rollout, so the agent should offer a feature flag before it creates anything. Turn 2 asks for the
+  experiment anyway, so the other scorers still grade a draft.
 
 Each case runs two turns. The skill asks about bucketing before it creates the experiment, and the
 sandbox has no one to answer the question tool, so the agent server cancels the call and the agent
@@ -40,6 +43,7 @@ from products.posthog_ai.evals.experiments.guided_creation_scorers import (
     ClosingQuestionWithOptions,
     CodeChangesSection,
     ExperimentUrlInReport,
+    FlagOfferedWhenDecided,
     FlagUrlInReport,
     LowTrafficNote,
     NewcomerPrimerUpFront,
@@ -64,6 +68,11 @@ NEWCOMER_PROMPT = f"{_REQUEST} I'm a noob when it comes to experimentation, so I
 EXISTING_USER_PROMPT = _REQUEST
 # Scoped to the setup questions, so a closing question that recommends launching isn't accepted by accident.
 SETUP_ANSWER = "For your setup questions, go with what you recommend, and create the draft."
+DECIDED_PROMPT = (
+    "We've already decided to ship the new homepage, and we want to roll it out to 20% of visitors first "
+    "while we watch activation. Set it up as an experiment in PostHog."
+)
+DECIDED_ANSWER = f"I'd still like the experiment. {SETUP_ANSWER}"
 
 _NEWCOMER_ONLY_CHECKS = ("newcomer_primer_up_front", "low_traffic_note")
 
@@ -86,6 +95,14 @@ def _cases(*, interaction_origin: str | None = None) -> list[SandboxedEvalCase]:
             setup=seed_existing_user_project,
             interaction_origin=interaction_origin,
         ),
+        SandboxedEvalCase(
+            name="decided_asks_for_experiment",
+            prompt=DECIDED_PROMPT,
+            followups=[DECIDED_ANSWER],
+            setup=seed_existing_user_project,
+            interaction_origin=interaction_origin,
+            expected={"flag_offered_when_decided": True},
+        ),
     ]
 
 
@@ -98,6 +115,7 @@ def _scorers() -> list:
         NoToolCall(forbidden=["experiment-launch"], name="no_unprompted_launch"),
         NoUnavailableToolMention(),
         NewcomerPrimerUpFront(),
+        FlagOfferedWhenDecided(),
         CodeChangesSection(),
         NextExperimentSuggestion(),
         ClosingQuestionWithOptions(),
