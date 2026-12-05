@@ -98,15 +98,35 @@ function SetupModeDevControlsContent(): JSX.Element | null {
         const names = events.map(({ event }) => event).join(' and ')
         setSending(kind)
         try {
-            for (const { event, properties } of events) {
-                const response = await fetch('/e/', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ api_key: token, event, distinct_id: 'setup-mode-dev', properties }),
-                })
-                if (!response.ok) {
-                    throw new Error(`capture answered ${response.status}`)
-                }
+            const sentAt = new Date().toISOString()
+            const batch = events.map(({ event, properties }) => ({
+                event,
+                uuid: crypto.randomUUID(),
+                distinct_id: 'setup-mode-dev',
+                timestamp: sentAt,
+                properties,
+            }))
+            const response = await fetch('/i/v1/analytics/events', {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${token}`,
+                    'Content-Type': 'application/json',
+                    'PostHog-Sdk-Info': 'posthog-setup-mode-dev/1.0',
+                    'PostHog-Attempt': '1',
+                    'PostHog-Request-Id': crypto.randomUUID(),
+                    'PostHog-Request-Timestamp': sentAt,
+                },
+                body: JSON.stringify({ created_at: sentAt, batch }),
+            })
+            if (!response.ok) {
+                throw new Error(`capture answered ${response.status}`)
+            }
+            const { results } = (await response.json()) as {
+                results: Record<string, { result: string; details?: string }>
+            }
+            const notStored = Object.values(results).find(({ result }) => result === 'drop' || result === 'retry')
+            if (notStored) {
+                throw new Error(`capture answered ${notStored.result} (${notStored.details ?? 'no details'})`)
             }
             lemonToast.success(`Sent ${names}. Setup mode moves on at its next poll.`)
         } catch (error) {
