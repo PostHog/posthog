@@ -18,6 +18,7 @@ import requests
 import structlog
 from structlog.types import FilteringBoundLogger
 
+from products.warehouse_sources.sources.app_store_connect.history_cursor import AppStoreConnectHistoryCursor
 from products.warehouse_sources.sources.app_store_connect.settings import (
     ANALYTICS_GRANULARITY,
     ANALYTICS_MAX_INSTANCES_PER_RUN,
@@ -30,6 +31,7 @@ from products.warehouse_sources.sources.app_store_connect.settings import (
 )
 from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
+    SourceCursorManager,
     SourceResponse,
     flatten_jsonapi,
     frozen,
@@ -94,6 +96,10 @@ class AppStoreConnectPermissionError(Exception):
     """A 403 from App Store Connect: the key's role can't perform this call. Non-retryable."""
 
 
+class AppStoreConnectHistoryBackfillError(Exception):
+    pass
+
+
 class AppStoreConnectReportError(Exception):
     """Apple rejected a report request, and the rejection is not its "no data for this date" quirk.
 
@@ -127,6 +133,11 @@ APP_STORE_CONNECT_ANALYTICS_CREATE_FORBIDDEN_ERROR = (
     "create an analytics report request. Give the key the Admin role, then reconnect."
 )
 
+APP_STORE_CONNECT_HISTORY_SNAPSHOT_FORBIDDEN_ERROR = (
+    "Your App Store Connect API key cannot request this table's history. Apple lets only an Admin "
+    "key request the one-time historical snapshot. Give the key the Admin role, then try again."
+)
+
 # The app's ONGOING analytics report request stopped after a period of inactivity, and the key's
 # role can't create the replacement Apple now needs.
 APP_STORE_CONNECT_ANALYTICS_INACTIVE_ERROR = (
@@ -152,6 +163,11 @@ APP_STORE_CONNECT_MISSING_VENDOR_NUMBER_ERROR = (
 # Apple rejected a report request as malformed — the report type, sub type, or version this source
 # asks for no longer matches its specification. Raised with Apple's own words appended.
 APP_STORE_CONNECT_INVALID_REPORT_ERROR = "App Store Connect rejected a report request as invalid"
+
+APP_STORE_CONNECT_PINNED_SNAPSHOT_GONE_ERROR = (
+    "The App Store Connect history chosen for this table's history backfill is no longer available. "
+    "Run a full resync of this table to load its history."
+)
 
 # The vendor number in the source settings is one Apple doesn't know. Every retry fails identically
 # until the user corrects it, so this fails fast rather than burning the activity's retry budget.
@@ -1516,6 +1532,7 @@ def _resolve_snapshot_plan(
     config: AppStoreConnectEndpointConfig,
     app_id: str,
     report_requests: list[dict[str, Any]],
+    allow_request: bool = True,
 ) -> _SnapshotPlan:
     """Find (or request) the app's ONE_TIME_SNAPSHOT and this report's instances under it.
 
@@ -1527,6 +1544,8 @@ def _resolve_snapshot_plan(
     """
     snapshot_requests = [row for row in report_requests if row.get("accessType") == SNAPSHOT_ACCESS_TYPE]
     if not snapshot_requests:
+        if not allow_request:
+            return _SnapshotPlan(state="absent")
         if not _request_snapshot(session, token_provider, logger, config, app_id):
             return _SnapshotPlan(state="forbidden")
         logger.info(
@@ -1565,7 +1584,7 @@ def _resolve_snapshot_plan(
                 key=lambda instance: instance[1],
             ),
         )
-    if resolved_report_ids and not generating:
+    if resolved_report_ids and not generating and allow_request:
         # Fulfilled once, but the instances aged out before they were downloaded — and no other
         # snapshot request is mid-generation, so re-requesting won't pile requests up while a
         # replacement is already on its way.
@@ -1682,10 +1701,119 @@ class _WalkInstance:
     app_id: str
     instance_id: str
     is_snapshot: bool = False
-    # Snapshot rows are kept only when their report date is strictly before this cutoff — the
-    # earliest listed ongoing instance's processing date. Report dates at or after it are the
-    # ongoing stream's to deliver, which keeps one report date from landing from both streams.
+    # Snapshot rows are kept only when their report date is strictly before this cutoff. Report dates
+    # at or after it are the ongoing stream's to deliver, which keeps one report date from landing
+    # from both streams.
     snapshot_cutoff: date | None = None
+
+
+def _pending_history_plan(
+    history_cursor: SourceCursorManager[AppStoreConnectHistoryCursor] | None,
+) -> AppStoreConnectHistoryCursor | None:
+    stored = history_cursor.load() if history_cursor is not None else None
+    return stored if stored is not None and stored.pending else None
+
+
+def _add_snapshot_walks(
+    instances_by_date: dict[date, list[_WalkInstance]],
+    app_id: str,
+    snapshot_instances: list[tuple[str, date]],
+    snapshot_cutoff: date | None,
+    floor: date | None,
+) -> None:
+    for instance_id, processing_date in snapshot_instances:
+        if floor is not None and processing_date < floor:
+            continue
+        instances_by_date.setdefault(processing_date, []).append(
+            _WalkInstance(app_id=app_id, instance_id=instance_id, is_snapshot=True, snapshot_cutoff=snapshot_cutoff)
+        )
+
+
+def _add_pinned_snapshot_walks(
+    instances_by_date: dict[date, list[_WalkInstance]],
+    found_pins: set[str],
+    app_id: str,
+    snapshot_plan: _SnapshotPlan,
+    pinned_plan: AppStoreConnectHistoryCursor,
+    history_boundaries: dict[str, date],
+    resumed_date: date | None,
+) -> None:
+    pinned_instance_id = pinned_plan.snapshot_instances.get(app_id)
+    snapshot_instances = [instance for instance in snapshot_plan.instances if instance[0] == pinned_instance_id]
+    if snapshot_instances:
+        found_pins.add(app_id)
+    _add_snapshot_walks(instances_by_date, app_id, snapshot_instances, history_boundaries.get(app_id), resumed_date)
+
+
+def _snapshot_cutoff(
+    ongoing_instances: list[tuple[str, date]], stored_floor: date | None, watermark: date | None
+) -> date | None:
+    ongoing_floor = min((processing_date for _, processing_date in ongoing_instances), default=None)
+    if ongoing_floor is not None and watermark is not None:
+        # A backfill of a loaded table walks no ongoing instance below the watermark, so the ongoing
+        # report adds no date before it.
+        ongoing_floor = max(ongoing_floor, watermark)
+    return min((floor for floor in (ongoing_floor, stored_floor) if floor is not None), default=None)
+
+
+def _choose_pin(
+    history_plan: AppStoreConnectHistoryCursor | None,
+    pins: dict[str, str],
+    pin_cutoffs: dict[str, str],
+    app_id: str,
+    snapshot_instances: list[tuple[str, date]],
+    snapshot_cutoff: date | None,
+) -> None:
+    if history_plan is None or not snapshot_instances:
+        return
+    pinned_instance_id, pinned_processing_date = snapshot_instances[-1]
+    pins[app_id] = pinned_instance_id
+    pin_cutoffs[app_id] = (snapshot_cutoff or pinned_processing_date).isoformat()
+
+
+def _completed_history_plan(
+    pinned_plan: AppStoreConnectHistoryCursor | None, found_pins: set[str], include_snapshot: bool
+) -> AppStoreConnectHistoryCursor | None:
+    if pinned_plan is None:
+        return None
+    if not set(pinned_plan.snapshot_instances) <= found_pins:
+        raise AppStoreConnectHistoryBackfillError(APP_STORE_CONNECT_PINNED_SNAPSHOT_GONE_ERROR)
+    return dataclasses.replace(pinned_plan, completed=True) if include_snapshot else None
+
+
+def _stage_history_pin(
+    history_cursor: SourceCursorManager[AppStoreConnectHistoryCursor],
+    history_plan: AppStoreConnectHistoryCursor,
+    pins: dict[str, str],
+    pin_cutoffs: dict[str, str],
+    snapshot_states: dict[str, str],
+    config: AppStoreConnectEndpointConfig,
+    logger: FilteringBoundLogger,
+) -> None:
+    unpinned_apps = sorted(
+        app_id for app_id in history_plan.boundaries if app_id not in pins and snapshot_states.get(app_id) != "absent"
+    )
+    if unpinned_apps:
+        logger.warning(
+            f"App Store Connect: the history backfill waits for apps whose historical snapshot this sync "
+            f"can't reach. endpoint={config.name}, app_ids={unpinned_apps}"
+        )
+        return
+    history_cursor.stage(
+        dataclasses.replace(history_plan, pinned=True, snapshot_instances=pins, boundaries=pin_cutoffs)
+    )
+    logger.info(
+        f"App Store Connect: chose the historical snapshot for the history backfill; the next sync loads it. "
+        f"endpoint={config.name}"
+    )
+
+
+def _stage_completed_history(
+    history_cursor: SourceCursorManager[AppStoreConnectHistoryCursor] | None,
+    completed_plan: AppStoreConnectHistoryCursor | None,
+) -> None:
+    if history_cursor is not None and completed_plan is not None:
+        history_cursor.stage(completed_plan)
 
 
 def _get_analytics_report(
@@ -1699,6 +1827,7 @@ def _get_analytics_report(
     should_use_incremental_field: bool,
     db_incremental_field_last_value: Any,
     selected_app_ids: frozenset[str],
+    history_cursor: SourceCursorManager[AppStoreConnectHistoryCursor] | None = None,
 ) -> Iterator[list[dict[str, Any]]]:
     # Filtering before the loop keeps `_ensure_report_request` away from the excluded apps, so an
     # unselected app never gets an ONGOING analytics report request created on it.
@@ -1708,24 +1837,22 @@ def _get_analytics_report(
     snapshot_decision = _load_resume(snapshot_decision_manager)
     resumed_date = _to_date(resume.processing_date) if resume is not None else None
     watermark = _to_date(db_incremental_field_last_value) if should_use_incremental_field else None
+    history_plan = _pending_history_plan(history_cursor)
+    history_boundaries = history_plan.boundary_dates() if history_plan is not None else {}
 
     lower_bound: date | None = None
     for candidate in (watermark, resumed_date):
         if candidate is not None and (lower_bound is None or candidate > lower_bound):
             lower_bound = candidate
 
-    # The one-time snapshot restates all history, so it only joins the walk when the table is
-    # known to be empty: a first sync, a resync (the reset clears the watermark before the run),
-    # or a full refresh. An established incremental table holds ongoing history the source can't
-    # enumerate, so no report-date boundary could dedupe a snapshot against it. The decision has
-    # separate state from the main resume checkpoint, because the pipeline reads that checkpoint
-    # before this generator starts and uses it to decide whether to overwrite the first batch.
+    # The decision has separate state from the main resume checkpoint, because the pipeline reads that
+    # checkpoint before this generator starts and uses it to decide whether to overwrite the first batch.
     if snapshot_decision is not None and snapshot_decision.include_snapshot is not None:
         include_snapshot = snapshot_decision.include_snapshot
     elif resume is not None and resume.include_snapshot is not None:
         include_snapshot = resume.include_snapshot
     else:
-        include_snapshot = watermark is None
+        include_snapshot = watermark is None or history_plan is not None
     if snapshot_decision is None or snapshot_decision.include_snapshot is None:
         snapshot_decision_manager.save_state(AppStoreConnectResumeConfig(include_snapshot=include_snapshot))
 
@@ -1739,14 +1866,20 @@ def _get_analytics_report(
     # the watermark has to carry cross-run progress by itself.
     instances_by_date: dict[date, list[_WalkInstance]] = {}
     hold_for_snapshot = False
-    snapshot_ceiling: date | None = None
+    pinned_plan = history_plan if history_plan is not None and history_plan.pinned else None
+    pins: dict[str, str] = {}
+    pin_cutoffs: dict[str, str] = {}
+    found_pins: set[str] = set()
+    snapshot_states: dict[str, str] = {}
     for app_id in app_ids:
         report_requests = _list_report_requests(session, token_provider, logger, app_id)
         request_id, created_now = _ensure_report_request(session, token_provider, logger, app_id, report_requests)
 
         snapshot_plan: _SnapshotPlan | None = None
         if include_snapshot:
-            snapshot_plan = _resolve_snapshot_plan(session, token_provider, logger, config, app_id, report_requests)
+            snapshot_plan = _resolve_snapshot_plan(
+                session, token_provider, logger, config, app_id, report_requests, allow_request=pinned_plan is None
+            )
 
         if created_now or request_id is None:
             if created_now:
@@ -1778,6 +1911,12 @@ def _get_analytics_report(
 
         if snapshot_plan is None:
             continue
+        snapshot_states[app_id] = snapshot_plan.state
+        if pinned_plan is not None:
+            _add_pinned_snapshot_walks(
+                instances_by_date, found_pins, app_id, snapshot_plan, pinned_plan, history_boundaries, resumed_date
+            )
+            continue
         if snapshot_plan.state == "pending" and report_id is not None:
             # A live ongoing report is the only in-module evidence that the app is entitled to
             # this report at all. An app that is entitled to nothing stays "pending" forever, so
@@ -1786,15 +1925,11 @@ def _get_analytics_report(
             # app's emission can ratchet the shared watermark past it and leave that app's
             # history to a resync.
             hold_for_snapshot = True
-        snapshot_cutoff = min((processing_date for _, processing_date in ongoing_instances), default=None)
-        for instance_id, processing_date in snapshot_plan.instances:
-            if lower_bound is not None and processing_date < lower_bound:
-                continue
-            instances_by_date.setdefault(processing_date, []).append(
-                _WalkInstance(app_id=app_id, instance_id=instance_id, is_snapshot=True, snapshot_cutoff=snapshot_cutoff)
-            )
-            if snapshot_ceiling is None or processing_date > snapshot_ceiling:
-                snapshot_ceiling = processing_date
+        snapshot_cutoff = _snapshot_cutoff(
+            ongoing_instances, history_boundaries.get(app_id), watermark if history_plan is not None else None
+        )
+        _choose_pin(history_plan, pins, pin_cutoffs, app_id, snapshot_plan.instances, snapshot_cutoff)
+        _add_snapshot_walks(instances_by_date, app_id, snapshot_plan.instances, snapshot_cutoff, lower_bound)
 
     if hold_for_snapshot and should_use_incremental_field:
         # An incremental table's first emission ratchets the watermark past the snapshot's
@@ -1808,9 +1943,22 @@ def _get_analytics_report(
         )
         return
 
-    has_snapshot_instances = any(
+    completed_plan = _completed_history_plan(pinned_plan, found_pins, include_snapshot)
+
+    if history_cursor is not None and history_plan is not None and pinned_plan is None:
+        _stage_history_pin(history_cursor, history_plan, pins, pin_cutoffs, snapshot_states, config, logger)
+        return
+
+    snapshot_dates = [
+        processing_date
+        for processing_date, walk_instances in instances_by_date.items()
+        if any(walk_instance.is_snapshot for walk_instance in walk_instances)
+    ]
+    snapshot_ceiling = max(snapshot_dates, default=None)
+    remaining_snapshot_instances = sum(
         walk_instance.is_snapshot for walk_instances in instances_by_date.values() for walk_instance in walk_instances
     )
+    has_snapshot_instances = remaining_snapshot_instances > 0
     if should_use_incremental_field and snapshot_ceiling is not None:
         # Probe every instance at or below the snapshot for downloadable files before emitting
         # anything: a not-ready instance below the snapshot would stop the walk mid-emission,
@@ -1904,6 +2052,9 @@ def _get_analytics_report(
                 yield batch
 
             instances_fetched += 1
+            remaining_snapshot_instances -= walk_instance.is_snapshot
+            if walk_instance.is_snapshot and remaining_snapshot_instances == 0:
+                _stage_completed_history(history_cursor, completed_plan)
 
         # The date is complete for every app, so a retried attempt of this job can start at
         # the next one. Saved AFTER the date's rows are yielded, so a crash re-reads the
@@ -1914,6 +2065,8 @@ def _get_analytics_report(
                 include_snapshot=include_snapshot,
             )
         )
+
+    _stage_completed_history(history_cursor, completed_plan)
 
 
 def check_credentials(issuer_id: str, key_id: str, private_key: str) -> tuple[int | None, str | None]:
@@ -1985,6 +2138,21 @@ def check_app_ids(issuer_id: str, key_id: str, private_key: str, app_ids: str | 
     return f"{message} It can read: {listed}. Check the IDs, or clear the field to sync every app."
 
 
+def check_history_snapshot_access(
+    issuer_id: str, key_id: str, private_key: str, app_ids: str | None, endpoint: str
+) -> str | None:
+    config = APP_STORE_CONNECT_ENDPOINTS[endpoint]
+    logger = structlog.get_logger(__name__)
+    session = _make_session(private_key)
+    token_provider = AppStoreConnectTokenProvider(issuer_id, key_id, private_key)
+    for app_id in _list_app_ids(session, token_provider, logger, parse_app_ids(app_ids)):
+        report_requests = _list_report_requests(session, token_provider, logger, app_id)
+        snapshot_plan = _resolve_snapshot_plan(session, token_provider, logger, config, app_id, report_requests)
+        if snapshot_plan.state == "forbidden":
+            return APP_STORE_CONNECT_HISTORY_SNAPSHOT_FORBIDDEN_ERROR
+    return None
+
+
 def get_rows(
     issuer_id: str,
     key_id: str,
@@ -1996,6 +2164,7 @@ def get_rows(
     should_use_incremental_field: bool = False,
     db_incremental_field_last_value: Any = None,
     app_ids: str | None = None,
+    history_cursor: SourceCursorManager[AppStoreConnectHistoryCursor] | None = None,
 ) -> Iterator[list[dict[str, Any]]]:
     config = APP_STORE_CONNECT_ENDPOINTS[endpoint]
     session = _make_session(private_key)
@@ -2031,6 +2200,7 @@ def get_rows(
                 should_use_incremental_field,
                 db_incremental_field_last_value,
                 selected_app_ids,
+                history_cursor,
             )
         else:  # "sales_report"
             # `/v1/salesReports` returns one file per vendor number, so no app id filter applies.
@@ -2068,6 +2238,7 @@ def app_store_connect_source(
     should_use_incremental_field: bool = False,
     db_incremental_field_last_value: Optional[Any] = None,
     app_ids: Optional[str] = None,
+    history_cursor: Optional[SourceCursorManager[AppStoreConnectHistoryCursor]] = None,
 ) -> SourceResponse:
     config = APP_STORE_CONNECT_ENDPOINTS[endpoint]
 
@@ -2084,6 +2255,7 @@ def app_store_connect_source(
             should_use_incremental_field=should_use_incremental_field,
             db_incremental_field_last_value=db_incremental_field_last_value,
             app_ids=app_ids,
+            history_cursor=history_cursor,
         ),
         primary_keys=config.primary_keys,
         partition_count=1,

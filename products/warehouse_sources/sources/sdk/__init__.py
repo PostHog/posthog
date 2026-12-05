@@ -99,6 +99,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.bas
     UNVERSIONED_API_VERSION,
     ExternalWebhookInfo,
     FieldType,
+    HistoryBackfillCoverage,
     ResumableSource,
     SimpleSource,
     VersionDeprecation,
@@ -118,6 +119,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.con
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.cursor import (
     CursorSource,
     SourceCursorManager,
+    cursor_to_payload,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.datetime_utils import (
     DatetimeStyle,
@@ -485,6 +487,7 @@ __all__ = [
     "GoogleAdsScopeInsufficientError",
     "HTTPMethodBasic",
     "HeaderLinkPaginator",
+    "HistoryBackfillCoverage",
     "HogFunctionTemplateDC",
     "HostNotAllowedError",
     "HttpBasicAuth",
@@ -633,6 +636,7 @@ __all__ = [
     "create_paginator",
     "create_response_hooks",
     "credentials_service",
+    "cursor_to_payload",
     "default_request_timeout",
     "detect",
     "discovery_options_from",

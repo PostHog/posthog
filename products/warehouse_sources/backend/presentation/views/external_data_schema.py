@@ -19,10 +19,12 @@ from posthog.hogql.database.database import Database
 from posthog.api.log_entries import LogEntryPagination, LogEntryRequestSerializer, log_entries_response
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.utils import action
+from posthog.errors import QueryErrorCategory, classify_query_error
 from posthog.exceptions_capture import capture_exception
 from posthog.models.user import User
 from posthog.permissions import AccessControlPermission, is_service_auth, scopes_caller_lacks
 from posthog.utils import str_to_bool
+from posthog.uuidt import uuid7
 
 from products.access_control.backend.facade.api import InvalidObjectAccessControlError
 from products.access_control.backend.facade.user_access_control import access_level_satisfied_for_resource
@@ -68,6 +70,7 @@ from products.warehouse_sources.backend.facade.models import (
     ExternalDataSchema,
     ExternalDataSchemaDestination,
     ExternalDataSource,
+    HistoryCoverageRow,
     UnsupportedSyncTypeError,
     clear_masked_column_bounds,
     discovered_schema_finder,
@@ -81,15 +84,25 @@ from products.warehouse_sources.backend.facade.models import (
     sync_frequency_to_sync_frequency_interval,
     update_sync_type_config_keys,
 )
-from products.warehouse_sources.backend.facade.pipelines import finish_row_tracking
+from products.warehouse_sources.backend.facade.pipelines import (
+    MAX_CONTINUED_JOBS,
+    acquire_v3_pipeline_lock,
+    clear_resumable_state_of_jobs,
+    finish_row_tracking,
+    get_v3_pipeline_lock_holder,
+    release_v3_pipeline_lock,
+    take_over_v3_pipeline_lock_if_holder_finished,
+)
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore, UnreadableSourceInputsError
 from products.warehouse_sources.backend.facade.source_management import (
     BUFFER_LANE,
     CDC_RESET_PENDING_KEY,
     CDC_SNAPSHOT_POSITION_KEY,
     HISTORY_NAMING,
+    SOURCE_CURSOR_KEY,
     AnySource,
     Config,
+    HistoryBackfillCoverage,
     RowFilterValidationError,
     SourceRegistry,
     SourceSchema,
@@ -100,6 +113,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     check_access_rules_copy,
     collision_alias_masked_columns,
     drop_history_table,
+    error_message_matches,
     filter_dwh_columns_by_enabled_columns as _filter_dwh_columns_by_enabled_columns,
     fold_column_name,
     get_cdc_adapter,
@@ -381,6 +395,17 @@ def source_row_filter_columns(source_type: str, schema_name: str) -> tuple[Any, 
     return source.row_filter_columns_for_schema(schema_name)
 
 
+def schema_history_backfill_coverage(schema: ExternalDataSchema) -> HistoryBackfillCoverage | None:
+    if not schema.is_incremental:
+        return None
+    try:
+        source = SourceRegistry.get_source(schema.source.source_type)
+    except Exception as e:
+        capture_exception(e)
+        return None
+    return source.history_backfill_coverage(schema.name)
+
+
 def source_requires_exact_column_metadata(source_type: str) -> bool:
     """Whether enabled column names are interpolated into a source-side query.
 
@@ -651,6 +676,168 @@ def resync_schema(instance: ExternalDataSchema) -> Response:
             data={"detail": "Couldn't start the sync. Try again in a few minutes."},
             status=status.HTTP_400_BAD_REQUEST,
         )
+
+    mark_schema_running_unless_halted(instance)
+    return Response(status=status.HTTP_200_OK)
+
+
+HISTORY_BACKFILL_UNAVAILABLE_ERROR = (
+    "This table can't load its history into the existing table. "
+    "To load it, run a full resync, which deletes the table and imports it again."
+)
+HISTORY_BACKFILL_PAUSED_ERROR = "Monthly sync limit reached. Please increase your billing limit to resume syncing."
+HISTORY_BACKFILL_RUNNING_ERROR = "A sync of this table is running or finishing. Try again in a few minutes."
+HISTORY_BACKFILL_DONE_ERROR = (
+    "This table already holds the history from an earlier backfill. "
+    "To load it again, run a full resync, which deletes the table and imports it again."
+)
+HISTORY_BACKFILL_PENDING_ERROR = (
+    "A history backfill of this table is already in progress. Its history loads with the next syncs."
+)
+HISTORY_BACKFILL_UNREADABLE_ERROR = "Couldn't read this table to plan the history backfill. Try again in a few minutes."
+HISTORY_BACKFILL_TOO_LARGE_ERROR = (
+    "This table is too large to plan a history backfill. "
+    "To load its history, run a full resync, which deletes the table and imports it again."
+)
+HISTORY_BACKFILL_LOCK_TTL_SECONDS = 300
+HISTORY_BACKFILL_RETRY_ERROR = "Couldn't start the history backfill. Try again in a few minutes."
+HISTORY_BACKFILL_TRIGGER_ERROR = (
+    "Couldn't start the sync. The history loads with the next scheduled sync of this table, "
+    "or try again in a few minutes."
+)
+
+
+def history_backfill_refusal(*, available: bool, manual_sync_refusal: str | None, syncs_paused: bool) -> str | None:
+    if not available:
+        return HISTORY_BACKFILL_UNAVAILABLE_ERROR
+    if manual_sync_refusal is not None:
+        return manual_sync_refusal
+    if syncs_paused:
+        return HISTORY_BACKFILL_PAUSED_ERROR
+    return None
+
+
+def history_backfill_boundaries(coverage: list[HistoryCoverageRow]) -> dict[str, dt.date] | None:
+    if any(row.backfilled_rows > 0 for row in coverage):
+        return None
+    return {row.group: row.earliest_date for row in coverage if row.earliest_date is not None}
+
+
+def _establish_history_backfill_plan(
+    instance: ExternalDataSchema, source: AnySource, coverage: HistoryBackfillCoverage, lock_token: str
+) -> str | None:
+    instance.refresh_from_db(fields=["sync_type_config"])
+    if source.history_backfill_pending(instance.sync_type_config):
+        return HISTORY_BACKFILL_PENDING_ERROR
+    table = instance.table
+    try:
+        rows = (
+            []
+            if table is None
+            else table.get_history_coverage(
+                group_column=coverage.group_column,
+                date_column=coverage.date_column,
+                marker_column=coverage.backfilled_marker_column,
+            )
+        )
+    except Exception as e:
+        if classify_query_error(e) == QueryErrorCategory.QUERY_PERFORMANCE_ERROR:
+            return HISTORY_BACKFILL_TOO_LARGE_ERROR
+        capture_exception(e)
+        return HISTORY_BACKFILL_UNREADABLE_ERROR
+    boundaries = history_backfill_boundaries(rows)
+    if boundaries is None:
+        return HISTORY_BACKFILL_DONE_ERROR
+    plan_cursor = source.history_backfill_cursor(instance.name, str(uuid7()), boundaries)
+    if plan_cursor is None:
+        return HISTORY_BACKFILL_UNAVAILABLE_ERROR
+    source_refusal = _source_history_backfill_refusal(instance, source)
+    if source_refusal is not None:
+        return source_refusal
+    if get_v3_pipeline_lock_holder(instance.team_id, str(instance.id)) != lock_token:
+        return HISTORY_BACKFILL_RETRY_ERROR
+
+    recent_job_ids = (
+        ExternalDataJob.objects.filter(team_id=instance.team_id, schema_id=instance.id)
+        .order_by("-created_at")
+        .values_list("id", flat=True)[:MAX_CONTINUED_JOBS]
+    )
+    try:
+        clear_resumable_state_of_jobs(instance.team_id, [str(job_id) for job_id in recent_job_ids])
+    except Exception as e:
+        capture_exception(e)
+        return HISTORY_BACKFILL_RETRY_ERROR
+    instance.sync_type_config = update_sync_type_config_keys(
+        instance.id, instance.team_id, updates={SOURCE_CURSOR_KEY: plan_cursor}
+    )
+    return None
+
+
+def _source_history_backfill_refusal(instance: ExternalDataSchema, source: AnySource) -> str | None:
+    try:
+        source_inputs = SourceInputsStore.load(instance.source)
+        if not source_inputs:
+            raise ValueError("The source has no stored config")
+        return source.history_backfill_refusal(source.parse_config(source_inputs), instance.name)
+    except Exception as e:
+        known_error = _non_retryable_source_error(instance.source.source_type, str(e))
+        if known_error is not None:
+            return known_error
+        capture_exception(e)
+        return HISTORY_BACKFILL_RETRY_ERROR
+
+
+def _non_retryable_source_error(source_type: str, error: str) -> str | None:
+    for pattern, user_message in SourceRegistry.get_source(source_type).get_non_retryable_errors().items():
+        if error_message_matches(error, [pattern]):
+            return user_message or error
+    return None
+
+
+def _acquire_history_backfill_lock(instance: ExternalDataSchema, lock_token: str) -> bool:
+    return acquire_v3_pipeline_lock(
+        instance.team_id, str(instance.id), lock_token, HISTORY_BACKFILL_LOCK_TTL_SECONDS
+    ) or take_over_v3_pipeline_lock_if_holder_finished(
+        instance.team_id, instance.id, lock_token, HISTORY_BACKFILL_LOCK_TTL_SECONDS
+    )
+
+
+def backfill_schema_history(instance: ExternalDataSchema) -> Response:
+    coverage = schema_history_backfill_coverage(instance)
+    refusal = history_backfill_refusal(
+        available=coverage is not None,
+        manual_sync_refusal=manual_sync_refusal(instance.source),
+        syncs_paused=is_any_external_data_schema_paused(instance.team_id),
+    )
+    if refusal is not None or coverage is None:
+        return Response(
+            status=status.HTTP_400_BAD_REQUEST, data={"detail": refusal or HISTORY_BACKFILL_UNAVAILABLE_ERROR}
+        )
+
+    source = SourceRegistry.get_source(known_source_key(instance.source.source_type))
+    if source.history_backfill_pending(instance.sync_type_config):
+        return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": HISTORY_BACKFILL_PENDING_ERROR})
+
+    lock_token = str(uuid7())
+    if not _acquire_history_backfill_lock(instance, lock_token):
+        if get_v3_pipeline_lock_holder(instance.team_id, str(instance.id)) is not None:
+            return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": HISTORY_BACKFILL_RUNNING_ERROR})
+        return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": HISTORY_BACKFILL_RETRY_ERROR})
+    try:
+        plan_refusal = _establish_history_backfill_plan(instance, source, coverage, lock_token)
+    finally:
+        released = release_v3_pipeline_lock(instance.team_id, str(instance.id), lock_token)
+    if plan_refusal is not None:
+        return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": plan_refusal})
+    if not released:
+        return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": HISTORY_BACKFILL_TRIGGER_ERROR})
+
+    request_manual_runs([instance.id], instance.team_id)
+    try:
+        _trigger_schema_sync(instance)
+    except temporalio.service.RPCError as e:
+        logger.exception(f"Could not trigger external data job for schema {instance.id}", exc_info=e)
+        return Response(data={"detail": HISTORY_BACKFILL_TRIGGER_ERROR}, status=status.HTTP_400_BAD_REQUEST)
 
     mark_schema_running_unless_halted(instance)
     return Response(status=status.HTTP_200_OK)
@@ -1111,6 +1298,10 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         "Until then the table keeps reading the original bucket.",
     )
     incremental = serializers.SerializerMethodField(read_only=True)
+    history_backfill_available = serializers.SerializerMethodField(
+        read_only=True,
+        help_text="Whether the backfill_history action can load this table's history without deleting its rows.",
+    )
     status = serializers.SerializerMethodField(read_only=True)
     live_query_unavailable_reason = serializers.SerializerMethodField(
         help_text="Why this table can't be made queryable live without syncing it, or null when it can.",
@@ -1344,6 +1535,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "last_checked_at",
             "latest_error",
             "incremental",
+            "history_backfill_available",
             "status",
             "pending_self_managed_table",
             "sync_type",
@@ -1387,6 +1579,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "last_checked_at",
             "latest_error",
             "status",
+            "history_backfill_available",
             "pending_self_managed_table",
             "live_query_unavailable_reason",
             "incremental_sync_blocked",
@@ -1615,6 +1808,10 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
 
     def get_incremental(self, schema: ExternalDataSchema) -> bool:
         return schema.is_incremental
+
+    @extend_schema_field(serializers.BooleanField())
+    def get_history_backfill_available(self, schema: ExternalDataSchema) -> bool:
+        return schema_history_backfill_coverage(schema) is not None
 
     @extend_schema_field(serializers.BooleanField())
     def get_webhook_not_registered(self, schema: ExternalDataSchema) -> bool:
@@ -3336,6 +3533,7 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         "destroy",
         "reload",
         "resync",
+        "backfill_history",
         "cancel",
         "incremental_fields",
         "delete_data",
@@ -3622,6 +3820,33 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     def resync(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         instance: ExternalDataSchema = self.get_object()
         return resync_schema(instance)
+
+    @extend_schema(
+        request=None,
+        description=(
+            "Load the history the source can backfill into an incremental table, without deleting the rows it "
+            "already holds. Only report dates older than the rows the table already holds are added. Starts a sync. "
+            "When the source has the history ready, one sync records which history to load and the next scheduled "
+            "sync loads it; until then the table gets no new rows. Refused while a sync or a history backfill of the "
+            "table is running, when the source's credentials can't obtain the history, or when the table already "
+            "holds backfilled history. Only tables with history_backfill_available can use "
+            "it. To drop the table and import it again, use resync."
+        ),
+        responses={
+            200: OpenApiResponse(description="The history backfill was started."),
+            400: OpenApiResponse(
+                response={
+                    "type": "object",
+                    "properties": {"detail": {"type": "string"}},
+                },
+                description="The table can't backfill its history in place, the credentials can't obtain the history, a sync is running, or the sync could not start.",
+            ),
+        },
+    )
+    @action(methods=["POST"], detail=True)
+    def backfill_history(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        instance: ExternalDataSchema = self.get_object()
+        return backfill_schema_history(instance)
 
     @extend_schema(
         request=None,

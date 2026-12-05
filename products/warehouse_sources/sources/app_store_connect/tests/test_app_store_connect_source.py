@@ -12,6 +12,7 @@ from products.warehouse_sources.sources.app_store_connect.app_store_connect impo
     APP_STORE_CONNECT_MISSING_VENDOR_NUMBER_ERROR,
     APP_STORE_CONNECT_READ_FORBIDDEN_ERROR,
 )
+from products.warehouse_sources.sources.app_store_connect.history_cursor import AppStoreConnectHistoryCursor
 from products.warehouse_sources.sources.app_store_connect.settings import (
     APP_STORE_CONNECT_ENDPOINTS,
     ENDPOINTS,
@@ -291,3 +292,15 @@ class TestAppStoreConnectSource:
             if error_message_matches(observed_error, [pattern])
         ]
         assert messages == [expected_copy]
+
+    @parameterized.expand(
+        [
+            ("no_plan", None, False),
+            ("pending_plan", AppStoreConnectHistoryCursor(plan_id="plan-1"), True),
+            ("completed_plan", AppStoreConnectHistoryCursor(plan_id="plan-1", completed=True), False),
+        ]
+    )
+    def test_only_a_pending_history_plan_activates_the_source_cursor(
+        self, _case: str, stored: AppStoreConnectHistoryCursor | None, expected: bool
+    ) -> None:
+        assert AppStoreConnectSource().cursor_active(stored) is expected

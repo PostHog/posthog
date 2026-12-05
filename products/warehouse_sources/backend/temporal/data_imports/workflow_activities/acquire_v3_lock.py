@@ -27,6 +27,7 @@ from products.warehouse_sources.backend.temporal.data_imports.metrics import (
 )
 from products.warehouse_sources.backend.temporal.data_imports.organization_state import organization_deactivated
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.sync_lock import (
+    LOCK_TTL_SECONDS,
     acquire_v3_pipeline_lock,
     get_v3_pipeline_lock_holder,
     get_v3_pipeline_lock_meta,
@@ -220,7 +221,14 @@ def _defer_failing_schema(schema: ExternalDataSchema | None, inputs: AcquireV3Lo
         return False
 
 
-def _take_over_lock_if_holder_finished(inputs: AcquireV3LockActivityInputs, token: str, logger: Any) -> bool:
+def _take_over_lock_if_holder_finished(
+    inputs: AcquireV3LockActivityInputs,
+    token: str,
+    logger: Any,
+    *,
+    close_connections: bool = True,
+    ttl_seconds: int = LOCK_TTL_SECONDS,
+) -> bool:
     """Decide whether to take over the Redis pipeline lock from its current holder.
 
     Decision matrix (fail closed on any ambiguity):
@@ -237,9 +245,10 @@ def _take_over_lock_if_holder_finished(inputs: AcquireV3LockActivityInputs, toke
     """
     holder = get_v3_pipeline_lock_holder(inputs.team_id, str(inputs.schema_id))
     if holder is None:
-        return acquire_v3_pipeline_lock(inputs.team_id, str(inputs.schema_id), token)
+        return acquire_v3_pipeline_lock(inputs.team_id, str(inputs.schema_id), token, ttl_seconds)
 
-    close_old_connections()
+    if close_connections:
+        close_old_connections()
 
     # Meta is only trustworthy if it describes the current holder — a failed
     # cleanup can leave meta from a previous run behind.
@@ -309,7 +318,7 @@ def _take_over_lock_if_holder_finished(inputs: AcquireV3LockActivityInputs, toke
             meta_found=meta_found,
             holder_status_assumed=description.status_is_assumed,
         )
-        return _release_and_acquire(inputs, holder, token)
+        return _release_and_acquire(inputs, holder, token, ttl_seconds)
 
     if description.job.status in TERMINAL_JOB_STATUSES:
         logger.warning(
@@ -321,10 +330,18 @@ def _take_over_lock_if_holder_finished(inputs: AcquireV3LockActivityInputs, toke
             holder_age_seconds=holder_age_seconds,
             meta_found=meta_found,
         )
-        return _release_and_acquire(inputs, holder, token)
+        return _release_and_acquire(inputs, holder, token, ttl_seconds)
 
     # Step 4: workflow terminal but job still RUNNING - consult queue DB
-    return _take_over_stale_running_job(inputs, holder, token, description.job, logger)
+    return _take_over_stale_running_job(inputs, holder, token, description.job, logger, ttl_seconds)
+
+
+def take_over_v3_pipeline_lock_if_holder_finished(
+    team_id: int, schema_id: uuid.UUID, token: str, ttl_seconds: int = LOCK_TTL_SECONDS
+) -> bool:
+    inputs = AcquireV3LockActivityInputs(team_id=team_id, schema_id=schema_id)
+    logger = structlog.get_logger(__name__).bind(team_id=team_id)
+    return _take_over_lock_if_holder_finished(inputs, token, logger, close_connections=False, ttl_seconds=ttl_seconds)
 
 
 def _holder_token_age_seconds(token: str) -> float | None:
@@ -395,6 +412,7 @@ def _take_over_stale_running_job(
     token: str,
     holder_job: ExternalDataJob,
     logger: Any,
+    ttl_seconds: int = LOCK_TTL_SECONDS,
 ) -> bool:
     """Consult queue DB for a RUNNING job whose workflow is terminal."""
     try:
@@ -508,12 +526,14 @@ def _take_over_stale_running_job(
         oldest_unclaimed_age_seconds=summary.oldest_unclaimed_age_seconds,
         hold_seconds=round(hold_seconds, 1),
     )
-    return _release_and_acquire(inputs, holder, token)
+    return _release_and_acquire(inputs, holder, token, ttl_seconds)
 
 
-def _release_and_acquire(inputs: AcquireV3LockActivityInputs, holder: str, token: str) -> bool:
+def _release_and_acquire(
+    inputs: AcquireV3LockActivityInputs, holder: str, token: str, ttl_seconds: int = LOCK_TTL_SECONDS
+) -> bool:
     release_v3_pipeline_lock(inputs.team_id, str(inputs.schema_id), holder)
-    return acquire_v3_pipeline_lock(inputs.team_id, str(inputs.schema_id), token)
+    return acquire_v3_pipeline_lock(inputs.team_id, str(inputs.schema_id), token, ttl_seconds)
 
 
 @activity.defn

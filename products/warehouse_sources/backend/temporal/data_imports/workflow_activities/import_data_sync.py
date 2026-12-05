@@ -135,7 +135,10 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.res
     RESTClientNonRetryableError,
     RESTClientRetryableError,
 )
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.resumable import ResumableSourceManager
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.resumable import (
+    MAX_CONTINUED_JOBS,
+    ResumableSourceManager,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import UnknownResourceError
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.predicates import (
     RowFilterValidationError,
@@ -254,11 +257,6 @@ CONTINUABLE_SYNC_TYPES = frozenset(
         ExternalDataSchema.SyncType.XMIN,
     }
 )
-
-
-# Bounds the walk back over a chain of jobs that each continued the one before. The loader only sees
-# batches of the last 14 days anyway, which is a handful of jobs at the hand-off cap.
-MAX_CONTINUED_JOBS = 20
 
 
 def _graceful_shutdown_timeout_seconds() -> float:

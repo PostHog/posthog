@@ -11,6 +11,7 @@ from posthog.dataclasses import frozen
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.cursor import (
     CursorSource,
     SourceCursorManager,
+    build_cursor_manager,
     merge_cursor_payloads,
 )
 
@@ -35,6 +36,11 @@ class _OffsetsSource(CursorSource[_OffsetsCursor]):
     def cursor_from_legacy(self, sync_type_config: Mapping[str, Any]) -> _OffsetsCursor | None:
         legacy = sync_type_config.get("legacy_offsets")
         return _OffsetsCursor(offsets=legacy) if legacy is not None else None
+
+
+class _ActiveWhileStoredSource(_OffsetsSource):
+    def cursor_active(self, stored: _OffsetsCursor | None) -> bool:
+        return stored is not None
 
 
 def _manager(sync_type_config: dict[str, Any] | None) -> SourceCursorManager[_OffsetsCursor]:
@@ -92,6 +98,23 @@ class TestSourceCursorManager:
             "kind": "offsets",
             "data": {"offsets": {"0": 20, "1": 5, "2": 7}},
         }
+
+    @parameterized.expand(
+        [
+            ("always_active_source_without_a_cursor", _OffsetsSource(), None, True),
+            ("source_without_an_active_cursor", _ActiveWhileStoredSource(), None, False),
+            (
+                "source_with_an_active_cursor",
+                _ActiveWhileStoredSource(),
+                {"source_cursor": {"kind": "offsets", "data": {"offsets": {"0": 5}}}},
+                True,
+            ),
+        ]
+    )
+    def test_a_run_gets_a_cursor_manager_only_while_the_cursor_is_active(
+        self, _name: str, source: _OffsetsSource, sync_type_config: dict[str, Any] | None, expected: bool
+    ) -> None:
+        assert (build_cursor_manager(source, sync_type_config, MagicMock()) is not None) is expected
 
     def test_get_cursor_manager_requires_a_manager_on_the_inputs(self) -> None:
         with pytest.raises(ValueError):
