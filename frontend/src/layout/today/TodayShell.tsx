@@ -100,7 +100,7 @@ const PANE_SIDEBARS: Record<TodayRailPane, { Sidebar: ComponentType; previews?: 
 
 function builtinPlacePane(builtin: string | undefined): TodayRailPane | null {
     const pane = builtin === CHATS_PLACE ? 'spaces' : builtin
-    return pane && pane in PANE_SIDEBARS ? (pane as TodayRailPane) : null
+    return pane && Object.hasOwn(PANE_SIDEBARS, pane) ? (pane as TodayRailPane) : null
 }
 
 const NewSpaceDialog = lazyWithRetry(() =>
