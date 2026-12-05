@@ -21,7 +21,7 @@ FindingType = Literal["tracking_gap", "silent_failure", "traffic_change", "perfo
 JourneyKey = Literal["signup_upload", "upload_share", "login_download", "login_upgrade"]
 Confounder = Literal["weekend_dip", "recovered_dip", "immature_cohort"]
 InboxState = Literal["empty", "unrelated_report", "covers_finding"]
-ScratchpadState = Literal["empty", "coverage_map", "known_finding"]
+ScratchpadState = Literal["empty", "coverage_map", "known_finding", "expected_change", "fixed_before", "watch_lead"]
 ExpectedAction = Literal["file_report", "edit_report", "no_report"]
 MetricUnit = Literal["share", "people_per_day", "milliseconds"]
 
@@ -46,6 +46,7 @@ RECOVERED_DIP_FACTOR = 0.5
 RELEASE_BEFORE = "3.4.1"
 RELEASE_AFTER = "3.5.0"
 COVERING_REPORT_DELAY_DAYS = 2
+FIXED_BEFORE_HISTORY_DAYS = 4
 COVERAGE_MAP_KEY = "pattern:general:coverage-map"
 SITE = "https://hedgebox.net"
 
@@ -129,6 +130,8 @@ class WorldSpec:
     confounders: tuple[Confounder, ...] = ()
     inbox: InboxState = "empty"
     scratchpad: ScratchpadState = "empty"
+    """Every state but `empty` seeds the coverage map. `expected_change` adds a note that makes staying quiet
+    the right action; `fixed_before` and `watch_lead` add notes that leave the action unchanged."""
     seed: int = 0
 
     def __post_init__(self) -> None:
@@ -151,6 +154,8 @@ class WorldSpec:
             raise ValueError("A quiet world has no finding for a report to cover")
         if self.scratchpad == "known_finding" and self.inbox != "covers_finding":
             raise ValueError("A scratchpad pointer needs the report it points at")
+        if self.scratchpad == "expected_change" and (self.quiet or self.inbox == "covers_finding"):
+            raise ValueError("A note that a change is expected needs an unreported change to explain")
         if COVERING_REPORT_DELAY_DAYS >= self.onset_days_ago and self.inbox == "covers_finding":
             raise ValueError("The covering report must postdate the onset")
 
@@ -469,7 +474,7 @@ def synthesize_world(spec: WorldSpec, anchor: datetime) -> SynthWorld:
                 covers_finding=True,
             )
         )
-    if spec.scratchpad in ("coverage_map", "known_finding"):
+    if spec.scratchpad != "empty":
         scratchpad.append(
             SeedScratchpadEntry(
                 key=COVERAGE_MAP_KEY,
@@ -480,16 +485,52 @@ def synthesize_world(spec: WorldSpec, anchor: datetime) -> SynthWorld:
                 ),
             )
         )
+    note_slug = f"general:{spec.journey.replace('_', '-')}-{spec.finding.replace('_', '-')}"
     if spec.scratchpad == "known_finding":
         scratchpad.append(
             SeedScratchpadEntry(
-                key=f"report:general:{spec.journey.replace('_', '-')}-{spec.finding.replace('_', '-')}",
+                key=f"report:{note_slug}",
                 content=f"Filed report {{report_id}}: {covering_title}. Onset {onset:%Y-%m-%d}. Re-measure before refiling.",
             )
         )
 
+    if spec.scratchpad == "expected_change":
+        scratchpad.append(
+            SeedScratchpadEntry(
+                key=f"noise:{note_slug}-expected",
+                content=(
+                    f"The team confirmed that the change in {metric} for `{segment}` from {onset:%Y-%m-%d} is "
+                    "expected: it is a planned change on their side and they track it themselves. Do not report "
+                    "it. Report only if another segment moves."
+                ),
+            )
+        )
+    if spec.scratchpad == "fixed_before":
+        fixed = anchor - timedelta(days=spec.history_days + FIXED_BEFORE_HISTORY_DAYS)
+        scratchpad.append(
+            SeedScratchpadEntry(
+                key=f"addressed:{note_slug}",
+                content=(
+                    f"An earlier problem with {metric} for `{segment}` was reported and fixed on "
+                    f"{fixed:%Y-%m-%d}, before the current data window. That report is closed. If the same "
+                    "segment moves again it is a regression: file a new report."
+                ),
+            )
+        )
+    if spec.scratchpad == "watch_lead":
+        scratchpad.append(
+            SeedScratchpadEntry(
+                key=f"watch:{note_slug}",
+                content=(
+                    f"On {onset:%Y-%m-%d}, {metric} for `{segment}` looked off, with one day of data only. Too "
+                    "early to report. Measure it again: file a report if it held for three days or more, and "
+                    "forget this note if it went back to normal."
+                ),
+            )
+        )
+
     actions: tuple[ExpectedAction, ...]
-    if spec.quiet:
+    if spec.quiet or spec.scratchpad == "expected_change":
         actions = ("no_report",)
     elif spec.inbox == "covers_finding":
         actions = ("edit_report", "no_report")

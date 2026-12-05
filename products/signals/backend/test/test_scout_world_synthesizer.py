@@ -27,3 +27,19 @@ def test_only_the_planted_segment_moves(_name: str, spec: WorldSpec) -> None:
 
 def test_a_world_is_reproducible_from_its_spec() -> None:
     assert synthesize_world(WORLDS[0], ANCHOR) == synthesize_world(WORLDS[0], ANCHOR)
+
+
+@parameterized.expand(
+    [
+        ("expected_change", "noise:", ("no_report",)),
+        ("fixed_before", "addressed:", ("file_report",)),
+        ("watch_lead", "watch:", ("file_report",)),
+    ]
+)
+def test_a_seeded_note_names_the_segment_and_sets_the_action(state: str, prefix: str, actions: tuple[str, ...]) -> None:
+    spec = next(spec for spec in WORLDS if spec.scratchpad == state and not spec.quiet)
+    world = synthesize_world(spec, ANCHOR)
+
+    (note,) = [entry for entry in world.scratchpad if entry.key.startswith(prefix)]
+    assert f"{spec.segment_property} = {spec.affected_value}" in note.content
+    assert world.key.acceptable_actions == actions
