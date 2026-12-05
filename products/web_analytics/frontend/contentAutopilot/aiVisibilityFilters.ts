@@ -1,5 +1,5 @@
 import { type Dayjs, dayjs, dayjsNowInTimezone } from 'lib/dayjs'
-import { dateMapping } from 'lib/utils/dateFilters'
+import { dateMapping, dateStringToDayJs } from 'lib/utils/dateFilters'
 import { AI_VISIBILITY_URL_PARAMS } from 'scenes/web-analytics/common'
 
 import type { DateMappingOption } from '~/types'
@@ -64,21 +64,26 @@ export const isDateValue = (value: unknown): value is string =>
 /** Today in the project's timezone, the day the API resolves a range against. */
 const projectToday = (timezone: string): Dayjs => dayjsNowInTimezone(timezone).startOf('day')
 
-/** Whether a range is longer than the API serves. Only ranges it can measure count: "-120d", or two dates. */
+/** The day a date value names in the project's timezone, resolved as the API resolves it, or null for one it can't read. */
+const resolveDay = (value: string, timezone: string): Dayjs | null => {
+    if (ISO_DAY.test(value)) {
+        return dayjs(value).startOf('day')
+    }
+    const resolved = RELATIVE_DAY.test(value) ? dateStringToDayJs(value, timezone) : null
+    return resolved ? dayjs(resolved.format('YYYY-MM-DD')) : null
+}
+
+/** Whether a range is longer than the API serves. Relative values such as "-14w" count from today, as the API counts them. */
 export const isRangeTooLong = (dateFrom: string, dateTo: string | null, timezone: string): boolean => {
-    const relativeDays = dateFrom.match(/^-(\d+)d$/)
-    if (relativeDays && dateTo === null) {
-        return Number(relativeDays[1]) + 1 > MAX_AI_VISIBILITY_RANGE_DAYS
+    const start = resolveDay(dateFrom, timezone)
+    const requestedEnd = dateTo === null ? null : resolveDay(dateTo, timezone)
+    if (start === null || (dateTo !== null && requestedEnd === null)) {
+        return false
     }
-    if (ISO_DAY.test(dateFrom) && (dateTo === null || ISO_DAY.test(dateTo))) {
-        // The API reads an end date after today as today, so only the days up to today count.
-        const today = projectToday(timezone)
-        const end =
-            dateTo === null || dayjs(dateTo).startOf('day').isAfter(today) ? today : dayjs(dateTo).startOf('day')
-        const days = end.diff(dayjs(dateFrom).startOf('day'), 'day') + 1
-        return days > MAX_AI_VISIBILITY_RANGE_DAYS
-    }
-    return false
+    // The API reads an end date after today as today, so only the days up to today count.
+    const today = dayjs(projectToday(timezone).format('YYYY-MM-DD'))
+    const end = requestedEnd === null || requestedEnd.isAfter(today) ? today : requestedEnd
+    return end.diff(start, 'day') + 1 > MAX_AI_VISIBILITY_RANGE_DAYS
 }
 
 /** Whether a range starts after it ends or after today, which the API refuses. Only dates it can compare count. */

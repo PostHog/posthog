@@ -342,6 +342,19 @@ tools:
             id:
                 description: The prompt id (a UUID), from `aeo-prompts-list`.
         feature_flag: web-analytics-content-autopilot
+    aeo-prompts-head-to-head-prompts-get:
+        operation: aeo_prompts_head_to_head_prompts
+        enabled: false
+        disabled_reason: The route lands first; the tool is enabled once it is deployed everywhere
+        title: Compare the project with one competitor across a topic's prompts
+        description: >
+            List the prompts of one topic (`topic`, empty for prompts with no topic) whose answers name both the project
+            and one competitor (`brand`, its domain from `aeo-prompts-rankings-get`), from `date_from` to `date_to` (a
+            date such as `2026-11-01` or a relative day such as `-30d`, the default; at most 91 days, in the project's
+            timezone). Each prompt has `shared_answers`, the answers naming both, and `own_first_share`, the share of
+            them that name the project first. Pass the `date_from`, `date_to`, `branded` and `engine` of the rankings so
+            the counts match their `head_to_head`. Use it to answer "on which prompts does X get named before us".
+        feature_flag: web-analytics-content-autopilot
     aeo-prompts-import:
         operation: aeo_prompts_bulk_import
         enabled: true
@@ -418,24 +431,23 @@ tools:
             `citation_rate` and `mention_rate` (shares of answered checks, 0-1), `prompts` that ran and `prompts_cited`
             (prompts minus prompts_cited is how many prompts were never cited), and `avg_position` (mean rank of the
             first target URL over cited answers; lower is better). `engines` splits the current window per answer
-            engine: Claude (`claude-web-search`), ChatGPT/OpenAI (`openai-web-search`) and Exa (`exa-answer`). `topics`
-            splits it per prompt topic with the same counts, rates and the number of active prompts, so you can rank
-            topics by citation or mention rate. `engine_topics` crosses the two: one row per engine and topic with
-            `answers` (answered checks), `mentioned` and `mention_rate`; a pair with no answer has no row, so read a
-            missing pair as no data and not as a rate of zero. `top_domains` lists the sites the engines cite most
-            across all answers, with `is_target` marking the project's own domains. `top_searches` lists the web
-            searches the engines ran most while answering, ranked by how many prompts triggered them, with how many of
-            those answers cited the project and up to five of the prompts. `branded` picks the checks every count
-            covers: `all` (default), `branded` (the prompt names the brand) or `non_branded`. Prefer `non_branded` to
-            judge visibility, because a prompt that names the brand almost always gets an answer that mentions it.
-            `branded_answers` and `non_branded_answers` give the answered checks on each side in the current window, so
-            you can say how many answers a rate comes from. Pass `engine` (an engine id from `aeo-engines-list`) or
-            `topic` (from `aeo-prompts-topics-list`; an empty string selects prompts with no topic) to count only the
-            checks of one engine or one topic; the response echoes both. Use it to answer "how are we doing overall",
-            "which topics or engines mention or cite us least", "how many prompts are never cited", "which sites do the
-            engines cite instead of us" and "what do the engines search for". For one prompt, use
-            `aeo-prompts-stats-get`. To open the answers behind a domain or a search, pass it to
-            `aeo-prompts-citations-list`.
+            engine: Claude (`claude-web-search`) and ChatGPT/OpenAI (`openai-web-search`). `topics` splits it per prompt
+            topic with the same counts, rates and the number of active prompts, so you can rank topics by citation or
+            mention rate. `engine_topics` crosses the two: one row per engine and topic with `answers` (answered
+            checks), `mentioned` and `mention_rate`; a pair with no answer has no row, so read a missing pair as no data
+            and not as a rate of zero. `top_domains` lists the sites the engines cite most across all answers, with
+            `is_target` marking the project's own domains. `top_searches` lists the web searches the engines ran most
+            while answering, ranked by how many prompts triggered them, with how many of those answers cited the project
+            and up to five of the prompts. `branded` picks the checks every count covers: `all` (default), `branded`
+            (the prompt names the brand) or `non_branded`. Prefer `non_branded` to judge visibility, because a prompt
+            that names the brand almost always gets an answer that mentions it. `branded_answers` and
+            `non_branded_answers` give the answered checks on each side in the current window, so you can say how many
+            answers a rate comes from. Pass `engine` (an engine id from `aeo-engines-list`) or `topic` (from
+            `aeo-prompts-topics-list`; an empty string selects prompts with no topic) to count only the checks of one
+            engine or one topic; the response echoes both. Use it to answer "how are we doing overall", "which topics or
+            engines mention or cite us least", "how many prompts are never cited", "which sites do the engines cite
+            instead of us" and "what do the engines search for". For one prompt, use `aeo-prompts-stats-get`. To open
+            the answers behind a domain or a search, pass it to `aeo-prompts-citations-list`.
         feature_flag: web-analytics-content-autopilot
     aeo-prompts-rankings-get:
         operation: aeo_prompts_rankings
@@ -454,7 +466,11 @@ tools:
             the checks: `all` (default), `branded` (the prompt names the brand) or `non_branded`; prefer `non_branded`
             to judge visibility. Use it to answer "who is winning AI answers in our space" and "which pages do the
             engines cite most". For set totals per engine and topic, use `aeo-prompts-overview-get`. To open the answers
-            behind a domain or a page, pass it to `aeo-prompts-citations-list`.
+            behind a domain or a page, pass it to `aeo-prompts-citations-list`. Each competitor's `head_to_head` covers
+            the answers whose text names both it and the project (`shared_answers`): `own_first_share` is the share that
+            names the project first, overall and per topic, and each topic has `own_average_place` and
+            `rival_average_place`, both brands' mention order among the ranked brands in those answers (lower is
+            better). A share or place over few shared answers is noisy, so quote `shared_answers` with it.
         feature_flag: web-analytics-content-autopilot
     aeo-prompts-search-detail-get:
         operation: aeo_prompts_search_detail

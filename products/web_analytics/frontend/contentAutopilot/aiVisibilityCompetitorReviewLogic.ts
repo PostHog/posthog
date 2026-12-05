@@ -222,13 +222,16 @@ export const aiVisibilityCompetitorReviewLogic = kea<aiVisibilityCompetitorRevie
                 ...unticked.map((brandId) => aeoBrandsPartialUpdate(teamId, brandId, { kind: 'unknown' })),
             ])
             actions.setConfirming(false)
+            // Each save commits on its own, so the prompt list's brands are stale once any of them lands.
+            if (results.some((result) => result.status === 'fulfilled')) {
+                contentAutopilotPromptsLogic.findMounted()?.actions.brandCatalogChanged()
+            }
             const failed = results.filter((result) => result.status === 'rejected').length
             if (failed > 0) {
                 lemonToast.error(`Couldn't save ${failed} of your competitor choices. Try again.`)
                 return
             }
             actions.confirmSelectedSuccess(selected)
-            contentAutopilotPromptsLogic.findMounted()?.actions.brandCatalogChanged()
             // pinned: analytics event name, renaming it breaks dashboards
             posthog.capture('web analytics ai visibility competitor review finished', {
                 confirmed: selected.length,

@@ -176,7 +176,6 @@ export const productRoutes: Record<string, [string, string]> = {
     '/data-catalog': ['DataCatalog', 'dataCatalog'],
     '/data-catalog/metrics/:name': ['DataCatalogMetric', 'dataCatalogMetric'],
     '/data-catalog/new-metric': ['DataCatalogNewMetric', 'dataCatalogNewMetric'],
-    '/models': ['Models', 'models'],
     '/models/:id': ['NodeDetail', 'nodeDetail'],
     '/models/:id/:tab': ['NodeDetail', 'nodeDetail'],
     '/warehouse': ['Warehouse', 'warehouse'],
@@ -204,6 +203,7 @@ export const productRoutes: Record<string, [string, string]> = {
     '/data-management/sources/:id/:tab': ['DataWarehouseSource', 'dataWarehouseSource'],
     '/data-warehouse/new-source': ['DataWarehouseSourceNew', 'dataWarehouseSourceNew'],
     '/data-warehouse/connect': ['DataWarehouseSourceConnect', 'dataWarehouseSourceConnect'],
+    '/data-warehouse/connect/:kind': ['DataWarehouseSourceConnect', 'dataWarehouseSourceConnect'],
     '/data-warehouse/migrate/connect': ['DataWarehouseMigrationConnect', 'dataWarehouseMigrationConnect'],
     '/data-warehouse/connect-destination': ['WarehouseDestinationConnect', 'warehouseDestinationConnect'],
     '/early_access_features': ['EarlyAccessFeatures', 'earlyAccessFeatures'],
@@ -573,6 +573,21 @@ export const productRedirects: Record<
             ? '/customer_analytics/accounts'
             : '/customer_analytics/dashboard'
         return combineUrl(defaultTab, searchParams, hashParams).url
+    },
+    '/models': (_params, searchParams, hashParams): string => {
+        const catalogTabs: Record<string, string> = {
+            models: 'tables',
+            'data-quality': 'data-quality',
+            lineage: 'lineage',
+            usage: 'usage',
+        }
+        const { tab, ...otherParams } = searchParams
+        const catalogTab = Object.hasOwn(catalogTabs, tab) ? catalogTabs[tab] : undefined
+        return combineUrl(
+            urls.dataCatalog(),
+            catalogTab ? { ...otherParams, tab: catalogTab } : otherParams,
+            hashParams
+        ).url
     },
     '/data-warehouse': () => urls.sources(),
     '/data-warehouse/new': () => urls.dataWarehouseSourceNew(),
@@ -962,12 +977,6 @@ export const productConfiguration: Record<string, any> = {
     },
     DataCatalogMetric: { projectBased: true, name: 'Metric' },
     DataCatalogNewMetric: { projectBased: true, name: 'New metric' },
-    Models: {
-        name: 'Models',
-        projectBased: true,
-        description: 'Create and manage views and materialized views for transforming and organizing your data.',
-        iconType: 'data_modeling',
-    },
     NodeDetail: { name: 'Model detail', projectBased: true },
     DataOps: {
         name: 'Data ops',
@@ -995,7 +1004,7 @@ export const productConfiguration: Record<string, any> = {
     },
     DataWarehouseSource: { projectBased: true, name: 'Data warehouse source' },
     DataWarehouseSourceNew: { projectBased: true, name: 'New data warehouse source' },
-    DataWarehouseSourceConnect: { projectBased: true, name: 'Connect data warehouse source' },
+    DataWarehouseSourceConnect: { projectBased: true, name: 'Connect data warehouse source', layout: 'plain' },
     DataWarehouseMigrationConnect: { projectBased: true, name: 'Import from Fivetran' },
     DataWarehouseSourceSchema: { projectBased: true, name: 'Data warehouse schema' },
     WarehouseDestinations: {
@@ -1050,7 +1059,7 @@ export const productConfiguration: Record<string, any> = {
     WarehouseAccess: {
         name: 'Access',
         projectBased: true,
-        description: 'See the login that connects tools to your warehouse and reset its password.',
+        description: 'See and manage the logins that connect tools to your warehouse.',
         iconType: 'data_warehouse',
     },
     WarehouseConnect: {
@@ -1793,7 +1802,7 @@ export const productUrls = {
     warehouseDestination: (id: string): string =>
         `/data-management/warehouse-destinations?destination=${encodeURIComponent(id)}`,
     dataWarehouseSourceConnect: (kind?: string): string =>
-        `/data-warehouse/connect${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`,
+        `/data-warehouse/connect${kind ? `/${encodeURIComponent(kind)}` : ''}`,
     dataWarehouseMigrationConnect: (): string => '/data-warehouse/migrate/connect',
     warehouseDestinationConnect: (kind?: string): string =>
         `/data-warehouse/connect-destination${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`,
@@ -2869,7 +2878,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             {
                 name: 'Tables & views',
                 href: urls.dataCatalog('tables'),
-                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
                 searchKeywords: [
                     'models',
                     'materialized views',
@@ -2879,28 +2887,22 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
                     'saved queries',
                 ],
             },
-            {
-                name: 'Lineage',
-                href: urls.dataCatalog('lineage'),
-                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
-                searchKeywords: ['dag', 'dependencies'],
-            },
+            { name: 'Lineage', href: urls.dataCatalog('lineage'), searchKeywords: ['dag', 'dependencies'] },
             {
                 name: 'Data quality',
                 href: urls.dataCatalog('data-quality'),
-                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
                 searchKeywords: ['data tests', 'checks', 'freshness'],
             },
             {
                 name: 'Usage',
                 href: urls.dataCatalog('usage'),
-                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE, FEATURE_FLAGS.DATA_MODELING_USAGE],
+                requiredFlags: [FEATURE_FLAGS.DATA_MODELING_USAGE],
                 searchKeywords: ['bytes read', 'cpu'],
             },
             {
                 name: 'Governance',
                 href: urls.dataCatalog('governance'),
-                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE, FEATURE_FLAGS.DATA_CATALOG_USAGE],
+                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_USAGE],
                 searchKeywords: ['agent topics', 'proposed metrics', 'metric usage'],
             },
             { name: 'Relationships', href: urls.dataCatalog('relationships') },
@@ -2925,7 +2927,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         sceneKey: 'DataOps',
         sceneKeys: [
             'DataOps',
-            'Models',
             'NodeDetail',
             'SQLEditor',
             'Sources',
@@ -3806,7 +3807,6 @@ export const getTreeItemsMetadata = (): FileSystemImport[] => [
         flag: FEATURE_FLAGS.MANAGED_VIEWSETS,
         sceneKeys: [
             'DataOps',
-            'Models',
             'NodeDetail',
             'SQLEditor',
             'Sources',
@@ -3818,32 +3818,6 @@ export const getTreeItemsMetadata = (): FileSystemImport[] => [
             'WarehouseDestinations',
             'WarehouseDestinationConnect',
         ],
-    },
-    {
-        path: 'Models',
-        category: 'Data',
-        type: 'sql',
-        iconType: 'data_modeling',
-        iconColor: ['var(--color-product-models-light)', 'var(--color-product-models-dark)'],
-        href: urls.models(),
-        searchKeywords: ['materialized views', 'materialization', 'data modeling', 'sql views', 'saved queries'],
-        searchTabs: [
-            {
-                name: 'Usage',
-                href: urls.models('usage'),
-                flag: FEATURE_FLAGS.DATA_MODELING_USAGE,
-                searchKeywords: ['bytes read', 'cpu'],
-            },
-            { name: 'Lineage', href: urls.models('lineage'), searchKeywords: ['dag', 'dependencies'] },
-            {
-                name: 'Data quality',
-                href: urls.models('data-quality'),
-                searchKeywords: ['data tests', 'checks', 'freshness'],
-            },
-        ],
-        sceneKey: 'Models',
-        sceneKeys: ['Models'],
-        hiddenWhenFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
     },
     {
         path: 'Property definitions',

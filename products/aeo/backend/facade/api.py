@@ -56,6 +56,7 @@ from products.aeo.backend import (
     dashboard,
     engine_settings,
     gaps,
+    head_to_head,
     jev,
     keyword_suggestions,
     keywords,
@@ -131,6 +132,7 @@ from products.aeo.backend.facade.contracts import (
     PromptSetDomain,
     PromptSetEngineCounts,
     PromptSetEngineTopicCounts,
+    PromptSetHeadToHeadPrompts,
     PromptSetMovers,
     PromptSetOverview,
     PromptSetRankings,
@@ -280,9 +282,11 @@ def list_prompts(
             answered = answered.filter(engine=engine)
         prompts = prompts.filter(Exists(answered), ~Exists(answered.filter(cited=True)))
     # Resolving the competitors aggregates the window's citations, so it runs only when a read compares them.
-    reads_competitors = include_brand_coverage or (coverage is not None and coverage != PromptCoverage.OWN_NAMED)
+    filters_on_competitors = coverage is not None and coverage != PromptCoverage.OWN_NAMED
     tracked = (
-        prompt_coverage.tracked_brands(team_id, window, scope) if window is not None and reads_competitors else None
+        prompt_coverage.tracked_brands(team_id, window, scope)
+        if window is not None and filters_on_competitors
+        else None
     )
     if coverage is not None and window is not None:
         prompts = prompts.filter(
@@ -291,6 +295,9 @@ def list_prompts(
     if brand and window is not None:
         prompts = prompts.filter(prompt_coverage.brand_filter(team_id, window, scope=scope, domain=brand))
     page = list(prompts.order_by("topic", "-rank", "created_at", "id")[offset : offset + limit])
+    # Showing the brands needs the competitors only for rows on the page, so an empty page skips that read.
+    if include_brand_coverage and tracked is None and window is not None and page:
+        tracked = prompt_coverage.tracked_brands(team_id, window, scope)
     coverages = (
         prompt_coverage.brand_coverage(
             team_id,
@@ -1205,7 +1212,7 @@ def get_prompt_set_rankings(
         team_id,
         # The name changes with the fields of `PromptSetRankings`, because its rows load their fields by position, so a
         # result stored by a release with other fields would load shifted ones.
-        "rankings_v3",
+        "rankings_v5",
         _window_key(timezone_name, window, branded, engine, topic, current_prompts),
         lambda: rankings.get_rankings(
             team_id,
@@ -1265,6 +1272,38 @@ def get_prompt_set_topic_brand_prompts(
         "topic_brand_prompts",
         (*_window_key(timezone_name, window, branded, engine, rankings_topic, current_prompts), topic, domain),
         compute,
+        refresh=refresh,
+    )
+
+
+def get_prompt_set_head_to_head_prompts(
+    team_id: int,
+    *,
+    domain: str,
+    topic: str,
+    timezone_name: str,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    branded: BrandedSegment = BrandedSegment.ALL,
+    engine: str | None = None,
+    current_prompts: bool = False,
+    refresh: bool = False,
+) -> PromptSetHeadToHeadPrompts:
+    """The prompts behind one topic of a competitor's head-to-head in the rankings: per prompt, the answers
+    whose text names both the project and the brand on `domain`, and how many name the project first.
+    `current_prompts` is the filter of the rankings the head-to-head came from, so the same checks count.
+    Raises InvalidDateRangeError, and BrandNotFoundError when `domain` is not a competitor in the catalog."""
+    window = _window(timezone_name, date_from, date_to)
+    return stored_result(
+        team_id,
+        "head_to_head_prompts",
+        (*_window_key(timezone_name, window, branded, engine, topic, current_prompts), domain.lower()),
+        lambda: head_to_head.get_head_to_head_prompts(
+            team_id,
+            domain=domain,
+            window=window,
+            scope=CheckScope(segment=branded, engine=engine, topic=topic, current_prompts=current_prompts),
+        ),
         refresh=refresh,
     )
 

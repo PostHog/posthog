@@ -1,5 +1,5 @@
-import { AddressInfo, Socket, connect, createServer } from 'net'
-import { Client, Pool, PoolClient } from 'pg'
+import { AddressInfo, Server, Socket, connect, createServer } from 'net'
+import { Client, DatabaseError, Pool, PoolClient } from 'pg'
 import { Histogram, register } from 'prom-client'
 import { v7 as uuidv7 } from 'uuid'
 
@@ -19,14 +19,20 @@ import {
     deserializeResolverState,
     serializeResolverState,
 } from '../hogflows/batch-resolver.types'
+import { CyclotronJobQueuePostgresV2 } from '../job-queue/job-queue-postgres-v2'
 import {
     HogInvocationResultRow,
     HogInvocationResultsService,
     HogInvocationResultsServiceOutput,
 } from '../monitoring/hog-invocation-results.service'
-import { FAIR_DEQUEUE_CANDIDATE_CAP, QUEUE_DEPTH_SQL, cappedQueueDepthSql } from './due-rows-sql'
+import {
+    FAIR_DEQUEUE_CANDIDATE_CAP,
+    FUTURE_SCHEDULED_COUNT_CAP,
+    QUEUE_DEPTH_SQL,
+    cappedQueueDepthSql,
+} from './due-rows-sql'
 import { CyclotronV2Janitor, JANITOR_POISON_PILL_ERROR_KIND } from './janitor'
-import { CyclotronV2Manager } from './manager'
+import { CyclotronV2Manager, isDefiniteRefusal } from './manager'
 import { createCyclotronPool } from './pg-pool'
 import {
     CYCLOTRON_COUNTER_MAX,
@@ -804,6 +810,74 @@ describe('Cyclotron V2', () => {
             } finally {
                 await smallManager.disconnect()
             }
+        })
+
+        describe('telling a refused enqueue from an unclear one', () => {
+            const enqueueError = async (manager: CyclotronV2Manager): Promise<unknown> => {
+                try {
+                    return await manager.createJob({ teamId: 1, queueName: QUEUE }).then(
+                        () => undefined,
+                        (error: unknown) => error
+                    )
+                } finally {
+                    await manager.disconnect()
+                }
+            }
+
+            const closedPortUrl = async (): Promise<string> => {
+                const server = createServer()
+                await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+                const { port } = server.address() as AddressInfo
+                await new Promise((resolve) => server.close(resolve))
+                const url = new URL(DB_URL)
+                url.host = `127.0.0.1:${port}`
+                return url.toString()
+            }
+
+            const answeredByPostgres = (code: string, severity = 'ERROR'): DatabaseError =>
+                Object.assign(new DatabaseError('answered by Postgres', 0, 'error'), { code, severity })
+
+            it.each([
+                { name: 'a full queue', error: () => enqueueError(createManager({ depthLimit: 0 })), definite: true },
+                {
+                    name: 'a refused connect',
+                    error: async () => enqueueError(createManager({ pool: { dbUrl: await closedPortUrl() } })),
+                    definite: true,
+                },
+                {
+                    name: 'a server still starting up',
+                    error: () => answeredByPostgres('57P03', 'FATAL'),
+                    definite: true,
+                },
+                { name: 'an undefined table', error: () => answeredByPostgres('42P01'), definite: true },
+                { name: 'a statement timeout', error: () => answeredByPostgres('57014'), definite: true },
+                { name: 'a terminated backend', error: () => answeredByPostgres('57P01', 'FATAL'), definite: false },
+                { name: 'a connection failure', error: () => answeredByPostgres('08006', 'FATAL'), definite: false },
+                {
+                    name: 'an error after the commit',
+                    error: () => answeredByPostgres('XX000', 'PANIC'),
+                    definite: false,
+                },
+                { name: 'rows that already exist', error: () => answeredByPostgres('23505'), definite: false },
+                { name: 'an unknown transaction outcome', error: () => answeredByPostgres('08007'), definite: false },
+                {
+                    name: 'a protocol violation from a pooler',
+                    error: () => answeredByPostgres('08P01'),
+                    definite: false,
+                },
+                {
+                    name: 'a lost connection',
+                    error: () => new Error('Connection terminated unexpectedly'),
+                    definite: false,
+                },
+                {
+                    name: 'a broken pipe',
+                    error: () => Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }),
+                    definite: false,
+                },
+            ])('$name is a definite refusal: $definite', async ({ error, definite }) => {
+                expect(isDefiniteRefusal(await error())).toBe(definite)
+            })
         })
 
         it.each([false, true])(
@@ -3549,6 +3623,22 @@ describe('Cyclotron V2', () => {
                     }
                 },
             ],
+            [
+                'the janitor future-scheduled count past its cap',
+                BACKLOG_QUEUE,
+                0,
+                BACKLOG_BUFFER_BUDGET,
+                PLAIN_SQL_PLANS,
+                async (dbUrl) => {
+                    const janitor = createJanitor({ pool: { dbUrl }, futureScheduledCap: 100 })
+                    try {
+                        const counts = await janitor.measureFutureScheduledDepths()
+                        expect(counts.get(BACKLOG_QUEUE) ?? 0).toBeLessThanOrEqual(100)
+                    } finally {
+                        await janitor.stop()
+                    }
+                },
+            ],
         ]
         const cases = operations.flatMap(([label, queue, dueJobs, budget, modes, operation]) =>
             modes.map((mode) => [label, mode, queue, dueJobs, budget, operation] as const)
@@ -5006,6 +5096,223 @@ describe('Cyclotron V2', () => {
             expect(oldestAgeMs).toBeLessThan(60_000)
         })
 
+        it('counts jobs scheduled for later apart from due jobs, and reports 0 once they come due', async () => {
+            const futureMetric = 'cdp_cyclotron_v2_queue_future_scheduled'
+            const laterIds = [uuidv7(), uuidv7()]
+            await insertRawJob({
+                id: laterIds[0],
+                queue_name: 'queue-later',
+                priority: 0,
+                scheduled: new Date(Date.now() + 3_600_000),
+            })
+            await insertRawJob({
+                id: laterIds[1],
+                queue_name: 'queue-later',
+                priority: 2,
+                scheduled: new Date(Date.now() + 60_000),
+            })
+            await insertRawJob({ id: uuidv7(), queue_name: 'queue-later', scheduled: new Date(Date.now() - 10_000) })
+            await insertRawJob({ id: uuidv7(), queue_name: 'queue-due-only', scheduled: new Date(Date.now() - 10_000) })
+            await insertRawJob({
+                id: uuidv7(),
+                queue_name: 'queue-later',
+                status: 'running',
+                scheduled: new Date(Date.now() + 60_000),
+                lock_id: uuidv7(),
+                last_heartbeat: new Date(),
+            })
+
+            const janitor = createJanitor({ stallTimeoutMs: 60_000 })
+            try {
+                const before = await janitor.runOnce()
+                expect(before.futureScheduled.get('queue-later')).toBe(2)
+                expect(before.futureScheduled.has('queue-due-only')).toBe(false)
+                expect(before.depths.get('queue-later')).toBe(1)
+                expect(await gaugeValueForQueue('queue-later', futureMetric)).toBe(2)
+                expect(await gaugeValueForQueue('queue-later')).toBe(1)
+                expect(await gaugeValueForQueue('queue-due-only', futureMetric)).toBeNull()
+
+                await assertPool.query(
+                    `UPDATE cyclotron_jobs SET scheduled = NOW() - interval '1 second' WHERE id = ANY($1::uuid[])`,
+                    [laterIds]
+                )
+                const after = await janitor.runOnce()
+
+                expect(after.futureScheduled.has('queue-later')).toBe(false)
+                expect(after.depths.get('queue-later')).toBe(3)
+                expect(await gaugeValueForQueue('queue-later', futureMetric)).toBe(0)
+            } finally {
+                await janitor.stop()
+            }
+            expect(FUTURE_SCHEDULED_COUNT_CAP).toBe(250_000)
+        })
+
+        it('lets PostgreSQL cancel a future-scheduled count past its deadline, and drops the gauge it set', async () => {
+            const futureMetric = 'cdp_cyclotron_v2_queue_future_scheduled'
+            await insertRawJob({ id: uuidv7(), queue_name: 'queue-blocked', scheduled: new Date(Date.now() + 60_000) })
+            const janitor = createJanitor({ futureScheduledTimeoutMs: 200 })
+            const lock = await assertPool.connect()
+            try {
+                await janitor.measureFutureScheduledDepths()
+                expect(await gaugeValueForQueue('queue-blocked', futureMetric)).toBe(1)
+
+                await lock.query('BEGIN; LOCK TABLE cyclotron_jobs IN ACCESS EXCLUSIVE MODE')
+                // 57014 is the server's statement_timeout; the client deadline would fail a second later with another error.
+                await expect(janitor.measureFutureScheduledDepths()).rejects.toMatchObject({
+                    code: '57014',
+                    message: 'canceling statement due to statement timeout',
+                })
+                expect(await gaugeValueForQueue('queue-blocked', futureMetric)).toBeNull()
+            } finally {
+                await lock.query('ROLLBACK')
+                lock.release()
+                await janitor.stop()
+            }
+        })
+
+        it('keeps the last-success time when only the read-only gauges succeed', async () => {
+            const lastSuccessMetric = 'cdp_cyclotron_v2_janitor_last_success_timestamp_seconds'
+            await insertRawJob({
+                id: uuidv7(),
+                queue_name: 'queue-gauges-only',
+                scheduled: new Date(Date.now() + 60_000),
+            })
+            await assertPool.query(`
+                CREATE OR REPLACE FUNCTION fail_janitor_write() RETURNS trigger AS $$
+                BEGIN RAISE EXCEPTION 'canceling statement due to statement timeout'; END $$ LANGUAGE plpgsql;
+                CREATE TRIGGER fail_janitor_write BEFORE UPDATE OR DELETE ON cyclotron_jobs
+                FOR EACH STATEMENT EXECUTE FUNCTION fail_janitor_write();
+            `)
+            const janitor = createJanitor({ poisonRecoveryEnabled: false })
+            try {
+                const before = await counterValue(lastSuccessMetric)
+                const failed = await janitor.runOnce()
+                expect(failed.futureScheduled.get('queue-gauges-only')).toBe(1)
+                expect(await counterValue(lastSuccessMetric)).toBe(before)
+
+                await assertPool.query('DROP TRIGGER fail_janitor_write ON cyclotron_jobs')
+                await janitor.runOnce()
+                expect(await counterValue(lastSuccessMetric)).toBeGreaterThan(before)
+            } finally {
+                await janitor.stop()
+                await assertPool.query(`
+                    DROP TRIGGER IF EXISTS fail_janitor_write ON cyclotron_jobs;
+                    DROP FUNCTION fail_janitor_write();
+                `)
+            }
+        })
+
+        describe('a future-scheduled count whose connection stalls', () => {
+            const futureMetric = 'cdp_cyclotron_v2_queue_future_scheduled'
+            const open = new Set<Socket>()
+            let proxy: Server | undefined
+            let janitor: CyclotronV2Janitor | undefined
+
+            afterEach(async () => {
+                jest.useRealTimers()
+                open.forEach((socket) => socket.destroy())
+                open.clear()
+                proxy?.close()
+                await janitor?.stop()
+                proxy = undefined
+                janitor = undefined
+            })
+
+            async function proxyThatStalls(stallOn: (message: Buffer, isStartup: boolean) => boolean): Promise<string> {
+                proxy = createServer((socket) => {
+                    const db = connect(5432, 'localhost')
+                    open.add(socket).add(db)
+                    let stalled = false
+                    let pending = Buffer.alloc(0)
+                    let typeBytes = 0
+                    socket.on('data', (chunk: Buffer) => {
+                        pending = Buffer.concat([pending, chunk])
+                        while (pending.length >= typeBytes + 4) {
+                            const length = typeBytes + pending.readUInt32BE(typeBytes)
+                            if (pending.length < length) {
+                                break
+                            }
+                            const message = pending.subarray(0, length)
+                            pending = pending.subarray(length)
+                            stalled = stalled || stallOn(message, typeBytes === 0)
+                            typeBytes = 1
+                            db.write(message)
+                        }
+                    })
+                    db.on('data', (chunk) => {
+                        if (!stalled) {
+                            socket.write(chunk)
+                        }
+                    })
+                    socket.on('close', () => db.destroy())
+                    db.on('close', () => socket.destroy())
+                })
+                await new Promise<void>((resolve) => proxy!.listen(0, '127.0.0.1', resolve))
+                const { port } = proxy.address() as AddressInfo
+                return `postgres://posthog:posthog@127.0.0.1:${port}/test_cyclotron_node`
+            }
+
+            it('gives up on the count, bounds the replacement connection, and the next tick sets the gauge', async () => {
+                const queryMessage = 'Q'.charCodeAt(0)
+                let countStalls = 0
+                let startupStalls = 0
+                let stallNextStartup = false
+                const dbUrl = await proxyThatStalls((message, isStartup) => {
+                    if (message[0] === queryMessage && message.includes('scheduled > NOW()') && countStalls === 0) {
+                        countStalls++
+                        stallNextStartup = true
+                        return true
+                    }
+                    if (isStartup && stallNextStartup) {
+                        stallNextStartup = false
+                        startupStalls++
+                        return true
+                    }
+                    return false
+                })
+                await insertRawJob({
+                    id: uuidv7(),
+                    queue_name: 'queue-stall',
+                    scheduled: new Date(Date.now() + 60_000),
+                })
+                useFakeClockWithRealIo()
+                janitor = createJanitor({
+                    pool: { dbUrl, connectionTimeoutMs: 500 },
+                    stallTimeoutMs: 60_000,
+                    cleanupIntervalMs: 1_000,
+                    futureScheduledTimeoutMs: 2_500,
+                })
+
+                const firstTick = janitor.start()
+                await waitForWorkerToSettle('the count to stall', () => Promise.resolve(countStalls === 1))
+
+                // An overlapping tick would ask the pool for a second client.
+                jest.advanceTimersByTime(3_499)
+                expect(
+                    await counterValue('cdp_cyclotron_v2_pg_pool_clients', { pool: 'janitor', state: 'total' })
+                ).toBe(1)
+                expect(await gaugeValueForQueue('queue-stall', futureMetric)).toBeNull()
+
+                jest.advanceTimersByTime(1)
+                await firstTick
+                expect(await gaugeValueForQueue('queue-stall', futureMetric)).toBeNull()
+
+                jest.advanceTimersByTime(500)
+                await waitForWorkerToSettle('the replacement connection to stall', () =>
+                    Promise.resolve(startupStalls === 1)
+                )
+                jest.advanceTimersByTime(499)
+                await new Promise((resolve) => setImmediate(resolve))
+                expect(await gaugeValueForQueue('queue-stall', futureMetric)).toBeNull()
+
+                jest.advanceTimersByTime(1)
+                await waitForWorkerToSettle('the next tick to set the gauge', async () => {
+                    return (await gaugeValueForQueue('queue-stall', futureMetric)) === 1
+                })
+                expect(countStalls).toBe(1)
+            })
+        })
+
         it('sweeps expired conversion watchers and idempotency keys and keeps live ones', async () => {
             // The sweep is the only thing that removes a watcher that never converts. If a refactor
             // drops it from runOnce the table grows without bound and nothing else fails, so assert
@@ -5735,6 +6042,116 @@ describe('Cyclotron V2', () => {
                 const [deferred, enqueued] = await Promise.all([queryJob(id), queryJob(enqueuedMeanwhile)])
                 expect(deferred.dequeue_seq).not.toEqual(enqueued.dequeue_seq)
             })
+        })
+    })
+
+    describe('named transactional writer pool', () => {
+        const baseQueueConfig = (dbUrl: string) => ({
+            CYCLOTRON_NODE_DATABASE_URL: dbUrl,
+            CYCLOTRON_SHARD_DEPTH_LIMIT: 1_000_000,
+            CDP_CYCLOTRON_BATCH_DELAY_MS: 50,
+            CDP_CYCLOTRON_BATCH_DELAY_MAX_MS: 0,
+            CDP_CYCLOTRON_BOUNDED_POLLS: false,
+            CDP_CYCLOTRON_BOUNDED_FAIR_DEQUEUE: false,
+            CDP_CYCLOTRON_INSERT_MAX_BATCH_SIZE: 100,
+            CDP_CYCLOTRON_INSERT_PARALLEL_BATCHES: false,
+            CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS: '',
+            CDP_CYCLOTRON_BACKGROUND_DEPTH_CHECK: false,
+            CDP_CYCLOTRON_RELEASE_WRITE_RETRY: false,
+            CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS: '',
+            CDP_SEALED_STATE_KEYS: '',
+            ENCRYPTION_SALT_KEYS: '',
+        })
+
+        const transactionalInvocation = (id: string) => ({
+            id,
+            teamId: 1,
+            functionId: uuidv7(),
+            queue: 'email' as const,
+            queuePriority: 0,
+            state: null,
+        })
+
+        it('registers the pool under transactional_writer and cancels writes past statementTimeoutMs', async () => {
+            const queue = new CyclotronJobQueuePostgresV2(100, baseQueueConfig(DB_URL), {
+                poolName: 'transactional_writer',
+                maxConnections: 2,
+                statementTimeoutMs: 100,
+                connectionTimeoutMs: 500,
+            })
+            const locker = await assertPool.connect()
+            try {
+                await queue.startAsProducer()
+                const metrics = await register.getSingleMetric('cdp_cyclotron_v2_pg_pool_clients')!.get()
+                const transactionalTotal = metrics.values.find(
+                    (sample) => sample.labels.pool === 'transactional_writer' && sample.labels.state === 'total'
+                )
+                expect(transactionalTotal?.value).toBeGreaterThanOrEqual(1)
+
+                const id = uuidv7()
+                await queue.queueInvocations([transactionalInvocation(id)])
+
+                await locker.query('BEGIN')
+                await locker.query('SELECT id FROM cyclotron_jobs WHERE id = $1 FOR UPDATE', [id])
+
+                await expect(
+                    queue.queueInvocations([transactionalInvocation(id)], { overwriteExisting: true })
+                ).rejects.toMatchObject({ code: '57014' })
+            } finally {
+                await locker.query('ROLLBACK').catch(() => undefined)
+                locker.release()
+                await queue.stopProducer()
+            }
+        })
+
+        it('fails pool acquisition at connectionTimeoutMs when all connections are busy', async () => {
+            const queue = new CyclotronJobQueuePostgresV2(100, baseQueueConfig(DB_URL), {
+                poolName: 'transactional_writer',
+                maxConnections: 1,
+                statementTimeoutMs: 5000,
+                connectionTimeoutMs: 100,
+            })
+            const locker = await assertPool.connect()
+            try {
+                await queue.startAsProducer()
+                const lockedId = uuidv7()
+                await queue.queueInvocations([transactionalInvocation(lockedId)])
+
+                await locker.query('BEGIN')
+                const {
+                    rows: [{ pid: lockerPid }],
+                } = await locker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+                await locker.query(`UPDATE cyclotron_jobs SET status = 'completed' WHERE id = $1`, [lockedId])
+                await locker.query('SELECT id FROM cyclotron_jobs WHERE id = $1 FOR UPDATE', [lockedId])
+
+                const firstWrite = queue.queueInvocations([transactionalInvocation(lockedId)], {
+                    overwriteExisting: true,
+                })
+
+                const deadline = Date.now() + 3_000
+                let blockedInPostgres = false
+                while (Date.now() < deadline) {
+                    const { rows } = await assertPool.query(
+                        `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND array_position(pg_blocking_pids(pid), $1) IS NOT NULL LIMIT 1`,
+                        [lockerPid]
+                    )
+                    if (rows.length > 0) {
+                        blockedInPostgres = true
+                        break
+                    }
+                    await new Promise((resolve) => setTimeout(resolve, 10))
+                }
+                expect(blockedInPostgres).toBe(true)
+
+                await expect(queue.queueInvocations([transactionalInvocation(uuidv7())])).rejects.toThrow(/timeout/i)
+
+                await locker.query('COMMIT')
+                await firstWrite
+            } finally {
+                await locker.query('ROLLBACK').catch(() => undefined)
+                locker.release()
+                await queue.stopProducer()
+            }
         })
     })
 })

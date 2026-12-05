@@ -4,7 +4,7 @@ import { setupServer } from 'msw/node'
 
 import { useAvailableFeatures } from '~/mocks/features'
 import { EMPTY_PAGINATED_RESPONSE, handlers } from '~/mocks/handlers'
-import { Mocks, mocksToHandlers } from '~/mocks/utils'
+import { MockResolverInfo, Mocks, mocksToHandlers } from '~/mocks/utils'
 
 // Jest-only defaults. Under jsdom an unhandled request hits the never-resolving fetch stub
 // (see beforeAll), so any logic that awaits one of these on mount would hang
@@ -33,6 +33,40 @@ const jestOnlyDefaultHandlers = mocksToHandlers({
 
 export const mswServer = setupServer(...handlers, ...jestOnlyDefaultHandlers)
 export const useMocks = (mocks: Mocks): void => mswServer.use(...mocksToHandlers(mocks))
+
+export interface RecordedRequest {
+    method: string
+    path: string
+    body: unknown
+}
+
+async function readBody(request: Request): Promise<unknown> {
+    if (request.headers.get('content-type')?.includes('multipart/form-data')) {
+        return Object.fromEntries((await request.formData()).entries())
+    }
+    const text = await request.text()
+    try {
+        return text ? JSON.parse(text) : null
+    } catch {
+        return text
+    }
+}
+
+// A fake endpoint that keeps every request it answers, so a test can assert the method, path and body
+// that reached the API instead of asserting on a mocked function's calls. A multipart body is kept as
+// an object of its form fields. `response` is what the endpoint answers, or a function of the request.
+export function recordRequests(response: unknown = [200, {}]): {
+    requests: RecordedRequest[]
+    handler: (info: MockResolverInfo) => Promise<any>
+} {
+    const requests: RecordedRequest[] = []
+    const handler = async ({ request }: MockResolverInfo): Promise<any> => {
+        const recorded = { method: request.method, path: new URL(request.url).pathname, body: await readBody(request) }
+        requests.push(recorded)
+        return typeof response === 'function' ? response(recorded) : response
+    }
+    return { requests, handler }
+}
 
 window.confirm = jest.fn()
 

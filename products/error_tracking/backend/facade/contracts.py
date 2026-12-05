@@ -211,6 +211,22 @@ class IssueTagColor(LabeledStrEnum):
     PURPLE = "purple"
 
 
+class IssueTagRuleKind(LabeledStrEnum):
+    # Each label says when a rule of the kind applies its tag. The labels must differ from those of the model's
+    # Kind choices: the OpenAPI schema names an enum after its class only when no other class has the same
+    # (value, label) pairs.
+    PROPERTY = "property", "Properties match"
+    DECISION_MODEL = "decision_model", "Decision model says yes"
+
+
+class DecisionModelRuleAvailability(LabeledStrEnum):
+    """Whether a project can create decision model tag rules."""
+
+    AVAILABLE = "available"
+    AI_DATA_PROCESSING_NOT_APPROVED = "ai_data_processing_not_approved", "AI data processing not approved"
+    UNAVAILABLE = "unavailable"
+
+
 @dataclass(frozen=True)
 class ErrorTrackingIssueTagDefinition:
     key: str
@@ -401,12 +417,22 @@ class ErrorTrackingIssueTagRule:
     label: str
     description: str
     color: IssueTagColor | None
+    kind: IssueTagRuleKind
+    # The yes/no question of a decision model rule. Empty for a property rule.
+    question: str
+    # An empty filter group for a decision model rule.
     filters: dict
     version: int
     order_key: int
     disabled_data: dict | None
     created_at: datetime
     updated_at: datetime
+
+
+@dataclass(frozen=True)
+class ErrorTrackingIssueTagRuleList:
+    results: list[ErrorTrackingIssueTagRule]
+    decision_model_rule_availability: DecisionModelRuleAvailability
 
 
 @dataclass(frozen=True)

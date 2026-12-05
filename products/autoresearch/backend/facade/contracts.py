@@ -212,6 +212,10 @@ class Pipeline:
     training_phase: str
     next_research_at: datetime | None
     research_backoff_failed_runs: int | None
+    research_mode: str
+    research_mode_source: str | None
+    research_mode_reason: str | None
+    research_mode_changed_at: datetime | None
     not_promoted_reason: str | None
     success_auc: float | None
     plateau_iterations: int
@@ -339,6 +343,7 @@ class TrainingRun:
     verdict: str | None
     verdict_reason: str | None
     verdict_next_run_in_days: int | None
+    verdict_applied: bool | None
     research_evidence: ResearchEvidence | None
     iterations: list[IterationTrailEntry]
     error: str
@@ -478,6 +483,7 @@ class PipelineWrite:
     research_interval_days: int | None = 7
     agent_model: str | None = None
     agent_reasoning_effort: str | None = None
+    research_mode: str = "search"
     success_auc: float | None = None
     plateau_iterations: int = 10
     output_person_property: str = ""

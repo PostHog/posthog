@@ -77,6 +77,20 @@ The official v3 reference confirms these endpoints and defines no pagination or 
 | epic_comments | `/epics/{epic_id}/comments`   | Array of `ThreadedComment` | `epic_id`, `id`  | `created_at`  |
 | documents     | `/documents`                  | Array of `DocSlim`         | `id`             | None          |
 
+| Table               | Path                              | Response                | Primary key          | Partition key |
+| ------------------- | --------------------------------- | ----------------------- | -------------------- | ------------- |
+| story_comments      | `/stories/{story_id}/comments`    | Array of `StoryComment` | `story_id`, `id`     | `created_at`  |
+| key_results         | `/key-results/{key_result_id}`    | One `KeyResult` object  | `objective_id`, `id` | None          |
+| epic_health_history | `/epics/{epic_id}/health-history` | Array of `Health`       | `epic_id`, `id`      | `created_at`  |
+
+Story comments reads stories through the search windows, like history.
+It skips stories whose `comment_ids` array is empty, because their comments request can only return an empty array.
+Key results have no list endpoint, so the table reads objectives and requests each ID in `key_result_ids`.
+A `404` for a listed key result is ignored, because an objective can still list a key result that was deleted.
+Epic health history reads epics and requests each epic's health records.
+The spec marks the `Health` ID as nullable, so rows without an ID are dropped.
+`GET /milestones` is not synced: the spec marks it deprecated in favour of objectives, which the `objectives` table already syncs.
+
 History reads stories through the existing search windows and requests each story's history.
 Repeated stories across windows trigger one history request each.
 Comments reads epics and requests each epic's comments.
