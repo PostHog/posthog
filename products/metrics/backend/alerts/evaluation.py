@@ -562,20 +562,25 @@ def _observations(
     """
     observations: list[GroupObservation] = []
     unknown: set[str] = set()
+    # Series of one group share its history, so an ungrouped alert with many series builds it once.
+    histories: dict[str, tuple[tuple[bool, ...], tuple[bool, ...]]] = {}
     for sample in samples:
         key, labels = _group_of(check, sample)
         breached = _breached(condition, sample.value)
         if breached is None:
             unknown.add(key)
             continue
+        if key not in histories:
+            histories[key] = (tuple(key in step for step in prior), tuple(key not in step for step in present))
+        prior_breached, prior_missing = histories[key]
         observations.append(
             GroupObservation(
                 grouping_key=key,
                 current_breached=breached,
-                prior_breached=tuple(key in step for step in prior),
+                prior_breached=prior_breached,
                 value=sample.value,
                 labels=labels,
-                prior_missing=tuple(key not in step for step in present),
+                prior_missing=prior_missing,
             )
         )
     breaching = {observation.grouping_key for observation in observations if observation.current_breached}
