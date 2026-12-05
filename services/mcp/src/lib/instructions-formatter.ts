@@ -49,6 +49,7 @@ import METRIC_DISCOVERY_COMPACT from 'products/data_catalog/mcp/instructions/met
 import METRIC_DISCOVERY_EMPTY_LEARN from 'products/data_catalog/mcp/instructions/metric-discovery-empty-learn.md'
 import METRIC_DISCOVERY_EMPTY from 'products/data_catalog/mcp/instructions/metric-discovery-empty.md'
 import METRIC_DISCOVERY from 'products/data_catalog/mcp/instructions/metric-discovery.md'
+import FEATURE_FLAGS_LAUNCH from 'products/feature_flags/mcp/instructions/launch.md'
 import EXAMPLES from 'products/product_analytics/mcp/instructions/examples.md'
 import EXPLAIN_CHART from 'products/product_analytics/mcp/instructions/explain-chart.md'
 import QUERY_TOOL_ROUTING from 'products/product_analytics/mcp/instructions/query-tool-routing.md'
@@ -107,6 +108,7 @@ export interface InstructionsContext {
     inboxClaimEnabled?: boolean | undefined
     /** Set only when the nudge flag is on, `inbox-reports-list` is advertised, and a person works with the agent directly. Independent of `inboxFirstEnabled`. */
     inboxNudgeEnabled?: boolean | undefined
+    featureFlagsLaunchEnabled?: boolean | undefined
     inboxWaitingCount?: number | undefined
     metricCatalog?: MetricCatalogContent | undefined
     learnToolEnabled?: boolean | undefined
@@ -335,6 +337,10 @@ export class InstructionsFormatter {
         ]
     }
 
+    private featureFlagsLaunchSections(ctx: InstructionsContext): string[] {
+        return ctx.featureFlagsLaunchEnabled ? [FEATURE_FLAGS_LAUNCH] : []
+    }
+
     private inboxNudgeSections(ctx: InstructionsContext, execSyntax: boolean): string[] {
         if (!ctx.inboxNudgeEnabled) {
             return []
@@ -402,6 +408,7 @@ export class InstructionsFormatter {
                 ...this.knowledgeFirstSections(ctx),
                 ...this.inboxFirstSections(ctx, false),
                 ...this.inboxNudgeSections(ctx, false),
+                ...this.featureFlagsLaunchSections(ctx),
                 TOOL_SEARCH,
                 ...this.metricDiscoverySections(ctx, METRIC_DISCOVERY),
                 RETRIEVING_DATA,
@@ -619,6 +626,7 @@ export class InstructionsFormatter {
                 ...(claudeChat ? [] : this.inboxFirstSections(ctx, true)),
                 // The full nudge passes the same cap, so claude.ai gets its short form.
                 ...this.inboxNudgeSections(ctx, true),
+                ...(claudeChat ? [] : this.featureFlagsLaunchSections(ctx)),
                 ...this.metricDiscoverySections(ctx, METRIC_DISCOVERY_COMPACT, { learnAnalytics: !!learnSection }),
                 ...(ctx.cliLearnLayout ? [QUERY_TOOL_ROUTING] : []),
                 CLI_SCHEMA_DRILLDOWN,
@@ -649,6 +657,7 @@ export class InstructionsFormatter {
             CLI_SYNTAX,
             ...this.inboxFirstSections(ctx, true),
             ...this.inboxNudgeSections(ctx, true),
+            ...this.featureFlagsLaunchSections(ctx),
             ...this.metricDiscoverySections(ctx, METRIC_DISCOVERY),
             CLI_SCHEMA_DRILLDOWN,
             CLI_DATA_DISCOVERY,

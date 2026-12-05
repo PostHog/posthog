@@ -37,7 +37,12 @@ import {
 import { getToolDefinition } from '@/tools/toolDefinitions'
 
 import { trackSkillInvoked } from './analytics'
-import { MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from './constants'
+import {
+    MCP_EXEC_SKILLS_FEATURE_FLAG,
+    MCP_FEATURE_FLAGS_LAUNCH_FLAG,
+    MCP_INBOX_FIRST_FLAG,
+    MCP_SELF_DRIVING_NUDGE_FLAG,
+} from './constants'
 import { isInboxNudgeShown } from './inbox-nudge'
 import { getEffectiveMCPClientContext } from './mcp-context'
 import type { ResolvedState } from './request-state-resolver'
@@ -65,6 +70,7 @@ const BUSINESS_KNOWLEDGE_SEARCH_TOOL = 'business-knowledge-documents-search'
 const BUSINESS_KNOWLEDGE_REPO_SEARCH_TOOL = 'business-knowledge-repositories-search'
 const INBOX_FIRST_TOOLS = [INBOX_LIST_TOOL, 'inbox-reports-retrieve']
 const INBOX_CLAIM_TOOL = 'inbox-reports-claim'
+const CREATE_FEATURE_FLAG_TOOL = 'create-feature-flag'
 
 // Human comment, not AI slop. Version 2.0.0 of the PostHog app for ChatGPT and Codex started
 // requesting `llm_skill:read`, but existing connections never got re-prompted for it, so their
@@ -153,6 +159,9 @@ export class InstructionsBuilder {
                 state.inboxWaitingCount
             ),
             inboxWaitingCount: state.inboxWaitingCount,
+            featureFlagsLaunchEnabled:
+                state.toolFeatureFlags?.[MCP_FEATURE_FLAGS_LAUNCH_FLAG] === true &&
+                state.allTools.some((tool) => tool.name === CREATE_FEATURE_FLAG_TOOL),
             metricCatalog: state.metricCatalog,
         }
     }
