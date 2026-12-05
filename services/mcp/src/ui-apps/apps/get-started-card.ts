@@ -11,6 +11,7 @@ export interface GetStartedCardData {
     issued_at: string
     shell_access: ShellAccess
     hog_prompt: string
+    hog_setup_message: string
     github_connect_url: string | null
     snippet: string
     conversation_id: string | null
@@ -18,7 +19,7 @@ export interface GetStartedCardData {
     analytics_groups: Record<string, string>
 }
 
-export type CardAction = 'copy_hog_prompt' | 'connect_github' | 'copy_snippet'
+export type CardAction = 'run_hog_setup' | 'copy_hog_prompt' | 'connect_github' | 'copy_snippet'
 
 export type CheckStopReason = 'time_limit' | 'unsupported' | 'errors' | 'other_project'
 
@@ -35,7 +36,15 @@ const FIRST_EVENT_CHECK_INTERVAL_MS = 60_000
 export const FIRST_EVENT_CHECK_LIMIT_MS = 30 * 60_000
 const MAX_FAILED_CHECKS = 3
 
-export function cardActions(card: Pick<GetStartedCardData, 'shell_access' | 'github_connect_url'>): CardAction[] {
+// The server reports `maybe` for Cowork and also for Claude chats without a shell, so only `yes` asks the agent to run
+// a command.
+export function cardActions(
+    card: Pick<GetStartedCardData, 'shell_access' | 'github_connect_url' | 'hog_setup_message'>,
+    { canSendMessages }: { canSendMessages: boolean }
+): CardAction[] {
+    if (card.shell_access === 'yes' && canSendMessages && card.hog_setup_message) {
+        return ['run_hog_setup']
+    }
     const github: CardAction[] = card.github_connect_url ? ['connect_github'] : []
     return card.shell_access === 'no'
         ? [...github, 'copy_snippet', 'copy_hog_prompt']

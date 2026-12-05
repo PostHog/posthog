@@ -74,18 +74,54 @@ async function watchCard(steps: WatchStep[], builtMinutesAgo = 0): Promise<{ che
 
 describe('get-started card', () => {
     it.each([
-        { shellAccess: 'yes', github: true, expected: ['copy_hog_prompt', 'connect_github', 'copy_snippet'] },
-        { shellAccess: 'maybe', github: true, expected: ['copy_hog_prompt', 'connect_github', 'copy_snippet'] },
-        { shellAccess: 'no', github: true, expected: ['connect_github', 'copy_snippet', 'copy_hog_prompt'] },
-        { shellAccess: 'no', github: false, expected: ['copy_snippet', 'copy_hog_prompt'] },
+        { shellAccess: 'yes', canSendMessages: true, message: true, github: true, expected: ['run_hog_setup'] },
+        {
+            shellAccess: 'yes',
+            canSendMessages: false,
+            message: true,
+            github: true,
+            expected: ['copy_hog_prompt', 'connect_github', 'copy_snippet'],
+        },
+        {
+            shellAccess: 'yes',
+            canSendMessages: true,
+            message: false,
+            github: true,
+            expected: ['copy_hog_prompt', 'connect_github', 'copy_snippet'],
+        },
+        {
+            shellAccess: 'maybe',
+            canSendMessages: true,
+            message: true,
+            github: true,
+            expected: ['copy_hog_prompt', 'connect_github', 'copy_snippet'],
+        },
+        {
+            shellAccess: 'no',
+            canSendMessages: true,
+            message: true,
+            github: true,
+            expected: ['connect_github', 'copy_snippet', 'copy_hog_prompt'],
+        },
+        {
+            shellAccess: 'no',
+            canSendMessages: true,
+            message: true,
+            github: false,
+            expected: ['copy_snippet', 'copy_hog_prompt'],
+        },
     ] as const)(
-        'orders the actions for shell access $shellAccess with a GitHub link: $github',
-        ({ shellAccess, github, expected }) => {
+        'shows $expected for shell access $shellAccess, a host that sends messages: $canSendMessages, a setup message: $message and a GitHub link: $github',
+        ({ shellAccess, canSendMessages, message, github, expected }) => {
             expect(
-                cardActions({
-                    shell_access: shellAccess,
-                    github_connect_url: github ? 'https://us.posthog.com/integrations/connect/github/' : null,
-                })
+                cardActions(
+                    {
+                        shell_access: shellAccess,
+                        github_connect_url: github ? 'https://us.posthog.com/integrations/connect/github/' : null,
+                        hog_setup_message: message ? 'Run `hog setup` to add PostHog to this app.' : '',
+                    },
+                    { canSendMessages }
+                )
             ).toEqual(expected)
         }
     )
