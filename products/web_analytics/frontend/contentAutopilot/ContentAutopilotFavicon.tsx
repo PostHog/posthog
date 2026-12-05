@@ -9,7 +9,7 @@ export const ContentAutopilotFavicon = ({ domain }: { domain: string }): JSX.Ele
         <span className="size-4 shrink-0 rounded-sm bg-muted" aria-hidden />
     ) : (
         <img
-            src={faviconUrl(domain)}
+            src={faviconUrl(encodeURIComponent(domain))}
             alt=""
             className="size-4 shrink-0 rounded-sm"
             loading="lazy"
