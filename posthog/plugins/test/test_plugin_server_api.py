@@ -171,7 +171,8 @@ def _start_cdp_api(
 
         def do_POST(self) -> None:
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            if self.headers.get("Content-Type") != "application/json" or not _is_a_code_send_cdp_api_accepts(
+            media_type = self.headers.get("Content-Type", "").split(";")[0].strip()
+            if media_type != "application/json" or not _is_a_code_send_cdp_api_accepts(
                 self.path, self.headers.get("Authorization", ""), body
             ):
                 self._answer(400, {"error": "Invalid send"})
