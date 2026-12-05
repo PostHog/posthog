@@ -556,15 +556,16 @@ import {
 type FiltersProps = BlockProps & { label?: string };
 type Scope = "event" | "person";
 
-const KEY_SOURCES: Record<Scope, string> = {
-  event: "SELECT arrayJoin(JSONExtractKeys(properties)) AS k FROM events WHERE timestamp > now() - INTERVAL 7 DAY LIMIT 100000",
-  person: "SELECT arrayJoin(JSONExtractKeys(properties)) AS k FROM persons LIMIT 50000",
-};
+const PERSON_KEYS = "SELECT arrayJoin(JSONExtractKeys(properties)) AS k FROM persons LIMIT 50000";
 
 function keysQuery(scope: Scope, search: string): string {
   const needle = search.replace(/[^A-Za-z0-9_$ .-]/g, "").trim();
+  if (scope === "event") {
+    const match = needle ? " AND name ILIKE '%" + needle + "%'" : "";
+    return "SELECT name FROM system.property_definitions WHERE type = 'event'" + match + " ORDER BY length(name), name LIMIT 200";
+  }
   const where = needle ? " WHERE k ILIKE '%" + needle + "%'" : "";
-  return "SELECT k, count() AS c FROM (" + KEY_SOURCES[scope] + ")" + where + " GROUP BY k ORDER BY c DESC LIMIT 200";
+  return "SELECT k, count() AS c FROM (" + PERSON_KEYS + ")" + where + " GROUP BY k ORDER BY c DESC LIMIT 200";
 }
 
 function useDebounced(value: string, delay: number): string {
