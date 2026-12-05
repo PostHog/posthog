@@ -601,13 +601,13 @@ class TestStripeFlatResourceResumeCursor:
         # First call carries the stale cursor and 404s; the recovery call drops it entirely.
         assert calls == [{"limit": DEFAULT_LIMIT, "starting_after": "inpay_gone"}, {"limit": DEFAULT_LIMIT}]
 
-    def test_restarts_listing_when_auto_paging_cursor_goes_stale_mid_run(self):
+    def test_continues_from_last_second_when_auto_paging_cursor_goes_stale_mid_run(self):
         # The SDK's own `auto_paging_iter()` resumes pagination with `starting_after=<last
         # listed item's id>`, not through our saved resume_params. When that item is deleted
         # between the page that listed it and the next-page request, the 404 happens on a
-        # fresh run with no resume_params at all — the gap the resume_params-gated restart
-        # above didn't cover (production issue: a stale invoice_payment cursor 404s every
-        # retry because there was never any resume state to recover from).
+        # fresh run with no resume_params at all, so the resume_params-gated restart above
+        # never covers it. Restarting would reach the same refused id, so the listing
+        # continues from the last listed second instead and skips what it already listed.
         calls: list[dict] = []
         stale_error = stripe_lib.InvalidRequestError(
             "No such invoice_payment: 'inpay_1'", "starting_after", code="resource_missing", http_status=404
@@ -615,14 +615,16 @@ class TestStripeFlatResourceResumeCursor:
 
         class _StalePageList:
             def auto_paging_iter(self):
-                yield {"id": "inpay_1"}
+                yield {"id": "inpay_1", "created": NOW}
                 raise stale_error
 
         def method(params=None):
             calls.append(params or {})
             if len(calls) == 1:
                 return cast(ListObject[Any], _StalePageList())
-            return cast(ListObject[Any], _FakeStripeList([{"id": "inpay_1"}, {"id": "inpay_2"}]))
+            return cast(
+                ListObject[Any], _FakeStripeList([{"id": "inpay_1", "created": NOW}, {"id": "inpay_2", "created": NOW}])
+            )
 
         resource = StripeResource(method=method)
         resumable_source_manager = MagicMock()
@@ -646,10 +648,12 @@ class TestStripeFlatResourceResumeCursor:
             )
 
         rows = [row for table in tables for row in table.to_pylist()]
-        assert [row["id"] for row in rows] == ["inpay_1", "inpay_1", "inpay_2"]
+        # inpay_1 was already listed at the boundary second, so the continuation skips it rather
+        # than loading it twice.
+        assert [row["id"] for row in rows] == ["inpay_1", "inpay_2"]
         # Neither call carries a cursor: the stale 404 came from the SDK's own pagination, and
         # there was no saved resume state to have passed one in the first place.
-        assert calls == [{"limit": DEFAULT_LIMIT}, {"limit": DEFAULT_LIMIT}]
+        assert calls == [{"limit": DEFAULT_LIMIT}, {"limit": DEFAULT_LIMIT, "created[lte]": NOW}]
 
     def test_other_invalid_request_errors_still_raise(self):
         def method(params=None):
@@ -677,6 +681,56 @@ class TestStripeFlatResourceResumeCursor:
                         api_version=STRIPE_API_VERSION_ACACIA,
                     )
                 )
+
+
+class TestStripeRefusedPagingCursor:
+    @pytest.mark.parametrize(
+        "seconds_shared_at_page_end, recovers",
+        [(3, True), (DEFAULT_LIMIT, False)],
+        ids=["continues_by_created", "no_progress_raises"],
+    )
+    def test_a_listed_object_refused_as_cursor(self, seconds_shared_at_page_end: int, recovers: bool) -> None:
+        # Stripe can list an object and still 404 its id as `starting_after`. A restart from the
+        # beginning reaches the same page boundary, so the listing must stop using that id as a cursor.
+        # The last objects of the first page share one second with the first two of the next page.
+        shared_from = DEFAULT_LIMIT - seconds_shared_at_page_end
+        payments = [
+            {
+                "id": f"inpay_{i:03}",
+                "object": "invoice_payment",
+                "created": NOW - (shared_from if shared_from <= i < DEFAULT_LIMIT + 2 else i),
+            }
+            for i in range(DEFAULT_LIMIT + 50)
+        ]
+        refused = payments[DEFAULT_LIMIT - 1]["id"]
+        list_api = _stripe_list_api(payments, "created")
+
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.param("starting_after") == refused:
+                return ScriptedResponse(
+                    status=404,
+                    json={
+                        "error": {
+                            "type": "invalid_request_error",
+                            "code": "resource_missing",
+                            "message": f"No such invoice_payment: '{refused}'",
+                        }
+                    },
+                )
+            return list_api(request)
+
+        result = SourceDriver(
+            StripeSource(),
+            StripeSourceConfig(auth_method=StripeAuthMethodConfig(selection="api_key", stripe_secret_key="sk_test")),
+        ).run(INVOICE_PAYMENT_RESOURCE_NAME, respond, api_version=STRIPE_API_VERSION_ACACIA)
+
+        if recovers:
+            assert result.raised is None
+            loaded = [row["id"] for table in result.items for row in table.to_pylist()]
+            assert sorted(loaded) == sorted(payment["id"] for payment in payments)
+        else:
+            assert isinstance(result.raised, stripe_lib.InvalidRequestError)
+            assert "No such invoice_payment" in str(result.raised)
 
 
 class TestStripeSource:
