@@ -8659,7 +8659,28 @@ class TestPosthogConnectAuthorize:
 
         assert tokens[0] != tokens[1]
         for token in tokens:
-            assert client.cookies[f"ph_oauth_state_{token[:16]}"].value == token
+            cookie = client.cookies[f"ph_oauth_state_{token[:16]}"]
+            assert cookie.value == token
+            # Users often spend 5 to 16 minutes at the provider (sign-in, MFA, picking an account).
+            assert int(cookie["max-age"]) == 30 * 60
+            assert cookie["samesite"] == "Lax"
+
+    @pytest.mark.parametrize("secure", [False, True], ids=["http", "https"])
+    @override_settings(
+        POSTHOG_CONNECT_BASE_URL_EU="https://eu.posthog.com",
+        POSTHOG_CONNECT_OAUTH_CLIENT_ID_EU="eu-client-id",
+        POSTHOG_CONNECT_OAUTH_CLIENT_SECRET_EU="eu-secret",
+    )
+    def test_state_cookie_is_secure_only_over_https(self, secure: bool, client: HttpClient):
+        client.force_login(self.user)
+        response = client.get(
+            f"/api/environments/{self.team.pk}/integrations/authorize/",
+            {"kind": "posthog", "region": "EU", "scopes": "task:read"},
+            secure=secure,
+        )
+        assert response.status_code == status.HTTP_302_FOUND
+        (cookie,) = [c for name, c in response.cookies.items() if name.startswith("ph_oauth_state_")]
+        assert bool(cookie["secure"]) is secure
 
     @override_settings(
         POSTHOG_CONNECT_BASE_URL_EU="https://eu.posthog.com",
