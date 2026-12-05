@@ -2,9 +2,17 @@ import re
 import json
 import random
 
+from unittest.mock import MagicMock, patch
+
 from django.test import SimpleTestCase
 
-from products.ai_observability.backend.sample_traces import SAMPLE_TRACES_DIR, SampleEvent, SampleTraces, remap_ids
+from products.ai_observability.backend.sample_traces import (
+    SAMPLE_TRACES_DIR,
+    SampleEvent,
+    SampleTraces,
+    remap_ids,
+    seed,
+)
 
 
 class TestSampleTraceFixtures(SimpleTestCase):
@@ -88,3 +96,41 @@ class TestRemapIds(SimpleTestCase):
         self.assertEqual(generation["$ai_input"], [{"role": "user", "content": f"see {trace['$ai_trace_id']}"}])
         self.assertNotEqual(remapped[2].get("uuid"), generation_uuid)
         self.assertEqual(evaluation["$ai_target_event_id"], remapped[2].get("uuid"))
+
+
+class TestSeed(SimpleTestCase):
+    def _seed(self, results_for) -> MagicMock:
+        def answer(url, json, headers, timeout):
+            response = MagicMock(status_code=200)
+            response.json.return_value = {"results": {e["uuid"]: results_for(e) for e in json["batch"]}}
+            return response
+
+        samples = SampleTraces()
+        unit = samples.unit_ids("core", None)[0]
+        with patch("products.ai_observability.backend.sample_traces.requests.post", side_effect=answer) as post:
+            seed("phc_test", "http://localhost:8010", [unit], days=1, samples=samples)
+        return post
+
+    def test_posts_each_chunk_as_a_capture_v1_ai_batch(self) -> None:
+        post = self._seed(lambda event: {"result": "ok"})
+
+        url = post.call_args.args[0]
+        headers = post.call_args.kwargs["headers"]
+        body = post.call_args.kwargs["json"]
+        assert url == "http://localhost:8010/i/v1/ai/events"
+        assert headers["Authorization"] == "Bearer phc_test"
+        assert headers["PostHog-Attempt"] == "1" and headers["PostHog-Sdk-Info"] == "posthog-sample-traces/1.0"
+        assert body["created_at"] == headers["PostHog-Request-Timestamp"]
+        assert body["batch"] and all(e["event"].startswith("$ai_") and e["uuid"] for e in body["batch"])
+
+    def test_raises_when_capture_does_not_store_an_event(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, r"did not store 1 of \d+ events: \['drop \(invalid_options\)'\]"):
+            dropped: list[str] = []
+
+            def results_for(event):
+                if dropped:
+                    return {"result": "ok"}
+                dropped.append(event["uuid"])
+                return {"result": "drop", "details": "invalid_options"}
+
+            self._seed(results_for)
