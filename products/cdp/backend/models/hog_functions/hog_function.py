@@ -14,6 +14,8 @@ from django.utils import timezone
 import structlog
 from prometheus_client import Counter
 
+from posthog.hogql.compiler.bytecode_signing import sign_compiled_bytecode
+
 from posthog.helpers.encrypted_fields import EncryptedJSONStringField
 from posthog.models.file_system.constants import DEFAULT_SURFACE
 from posthog.models.file_system.file_system_mixin import FileSystemSyncMixin
@@ -100,7 +102,9 @@ TYPES_THAT_CAN_RERUN = (
 DRAFT_ONLY_UPDATE_FIELDS = frozenset({"draft", "draft_updated_at", "draft_encrypted_inputs"})
 
 
-DERIVED_FILTER_KEYS = {"bytecode", "bytecode_error", "bytecode_contract"}
+DERIVED_FILTER_KEYS = {"bytecode", "bytecode_error", "bytecode_contract", "bytecode_sig"}
+# The JSON columns that hold compiled bytecode beside its signature, besides the `bytecode` column itself.
+SIGNED_JSON_FIELDS = ("inputs", "encrypted_inputs", "filters", "mappings", "masking")
 
 
 def _is_draft_only_save(update_fields: Optional[Iterable[str]]) -> bool:
@@ -137,6 +141,8 @@ class HogFunction(FileSystemSyncMixin, UUIDTModel):
     hog = models.TextField()
     # Used when the source language is Hog (everything except the "site_*" types)
     bytecode = models.JSONField(null=True, blank=True)
+    # HMAC of `bytecode` for this team, written on save. See posthog/hogql/compiler/bytecode_signing.py.
+    bytecode_sig = models.CharField(max_length=100, null=True, blank=True)
     # Transpiled JavasScript. Used with the "site_*" types
     transpiled = models.TextField(null=True, blank=True)
 
@@ -329,6 +335,8 @@ class HogFunction(FileSystemSyncMixin, UUIDTModel):
         # filters no longer describe.
         if previous_bytecode is not None and _raw_filters(compiled) == _raw_filters(previous):
             compiled["bytecode"] = previous_bytecode
+            if "bytecode_sig" in previous:
+                compiled["bytecode_sig"] = previous["bytecode_sig"]
             # The stamp belongs to the bytecode it was compiled with, so it travels with it.
             if "bytecode_contract" in previous:
                 compiled["bytecode_contract"] = previous["bytecode_contract"]
@@ -366,8 +374,20 @@ class HogFunction(FileSystemSyncMixin, UUIDTModel):
         self.move_secret_inputs()
         if self.type not in TYPES_WITH_TRANSPILED_FILTERS:
             self.filters = self._compile_filters()
+        self.sign_bytecode()
+        update_fields = kwargs.get("update_fields")
+        if update_fields is not None and "bytecode" in update_fields and "bytecode_sig" not in update_fields:
+            kwargs["update_fields"] = [*update_fields, "bytecode_sig"]
 
         return super().save(*args, **kwargs)
+
+    def sign_bytecode(self) -> None:
+        """Sign the bytecode the compiler produced in this process. The CDP services run only signed bytecode."""
+        main = {"bytecode": self.bytecode, "bytecode_sig": self.bytecode_sig}
+        sign_compiled_bytecode(self.team_id, main)
+        self.bytecode_sig = main.get("bytecode_sig")
+        for field in SIGNED_JSON_FIELDS:
+            sign_compiled_bytecode(self.team_id, getattr(self, field))
 
     def __str__(self):
         return f"HogFunction {self.id}: {self.name}"

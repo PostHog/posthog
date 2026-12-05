@@ -11,7 +11,8 @@ def _inputs_without_derived(inputs: Any) -> Any:
     if not isinstance(inputs, dict):
         return inputs
     return {
-        key: _without(value, ("bytecode", "bytecode_contract", "transpiled", "order")) for key, value in inputs.items()
+        key: _without(value, ("bytecode", "bytecode_sig", "bytecode_contract", "transpiled", "order"))
+        for key, value in inputs.items()
     }
 
 
@@ -23,13 +24,13 @@ def comparable_content(content: dict) -> dict:
     `refresh_affected_hog_functions` recompiling filter bytecode after an action or cohort edit — so
     comparing them would version a plain rename.
     """
-    filter_derived = ("bytecode", "bytecode_error", "bytecode_contract", "transpiled")
+    filter_derived = ("bytecode", "bytecode_sig", "bytecode_error", "bytecode_contract", "transpiled")
     mappings = content.get("mappings")
     return {
         **content,
         "filters": _without(content.get("filters"), filter_derived),
         "inputs": _inputs_without_derived(content.get("inputs")),
-        "masking": _without(content.get("masking"), ("bytecode",)),
+        "masking": _without(content.get("masking"), ("bytecode", "bytecode_sig")),
         "mappings": [
             {
                 **mapping,

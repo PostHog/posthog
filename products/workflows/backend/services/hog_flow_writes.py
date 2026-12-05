@@ -152,13 +152,13 @@ def _without_bytecode_contracts(node: Any) -> Any:
     # stored before stamping, or under an older runtime, gets a new stamp on its next save even when
     # nobody changed it, so the revision comparison must not count the stamp as content. A stamp only
     # ever sits next to a `bytecode` key, so a same-named key inside a person's own JSON value stays
-    # content and still versions the flow.
+    # content and still versions the flow. A signature changes with the signing key, so it is not content either.
     if isinstance(node, dict):
         derived = "bytecode" in node
         return {
             key: _without_bytecode_contracts(value)
             for key, value in node.items()
-            if not (derived and key == "bytecode_contract")
+            if not (derived and key in ("bytecode_contract", "bytecode_sig"))
         }
     if isinstance(node, list):
         return [_without_bytecode_contracts(item) for item in node]
