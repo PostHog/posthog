@@ -83,6 +83,7 @@ function spotlightCards(overview: MessagingOverviewApi): SpotlightCard[] {
 
 export function MessagingSpotlight({ overview }: { overview: MessagingOverviewApi }): JSX.Element {
     const { openPeek, openPeekForHighlight } = useActions(messagingPeekLogic)
+    const { openingHighlightId } = useValues(messagingPeekLogic)
     const { params } = useValues(messagingOverviewLogic)
 
     return (
@@ -114,6 +115,12 @@ export function MessagingSpotlight({ overview }: { overview: MessagingOverviewAp
                                 size="xsmall"
                                 type="tertiary"
                                 className="mt-auto self-start"
+                                loading={openingHighlightId === highlight.workflow_id}
+                                disabledReason={
+                                    openingHighlightId && openingHighlightId !== highlight.workflow_id
+                                        ? 'Another message is still opening.'
+                                        : undefined
+                                }
                                 onClick={() =>
                                     message ? openPeek(message) : openPeekForHighlight(highlight, params.dateRange)
                                 }

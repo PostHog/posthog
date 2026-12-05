@@ -110,6 +110,7 @@ export interface messagingPeekLogicValues {
     logsPage: number
     logsUntil: string
     message: MessagingMessageApi | null
+    openingHighlightId: string | null
     tab: MessagingPeekTab
     workflow: HogFlowApi | null
     workflowLoading: boolean
@@ -181,6 +182,9 @@ export interface messagingPeekLogicActions {
     setLogsPage: (page: number) => {
         page: number
     }
+    setOpeningHighlightId: (id: string | null) => {
+        id: string | null
+    }
     setDuplicatingId: (id: string | null) => {
         id: string | null
     }
@@ -204,6 +208,7 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
         setLogsPage: (page: number) => ({ page }),
         duplicateMessage: true,
         setDuplicatingId: (id: string | null) => ({ id }),
+        setOpeningHighlightId: (id: string | null) => ({ id }),
     }),
     reducers({
         message: [
@@ -238,6 +243,12 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
             null as string | null,
             {
                 setDuplicatingId: (_, { id }) => id,
+            },
+        ],
+        openingHighlightId: [
+            null as string | null,
+            {
+                setOpeningHighlightId: (_, { id }) => id,
             },
         ],
     }),
@@ -327,8 +338,8 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
             }
         },
         setLogsPage: () => actions.loadLogs(),
-        openPeekForHighlight: async ({ highlight, dateFrom }, breakpoint) => {
-            if (!values.currentProjectId) {
+        openPeekForHighlight: async ({ highlight, dateFrom }) => {
+            if (!values.currentProjectId || values.openingHighlightId) {
                 return
             }
             const peek = cache.peek
@@ -340,6 +351,7 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
                       ? urls.transactional()
                       : urls.workflow(highlight.workflow_id, 'workflow')
             let message: MessagingMessageApi | undefined
+            actions.setOpeningHighlightId(highlight.workflow_id)
             try {
                 const response = await hogFlowsMessagingOverviewRetrieve(String(values.currentProjectId), {
                     workflow_ids: highlight.workflow_id,
@@ -348,14 +360,17 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
                 })
                 message = response.messages.find((candidate) => candidate.workflow_id === highlight.workflow_id)
             } catch {
-                breakpoint()
-                if (cache.peek === peek) {
+                if (!cache.disposables.isDisposed && cache.peek === peek) {
                     lemonToast.error("Couldn't open this message. Try again.")
                 }
                 return
+            } finally {
+                if (!cache.disposables.isDisposed) {
+                    actions.setOpeningHighlightId(null)
+                }
             }
-            breakpoint()
-            if (cache.peek !== peek) {
+            // No breakpoint: a second click would cancel this lookup. The peek counter drops a result the sender moved past.
+            if (cache.disposables.isDisposed || cache.peek !== peek) {
                 return
             }
             if (message) {

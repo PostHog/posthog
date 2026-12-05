@@ -295,6 +295,34 @@ describe('messagingPeekLogic', () => {
         expect(logic.values.message?.workflow_id).toEqual(FLOW_1)
     })
 
+    it('looks a highlight up once when the sender clicks Open again while it loads', async () => {
+        const { held, release } = heldResponse()
+        let lookups = 0
+        useMocks({
+            get: {
+                '/api/projects/:team_id/hog_flows/messaging_overview/': async () => {
+                    lookups += 1
+                    await held
+                    return [200, { messages: [{ ...MESSAGE, workflow_id: FLOW_HIGHLIGHT }] }]
+                },
+            },
+        })
+        const highlight = { workflow_id: FLOW_HIGHLIGHT, name: 'Hidden', kind: 'workflow' as const, value: 3 }
+
+        logic.actions.openPeekForHighlight(highlight, '30d')
+        logic.actions.openPeekForHighlight(highlight, '30d')
+        const pending = logic.values.openingHighlightId
+        release()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect([pending, lookups, logic.values.openingHighlightId, logic.values.message?.workflow_id]).toEqual([
+            FLOW_HIGHLIGHT,
+            1,
+            null,
+            FLOW_HIGHLIGHT,
+        ])
+    })
+
     it('stays on the overview when the sender closed the peek before a duplicate finished', async () => {
         const { held, release } = heldResponse()
         useMocks({
