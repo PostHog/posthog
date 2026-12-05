@@ -25,6 +25,8 @@ import type {
     MessagingMessageApi,
 } from 'products/workflows/frontend/generated/api.schemas'
 
+import { messagingOverviewLogic } from './messagingOverviewLogic'
+
 export const PEEK_LOGS_PAGE_SIZE = 20
 export const PEEK_LOG_RETENTION_DAYS = 30
 
@@ -55,6 +57,14 @@ function logsUnavailableState(message: MessagingMessageApi, featureFlags: Featur
         return { state: 'unavailable' }
     }
     return null
+}
+
+// A highlight carries no template or code email id, so a transactional one falls back to the list.
+function highlightFallbackUrl(highlight: MessagingHighlightApi): string {
+    if (highlight.kind === 'broadcast') {
+        return urls.broadcast(highlight.workflow_id)
+    }
+    return highlight.kind === 'transactional' ? urls.transactional() : urls.workflow(highlight.workflow_id, 'workflow')
 }
 
 function logsErrorState(error: unknown): PeekLogs {
@@ -350,13 +360,7 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
                 return
             }
             const peek = cache.peek
-            // A highlight carries no template or code email id, so a transactional one falls back to the list.
-            const editorUrl =
-                highlight.kind === 'broadcast'
-                    ? urls.broadcast(highlight.workflow_id)
-                    : highlight.kind === 'transactional'
-                      ? urls.transactional()
-                      : urls.workflow(highlight.workflow_id, 'workflow')
+            const view = messagingOverviewLogic.findMounted()?.values.params
             let message: MessagingMessageApi | undefined
             actions.setOpeningHighlightId(highlight.workflow_id)
             try {
@@ -377,13 +381,17 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
                 }
             }
             // No breakpoint: a second click would cancel this lookup. The peek counter drops a result the sender moved past.
-            if (cache.disposables.isDisposed || cache.peek !== peek) {
+            if (
+                cache.disposables.isDisposed ||
+                cache.peek !== peek ||
+                messagingOverviewLogic.findMounted()?.values.params !== view
+            ) {
                 return
             }
             if (message) {
                 actions.openPeek(message)
             } else {
-                router.actions.push(editorUrl)
+                router.actions.push(highlightFallbackUrl(highlight))
             }
         },
     })),

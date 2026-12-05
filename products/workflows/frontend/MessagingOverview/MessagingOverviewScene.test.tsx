@@ -343,7 +343,12 @@ describe('MessagingOverviewScene', () => {
                     if (sendingStateWithheld) {
                         overview.health.email_sending_paused = null
                     }
-                    overview.tab_counts.needs_attention = needsAttention
+                    const flagged = new Set(options.slice(0, needsAttention).map((option) => option.workflow_id))
+                    overview.messages = overview.messages.map((message) => ({
+                        ...message,
+                        needs_attention: flagged.has(message.workflow_id),
+                    }))
+                    overview.tab_counts.needs_attention = flagged.size
                     return [200, overview]
                 },
                 '/api/projects/:team_id/integrations/': () =>
@@ -603,14 +608,18 @@ describe('MessagingOverviewScene', () => {
     })
 
     it.each([
-        [0, 'All clear'],
-        [3, 'See the Needs attention tab'],
-    ])('the watch-out card, with %s messages that need attention, reads %s', async (count, text) => {
+        [0, 'All clear', 'No message needs attention'],
+        [2, '2', 'See the Needs attention tab'],
+    ])('the watch-out card, with %s messages that need attention, reads %s', async (count, value, guidance) => {
         needsAttention = count
         open('/messaging')
         await sentTotal('42')
 
-        expect(element('messaging-overview-spotlight')).toHaveTextContent(text)
+        const card = element('messaging-overview-spotlight-card-watch-out')
+        expect([card.querySelector('.text-xl')?.textContent, card.textContent?.includes(guidance)]).toEqual([
+            value,
+            true,
+        ])
     })
 
     it('says the channels could not load instead of showing none', async () => {

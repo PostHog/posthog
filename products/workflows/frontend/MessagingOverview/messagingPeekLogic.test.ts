@@ -10,12 +10,14 @@ import { initKeaTests } from '~/test/init'
 
 import type { MessagingMessageApi } from 'products/workflows/frontend/generated/api.schemas'
 
+import { messagingOverviewLogic } from './messagingOverviewLogic'
 import { messagingPeekLogic } from './messagingPeekLogic'
 
 const FLOW_1 = '01a24731-0000-4000-8000-000000000001'
 const FLOW_2 = '01a24731-0000-4000-8000-000000000002'
 const FLOW_HIGHLIGHT = '01a24731-0000-4000-8000-000000000009'
 const FLOW_MISSING = '01a24731-0000-4000-8000-000000000404'
+const FLOW_QUIET = '01a24731-0000-4000-8000-000000000005'
 const OPENED_AT = '2026-12-02T09:00:00.000Z'
 const LOGS_OPENED_AT = '2026-12-02T09:05:00.000Z'
 const IN_FLIGHT = { count: 3, by_action: { email: 2, delay: 1 }, position_unknown: 0 }
@@ -131,7 +133,17 @@ describe('messagingPeekLogic', () => {
                         200,
                         {
                             messages:
-                                workflowId === FLOW_HIGHLIGHT ? [{ ...MESSAGE, workflow_id: FLOW_HIGHLIGHT }] : [],
+                                workflowId === FLOW_HIGHLIGHT
+                                    ? [{ ...MESSAGE, workflow_id: FLOW_HIGHLIGHT }]
+                                    : workflowId === FLOW_QUIET
+                                      ? [
+                                            {
+                                                ...MESSAGE,
+                                                workflow_id: FLOW_QUIET,
+                                                counts: { ...MESSAGE.counts, email_sent: 0 },
+                                            },
+                                        ]
+                                      : [],
                         },
                     ]
                 },
@@ -289,7 +301,15 @@ describe('messagingPeekLogic', () => {
             '/messaging',
         ],
         [
-            'opens the editor when the highlight has no message in the range',
+            'opens the peek for a highlight with no sends in the range, which still lists the message',
+            FLOW_QUIET,
+            'workflow',
+            200,
+            FLOW_QUIET,
+            '/messaging',
+        ],
+        [
+            'opens the editor when the workflow behind the highlight is gone',
             FLOW_MISSING,
             'workflow',
             200,
@@ -297,7 +317,7 @@ describe('messagingPeekLogic', () => {
             `/workflows/${FLOW_MISSING}`,
         ],
         [
-            'opens the transactional list for a transactional highlight with no message in the range',
+            'opens the transactional list when the transactional workflow behind the highlight is gone',
             FLOW_MISSING,
             'transactional',
             200,
@@ -337,6 +357,31 @@ describe('messagingPeekLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         expect(logic.values.message?.workflow_id).toEqual(FLOW_1)
+    })
+
+    it('drops a highlight lookup when the sender changes the range before it returns', async () => {
+        const { held, release } = heldResponse()
+        useMocks({
+            get: {
+                '/api/projects/:team_id/hog_flows/messaging_overview/': async () => {
+                    await held
+                    return [200, { messages: [{ ...MESSAGE, workflow_id: FLOW_HIGHLIGHT }] }]
+                },
+            },
+        })
+        const overview = messagingOverviewLogic()
+        overview.mount()
+
+        logic.actions.openPeekForHighlight(
+            { workflow_id: FLOW_HIGHLIGHT, name: 'Hidden', kind: 'workflow', value: 3 },
+            '7d'
+        )
+        overview.actions.setDateRange('30d')
+        release()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect([logic.values.message, logic.values.openingHighlightId]).toEqual([null, null])
+        overview.unmount()
     })
 
     it('looks a highlight up once when the sender clicks Open again while it loads', async () => {

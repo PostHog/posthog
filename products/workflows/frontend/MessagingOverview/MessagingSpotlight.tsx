@@ -51,7 +51,7 @@ function watchOutCard(highlights: Highlights, needsAttention: number): Spotlight
             ...card,
             tone: 'warning',
             value: percentage(highlights.watch_out.value, 1),
-            caption: `${highlights.watch_out.name} has the most bounces or failures`,
+            caption: `${highlights.watch_out.name} has the highest hard bounce or failure rate`,
         }
     }
     if (needsAttention > 0) {
@@ -73,10 +73,10 @@ function spotlightCards(overview: MessagingOverviewApi): SpotlightCard[] {
         leadCard(highlights),
         {
             key: 'top-click-rate',
-            title: 'Best click rate',
+            title: 'Most clicks per send',
             tone: 'good',
             value: highlights.top_click_rate ? percentage(highlights.top_click_rate.value, 1) : '-',
-            caption: highlights.top_click_rate?.name ?? 'Needs 20 emails sent to one message',
+            caption: highlights.top_click_rate?.name ?? 'No clicks yet on a message with enough sends',
             highlight: highlights.top_click_rate,
         },
         watchOutCard(highlights, tab_counts.needs_attention),
@@ -87,8 +87,8 @@ function spotlightCards(overview: MessagingOverviewApi): SpotlightCard[] {
             value: delivered === null ? '-' : percentage(delivered, 1),
             caption:
                 pushOpened === null
-                    ? 'Of emails sent were delivered'
-                    : `Of emails were delivered, and ${percentage(pushOpened, 1)} of push was opened`,
+                    ? 'Deliveries per email sent in this period'
+                    : `Deliveries per email sent, and ${percentage(pushOpened, 1)} push opens per push sent`,
             highlight: null,
         },
     ]
@@ -97,7 +97,7 @@ function spotlightCards(overview: MessagingOverviewApi): SpotlightCard[] {
 export function MessagingSpotlight({ overview }: { overview: MessagingOverviewApi }): JSX.Element {
     const { openPeek, openPeekForHighlight } = useActions(messagingPeekLogic)
     const { openingHighlightId } = useValues(messagingPeekLogic)
-    const { params } = useValues(messagingOverviewLogic)
+    const { params, overviewLoading } = useValues(messagingOverviewLogic)
 
     return (
         <section className="grid gap-3 @min-[48rem]/main-content:grid-cols-4" data-attr="messaging-overview-spotlight">
@@ -110,6 +110,7 @@ export function MessagingSpotlight({ overview }: { overview: MessagingOverviewAp
                     <div
                         key={card.key}
                         className="flex min-w-0 flex-col gap-1 rounded-lg border bg-surface-primary p-3"
+                        data-attr={`messaging-overview-spotlight-card-${card.key}`}
                     >
                         <span className="flex items-center gap-1 text-xs text-secondary">
                             {card.tone === 'warning' ? (
@@ -132,7 +133,9 @@ export function MessagingSpotlight({ overview }: { overview: MessagingOverviewAp
                                 disabledReason={
                                     openingHighlightId && openingHighlightId !== highlight.workflow_id
                                         ? 'Another message is still opening.'
-                                        : undefined
+                                        : overviewLoading
+                                          ? 'The overview is still loading.'
+                                          : undefined
                                 }
                                 onClick={() =>
                                     message ? openPeek(message) : openPeekForHighlight(highlight, params.dateRange)
