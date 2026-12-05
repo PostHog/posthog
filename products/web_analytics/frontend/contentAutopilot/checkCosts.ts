@@ -19,6 +19,8 @@ export const CHECK_COSTS: Record<string, CheckCost> = {
     'gemini-app': { median: 0.004, p90: null },
     // The search costs half, and the overview the other half, which DataForSEO refunds when Google shows none.
     'google-ai-overview': { median: 0.002, p90: 0.004 },
+    // Measured: 19 Sonar answers in December 2026, DataForSEO's task price plus Perplexity's own charge.
+    'perplexity-api': { median: 0.006, p90: 0.0061 },
 }
 
 const RUNS_PER_MONTH: Record<CheckFrequencyEnumApi, number> = { daily: 30, every_3_days: 10, weekly: 52 / 12 }

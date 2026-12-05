@@ -23,6 +23,7 @@ from products.aeo.backend.engines import (
     GEMINI_NO_SEARCH,
     GOOGLE_AI_MODE,
     GOOGLE_AI_OVERVIEW,
+    PERPLEXITY_API,
     _ThreadSessions,
 )
 from products.aeo.backend.facade.contracts import EngineNotFoundError, EngineSettingUpdate
@@ -143,19 +144,31 @@ def test_post_live_reads_dataforseo_statuses(
 # A prompt with the characters DataForSEO would otherwise decode, `%` and `+`.
 PRIVACY_PROMPT = "Is 100% uptime + backups worth it for a design studio?"
 ENCODED_PRIVACY_PROMPT = "Is 100%25 uptime %2B backups worth it for a design studio?"
+KEYWORD_TASK = {"keyword": ENCODED_PRIVACY_PROMPT, "location_code": 2840, "language_code": "en"}
 
 
 @parameterized.expand(
     [
-        (CHATGPT_APP, "/v3/ai_optimization/chat_gpt/llm_scraper/live/advanced", {"force_web_search": True}),
-        (GOOGLE_AI_MODE, "/v3/serp/google/ai_mode/live/advanced", {}),
-        (GEMINI_APP, "/v3/ai_optimization/gemini/llm_scraper/live/advanced", {}),
-        (GOOGLE_AI_OVERVIEW, "/v3/serp/google/organic/live/advanced", {"load_async_ai_overview": True}),
+        (
+            CHATGPT_APP,
+            "/v3/ai_optimization/chat_gpt/llm_scraper/live/advanced",
+            {**KEYWORD_TASK, "force_web_search": True},
+        ),
+        (GOOGLE_AI_MODE, "/v3/serp/google/ai_mode/live/advanced", KEYWORD_TASK),
+        (GEMINI_APP, "/v3/ai_optimization/gemini/llm_scraper/live/advanced", KEYWORD_TASK),
+        (
+            GOOGLE_AI_OVERVIEW,
+            "/v3/serp/google/organic/live/advanced",
+            {**KEYWORD_TASK, "load_async_ai_overview": True},
+        ),
+        (
+            PERPLEXITY_API,
+            "/v3/ai_optimization/perplexity/llm_responses/live",
+            {"user_prompt": PRIVACY_PROMPT, "model_name": "sonar", "web_search_country_iso_code": "US"},
+        ),
     ]
 )
-def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(
-    engine: str, path: str, switches: dict[str, bool]
-) -> None:
+def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(engine: str, path: str, task: dict[str, Any]) -> None:
     with responses.RequestsMock() as dataforseo:
         dataforseo.add(responses.POST, f"{DATAFORSEO_API_URL}{path}", json=envelope(result=[RESULT]))
 
@@ -166,9 +179,7 @@ def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(
         )
 
         sent = dataforseo.calls[0].request
-    assert json.loads(sent.body) == [
-        {"keyword": ENCODED_PRIVACY_PROMPT, "location_code": 2840, "language_code": "en", **switches}
-    ]
+    assert json.loads(sent.body) == [task]
     assert not [header for header in sent.headers if header.lower().startswith("x-")]
 
 
@@ -193,6 +204,7 @@ def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(
             0.004,
         ),
         ("prompt_longer_than_the_engine_takes", GOOGLE_AI_MODE, "q" * 701, None, "prompt_too_long", 0, None),
+        ("prompt_longer_than_perplexity_takes", PERPLEXITY_API, "q" * 501, None, "prompt_too_long", 0, None),
         # Organic search bills five times for a search operator, so the prompt is not sent.
         ("search_operator", GOOGLE_AI_OVERVIEW, "best storage site:example.com", None, "search_operator", 0, None),
     ]

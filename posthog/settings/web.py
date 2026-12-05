@@ -1602,6 +1602,9 @@ AEO_GEMINI_MODEL = get_from_env("AEO_GEMINI_MODEL", "gemini-4-neon")
 # One fixed market for every project, so nothing about a project reaches DataForSEO. 2840 is the United States.
 AEO_DATAFORSEO_LOCATION_CODE = get_from_env("AEO_DATAFORSEO_LOCATION_CODE", 2840, type_cast=int)
 AEO_DATAFORSEO_LANGUAGE_CODE = get_from_env("AEO_DATAFORSEO_LANGUAGE_CODE", "en")
+AEO_DATAFORSEO_COUNTRY_ISO_CODE = get_from_env("AEO_DATAFORSEO_COUNTRY_ISO_CODE", "US")
+# Perplexity's cheapest search model. DataForSEO does not pass Perplexity's search context size, so it runs at the default.
+AEO_PERPLEXITY_MODEL = get_from_env("AEO_PERPLEXITY_MODEL", "sonar")
 # A full daily run covers the whole prompt set, so the cap only guards against a runaway import.
 AEO_MAX_PROMPTS_PER_RUN = get_from_env("AEO_MAX_PROMPTS_PER_RUN", 2000, type_cast=int)
 AEO_RUN_CONCURRENCY = get_from_env("AEO_RUN_CONCURRENCY", 16, type_cast=int)

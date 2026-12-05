@@ -24,6 +24,7 @@ export const ENGINE_LABELS: Record<string, string> = {
     'google-ai-mode': 'Google AI Mode',
     'gemini-app': 'Gemini app',
     'google-ai-overview': 'Google AI Overviews',
+    'perplexity-api': 'Perplexity API',
 }
 
 export const engineLabel = (engine: string): string => ENGINE_LABELS[engine] ?? engine
@@ -41,12 +42,23 @@ const NO_SEARCH_ENGINES = new Set(['claude-no-search', 'openai-no-search', 'gemi
 export const isNoSearchEngine = (engine: string): boolean => NO_SEARCH_ENGINES.has(engine)
 
 /** Engines whose answers PostHog gets from DataForSEO, which runs the prompt on the assistant's own app or page. */
-const DATAFORSEO_ENGINES = new Set(['chatgpt-app', 'google-ai-mode', 'gemini-app', 'google-ai-overview'])
+const DATAFORSEO_ENGINES = new Set([
+    'chatgpt-app',
+    'google-ai-mode',
+    'gemini-app',
+    'google-ai-overview',
+    'perplexity-api',
+])
 
 export const isDataForSeoEngine = (engine: string): boolean => DATAFORSEO_ENGINES.has(engine)
 
 export const DATAFORSEO_ANSWERS_NOTE = 'Answers for this engine come from a third-party data provider (DataForSEO).'
 export const PROMPT_PERSONAL_DATA_NOTE = "Prompts shouldn't contain personal data."
+
+/** What an engine answers from, where its label alone could be read as a different surface. */
+export const ENGINE_NOTES: Record<string, string> = {
+    'perplexity-api': "Answers from Perplexity's API (the Sonar model), not the perplexity.ai page.",
+}
 
 // Matched on the id's prefix, so a new engine from the same assistant (a no-search variant, say) gets
 // its mark and color without an entry here.
