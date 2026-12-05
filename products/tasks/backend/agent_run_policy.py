@@ -16,6 +16,7 @@ _AGENT_POLICY_BY_ORIGIN: dict[str, AgentPolicy] = {
     "task_analysis": AgentPolicy(report_activity_tool=True),
     "user_created": AgentPolicy(pr_thread_link=True),
     "posthog_ai": AgentPolicy(pr_thread_link=True, web_client_by_default=True, expects_system_prompt=True),
+    "context_layer": AgentPolicy(tool_only=True),
 }
 _UNKNOWN_ORIGIN_POLICY = AgentPolicy(ends_run=EndsRun.ON_REQUEST)
 

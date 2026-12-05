@@ -45,6 +45,24 @@ class ContextLayerConfig(models.Model):
         db_table = "context_layer_config"
 
 
+class DreamDraftPage(models.Model):
+    """One page a dream run staged, landed with the rest of its draft when the run publishes."""
+
+    id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
+    organization = models.ForeignKey(
+        "posthog.Organization", on_delete=models.CASCADE, related_name="+", db_constraint=False
+    )
+    task_id = models.UUIDField()
+    path = models.CharField(max_length=512)
+    # Null stages a deletion.
+    content = models.TextField(null=True)
+    base_head = models.CharField(max_length=64)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["task_id", "path"], name="dream_draft_page_task_path")]
+
+
 class WikiPageProposal(TeamScopedRootMixin):
     id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+", db_constraint=False)

@@ -12,6 +12,8 @@ import posixpath
 from datetime import UTC, datetime
 from pathlib import Path
 
+from django.core.cache import cache
+
 from posthog.dataclasses import frozen
 from posthog.models.scoping import team_scope
 from posthog.models.team.team import Team
@@ -25,6 +27,7 @@ from products.tasks.backend.facade import api as tasks_facade
 # storage for heads nothing reads anymore.
 CACHE_TTL_SECONDS = 24 * 60 * 60
 PAGE_MAX_BYTES = 1_000_000
+ROOT_INDEX_PATH = "index.md"
 
 
 class PageNotFoundError(store.ContextLayerStoreError):
@@ -124,7 +127,32 @@ def get_tree(organization_id: uuid.UUID | str) -> WikiTree:
 
 
 def get_page(organization_id: uuid.UUID | str, path: str) -> WikiPage:
-    path = normalize_page_path(path)
+    return _get_page_at_head(organization_id, normalize_page_path(path))
+
+
+def get_root_index(organization_id: uuid.UUID | str) -> WikiPage:
+    """The generated root index, which `normalize_page_path` keeps out of writes."""
+    return _get_page_at_head(organization_id, ROOT_INDEX_PATH)
+
+
+def get_page_contents(organization_id: uuid.UUID | str) -> tuple[str, dict[str, str]]:
+    """Every page's content at the current head, from one cache round trip or one checkout."""
+    tree = get_tree(organization_id)
+    keys = {_page_cache_key(organization_id, tree.head_sha, path): path for path in tree.paths}
+    try:
+        cached = cache.get_many(list(keys))
+    except Exception:
+        cached = {}
+    contents = {
+        keys[key]: value["content"] for key, value in cached.items() if isinstance(value, dict) and "content" in value
+    }
+    if len(contents) == len(keys):
+        return tree.head_sha, contents
+    warmed = _warm_cache(organization_id)
+    return warmed.head_sha, {path: page.content for path, page in warmed.pages.items()}
+
+
+def _get_page_at_head(organization_id: uuid.UUID | str, path: str) -> WikiPage:
     head_sha = store.get_config(organization_id).head_sha
     cached = get_safe_cache(_page_cache_key(organization_id, head_sha, path))
     page = (

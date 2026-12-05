@@ -1,4 +1,7 @@
+from posthog.temporal.oauth import CONTEXT_LAYER_INTERNAL_SCOPE, MCP_READ_SCOPES
+
 from products.tasks.backend.facade.profiles import (
+    AgentPolicy,
     DrivePolicy,
     GithubAccess,
     GithubResolution,
@@ -10,6 +13,11 @@ from products.tasks.backend.facade.profiles import (
     TaskProfile,
     register_task_profiles,
 )
+
+# A token holding internal_run:write is minted without task:write and inbox:write, so a dream
+# cannot start or steer other tasks. The agent server's run-bound log and status writes need
+# only task:read and internal_run:write, and the dream's wiki tools need the context layer scope.
+DREAM_MCP_SCOPES = [*MCP_READ_SCOPES, "internal_run:write", CONTEXT_LAYER_INTERNAL_SCOPE]
 
 DREAM = TaskProfile(
     key="context_layer.dream",
@@ -31,7 +39,7 @@ DREAM = TaskProfile(
     inherit_user_defaults=False,
     personal_mcp=False,
     mcp_agent=None,
-    mcp_scopes="full",
+    mcp_scopes=DREAM_MCP_SCOPES,
     # The dream reads activity anyone can write into, so it gets no third-party tools.
     mcp_store_servers=False,
     mcp_exclude_tools=(),
@@ -53,6 +61,7 @@ DREAM = TaskProfile(
     max_cost_usd=None,
     task_budget_usd=None,
     finish_in_flight=True,
+    agent_policy=AgentPolicy(tool_only=True),
 )
 
 PROFILES = (DREAM,)

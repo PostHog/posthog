@@ -13,6 +13,9 @@ const REVIEWED_READ_ONLY_WRITE_SCOPE_TOOLS: Record<string, string> = {
     'scout-trial-list': 'GET; the write scope gates private trials',
     'scout-trial-report': 'GET; the write scope gates private trials',
     'scout-trial-setup': 'GET; the write scope gates private trials',
+    'task-context-wiki-dream-check': 'Reads only; the write scopes bind it to the running dream',
+    'task-context-wiki-dream-page-retrieve': 'Reads only; the write scopes bind it to the running dream',
+    'task-context-wiki-dream-pages-list': 'Reads only; the write scopes bind it to the running dream',
     'vision-requests-get': 'GET; the write scope gates scanner output',
     'view-rename-plan': 'Previews a rename and saves nothing; scoped like the rename it previews',
 }

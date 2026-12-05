@@ -182,6 +182,35 @@ class WikiPageProposalWriteSerializer(WikiPageWriteSerializer):
     )
 
 
+class DreamTreeQuerySerializer(serializers.Serializer):
+    search = serializers.CharField(
+        required=False,
+        max_length=200,
+        help_text="Only list pages whose path or content contains this text, ignoring case.",
+    )
+
+
+class DreamPageWriteSerializer(WikiPageWriteSerializer):
+    base_head = serializers.CharField(
+        max_length=64,
+        help_text="The head_sha returned when reading the page, or from the page list for a new page.",
+    )
+
+
+class DreamPageDeleteSerializer(serializers.Serializer):
+    path = serializers.CharField(max_length=512, help_text="Repo-relative Markdown path of the page to delete.")
+    base_head = serializers.CharField(
+        max_length=64, help_text="The head_sha returned when reading the page you are deleting."
+    )
+
+
+class DreamPublishSerializer(serializers.Serializer):
+    summary = serializers.CharField(
+        max_length=10_000,
+        help_text="The run summary: what changed and why, each deletion with its reason, and any wiki-miss lines.",
+    )
+
+
 class WikiPageProposalSerializer(serializers.Serializer):
     id = serializers.UUIDField(
         help_text="Immutable suggested edit ID. Only its author can apply it through the user API."

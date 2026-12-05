@@ -64,13 +64,13 @@ Tasks can directly update their own channel page with `task-context-wiki-page-up
 Instruction files (`AGENTS.md` and `CLAUDE.md`), generated indexes, scripts, and other channels' pages remain protected.
 Loops can edit only their configured channel page, and read-only task tokens cannot write wiki content.
 Do not grant broader token scopes to work around a denied write.
-Ordinary tasks cannot publish commit bundles or use `scripts/publish` to bypass review.
-Server-owned nightly maintenance can publish a dated, content-only dream branch. The server verifies an active internal maintenance task in the organization, not just a branch name or token scope.
-Scheduled dreams run `scripts/publish --dream <summary-file>` from the mounted wiki after consolidation and lint.
-The helper uses the current UTC date for the branch, reuses that branch on retries, creates a local commit, and uploads a git bundle through the context layer API.
-The server records the authenticated maintenance run ID in the merge commit. Dream publication status matches this ID, not the commit time, so overlapping runs cannot hide a failed publication.
-GitHub signed-commit tools do not apply to this local bundle repository.
-The helper reports `publish: landed` only after a successful upload, reports `publish: no changes` for an unchanged wiki, and returns a nonzero exit for failures.
+Task runs cannot publish commit bundles or use `scripts/publish` to bypass review.
+Server-owned nightly dreams run tool-only, with no shell and no local file writes.
+A dream stages page edits in a server-side draft through the `task-context-wiki-dream-*` tools, and its own reads see the draft.
+The dream tools serve only the organization's running dream: the server checks the token's task against the active dream run, not just its scopes.
+`task-context-wiki-dream-publish` lints the draft and lands it as one `dream: <date>` merge commit carrying the run summary and the run ID.
+Dream publication status matches this ID, not the commit time, so overlapping runs cannot hide a failed publication.
+Nothing lands when the draft breaks the wiki structure or a staged page changed after the dream read it; the draft stays for a retry.
 Direct human page editing remains available.
 This review gate applies to server-minted task and loop tokens. Human/API credentials keep their existing permissions.
 

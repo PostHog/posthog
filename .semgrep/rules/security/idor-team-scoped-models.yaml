@@ -1545,6 +1545,7 @@ rules:
                               |CrossProjectDashboard
                               |CrossProjectDashboardTile
                               |DesktopBetaTermsAcceptance
+                              |DreamDraftPage
                               |IdJagIdentity
                               |IdentityProviderConfig
                               |LegalDocument
@@ -1635,6 +1636,7 @@ rules:
                         |CrossProjectDashboard
                         |CrossProjectDashboardTile
                         |DesktopBetaTermsAcceptance
+                        |DreamDraftPage
                         |IdJagIdentity
                         |IdentityProviderConfig
                         |LegalDocument
