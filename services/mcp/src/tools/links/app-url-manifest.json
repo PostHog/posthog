@@ -1309,6 +1309,11 @@
         "params": ["tab"],
         "scope": "project"
     },
+    "messaging": {
+        "template": "/messaging",
+        "params": [],
+        "scope": "project"
+    },
     "metrics": {
         "template": "/metrics",
         "params": [],
