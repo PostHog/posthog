@@ -17,7 +17,7 @@ from posthog.models.team import Team
 
 from products.aeo.backend.dataforseo import ENDPOINTS, LiveResult, build_engine, post_live
 from products.aeo.backend.engine_settings import list_engine_settings, update_engine_setting
-from products.aeo.backend.engines import CHATGPT_APP, _ThreadSessions
+from products.aeo.backend.engines import CHATGPT_APP, GOOGLE_AI_MODE, _ThreadSessions
 from products.aeo.backend.facade.contracts import EngineNotFoundError, EngineSettingUpdate
 from products.aeo.backend.models import AEOCitationCheck
 from products.aeo.backend.runner import run_citation_checks
@@ -141,6 +141,7 @@ ENCODED_PRIVACY_PROMPT = "Is 100%25 uptime %2B backups worth it for a design stu
 @parameterized.expand(
     [
         (CHATGPT_APP, "/v3/ai_optimization/chat_gpt/llm_scraper/live/advanced", {"force_web_search": True}),
+        (GOOGLE_AI_MODE, "/v3/serp/google/ai_mode/live/advanced", {}),
     ]
 )
 def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(
@@ -249,5 +250,5 @@ def test_outside_the_flag_a_dataforseo_engine_is_not_listed_and_cannot_be_turned
     with _in_flag(True):
         inside = {setting.engine: setting.enabled for setting in list_engine_settings(team.id)}
 
-    assert CHATGPT_APP not in listed
-    assert inside[CHATGPT_APP] is False
+    assert not listed & set(ENDPOINTS)
+    assert {engine: inside[engine] for engine in ENDPOINTS} == dict.fromkeys(ENDPOINTS, False)

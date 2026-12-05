@@ -35,6 +35,7 @@ from posthog.egress.limiter.policies import Priority
 
 from products.aeo.backend.engines import (
     CHATGPT_APP,
+    GOOGLE_AI_MODE,
     CitationCheck,
     ParsedAnswer,
     _dedupe_urls,
@@ -264,6 +265,39 @@ def parse_llm_scraper(result: dict[str, Any]) -> ParsedAnswer:
     )
 
 
+# Google marks the passage it highlights, sometimes inside a code span: "` [Highlight start] Braze [Highlight end] `".
+_HIGHLIGHT_END_BEFORE_PUNCTUATION = re.compile(r"[ \t]*\[Highlight end\][ \t]*`?[ \t]*(?=[,.;:!?)])")
+_HIGHLIGHT_MARKER = re.compile(r"`?[ \t]*\[Highlight (?:start|end)\][ \t]*`?")
+_INNER_SPACES = re.compile(r"(?<=\S)[ \t]{2,}(?=\S)")
+# Google hides some sources behind an opaque redirect, whose target only a fetch would reveal. Counting it would cite
+# google.com in place of the page.
+_GOOGLE_REDIRECT = re.compile(r"^https?://(?:www\.)?google\.[a-z.]+/(?:goto|url)\b")
+
+
+def _without_highlights(text: str) -> str:
+    text = _HIGHLIGHT_END_BEFORE_PUNCTUATION.sub("", text)
+    return _INNER_SPACES.sub(" ", _HIGHLIGHT_MARKER.sub(" ", text))
+
+
+def parse_ai_overview(result: dict[str, Any]) -> ParsedAnswer:
+    """A Google SERP result's `ai_overview` items. Each element lists the pages it drew on in `references`, in
+    reading order, and the item's own `references` add the ones that back the overview as a whole."""
+    texts: list[str] = []
+    cited: list[str] = []
+    for item in result.get("items") or []:
+        if not isinstance(item, dict) or item.get("type") != "ai_overview":
+            continue
+        texts.append(_without_highlights(answer_markdown(item.get("markdown"))))
+        for element in item.get("items") or []:
+            if isinstance(element, dict):
+                cited.extend(source_urls(element.get("references")))
+        cited.extend(source_urls(item.get("references")))
+    return ParsedAnswer(
+        answer_text="\n\n".join(text for text in texts if text),
+        cited_urls=_dedupe_urls([url for url in cited if not _GOOGLE_REDIRECT.match(url)]),
+    )
+
+
 ENDPOINTS: dict[str, DataForSEOEndpoint] = {
     endpoint.engine: endpoint
     for endpoint in (
@@ -275,6 +309,14 @@ ENDPOINTS: dict[str, DataForSEOEndpoint] = {
             switches={"force_web_search": True},
             max_keyword_chars=2000,
             parse=parse_llm_scraper,
+        ),
+        DataForSEOEndpoint(
+            engine=GOOGLE_AI_MODE,
+            model="google-ai-mode",
+            path="/v3/serp/google/ai_mode/live/advanced",
+            switches={},
+            max_keyword_chars=700,
+            parse=parse_ai_overview,
         ),
     )
 }

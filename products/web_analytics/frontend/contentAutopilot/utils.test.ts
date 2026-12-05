@@ -12,6 +12,7 @@ describe('utils', () => {
             ['openai-web-search', 'OpenAI', AI_LAB_SHADES.OpenAI[MAIN_LAB_SHADE]],
             ['openai-no-search', 'OpenAI', AI_LAB_SHADES.OpenAI[MAIN_LAB_SHADE - 1]],
             ['chatgpt-app', 'OpenAI', AI_LAB_SHADES.OpenAI[MAIN_LAB_SHADE]],
+            ['google-ai-mode', 'Google', AI_LAB_SHADES.Google[MAIN_LAB_SHADE]],
             ['gemini-google-search', 'Gemini', AI_LAB_SHADES.Google[MAIN_LAB_SHADE]],
             ['perplexity-web-search', 'Perplexity', undefined],
             ['exa-answer', 'Unbranded model', undefined],
