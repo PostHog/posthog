@@ -1459,6 +1459,7 @@ def sync_feature_flag_last_called(self: PushGatewayTask) -> None:
     - FEATURE_FLAG_LAST_CALLED_AT_SYNC_LOOKBACK_DAYS: Fallback lookback period (default: 1)
     - FEATURE_FLAG_LAST_CALLED_AT_SYNC_CHUNK_MINUTES: Time window per ClickHouse query chunk (default: 5)
     - FEATURE_FLAG_LAST_CALLED_AT_SYNC_MAX_LOOKBACK_HOURS: Cap on how far back a stale/missing checkpoint can reach (default: 6)
+    - FEATURE_FLAG_LAST_CALLED_AT_SYNC_FLAG_EVALUATIONS_MAX_CALL_AGE_DAYS: Oldest call the flag_evaluations source reads, in days before the chunk end (default: 30)
     """
     from datetime import datetime, timedelta
 
@@ -1624,10 +1625,12 @@ def sync_feature_flag_last_called(self: PushGatewayTask) -> None:
               AND inserted_at <= %(current_sync_timestamp)s
             WHERE flag_key != ''
               AND timestamp <= %(current_sync_timestamp)s
+              AND timestamp > %(min_call_timestamp)s
             GROUP BY team_id, flag_key
             ORDER BY last_called_at DESC
             LIMIT %(limit)s
         """
+        max_call_age = timedelta(days=settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_FLAG_EVALUATIONS_MAX_CALL_AGE_DAYS)
         chunk_query = flag_evaluations_query if source == "flag_evaluations" else events_query
 
         limit_hit = False
@@ -1647,6 +1650,7 @@ def sync_feature_flag_last_called(self: PushGatewayTask) -> None:
                     {
                         "last_sync_timestamp": chunk_start_ts,
                         "current_sync_timestamp": chunk_end_ts,
+                        "min_call_timestamp": chunk_end_ts - max_call_age,
                         "limit": settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_CLICKHOUSE_LIMIT,
                     },
                     settings={
