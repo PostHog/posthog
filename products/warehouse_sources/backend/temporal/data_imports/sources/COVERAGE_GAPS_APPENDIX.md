@@ -5031,13 +5031,13 @@ Diffed against: <https://developers.drata.com/page-data/openapi/reference/v2/tag
 - [x] `GET /workspaces/{workspaceId}/monitoring-tests/{testId}/failures` — test failure history — the headline continuous-monitoring metric; monitoring_tests today gives only current state (high)
 - [x] `GET /workspaces/{workspaceId}/tasks` — remediation tasks with owners and due dates; the core operational work queue (high)
 - [x] `GET /users/{userId}/assigned-policies` — policy acceptance per user — the compliance metric auditors ask for; policies sync but attestation does not (high)
-- [ ] `GET /roles and GET /roles/{roleId}/users` — role lookup plus role↔user membership for the already-synced users table (medium)
+- [x] `GET /roles and GET /roles/{roleId}/users` — role lookup plus role↔user membership for the already-synced users table (medium) — added as `roles` and `role_users`, fanning out over `roles`.
 - [x] `GET /workspaces/{workspaceId}/audits` — audit engagements that scope frameworks and evidence (medium) — added as `audits`.
 - [x] `GET /workspaces/{workspaceId}/audits/{auditId}/requests` — auditor evidence requests and their fulfillment state (medium) — added as `audit_requests`, fanning out over `audits`.
 - [x] `GET /workspaces/{workspaceId}/controls/{controlId}/owners` — control↔personnel ownership junction (medium) — added as `control_owners`. The rows carry user records, so they join to `users` rather than `personnel`.
-- [ ] `GET /vendor-security-reviews` — vendor security review records and outcomes across all synced vendors (medium)
-- [ ] `GET /vendor-types` — lookup resolving the type ID on every synced vendor (medium)
-- [ ] `GET /policies/{policyId}/policy-versions` — policy version history for change tracking (low)
+- [x] `GET /vendor-security-reviews` — vendor security review records and outcomes across all synced vendors (medium) — added as `vendor_security_reviews`, incremental on `updatedAt` or `createdAt` through the date filters `updatedAtFrom` and `createdAtFrom`.
+- [x] `GET /vendor-types` — lookup resolving the type ID on every synced vendor (medium) — added as `vendor_types`.
+- [x] `GET /policies/{policyId}/policy-versions` — policy version history for change tracking (low) — added as `policy_versions`, fanning out over `policies`.
 
 Note: Drata publishes no standalone spec file; the full OpenAPI document is embedded as `redocStoreStr` inside the docs portal page-data JSON (122 paths), which is what I parsed. The source already fans out by workspace ID and risk-register ID, so the workspace-scoped gaps above fit the existing pattern. Also unsynced but lower value: /groups, /custom-field-definitions, /control-library, /risk-library, control and risk notes, device apps.
 
