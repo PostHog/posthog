@@ -549,7 +549,13 @@ export const providerImportLogic = kea<providerImportLogicType>([
                     try {
                         const check = await messagingProviderImportsDomainSetupCheckCreate(
                             String(values.currentTeamIdStrict),
-                            { provider, api_key: apiKey }
+                            {
+                                provider,
+                                api_key: apiKey,
+                                ...(Object.keys(values.importSettings).length
+                                    ? { settings: values.importSettings }
+                                    : {}),
+                            }
                         )
                         breakpoint()
                         return check
@@ -866,6 +872,12 @@ export const providerImportLogic = kea<providerImportLogicType>([
     listeners(({ actions, values, cache }) => ({
         setImportFormValue: ({ name }) => {
             if (name === 'api_key' || (Array.isArray(name) && name[0] === 'api_key')) {
+                actions.clearDomainSetupCheck()
+                actions.loadDomainSetupCheck()
+            }
+        },
+        setImportSetting: () => {
+            if (values.isDomainSetupSelected) {
                 actions.clearDomainSetupCheck()
                 actions.loadDomainSetupCheck()
             }
