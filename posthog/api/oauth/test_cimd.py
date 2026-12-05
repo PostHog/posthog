@@ -344,12 +344,21 @@ class TestFetchCimdMetadata(SimpleTestCase):
             with self.assertRaisesRegex(CIMDValidationError, "Content-Type: application/json"):
                 fetch_cimd_metadata(VALID_CIMD_URL)
 
+    @parameterized.expand(
+        [
+            ("honest_length", "6000"),
+            ("superscript_digit_length", "\u00b2"),
+            ("length_past_the_int_digit_limit", "9" * 5000),
+            ("non_numeric_length", "lots"),
+        ]
+    )
     @patch("posthog.api.oauth.cimd.requests.Session.get")
-    def test_too_large(self, mock_get, _url_mock):
+    def test_too_large(self, _name, content_length, mock_get, _url_mock):
         resp = _mock_response(_make_metadata())
         resp.iter_content = MagicMock(return_value=iter([b"x" * 6000]))
-        resp.headers = {"Content-Length": "6000"}
+        resp.headers = {"Content-Length": content_length}
         mock_get.return_value = resp
+
         with self.assertRaises(CIMDValidationError) as ctx:
             fetch_cimd_metadata(VALID_CIMD_URL)
         self.assertIn("limit", str(ctx.exception))
