@@ -1,3 +1,4 @@
+import datetime
 from collections.abc import Callable, Mapping
 from dataclasses import fields
 
@@ -166,7 +167,8 @@ class CountBatchPlanner:
             if value != ast.Call(name="toDateTime", args=value.args) or not 1 <= len(value.args) <= 2:
                 return False
             return all(isinstance(arg, ast.Constant) and isinstance(arg.value, str) for arg in value.args)
-        return isinstance(value, ast.Constant) and isinstance(value.value, str)
+        # Date ranges and pinned now() values arrive as date constants, which print identically in the combined query.
+        return isinstance(value, ast.Constant) and isinstance(value.value, str | datetime.date)
 
     @staticmethod
     def _count_argument(expr: ast.Expr) -> bool:
