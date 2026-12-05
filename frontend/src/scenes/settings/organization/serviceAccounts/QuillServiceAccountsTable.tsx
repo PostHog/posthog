@@ -38,14 +38,7 @@ export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX
                 header: 'Name',
                 cell: ({ row }) => (
                     <div className="flex items-center gap-2">
-                        <ProfilePicture
-                            user={{
-                                first_name: row.original.user.first_name,
-                                email: row.original.user.email,
-                                type: row.original.user.type,
-                            }}
-                            size="md"
-                        />
+                        <ProfilePicture user={row.original.user} size="md" />
                         <Link to={urls.serviceAccount(row.original.id)} data-attr="service-account-open">
                             <span className="block truncate max-w-60 font-semibold">{row.original.name}</span>
                         </Link>

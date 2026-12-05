@@ -65,14 +65,7 @@ export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Elem
                             key: 'name',
                             render: (_, account) => (
                                 <div className="flex items-center gap-2">
-                                    <ProfilePicture
-                                        user={{
-                                            first_name: account.user.first_name,
-                                            email: account.user.email,
-                                            type: account.user.type,
-                                        }}
-                                        size="md"
-                                    />
+                                    <ProfilePicture user={account.user} size="md" />
                                     <Link to={urls.serviceAccount(account.id)} data-attr="service-account-open">
                                         <span className="block truncate max-w-60 font-semibold">{account.name}</span>
                                     </Link>
