@@ -41,12 +41,13 @@ DEFAULT_PAGE_SIZE: Final = 25
 MAX_PAGE_SIZE: Final = 100
 FAILURE_RATE_WARNING: Final = 0.05
 
-MESSAGING_KINDS: Final = (
-    WorkflowKind.MESSAGING,
-    WorkflowKind.BROADCAST,
-    WorkflowKind.TRANSACTIONAL_EMAIL,
-    WorkflowKind.TRANSACTIONAL_PUSH,
-)
+MESSAGE_KIND_BY_WORKFLOW_KIND: Final[Mapping[WorkflowKind, MessagingOverviewKind]] = {
+    WorkflowKind.MESSAGING: MessagingOverviewKind.WORKFLOW,
+    WorkflowKind.BROADCAST: MessagingOverviewKind.BROADCAST,
+    WorkflowKind.TRANSACTIONAL_EMAIL: MessagingOverviewKind.TRANSACTIONAL,
+    WorkflowKind.TRANSACTIONAL_PUSH: MessagingOverviewKind.TRANSACTIONAL,
+}
+MESSAGING_KINDS: Final = tuple(MESSAGE_KIND_BY_WORKFLOW_KIND)
 REPORTED_CHANNELS: Final = (MessageChannel.EMAIL, MessageChannel.PUSH)
 
 METRIC_BY_FIELD: Final[Mapping[str, str]] = {
@@ -68,19 +69,22 @@ SPARKLINE_FIELDS: Final = ("email_sent", "push_sent", "email_bounced", "email_op
 
 Interval = Literal["hour", "day"]
 
+_METRICS_FILTER: Final = """
+    FROM app_metrics2
+    WHERE team_id = %(team_id)s
+    AND app_source = %(app_source)s
+    AND app_source_id IN %(source_ids)s
+    AND toStartOfHour(timestamp) >= toDateTime64(%(read_from)s, 6)
+    AND toStartOfHour(timestamp) < toDateTime64(%(end)s, 6)
+    AND metric_name IN %(metric_names)s
+"""
+
 
 PRESET_DAYS: Final[Mapping[MessagingOverviewPreset, int]] = {
     MessagingOverviewPreset.LAST_24_HOURS: 1,
     MessagingOverviewPreset.LAST_7_DAYS: 7,
     MessagingOverviewPreset.LAST_30_DAYS: 30,
     MessagingOverviewPreset.LAST_90_DAYS: 90,
-}
-
-MESSAGE_KIND_BY_WORKFLOW_KIND: Final[Mapping[WorkflowKind, MessagingOverviewKind]] = {
-    WorkflowKind.MESSAGING: MessagingOverviewKind.WORKFLOW,
-    WorkflowKind.BROADCAST: MessagingOverviewKind.BROADCAST,
-    WorkflowKind.TRANSACTIONAL_EMAIL: MessagingOverviewKind.TRANSACTIONAL,
-    WorkflowKind.TRANSACTIONAL_PUSH: MessagingOverviewKind.TRANSACTIONAL,
 }
 
 
@@ -290,10 +294,10 @@ def build_messaging_overview(
         _message_row(flow, current.get(flow.workflow_id, MetricCounts()), previous.get(flow.workflow_id), query.window)
         for flow in selected
     ]
-    tab_counts = {tab.value: sum(1 for row in rows if _in_tab(row, tab)) for tab in MessagingOverviewTab}
+    tab_counts = {tab.value: sum(1 for row in rows if _TAB_MEMBERSHIP[tab](row)) for tab in MessagingOverviewTab}
     search = query.search.strip().lower()
     listed = sorted(
-        (row for row in rows if _in_tab(row, query.tab) and (not search or search in row.name.lower())),
+        (row for row in rows if _TAB_MEMBERSHIP[query.tab](row) and (not search or search in row.name.lower())),
         key=lambda row: (-row.counts.sent, row.name.lower(), row.workflow_id),
     )
     page = listed[query.offset : query.offset + query.limit]
@@ -318,11 +322,7 @@ def build_messaging_overview(
         tab_counts=tab_counts,
         count=len(listed),
         messages=tuple(
-            replace(
-                _with_sparklines(row, sparklines.get(row.workflow_id)),
-                code_email_id=code_email_ids.get(row.workflow_id),
-            )
-            for row in page
+            _page_row(row, sparklines[row.workflow_id], code_email_ids.get(row.workflow_id)) for row in page
         ),
         filter_options=filter_options,
     )
@@ -441,19 +441,13 @@ class _MetricsReader:
             return _FlowTotals(current={}, previous={})
         flow_by_source = _flow_by_source(sources)
         rows = self._execute(
-            """
+            f"""
             SELECT
                 app_source_id,
                 metric_name,
                 sumIf(count, toStartOfHour(timestamp) >= toDateTime64(%(start)s, 6)) AS current,
                 sumIf(count, toStartOfHour(timestamp) < toDateTime64(%(start)s, 6)) AS previous
-            FROM app_metrics2
-            WHERE team_id = %(team_id)s
-            AND app_source = %(app_source)s
-            AND app_source_id IN %(source_ids)s
-            AND toStartOfHour(timestamp) >= toDateTime64(%(read_from)s, 6)
-            AND toStartOfHour(timestamp) < toDateTime64(%(end)s, 6)
-            AND metric_name IN %(metric_names)s
+            {_METRICS_FILTER}
             GROUP BY app_source_id, metric_name
             """,
             source_ids=list(flow_by_source),
@@ -477,13 +471,7 @@ class _MetricsReader:
             for bucket, metric_name, count in self._execute(
                 f"""
                 SELECT {self._bucket_expr()} AS bucket, metric_name, sum(count)
-                FROM app_metrics2
-                WHERE team_id = %(team_id)s
-                AND app_source = %(app_source)s
-                AND app_source_id IN %(source_ids)s
-                AND toStartOfHour(timestamp) >= toDateTime64(%(start)s, 6)
-                AND toStartOfHour(timestamp) < toDateTime64(%(end)s, 6)
-                AND metric_name IN %(metric_names)s
+                {_METRICS_FILTER}
                 GROUP BY bucket, metric_name
                 """,
                 source_ids=list(_flow_by_source(sources)),
@@ -508,13 +496,7 @@ class _MetricsReader:
         for source_id, bucket, metric_name, count in self._execute(
             f"""
             SELECT app_source_id, {self._bucket_expr()} AS bucket, metric_name, sum(count)
-            FROM app_metrics2
-            WHERE team_id = %(team_id)s
-            AND app_source = %(app_source)s
-            AND app_source_id IN %(source_ids)s
-            AND toStartOfHour(timestamp) >= toDateTime64(%(start)s, 6)
-            AND toStartOfHour(timestamp) < toDateTime64(%(end)s, 6)
-            AND metric_name IN %(metric_names)s
+            {_METRICS_FILTER}
             GROUP BY app_source_id, bucket, metric_name
             """,
             source_ids=list(flow_by_source),
@@ -539,6 +521,7 @@ class _MetricsReader:
                 "team_id": self.team_id,
                 "app_source": APP_SOURCE,
                 "start": _ch_time(self.window.start),
+                "read_from": _ch_time(self.window.start),
                 "end": _ch_time(self.window.end),
                 **params,
             },
@@ -605,28 +588,38 @@ _TAB_MEMBERSHIP: Final[Mapping[MessagingOverviewTab, Callable[[MessageRow], bool
 }
 
 
-def _in_tab(row: MessageRow, tab: MessagingOverviewTab) -> bool:
-    return _TAB_MEMBERSHIP[tab](row)
-
-
 def _email_health(
     *, team_id: int, totals: MetricCounts, paused_workflows: bool, can_read_project_wide: bool
 ) -> EmailHealth:
-    sent = totals.email_sent
+    sent, attempted = totals.email_sent, totals.email_sent + totals.email_failed
+    max_bounce_rate = settings.WORKFLOWS_EMAIL_TIER_MAX_BOUNCE_RATE
+    max_complaint_rate = settings.WORKFLOWS_EMAIL_TIER_MAX_COMPLAINT_RATE
     hard_bounce_rate = _rate(totals.email_bounced_hard, sent)
     complaint_rate = _rate(totals.email_complained, sent)
-    failure_rate = _rate(totals.email_failed, sent + totals.email_failed)
+    failure_rate = _rate(totals.email_failed, attempted)
     sending_paused = team_email_sending_paused(team_id) if can_read_project_wide else None
     allowance = team_email_sending_allowance(team_id) if can_read_project_wide else None
-    status, reasons = _health_status(
-        sent=sent,
-        attempted=sent + totals.email_failed,
-        hard_bounce_rate=hard_bounce_rate,
-        complaint_rate=complaint_rate,
-        failure_rate=failure_rate,
-        sending_paused=bool(sending_paused),
-        paused_workflows=paused_workflows,
-    )
+
+    critical = [MessagingAttentionReason.EMAIL_SENDING_PAUSED] if sending_paused else []
+    warning = [MessagingAttentionReason.WORKFLOW_EMAIL_PAUSED] if paused_workflows else []
+    if failure_rate is not None and attempted >= MIN_EVIDENCE_SAMPLE and failure_rate >= FAILURE_RATE_WARNING:
+        warning.append(MessagingAttentionReason.FAILURE_RATE_HIGH)
+    if sent >= MIN_EVIDENCE_SAMPLE:
+        for reason, rate, limit in (
+            (MessagingAttentionReason.BOUNCE_RATE_HIGH, hard_bounce_rate, max_bounce_rate),
+            (MessagingAttentionReason.COMPLAINT_RATE_HIGH, complaint_rate, max_complaint_rate),
+        ):
+            if rate is not None and rate >= limit:
+                critical.append(reason)
+            elif rate is not None and rate >= limit / 2:
+                warning.append(reason)
+    if critical:
+        status, reasons = MessagingHealthStatus.CRITICAL, (*critical, *warning)
+    elif warning:
+        status, reasons = MessagingHealthStatus.WARNING, tuple(warning)
+    else:
+        status, reasons = (MessagingHealthStatus.HEALTHY if sent > 0 else MessagingHealthStatus.NO_DATA), ()
+
     return EmailHealth(
         status=status,
         status_reasons=reasons,
@@ -634,8 +627,8 @@ def _email_health(
         hard_bounce_rate=hard_bounce_rate,
         complaint_rate=complaint_rate,
         failure_rate=failure_rate,
-        max_bounce_rate=settings.WORKFLOWS_EMAIL_TIER_MAX_BOUNCE_RATE,
-        max_complaint_rate=settings.WORKFLOWS_EMAIL_TIER_MAX_COMPLAINT_RATE,
+        max_bounce_rate=max_bounce_rate,
+        max_complaint_rate=max_complaint_rate,
         rejected=None,
         rejected_rate=None,
         email_sending_paused=sending_paused,
@@ -647,48 +640,6 @@ def _email_health(
         if allowance is not None
         else None,
     )
-
-
-def _health_status(
-    *,
-    sent: int,
-    attempted: int,
-    hard_bounce_rate: float | None,
-    complaint_rate: float | None,
-    failure_rate: float | None,
-    sending_paused: bool,
-    paused_workflows: bool,
-) -> tuple[MessagingHealthStatus, tuple[MessagingAttentionReason, ...]]:
-    critical: list[MessagingAttentionReason] = []
-    warning: list[MessagingAttentionReason] = []
-    if sending_paused:
-        critical.append(MessagingAttentionReason.EMAIL_SENDING_PAUSED)
-    if paused_workflows:
-        warning.append(MessagingAttentionReason.WORKFLOW_EMAIL_PAUSED)
-    if failure_rate is not None and attempted >= MIN_EVIDENCE_SAMPLE and failure_rate >= FAILURE_RATE_WARNING:
-        warning.append(MessagingAttentionReason.FAILURE_RATE_HIGH)
-    if sent >= MIN_EVIDENCE_SAMPLE:
-        for reason, rate, limit in (
-            (
-                MessagingAttentionReason.BOUNCE_RATE_HIGH,
-                hard_bounce_rate,
-                settings.WORKFLOWS_EMAIL_TIER_MAX_BOUNCE_RATE,
-            ),
-            (
-                MessagingAttentionReason.COMPLAINT_RATE_HIGH,
-                complaint_rate,
-                settings.WORKFLOWS_EMAIL_TIER_MAX_COMPLAINT_RATE,
-            ),
-        ):
-            if rate is not None and rate >= limit:
-                critical.append(reason)
-            elif rate is not None and rate >= limit / 2:
-                warning.append(reason)
-    if critical:
-        return MessagingHealthStatus.CRITICAL, (*critical, *warning)
-    if warning:
-        return MessagingHealthStatus.WARNING, tuple(warning)
-    return (MessagingHealthStatus.HEALTHY if sent > 0 else MessagingHealthStatus.NO_DATA), ()
 
 
 def _highlights(rows: Sequence[MessageRow]) -> Highlights:
@@ -721,11 +672,10 @@ def _code_email_ids(team_id: int, page: Sequence[MessageRow]) -> dict[str, str]:
     return code_email_ids_by_workflow(team_id, workflow_ids) if workflow_ids else {}
 
 
-def _with_sparklines(row: MessageRow, points: list[MetricCounts] | None) -> MessageRow:
-    if points is None:
-        return row
+def _page_row(row: MessageRow, points: Sequence[MetricCounts], code_email_id: str | None) -> MessageRow:
     return replace(
         row,
+        code_email_id=code_email_id,
         sent_series=tuple(point.sent for point in points),
         bounce_series=tuple(point.email_bounced for point in points),
         open_series=tuple(point.opened for point in points),
@@ -734,11 +684,8 @@ def _with_sparklines(row: MessageRow, points: list[MetricCounts] | None) -> Mess
 
 
 def _sum_counts(counts: Iterable[MetricCounts]) -> MetricCounts:
-    summed: dict[str, int] = {}
-    for item in counts:
-        for field in MetricCounts.__dataclass_fields__:
-            summed[field] = summed.get(field, 0) + getattr(item, field)
-    return MetricCounts(**summed)
+    items = list(counts)
+    return MetricCounts(**{field: sum(getattr(item, field) for item in items) for field in METRIC_BY_FIELD})
 
 
 def _flow_by_source(sources: Mapping[str, Sequence[str]]) -> dict[str, str]:
