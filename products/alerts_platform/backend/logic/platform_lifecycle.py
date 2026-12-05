@@ -5,7 +5,7 @@ and every write to these rows, stays here. A source never holds one of these mod
 """
 
 import zlib
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any, Final
@@ -1368,24 +1368,28 @@ def disable_configurations(
         return rows.filter(enabled=True).update(enabled=False, switched_off_at=at)
 
 
-def rehome_organization_alerts(*, from_team_id: int, to_team_id: int | None, now: datetime) -> int:
-    """Moves the organization alerts homed on a team that is being deleted to `to_team_id`, or deletes
-    them when the organization has no other team. Returns how many it moved.
+def rehome_organization_alerts(
+    *, from_team_id: int, replacement_team_id: Callable[[], int | None], now: datetime
+) -> int:
+    """Moves the organization alerts homed on a team that is being deleted to the team that
+    `replacement_team_id` returns, or deletes them when it returns None. Returns how many it moved.
+
+    `replacement_team_id` runs only when the team has organization alerts, because most teams have none.
 
     A moved alert is switched off, unmuted and at rest, so a person has to turn it on again on its new
     home. Its destinations, instances, threads and holds go. A Slack destination sends through an
     integration of the deleted team, and the rest describe incidents on destinations that no longer exist.
     History recorded under the old team stays there, so the new home starts with the switch-off.
     """
-    organization_kinds = [kind.value for kind in ORGANIZATION_SOURCE_KINDS]
     with transaction.atomic():
         # nosemgrep: idor-lookup-without-team (scoped by `from_team_id`, the team being deleted)
         rows = PlatformAlertConfiguration.objects.unscoped().filter(
-            team_id=from_team_id, source_kind__in=organization_kinds
+            team_id=from_team_id, source_kind__in=ORGANIZATION_SOURCE_KINDS
         )
         configurations = list(rows.select_for_update())
         if not configurations:
             return 0
+        to_team_id = replacement_team_id()
         if to_team_id is None:
             rows.delete()
             return 0

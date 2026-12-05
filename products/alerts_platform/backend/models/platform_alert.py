@@ -14,6 +14,7 @@ from uuid import UUID
 
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
+from django.db.models.deletion import Collector
 
 from posthog.helpers.encrypted_fields import EncryptedJSONStringField
 from posthog.models.activity_logging.model_activity import ModelActivityMixin
@@ -39,15 +40,16 @@ from products.alerts_platform.backend.facade.enums import (
 )
 
 
-def cascade_project_alerts(collector: Any, field: Any, sub_objs: Any, using: str) -> None:
+def cascade_project_alerts(
+    collector: Collector, field: models.ForeignKey, sub_objs: models.QuerySet, using: str
+) -> None:
     """Cascades a team's deletion to its project alerts and leaves its organization alerts.
 
     An organization alert outlives its home team: a `pre_delete` receiver on the team moves it to
     another of the organization's teams. The receiver cannot do it alone, because Django fetches the
     rows a cascade deletes before any `pre_delete` receiver runs, and deletes them by id after.
     """
-    organization_kinds = [kind.value for kind in ORGANIZATION_SOURCE_KINDS]
-    models.CASCADE(collector, field, sub_objs.exclude(source_kind__in=organization_kinds), using)
+    models.CASCADE(collector, field, sub_objs.exclude(source_kind__in=ORGANIZATION_SOURCE_KINDS), using)
 
 
 def single_instance_grouping() -> dict[str, object]:

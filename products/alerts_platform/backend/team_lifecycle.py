@@ -32,16 +32,17 @@ def _deleting_team_ids(*, origin: object, instance: Team, using: str) -> set[int
 def rehome_organization_alerts_before_team_delete(
     sender: type[Team], instance: Team, using: str, origin: object, **kwargs: object
 ) -> None:
-    deleting_team_ids = _deleting_team_ids(origin=origin, instance=instance, using=using)
-    # The organization's oldest surviving project, the home a new alert takes when no project is named.
-    replacement_team_id = (
-        Team.objects.using(using)
-        .filter(organization_id=instance.organization_id, parent_team_id__isnull=True)
-        .exclude(id__in=deleting_team_ids)
-        .order_by("id")
-        .values_list("id", flat=True)
-        .first()
-    )
+    def replacement_team_id() -> int | None:
+        # The organization's oldest surviving project, the home a new alert takes when no project is named.
+        return (
+            Team.objects.using(using)
+            .filter(organization_id=instance.organization_id, parent_team_id__isnull=True)
+            .exclude(id__in=_deleting_team_ids(origin=origin, instance=instance, using=using))
+            .order_by("id")
+            .values_list("id", flat=True)
+            .first()
+        )
+
     platform_lifecycle.rehome_organization_alerts(
-        from_team_id=instance.id, to_team_id=replacement_team_id, now=django_timezone.now()
+        from_team_id=instance.id, replacement_team_id=replacement_team_id, now=django_timezone.now()
     )
