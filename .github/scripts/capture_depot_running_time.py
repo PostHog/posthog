@@ -143,7 +143,7 @@ def build_events(
                     "$group_set": {"conclusion": properties["conclusion"]},
                 },
                 "distinct_id": f"$workflow_run_{group_key}",
-                # posthog-node 6 sends `$groupidentify` with person processing on, so this matches the action.
+                # Matches posthog-node 6, which the action uses.
                 "options": {"process_person_profile": True},
             }
         )
@@ -172,7 +172,6 @@ def capture_request(token: str, events: list[JSONObject], sent_at: dt.datetime) 
 
 
 def not_stored(response_body: bytes) -> Counter[str]:
-    """Counts the events capture did not store, by result and reason. `warning` events are stored."""
     try:
         results = json.loads(response_body)["results"]
         outcomes = [(r["result"], r.get("details")) for r in results.values()]
