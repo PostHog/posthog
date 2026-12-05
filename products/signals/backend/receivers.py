@@ -169,6 +169,36 @@ def push_report_to_reviewers_when_first_visible(
     schedule_report_visible_push(team_id=instance.team_id, report_id=str(instance.id))
 
 
+_PERSONAL_SLACK_CARD_SYNC_STATUSES = frozenset(
+    {
+        SignalReport.Status.READY,
+        SignalReport.Status.MONITORING,
+        SignalReport.Status.RESOLVED,
+        SignalReport.Status.CLOSED,
+        SignalReport.Status.SUPPRESSED,
+    }
+)
+
+
+@receiver(post_save, sender=SignalReport)
+def sync_personal_slack_cards_on_report_status_change(
+    sender: type[SignalReport],
+    instance: SignalReport,
+    created: bool,
+    update_fields: set[str] | None = None,
+    **kwargs: Any,
+) -> None:
+    if created or instance.status not in _PERSONAL_SLACK_CARD_SYNC_STATUSES:
+        return
+    if update_fields is not None and "status" not in update_fields:
+        return
+    from products.signals.backend.personal_slack_notifications import (  # noqa: PLC0415 - keep Slack imports off django.setup()
+        schedule_personal_slack_report_card_sync,
+    )
+
+    schedule_personal_slack_report_card_sync(team_id=instance.team_id, report_id=str(instance.id))
+
+
 def sync_task_run_pr_to_assignments(sender: type, instance: Any, created: bool, **kwargs: Any) -> None:
     """Copy a PR reported by a PR-bearing task run onto its signal report assignments."""
     try:

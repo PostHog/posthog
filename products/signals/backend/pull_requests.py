@@ -231,6 +231,12 @@ def link_pull_request(
         )
     if state_source != PullRequestStateSource.LEGACY_ASSIGNMENT:
         schedule_participant_refresh(pr)
+        if new_link or update_fields:
+            from products.signals.backend.personal_slack_notifications import (  # noqa: PLC0415 - avoids circular import with personal_slack_notifications
+                schedule_personal_slack_report_card_sync,
+            )
+
+            schedule_personal_slack_report_card_sync(team_id=report.team_id, report_id=str(report.id))
     return pr
 
 
@@ -420,8 +426,13 @@ def update_pull_request_state(
 
         schedule_pull_request_ready_push(pr, previous_state=previous_state)
         merger_lookups: MergerLookups = {}
+        from products.signals.backend.personal_slack_notifications import (  # noqa: PLC0415 - avoids circular import with personal_slack_notifications
+            schedule_personal_slack_report_card_sync,
+        )
+
         for report in reports:
             apply_report_completion(report, merger_lookups=merger_lookups)
+            schedule_personal_slack_report_card_sync(team_id=team_id, report_id=str(report.id))
         return len(reports)
 
 
@@ -430,11 +441,23 @@ def update_pull_request_review_decision(
 ) -> int:
     if review_decision is not None and review_decision not in SignalReportPullRequest.ReviewDecision.values:
         return 0
-    return (
-        SignalReportPullRequest.objects.for_team(team_id)
-        .filter(repository=repository.lower(), number=number)
-        .update(review_decision=review_decision, updated_at=timezone.now())
-    )
+    matching = SignalReportPullRequest.objects.for_team(team_id).filter(repository=repository.lower(), number=number)
+    decision_changed = matching.exclude(review_decision=review_decision).exists()
+    updated = matching.update(review_decision=review_decision, updated_at=timezone.now())
+    if updated and decision_changed:
+        from products.signals.backend.personal_slack_notifications import (  # noqa: PLC0415 - avoids circular import with personal_slack_notifications
+            schedule_personal_slack_report_card_sync,
+        )
+
+        report_ids = SignalReportArtefact.objects.filter(
+            team_id=team_id,
+            pull_request__team_id=team_id,
+            pull_request__repository=repository.lower(),
+            pull_request__number=number,
+        ).values_list("report_id", flat=True)
+        for report_id in dict.fromkeys(report_ids):
+            schedule_personal_slack_report_card_sync(team_id=team_id, report_id=str(report_id))
+    return updated
 
 
 def record_pull_request_comment(payload: Mapping[str, Any]) -> None:

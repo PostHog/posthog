@@ -6455,6 +6455,15 @@ def _handle_signals_report_state_click(payload: dict) -> HttpResponse:
 
     if action_id == SIGNALS_REMOVE_REVIEWER_ACTION_ID:
         removal = remove_reviewer_from_slack(report_team_id, str(report_id), user_id=org_member.id)
+        channel_id = (
+            (payload.get("channel") or {}).get("id") or (payload.get("container") or {}).get("channel_id") or ""
+        )
+        original_message = payload.get("message") or {}
+        if removal == "removed" and channel_id.startswith("D") and original_message.get("attachments"):
+            _replace_message_stripping_actions(
+                payload, "Removed as reviewer", keep_link_buttons=True, process_attachments=True
+            )
+            return HttpResponse(status=200)
         # Only the clicker stepped off, so the buttons stay for everyone else and only they see the outcome.
         inbox_interactivity.post_response_url(
             payload.get("response_url", ""),
@@ -6528,10 +6537,13 @@ def _post_signals_report_state_feedback(payload: dict, *, resolving: bool, slack
     actor = f"<@{slack_user_id}>" if slack_user_id else "a reviewer"
     text = f"✅ {verb} by {actor}"
 
-    # keep_link_buttons=False: messages posted before the follow-up carried "Review PR"/"Open in
-    # PostHog" link buttons in the same actions block as Dismiss, so dropping the whole block here
-    # matches existing behavior rather than the default.
-    _replace_message_stripping_actions(payload, text, keep_link_buttons=False)
+    has_attachments = bool((payload.get("message") or {}).get("attachments"))
+    # keep_link_buttons=False on plain block messages: messages posted before the follow-up carried
+    # "Review PR"/"Open in PostHog" link buttons in the same actions block as Dismiss, so dropping
+    # the whole block matches existing behavior. Personal DM attachment cards keep their link buttons.
+    _replace_message_stripping_actions(
+        payload, text, keep_link_buttons=has_attachments, process_attachments=has_attachments
+    )
 
 
 # Snoozes an insight alert from the button on its firing Slack message.
