@@ -732,6 +732,11 @@ class TestAppIdFilter:
             ),
             ("store_link_and_plain_id", "apps.apple.com/us/app/example/id111, 222", frozenset({"111", "222"})),
             ("id_prefixed", "id1234567890", frozenset({"1234567890"})),
+            ("slug_that_looks_like_an_id", "https://apps.apple.com/us/app/id111/id222", frozenset({"222"})),
+            ("store_link_trailing_slash", "https://apps.apple.com/us/app/example/id222/", frozenset({"222"})),
+            ("comma_in_link_query", "https://apps.apple.com/us/app/example/id222?ct=email,333", frozenset({"222"})),
+            ("comma_in_link_fragment", "https://apps.apple.com/us/app/example/id222#a,333", frozenset({"222"})),
+            ("link_query_then_spaced_id", "apps.apple.com/app/id222?ct=a,b, 333", frozenset({"222", "333"})),
             ("bundle_id_untouched", "com.example.id123", frozenset({"com.example.id123"})),
         ]
     )
