@@ -48,7 +48,7 @@ return 1
 
 MAX_CONCURRENT_BATCHES_GAUGE = Gauge(
     "posthog_team_delete_persons_max_concurrent_batches",
-    "Persons batches that team deletions may run at once across all workers in the region.",
+    "Persons batches that team deletions and queued person deletions may run at once across the region.",
 )
 
 
@@ -57,7 +57,9 @@ class BatchSlotWaitTimeout(Exception):
 
 
 class TeamDeletePersonsBatchSlots:
-    """Caps the persons batches that team deletions run at once across every worker in the region.
+    """Caps the persons batches that run at once across every worker in the region.
+
+    Team deletions and queued person deletions share the slots, because both add read load on the persons writer.
 
     Slots go out in the order that callers started to wait, so a job that releases a slot waits behind
     the jobs that already wait. ``max_concurrent`` is read on every poll, so a change to the cap applies
@@ -87,7 +89,7 @@ class TeamDeletePersonsBatchSlots:
         """Wait for a free slot and return its id, or return None when ``should_stop`` asks to stop first.
 
         Raises ``BatchSlotWaitTimeout`` after ``max_wait_seconds``, so that a paused or crowded cap does not
-        keep a worker thread for the whole wait. The activity retry asks again later.
+        keep a worker thread for the whole wait. The caller asks again later.
         """
         slot_id = uuid.uuid4().hex
         give_up_at = self._clock() + self._max_wait_seconds
@@ -100,6 +102,22 @@ class TeamDeletePersonsBatchSlots:
                 raise BatchSlotWaitTimeout(f"No persons batch slot came free within {self._max_wait_seconds} s")
             self._sleep(POLL_SECONDS)
         return slot_id
+
+    def has_free_slot(self) -> bool:
+        """Report whether a caller that asks now would get a slot at once. The answer reserves nothing.
+
+        A caller that must not wait uses it to skip the work that comes before ``acquire`` when every slot
+        is taken, when other callers already wait for the free slots, or when the cap is 0.
+        """
+        max_concurrent = self._read_max_concurrent()
+        if max_concurrent == 0:
+            return False
+        now = self._clock()
+        pipeline = self._redis.pipeline()
+        pipeline.zcount(SLOTS_KEY, f"({now}", "+inf")
+        pipeline.zcount(WAITERS_KEY, f"({now}", "+inf")
+        held, waiting = pipeline.execute()
+        return max_concurrent - held > waiting
 
     @contextmanager
     def hold(self, slot_id: str) -> Iterator[None]:
@@ -140,9 +158,13 @@ class TeamDeletePersonsBatchSlots:
         pipeline.zrem(WAITERS_KEY, slot_id)
         pipeline.execute()
 
-    def _try_acquire(self, slot_id: str) -> bool:
+    def _read_max_concurrent(self) -> int:
         max_concurrent = max(0, self._max_concurrent())
         MAX_CONCURRENT_BATCHES_GAUGE.set(max_concurrent)
+        return max_concurrent
+
+    def _try_acquire(self, slot_id: str) -> bool:
+        max_concurrent = self._read_max_concurrent()
         now = self._clock()
         acquired = self._redis.eval(
             _ACQUIRE_SCRIPT,
