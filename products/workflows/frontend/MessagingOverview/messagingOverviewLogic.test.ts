@@ -1,3 +1,4 @@
+import { waitFor } from '@testing-library/react'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
@@ -31,15 +32,25 @@ const COUNTS: MessagingCountsApi = {
     workflow_conversions: 0,
 }
 
-function overviewFor(dateFrom: string): MessagingOverviewApi {
+const SENT_BY_RANGE: Record<string, number> = { '24h': 24, '7d': 7, '30d': 30, '90d': 90 }
+
+function overviewFor(range: string): MessagingOverviewApi {
+    const sent = SENT_BY_RANGE[range]
     return {
-        date_from: dateFrom,
+        date_from: '2026-11-28T00:00:00Z',
         date_to: '2026-12-05T00:00:00Z',
         interval: 'day',
-        totals: COUNTS,
+        totals: { ...COUNTS, email_sent: sent },
         previous_totals: COUNTS,
         sent_delta_pct: null,
-        series: { labels: [], sent: [], delivered: [], opened: [], clicked: [], workflow_conversions: [] },
+        series: {
+            labels: ['2026-12-04T00:00:00Z'],
+            sent: [sent],
+            delivered: [0],
+            opened: [0],
+            clicked: [0],
+            workflow_conversions: [0],
+        },
         health: {
             status: 'healthy',
             status_reasons: [],
@@ -68,7 +79,8 @@ function overviewFor(dateFrom: string): MessagingOverviewApi {
 describe('messagingOverviewLogic', () => {
     let logic: ReturnType<typeof messagingOverviewLogic.build>
     let requests: Record<string, string>[]
-    let releaseFailure: () => void
+    let releaseHeld: () => void
+    let holdArchived: boolean
 
     async function open(url: string, flags: string[]): Promise<void> {
         featureFlagLogic.actions.setFeatureFlags(flags, Object.fromEntries(flags.map((flag) => [flag, true])))
@@ -80,8 +92,9 @@ describe('messagingOverviewLogic', () => {
 
     beforeEach(() => {
         requests = []
-        const failureGate = new Promise<void>((resolve) => {
-            releaseFailure = resolve
+        holdArchived = false
+        const held = new Promise<void>((resolve) => {
+            releaseHeld = resolve
         })
         useMocks({
             get: {
@@ -89,8 +102,11 @@ describe('messagingOverviewLogic', () => {
                     const params = Object.fromEntries(new URL(request.url).searchParams)
                     requests.push(params)
                     if (params.date_from === '24h') {
-                        await failureGate
+                        await held
                         return [500, { detail: 'Server error' }]
+                    }
+                    if (holdArchived && params.workflow_ids === ARCHIVED_FLOW) {
+                        await held
                     }
                     return [200, overviewFor(params.date_from)]
                 },
@@ -99,7 +115,10 @@ describe('messagingOverviewLogic', () => {
         initKeaTests()
     })
 
-    afterEach(() => logic.unmount())
+    afterEach(() => {
+        jest.useRealTimers()
+        logic.unmount()
+    })
 
     it.each([
         ['the defaults', '/messaging', { date_from: '7d', tab: 'all', limit: '25', offset: '0' }],
@@ -127,7 +146,7 @@ describe('messagingOverviewLogic', () => {
         await open(url, [FEATURE_FLAGS.EMAIL_MESSAGING_HOME])
 
         expect(requests).toEqual([request])
-        expect(logic.values.overview?.date_from).toEqual(request.date_from)
+        expect(logic.values.overview?.totals.email_sent).toEqual(SENT_BY_RANGE[request.date_from])
     })
 
     it('starts a changed filter from the first page, sends one request for a burst of selections, and writes it to the URL', async () => {
@@ -138,6 +157,7 @@ describe('messagingOverviewLogic', () => {
         jest.useFakeTimers()
         logic.actions.setWorkflowIds([FLOW_2])
         logic.actions.setWorkflowIds([FLOW_1])
+        expect(logic.values.selectionPending).toBe(true)
         jest.advanceTimersByTime(300)
         jest.useRealTimers()
         await expectLogic(logic).toFinishAllListeners()
@@ -158,13 +178,13 @@ describe('messagingOverviewLogic', () => {
 
         logic.actions.setDateRange('24h')
         logic.actions.setDateRange('30d')
-        await expectLogic(logic).toDispatchActions(['loadOverviewSuccess'])
-        releaseFailure()
+        await waitFor(() => expect(logic.values.overview?.totals.email_sent).toEqual(SENT_BY_RANGE['30d']))
+        releaseHeld()
         await expectLogic(logic).toFinishAllListeners()
 
         expect(requests.map((request) => request.date_from)).toEqual(['7d', '24h', '30d'])
         expect(logic.values.overviewFailed).toBe(false)
-        expect(logic.values.overview?.date_from).toEqual('30d')
+        expect(logic.values.overview?.totals.email_sent).toEqual(SENT_BY_RANGE['30d'])
     })
 
     it('drops a saved message that no longer exists from the filter, replacing the URL', async () => {
@@ -177,6 +197,24 @@ describe('messagingOverviewLogic', () => {
         expect(logic.values.params.workflowIds).toBeNull()
         expect(router.values.searchParams).toEqual({})
         expect(router.values.lastMethod).toEqual('REPLACE')
+    })
+
+    it('leaves a navigation away alone when the cleanup response arrives late', async () => {
+        holdArchived = true
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.EMAIL_MESSAGING_HOME], {
+            [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]: true,
+        })
+        router.actions.push(`/messaging?messages=${ARCHIVED_FLOW}`)
+        logic = messagingOverviewLogic()
+        logic.mount()
+        await waitFor(() => expect(requests).toHaveLength(1))
+
+        router.actions.push('/workflows')
+        releaseHeld()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(router.values.location.pathname).toMatch(/\/workflows$/)
+        expect(requests).toHaveLength(1)
     })
 
     it.each([

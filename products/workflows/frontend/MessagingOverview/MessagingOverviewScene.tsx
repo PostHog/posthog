@@ -36,15 +36,20 @@ function LoadError(): JSX.Element {
 }
 
 function OverviewBody({ overview }: { overview: MessagingOverviewApi }): JSX.Element {
-    const { overviewFailed, overviewLoading } = useValues(messagingOverviewLogic)
-    const stale = overviewLoading || overviewFailed
+    const { overviewFailed, overviewLoading, selectionPending } = useValues(messagingOverviewLogic)
     return (
         <div className="flex flex-col gap-4" data-attr="messaging-overview">
             <MessagingOverviewToolbar options={overview.filter_options} />
-            {overviewFailed && <LoadError />}
-            <div className={clsx('transition-opacity', stale && 'opacity-50')} aria-busy={overviewLoading}>
-                <MessagingSentChart overview={overview} />
-            </div>
+            {overviewFailed ? (
+                <LoadError />
+            ) : (
+                <div
+                    className={clsx('transition-opacity', (overviewLoading || selectionPending) && 'opacity-50')}
+                    aria-busy={overviewLoading}
+                >
+                    <MessagingSentChart overview={overview} />
+                </div>
+            )}
         </div>
     )
 }
