@@ -4,9 +4,12 @@ from typing import Any
 
 from django.db import transaction
 
+from products.alerts.backend.facade.destinations import soft_delete_alert_destinations_for_alerts
+from products.replay_vision.backend.alert_destinations import VISION_ALERT_EVENT_IDS
 from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
 from products.replay_vision.backend.models.replay_scanner_sweep_state import load_sweep_state_or_default
+from products.replay_vision.backend.models.vision_alert import VisionAlertConfiguration
 from products.replay_vision.backend.scanner_query import SCANNER_QUERY_FILTER_KEYS
 from products.replay_vision.backend.scout_source import SCOUT_SOURCE_PRODUCT
 from products.signals.backend.facade import api as signals_facade
@@ -48,13 +51,36 @@ def scanner_lifecycle_properties(scanner: ReplayScanner) -> dict[str, Any]:
 
 
 def delete_scanner(scanner: ReplayScanner) -> dict[str, Any]:
-    """Delete the scanner with its observations and scouts, and return the properties of the event the caller reports."""
+    """Delete the scanner with its observations, alerts and scouts, and return the properties of the event the caller reports."""
     # Read before the delete, which clears the fields the properties come from.
     properties = scanner_lifecycle_properties(scanner)
     with transaction.atomic():
+        delete_scanner_alert_destinations(scanner)
         delete_scanner_scouts(scanner)
         scanner.delete()
     return properties
+
+
+def delete_scanner_alert_destinations(scanner: ReplayScanner) -> None:
+    """Soft-delete the destinations of every alert on the scanner.
+
+    The alerts go with the scanner by cascade, but their destinations are HogFunctions that only name the
+    alert in a filter, so the cascade never reaches them.
+    """
+    # Locked like an alert delete, so a destination added to one of these alerts now cannot land after the cleanup.
+    alerts = list(
+        VisionAlertConfiguration.objects.for_team(scanner.team_id)
+        .filter(scanner_id=scanner.pk)
+        .select_for_update()
+        .values_list("id", "team_id")
+    )
+    if alerts:
+        # An alert lives on the canonical team, so its destinations are looked up there, not on the scanner's team.
+        soft_delete_alert_destinations_for_alerts(
+            team_id=alerts[0][1],
+            alert_ids=[str(alert_id) for alert_id, _ in alerts],
+            allowed_event_ids=VISION_ALERT_EVENT_IDS,
+        )
 
 
 def delete_scanner_scouts(scanner: ReplayScanner) -> None:
