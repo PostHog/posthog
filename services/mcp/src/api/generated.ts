@@ -79941,9 +79941,350 @@ export namespace Schemas {
       readonly has_draft: boolean;
     }
 
+    /**
+     * * `email_sending_paused` - Email sending paused
+     * * `broadcast_failed` - Broadcast failed
+     * * `bounce_rate_high` - Bounce rate high
+     * * `complaint_rate_high` - Complaint rate high
+     * * `failure_rate_high` - Failure rate high
+     * * `workflow_email_paused` - Workflow email paused
+     */
+    export type MessagingAttentionReasonEnum = typeof MessagingAttentionReasonEnum[keyof typeof MessagingAttentionReasonEnum];
+
+
+    export const MessagingAttentionReasonEnum = {
+      EmailSendingPaused: 'email_sending_paused',
+      BroadcastFailed: 'broadcast_failed',
+      BounceRateHigh: 'bounce_rate_high',
+      ComplaintRateHigh: 'complaint_rate_high',
+      FailureRateHigh: 'failure_rate_high',
+      WorkflowEmailPaused: 'workflow_email_paused',
+    } as const;
+
+    /**
+     * * `draft` - Draft
+     * * `scheduled` - Scheduled
+     * * `sending` - Sending
+     * * `sent` - Sent
+     * * `partially_sent` - Partially Sent
+     * * `failed` - Failed
+     * * `archived` - Archived
+     */
+    export type MessagingBroadcastStateEnum = typeof MessagingBroadcastStateEnum[keyof typeof MessagingBroadcastStateEnum];
+
+
+    export const MessagingBroadcastStateEnum = {
+      Draft: 'draft',
+      Scheduled: 'scheduled',
+      Sending: 'sending',
+      Sent: 'sent',
+      PartiallySent: 'partially_sent',
+      Failed: 'failed',
+      Archived: 'archived',
+    } as const;
+
+    export interface MessagingCounts {
+      /** Emails sent. Event counts in the range, not unique recipients. */
+      email_sent: number;
+      /** Emails the recipient's mail server accepted. Event counts in the range, not unique recipients. */
+      email_delivered: number;
+      /** Email opens. Event counts in the range, not unique recipients. */
+      email_opened: number;
+      /** Email link clicks. Event counts in the range, not unique recipients. */
+      email_clicked: number;
+      /** Email bounces, soft and hard. Event counts in the range, not unique recipients. */
+      email_bounced: number;
+      /** Hard bounces, part of email_bounced. Event counts in the range, not unique recipients. */
+      email_bounced_hard: number;
+      /** Spam complaints. Event counts in the range, not unique recipients. */
+      email_complained: number;
+      /** Emails that failed to send. Event counts in the range, not unique recipients. */
+      email_failed: number;
+      /** Push notifications sent. Event counts in the range, not unique recipients. */
+      push_sent: number;
+      /** Push sends skipped: no eligible device. Event counts in the range, not unique recipients. */
+      push_skipped: number;
+      /** Push notifications that failed to send. Event counts in the range, not unique recipients. */
+      push_failed: number;
+      /** Push notification opens. Event counts in the range, not unique recipients. */
+      push_opened: number;
+      /** Runs that reached the workflow's goal. Event counts in the range, not unique recipients. */
+      workflow_conversions: number;
+    }
+
     export interface MessagingError {
       /** Human-readable description of what went wrong. */
       error: string;
+    }
+
+    /**
+     * * `workflow` - Workflow
+     * * `broadcast` - Broadcast
+     * * `transactional` - Transactional
+     */
+    export type MessagingOverviewKindEnum = typeof MessagingOverviewKindEnum[keyof typeof MessagingOverviewKindEnum];
+
+
+    export const MessagingOverviewKindEnum = {
+      Workflow: 'workflow',
+      Broadcast: 'broadcast',
+      Transactional: 'transactional',
+    } as const;
+
+    export interface MessagingFilterOption {
+      /** ID of the workflow behind the message. */
+      workflow_id: string;
+      /** The message's name. */
+      name: string;
+      /** What kind of message it is.
+       *
+       * * `workflow` - Workflow
+       * * `broadcast` - Broadcast
+       * * `transactional` - Transactional */
+      kind: MessagingOverviewKindEnum;
+      /** Channels the message sends on. */
+      channels: MessageChannelEnum[];
+    }
+
+    /**
+     * * `healthy` - Healthy
+     * * `warning` - Warning
+     * * `critical` - Critical
+     * * `no_data` - No data
+     */
+    export type MessagingHealthStatusEnum = typeof MessagingHealthStatusEnum[keyof typeof MessagingHealthStatusEnum];
+
+
+    export const MessagingHealthStatusEnum = {
+      Healthy: 'healthy',
+      Warning: 'warning',
+      Critical: 'critical',
+      NoData: 'no_data',
+    } as const;
+
+    export interface MessagingSendingAllowance {
+      /** The project's email sending tier. */
+      tier: number;
+      /**
+         * Emails the tier allows per day. Null when unlimited.
+         * @nullable
+         */
+      emails_per_day: number | null;
+      /** Emails sent in the last 24 hours. */
+      emails_sent_last_day: number;
+    }
+
+    export interface MessagingHealth {
+      /** Overall email health.
+       *
+       * * `healthy` - Healthy
+       * * `warning` - Warning
+       * * `critical` - Critical
+       * * `no_data` - No data */
+      status: MessagingHealthStatusEnum;
+      /** Why the status is not healthy. */
+      status_reasons: MessagingAttentionReasonEnum[];
+      /** Emails sent in the range. */
+      emails_sent: number;
+      /**
+         * Hard bounces per email sent. Null with no sends.
+         * @nullable
+         */
+      hard_bounce_rate: number | null;
+      /**
+         * Spam complaints per email sent. Null with no sends.
+         * @nullable
+         */
+      complaint_rate: number | null;
+      /**
+         * Failed emails per email attempted. Null with no attempts.
+         * @nullable
+         */
+      failure_rate: number | null;
+      /** The hard bounce rate at which sending is at risk. */
+      max_bounce_rate: number;
+      /** The complaint rate at which sending is at risk. */
+      max_complaint_rate: number;
+      /**
+         * Whether the project's email sending is paused. Null without project-wide workflow access.
+         * @nullable
+         */
+      email_sending_paused: boolean | null;
+      /** The project's sending allowance. Null without project-wide workflow access. */
+      sending_allowance: MessagingSendingAllowance | null;
+    }
+
+    export interface MessagingHighlight {
+      /** ID of the workflow behind the message. */
+      workflow_id: string;
+      /** The message's name. */
+      name: string;
+      /** What kind of message it is.
+       *
+       * * `workflow` - Workflow
+       * * `broadcast` - Broadcast
+       * * `transactional` - Transactional */
+      kind: MessagingOverviewKindEnum;
+      /** The value the message stands out on: a count or a rate. */
+      value: number;
+    }
+
+    export interface MessagingHighlights {
+      /** The message with the most sends. */
+      top_volume: MessagingHighlight | null;
+      /** The message with the best click rate, from 20 emails sent. */
+      top_click_rate: MessagingHighlight | null;
+      /** The message with the most conversions. */
+      top_conversions: MessagingHighlight | null;
+      /** The message that needs attention with the worst bounce or failure rate. */
+      watch_out: MessagingHighlight | null;
+    }
+
+    export interface MessagingMessage {
+      /** ID of the workflow behind the message. */
+      workflow_id: string;
+      /** The message's name. */
+      name: string;
+      /** What kind of message it is.
+       *
+       * * `workflow` - Workflow
+       * * `broadcast` - Broadcast
+       * * `transactional` - Transactional */
+      kind: MessagingOverviewKindEnum;
+      /** Channels the message sends on. */
+      channels: MessageChannelEnum[];
+      /** The workflow's saved status.
+       *
+       * * `draft` - Draft
+       * * `active` - Active
+       * * `archived` - Archived */
+      status: HogFlowStateEnum;
+      /** The status the broadcasts page shows. Null when the message is not a broadcast.
+       *
+       * * `draft` - Draft
+       * * `scheduled` - Scheduled
+       * * `sending` - Sending
+       * * `sent` - Sent
+       * * `partially_sent` - Partially Sent
+       * * `failed` - Failed
+       * * `archived` - Archived */
+      broadcast_state: MessagingBroadcastStateEnum | null;
+      /** Whether code sends the email under a template key. */
+      is_code_send: boolean;
+      /**
+         * ID of the code email. Null for other messages.
+         * @nullable
+         */
+      code_email_id: string | null;
+      /**
+         * ID of the transactional email's template. Null for other messages.
+         * @nullable
+         */
+      template_id: string | null;
+      /** Whether PostHog paused this workflow's email. */
+      email_sending_paused: boolean;
+      /** Whether the message is paused, by PostHog or by a person. */
+      paused: boolean;
+      /** When the workflow last changed. */
+      updated_at: string;
+      /** Whether the message has a problem to look at. */
+      needs_attention: boolean;
+      /** The problems found. */
+      attention_reasons: MessagingAttentionReasonEnum[];
+      /** Counts in the range. */
+      counts: MessagingCounts;
+      /**
+         * Change in sends against the previous range, in percent. Null when that range has no sends or no data.
+         * @nullable
+         */
+      sent_delta_pct: number | null;
+      /**
+         * Sends per bucket of the series labels.
+         * @nullable
+         */
+      sent_series: number[] | null;
+      /**
+         * Email bounces per bucket.
+         * @nullable
+         */
+      bounce_series: number[] | null;
+      /**
+         * Opens per bucket.
+         * @nullable
+         */
+      open_series: number[] | null;
+      /**
+         * Email link clicks per bucket.
+         * @nullable
+         */
+      click_series: number[] | null;
+    }
+
+    /**
+     * Messages per tab.
+     */
+    export type MessagingOverviewTabCounts = {[key: string]: number};
+
+    /**
+     * * `hour` - Hour
+     * * `day` - Day
+     */
+    export type MessagingOverviewIntervalEnum = typeof MessagingOverviewIntervalEnum[keyof typeof MessagingOverviewIntervalEnum];
+
+
+    export const MessagingOverviewIntervalEnum = {
+      Hour: 'hour',
+      Day: 'day',
+    } as const;
+
+    export interface MessagingSeries {
+      /** Bucket starts in UTC, one hour or one day apart. */
+      labels: string[];
+      /** Emails and push notifications sent. */
+      sent: number[];
+      /** Emails delivered. */
+      delivered: number[];
+      /** Email and push opens. */
+      opened: number[];
+      /** Email link clicks. */
+      clicked: number[];
+      /** Runs that reached the workflow's goal. */
+      workflow_conversions: number[];
+    }
+
+    export interface MessagingOverview {
+      /** Start of the range, inclusive, in UTC. */
+      date_from: string;
+      /** End of the range, exclusive, in UTC. */
+      date_to: string;
+      /** The series bucket size.
+       *
+       * * `hour` - Hour
+       * * `day` - Day */
+      interval: MessagingOverviewIntervalEnum;
+      /** Counts over every selected message. */
+      totals: MessagingCounts;
+      /** Counts over the range before. Null when metrics do not reach back that far. */
+      previous_totals: MessagingCounts | null;
+      /**
+         * Change in sends against the range before, in percent.
+         * @nullable
+         */
+      sent_delta_pct: number | null;
+      /** Counts per bucket over every selected message. */
+      series: MessagingSeries;
+      /** Email health over every selected message. */
+      health: MessagingHealth;
+      /** Messages that stand out in the range. */
+      highlights: MessagingHighlights;
+      /** Messages per tab. */
+      tab_counts: MessagingOverviewTabCounts;
+      /** Messages in the chosen tab that match the search. */
+      count: number;
+      /** One page of the messages, most sends first. */
+      messages: MessagingMessage[];
+      /** Every message you can view, for a picker. */
+      filter_options: MessagingFilterOption[];
     }
 
     /**
@@ -156084,6 +156425,63 @@ export namespace Schemas {
      */
     offset?: number;
     };
+
+    export type HogFlowsMessagingOverviewRetrieveParams = {
+    /**
+     * A preset (`24h`, `7d`, `30d` or `90d`) or an ISO 8601 datetime. Presets of days cover whole UTC days, today included. A datetime can be at most 90 days ago, because metrics are kept for 90 days.
+     * @minLength 1
+     */
+    date_from?: string;
+    /**
+     * End of the range as an ISO 8601 datetime, when date_from is a datetime. Defaults to now.
+     */
+    date_to?: string;
+    /**
+     * Page size.
+     * @minimum 1
+     * @maximum 100
+     */
+    limit?: number;
+    /**
+     * Messages to skip.
+     * @minimum 0
+     */
+    offset?: number;
+    /**
+     * Case-insensitive message name filter.
+     * @maxLength 200
+     */
+    search?: string;
+    /**
+     * Which messages the `messages` list shows. Totals, series and health cover every selected message.
+     *
+     * * `all` - All
+     * * `needs_attention` - Needs attention
+     * * `live` - Live
+     * * `scheduled` - Scheduled
+     * * `paused` - Paused
+     * * `drafts` - Drafts
+     * @minLength 1
+     */
+    tab?: HogFlowsMessagingOverviewRetrieveTab;
+    /**
+     * Comma-separated workflow IDs. Only these messages count. Omit it for every message you can view.
+     * @minLength 1
+     */
+    workflow_ids?: string;
+    };
+
+    export type HogFlowsMessagingOverviewRetrieveTab = typeof HogFlowsMessagingOverviewRetrieveTab[keyof typeof HogFlowsMessagingOverviewRetrieveTab];
+
+
+    export const HogFlowsMessagingOverviewRetrieveTab = {
+      All: 'all',
+      NeedsAttention: 'needs_attention',
+      Live: 'live',
+      Scheduled: 'scheduled',
+      Paused: 'paused',
+      Drafts: 'drafts',
+    } as const;
 
     export type HogFlowsMetricsGlobalRetrieveParams = {
     /**

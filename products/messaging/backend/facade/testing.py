@@ -1,11 +1,14 @@
 from typing import Any
 from uuid import UUID
 
+from posthog.models.scoping import team_scope
+
 from products.messaging.backend.models import (
     MessageCategory,
     MessageCategoryType,
     MessageRecipientPreference,
     MessageTemplate,
+    TransactionalEmailKey,
 )
 
 
@@ -48,3 +51,8 @@ def create_message_template_for_test(
 
 def get_message_template_draft_for_test(team_id: int, template_id: UUID) -> dict | None:
     return MessageTemplate.objects.get(team_id=team_id, pk=template_id).draft_content
+
+
+def create_code_email_for_test(*, team_id: int, key: str, workflow_id: UUID) -> UUID:
+    with team_scope(team_id):
+        return TransactionalEmailKey.objects.create(team_id=team_id, key=key, hog_flow_id=workflow_id).id
