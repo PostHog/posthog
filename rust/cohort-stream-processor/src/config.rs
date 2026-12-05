@@ -2236,7 +2236,7 @@ mod tests {
         config.checkpoint_s3_bucket = "bkt".to_string();
         config.checkpoint_s3_prefix = "pfx".to_string();
         config.checkpoint_s3_region = Some("eu-central-1".to_string());
-        config.checkpoint_s3_endpoint = Some("http://seaweedfs:8333".to_string());
+        config.checkpoint_s3_endpoint = Some("http://objectstorage:19000".to_string());
         config.checkpoint_s3_access_key_id = Some("ak".to_string());
         config.checkpoint_s3_secret_access_key = Some("sk".to_string());
         config.checkpoint_s3_force_path_style = true;
@@ -2260,7 +2260,7 @@ mod tests {
         assert_eq!(durability.aws_region.as_deref(), Some("eu-central-1"));
         assert_eq!(
             durability.s3_endpoint.as_deref(),
-            Some("http://seaweedfs:8333"),
+            Some("http://objectstorage:19000"),
         );
         assert_eq!(durability.s3_access_key_id.as_deref(), Some("ak"));
         assert!(durability.s3_force_path_style);
