@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import re
 import json
-import time
 import struct
 import asyncio
 import builtins
@@ -12,10 +11,7 @@ from json import JSONDecodeError
 from typing import Any, Literal, cast
 from urllib.parse import quote, urlparse
 
-from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
-from django.core.cache import cache
-from django.db.models import Q
 from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 
@@ -32,7 +28,7 @@ from openai.types.chat import (
 )
 from opentelemetry import trace
 from prometheus_client import Counter, Histogram
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 from rest_framework import exceptions, request, serializers, status, viewsets
 from rest_framework.exceptions import NotFound, Throttled
 from rest_framework.mixins import UpdateModelMixin
@@ -40,19 +36,14 @@ from rest_framework.permissions import BasePermission
 from rest_framework.renderers import JSONRenderer
 from rest_framework.request import Request
 from rest_framework.response import Response
-from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.utils.encoders import JSONEncoder
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_random_exponential
 
 from posthog.schema import (
-    HideViewedRecordings,
     MatchedRecordingEvent,
     MatchingEventsResponse,
     ProductIntentContext,
     ProductKey,
-    PropertyOperator,
-    QueryTiming,
-    RecordingPropertyFilter,
     RecordingsQuery,
 )
 
@@ -79,22 +70,11 @@ from posthog.exceptions import ClickHouseAtCapacity
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
 from posthog.llm.gateway_client import build_openai_client, openai_gateway_configured
-from posthog.models import Organization, Team, User
+from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Detail, log_activity
-from posthog.models.comment import Comment
-from posthog.models.person.util import get_persons_mapped_by_distinct_id
 from posthog.models.product_intent.product_intent import ProductIntent
-from posthog.models.utils import hash_key_value
 from posthog.oauth_provenance import get_oauth_access_token
-from posthog.otel_metrics import OtelInstrumentFactory
-from posthog.personhog_client.caller_tag import personhog_caller_tag
-from posthog.rate_limit import (
-    ClickHouseBurstRateThrottle,
-    ClickHouseSustainedRateThrottle,
-    PersonalApiKeyRateThrottle,
-    is_rate_limit_enabled,
-    team_is_allowed_to_bypass_throttle,
-)
+from posthog.rate_limit import ClickHouseBurstRateThrottle, ClickHouseSustainedRateThrottle
 from posthog.settings.session_replay import SESSION_REPLAY_AI_REGEX_MODEL
 
 from products.access_control.backend.presentation.access_control import (
@@ -106,8 +86,11 @@ from products.session_replay.backend.ai_data.ai_regex_prompts import AI_REGEX_PR
 from products.session_replay.backend.ai_data.ai_regex_schema import AiRegexSchema
 from products.session_replay.backend.facade import api as session_replay_api
 from products.session_replay.backend.facade.contracts import RecordingDeletedError
+from products.session_replay.backend.logic import recording_listing
 from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
+from products.session_replay.backend.presentation import rate_limits
+from products.session_replay.backend.presentation.rate_limits import OTEL_PLAYBACK
 from products.session_replay.backend.presentation.views.external_references import (
     SessionRecordingExternalReferenceSerializer,
 )
@@ -118,7 +101,6 @@ from products.session_replay.backend.queries.console_logs import (
     ConsoleLogLevel,
     get_console_logs,
 )
-from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 from products.session_replay.backend.queries.session_replay_events import (
     SessionReplayEvents,
     get_latest_session_event_properties,
@@ -140,9 +122,15 @@ from products.session_replay.backend.utils import (
     recordings_query_has_event_filters,
 )
 
+logger = structlog.get_logger(__name__)
+tracer = trace.get_tracer(__name__)
+
+
 MAX_RECORDINGS_PER_BULK_ACTION = 20
+
 # Matches recording-api's MAX_DELETE_SESSION_IDS — one downstream call per delete batch.
 MAX_RECORDINGS_PER_BULK_DELETE = 100
+
 SNAPSHOT_BLOCK_FETCH_CONCURRENCY = 10
 
 SNAPSHOTS_BY_PERSONAL_API_KEY_COUNTER = Counter(
@@ -180,16 +168,9 @@ FETCH_BLOCKS_HISTOGRAM = Histogram(
     labelnames=["decompress"],
 )
 
-SESSION_RECORDING_THROTTLED = Counter(
-    "session_recording_api_throttled_total",
-    "Throttled responses from the session recording API",
-    labelnames=["location", "auth_type"],
-)
-
-_OTEL_PLAYBACK = OtelInstrumentFactory("session-replay-playback")
-
 # The matching events query only reads, so a retry is safe even when ClickHouse stopped it part way.
 _MATCHING_EVENTS_RETRYABLE_ERRORS = (*CH_TRANSIENT_ERRORS, CHQueryErrorQueryWasCancelled)
+
 # ABORTED has no dedicated error class. A node that shuts down mid-query raises it.
 _CLICKHOUSE_ABORTED_ERROR_CODE = 236
 
@@ -198,28 +179,6 @@ def _is_retryable_matching_events_error(error: Exception) -> bool:
     if isinstance(error, _MATCHING_EVENTS_RETRYABLE_ERRORS):
         return True
     return isinstance(error, ServerException) and error.code == _CLICKHOUSE_ABORTED_ERROR_CODE
-
-
-def _count_session_recording_throttled(location: str, auth_type: str) -> None:
-    SESSION_RECORDING_THROTTLED.labels(location=location, auth_type=auth_type).inc()
-    _OTEL_PLAYBACK.record_counter_twin(SESSION_RECORDING_THROTTLED, 1, {"location": location, "auth_type": auth_type})
-
-
-logger = structlog.get_logger(__name__)
-tracer = trace.get_tracer(__name__)
-
-
-def _request_auth_type(request) -> str:
-    authenticator = getattr(request, "successful_authenticator", None)
-    if isinstance(authenticator, PersonalAPIKeyAuthentication):
-        return "personal_api_key"
-    if isinstance(authenticator, SharingAccessTokenAuthentication):
-        return "shared"
-    if isinstance(authenticator, OAuthAccessTokenAuthentication):
-        return "oauth"
-    if isinstance(authenticator, JwtAuthentication):
-        return "jwt"
-    return "logged_in"
 
 
 # The replay asset proxy serves only the web player under a login session, a share link, or an export.
@@ -231,9 +190,9 @@ _PLAYER_AUTHENTICATION_CLASSES = (
     ExportRendererAuthentication,
 )
 
-
 # Every blob key in a range becomes a block that recording-api decompresses and holds in memory to serve.
 SNAPSHOT_MAX_BLOB_KEYS_PLAYER = 100
+
 SNAPSHOT_MAX_BLOB_KEYS_SCRIPTED = 20
 
 
@@ -289,46 +248,6 @@ def _replay_blocks_access_for_player(request, team_id: int, session_id: str) -> 
 
 # Type alias to avoid shadowing by SessionRecordingViewSet.list method
 BlockList = list[Any]
-
-
-def _get_session_ids_from_comment_search(
-    team: Team, comment_filter: RecordingPropertyFilter | None
-) -> list[str] | None:
-    """
-    Search for comments containing the given text and return the session IDs they're associated with.
-    an empty list means "no session can possibly match"
-    whereas None means "comment text does not restrict this search"
-    """
-    if not comment_filter:
-        return None
-
-    base_query = Comment.objects.filter(team=team, scope="Replay").exclude(deleted=True)
-
-    operator = comment_filter.operator
-    value = comment_filter.value
-
-    if operator == PropertyOperator.IS_SET:
-        # some replay comments keep their text only in rich_content
-        has_text = Q(content__isnull=False) & ~Q(content="")
-        base_query = base_query.filter(has_text | Q(rich_content__isnull=False))
-    elif operator == PropertyOperator.EXACT:
-        # do the check here to help mypy
-        if value is None or value == "":
-            return None
-
-        # the exact matching query accepts an array of values
-        for v in value if isinstance(value, list) else [value]:
-            base_query = base_query.filter(content=v)
-    elif operator == PropertyOperator.ICONTAINS:
-        # do the check here to help mypy
-        if value is None or value == "":
-            return None
-
-        base_query = base_query.filter(content__icontains=value)
-    else:
-        raise ValidationError("Unsupported operator for comment search: " + str(operator))
-
-    return list(base_query.values_list("item_id", flat=True).distinct())
 
 
 class ChatMessage(BaseModel):
@@ -693,15 +612,9 @@ class SessionRecordingListResponseSerializer(serializers.Serializer):
     )
 
 
-@frozen
-class RecordingsListingResult:
-    recordings: list[SessionRecording]
-    more_recordings_available: bool
-    timings_header: str
-    next_cursor: str | None
-
-
-def list_recordings_response(listing_result: RecordingsListingResult, context: dict[str, Any]) -> Response:
+def list_recordings_response(
+    listing_result: recording_listing.RecordingsListingResult, context: dict[str, Any]
+) -> Response:
     session_recording_serializer = SessionRecordingSerializer(listing_result.recordings, context=context, many=True)
     results = session_recording_serializer.data
 
@@ -737,7 +650,7 @@ def run_recordings_list_query(
     allow_event_property_expansion: bool = False,
 ) -> dict[str, Any]:
     """Fetch and serialize recordings the same way as SessionRecordingViewSet.list."""
-    listing_result = list_recordings_from_query(
+    listing_result = recording_listing.list_recordings_from_query(
         query=query,
         user=user,
         team=team,
@@ -780,145 +693,6 @@ def stream_from(url: str, headers: dict | None = None) -> Generator[requests.Res
         session.close()
 
 
-REPLAY_TIER_CACHE_TTL_SECONDS = 12 * 60 * 60
-# backward compat alias
-SNAPSHOTS_TIER_CACHE_TTL_SECONDS = REPLAY_TIER_CACHE_TTL_SECONDS
-
-SNAPSHOT_DEFAULT_TIER = "free"
-
-
-def snapshot_rates() -> dict[str, dict[str, str]]:
-    return {
-        "free": {
-            "snapshots_burst": settings.SNAPSHOT_RATE_FREE_BURST,
-            "snapshots_sustained": settings.SNAPSHOT_RATE_FREE_SUSTAINED,
-        },
-        "paid": {
-            "snapshots_burst": settings.SNAPSHOT_RATE_PAID_BURST,
-            "snapshots_sustained": settings.SNAPSHOT_RATE_PAID_SUSTAINED,
-        },
-        "enterprise": {
-            "snapshots_burst": settings.SNAPSHOT_RATE_ENTERPRISE_BURST,
-            "snapshots_sustained": settings.SNAPSHOT_RATE_ENTERPRISE_SUSTAINED,
-        },
-    }
-
-
-SNAPSHOT_RATES = snapshot_rates()
-
-
-def listing_rates() -> dict[str, dict[str, str]]:
-    return {
-        "free": {
-            "listing_burst": settings.LISTING_RATE_FREE_BURST,
-            "listing_sustained": settings.LISTING_RATE_FREE_SUSTAINED,
-        },
-        "paid": {
-            "listing_burst": settings.LISTING_RATE_PAID_BURST,
-            "listing_sustained": settings.LISTING_RATE_PAID_SUSTAINED,
-        },
-        "enterprise": {
-            "listing_burst": settings.LISTING_RATE_ENTERPRISE_BURST,
-            "listing_sustained": settings.LISTING_RATE_ENTERPRISE_SUSTAINED,
-        },
-    }
-
-
-LISTING_RATES = listing_rates()
-
-
-def get_cached_org_tier(team_id: int) -> str:
-    # v2 cache key: classifier was widened to the full ENTERPRISE_FEATURES - SCALE_FEATURES
-    # set plus ACCESS_CONTROL; keyed separately so stale pre-migration values don't serve.
-    cache_key = f"replay_org_tier_v2_{team_id}"
-    tier = cache.get(cache_key)
-    if tier is not None:
-        return tier
-
-    organization = Organization.objects.filter(team=team_id).first()
-    tier = organization.get_plan_tier() if organization is not None else SNAPSHOT_DEFAULT_TIER
-    cache.set(cache_key, tier, REPLAY_TIER_CACHE_TTL_SECONDS)
-    return tier
-
-
-class _TierAwareReplayThrottle(PersonalApiKeyRateThrottle):
-    def _get_rates(self) -> dict[str, dict[str, str]]:
-        raise NotImplementedError("Subclasses must implement _get_rates")
-
-    def _apply_tier_rates(self, tier: str) -> None:
-        if self.scope is None:
-            raise ValueError("_TierAwareReplayThrottle subclasses must set scope")
-        base_scope = self.scope
-        rates = self._get_rates()
-        resolved_tier = tier if tier in rates else SNAPSHOT_DEFAULT_TIER
-        self.rate = rates[resolved_tier][base_scope]
-        self.num_requests, self.duration = self.parse_rate(self.rate)
-        self.scope = f"{base_scope}_{resolved_tier}"
-
-    def _is_personal_api_key_request(self, request) -> bool:
-        return _request_auth_type(request) == "personal_api_key"
-
-    def allow_request(self, request, view):
-        if self._is_personal_api_key_request(request):
-            try:
-                team_id = self.safely_get_team_id_from_view(view)
-                tier = get_cached_org_tier(team_id) if team_id else SNAPSHOT_DEFAULT_TIER
-                self._apply_tier_rates(tier)
-            except Exception:
-                logger.exception("replay_throttle_tier_lookup_failed")
-                self._apply_tier_rates(SNAPSHOT_DEFAULT_TIER)
-        return super().allow_request(request, view)
-
-
-class SnapshotsBurstRateThrottle(_TierAwareReplayThrottle):
-    scope = "snapshots_burst"
-    rate = SNAPSHOT_RATES[SNAPSHOT_DEFAULT_TIER]["snapshots_burst"]
-
-    def _get_rates(self) -> dict[str, dict[str, str]]:
-        return snapshot_rates()
-
-
-class SnapshotsSustainedRateThrottle(_TierAwareReplayThrottle):
-    scope = "snapshots_sustained"
-    rate = SNAPSHOT_RATES[SNAPSHOT_DEFAULT_TIER]["snapshots_sustained"]
-
-    def _get_rates(self) -> dict[str, dict[str, str]]:
-        return snapshot_rates()
-
-
-class ListingBurstRateThrottle(_TierAwareReplayThrottle):
-    scope = "listing_burst"
-    rate = LISTING_RATES[SNAPSHOT_DEFAULT_TIER]["listing_burst"]
-
-    def _get_rates(self) -> dict[str, dict[str, str]]:
-        return listing_rates()
-
-
-class ListingSustainedRateThrottle(_TierAwareReplayThrottle):
-    scope = "listing_sustained"
-    rate = LISTING_RATES[SNAPSHOT_DEFAULT_TIER]["listing_sustained"]
-
-    def _get_rates(self) -> dict[str, dict[str, str]]:
-        return listing_rates()
-
-
-def get_replay_listing_throttle_error(request, view) -> str | None:
-    """Return a client-facing error when replay listing throttles would block this request."""
-    auth_type = _request_auth_type(request)
-    for throttle_cls in (ListingBurstRateThrottle, ListingSustainedRateThrottle):
-        throttle = throttle_cls()
-        if throttle.allow_request(request, view):
-            continue
-        wait = throttle.wait()
-        scope = throttle.scope or "listing"
-        _count_session_recording_throttled(location=scope, auth_type=auth_type)
-        if wait:
-            return f"Rate limit exceeded. Expected available in {wait} seconds."
-        return "Rate limit exceeded. Try again later."
-    # None: both listing burst and sustained throttles allowed the request.
-    return None
-
-
 class SessionRecordingAtCapacity(Throttled):
     wait: int
     default_detail = "ClickHouse is at capacity. Try again later."
@@ -927,99 +701,6 @@ class SessionRecordingAtCapacity(Throttled):
         # Passing wait to Throttled's constructor also changes the response body.
         super().__init__()
         self.wait = wait
-
-
-class SharingTokenReplayThrottle(SimpleRateThrottle):
-    """Per-token cap for replay endpoints reached via a sharing-token authenticator."""
-
-    scope = "replay_sharing_token"
-
-    def __init__(self) -> None:
-        # Read at instantiation so override_settings takes effect.
-        self.rate = settings.REPLAY_SHARING_TOKEN_RATE
-        super().__init__()
-
-    def get_cache_key(self, request, view) -> str | None:
-        auth = request.successful_authenticator
-        token = getattr(getattr(auth, "sharing_configuration", None), "access_token", None)
-        if not token:
-            return None
-        # Hash the bearer token before composing the key — mirrors PersonalApiKeyRateThrottle.
-        return self.cache_format % {"scope": self.scope, "ident": hash_key_value(token)}
-
-    def allow_request(self, request, view) -> bool:
-        if not is_rate_limit_enabled(round(time.time() / 60)):
-            return True
-        team_id = PersonalApiKeyRateThrottle.safely_get_team_id_from_view(view)
-        if team_id is not None and team_is_allowed_to_bypass_throttle(team_id):
-            return True
-        if super().allow_request(request, view):
-            return True
-        _count_session_recording_throttled(location=self.scope, auth_type="sharing_token")
-        return False
-
-
-class _SnapshotUserRateThrottle(SimpleRateThrottle):
-    """Per-user cap on blob fetches from a browser session or an OAuth token.
-
-    The view checks it only for blob fetches, not through throttle_classes, so listing sources never uses quota.
-    It does not reuse the shared user-bucket throttle, because that one counts every refusal in the global
-    rate_limit_exceeded metrics, which log-only mode would fill with requests it never blocked.
-    """
-
-    scope: str
-    rate_setting: str
-
-    def __init__(self) -> None:
-        # Read at instantiation so override_settings takes effect.
-        self.rate = getattr(settings, self.rate_setting)
-        super().__init__()
-
-    def get_cache_key(self, request, view) -> str | None:
-        if not request.user or not request.user.is_authenticated:
-            return None
-        return self.cache_format % {"scope": self.scope, "ident": request.user.pk}
-
-    def allow_request(self, request, view) -> bool:
-        try:
-            return self._allow_request(request, view)
-        except Exception as e:
-            # The quota protects storage, not access, so a cache outage must not stop playback.
-            capture_exception(e, {"location": "snapshot_user_rate_throttle", "scope": self.scope})
-            return True
-
-    def _allow_request(self, request, view) -> bool:
-        if not is_rate_limit_enabled(round(time.time() / 60)):
-            return True
-        team_id = PersonalApiKeyRateThrottle.safely_get_team_id_from_view(view)
-        if team_id is not None and team_is_allowed_to_bypass_throttle(team_id):
-            return True
-        if super().allow_request(request, view):
-            return True
-        enforced = settings.SNAPSHOT_USER_RATE_LIMIT_ENFORCED
-        location = self.scope if enforced else f"{self.scope}_log_only"
-        _count_session_recording_throttled(location=location, auth_type=_request_auth_type(request))
-        # A client over the limit stays over it for every later request, so log once a minute per user, not per request.
-        if cache.add(f"{self.scope}_logged:{request.user.pk}", 1, timeout=60):
-            # Warning, not info: production drops INFO from this logger, and this line is how we see who goes over.
-            logger.warning(
-                "snapshot_user_rate_limit_exceeded",
-                scope=self.scope,
-                enforced=enforced,
-                user_id=request.user.pk,
-                team_id=team_id,
-            )
-        return not enforced
-
-
-class SnapshotsUserBurstRateThrottle(_SnapshotUserRateThrottle):
-    scope = "snapshots_user_burst"
-    rate_setting = "SNAPSHOT_USER_RATE_BURST"
-
-
-class SnapshotsUserSustainedRateThrottle(_SnapshotUserRateThrottle):
-    scope = "snapshots_user_sustained"
-    rate_setting = "SNAPSHOT_USER_RATE_SUSTAINED"
 
 
 def _length_prefix_blocks(blocks: list[bytes]) -> bytes:
@@ -1112,16 +793,20 @@ class SessionRecordingViewSet(
             SharingAccessTokenAuthentication | SharingPasswordProtectedAuthentication,
         ):
             # Sharing-token requests get a per-token cap instead of per-IP / per-team.
-            return [SharingTokenReplayThrottle()]
+            return [rate_limits.SharingTokenReplayThrottle()]
         if self.action == "list":
-            return [*super().get_throttles(), ListingBurstRateThrottle(), ListingSustainedRateThrottle()]
+            return [
+                *super().get_throttles(),
+                rate_limits.ListingBurstRateThrottle(),
+                rate_limits.ListingSustainedRateThrottle(),
+            ]
         return super().get_throttles()
 
     @extend_schema(responses={200: SessionRecordingListResponseSerializer(many=False)})
     def list(self, request: request.Request, *args: Any, **kwargs: Any) -> Response:
         tag_queries(product=Product.REPLAY, feature=Feature.QUERY)
         user_distinct_id = cast(User, request.user).distinct_id
-        auth_type = _request_auth_type(request)
+        auth_type = rate_limits.request_auth_type(request)
 
         try:
             with tracer.start_as_current_span("list_recordings", kind=trace.SpanKind.SERVER):
@@ -1144,12 +829,14 @@ class SessionRecordingViewSet(
 
                 if query.comment_text:
                     with tracer.start_as_current_span("search_comments"):
-                        comment_session_ids = _get_session_ids_from_comment_search(self.team, query.comment_text)
+                        comment_session_ids = recording_listing.get_session_ids_from_comment_search(
+                            self.team, query.comment_text
+                        )
                         query.session_ids = combine_session_id_filters(comment_session_ids, query.session_ids)
 
                 self._maybe_report_recording_list_filters_changed(request, team=self.team)
                 with tracer.start_as_current_span("query_for_recordings"):
-                    query_results = list_recordings_from_query(
+                    query_results = recording_listing.list_recordings_from_query(
                         query,
                         cast(User, request.user),
                         team=self.team,
@@ -1167,7 +854,7 @@ class SessionRecordingViewSet(
 
                     return response
         except ClickHouseAtCapacity as e:
-            _count_session_recording_throttled(location="clickhouse_at_capacity", auth_type=auth_type)
+            rate_limits.count_session_recording_throttled(location="clickhouse_at_capacity", auth_type=auth_type)
             raise SessionRecordingAtCapacity(wait=e.wait) from e
         except (ExposedHogQLError, ExposedCHQueryError) as e:
             # A bad filter or query (e.g. a property referencing a field that doesn't exist on the
@@ -1181,7 +868,7 @@ class SessionRecordingViewSet(
             raise
         except (ServerException, Exception) as e:
             if isinstance(e, ServerException) and "CHQueryErrorTimeoutExceeded" in str(e):
-                _count_session_recording_throttled(location="query_timeout_exceeded", auth_type=auth_type)
+                rate_limits.count_session_recording_throttled(location="query_timeout_exceeded", auth_type=auth_type)
                 raise Throttled(detail="Query timeout exceeded. Try again later.")
 
             posthoganalytics.capture_exception(
@@ -1251,8 +938,12 @@ class SessionRecordingViewSet(
         recording: SessionRecording = self.get_object()
 
         if not request.user.is_anonymous:
-            viewed = current_user_viewed([str(recording.session_id)], cast(User, request.user), self.team)
-            other_viewers = _other_users_viewed([str(recording.session_id)], cast(User, request.user), self.team)
+            viewed = recording_listing.current_user_viewed(
+                [str(recording.session_id)], cast(User, request.user), self.team
+            )
+            other_viewers = recording_listing.other_users_viewed(
+                [str(recording.session_id)], cast(User, request.user), self.team
+            )
 
             recording.viewed = str(recording.session_id) in viewed
             recording.viewers = other_viewers.get(str(recording.session_id), [])
@@ -1327,8 +1018,10 @@ class SessionRecordingViewSet(
             recording.load_person()
             if not request.user.is_anonymous:
                 with tracer.start_as_current_span("check_viewed_for_users"):
-                    viewed = current_user_viewed([str(recording.session_id)], cast(User, request.user), self.team)
-                    other_viewers = _other_users_viewed(
+                    viewed = recording_listing.current_user_viewed(
+                        [str(recording.session_id)], cast(User, request.user), self.team
+                    )
+                    other_viewers = recording_listing.other_users_viewed(
                         [str(recording.session_id)], cast(User, request.user), self.team
                     )
 
@@ -1462,7 +1155,7 @@ class SessionRecordingViewSet(
             "limit": len(session_recording_ids),
         }
         query = RecordingsQuery.model_validate(query_data)
-        listing_result = list_recordings_from_query(query, None, self.team)
+        listing_result = recording_listing.list_recordings_from_query(query, None, self.team)
 
         user_access_control = self.user_access_control
         accessible_recordings = [
@@ -1635,8 +1328,8 @@ class SessionRecordingViewSet(
         throttle_classes=[
             ClickHouseBurstRateThrottle,
             ClickHouseSustainedRateThrottle,
-            SnapshotsBurstRateThrottle,
-            SnapshotsSustainedRateThrottle,
+            rate_limits.SnapshotsBurstRateThrottle,
+            rate_limits.SnapshotsSustainedRateThrottle,
         ],
     )
     def snapshots(self, request: request.Request, **kwargs: Any) -> HttpResponse:
@@ -1655,7 +1348,7 @@ class SessionRecordingViewSet(
         trace.get_current_span().set_attribute("team_id", self.team_id)
         trace.get_current_span().set_attribute("session_id", str(recording.session_id))
 
-        auth_type = _request_auth_type(request)
+        auth_type = rate_limits.request_auth_type(request)
         is_personal_api_key = auth_type == "personal_api_key"
         serializer = SessionRecordingSnapshotsRequestSerializer(
             data=request.GET.dict(),
@@ -1704,7 +1397,10 @@ class SessionRecordingViewSet(
                 # The tier limits cover only personal API keys, so cap browser sessions and OAuth agents here. Exports and
                 # ID-JAG tokens also resolve to a real user, but they must not share that user's quota.
                 if isinstance(request.successful_authenticator, SessionAuthentication | OAuthAccessTokenAuthentication):
-                    for throttle in (SnapshotsUserBurstRateThrottle(), SnapshotsUserSustainedRateThrottle()):
+                    for throttle in (
+                        rate_limits.SnapshotsUserBurstRateThrottle(),
+                        rate_limits.SnapshotsUserSustainedRateThrottle(),
+                    ):
                         if not throttle.allow_request(request, self):
                             raise Throttled(wait=throttle.wait())
                 response = self._stream_blob_v2_to_client(
@@ -1814,7 +1510,7 @@ class SessionRecordingViewSet(
     ) -> Response:
         sources: list[dict] = []
 
-        with _OTEL_PLAYBACK.timed_histogram_twin(GATHER_RECORDING_SOURCES_HISTOGRAM, {"blob_version": "v2"}):
+        with OTEL_PLAYBACK.timed_histogram_twin(GATHER_RECORDING_SOURCES_HISTOGRAM, {"blob_version": "v2"}):
             with timer("list_blocks__gather_session_recording_sources"):
                 # Uncached, so a recording deleted a moment ago fails here before the player asks for any block.
                 blocks = list_blocks(recording, use_cache=False)
@@ -1976,7 +1672,7 @@ class SessionRecordingViewSet(
         span_name = f"fetch_{compress_label}_blocks"
 
         async with recording_api_client() as storage:
-            with _OTEL_PLAYBACK.timed_histogram_twin(FETCH_BLOCKS_HISTOGRAM, {"decompress": str(decompress)}):
+            with OTEL_PLAYBACK.timed_histogram_twin(FETCH_BLOCKS_HISTOGRAM, {"decompress": str(decompress)}):
                 with timer(span_name), tracer.start_as_current_span(span_name):
                     return await self._fetch_blocks_parallel(
                         blocks, min_blob_key, max_blob_key, recording, storage, decompress
@@ -1992,7 +1688,7 @@ class SessionRecordingViewSet(
         decompress: bool = True,
     ) -> HttpResponse:
         async def _run() -> HttpResponse:
-            with _OTEL_PLAYBACK.timed_histogram_twin(
+            with OTEL_PLAYBACK.timed_histogram_twin(
                 STREAM_RESPONSE_TO_CLIENT_HISTOGRAM, {"blob_version": "v2", "decompress": str(decompress)}
             ):
                 blocks = await self._fetch_and_validate_blocks(recording, timer, min_blob_key, max_blob_key)
@@ -2061,266 +1757,6 @@ class SessionRecordingViewSet(
             raise exceptions.ValidationError("Invalid JSON response from OpenAI")
 
         return Response(response_data)
-
-
-@tracer.start_as_current_span("load_recording_if_matches_filters")
-def _load_recording_if_matches_filters(
-    session_id: str,
-    query: RecordingsQuery,
-    team: Team,
-    user: User | None,
-    allow_event_property_expansion: bool,
-) -> SessionRecording | None:
-    """
-    Check if a specific recording matches the current filters (ignoring pagination).
-    Returns the recording if it matches, None otherwise.
-    """
-    # An explicit id set is itself a filter: callers that pass session_ids (pinned recordings,
-    # comment search, the experiment recordings tab's session buckets) are asking for that set
-    # and nothing else, so an id outside it does not match however well it fits the rest.
-    if query.session_ids is not None and session_id not in query.session_ids:
-        return None
-
-    prepend_check_query = query.model_copy(
-        update={
-            "session_ids": [session_id],
-            "session_recording_id": None,
-            "limit": 1,
-            "offset": 0,
-            "after": None,
-        }
-    )
-    ch_query_result = SessionRecordingListFromQuery(
-        query=prepend_check_query,
-        team=team,
-        user=user,
-        hogql_query_modifiers=None,
-        allow_event_property_expansion=allow_event_property_expansion,
-    ).run()
-
-    if not ch_query_result.results:
-        return None
-
-    prepend_recordings = SessionRecording.get_or_build_from_clickhouse(team, ch_query_result.results)
-    if prepend_recordings:
-        return prepend_recordings[0]
-
-    return None
-
-
-def _load_selected_recording_ignoring_filters(session_id: str, team: Team) -> SessionRecording | None:
-    """
-    Load a recording directly by session id, ignoring listing filters.
-
-    Used when a recording explicitly requested via session_recording_id (e.g. a shared link)
-    doesn't match the current filters: we still want the link to open it, flagged with
-    matches_filters=False so the UI can explain why it's shown.
-    """
-    recording = SessionRecording.get_or_build(session_id=session_id, team=team)
-    if recording.deleted:
-        return None
-    if not recording.load_metadata():
-        return None
-    recording.matches_filters = False
-    return recording
-
-
-# TODO i guess this becomes the query runner for our _internal_ use of RecordingsQuery
-def list_recordings_from_query(
-    query: RecordingsQuery,
-    user: User | None,
-    team: Team,
-    allow_event_property_expansion: bool = False,
-    bypass_date_window_for_session_ids: bool = False,
-    allow_combined_event_filters: bool = False,
-) -> RecordingsListingResult:
-    """
-    Loads the listing from ClickHouse, then overlays any Postgres row (pins, shares) onto each result.
-
-    In the context of an API call we'll always have user, but from Celery we might be processing arbitrary filters for a team and there won't be a user
-    """
-    all_session_ids = query.session_ids
-    session_recording_id_to_prepend = query.session_recording_id
-
-    recordings: list[SessionRecording] = []
-    more_recordings_available = False
-    hogql_timings: list[QueryTiming] | None = None
-    next_cursor: str | None = None
-
-    timer = ServerTimingsGathered()
-
-    # An explicitly requested recording gets the same treatment whatever else the query asks for.
-    # Folding it into session_ids instead would skip the match check, so it is never flagged.
-    if session_recording_id_to_prepend:
-        with timer("load_prepend_recording"):
-            prepend_recording = _load_recording_if_matches_filters(
-                session_recording_id_to_prepend,
-                query,
-                team,
-                user,
-                allow_event_property_expansion,
-            )
-            if prepend_recording is None:
-                # The recording was explicitly requested (e.g. a shared link) but doesn't match
-                # the current filters - include it anyway so the link still opens it
-                prepend_recording = _load_selected_recording_ignoring_filters(session_recording_id_to_prepend, team)
-            if prepend_recording:
-                recordings.append(prepend_recording)
-
-    with (
-        timer("load_recordings_from_hogql"),
-        posthoganalytics.new_context(),
-        tracer.start_as_current_span("load_recordings_from_hogql"),
-    ):
-        # Create a copy of the query without session_recording_id for the main query
-        # We've already handled session_recording_id separately above
-        query_for_list = query.model_copy(update={"session_recording_id": None})
-
-        # Resolve the "hide viewed recordings" filter into a server-side exclusion set, so pagination
-        # and the cursor operate on the filtered set. Skip when explicit session_ids are requested
-        # (pinned recordings, comment search) since those are intentional and shouldn't be hidden.
-        session_ids_to_exclude: list[str] = []
-        if query_for_list.session_ids is None:
-            with timer("load_viewed_recordings_to_exclude"):
-                session_ids_to_exclude = _viewed_session_ids_to_exclude(
-                    query_for_list.hide_viewed_recordings, user, team
-                )
-
-        query_result = SessionRecordingListFromQuery(
-            query=query_for_list,
-            team=team,
-            user=user,
-            hogql_query_modifiers=None,
-            allow_event_property_expansion=allow_event_property_expansion,
-            session_ids_to_exclude=session_ids_to_exclude,
-            bypass_date_window_for_session_ids=bypass_date_window_for_session_ids,
-            allow_combined_event_filters=allow_combined_event_filters,
-        ).run()
-        ch_session_recordings = query_result.results
-
-        more_recordings_available = query_result.has_more_recording
-        hogql_timings = query_result.timings
-        next_cursor = query_result.next_cursor
-
-    with timer("build_recordings"), tracer.start_as_current_span("build_recordings"):
-        recordings_from_clickhouse = SessionRecording.get_or_build_from_clickhouse(team, ch_session_recordings)
-        recordings = recordings + recordings_from_clickhouse
-
-    # If we have specified session_ids we need to sort them by the order they were specified. This sits
-    # outside the ClickHouse branch because a request whose ids are all already persisted skips that
-    # branch entirely, and it needs the caller's ordering just the same. An explicitly requested
-    # recording outside the set sorts first, which is where prepending already put it.
-    if all_session_ids:
-        ordering = {session_id: index for index, session_id in enumerate(all_session_ids)}
-        recordings = sorted(recordings, key=lambda x: ordering.get(x.session_id, -1))
-
-    # Deduplicate recordings by session_id (if session_recording_id was fetched separately and also in results)
-    if session_recording_id_to_prepend:
-        seen_ids: set[str] = set()
-        deduped_recordings = []
-        for rec in recordings:
-            if rec.session_id not in seen_ids:
-                seen_ids.add(rec.session_id)
-                deduped_recordings.append(rec)
-        recordings = deduped_recordings
-
-    if user and not user.is_authenticated:  # for mypy
-        raise exceptions.NotAuthenticated()
-
-    recording_ids_in_list: list[str] = [str(r.session_id) for r in recordings]
-    # Update the viewed status for all loaded recordings
-    with timer("load_viewed_recordings"), tracer.start_as_current_span("load_viewed_recordings"):
-        viewed_session_recordings = current_user_viewed(recording_ids_in_list, user, team)
-
-    with timer("load_other_viewers_by_recording"), tracer.start_as_current_span("load_other_viewers_by_recording"):
-        other_viewers = _other_users_viewed(recording_ids_in_list, user, team)
-
-    with timer("load_persons"), tracer.start_as_current_span("load_persons"):
-        distinct_ids = sorted([x.distinct_id for x in recordings if x.distinct_id])
-        with personhog_caller_tag("replay/recordings-persons"):
-            distinct_id_to_person = get_persons_mapped_by_distinct_id(team.pk, distinct_ids)
-
-    with timer("process_persons"), tracer.start_as_current_span("process_persons"):
-        for recording in recordings:
-            recording.viewed = recording.session_id in viewed_session_recordings
-            recording.viewers = other_viewers.get(recording.session_id, [])
-            matched_person = distinct_id_to_person.get(recording.distinct_id) if recording.distinct_id else None
-            if matched_person:
-                recording.person = matched_person
-
-    return RecordingsListingResult(
-        recordings=recordings,
-        more_recordings_available=more_recordings_available,
-        timings_header=timer.to_header_string(hogql_timings),
-        next_cursor=next_cursor,
-    )
-
-
-def _other_users_viewed(recording_ids_in_list: list[str], user: User | None, team: Team) -> dict[str, list[str]]:
-    if not user:
-        return {}
-
-    # we're looping in python
-    # but since we limit the number of session recordings in the results set
-    # it shouldn't be too bad
-    other_viewers: dict[str, list[str]] = {str(x): [] for x in recording_ids_in_list}
-    queryset = (
-        SessionRecordingViewed.objects.filter(team=team, session_id__in=recording_ids_in_list)
-        .exclude(user=user)
-        .values_list("session_id", "user__email")
-    )
-    for session_id, user_email in queryset:
-        other_viewers[session_id].append(str(user_email))
-
-    return other_viewers
-
-
-def current_user_viewed(recording_ids_in_list: list[str], user: User | None, team: Team) -> set[str]:
-    if not user:
-        return set()
-
-    viewed_session_recordings = set(
-        SessionRecordingViewed.objects.filter(team=team, user=user)
-        .filter(session_id__in=recording_ids_in_list)
-        .values_list("session_id", flat=True)
-    )
-    return viewed_session_recordings
-
-
-# The exclusion list is inlined into the ClickHouse query, so an unbounded set (e.g. a large team in
-# 'any-user' mode) could exceed max_query_size and make the query fail or run slowly. Cap it; the
-# client-side filter still hides any viewed recordings beyond the cap.
-MAX_VIEWED_SESSION_IDS_TO_EXCLUDE = 10_000
-
-
-def _viewed_session_ids_to_exclude(
-    hide_viewed_recordings: HideViewedRecordings | None, user: User | None, team: Team
-) -> list[str]:
-    """
-    Resolve the "hide viewed recordings" filter into the set of session_ids to exclude server-side,
-    so pagination and the result cursor operate on the already-filtered set.
-
-    - 'current-user': recordings this user has viewed (empty when there is no user, e.g. Celery callers)
-    - 'any-user': recordings any team member has viewed
-
-    Not bounded by date: SessionRecordingViewed only stores the view time (created_at), which does not
-    correspond to the recording's start_time, so a date bound would exclude/include the wrong rows.
-    Bounded by count: see MAX_VIEWED_SESSION_IDS_TO_EXCLUDE. Ordered by session_id so the truncation
-    is deterministic across paginated requests rather than returning an arbitrary slice each time.
-    """
-    queryset = SessionRecordingViewed.objects.filter(team=team)
-    if hide_viewed_recordings == HideViewedRecordings.CURRENT_USER:
-        if not user:
-            return []
-        queryset = queryset.filter(user=user)
-    elif hide_viewed_recordings != HideViewedRecordings.ANY_USER:
-        return []
-
-    return list(
-        queryset.values_list("session_id", flat=True)
-        .distinct()
-        .order_by("session_id")[:MAX_VIEWED_SESSION_IDS_TO_EXCLUDE]
-    )
 
 
 def create_openai_messages(system_content: str, user_content: str) -> list[ChatCompletionMessageParam]:

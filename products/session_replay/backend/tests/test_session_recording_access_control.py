@@ -11,7 +11,7 @@ from posthog.models.user import User
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
 from products.access_control.backend.models.role import Role, RoleMembership
-from products.session_replay.backend.api.session_recording_api import RecordingsListingResult
+from products.session_replay.backend.logic.recording_listing import RecordingsListingResult
 from products.session_replay.backend.models.session_recording import SessionRecording
 
 
@@ -103,7 +103,7 @@ class TestSessionRecordingAccessControl(APIBaseTest):
         "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
         return_value=[],
     )
-    @patch("products.session_replay.backend.api.session_recording_api.list_recordings_from_query")
+    @patch("products.session_replay.backend.logic.recording_listing.list_recordings_from_query")
     def test_editor_can_bulk_delete_recordings(self, mock_list_recordings, _mock_delete_via_recording_api):
         """Test that a user with editor access can bulk delete recordings"""
         # Create additional recordings
