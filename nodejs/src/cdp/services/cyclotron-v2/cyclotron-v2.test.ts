@@ -5009,40 +5009,64 @@ describe('Cyclotron V2', () => {
             expect(await gaugeValueForQueue('queue-later', futureMetric)).toBe(0)
         })
 
-        it('gives up on a future-scheduled count whose reply stalls, and counts again on a fresh connection', async () => {
-            let stalled = false
+        describe('a future-scheduled count whose reply stalls', () => {
             const open = new Set<Socket>()
-            const proxy = createServer((socket) => {
-                const db = connect(5432, 'localhost')
-                open.add(socket).add(db)
-                socket.pipe(db)
-                db.on('data', (chunk) => {
-                    if (!stalled) {
-                        socket.write(chunk)
-                    }
-                })
-                socket.on('close', () => db.destroy())
-                db.on('close', () => socket.destroy())
-            })
-            await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve))
-            const { port } = proxy.address() as AddressInfo
-            await insertRawJob({ id: uuidv7(), queue_name: 'queue-stall', scheduled: new Date(Date.now() + 60_000) })
-            const janitor = createJanitor({
-                pool: { dbUrl: `postgres://posthog:posthog@127.0.0.1:${port}/test_cyclotron_node` },
-                futureScheduledTimeoutMs: 100,
-            })
-            try {
-                await janitor.measureFutureScheduledDepths()
-                stalled = true
-                await expect(janitor.measureFutureScheduledDepths()).rejects.toThrow()
-                stalled = false
+            let proxy: ReturnType<typeof createServer> | undefined
+            let scheduled: CyclotronV2Janitor | undefined
 
-                expect((await janitor.measureFutureScheduledDepths()).get('queue-stall')).toBe(1)
-            } finally {
+            afterEach(async () => {
                 open.forEach((socket) => socket.destroy())
-                await janitor.stop()
-                proxy.close()
-            }
+                proxy?.close()
+                await scheduled?.stop()
+            })
+
+            it('gives up, and the next scheduled tick sets the gauge', async () => {
+                let stalls = 0
+                proxy = createServer((socket) => {
+                    const db = connect(5432, 'localhost')
+                    open.add(socket).add(db)
+                    let stalled = false
+                    socket.on('data', (chunk: Buffer) => {
+                        if (stalls === 0 && chunk.includes('scheduled > NOW()')) {
+                            stalls++
+                            stalled = true
+                        }
+                        db.write(chunk)
+                    })
+                    db.on('data', (chunk) => {
+                        if (!stalled) {
+                            socket.write(chunk)
+                        }
+                    })
+                    socket.on('close', () => db.destroy())
+                    db.on('close', () => socket.destroy())
+                })
+                await new Promise<void>((resolve) => proxy!.listen(0, '127.0.0.1', resolve))
+                const { port } = proxy.address() as AddressInfo
+                await insertRawJob({
+                    id: uuidv7(),
+                    queue_name: 'queue-stall',
+                    scheduled: new Date(Date.now() + 60_000),
+                })
+                scheduled = createJanitor({
+                    pool: { dbUrl: `postgres://posthog:posthog@127.0.0.1:${port}/test_cyclotron_node` },
+                    stallTimeoutMs: 60_000,
+                    cleanupIntervalMs: 50,
+                    futureScheduledTimeoutMs: 100,
+                })
+
+                await scheduled.start()
+
+                expect(stalls).toBe(1)
+                await waitForExpect(
+                    async () =>
+                        expect(await gaugeValueForQueue('queue-stall', 'cdp_cyclotron_v2_queue_future_scheduled')).toBe(
+                            1
+                        ),
+                    2000,
+                    20
+                )
+            })
         })
 
         it('sweeps expired conversion watchers and idempotency keys and keeps live ones', async () => {
