@@ -143,7 +143,7 @@ Pass the project's `timezone` to `DashboardView` too, so chart axes read in it e
 filters: [{ id: 'time', type: 'time', config: { default: { from: 'now-24h', to: 'now' } } }]
 ```
 
-A chart can override the filters and time range around it. [filters.md](filters.md) covers how, in "Per-chart overrides".
+A chart can override the filters and time range around it. [filters.md](filters.md) covers how, in "Per-panel overrides".
 
 A chart's `config.click` sets what a click on a pie slice or bar list row does: `menu` lists every action from `createChartPanel({ clickActions })`, an action's key runs that one, `none` turns clicks off, and left out it follows `createChartPanel({ defaultClick })`. A Shift, ⌘ or Ctrl click always opens every action as a menu. A query whose rows don't name their property, such as SQL, sets `clickProperty` to the property each label is a value of.
 
@@ -169,7 +169,7 @@ const errorRate = {
 </FiltersContext.Provider>
 ```
 
-- Wrap it in `FiltersContext` only to give a time range or filters. Without it, the query runs on the panel's `timeOverride`.
+- Wrap it in `FiltersContext` only to give a time range or filters. Without it, the query runs on the panel's own `time` override.
 - Wrap it in `PanelHostContext` only to pass a refresh count down.
 - A tile menu takes `actions` for what the tile does to itself. A tile on its own leaves out `placementActions`, which move or remove it in a grid.
 
