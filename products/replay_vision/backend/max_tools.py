@@ -1712,8 +1712,21 @@ class CreateReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
         **kwargs,
     ) -> str:
         return await self._preview(
-            name, sampling_rate, recordings_filters is not None, kwargs.get("experiment_id") is not None
+            name, sampling_rate, recordings_filters is not None, self._experiment_will_narrow(**kwargs)
         )
+
+    def _experiment_will_narrow(self, **kwargs) -> bool:
+        """Whether the scanner about to be saved really watches the named experiment.
+
+        `_create` keeps the id only as a scope under the flag, or in the retired type's config
+        without it, and drops it everywhere else. A preview read off the argument alone promised an
+        experiment-only sweep for a create that scans the whole project.
+        """
+        if kwargs.get("experiment_id") is None:
+            return False
+        if self._scope_enabled:
+            return True
+        return kwargs.get("scanner_type") == ScannerType.EXPERIMENT
 
     @database_sync_to_async
     def _preview(self, name: str, sampling_rate: float, filtered: bool, watches_experiment: bool = False) -> str:

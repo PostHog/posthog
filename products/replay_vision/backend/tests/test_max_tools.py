@@ -1284,13 +1284,29 @@ class TestCreateReplayVisionScannerTool(BaseTest):
     @pytest.mark.django_db
     @pytest.mark.asyncio
     async def test_the_confirmation_says_an_experiment_narrows_the_sweep(self):
-        tool = self._tool()
+        with patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=True):
+            tool = await CreateReplayVisionScannerTool.create_tool_class(team=self.team, user=self.user)
 
         with_experiment = await tool.format_dangerous_operation_preview(name="scoped", experiment_id=7)
         without = await tool.format_dangerous_operation_preview(name="plain")
 
         assert "experiment's participants" in with_experiment
         assert "experiment's participants" not in without
+
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_the_confirmation_does_not_promise_an_experiment_the_create_would_drop(self):
+        # With the flag off a non-experiment type drops `experiment_id` on the way to the serializer,
+        # so a preview that promised the experiment would have the person approve a project-wide
+        # scanner, and its recurring spend, on a scope the saved scanner never has.
+        with patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=False):
+            tool = await CreateReplayVisionScannerTool.create_tool_class(team=self.team, user=self.user)
+
+        monitor = await tool.format_dangerous_operation_preview(name="wide", scanner_type="monitor", experiment_id=7)
+        retired = await tool.format_dangerous_operation_preview(name="kept", scanner_type="experiment", experiment_id=7)
+
+        assert "experiment's participants" not in monitor
+        assert "experiment's participants" in retired
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
