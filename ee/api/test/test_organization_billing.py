@@ -1147,6 +1147,7 @@ class TestProjectBillingAPI(OrganizationBillingTestMixin, APILicensedTest):
             self.assertIn("approaching_limit", product)
             self.assertIn("quota_limited_until", product)
 
+
 SELF_BUILD_FORECAST: dict[str, Any] = {
     "status": "ok",
     "customer_id": 42,
