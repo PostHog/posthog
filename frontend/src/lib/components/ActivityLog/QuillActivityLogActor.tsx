@@ -1,17 +1,19 @@
 import { Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 
 import { QuillPersonAvatar } from 'lib/components/QuillPersonAvatar/QuillPersonAvatar'
+import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture'
 
-import { HumanizedActivityLogItem } from './humanizeActivity'
+import { HumanizedActivityLogItem, serviceAccountActorUser } from './humanizeActivity'
 
 /** The avatar of whoever made a change, with their email or account type on hover when the row may reveal it. */
 export function QuillActivityLogActor({ logItem }: { logItem: HumanizedActivityLogItem }): JSX.Element {
-    const avatar = (
+    const avatar = logItem.isServiceAccount ? (
+        <ProfilePicture user={serviceAccountActorUser(logItem)} size="md" />
+    ) : (
         <QuillPersonAvatar
             name={logItem.name ?? ''}
             email={logItem.email ?? undefined}
             system={logItem.isSystem || logItem.wasImpersonated}
-            bot={logItem.isServiceAccount}
         />
     )
 

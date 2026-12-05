@@ -14,7 +14,7 @@ import { ActivityClientTag } from './ActivityClientTag'
 import { ActivityLogDescription } from './ActivityLogDescription'
 import { ActivityLogDiff } from './ActivityLogDiff'
 import { AgentAttribution } from './AgentAttribution'
-import { HumanizedActivityLogItem } from './humanizeActivity'
+import { HumanizedActivityLogItem, serviceAccountActorUser } from './humanizeActivity'
 import { useCopyActivityLink } from './useCopyActivityLink'
 
 type ActivityLogTabs = 'details' | 'extended description' | 'diff' | 'raw'
@@ -170,18 +170,18 @@ function RowActor({ logItem }: { logItem: HumanizedActivityLogItem }): JSX.Eleme
             <span className="flex shrink-0 self-start">
                 <ProfilePicture
                     showName={false}
-                    user={{
-                        first_name:
-                            logItem.isSystem || logItem.wasImpersonated || !logItem.email ? logItem.name : undefined,
-                        email: logItem.email ?? undefined,
-                    }}
-                    type={
-                        logItem.isSystem || logItem.wasImpersonated
-                            ? 'system'
-                            : logItem.isServiceAccount
-                              ? 'bot'
-                              : 'person'
+                    user={
+                        logItem.isServiceAccount
+                            ? serviceAccountActorUser(logItem)
+                            : {
+                                  first_name:
+                                      logItem.isSystem || logItem.wasImpersonated || !logItem.email
+                                          ? logItem.name
+                                          : undefined,
+                                  email: logItem.email ?? undefined,
+                              }
                     }
+                    type={logItem.isSystem || logItem.wasImpersonated ? 'system' : 'person'}
                     size="lg"
                 />
             </span>

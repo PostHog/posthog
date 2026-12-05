@@ -240,6 +240,20 @@ export function isServiceAccountActor(logItem: ActivityLogItem): boolean {
     )
 }
 
+/**
+ * The user ProfilePicture draws for a service account actor. It keeps the generated email, which
+ * picks the account's hedgehog, although the row never prints it.
+ */
+export function serviceAccountActorUser(
+    logItem: HumanizedActivityLogItem
+): Pick<UserBasicType, 'first_name' | 'email' | 'type'> {
+    return {
+        first_name: logItem.name ?? '',
+        email: logItem.unprocessed?.user?.email ?? '',
+        type: 'service_account',
+    }
+}
+
 // Kept apart from actorEmailForLogItem because that one also feeds the Gravatar lookup, and a
 // member whose name is their email still has a Gravatar to show.
 export function actorEmailToRevealForLogItem(logItem: ActivityLogItem): string | null {
