@@ -24,6 +24,7 @@ from django.utils import timezone
 
 from clickhouse_driver.errors import ServerException
 from parameterized import param, parameterized
+from redis.exceptions import ConnectionError as RedisConnectionError
 from rest_framework import status
 
 from posthog.schema import PersonsOnEventsMode, PropertyOperator
@@ -6546,12 +6547,16 @@ email@example.org,
 
     @parameterized.expand(
         [
-            ("mark_not_recorded", "record_static_cohort_member_removal", False),
-            ("mark_unreadable", "static_cohort_member_removal_pending", None),
+            (
+                "mark_not_recorded",
+                "products.cohorts.backend.static_reconciliation.record_static_cohort_member_removal",
+                {"return_value": False},
+            ),
+            ("mark_unreadable", "redis.Redis.hexists", {"side_effect": RedisConnectionError}),
         ]
     )
     def test_remove_person_from_static_cohort_gives_up_when_redis_cannot_tell_a_re_add(
-        self, _name, redis_helper, redis_answer
+        self, _name, redis_target, redis_behavior
     ):
         static_cohort = Cohort.objects.create(team=self.team, name="Test Static Cohort", is_static=True)
         person = _create_person(team_id=self.team.pk, distinct_ids=["test-person-to-remove"])
@@ -6570,7 +6575,7 @@ email@example.org,
         with (
             patch("products.cohorts.backend.models.util.sync_execute", side_effect=reject_first_delete),
             patch("products.cohorts.backend.models.util.time.sleep"),
-            patch(f"products.cohorts.backend.static_reconciliation.{redis_helper}", return_value=redis_answer),
+            patch(redis_target, **redis_behavior),
         ):
             response = self.client.patch(
                 f"/api/projects/{self.team.id}/cohorts/{static_cohort.id}/remove_person_from_static_cohort",
