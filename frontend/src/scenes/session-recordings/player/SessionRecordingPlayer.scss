@@ -68,6 +68,11 @@
             flex-direction: column;
             min-width: 0;
             min-height: 0;
+            overflow-y: auto;
+
+            > * {
+                flex-shrink: 0;
+            }
         }
 
         &-right-dock {
@@ -81,11 +86,39 @@
         .SessionRecordingPlayerWrapper__player {
             z-index: 2;
             display: flex;
+            flex: none;
             background: var(--color-bg-surface-primary);
 
             &--fullscreen {
                 position: static;
                 height: auto;
+            }
+
+            // Not keyed on the fullscreen class, which is also set when the browser refuses to go full screen.
+            &:not(:fullscreen, [popover]) {
+                .SessionRecordingPlayer {
+                    height: auto;
+                    min-height: 14rem;
+                }
+
+                .SessionRecordingPlayer__body {
+                    flex: 1 0 auto;
+                    width: 100%;
+                    height: auto;
+                    min-height: 12rem;
+                    max-height: calc(100cqh - 5.5rem);
+                    aspect-ratio: var(--player-aspect-ratio, 16 / 10);
+                }
+
+                .PlayerFrame {
+                    position: absolute;
+                    inset: 0;
+                }
+
+                .SessionRecordingPlayer:has(.SessionRecordingPlayerExplorer) {
+                    height: calc(100cqh - 2.5rem);
+                    min-height: 18rem;
+                }
             }
         }
 
@@ -93,13 +126,21 @@
             height: auto;
             container-type: inline-size;
 
-            .SessionRecordingPlayerWrapper__player {
-                flex: none;
-                height: clamp(18rem, min(60vh, 62.5cqw + 6rem), 40rem);
+            .SessionRecordingPlayerWrapper__column {
+                overflow-y: visible;
+            }
+
+            .SessionRecordingPlayerWrapper__player:not(:fullscreen, [popover]) {
+                .SessionRecordingPlayer__body {
+                    max-height: calc(100vh - 18rem);
+                }
+
+                .SessionRecordingPlayer:has(.SessionRecordingPlayerExplorer) {
+                    height: calc(100vh - 16rem);
+                }
             }
         }
 
-        // The resizable panel puts the player ref on an element that has no class, one level above the player.
         .SessionRecordingPlayerWrapper__column > [popover] {
             @include fills-window-as-popover;
         }

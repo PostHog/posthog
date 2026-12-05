@@ -88,6 +88,7 @@ export function PurePlayer({ noMeta = false, noBorder = false }: PurePlayerProps
         sessionPlayerData,
         isFullScreen,
         explorerMode,
+        resolution,
         isBuffering,
         isCommenting,
         quickEmojiIsOpen,
@@ -441,6 +442,14 @@ export function PurePlayer({ noMeta = false, noBorder = false }: PurePlayerProps
                                     <div className="relative">{showMeta ? <PlayerMetaBar /> : null}</div>
                                     <div
                                         className="SessionRecordingPlayer__body"
+                                        // eslint-disable-next-line react/forbid-dom-props
+                                        style={
+                                            resolution && resolution.width > 0 && resolution.height > 0
+                                                ? ({
+                                                      '--player-aspect-ratio': `${resolution.width} / ${resolution.height}`,
+                                                  } as React.CSSProperties)
+                                                : undefined
+                                        }
                                         draggable={draggable && !isCommenting}
                                         {...elementProps}
                                     >
