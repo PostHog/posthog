@@ -491,11 +491,11 @@ def warm_caches(
                     # Use pre-loaded data if available (set_cache_value tracks expiry automatically)
                     if batch_data and team.id in batch_data:
                         config.hypercache.set_cache_value(team, batch_data[team.id], ttl=ttl_seconds)
+                        successful += 1
+                    elif config.update_fn(team, ttl=ttl_seconds):
+                        successful += 1
                     else:
-                        # Fall back to regular update (will load individually)
-                        config.update_fn(team, ttl=ttl_seconds)
-
-                    successful += 1
+                        failed += 1
                 except Exception as e:
                     logger.warning(
                         f"Failed to warm {config.log_prefix[:-1]} for team",

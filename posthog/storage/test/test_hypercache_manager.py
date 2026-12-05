@@ -663,6 +663,18 @@ class TestConfigGetTeamsQuerysetFn(BaseTest):
         assert config.get_teams_queryset().count() >= 1
 
 
+class TestWarmCacheCounts(BaseTest):
+    def test_failed_fallback_counts_in_progress_and_final_result(self) -> None:
+        other = Team.objects.create(organization=self.organization, name="Second")
+        config = create_test_config(update_fn=MagicMock(side_effect=[False, True]))
+        progress = MagicMock()
+
+        result = warm_caches(config, team_ids=[self.team.id, other.id], stagger_ttl=False, progress_callback=progress)
+
+        assert result == (1, 1)
+        progress.assert_called_once_with(2, 2, 1, 1)
+
+
 class TestWarmCachesQuerysetScoping(BaseTest):
     """Test that warm_caches() scopes teams via config.get_teams_queryset()."""
 
