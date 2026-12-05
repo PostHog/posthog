@@ -11,6 +11,7 @@ import { pluralize } from 'lib/utils/strings'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
+import { ScoutRosterSpaceNote } from '../../../../spaces/scouts/ScoutRosterSpaceNote'
 import { scoutFleetLogic } from '../../../logics/scoutFleetLogic'
 import { nextRunAt, SCOUT_GROUP_LABEL, ScoutRosterRow, scoutSubtitle } from '../../../utils/scoutGroups'
 import { runStripEmptyLabel, scoutDisplayName } from '../../../utils/scoutRunsWindow'
@@ -102,6 +103,7 @@ export const ScoutRosterCard = memo(function ScoutRosterCard({ row }: { row: Sco
                         <span>
                             <ScoutCadenceLabel config={config} />
                         </span>
+                        <ScoutRosterSpaceNote spaceId={config.space_id} />
                         {hasNextRun && (
                             <>
                                 <MetaSeparator />

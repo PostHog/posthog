@@ -14,6 +14,16 @@ import { mockScoutConfigs } from '../../../__mocks__/scoutConfigs'
 import { SCOUT_TOOL_CATALOGUE } from './scoutToolFixtures'
 import { ScoutToolsSection } from './ScoutToolsSection'
 
+const CONTRACT_SPACE_RUN_CONTEXT_TOOLS = [
+    'scout-space-get',
+    'scout-space-update',
+    'scout-space-context-update',
+    'scout-space-reports-add',
+    'scout-space-spec-propose',
+    'scout-space-spec-update',
+    'scout-space-setup',
+] as const
+
 describe('ScoutToolsSection', () => {
     beforeEach(() => {
         localStorage.clear()
@@ -120,5 +130,51 @@ describe('ScoutToolsSection', () => {
         expect(onUpdate).toHaveBeenCalledWith('config-1', {
             allowed_mcp_tools: savedTools.length ? ['dashboard-update', 'insight-get'] : ['dashboard-update'],
         })
+    })
+
+    it.each([
+        [
+            'hides all seven space tools when self-driving spaces is disabled',
+            {
+                [FEATURE_FLAGS.SCOUTS_TOOL_ACCESS]: true,
+                [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+                [FEATURE_FLAGS.SELF_DRIVING_QUILL_UI]: 'test',
+                [FEATURE_FLAGS.SELF_DRIVING_SPACES]: false,
+            },
+            false,
+        ],
+        [
+            'shows all seven space tools when self-driving spaces is enabled',
+            {
+                [FEATURE_FLAGS.SCOUTS_TOOL_ACCESS]: true,
+                [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+                [FEATURE_FLAGS.SELF_DRIVING_QUILL_UI]: 'test',
+                [FEATURE_FLAGS.SELF_DRIVING_SPACES]: true,
+            },
+            true,
+        ],
+    ])('%s in the scout tools picker', async (_label, flags, expectSpaceToolsVisible) => {
+        const catalogueWithSpaceTools = {
+            ...SCOUT_TOOL_CATALOGUE,
+            run_context_tools: [...SCOUT_TOOL_CATALOGUE.run_context_tools, ...CONTRACT_SPACE_RUN_CONTEXT_TOOLS],
+        }
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/scout/configs/tool_catalogue/': () => [200, catalogueWithSpaceTools],
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], flags)
+
+        renderSection()
+        fireEvent.click(screen.getByText('Chosen tools'))
+        await screen.findByText('Get skill')
+
+        for (const name of CONTRACT_SPACE_RUN_CONTEXT_TOOLS) {
+            if (expectSpaceToolsVisible) {
+                expect(screen.getByText(name)).toBeInTheDocument()
+            } else {
+                expect(screen.queryByText(name)).not.toBeInTheDocument()
+            }
+        }
     })
 })
