@@ -88,7 +88,7 @@ Get these right in the code you write:
 Before you write either, read [references/scheduled-and-batch-sends.md](references/scheduled-and-batch-sends.md). It has the limits, the results and the errors.
 
 - **Schedule:** pass `scheduled_at` (`scheduledAt` in Node.js, `ScheduledAt` in Go and .NET) on either send form, an ISO 8601 time with a UTC offset, at most 7 days ahead. Only PostHog Cloud schedules emails, and a scheduled email can't be canceled or moved yet. An email the app may need to call off stays in the app's own job queue.
-- **Batch:** the SDK's batch method, or `POST https://<app host>/api/messaging/send/email_batch/`, sends one email to each of 1 to 100 recipients, each with its own `to`, `distinct_id`, template data and idempotency key. Use it when many people get the same email at once, such as a daily digest. Each recipient's result is `queued`, `failed` or `unconfirmed`. Send an unconfirmed one again with the same key, never with a new one.
+- **Batch:** the SDK's batch method, or `POST https://<app host>/api/messaging/send/email_batch/`, sends one email to each of 1 to 100 recipients, each with its own `to`, `distinct_id`, template data and idempotency key. Use it when many people get the same email at once, such as a daily digest. Each recipient's result is `queued`, `failed` or `unconfirmed`. Send an unconfirmed one again with the same key within 24 hours of the first request that used it, never with a new key. After that, read its status first.
 
 ## Check what happened to an email
 

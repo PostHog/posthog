@@ -35,7 +35,7 @@ The **Scheduled send** and **Batch** lines give the version that each needs, whi
 - **Result:** a `*posthog.SendEmailResult` with `ID`, and an error that is a `*posthog.EmailError` with `Code`.
 - **Status:** `client.Emails().Get(ctx, messageID)` returns a `*posthog.EmailStatus`.
 - **Scheduled send:** `ScheduledAt` (a `time.Time`) on `posthog.TemplateEmail` or `posthog.CodeEmail`, in `v2.14.0` or later. posthog-go 1.x can't schedule. The result's `Status` is `scheduled` or `queued`, and `ScheduledAt` is the confirmed time.
-- **Batch:** `client.Emails().Batch(ctx, posthog.TemplateEmailBatch{TemplateID, TemplateData, Recipients: []posthog.BatchRecipient{{To, DistinctID, TemplateData, IdempotencyKey}}})`, in `v2.14.0` or later. It returns a `*posthog.SendBatchResult` with `Results`. When PostHog refuses the batch as a whole, it returns both a result with every recipient and the `*posthog.EmailError`.
+- **Batch:** `client.Emails().Batch(ctx, posthog.TemplateEmailBatch{TemplateID: ..., TemplateData: ..., Recipients: []posthog.BatchRecipient{{To: ..., DistinctID: ..., TemplateData: ..., IdempotencyKey: ...}}})`, in `v2.14.0` or later. It returns a `*posthog.SendBatchResult` with `Results`. When PostHog refuses the batch as a whole, it returns both a result with every recipient and the `*posthog.EmailError`.
 
 ## Ruby
 
@@ -68,7 +68,7 @@ The **Scheduled send** and **Batch** lines give the version that each needs, whi
 - **Result:** a `SendEmailResult` with `Id`. It throws `EmailException`, with `Code`.
 - **Status:** `await emails.GetAsync(messageId)` returns an `EmailStatus`.
 - **Scheduled send:** `ScheduledAt` (a `DateTimeOffset`) on either options class, in `2.33.0` or later. The result's `ScheduledAt` is the confirmed time, or `null` when the email goes out now.
-- **Batch:** `await emails.BatchAsync(new SendTemplateBatchOptions { TemplateId, TemplateData, Recipients = [new BatchRecipient { To, DistinctId, TemplateData, IdempotencyKey }] })`, in `2.33.0` or later. It returns a `SendBatchResult` with `Results`, and throws `EmailBatchException`, with `Results`, when PostHog refuses the batch as a whole.
+- **Batch:** `await emails.BatchAsync(new SendTemplateBatchOptions { TemplateId = ..., TemplateData = ..., Recipients = [new BatchRecipient { To = ..., DistinctId = ..., TemplateData = ..., IdempotencyKey = ... }] })`, in `2.33.0` or later. It returns a `SendBatchResult` with `Results`, and throws `EmailBatchException`, with `Results`, when PostHog refuses the batch as a whole.
 
 ## Rust
 
