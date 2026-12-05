@@ -39,7 +39,11 @@ from products.tasks.backend.logic.services.gateway_model_pin import (
     model_allowed_by_product_pin,
 )
 from products.tasks.backend.logic.services.run_actor import is_slack_interaction_state
-from products.tasks.backend.logic.services.sandbox_config import MAX_SANDBOX_TTL_SECONDS, sandbox_ai_gateway_worker_url
+from products.tasks.backend.logic.services.sandbox_config import (
+    MAX_SANDBOX_TTL_SECONDS,
+    sandbox_ai_gateway_dev_token,
+    sandbox_ai_gateway_worker_url,
+)
 
 if TYPE_CHECKING:
     from posthog.llm.gateway_client import AIGatewayConfig
@@ -76,6 +80,7 @@ _SIGNALS_STAGE_PRODUCTS = frozenset(
     {"scout", "research", "implementation", "repo_selection", "custom_agent", "inbox", "chat", "scout_suggestions"}
 )
 _SCOUT_STAGE_PREFIX = "scout:"
+_EVERY_PRODUCT_ENTRY = "*"
 
 # Products whose runs may mint an internally funded token. Mint scope needs
 # server-side provenance: `internal` and some origin_product values are
@@ -172,14 +177,29 @@ def resolve_sandbox_ai_product(
     return gateway_product
 
 
+def _routing_entries(products_csv: str) -> set[str]:
+    return {entry.strip() for entry in products_csv.split(",") if entry.strip()}
+
+
+def _routes_every_product(entries: set[str]) -> bool:
+    return _EVERY_PRODUCT_ENTRY in entries and settings.DEBUG
+
+
+def sandbox_routed_products(ai_product: str, products_csv: str) -> str:
+    entries = _routing_entries(products_csv)
+    if _routes_every_product(entries):
+        return ",".join(sorted((entries - {_EVERY_PRODUCT_ENTRY}) | {ai_product}))
+    return products_csv
+
+
 def sandbox_product_routed(ai_product: str, ai_stage: str | None, products_csv: str) -> bool:
     """Whether the allowlist routes this run to the Go gateway.
 
     Entries may qualify scouts by skill (`signals_scout:web-analytics`); a plain product
     entry matches every run of that product.
     """
-    entries = {entry.strip() for entry in products_csv.split(",") if entry.strip()}
-    if ai_product in entries:
+    entries = _routing_entries(products_csv)
+    if ai_product in entries or _routes_every_product(entries):
         return True
     if ai_stage and ai_stage.startswith(_SCOUT_STAGE_PREFIX):
         skill = ai_stage[len(_SCOUT_STAGE_PREFIX) :]
@@ -348,6 +368,8 @@ def token_cap_usd(team_id: int, ai_product: str) -> str:
 
 
 def revoke_scoped_token(token: str, *, gateway_config: "AIGatewayConfig | None" = None) -> None:
+    if gateway_config is None and token == sandbox_ai_gateway_dev_token():
+        return
     gateway_url = gateway_config.url if gateway_config is not None else sandbox_ai_gateway_worker_url()
     base_url = gateway_url.rstrip("/").removesuffix("/v1")
     mint_key = gateway_config.api_key if gateway_config is not None else settings.SANDBOX_AI_GATEWAY_MINT_KEY
@@ -442,6 +464,8 @@ def mint_scoped_token(
     backoff. Private callers require an acknowledged capture pin and fail closed on None.
     `raise_on_failure` preserves retryability for callers that cannot use a fallback gateway.
     """
+    if gateway_config is None and (dev_token := sandbox_ai_gateway_dev_token()):
+        return dev_token
     gateway_url = gateway_config.url if gateway_config is not None else sandbox_ai_gateway_worker_url()
     base_url = gateway_url.rstrip("/").removesuffix("/v1")
     mint_key = gateway_config.api_key if gateway_config is not None else settings.SANDBOX_AI_GATEWAY_MINT_KEY
