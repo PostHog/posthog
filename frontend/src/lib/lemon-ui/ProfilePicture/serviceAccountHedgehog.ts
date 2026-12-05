@@ -25,7 +25,19 @@ const ACCESSORIES: HedgehogActorAccessoryOption[][] = [
  * Picks a robot hedgehog for a service account, which has no gravatar or hedgehog of its own.
  * The seed is the account's generated email, which holds its UUID, so the picture stays the same after a rename.
  */
+// Cached, so every render passes the same object and the hedgehog renderer does not rebuild its sprites.
+const configsBySeed = new Map<string, MinimalHedgehogConfig>()
+
 export function serviceAccountHedgehogConfig(seed: string): MinimalHedgehogConfig {
+    let config = configsBySeed.get(seed)
+    if (!config) {
+        config = buildConfig(seed)
+        configsBySeed.set(seed, config)
+    }
+    return config
+}
+
+function buildConfig(seed: string): MinimalHedgehogConfig {
     const hash = hashCodeForString(seed)
 
     return {
