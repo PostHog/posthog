@@ -38,3 +38,17 @@ class TestRecurlySource:
 
         # When the user isn't running incrementally, no watermark should leak through.
         assert result.requests[0].param("begin_time") is None
+
+    def test_source_for_pipeline_does_not_partition_account_balances(self):
+        # Balance rows carry no `created_at`, so partitioning on it would fail the load.
+        result = self.driver.run(
+            "account_balances",
+            [
+                ScriptedResponse(json={"object": "list", "has_more": False, "next": None, "data": [{"id": "a1"}]}),
+                ScriptedResponse(json={"object": "account_balance", "past_due": False, "balances": []}),
+            ],
+        )
+
+        assert result.response is not None
+        assert result.response.partition_mode is None
+        assert result.response.partition_keys is None
