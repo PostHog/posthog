@@ -10,12 +10,7 @@ import { HogInvocationResultsService } from '../monitoring/hog-invocation-result
 import { FUTURE_SCHEDULED_COUNT_CAP, QUEUE_DEPTHS_SQL, futureScheduledDepthsSql } from './due-rows-sql'
 import { v2JobToInvocation } from './job-codec'
 import { createCyclotronPool } from './pg-pool'
-import {
-    CYCLOTRON_COUNTER_MAX,
-    CyclotronV2CleanupResult,
-    CyclotronV2JanitorConfig,
-    FutureScheduledCounts,
-} from './types'
+import { CYCLOTRON_COUNTER_MAX, CyclotronV2CleanupResult, CyclotronV2JanitorConfig } from './types'
 
 // Stable, low-cardinality `error_kind` stamped on the failed invocation result
 // the janitor writes when it gives up on a poison pill. Lets operators target
@@ -125,9 +120,9 @@ export class CyclotronV2Janitor {
     private pool: Pool
     private intervalHandle: ReturnType<typeof setInterval> | null = null
     private tickInFlight = false
+    private readonly seenFuturePriorities = new Map<string, Set<number>>()
     // Queue names this process has seen hold work, so a drained queue can report 0.
     private readonly seenQueues = new Set<string>()
-    private readonly seenFuturePriorities = new Map<string, Set<number>>()
 
     private readonly cleanupBatchSize: number
     private readonly cleanupIntervalMs: number
@@ -242,11 +237,7 @@ export class CyclotronV2Janitor {
         // The gauges below only read, so they must not keep the success alert quiet while cleanup and recovery fail.
         const workSucceeded = succeeded > 0
         const depths = await stage('depths', () => this.measureQueueDepths(), new Map<string, number>())
-        const futureScheduled = await stage<FutureScheduledCounts>(
-            'future_scheduled',
-            () => this.measureFutureScheduledDepths(),
-            new Map()
-        )
+        await stage('future_scheduled', () => this.measureFutureScheduledDepths(), undefined)
 
         if (workSucceeded) {
             janitorLastSuccessGauge.setToCurrentTime()
@@ -259,7 +250,6 @@ export class CyclotronV2Janitor {
             poisoned: poisonedIds?.length ?? 0,
             poisonedIds: poisonedIds ?? [],
             depths,
-            futureScheduled,
         }
     }
 
@@ -641,7 +631,7 @@ export class CyclotronV2Janitor {
         return depths
     }
 
-    async measureFutureScheduledDepths(): Promise<FutureScheduledCounts> {
+    async measureFutureScheduledDepths(): Promise<void> {
         const query = { text: this.futureScheduledSql, query_timeout: this.futureScheduledTimeoutMs + 1000 }
         let results: QueryResult<{ queue_name: string; priority: number; count: string }>[]
         try {
@@ -652,24 +642,18 @@ export class CyclotronV2Janitor {
             throw err
         }
 
-        const counts: FutureScheduledCounts = new Map()
-        for (const row of results[results.length - 1].rows) {
-            const count = parseInt(row.count, 10)
-            counts.set(row.queue_name, (counts.get(row.queue_name) ?? new Map()).set(row.priority, count))
-            const seen = this.seenFuturePriorities.get(row.queue_name) ?? new Set<number>()
-            this.seenFuturePriorities.set(row.queue_name, seen.add(row.priority))
-            queueFutureScheduledGauge.labels({ queue: row.queue_name, priority: String(row.priority) }).set(count)
-        }
-
         for (const [queue, priorities] of this.seenFuturePriorities) {
             for (const priority of priorities) {
-                if (!counts.get(queue)?.has(priority)) {
-                    queueFutureScheduledGauge.labels({ queue, priority: String(priority) }).set(0)
-                }
+                queueFutureScheduledGauge.labels({ queue, priority: String(priority) }).set(0)
             }
         }
-
-        return counts
+        for (const row of results[results.length - 1].rows) {
+            const seen = this.seenFuturePriorities.get(row.queue_name) ?? new Set<number>()
+            this.seenFuturePriorities.set(row.queue_name, seen.add(row.priority))
+            queueFutureScheduledGauge
+                .labels({ queue: row.queue_name, priority: String(row.priority) })
+                .set(parseInt(row.count, 10))
+        }
     }
 
     isRunning(): boolean {

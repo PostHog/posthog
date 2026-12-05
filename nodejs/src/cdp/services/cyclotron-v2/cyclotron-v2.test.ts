@@ -25,12 +25,7 @@ import {
     HogInvocationResultsService,
     HogInvocationResultsServiceOutput,
 } from '../monitoring/hog-invocation-results.service'
-import {
-    FAIR_DEQUEUE_CANDIDATE_CAP,
-    FUTURE_SCHEDULED_COUNT_CAP,
-    QUEUE_DEPTH_SQL,
-    cappedQueueDepthSql,
-} from './due-rows-sql'
+import { FAIR_DEQUEUE_CANDIDATE_CAP, QUEUE_DEPTH_SQL, cappedQueueDepthSql } from './due-rows-sql'
 import { CyclotronV2Janitor, JANITOR_POISON_PILL_ERROR_KIND } from './janitor'
 import { CyclotronV2Manager, isDefiniteRefusal } from './manager'
 import { createCyclotronPool } from './pg-pool'
@@ -246,7 +241,7 @@ async function gaugeValueForQueue(queue: string, metricName = 'cdp_cyclotron_v2_
 
 async function futureScheduledGaugeValue(queue: string, priority: number): Promise<number | null> {
     const samples = (await register.getSingleMetric('cdp_cyclotron_v2_queue_future_scheduled')?.get())?.values ?? []
-    const sample = samples.find((s) => s.labels.queue === queue && s.labels.priority === String(priority))
+    const sample = samples.find((s) => s.labels.queue === queue && String(s.labels.priority) === String(priority))
     return sample?.value ?? null
 }
 
@@ -3482,10 +3477,7 @@ describe('Cyclotron V2', () => {
             return rows[0].n
         }
 
-        let seededBacklogJobs = 0
-
         async function seed(queue: string, dueJobs: number, backlogJobs: number): Promise<void> {
-            seededBacklogJobs = backlogJobs
             const applicationName = 'polling-cost-seed'
             const client = new Client({ connectionString: sessionUrl(applicationName, 'custom') })
             await client.connect()
@@ -3641,21 +3633,7 @@ describe('Cyclotron V2', () => {
                 async (dbUrl) => {
                     const janitor = createJanitor({ pool: { dbUrl }, futureScheduledCap: 100 })
                     try {
-                        const counts = await janitor.measureFutureScheduledDepths()
-                        expect(counts).toEqual(
-                            seededBacklogJobs === 0
-                                ? new Map()
-                                : new Map([
-                                      [
-                                          BACKLOG_QUEUE,
-                                          new Map([
-                                              [0, 100],
-                                              [1, 100],
-                                              [2, 100],
-                                          ]),
-                                      ],
-                                  ])
-                        )
+                        await janitor.measureFutureScheduledDepths()
                     } finally {
                         await janitor.stop()
                     }
@@ -5118,9 +5096,9 @@ describe('Cyclotron V2', () => {
             expect(oldestAgeMs).toBeLessThan(60_000)
         })
 
-        it('counts jobs scheduled for later per priority apart from due jobs, and reports 0 once they come due', async () => {
+        it('counts jobs scheduled for later per priority up to the cap, apart from due jobs, and reports 0 once they come due', async () => {
             const fastId = uuidv7()
-            const bulkIds = [uuidv7(), uuidv7()]
+            const bulkIds = [uuidv7(), uuidv7(), uuidv7()]
             await insertRawJob({
                 id: fastId,
                 queue_name: 'queue-later',
@@ -5146,7 +5124,7 @@ describe('Cyclotron V2', () => {
                 last_heartbeat: new Date(),
             })
 
-            const janitor = createJanitor({ stallTimeoutMs: 60_000 })
+            const janitor = createJanitor({ stallTimeoutMs: 60_000, futureScheduledCap: 2 })
             try {
                 const comeDue = (ids: string[]): Promise<unknown> =>
                     assertPool.query(
@@ -5155,17 +5133,6 @@ describe('Cyclotron V2', () => {
                     )
 
                 const before = await janitor.runOnce()
-                expect(before.futureScheduled).toEqual(
-                    new Map([
-                        [
-                            'queue-later',
-                            new Map([
-                                [0, 1],
-                                [1, 2],
-                            ]),
-                        ],
-                    ])
-                )
                 expect(before.depths.get('queue-later')).toBe(1)
                 expect(await futureScheduledGaugeValue('queue-later', 0)).toBe(1)
                 expect(await futureScheduledGaugeValue('queue-later', 1)).toBe(2)
@@ -5173,23 +5140,20 @@ describe('Cyclotron V2', () => {
                 expect(await futureScheduledGaugeValue('queue-due-only', 0)).toBeNull()
 
                 await comeDue([fastId])
-                const fastDrained = await janitor.runOnce()
+                await janitor.runOnce()
 
-                expect(fastDrained.futureScheduled).toEqual(new Map([['queue-later', new Map([[1, 2]])]]))
                 expect(await futureScheduledGaugeValue('queue-later', 0)).toBe(0)
                 expect(await futureScheduledGaugeValue('queue-later', 1)).toBe(2)
 
                 await comeDue(bulkIds)
                 const after = await janitor.runOnce()
 
-                expect(after.futureScheduled).toEqual(new Map())
-                expect(after.depths.get('queue-later')).toBe(4)
+                expect(after.depths.get('queue-later')).toBe(5)
                 expect(await futureScheduledGaugeValue('queue-later', 0)).toBe(0)
                 expect(await futureScheduledGaugeValue('queue-later', 1)).toBe(0)
             } finally {
                 await janitor.stop()
             }
-            expect(FUTURE_SCHEDULED_COUNT_CAP).toBe(250_000)
         })
 
         it('lets PostgreSQL cancel a future-scheduled count past its deadline, and drops every series it set', async () => {
@@ -5239,8 +5203,8 @@ describe('Cyclotron V2', () => {
             const janitor = createJanitor({ poisonRecoveryEnabled: false })
             try {
                 const before = await counterValue(lastSuccessMetric)
-                const failed = await janitor.runOnce()
-                expect(failed.futureScheduled.get('queue-gauges-only')).toEqual(new Map([[0, 1]]))
+                await janitor.runOnce()
+                expect(await futureScheduledGaugeValue('queue-gauges-only', 0)).toBe(1)
                 expect(await counterValue(lastSuccessMetric)).toBe(before)
 
                 await assertPool.query('DROP TRIGGER fail_janitor_write ON cyclotron_jobs')
@@ -5259,9 +5223,11 @@ describe('Cyclotron V2', () => {
             const open = new Set<Socket>()
             let proxy: Server | undefined
             let janitor: CyclotronV2Janitor | undefined
+            let stalledSocketsClosed = 0
 
             afterEach(async () => {
                 jest.useRealTimers()
+                stalledSocketsClosed = 0
                 open.forEach((socket) => socket.destroy())
                 open.clear()
                 proxy?.close()
@@ -5296,7 +5262,10 @@ describe('Cyclotron V2', () => {
                             socket.write(chunk)
                         }
                     })
-                    socket.on('close', () => db.destroy())
+                    socket.on('close', () => {
+                        stalledSocketsClosed += stalled ? 1 : 0
+                        db.destroy()
+                    })
                     db.on('close', () => socket.destroy())
                 })
                 await new Promise<void>((resolve) => proxy!.listen(0, '127.0.0.1', resolve))
@@ -5347,6 +5316,9 @@ describe('Cyclotron V2', () => {
 
                 jest.advanceTimersByTime(1)
                 await firstTick
+                await waitForWorkerToSettle('the timed-out count to close its connection', () =>
+                    Promise.resolve(stalledSocketsClosed === 1)
+                )
                 expect(await futureScheduledGaugeValue('queue-stall', 0)).toBeNull()
 
                 jest.advanceTimersByTime(500)
@@ -5354,14 +5326,20 @@ describe('Cyclotron V2', () => {
                     Promise.resolve(startupStalls === 1)
                 )
                 jest.advanceTimersByTime(9_999)
-                await new Promise((resolve) => setImmediate(resolve))
+                const quietUntil = performance.now() + 100
+                while (performance.now() < quietUntil) {
+                    await new Promise((resolve) => setImmediate(resolve))
+                }
+                expect(stalledSocketsClosed).toBe(1)
                 expect(await futureScheduledGaugeValue('queue-stall', 0)).toBeNull()
 
                 jest.advanceTimersByTime(1)
+                await waitForWorkerToSettle('the replacement connection to close at its deadline', () =>
+                    Promise.resolve(stalledSocketsClosed === 2)
+                )
                 await waitForWorkerToSettle('the next tick to set the gauge', async () => {
                     return (await futureScheduledGaugeValue('queue-stall', 0)) === 1
                 })
-                expect(countStalls).toBe(1)
             })
         })
 
