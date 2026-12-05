@@ -761,6 +761,12 @@ export const SignalsReportsListQueryParams = () => zod.object({
         .describe(
             'Comma-separated list of source products to include. Reports are kept if at least one of their contributing signals comes from one of these products (e.g. error_tracking, session_replay).'
         ),
+    space_id: zod
+        .string()
+        .optional()
+        .describe(
+            'Narrow to the reports in one Self-driving space, a space backed by a collection. This is not a task channel: use `channel_id` for that. Absent or empty means every report.'
+        ),
     status: zod
         .string()
         .optional()
@@ -2725,7 +2731,7 @@ export const SignalsScoutCreateBody = () => zod
     .describe('Create a runnable custom scout and its config in one atomic request.')
 
 /**
- * List the per-(team, skill) scout configs for this project. Each row includes its `display_name` (the label people read), its `skill_name` (the permanent identifier), its schedule (rolling `run_interval_minutes`, or a project-local `run_cron_schedule` when set), `enabled`, `emit` posture, and `tags`. A freshly authored scout skill appears here once its config is registered, either explicitly via create or by the coordinator's next tick. Pass `tags` to narrow the fleet to the scouts carrying at least one of the given labels, `search` to narrow it to the scouts matching a substring of either name, and `source_product` to narrow it to the scouts another product stood up, such as Slack channel scouts.
+ * List the per-(team, skill) scout configs for this project. Each row includes its `display_name` (the label people read), its `skill_name` (the permanent identifier), its schedule (rolling `run_interval_minutes`, or a project-local `run_cron_schedule` when set), `enabled`, `emit` posture, and `tags`. A freshly authored scout skill appears here once its config is registered, either explicitly via create or by the coordinator's next tick. Pass `tags` to narrow the fleet to the scouts carrying at least one of the given labels, `search` to narrow it to the scouts matching a substring of either name, `source_product` to narrow it to the scouts another product stood up, such as Slack channel scouts, and `space_id` to narrow it to the scouts that run in one Self-driving space.
  * @summary List scout configs
  */
 export const SignalsScoutConfigListParams = () => zod.object({
@@ -2750,6 +2756,12 @@ export const SignalsScoutConfigListQueryParams = () => zod.object({
         .optional()
         .describe(
             'Returns only the scouts another product stood up for one of its own objects, e.g. `slack` for Slack channel scouts or `replay_vision` for Replay Vision scanner scouts. Omit for the whole fleet.'
+        ),
+    space_id: zod
+        .string()
+        .optional()
+        .describe(
+            'Returns only the scouts that run in this Self-driving space, a space backed by a collection. Omit for the whole fleet.'
         ),
     tags: zod
         .string()

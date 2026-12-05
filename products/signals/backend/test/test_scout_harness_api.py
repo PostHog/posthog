@@ -98,6 +98,7 @@ from products.signals.backend.scout_harness.tools.runs import RUN_SUMMARY_LEAD_C
 from products.signals.backend.scout_harness.tools.scratchpad import NOT_IN_USE_WRITES_KEY
 from products.signals.backend.scout_harness.tools.structured_output import STRUCTURED_OUTPUT_COUNT_KEY
 from products.signals.backend.scout_harness.trial_state import initial_trial_state
+from products.signals.backend.spaces import logic as spaces_logic
 from products.signals.backend.spend_reporting import SpendReporting
 from products.signals.backend.temporal.signal_queries import fetch_report_ids_for_source_ids
 from products.skills.backend.models.skills import LLMSkill, LLMSkillOwner
@@ -3985,6 +3986,20 @@ class TestScoutHarnessConfigAPI(APIBaseTest):
         assert response.status_code == expected_status
         if expected_status == 200:
             assert [response.json()] == listed
+
+    def test_list_by_space_leaves_out_a_space_whose_collection_is_nested(self) -> None:
+        space = spaces_logic.create_space(team=self.team, user=self.user, name="Checkout")
+        SignalScoutConfig.objects.create(team=self.team, skill_name="signals-scout-alpha", space=space)
+        move_url = f"/api/projects/{self.team.id}/file_system/{space.collection_id}/move/"
+
+        nested = self.client.post(move_url, {"new_path": "Archive/Checkout"})
+        hidden = self.client.get(self._list_url(), {"space_id": str(space.id)}).json()
+        restored = self.client.post(move_url, {"new_path": "Checkout"})
+        shown = self.client.get(self._list_url(), {"space_id": str(space.id)}).json()
+
+        assert (nested.status_code, restored.status_code) == (status.HTTP_200_OK, status.HTTP_200_OK)
+        assert hidden == []
+        assert [row["skill_name"] for row in shown] == ["signals-scout-alpha"]
 
     def test_list_excludes_withheld_config(self) -> None:
         # A held-back scout that still has a row (previously seeded, then withheld) is not surfaced

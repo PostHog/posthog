@@ -76,6 +76,11 @@ async def aget_notebook(team_id: int, short_id: str, *, include_deleted: bool = 
     return _to_notebook_data(notebook) if notebook is not None else None
 
 
+def live_notebook_short_ids(team_id: int, notebook_ids: Iterable[UUID]) -> dict[UUID, str]:
+    """The short ID of each of these notebooks, by notebook ID, in one query. Deleted notebooks are left out."""
+    return logic.live_notebook_short_ids(team_id, notebook_ids)
+
+
 def get_notebook_short_ids_for_creator(project_id: int, user_id: int) -> list[str]:
     return logic.get_notebook_short_ids_for_creator(project_id, user_id)
 
@@ -186,6 +191,35 @@ def create_notebook(
         created_by_id=created_by_id,
         last_modified_by_id=last_modified_by_id,
         visibility=visibility,
+    )
+    transaction.on_commit(
+        lambda: capture_notebook_created(
+            short_id=notebook.short_id,
+            creation_source=creation_source,
+            team_id=team_id,
+            created_by_id=created_by_id,
+            visibility=notebook.visibility,
+            node_count=notebook_node_count(notebook.content),
+        )
+    )
+    return _to_notebook_data(notebook)
+
+
+def create_markdown_notebook_in_folder(
+    team_id: int,
+    *,
+    title: str,
+    markdown: str,
+    folder: str,
+    created_by_id: int | None = None,
+    creation_source: str = NotebookCreationSource.SERVER,
+) -> contracts.NotebookData:
+    """Create a markdown notebook filed in `folder`, a file system path, in place of the default notebooks folder.
+
+    The notebook keeps the default visibility, because any other visibility removes its file system entry.
+    """
+    notebook = logic.create_markdown_notebook_in_folder(
+        team_id, title=title, markdown=markdown, folder=folder, created_by_id=created_by_id
     )
     transaction.on_commit(
         lambda: capture_notebook_created(

@@ -3866,6 +3866,14 @@ class SignalScoutConfigListQuerySerializer(serializers.Serializer):
         ),
     )
 
+    space_id = serializers.UUIDField(
+        required=False,
+        help_text=(
+            "Returns only the scouts that run in this Self-driving space, a space backed by a collection. "
+            "Omit for the whole fleet."
+        ),
+    )
+
     def validate_source_product(self, value: str) -> str:
         if value not in SIGNAL_SOURCE_PRODUCT_VALUES:
             raise serializers.ValidationError(f"`{value}` is not a source product.")
@@ -4354,6 +4362,14 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
         read_only=True,
         help_text="The skill this config controls as a scout. Set at creation, not editable.",
     )
+    space_id = serializers.UUIDField(
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "The Self-driving space this scout runs in, a space backed by a collection. Null when the scout "
+            "runs project-wide. Not editable here: put a scout in a space with the space's scout endpoints."
+        ),
+    )
     description = serializers.SerializerMethodField(
         help_text=(
             "Human-readable summary of what this scout investigates, sourced from the scout "
@@ -4824,6 +4840,7 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
             "tags",
             "source_product",
             "source_id",
+            "space_id",
             "created_at",
             "updated_at",
         ]

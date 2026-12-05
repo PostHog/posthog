@@ -140,6 +140,8 @@ class SignalScoutConfigAdmin(admin.ModelAdmin):
         "status_changed_at",
         "status_changed_by",
         "consecutive_failure_count",
+        # A raw ID box takes any space's ID, another team's included. The space endpoints check the team.
+        "space",
     )
     list_select_related = ("team", "team__organization")
     show_full_result_count = False

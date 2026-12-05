@@ -1034,6 +1034,7 @@ const inboxReportsList = (): ToolBase<
                 sort: params.sort,
                 source_id: params.source_id,
                 source_product: params.source_product,
+                space_id: params.space_id,
                 status: params.status,
                 suggested_reviewers: params.suggested_reviewers,
                 tags: params.tags,
@@ -2026,6 +2027,7 @@ const scoutConfigList = (): ToolBase<
             query: {
                 search: params.search,
                 source_product: params.source_product,
+                space_id: params.space_id,
                 tags: params.tags,
             },
         })
@@ -3949,6 +3951,7 @@ const signalsScoutConfigList = (): ToolBase<
             query: {
                 search: params.search,
                 source_product: params.source_product,
+                space_id: params.space_id,
                 tags: params.tags,
             },
         })

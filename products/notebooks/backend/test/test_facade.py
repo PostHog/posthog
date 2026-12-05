@@ -87,6 +87,16 @@ class TestNotebooksFacade(BaseTest):
         self.assertEqual(len(summary.recent), 1)
         self.assertEqual(summary.recent[0].short_id, newer.short_id)
 
+    @patch("posthog.models.file_system.file_system_mixin.capture_exception")
+    @patch("posthog.models.file_system.file_system.create_or_update_file", side_effect=RuntimeError("write failed"))
+    def test_create_markdown_notebook_in_folder_keeps_nothing_when_filing_fails(self, _write, _capture) -> None:
+        with pytest.raises(RuntimeError, match="was not filed"):
+            api.create_markdown_notebook_in_folder(
+                self.team.id, title="Checkout context", markdown="# Checkout", folder="Checkout"
+            )
+
+        assert not Notebook.objects.filter(team=self.team, title="Checkout context").exists()
+
     @patch("products.notebooks.backend.facade.api.capture_notebook_created")
     def test_create_group_notebook_links_internal_notebook(self, mock_capture):
         data = api.create_group_notebook(self.team.id, group_id=42, title="Notes", content=self._doc())

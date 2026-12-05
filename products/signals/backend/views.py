@@ -58,7 +58,7 @@ from temporalio.exceptions import WorkflowAlreadyStartedError
 from posthog.api.integration import github_rate_limited_response
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import FacadeLimitOffsetPagination
-from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.api.routing import PathParameter, TeamAndOrgViewSetMixin
 from posthog.auth import (
     InternalAPIAuthentication,
     OAuthAccessTokenAuthentication,
@@ -140,6 +140,7 @@ from products.signals.backend.contracts import alert_patterns_problem
 from products.signals.backend.dismissal_notes import forward_dismissal_note, principal_may_steer_scouts
 from products.signals.backend.enums import ReportPriority, ReportTaskActionKind, ReviewerRemovalReason
 from products.signals.backend.error_tracking_reports import inbox_report_ids_for_error_tracking_issue
+from products.signals.backend.facade import spaces as spaces_facade
 from products.signals.backend.facade.api import emit_signal
 from products.signals.backend.facade.source_configs import AlertNamePatterns, evaluate_alert_filter
 from products.signals.backend.feedback_notes import forward_feedback_note
@@ -188,6 +189,8 @@ from products.signals.backend.plan_edits import (
 )
 from products.signals.backend.pr_ci_status import pr_ci_statuses_for_references, rollup_ci_status
 from products.signals.backend.presentation.scout_permissions import ScoutCanonicalTeamAccessPermission
+from products.signals.backend.presentation.space_serializers import SpaceReportsAddSerializer, SpaceSerializer
+from products.signals.backend.presentation.spaces import SPACE_ID, BaseSpaceViewSet, space_errors
 from products.signals.backend.presentation.spend import ReportSpendSerializer
 from products.signals.backend.pull_requests import import_report_pull_requests
 from products.signals.backend.quota import self_driving_quota_enforcement_enabled, self_driving_quota_gate
@@ -413,6 +416,7 @@ from products.signals.backend.source_filter_preview import preview_source_filter
 from products.signals.backend.source_filters import validate_source_filter, writable_sources
 from products.signals.backend.source_issues import source_issues_by_report
 from products.signals.backend.source_suggestions import current_source_suggestion
+from products.signals.backend.spaces import membership as space_membership
 from products.signals.backend.spend_reporting import SpendReporting
 from products.signals.backend.suggested_reviewer_index import report_ids_naming_reviewers
 from products.signals.backend.task_attribution import (
@@ -1964,6 +1968,16 @@ _REPORT_LIST_PARAMETERS = [
         ),
     ),
     OpenApiParameter(
+        name="space_id",
+        type=OpenApiTypes.UUID,
+        location=OpenApiParameter.QUERY,
+        required=False,
+        description=(
+            "Narrow to the reports in one Self-driving space, a space backed by a collection. This is not a "
+            "task channel: use `channel_id` for that. Absent or empty means every report."
+        ),
+    ),
+    OpenApiParameter(
         name="source_product",
         type=OpenApiTypes.STR,
         location=OpenApiParameter.QUERY,
@@ -2230,6 +2244,8 @@ _SECTION_COUNTS_PARAMETERS = [
     for parameter in _REPORT_LIST_PARAMETERS
     if parameter.name not in _SECTION_DEFINING_PARAMETERS | {"sort", "ordering"}
 ]
+# The list of one space's reports names the space in its path, so it takes every other filter.
+SPACE_REPORT_LIST_PARAMETERS = [parameter for parameter in _REPORT_LIST_PARAMETERS if parameter.name != "space_id"]
 
 
 class _SemanticSearchUnavailable(exceptions.APIException):
@@ -2263,6 +2279,8 @@ class SignalReportViewSet(
     queryset = SignalReport.objects.all()
     pagination_class = SignalReportListPagination
     _source_metadata_available: bool = True
+    # Set by the list of one space's reports, which names the space in its path and not in the query.
+    forced_space_id: uuid.UUID | None = None
 
     request_dependent_scope_actions = frozenset({"claim", "bulk_claim"})
 
@@ -2643,6 +2661,7 @@ class SignalReportViewSet(
         qs = self._apply_signal_report_assignee_filter(qs)
         qs = self._apply_signal_report_needs_you_filter(qs)
         qs = self._apply_signal_report_channel_filter(qs)
+        qs = self._apply_signal_report_space_filter(qs)
         qs = self._apply_signal_report_suggested_reviewer_filter(qs)
         qs = self._apply_signal_report_inbox_scope_filter(qs)
         qs = self._apply_signal_report_connected_filter(qs)
@@ -3053,6 +3072,24 @@ class SignalReportViewSet(
         if channel_id is None:
             return queryset
         return queryset.filter(channel_id=channel_id)
+
+    def _space_id_filter_value(self) -> uuid.UUID | None:
+        if self.forced_space_id is not None:
+            return self.forced_space_id
+        raw = self.request.query_params.get("space_id")
+        if raw is None or not raw.strip():
+            return None
+        try:
+            return uuid.UUID(raw.strip())
+        except (ValueError, AttributeError):
+            raise serializers.ValidationError({"space_id": f"Invalid value: {raw!r}. Expected a UUID."})
+
+    def _apply_signal_report_space_filter(self, queryset):
+        space_id = self._space_id_filter_value()
+        if space_id is None:
+            return queryset
+        # An `Exists` on the membership table, so the list gets no join and no duplicate rows.
+        return queryset.filter(space_membership.in_space(space_id))
 
     def _apply_signal_report_suggested_reviewer_filter(self, queryset):
         suggested_reviewer_filter = self.request.query_params.get("suggested_reviewers")
@@ -4214,11 +4251,13 @@ class SignalReportViewSet(
             )
             live_channel_ids = SignalReportArtefact.live_channel_ids_by_report(report_ids)
             reviewer_counts = SignalReportSuggestedReviewer.counts_by_report(report_ids, team_id=self.team_id)
+            space_ids = space_membership.space_ids_by_report(report_ids)
             for report in reports:
                 report.__dict__.update(
                     artefact_count=artefact_counts.get(str(report.id), 0),
                     channel_id=live_channel_ids.get(str(report.id)),
                     suggested_reviewer_count=reviewer_counts.get(str(report.id), 0),
+                    space_ids=space_ids.get(str(report.id), []),
                 )
         claims = get_active_claims(team_id=self.team_id, report_ids=report_ids)
         monitoring_summaries_map: dict[str, ReportMonitoringSummary] = {}
@@ -6927,6 +6966,78 @@ class SignalReportViewSet(
         if github is None:
             return None, repository, pr_number, github_repository_inaccessible_response(self.team.id, repository)
         return github, repository, pr_number, None
+
+
+# Kept beside the report list that its GET runs, because presentation/ may not import this module.
+class SignalSpaceReportViewSet(BaseSpaceViewSet):
+    serializer_class = SignalReportListSerializer
+    pagination_class = SignalReportListPagination
+    lookup_url_kwarg = "report_id"
+    path_parameters = {
+        "space_id": SPACE_ID,
+        "report_id": PathParameter(type=uuid.UUID, description="Identifier of the report."),
+    }
+
+    def check_permissions(self, request: Request) -> None:
+        # The GET runs the report list, so it takes that list's rule, which a grant on one inbox object
+        # satisfies. Adding and removing reports change the space, which needs project-wide inbox access.
+        self.requires_resource_level_access = self.action != "list"
+        super().check_permissions(request)
+
+    @validated_request(
+        query_serializer=SignalReportListQuerySerializer,
+        responses={200: SignalReportListSerializer},
+        parameters=SPACE_REPORT_LIST_PARAMETERS,
+        summary="List a space's reports",
+        description=(
+            "List the reports in one Self-driving space. Takes every filter of the report list, and returns "
+            "the same rows."
+        ),
+    )
+    def list(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
+        with space_errors():
+            space_id = spaces_facade.live_space_id(team_id=self.team_id, space_id=self.kwargs["parent_lookup_space_id"])
+        # The report list owns its filters, ranking and row rendering. This view has already
+        # authenticated and authorized the request, so it runs that list with the space fixed,
+        # in place of a second dispatch that would count the request twice against the rate limits.
+        reports = SignalReportViewSet(action="list", forced_space_id=space_id, format_kwarg=None)
+        reports.request = request
+        reports.args = ()
+        reports.kwargs = {"parent_lookup_team_id": self.kwargs["parent_lookup_team_id"]}
+        return reports.list(request)
+
+    @validated_request(
+        request_serializer=SpaceReportsAddSerializer,
+        responses={200: SpaceSerializer},
+        summary="Put reports in a space",
+        description=(
+            "Put reports in a space. A report can be in several spaces. A report that is already in the "
+            "space stays as it is, so the request is safe to repeat."
+        ),
+    )
+    def create(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
+        with space_errors():
+            space = spaces_facade.add_reports(
+                team=self.team,
+                user=self._user(),
+                space_id=self.kwargs["parent_lookup_space_id"],
+                report_ids=request.validated_data["report_ids"],
+            )
+        return Response(SpaceSerializer(space).data)
+
+    @extend_schema(
+        summary="Take a report out of a space",
+        description="Take a report out of a space. The report itself stays.",
+        responses={204: None},
+    )
+    def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        with space_errors():
+            spaces_facade.remove_report(
+                team_id=self.team_id,
+                space_id=self.kwargs["parent_lookup_space_id"],
+                report_id=self.kwargs["report_id"],
+            )
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 # `report_id` addresses a report's UUID primary key. Agents whose prompt only carries a

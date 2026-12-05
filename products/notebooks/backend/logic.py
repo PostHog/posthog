@@ -18,6 +18,7 @@ from asgiref.sync import sync_to_async
 
 from posthog.constants import AvailableFeature
 from posthog.models import Team
+from posthog.models.file_system.file_system import FileSystem, split_path
 from posthog.models.tag import Tag, tag_assignment_transaction, tagify
 from posthog.models.tagged_item import TaggedItem
 from posthog.tag_management import delete_unused_tags
@@ -28,7 +29,11 @@ from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 
 from .facade.contracts import NotebookContentEditNotAllowed
-from .markdown_conversion import get_markdown_notebook_markdown, is_markdown_notebook_content
+from .markdown_conversion import (
+    build_markdown_notebook_content,
+    get_markdown_notebook_markdown,
+    is_markdown_notebook_content,
+)
 from .markdown_migration import to_markdown_notebook_content
 from .models import Notebook, ResourceNotebook
 from .sql_v2_state import validate_cell_count
@@ -209,6 +214,41 @@ def create_notebook(
         last_modified_by_id=last_modified_by_id,
         visibility=visibility,
     )
+
+
+def live_notebook_short_ids(team_id: int, notebook_ids: Iterable[UUID]) -> dict[UUID, str]:
+    return dict(
+        Notebook.objects.filter(team_id=team_id, id__in=notebook_ids, deleted=False).values_list("id", "short_id")
+    )
+
+
+def create_markdown_notebook_in_folder(
+    team_id: int, *, title: str, markdown: str, folder: str, created_by_id: int | None = None
+) -> Notebook:
+    notebook = Notebook(
+        team_id=team_id,
+        title=title,
+        content=build_markdown_notebook_content(markdown),
+        # Search reads text_content, so it mirrors the stored markdown, as a markdown save does.
+        text_content=markdown,
+        created_by_id=created_by_id,
+        last_modified_by_id=created_by_id,
+    )
+    notebook._create_in_folder = folder
+    with transaction.atomic():
+        notebook.save()
+        # `save` keeps a notebook whose filing failed, which suits an ordinary save. A caller of this
+        # function needs the notebook in `folder`, so a failed filing rolls the notebook back and raises.
+        filed = FileSystem.objects.filter(
+            team_id=team_id,
+            type="notebook",
+            ref=notebook.short_id,
+            path__startswith=f"{folder}/",
+            depth=len(split_path(folder)) + 1,
+        )
+        if not filed.exists():
+            raise RuntimeError(f"Notebook {notebook.short_id} was not filed in {folder!r}.")
+    return notebook
 
 
 def get_group_notebook_short_id(group_id: int) -> str | None:

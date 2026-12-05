@@ -5136,6 +5136,213 @@ export const SignalsScoutScratchpadForgetBody = /* @__PURE__ */ zod
     .describe('Request body for `forget`.')
 
 /**
+ * Change the description of your space, replace its goals, or both.
+ * @summary Update the space your scout runs in
+ */
+export const signalsScoutSpacePartialUpdateBodyDescriptionMax = 2000
+
+export const signalsScoutSpacePartialUpdateBodyGoalsItemTextMax = 500
+
+export const signalsScoutSpacePartialUpdateBodyGoalsItemInsightShortIdMax = 12
+
+export const signalsScoutSpacePartialUpdateBodyGoalsMax = 10
+
+export const SignalsScoutSpacePartialUpdateBody = /* @__PURE__ */ zod.object({
+    description: zod
+        .string()
+        .max(signalsScoutSpacePartialUpdateBodyDescriptionMax)
+        .optional()
+        .describe('What Self-driving should handle in the space.'),
+    goals: zod
+        .array(
+            zod.object({
+                text: zod
+                    .string()
+                    .max(signalsScoutSpacePartialUpdateBodyGoalsItemTextMax)
+                    .describe('What the space is trying to achieve, in a sentence.'),
+                insight_short_id: zod
+                    .string()
+                    .max(signalsScoutSpacePartialUpdateBodyGoalsItemInsightShortIdMax)
+                    .nullish()
+                    .describe(
+                        'Short ID of a saved insight that shows the goal. Give one only when you confirmed it exists.'
+                    ),
+            })
+        )
+        .max(signalsScoutSpacePartialUpdateBodyGoalsMax)
+        .optional()
+        .describe("The space's goals, in order. Replaces the whole list."),
+})
+
+/**
+ * Replace the whole context document with new markdown. Send the version you read. On a conflict, read the space again and retry once. Do not rewrite or delete text that a person wrote.
+ * @summary Replace the context document of your space
+ */
+export const signalsScoutSpaceContextUpdateBodyBaseVersionMin = 0
+
+export const SignalsScoutSpaceContextUpdateBody = /* @__PURE__ */ zod.object({
+    markdown: zod.string().describe('The whole new document, as markdown. At most 100000 bytes.'),
+    base_version: zod
+        .number()
+        .min(signalsScoutSpaceContextUpdateBodyBaseVersionMin)
+        .describe('The `version` you read. The write is refused when the document changed after it.'),
+})
+
+/**
+ * File existing reports of the project into your space. The reports you emit are filed there without this call.
+ * @summary File reports into your space
+ */
+export const signalsScoutSpaceReportsCreateBodyReportIdsMax = 100
+
+export const SignalsScoutSpaceReportsCreateBody = /* @__PURE__ */ zod.object({
+    report_ids: zod
+        .array(zod.uuid())
+        .min(1)
+        .max(signalsScoutSpaceReportsCreateBodyReportIdsMax)
+        .describe('Reports to put in the space. A report that is already in the space stays as it is.'),
+})
+
+/**
+ * Create the space that a first-space setup decided on, in one call: its name, description, goals, context document, scouts and reports. Only the first-space scout may call it, once per run.
+ * @summary Write the first space
+ */
+export const signalsScoutSpaceSetupCreateBodyNameMax = 100
+
+export const signalsScoutSpaceSetupCreateBodyDescriptionMax = 2000
+
+export const signalsScoutSpaceSetupCreateBodyGoalsItemTextMax = 500
+
+export const signalsScoutSpaceSetupCreateBodyGoalsItemInsightShortIdMax = 12
+
+export const signalsScoutSpaceSetupCreateBodyGoalsMax = 3
+
+export const signalsScoutSpaceSetupCreateBodyAttachScoutsItemMax = 200
+
+export const signalsScoutSpaceSetupCreateBodyAttachScoutsMax = 50
+
+export const signalsScoutSpaceSetupCreateBodyCreateScoutsItemDisplayNameMax = 200
+
+export const signalsScoutSpaceSetupCreateBodyCreateScoutsItemInstructionsMax = 20000
+
+export const signalsScoutSpaceSetupCreateBodyCreateScoutsItemTagsItemMax = 50
+
+export const signalsScoutSpaceSetupCreateBodyCreateScoutsItemTagsMax = 10
+
+export const signalsScoutSpaceSetupCreateBodyCreateScoutsMax = 3
+
+export const signalsScoutSpaceSetupCreateBodyReportIdsMax = 50
+
+export const SignalsScoutSpaceSetupCreateBody = /* @__PURE__ */ zod.object({
+    name: zod.string().max(signalsScoutSpaceSetupCreateBodyNameMax).describe('Name of the space to create.'),
+    description: zod
+        .string()
+        .max(signalsScoutSpaceSetupCreateBodyDescriptionMax)
+        .describe('What Self-driving should handle in the space.'),
+    goals: zod
+        .array(
+            zod.object({
+                text: zod
+                    .string()
+                    .max(signalsScoutSpaceSetupCreateBodyGoalsItemTextMax)
+                    .describe('What the space is trying to achieve, in a sentence.'),
+                insight_short_id: zod
+                    .string()
+                    .max(signalsScoutSpaceSetupCreateBodyGoalsItemInsightShortIdMax)
+                    .nullish()
+                    .describe(
+                        'Short ID of a saved insight that shows the goal. Give one only when you confirmed it exists.'
+                    ),
+            })
+        )
+        .min(1)
+        .max(signalsScoutSpaceSetupCreateBodyGoalsMax)
+        .describe('One to three goals for the space, in order.'),
+    context_markdown: zod
+        .string()
+        .describe(
+            'The context document, as markdown. State only what you verified. Put what you could not determine under “Open questions”.'
+        ),
+    attach_scouts: zod
+        .array(zod.string().max(signalsScoutSpaceSetupCreateBodyAttachScoutsItemMax))
+        .max(signalsScoutSpaceSetupCreateBodyAttachScoutsMax)
+        .optional()
+        .describe('Skill names of existing scouts to put in the space.'),
+    create_scouts: zod
+        .array(
+            zod.object({
+                display_name: zod
+                    .string()
+                    .max(signalsScoutSpaceSetupCreateBodyCreateScoutsItemDisplayNameMax)
+                    .describe('Name of the new scout.'),
+                instructions: zod
+                    .string()
+                    .max(signalsScoutSpaceSetupCreateBodyCreateScoutsItemInstructionsMax)
+                    .describe("What the scout looks at and what it reports, limited to the space's area."),
+                tags: zod
+                    .array(zod.string().max(signalsScoutSpaceSetupCreateBodyCreateScoutsItemTagsItemMax))
+                    .max(signalsScoutSpaceSetupCreateBodyCreateScoutsItemTagsMax)
+                    .optional()
+                    .describe('Tags for the new scout.'),
+            })
+        )
+        .max(signalsScoutSpaceSetupCreateBodyCreateScoutsMax)
+        .optional()
+        .describe('Up to three new scouts to create in the space.'),
+    report_ids: zod
+        .array(zod.uuid())
+        .max(signalsScoutSpaceSetupCreateBodyReportIdsMax)
+        .optional()
+        .describe('Recent reports whose content clearly belongs in the space.'),
+})
+
+/**
+ * Propose a spec when two or more reports point at the same missing capability or the same cause. The spec waits as proposed until a person accepts or dismisses it.
+ * @summary Propose a spec in your space
+ */
+export const signalsScoutSpaceSpecsCreateBodyTitleMax = 200
+
+export const signalsScoutSpaceSpecsCreateBodyEvidenceReportIdsMax = 50
+
+export const SignalsScoutSpaceSpecsCreateBody = /* @__PURE__ */ zod.object({
+    title: zod.string().max(signalsScoutSpaceSpecsCreateBodyTitleMax).describe('Title of the spec.'),
+    body_markdown: zod
+        .string()
+        .describe(
+            'The body of the spec, as markdown. Cite insights, flags and other entities as markdown links to their pages in PostHog. At most 100000 bytes.'
+        ),
+    evidence_report_ids: zod
+        .array(zod.uuid())
+        .max(signalsScoutSpaceSpecsCreateBodyEvidenceReportIdsMax)
+        .optional()
+        .describe('The reports that point at the same missing capability or the same cause.'),
+})
+
+/**
+ * Change the body or the evidence of a spec in your space. You cannot change its state.
+ * @summary Update a spec in your space
+ */
+export const signalsScoutSpaceSpecsPartialUpdateBodyBaseVersionMin = 0
+
+export const signalsScoutSpaceSpecsPartialUpdateBodyEvidenceReportIdsMax = 50
+
+export const SignalsScoutSpaceSpecsPartialUpdateBody = /* @__PURE__ */ zod.object({
+    body_markdown: zod
+        .string()
+        .optional()
+        .describe('The whole new body, as markdown. Needs `base_version`. At most 100000 bytes.'),
+    base_version: zod
+        .number()
+        .min(signalsScoutSpaceSpecsPartialUpdateBodyBaseVersionMin)
+        .optional()
+        .describe('The `body_version` you read. A body write is refused when the body changed after it.'),
+    evidence_report_ids: zod
+        .array(zod.uuid())
+        .max(signalsScoutSpaceSpecsPartialUpdateBodyEvidenceReportIdsMax)
+        .optional()
+        .describe('The reports that the spec cites as evidence. Replaces the current list.'),
+})
+
+/**
  * Create a scout that reads the messages of the given Slack channels from the data warehouse and files inbox reports about what its goal asks for: problems and requests by default, highlights, unanswered questions, or a custom focus. Pass `instructions` to set what it reports instead. The scout records the Slack source as its owner, and a scheduled run is skipped when none of the channels has a new message.
  * @summary Create a Slack channel scout
  */
@@ -5947,6 +6154,209 @@ export const SignalsSourceConfigsFilterValidateCreateBody = /* @__PURE__ */ zod.
         .describe(
             "The source's record allowlist as it would be saved, to preview it before saving. For Linear issues, these are the Linear team ids saved in `config.linear_team_ids`. Omit it or pass null to use the saved allowlist, pass an empty list to read every team, or pass a list of non-empty ids (at most 100) to read only those. Sources without an allowlist ignore it."
         ),
+})
+
+/**
+ * Create a Self-driving space on a new collection, or on an existing one. The space gets a context document, a notebook filed in the collection, for people and scouts to fill in.
+ * @summary Create a space
+ */
+export const signalsSpacesCreateBodyNameMax = 100
+
+export const signalsSpacesCreateBodyDescriptionMax = 2000
+
+export const SignalsSpacesCreateBody = /* @__PURE__ */ zod.object({
+    name: zod
+        .string()
+        .max(signalsSpacesCreateBodyNameMax)
+        .optional()
+        .describe('Name of the space. Creates a new collection with this name. Give either `name` or `collection_id`.'),
+    collection_id: zod
+        .uuid()
+        .optional()
+        .describe('An existing collection to make into a space. It must be a top-level folder with no space yet.'),
+    description: zod
+        .string()
+        .max(signalsSpacesCreateBodyDescriptionMax)
+        .optional()
+        .describe('What Self-driving should handle in the space.'),
+})
+
+/**
+ * Change a space's name, its description, or both. A new name renames the collection.
+ * @summary Rename or describe a space
+ */
+export const signalsSpacesPartialUpdateBodyNameMax = 100
+
+export const signalsSpacesPartialUpdateBodyDescriptionMax = 2000
+
+export const SignalsSpacesPartialUpdateBody = /* @__PURE__ */ zod.object({
+    name: zod
+        .string()
+        .max(signalsSpacesPartialUpdateBodyNameMax)
+        .optional()
+        .describe('New name of the space. Renames the collection and moves every file in it.'),
+    description: zod
+        .string()
+        .max(signalsSpacesPartialUpdateBodyDescriptionMax)
+        .optional()
+        .describe('What Self-driving should handle in the space.'),
+})
+
+/**
+ * Replace the whole context document with new markdown. Send the version you read. The write is refused when someone else changed the document after it.
+ * @summary Replace a space's context document
+ */
+export const signalsSpacesContextUpdateBodyBaseVersionMin = 0
+
+export const SignalsSpacesContextUpdateBody = /* @__PURE__ */ zod.object({
+    markdown: zod.string().describe('The whole new document, as markdown. At most 100000 bytes.'),
+    base_version: zod
+        .number()
+        .min(signalsSpacesContextUpdateBodyBaseVersionMin)
+        .describe('The `version` you read. The write is refused when the document changed after it.'),
+})
+
+/**
+ * Add a goal: a sentence, and optionally the saved insight that shows it.
+ * @summary Add a goal to a space
+ */
+export const signalsSpacesGoalsCreateBodyTextMax = 500
+
+export const signalsSpacesGoalsCreateBodyInsightShortIdMax = 12
+
+export const signalsSpacesGoalsCreateBodyPositionMin = 0
+
+export const SignalsSpacesGoalsCreateBody = /* @__PURE__ */ zod.object({
+    text: zod
+        .string()
+        .max(signalsSpacesGoalsCreateBodyTextMax)
+        .describe('What the space is trying to achieve, in a sentence.'),
+    insight_short_id: zod
+        .string()
+        .max(signalsSpacesGoalsCreateBodyInsightShortIdMax)
+        .nullish()
+        .describe('Short ID of a saved insight that shows the goal.'),
+    position: zod
+        .number()
+        .min(signalsSpacesGoalsCreateBodyPositionMin)
+        .optional()
+        .describe('Place in the list, from 0. The goals after it move down. Omit to add the goal at the end.'),
+})
+
+/**
+ * Change a goal's text, its insight, or its place in the list.
+ * @summary Change a goal
+ */
+export const signalsSpacesGoalsPartialUpdateBodyTextMax = 500
+
+export const signalsSpacesGoalsPartialUpdateBodyInsightShortIdMax = 12
+
+export const signalsSpacesGoalsPartialUpdateBodyPositionMin = 0
+
+export const SignalsSpacesGoalsPartialUpdateBody = /* @__PURE__ */ zod.object({
+    text: zod.string().max(signalsSpacesGoalsPartialUpdateBodyTextMax).optional().describe('New text of the goal.'),
+    insight_short_id: zod
+        .string()
+        .max(signalsSpacesGoalsPartialUpdateBodyInsightShortIdMax)
+        .nullish()
+        .describe('Short ID of a saved insight that shows the goal. Send null to remove the insight.'),
+    position: zod
+        .number()
+        .min(signalsSpacesGoalsPartialUpdateBodyPositionMin)
+        .optional()
+        .describe('New place in the list, from 0. The other goals move to make room.'),
+})
+
+/**
+ * Put reports in a space. A report can be in several spaces. A report that is already in the space stays as it is, so the request is safe to repeat.
+ * @summary Put reports in a space
+ */
+export const signalsSpacesReportsCreateBodyReportIdsMax = 100
+
+export const SignalsSpacesReportsCreateBody = /* @__PURE__ */ zod.object({
+    report_ids: zod
+        .array(zod.uuid())
+        .min(1)
+        .max(signalsSpacesReportsCreateBodyReportIdsMax)
+        .describe('Reports to put in the space. A report that is already in the space stays as it is.'),
+})
+
+/**
+ * Put scouts in a space, so that they read its description, goals and context, and file their reports into it. A scout runs in one space. A scout that is in another space moves here.
+ * @summary Put scouts in a space
+ */
+export const signalsSpacesScoutsCreateBodyScoutIdsMax = 50
+
+export const SignalsSpacesScoutsCreateBody = /* @__PURE__ */ zod.object({
+    scout_ids: zod
+        .array(zod.uuid())
+        .min(1)
+        .max(signalsSpacesScoutsCreateBodyScoutIdsMax)
+        .describe('Scouts to put in the space. A scout runs in one space, so a scout in another space moves here.'),
+})
+
+/**
+ * Create a spec in a space as a draft. Its body is a markdown notebook in the collection.
+ * @summary Write a spec
+ */
+export const signalsSpacesSpecsCreateBodyTitleMax = 200
+
+export const signalsSpacesSpecsCreateBodyEvidenceReportIdsMax = 50
+
+export const SignalsSpacesSpecsCreateBody = /* @__PURE__ */ zod.object({
+    title: zod.string().max(signalsSpacesSpecsCreateBodyTitleMax).describe('Title of the spec.'),
+    body_markdown: zod
+        .string()
+        .describe(
+            'The body of the spec, as markdown. Cite insights, flags and other entities as markdown links to their pages in PostHog. At most 100000 bytes.'
+        ),
+    evidence_report_ids: zod
+        .array(zod.uuid())
+        .max(signalsSpacesSpecsCreateBodyEvidenceReportIdsMax)
+        .optional()
+        .describe('Reports that the spec cites as evidence. They need not be in the space.'),
+    owner_id: zod.number().nullish().describe('ID of the organization member who owns the spec.'),
+})
+
+/**
+ * Change a spec's title, body, state, evidence or owner. A body write needs the body version you read. A state change must be one of the allowed moves.
+ * @summary Change a spec
+ */
+export const signalsSpacesSpecsPartialUpdateBodyTitleMax = 200
+
+export const signalsSpacesSpecsPartialUpdateBodyBaseVersionMin = 0
+
+export const signalsSpacesSpecsPartialUpdateBodyEvidenceReportIdsMax = 50
+
+export const SignalsSpacesSpecsPartialUpdateBody = /* @__PURE__ */ zod.object({
+    title: zod.string().max(signalsSpacesSpecsPartialUpdateBodyTitleMax).optional().describe('New title of the spec.'),
+    body_markdown: zod
+        .string()
+        .optional()
+        .describe('The whole new body, as markdown. Needs `base_version`. At most 100000 bytes.'),
+    base_version: zod
+        .number()
+        .min(signalsSpacesSpecsPartialUpdateBodyBaseVersionMin)
+        .optional()
+        .describe('The `body_version` you read. A body write is refused when the body changed after it.'),
+    state: zod
+        .enum(['proposed', 'draft', 'ready', 'building', 'done', 'dismissed'])
+        .describe(
+            '\* `proposed` - Proposed\n\* `draft` - Draft\n\* `ready` - Ready\n\* `building` - Building\n\* `done` - Done\n\* `dismissed` - Dismissed'
+        )
+        .optional()
+        .describe(
+            'New state. The allowed moves are `proposed` to `draft` or `dismissed`, `draft` to `ready` or `dismissed`, `ready` to `draft`, `building` or `done`, `building` to `ready` or `done`, and `dismissed` to `draft`.\n\n\* `proposed` - Proposed\n\* `draft` - Draft\n\* `ready` - Ready\n\* `building` - Building\n\* `done` - Done\n\* `dismissed` - Dismissed'
+        ),
+    evidence_report_ids: zod
+        .array(zod.uuid())
+        .max(signalsSpacesSpecsPartialUpdateBodyEvidenceReportIdsMax)
+        .optional()
+        .describe('The reports that the spec cites as evidence. Replaces the current list.'),
+    owner_id: zod
+        .number()
+        .nullish()
+        .describe('ID of the organization member who owns the spec. Send null to remove the owner.'),
 })
 
 /**

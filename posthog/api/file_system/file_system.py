@@ -3,7 +3,7 @@ import json
 import shlex
 import logging
 import builtins
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from functools import cached_property
 from typing import Any, Optional, cast
 from zoneinfo import ZoneInfo
@@ -32,6 +32,7 @@ from rest_framework import filters, serializers, status, viewsets
 from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.request import Request
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from posthog.api.cdp_permissions import CDPPropertyAccessPermission
 from posthog.api.file_system.access_levels import (
@@ -66,12 +67,12 @@ from posthog.models.file_system.constants import RETIRED_FILE_SYSTEM_TYPES, UNFI
 from posthog.models.file_system.file_system import DEFAULT_SURFACE, FileSystem, join_path, split_path, surface_q
 from posthog.models.file_system.file_system_home_folder import FileSystemHomeFolder
 from posthog.models.file_system.file_system_representation import FileSystemRepresentation
-from posthog.models.file_system.file_system_shortcut import FileSystemShortcut
 from posthog.models.file_system.file_system_view_log import (
     FileSystemViewLog,
     get_recent_file_system_items,
     recent_view_logs,
 )
+from posthog.models.file_system.tree import FileSystemTree
 from posthog.models.file_system.unfiled_file_saver import save_unfiled_files
 from posthog.models.tagged_item import TaggedItem
 from posthog.models.tagged_item_registry import object_column_for
@@ -554,6 +555,12 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             if team_access.has_project_access
         }
 
+    @cached_property
+    def _tree(self) -> FileSystemTree:
+        return FileSystemTree(
+            team=self.team, surface=self.file_system_surface, environment=Q(**self.parent_query_kwargs)
+        )
+
     def _filter_by_product_visibility(self, queryset: QuerySet) -> QuerySet:
         """Drop rows whose product hides the object from this person, beyond project RBAC.
 
@@ -581,12 +588,7 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         id order, which is also the order the file sync updates rows in. A caller that only deletes or counts
         the rows passes `without_meta`.
         """
-        locked = (
-            FileSystem.objects.select_for_update(of=("self",))
-            .filter(rows, team__project_id=self.team.project_id)
-            .order_by("id")
-        )
-        return list(locked.defer("meta") if without_meta else locked)
+        return self._tree.lock_file_rows(rows, without_meta=without_meta)
 
     def perform_create(self, serializer: serializers.BaseSerializer) -> None:
         with transaction.atomic():
@@ -733,16 +735,13 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         """
         Show all objects belonging to the project, restricted to this viewset's surface.
         """
-        return queryset.filter(surface_q(self.file_system_surface), team__project_id=self.team.project_id)
+        return self._tree.scope_by_project(queryset)
 
     def _scope_by_project_and_environment(self, queryset: QuerySet) -> QuerySet:
         """
         Show all objects belonging to the project, except for hog functions, which are scoped by team.
         """
-        queryset = self._scope_by_project(queryset)
-        # type !~ 'hog_function/.*' or team = $current
-        queryset = queryset.filter(Q(**self.parent_query_kwargs) | ~Q(type__startswith="hog_function/"))
-        return queryset
+        return self._tree.scope_by_project_and_environment(queryset)
 
     def _filter_queryset_by_parents_lookups(self, queryset):
         return self._scope_by_project(queryset)
@@ -1324,10 +1323,13 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 empty_folder = FileSystem.objects.filter(
                     pk=instance.pk, team_id=instance.team_id, path=instance.path, type="folder"
                 ).filter(~Exists(descendants.exclude(type__in=RETIRED_FILE_SYSTEM_TYPES)))
-                # Keep the emptiness predicate in the DELETE statement. Folders have no dependent rows,
-                # and the view-log cleanup signal only applies to files, so no collector is needed.
+                # Keep the emptiness predicate in the DELETE statement, so a file filed into the folder
+                # meanwhile keeps it. The raw delete skips Django's cascade, and a product can attach rows
+                # to a folder, so the collector runs after it: its folder DELETE matches no row, and the
+                # dependents cascade.
                 if not empty_folder._raw_delete(empty_folder.db):
                     raise Conflict("Folder is not empty.", code="directory_not_empty")
+                instance.delete()
                 # The tree hides these rows, so a folder that holds only them looks empty to the user.
                 hidden_descendants.delete()
             else:
@@ -1432,23 +1434,6 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             status=status.HTTP_200_OK,
         )
 
-    def _move_folder_shortcuts(self, old_path: str, new_path: str, team_id: int) -> None:
-        shortcuts = self._scope_by_project(
-            FileSystemShortcut.objects.filter(team_id=team_id, type="folder", ref=old_path)
-        )
-        shortcuts.filter(path=join_path([split_path(old_path)[-1]])).update(path=join_path([split_path(new_path)[-1]]))
-        shortcuts.update(ref=new_path)
-
-    def _reject_folder_at(self, path: str, moved: FileSystem) -> None:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                [f"file-system-folder-path:{self.team.project_id}:{path}"],
-            )
-        taken = self._scope_by_project_and_environment(FileSystem.objects.filter(path=path, type="folder"))
-        if taken.exclude(pk=moved.pk).exists():
-            raise Conflict("A folder with this name already exists.", code="folder_exists")
-
     @extend_schema(request=FileSystemMoveRequestSerializer, responses=FileSystemSerializer)
     @action(methods=["POST"], detail=True)
     def move(self, request: Request, *args: Any, **kwargs: Any) -> Response:
@@ -1461,69 +1446,13 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             return Response({"detail": "Cannot move a folder into itself"}, status=status.HTTP_400_BAD_REQUEST)
         reject_merge = str_to_bool(request.data.get("reject_merge", False))
 
-        with transaction.atomic():
-            # Lock the moved row and, for a folder, the exact rows under it this move saves, in
-            # one statement. A row filed into the folder after the read is not locked and stays where it is.
-            rows = Q(pk=instance.pk)
-            if instance.type == "folder":
-                visible = self._filter_by_access_control(
-                    self._scope_by_project_and_environment(
-                        FileSystem.objects.filter(path__startswith=f"{instance.path}/")
-                    ).exclude(type__in=UNFILED_FILE_SYSTEM_TYPES)
-                )
-                rows |= Q(path__startswith=f"{instance.path}/", pk__in=list(visible.values_list("pk", flat=True)))
-            locked = self._lock_file_rows(rows)
-            moved = next((row for row in locked if row.pk == instance.pk), None)
-            if moved is None:
-                raise NotFound()
-            if (moved.type, moved.path) != (instance.type, instance.path):
-                raise Conflict(
-                    "This item changed while you were moving it. Refresh and try again.", code="file_changed"
-                )
-            instance = moved
-            old_path = instance.path
-            if instance.type == "folder":
-                if reject_merge:
-                    self._reject_folder_at(new_path, instance)
-                children = [row for row in locked if row.pk != instance.pk]
-                self._assure_parent_folders(new_path, cast(User, request.user))
-                for file in children:
-                    old_child_path = file.path
-                    file.path = new_path + file.path[len(instance.path) :]
-                    file.depth = len(split_path(file.path))
-                    file.save()
-                    if file.type == "folder":
-                        self._move_folder_shortcuts(old_child_path, file.path, file.team_id)
-
-                self._move_folder_shortcuts(old_path, new_path, instance.team_id)
-
-                targets = FileSystem.objects.filter(path=new_path).all()
-                targets = self._scope_by_project_and_environment(targets)
-                # We're a folder, and we're moving into a folder with the same name. Delete one.
-                if any(target.type == "folder" for target in targets):
-                    if reject_merge:
-                        raise Conflict("A folder with this name already exists.", code="folder_exists")
-                    # TODO: merge access controls once those are in place
-                    instance.delete()
-                else:
-                    instance.path = new_path
-                    instance.depth = len(split_path(instance.path))
-                    instance.save()
-            else:
-                self._assure_parent_folders(new_path, cast(User, request.user))
-                instance.path = new_path
-                instance.depth = len(split_path(instance.path))
-                instance.save()
-
-        # Repair folder tree for items we *didn't* move (hog functions in other teams under the moved folder).
-        # The tree hides unfiled rows, so an unfiled leftover gets no folder that would look empty.
-        leftovers = self._scope_by_project(FileSystem.objects.filter(path__startswith=f"{old_path}/")).exclude(
-            type__in=UNFILED_FILE_SYSTEM_TYPES
+        instance = self._tree.move(
+            instance,
+            new_path,
+            user=cast(User, request.user),
+            reject_merge=reject_merge,
+            visible=self._filter_by_access_control,
         )
-        first_leftover = leftovers.first()
-        if first_leftover:
-            created_by = instance.created_by or cast(User, request.user)
-            self._assure_parent_folders(first_leftover.path, created_by, first_leftover.team)
 
         return Response(
             FileSystemSerializer(instance).data,
@@ -1748,20 +1677,7 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         For example, if the path is "a/b/c/d", this will ensure that "a", "a/b", and "a/b/c"
         all exist as folder type FileSystem entries.
         """
-        segments = split_path(path)
-        for depth_index in range(1, len(segments)):
-            parent_path = join_path(segments[:depth_index])
-            parent_q = FileSystem.objects.filter(path=parent_path)
-            parent_q = self._scope_by_project(parent_q)
-            if not parent_q.exists():
-                FileSystem.objects.create(
-                    team=team or self.team,
-                    path=parent_path,
-                    depth=depth_index,
-                    type="folder",
-                    created_by=created_by,
-                    surface=self.file_system_surface,
-                )
+        self._tree.assure_parent_folders(path, created_by, team)
 
     def _restore_file_system_path(self, instance: Any, payload: dict[str, Any]) -> None:
         restore_path = payload.get("path")
@@ -1862,3 +1778,21 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 for item in self._lock_file_rows(Q(pk__in=[item.pk for item in items_to_update])):
                     item.depth = len(split_path(item.path))
                     item.save()
+
+
+def file_system_access_filter(view: APIView, team: Team) -> Callable[[QuerySet], QuerySet]:
+    """The access filter of `team`'s file tree, for the person behind another view's request.
+
+    A product that writes to a folder it owns passes this to `FileSystemTree`, so that its write
+    leaves alone the same rows that the same write in the Library leaves alone. Give the team that
+    owns the tree being written. It can differ from the team in the request's URL, such as a parent
+    team written through a child environment, which can be in another project.
+    """
+    file_system_view = FileSystemViewSet(action="move", format_kwarg=None)
+    file_system_view.request = view.request
+    file_system_view.args = ()
+    file_system_view.kwargs = {"parent_lookup_team_id": team.id}
+    # Every part of the filter reads the team from here: the environments, the denied references,
+    # product visibility and the access rules. The request keeps the user and the credential.
+    file_system_view.team = team
+    return file_system_view._filter_by_access_control

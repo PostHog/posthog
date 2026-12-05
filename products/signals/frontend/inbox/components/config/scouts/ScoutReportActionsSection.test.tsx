@@ -60,6 +60,7 @@ const CONFIG: SignalScoutConfigApi = {
     tags: [],
     source_product: null,
     source_id: null,
+    space_id: null,
     created_at: '2026-07-21T12:00:00Z',
     updated_at: '2026-07-21T12:00:00Z',
 }
