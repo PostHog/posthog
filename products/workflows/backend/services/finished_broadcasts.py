@@ -273,6 +273,11 @@ def restore_broadcast_archived_as_sent(*, actor: WorkflowActor, hog_flow_id: UUI
         # Only the graph the system archived goes live again without the checks of a normal enable.
         if row.origin_product != HogFlow.OriginProduct.BROADCASTS or not is_plain_broadcast(row.actions):
             return None
+        # An open schedule would let the scheduler send to the whole audience once the broadcast is active.
+        if HogFlowSchedule.objects.filter(
+            team_id=actor.team_id, hog_flow_id=hog_flow_id, status__in=OPEN_SCHEDULE_STATES
+        ).exists():
+            return None
         before = field_values(row)
         return {"status": HogFlow.State.ACTIVE}
 

@@ -375,12 +375,29 @@ class TestRetryRestoresArchivedBroadcast(APIBaseTest):
             ("archived by hand, send", "batch_jobs", 400, False, None),
             ("graph no longer a plain broadcast, rerun", "rerun", 200, True, [TRIGGER, DELAY, EMAIL, EXIT]),
             ("graph no longer a plain broadcast, send", "batch_jobs", 400, True, [TRIGGER, DELAY, EMAIL, EXIT]),
+            ("schedule reopened, rerun", "rerun", 200, True, None, "active"),
+            ("schedule reopened, send", "batch_jobs", 400, True, None, "active"),
+            ("paused schedule, rerun", "rerun", 200, True, None, "paused"),
         ]
     )
     def test_a_retry_leaves_the_broadcast_archived(
-        self, _name: str, endpoint: str, status_code: int, archived_as_sent: bool, actions: list[dict] | None
+        self,
+        _name: str,
+        endpoint: str,
+        status_code: int,
+        archived_as_sent: bool,
+        actions: list[dict] | None,
+        schedule_status: str | None = None,
     ) -> None:
         flow, _job = self._archived_broadcast(archived_as_sent=archived_as_sent, actions=actions)
+        if schedule_status is not None:
+            HogFlowSchedule.objects.create(
+                team=self.team,
+                hog_flow=flow,
+                rrule="FREQ=WEEKLY;COUNT=3",
+                starts_at=timezone.now(),
+                status=schedule_status,
+            )
 
         response, enqueue = self._retry(flow, endpoint)
 
