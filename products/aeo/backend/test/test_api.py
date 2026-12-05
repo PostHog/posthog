@@ -1480,6 +1480,11 @@ class TestAEOPromptAPI(APIBaseTest):
             "acme.co.uk": (1, 1.0, 0.0, 0.0),
             "example.com": (2, 0.0, 0.5, 0.5),
         }
+        with CaptureQueriesContext(connection) as repeated:
+            stored = self.client.get(f"{self.url}rankings/").json()
+        # The second read loads the stored result, and the sentiment shares come back as they were stored.
+        assert stored == rankings
+        assert [q["sql"] for q in repeated.captured_queries if "posthog_aeo_citation_check" in q["sql"]] == []
 
         with team_scope(self.team.pk):
             acme_id = AEOBrand.objects.get(team=self.team, domain="acme.co.uk").id

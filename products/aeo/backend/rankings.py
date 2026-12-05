@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import uuid
 import datetime as dt
+import operator
 import dataclasses
 from collections import defaultdict
 from collections.abc import Mapping
-from functools import lru_cache
-from typing import Any
+from functools import lru_cache, reduce
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from django.db import connection
@@ -685,11 +686,12 @@ class _SentimentShares:
 _NO_SENTIMENT = _SentimentShares(sentiment_scored=0, positive_share=None, neutral_share=None, negative_share=None)
 
 
-def _sentiment_counts(field: str) -> dict[str, Count]:
+def _sentiment_counts(field: Literal["brand_sentiment", "sentiment"]) -> dict[str, Count]:
     """Scored answers and each label's count. Only real labels count, so a brand row marked unscorable is no base."""
+    by_label = {label: Q(**{field: label}) for label in SENTIMENT_LABELS}
     return {
-        "scored": Count("id", filter=Q(**{f"{field}__in": SENTIMENT_LABELS})),
-        **{label: Count("id", filter=Q(**{field: label})) for label in SENTIMENT_LABELS},
+        "scored": Count("id", filter=reduce(operator.or_, by_label.values())),
+        **{label: Count("id", filter=label_filter) for label, label_filter in by_label.items()},
     }
 
 
