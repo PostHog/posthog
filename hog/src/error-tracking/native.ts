@@ -1,8 +1,9 @@
-import { readdirSync, statSync } from 'node:fs'
+import { readdirSync, realpathSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import type { Context } from '@/core/context'
-import { canonical } from '@/core/paths'
+import { HogError } from '@/core/errors'
+import { canonical, isInside } from '@/core/paths'
 
 import { isDsymBundle, isIgnored, type Artifact, type Root } from './discover'
 import type { Skip } from './session'
@@ -35,6 +36,17 @@ const isVirtual = (path: string): boolean => {
 function sourceIgnored(root: Root, folder: string): (path: string) => boolean {
     const realFolder = canonical(folder)
     return (path) => isIgnored(root, folder, path) || isIgnored(root, realFolder, canonical(path))
+}
+
+function insideSourceRoot(root: string): (path: string) => boolean {
+    const realRoot = canonical(root)
+    return (path) => {
+        try {
+            return isInside(realRoot, realpathSync(path))
+        } catch {
+            return false
+        }
+    }
 }
 
 interface NativeFile {
@@ -183,6 +195,7 @@ interface SourcePlan {
     id: number
     root: Root
     folder: string
+    display: string
 }
 
 export interface NativeUpload {
@@ -195,6 +208,7 @@ export async function packageNative(
     artifacts: Artifact[],
     cwd: string,
     includeSource: boolean,
+    sourceRoot: string | undefined,
     folder: string | null,
     skipped: Skip[],
     warnings: string[]
@@ -253,12 +267,18 @@ export async function packageNative(
     if (includeSource) {
         for (const { artifact, id, sourceKey } of packables) {
             if (!plans.has(sourceKey)) {
-                plans.set(sourceKey, { id, root: artifact.root, folder: resolve(cwd, artifact.root.path) })
+                plans.set(sourceKey, {
+                    id,
+                    root: artifact.root,
+                    folder: resolve(cwd, artifact.root.path),
+                    display: artifact.display,
+                })
             }
         }
     }
     const found = await worker.sourcePaths([...plans.values()].map(({ id }) => id))
 
+    const inRoot = sourceRoot === undefined ? () => true : insideSourceRoot(sourceRoot)
     const sourceLists: string[][] = []
     const listOf = new Map<string, number>()
     for (const [index, [sourceKey, plan]] of [...plans].entries()) {
@@ -268,10 +288,15 @@ export async function packageNative(
         }
 
         const ignored = sourceIgnored(plan.root, plan.folder)
-        const paths = answer.paths.filter((path) => !ignored(path) && !isVirtual(path))
+        const paths = answer.paths.filter((path) => !ignored(path) && !isVirtual(path) && inRoot(path))
         if (paths.length > 0) {
             listOf.set(sourceKey, sourceLists.length)
             sourceLists.push(paths)
+        } else if (sourceRoot !== undefined) {
+            const warning = `hog found no readable source files inside ${sourceRoot} for ${plan.display}, so it uploads without sources.`
+            if (!warnings.includes(warning)) {
+                warnings.push(warning)
+            }
         }
     }
 
@@ -295,6 +320,20 @@ export async function packageNative(
         for (const { path, message } of list === undefined ? [] : packed.unreadable[list]!) {
             warnings.push(`hog couldn't read the source file ${path}, so it isn't bundled: ${message}`)
         }
+    }
+
+    // posthog-cli only warns here. A source root that gives no symbol set a single source is almost
+    // always the wrong folder, and uploading without sources would hide that until an issue lacks them.
+    const bundled = sourceLists.reduce(
+        (total, list, index) => total + list.length - packed.unreadable[index]!.length,
+        0
+    )
+    if (sourceRoot !== undefined && packables.length > 0 && bundled === 0) {
+        throw new HogError(
+            'no_sources_in_source_root',
+            `hog found no readable source files inside ${sourceRoot}, so nothing was uploaded.`,
+            "Pass the folder that holds your app's source files to --source-root, and upload on the build machine while those files are still there."
+        )
     }
 
     const failedBundles = new Map<number, { artifact: Artifact; message: string }>()

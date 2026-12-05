@@ -710,6 +710,48 @@ describe('hog error-tracking upload', () => {
     })
 
     test.each([
+        ['a file', (folder: string) => join(folder, 'checkout'), 'invalid_source_root', EXIT_USAGE, true],
+        ['a missing folder', (folder: string) => join(folder, 'lib'), 'invalid_source_root', EXIT_USAGE, true],
+        ['a folder without --include-source', (folder: string) => folder, 'usage_error', EXIT_USAGE, false],
+        // The fixture's sources sit in /tmp/hog-parity-native, whose name only starts with this folder's.
+        [
+            'a folder holding none of the sources',
+            () => '/tmp/hog-parity-nat',
+            'no_sources_in_source_root',
+            EXIT_FAILURE,
+            true,
+        ],
+    ])('--source-root fails for %s', async (_name, sourceRoot, code, exitCode, includeSource) => {
+        const sources = '/tmp/hog-parity-native'
+        rmSync(sources, { recursive: true, force: true })
+        cpSync(join(NATIVE, '../src'), sources, { recursive: true })
+        mkdirSync('/tmp/hog-parity-nat', { recursive: true })
+        const folder = project({})
+        cpSync(join(NATIVE, 'linux/checkout'), join(folder, 'checkout'))
+
+        try {
+            const result = await runHog(
+                [
+                    'et',
+                    'upload',
+                    'checkout',
+                    '--dry-run',
+                    ...(includeSource ? ['--include-source'] : []),
+                    '--source-root',
+                    sourceRoot(folder),
+                ],
+                { env: { CLAUDECODE: '1' }, cwd: folder, useDisk: true }
+            )
+
+            expect(result.exitCode).toBe(exitCode)
+            expect(result.error()).toMatchObject({ code, hint: expect.any(String) })
+        } finally {
+            rmSync(sources, { recursive: true, force: true })
+            rmSync('/tmp/hog-parity-nat', { recursive: true, force: true })
+        }
+    })
+
+    test.each([
         ['an absolute path', (outside: string) => outside],
         ['a path that climbs out with ..', (outside: string) => join('..', basename(outside))],
         [

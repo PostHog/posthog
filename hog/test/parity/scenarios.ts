@@ -1,4 +1,4 @@
-import { rmSync } from 'node:fs'
+import { mkdirSync, renameSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { LANGUAGES } from '@/commands/schema/shared'
@@ -350,6 +350,18 @@ const placeSources = (): void => {
 const removeSources = (): void => rmSync(NATIVE_SOURCES, { recursive: true, force: true })
 const withSources = ['--include-source', ...nativeRelease]
 
+// badge.c moves to a sibling folder whose name starts with the source root's, and a link to it takes
+// its place. Its DWARF path stays inside the root, but its canonical path doesn't, so --source-root
+// leaves it out, and the binaries built only from badge.c upload without sources.
+const OUTSIDE_SOURCES = `${NATIVE_SOURCES}-vendor`
+const placeSourcesOutsideRoot = (): void => {
+    placeSources()
+    rmSync(OUTSIDE_SOURCES, { recursive: true, force: true })
+    mkdirSync(OUTSIDE_SOURCES)
+    renameSync(join(NATIVE_SOURCES, 'badge.c'), join(OUTSIDE_SOURCES, 'badge.c'))
+    symlinkSync(join(OUTSIDE_SOURCES, 'badge.c'), join(NATIVE_SOURCES, 'badge.c'))
+}
+
 SCENARIOS.push(
     native('sources-linux', 'linux', linux, { args: withSources, setup: placeSources }),
     native('sources-apple', 'apple', apple, { args: withSources, setup: placeSources }),
@@ -359,7 +371,11 @@ SCENARIOS.push(
         server: 'hash-mismatch',
         setup: placeSources,
     }),
-    native('sources-missing', '.', () => ({ ...linux(), ...apple() }), { args: withSources, setup: removeSources })
+    native('sources-missing', '.', () => ({ ...linux(), ...apple() }), { args: withSources, setup: removeSources }),
+    native('sources-root', '.', () => ({ ...linux(), ...apple() }), {
+        args: [...withSources, '--source-root', NATIVE_SOURCES],
+        setup: placeSourcesOutsideRoot,
+    })
 )
 
 // `posthog-cli release resolve --json` and `hog error-tracking release` send the same requests.
