@@ -2,7 +2,6 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from posthog.test.base import BaseTest
 from unittest.mock import patch
 
 from django.test import SimpleTestCase
@@ -14,43 +13,21 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from posthog.models import Organization, Team
-from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.temporal.common.registration import validate_registration
 
 from products.feature_flags.backend.facade.temporal import TEMPORAL
 from products.feature_flags.backend.flag_windows.tick import parse_watched_team_ids, tick_team, watched_team_ids
 from products.feature_flags.backend.flag_windows.window import WEB_WINDOW_PARAMETERS
-from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.observation_window import FlagObservationWindow
 from products.feature_flags.backend.temporal.flag_windows.types import TickFlagWindowsInputs, TickTeamFlagWindowsInputs
 from products.feature_flags.backend.temporal.flag_windows.workflow import TickFlagWindowsWorkflow
+from products.feature_flags.backend.test.flag_window_fixtures import FlagEdits
 
 STARTED_AT = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
 HOUR = timedelta(hours=1)
 
 
-def _filters(rollout: int) -> dict[str, Any]:
-    return {"groups": [{"properties": [], "rollout_percentage": rollout}]}
-
-
-class TestTickTeam(BaseTest):
-    def _flag(self, rollout: int, **fields: Any) -> FeatureFlag:
-        flag = FeatureFlag.objects.create(team=self.team, key="new-checkout", filters=_filters(rollout), **fields)
-        # Creating the row logs an entry of its own, now.
-        ActivityLog.objects.filter(team_id=self.team.pk, item_id=str(flag.pk)).delete()
-        return flag
-
-    def _edit(self, flag: FeatureFlag, before: int, after: int, at: datetime) -> None:
-        FeatureFlag.objects.filter(pk=flag.pk).update(filters=_filters(after))
-        entry = ActivityLog.objects.create(
-            team_id=self.team.pk,
-            scope="FeatureFlag",
-            item_id=str(flag.pk),
-            activity="updated",
-            detail={"changes": [{"field": "filters", "before": _filters(before), "after": _filters(after)}]},
-        )
-        ActivityLog.objects.filter(pk=entry.pk).update(created_at=at)
-
+class TestTickTeam(FlagEdits):
     def _windows(self) -> list[str]:
         return [
             f"{window.config_before['filters']['groups'][0]['rollout_percentage']}% to "

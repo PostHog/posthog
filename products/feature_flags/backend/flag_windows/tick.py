@@ -31,7 +31,7 @@ from products.feature_flags.backend.flag_windows.life_cycle import (
     observation_window,
     plan_tick,
 )
-from products.feature_flags.backend.flag_windows.window import WEB_WINDOW_PARAMETERS, WindowState
+from products.feature_flags.backend.flag_windows.window import WEB_WINDOW_PARAMETERS, ObservationWindow, WindowState
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.observation_window import (
     FlagObservationWindow,
@@ -112,7 +112,7 @@ def tick_team(team_id: int, now: datetime) -> TeamTick:
     plan = plan_tick(
         histories,
         [_tracked(row) for row in rows],
-        current=_current_configs(team_id, {row.feature_flag_id for row in rows}),
+        current=current_configs(team_id, {row.feature_flag_id for row in rows}),
         known_edits=_known_edits(team_id, histories),
         excluded_flag_ids=_excluded_flag_ids(team_id, flag_ids),
         now=now,
@@ -162,19 +162,21 @@ def _store(team_id: int, plan: TickPlan) -> None:
 
 def _tracked(row: FlagObservationWindow) -> TrackedWindow:
     return TrackedWindow(
-        flag_id=row.feature_flag_id,
-        activity_log_id=str(row.activity_log_id),
-        window=observation_window(
-            activity_log_id=str(row.activity_log_id),
-            edited_at=row.edited_at,
-            config_before=_load(row.config_before),
-            config_after=_load(row.config_after),
-            state=WindowState(row.state),
-        ),
+        flag_id=row.feature_flag_id, activity_log_id=str(row.activity_log_id), window=stored_window(row)
     )
 
 
-def _current_configs(team_id: int, flag_ids: Iterable[int]) -> dict[int, FlagExposureConfig]:
+def stored_window(row: FlagObservationWindow) -> ObservationWindow:
+    return observation_window(
+        activity_log_id=str(row.activity_log_id),
+        edited_at=row.edited_at,
+        config_before=_load(row.config_before),
+        config_after=_load(row.config_after),
+        state=WindowState(row.state),
+    )
+
+
+def current_configs(team_id: int, flag_ids: Iterable[int]) -> dict[int, FlagExposureConfig]:
     flags = FeatureFlag.objects_including_soft_deleted.filter(team_id=team_id, id__in=list(flag_ids))
     return {flag.id: exposure_config(flag) for flag in flags}
 
