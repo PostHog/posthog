@@ -341,6 +341,33 @@ class TestQuery(ClickhouseTestMixin, APIBaseTest):
             self.assertResponseMatchesSnapshot(response)
             self.assertEqual(response.results, [(2, "random event")])
 
+    @parameterized.expand(
+        [
+            ("arithmetic", "SELECT * FROM (SELECT 1 + 2 FROM events)", ["plus(1, 2)"]),
+            (
+                "aggregate_division_and_comparison",
+                "SELECT * FROM (SELECT count() / 2, event = 'a' FROM events GROUP BY event)",
+                ["divide(count(), 2)", "equals(event, 'a')"],
+            ),
+            (
+                "read_by_generated_name",
+                "SELECT `plus(1, 2)` FROM (SELECT 1 + 2 FROM events)",
+                ["plus(1, 2)"],
+            ),
+            (
+                "cte_scalar_subquery",
+                "WITH d AS (SELECT (SELECT avg(timestamp - timestamp) / 100 FROM events) AS v FROM events) SELECT d.v FROM d",
+                ["v"],
+            ),
+        ]
+    )
+    def test_outer_query_reads_unaliased_column_by_its_generated_name(
+        self, _name: str, query: str, expected_columns: list[str]
+    ):
+        response = execute_hogql_query(query, self.team, pretty=False)
+
+        self.assertEqual(response.columns, expected_columns)
+
     def test_cte_with_unaliased_expression_and_outer_star(self):
         response = execute_hogql_query(
             """
