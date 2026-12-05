@@ -280,6 +280,11 @@ CONSTANCE_CONFIG = {
         "address is always in or always out of the sample, so Radar gets every login of a sampled account.",
         int,
     ),
+    "SLACK_APP_ID": (
+        "A03M3FN0RSQ",
+        "Slack app ID to suggest when people share links to this PostHog instance.",
+        str,
+    ),
     "TEAM_DELETE_PERSONS_MAX_CONCURRENT_BATCHES": (
         get_from_env("TEAM_DELETE_PERSONS_MAX_CONCURRENT_BATCHES", 2, type_cast=int),
         "Persons batches that project and organization deletions run at once across every worker in the region. "
@@ -357,5 +362,6 @@ SETTINGS_ALLOWING_API_OVERRIDE = (
     "REALTIME_COHORT_JOIN_OPEN",
     "WORKOS_RADAR_LOGIN_MODE",
     "WORKOS_RADAR_LOGIN_SAMPLE_PERCENT",
+    "SLACK_APP_ID",
     "TEAM_DELETE_PERSONS_MAX_CONCURRENT_BATCHES",
 )
