@@ -971,6 +971,8 @@ class TestSQLV2Run(APIBaseTest):
             headers={"Authorization": f"Bearer {key}"},
         )
         self.assertEqual(response.status_code, 200, response.content)
+        # The sandbox holds only the data-plane token, and a session would let middleware answer for a deactivated org.
+        self.client.logout()
         if key_change == "narrow":
             api_key.scopes = ["notebook:write", "query:read"]
             api_key.save(update_fields=["scopes"])
@@ -993,7 +995,7 @@ class TestSQLV2Run(APIBaseTest):
         elif key_change == "revoke_query":
             _restrict_query_access(self)
         elif key_change == "delete_run":
-            NotebookNodeRun.objects.filter(id=response.json()["run_id"]).delete()
+            NotebookNodeRun.objects.for_team(self.team.id).filter(id=response.json()["run_id"]).delete()
         elif key_change == "notebook_viewer":
             _set_tracing_access(self, "viewer")
             AccessControl.objects.create(
