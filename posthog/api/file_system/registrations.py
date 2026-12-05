@@ -16,6 +16,7 @@ from posthog.api.file_system.deletion import (
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 
+from products.cdp.backend.facade.models import GEOIP_TEMPLATE_IDS, HogFunction
 from products.cdp.backend.internal_events import INTERNAL_EVENT_READ_SCOPES
 from products.cdp.backend.models.hog_functions.utils import humanize_hog_function_type
 
@@ -234,6 +235,11 @@ def _hog_function_pre_restore(context: RestoreContext, hog_function: Any) -> Non
     events = (hog_function.filters or {}).get("events") or []
     event_ids = {event.get("id") for event in events if isinstance(event, dict)}
     hog_function.enabled = not (event_ids & INTERNAL_EVENT_READ_SCOPES.keys())
+    # The hog functions API refuses a second enabled GeoIP per project, so a second one comes back paused.
+    if hog_function.enabled and hog_function.template_id in GEOIP_TEMPLATE_IDS:
+        hog_function.enabled = not HogFunction.objects.filter(
+            team_id=hog_function.team_id, template_id__in=GEOIP_TEMPLATE_IDS, enabled=True, deleted=False
+        ).exists()
 
 
 def _hog_function_post_delete(context: DeletionContext, hog_function: Any) -> None:

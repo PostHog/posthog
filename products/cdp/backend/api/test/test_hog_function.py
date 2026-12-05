@@ -4261,6 +4261,38 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         )
         assert response.status_code == status.HTTP_200_OK
 
+    @parameterized.expand([("template-geoip",), ("plugin-posthog-plugin-geoip",)])
+    def test_refuses_a_second_enabled_geoip_transformation(self, existing_template_id):
+        HogFunction.objects.create(
+            team=self.team, type="transformation", template_id=existing_template_id, enabled=True, hog="return event"
+        )
+        url = f"/api/projects/{self.team.id}/hog_functions/"
+        geoip = {"type": "transformation", "template_id": "template-geoip"}
+
+        refused = self.client.post(url, data={**geoip, "enabled": True})
+        assert refused.status_code == status.HTTP_400_BAD_REQUEST, refused.json()
+        assert refused.json()["attr"] == "type"
+
+        disabled = self.client.post(url, data={**geoip, "enabled": False})
+        assert disabled.status_code == status.HTTP_201_CREATED, disabled.json()
+
+        enabling = self.client.patch(f"{url}{disabled.json()['id']}/", data={"enabled": True})
+        assert enabling.status_code == status.HTTP_400_BAD_REQUEST, enabling.json()
+
+    def test_test_invocations_of_geoip_are_not_refused_as_a_second_geoip(self):
+        url = f"/api/projects/{self.team.id}/hog_functions/"
+        new_geoip = {"type": "transformation", "template_id": "template-geoip", "enabled": True}
+        existing = self.client.post(url, data=new_geoip)
+        assert existing.status_code == status.HTTP_201_CREATED, existing.json()
+
+        with patch("products.cdp.backend.api.hog_function.create_hog_invocation_test") as mock_invocation:
+            mock_invocation.return_value = MagicMock(status_code=200, json=lambda: {"status": "success"})
+            saved = self.client.post(f"{url}{existing.json()['id']}/invocations/", data={})
+            unsaved = self.client.post(f"{url}new/invocations/", data={"configuration": new_geoip})
+
+        assert saved.status_code == status.HTTP_200_OK, saved.json()
+        assert unsaved.status_code == status.HTTP_200_OK, unsaved.json()
+
     def test_validates_raw_hog_code_size(self):
         """Test that we validate the raw HOG code size before compiling it."""
         # Generate a large HOG code string that exceeds the maximum allowed size
