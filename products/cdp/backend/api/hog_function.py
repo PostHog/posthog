@@ -105,6 +105,7 @@ from products.cdp.backend.validation import (
     masked_secret_input_keys,
     require_viewer_access_to_added_actions,
     reserved_functions_used,
+    template_reads_inputs,
 )
 
 # Maximum size of HOG code as a string in bytes (100KB)
@@ -729,6 +730,50 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             raise serializers.ValidationError("Cannot modify the type of an existing function")
         return value
 
+    def _validate_alert_destination_inputs(self, attrs: dict, instance: HogFunction) -> None:
+        """Input templates render with every other input in scope, stored secrets included, so new ones
+        could copy a secret into a value the template sends or the test run logs. Values and their
+        templating that are already stored pass, so a destination saved before this rule stays editable."""
+
+        # The schema decides which inputs exist, which are secret and how each renders, so those stay as the
+        # alert wrote them. Labels and descriptions may differ, as the editor normalizes them.
+        def signature(schemas: Any) -> list[tuple]:
+            return sorted(
+                (
+                    str(schema.get("key")),
+                    str(schema.get("type")),
+                    bool(schema.get("secret")),
+                    str(schema.get("templating", True)),
+                )
+                for schema in schemas or []
+                if isinstance(schema, dict)
+            )
+
+        if signature(attrs.get("inputs_schema")) != signature(instance.inputs_schema):
+            raise serializers.ValidationError(
+                {"inputs_schema": "The inputs of an alert notification destination can't be added or changed."}
+            )
+        stored = {
+            key: (item.get("value"), item.get("templating") or "hog")
+            for key, item in {**(instance.inputs or {}), **(instance.encrypted_inputs or {})}.items()
+            if isinstance(item, dict)
+        }
+        refused = sorted(
+            key
+            for key, item in (attrs.get("inputs") or {}).items()
+            if isinstance(item, dict)
+            and (item.get("value"), item.get("templating") or "hog") != stored.get(key)
+            # Liquid is refused outright: its tags are decoded and rendered in ways a text scan can't follow.
+            and (item.get("templating") == "liquid" or template_reads_inputs(item.get("value")))
+        )
+        if refused:
+            raise serializers.ValidationError(
+                {
+                    "inputs": f"{', '.join(refused)} can't use Liquid or refer to other inputs on an alert "
+                    "notification destination. Use event, person or project values instead."
+                }
+            )
+
     def validate(self, attrs):
         team = self.context["get_team"]()
         attrs["team"] = team  # NOTE: This has to be done at this level
@@ -800,6 +845,20 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                     "Manage it from the alert's notification settings."
                 )
                 raise serializers.ValidationError({"filters": message})
+            # The alert API only writes the template's code and lets people edit inputs. Code supplied
+            # here would run with the stored secret inputs restored, so it could send them anywhere.
+            # The field trims what is submitted, so an echo of a row stored untrimmed must still match.
+            if (
+                isinstance(instance, HogFunction)
+                and current_markers is not None
+                and "hog" in attrs
+                and attrs["hog"].strip() != (instance.hog or "").strip()
+            ):
+                raise serializers.ValidationError(
+                    {"hog": "The code of an alert notification destination can't be changed. Edit its inputs instead."}
+                )
+            if isinstance(instance, HogFunction) and current_markers is not None:
+                self._validate_alert_destination_inputs(attrs, instance)
             if (
                 isinstance(instance, HogFunction)
                 and current_markers is not None

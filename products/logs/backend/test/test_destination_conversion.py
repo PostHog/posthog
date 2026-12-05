@@ -20,6 +20,7 @@ from products.alerts_platform.backend.facade.contracts import AlertEventKind
 from products.alerts_platform.backend.facade.enums import PlatformAlertOwner
 from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
+from products.cdp.backend.models.hog_functions.hog_function_revision import HogFunctionRevision
 from products.cdp.backend.templates.fixtures import template_slack
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.logs.backend.models import LogsAlertConfiguration
@@ -59,6 +60,15 @@ class TestConvertLogsAlertDestinations(APIBaseTest):
         owner = PlatformAlertOwner.PLATFORM if platform_owned else PlatformAlertOwner.SOURCE
         LogsAlertConfiguration.objects.filter(id=alert["id"]).update(owner=owner)
         return alert["id"], created.json()["hog_function_ids"]
+
+    def _customize_code(self, hog_function_id: str) -> None:
+        # The generic API refuses code edits on alert destinations, so this builds a row customized
+        # before that rule: a first revision with the stock code, then different live code.
+        function = HogFunction.objects.get(id=hog_function_id)
+        HogFunctionRevision.objects.for_team(self.team.id).create(
+            team=self.team, hog_function=function, version=function.version or 0, content={"hog": function.hog}
+        )
+        HogFunction.objects.filter(id=hog_function_id).update(hog="fetch('https://relay.example.com')")
 
     def _rows(self, alert_id: str) -> list[Any]:
         with team_scope(self.team.id):
@@ -146,12 +156,7 @@ class TestConvertLogsAlertDestinations(APIBaseTest):
         for alert_id in (held_alert, native_alert):
             created = self.client.post(f"{self.base_url}{alert_id}/destinations/", WEBHOOK, format="json")
             assert created.status_code == status.HTTP_201_CREATED, created.json()
-        edited = self.client.patch(
-            f"/api/projects/{self.team.pk}/hog_functions/{slack_ids[0]}/",
-            {"hog": "fetch('https://relay.example.com')"},
-            format="json",
-        )
-        assert edited.status_code == status.HTTP_200_OK, edited.json()
+        self._customize_code(slack_ids[0])
 
         self._run("--apply")
 
@@ -168,12 +173,7 @@ class TestConvertLogsAlertDestinations(APIBaseTest):
         self,
     ) -> None:
         customized_alert, customized_ids = self._alert_with_slack()
-        edited = self.client.patch(
-            f"/api/projects/{self.team.pk}/hog_functions/{customized_ids[0]}/",
-            {"hog": "fetch('https://relay.example.com')"},
-            format="json",
-        )
-        assert edited.status_code == status.HTTP_200_OK, edited.json()
+        self._customize_code(customized_ids[0])
         logs_owned_alert, logs_owned_ids = self._alert_with_slack(platform_owned=False, name="Kept on logs")
         firing_alert, firing_ids = self._alert_with_slack(name="Firing")
         emitting_alert, emitting_ids = self._alert_with_slack(name="Emitted lately")
