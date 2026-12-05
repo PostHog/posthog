@@ -1,6 +1,7 @@
 import { MakeLogicType, actions, connect, kea, listeners, path, reducers, selectors } from 'kea'
 import posthog from 'posthog-js'
 
+import { readLogoutScoped, writeLogoutScoped } from 'lib/utils/logoutScopedStorage'
 import { teamLogic } from 'scenes/teamLogic'
 
 import type { DataCta } from './dataCtas'
@@ -16,6 +17,7 @@ export interface aiVisibilityDataCtasLogicValues {
 export interface aiVisibilityDataCtasLogicActions {
     dismissCta: (cta: DataCta) => {
         cta: DataCta
+        teamId: string
     }
     openCta: (cta: DataCta) => {
         cta: DataCta
@@ -36,6 +38,9 @@ export type aiVisibilityDataCtasLogicType = MakeLogicType<
     aiVisibilityDataCtasLogicMeta
 >
 
+// Logout-scoped, so the next person on a shared browser neither sees nor inherits these dismissals.
+const DISMISSED_STORAGE_KEY = 'web-analytics-ai-visibility-data-ctas-dismissed'
+
 /** Which data calls to action a person dismissed, per project. */
 export const aiVisibilityDataCtasLogic = kea<aiVisibilityDataCtasLogicType>([
     path(['products', 'webAnalytics', 'contentAutopilot', 'aiVisibilityDataCtasLogic']),
@@ -43,18 +48,15 @@ export const aiVisibilityDataCtasLogic = kea<aiVisibilityDataCtasLogicType>([
         values: [teamLogic, ['currentTeamIdStrict']],
     })),
     actions({
-        dismissCta: (cta: DataCta) => ({ cta }),
+        // A reducer can't read other logics' values, so the project rides in the payload.
+        dismissCta: (cta: DataCta) => ({ cta, teamId: String(teamLogic.values.currentTeamIdStrict) }),
         openCta: (cta: DataCta) => ({ cta }),
     }),
-    reducers(({ values }) => ({
+    reducers(() => ({
         dismissedByTeam: [
-            {} as Record<string, DataCta[]>,
-            { persist: true },
+            readLogoutScoped<Record<string, DataCta[]>>(DISMISSED_STORAGE_KEY) ?? {},
             {
-                dismissCta: (state, { cta }) => {
-                    const team = String(values.currentTeamIdStrict)
-                    return { ...state, [team]: [...(state[team] ?? []), cta] }
-                },
+                dismissCta: (state, { cta, teamId }) => ({ ...state, [teamId]: [...(state[teamId] ?? []), cta] }),
             },
         ],
     })),
@@ -65,8 +67,9 @@ export const aiVisibilityDataCtasLogic = kea<aiVisibilityDataCtasLogicType>([
                 dismissedByTeam[String(currentTeamIdStrict)] ?? [],
         ],
     }),
-    listeners({
+    listeners(({ values }) => ({
         dismissCta: ({ cta }) => {
+            writeLogoutScoped(DISMISSED_STORAGE_KEY, values.dismissedByTeam)
             // pinned: analytics event name, renaming it breaks dashboards
             posthog.capture('web analytics ai visibility data cta dismissed', { cta })
         },
@@ -74,5 +77,5 @@ export const aiVisibilityDataCtasLogic = kea<aiVisibilityDataCtasLogicType>([
             // pinned: analytics event name, renaming it breaks dashboards
             posthog.capture('web analytics ai visibility data cta clicked', { cta })
         },
-    }),
+    })),
 ])
