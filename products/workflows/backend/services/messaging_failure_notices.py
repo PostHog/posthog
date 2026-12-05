@@ -226,6 +226,10 @@ class FlagEvaluationUnavailable(Exception):
 
 
 def notices_enabled(team: Team, *, only_evaluate_locally: bool = False, raise_when_unknown: bool = False) -> bool:
+    if only_evaluate_locally and posthoganalytics.feature_flag_definitions() is None:
+        if raise_when_unknown:
+            raise FlagEvaluationUnavailable(f"Local flag definitions are not loaded for team {team.id}")
+        return False
     organization_id = str(team.organization_id)
     enabled = posthoganalytics.feature_enabled(
         MESSAGING_FAILURE_NOTICES_FLAG,
