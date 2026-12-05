@@ -353,10 +353,7 @@ def _sees_every_flow(team_id: int, viewer_user_id: int | None) -> bool:
 
 def _visible_messaging_flows(team_id: int, viewer_user_id: int | None) -> list[_Flow]:
     queryset: QuerySet[HogFlow] = (
-        HogFlow.objects.filter(team_id=team_id)
-        .exclude(status=HogFlow.State.ARCHIVED)
-        .filter(kind_q(MESSAGING_KINDS))
-        .exclude(channel_q(MessageChannel.SMS) & ~channel_q(MessageChannel.EMAIL) & ~channel_q(MessageChannel.PUSH))
+        HogFlow.objects.filter(team_id=team_id).exclude(status=HogFlow.State.ARCHIVED).filter(kind_q(MESSAGING_KINDS))
     )
     if viewer_user_id is not None:
         queryset = filter_visible_project_objects(

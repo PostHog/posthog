@@ -102,8 +102,7 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
             origin_product=HogFlow.OriginProduct.TRANSACTIONAL_EMAILS,
             steps=[{**EMAIL_STEP, "config": {"template_uuid": "0193a1b2-0000-7000-8000-00000000abcd"}}],
         )
-        mixed = self._flow("Onboarding", steps=[EMAIL_STEP, PUSH_STEP])
-        self._flow("Reminder", steps=[SMS_STEP])
+        mixed = self._flow("Onboarding", steps=[EMAIL_STEP, PUSH_STEP, SMS_STEP])
         automation = self._flow("Tag users", steps=[])
         self._metric(batch_job_id, "email_sent", 100)
         self._metric(broadcast.id, "email_sent", 5)
@@ -181,6 +180,7 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
         assert "email_sending_paused" in admin_view["health"]["status_reasons"]
         assert admin_view["health"]["sending_allowance"] is not None
         assert member_view["health"]["email_sending_paused"] is None
+        assert member_view["health"]["sending_allowance"] is None
         assert "email_sending_paused" not in member_view["health"]["status_reasons"]
 
     def test_warns_about_failures_even_when_no_email_was_sent(self) -> None:
