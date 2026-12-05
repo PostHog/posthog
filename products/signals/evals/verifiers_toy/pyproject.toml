@@ -1,0 +1,13 @@
+[project]
+name = "scout-toy"
+version = "0.1.0"
+description = "scout-toy: scout worlds as a verifiers taskset, with an embedded ClickHouse behind a PostHog-style SQL tool in place of the stack."
+requires-python = ">=3.11"
+dependencies = ["verifiers", "chdb"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["scout_toy", "scout_two_run"]
