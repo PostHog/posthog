@@ -18,6 +18,24 @@ const STATUS_TAGS: Record<EmailDeliveryStatusEnumApi, LemonTagType> = {
     failed: 'danger',
 }
 
+const NOTICES: Record<'push' | 'unavailable' | 'denied', { icon: JSX.Element; title: string; body: string }> = {
+    push: {
+        icon: <IconWarning />,
+        title: 'No send log for push',
+        body: 'Push notifications have no per-recipient log. The Overview tab shows how many were sent and opened.',
+    },
+    unavailable: {
+        icon: <IconWarning />,
+        title: "Sent emails aren't listed here yet",
+        body: "This project can't list a workflow's sent emails here yet. Open the message in its editor to see its logs.",
+    },
+    denied: {
+        icon: <IconLock />,
+        title: "You can't see this message's sends",
+        body: "Viewing sent emails needs access to this workflow and to people's data. Ask a project admin for access.",
+    },
+}
+
 function LogsNotice({ icon, title, body }: { icon: JSX.Element; title: string; body: string }): JSX.Element {
     return (
         <div
@@ -38,32 +56,8 @@ export function MessagingPeekLogs(): JSX.Element {
     if (!logs) {
         return <LemonSkeleton className="h-40" />
     }
-    if (logs.state === 'push') {
-        return (
-            <LogsNotice
-                icon={<IconWarning />}
-                title="No send log for push"
-                body="Push notifications have no per-recipient log. The Overview tab shows how many were sent and opened."
-            />
-        )
-    }
-    if (logs.state === 'unavailable') {
-        return (
-            <LogsNotice
-                icon={<IconWarning />}
-                title="Sent emails aren't listed here yet"
-                body="This project can't list a workflow's sent emails here yet. Open the message in its editor to see its logs."
-            />
-        )
-    }
-    if (logs.state === 'denied') {
-        return (
-            <LogsNotice
-                icon={<IconLock />}
-                title="You can't see this message's sends"
-                body="Viewing sent emails needs access to this workflow and to people's data. Ask a project admin for access."
-            />
-        )
+    if (logs.state === 'push' || logs.state === 'unavailable' || logs.state === 'denied') {
+        return <LogsNotice {...NOTICES[logs.state]} />
     }
     if (logs.state === 'error') {
         return (

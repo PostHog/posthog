@@ -38,14 +38,10 @@ export interface messagingChannelsLogicActions {
         errorObject?: any
     }
     loadDomainStatusesSuccess: (
-        domainStatuses: {
-            [k: string]: EmailDomainStatusApi | null
-        },
+        domainStatuses: Record<string, EmailDomainStatusApi | null>,
         payload?: any
     ) => {
-        domainStatuses: {
-            [k: string]: EmailDomainStatusApi | null
-        }
+        domainStatuses: Record<string, EmailDomainStatusApi | null>
         payload?: any
     }
 }

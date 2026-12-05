@@ -20,29 +20,57 @@ interface SpotlightCard {
     highlight: MessagingHighlightApi | null
 }
 
+type Highlights = MessagingOverviewApi['highlights']
+
+function leadCard(highlights: Highlights): SpotlightCard {
+    const lead = highlights.top_conversions
+    if (lead && lead.value > 0) {
+        return {
+            key: 'top-conversions',
+            title: 'Most conversions',
+            tone: 'good',
+            value: humanFriendlyNumber(lead.value),
+            caption: lead.name,
+            highlight: lead,
+        }
+    }
+    return {
+        key: 'top-volume',
+        title: 'Most sent',
+        tone: 'neutral',
+        value: highlights.top_volume ? humanFriendlyNumber(highlights.top_volume.value) : '-',
+        caption: highlights.top_volume?.name ?? 'Nothing sent in this period',
+        highlight: highlights.top_volume,
+    }
+}
+
+function watchOutCard(highlights: Highlights, needsAttention: number): SpotlightCard {
+    const card = { key: 'watch-out', title: 'Watch out', highlight: highlights.watch_out } as const
+    if (highlights.watch_out) {
+        return {
+            ...card,
+            tone: 'warning',
+            value: percentage(highlights.watch_out.value, 1),
+            caption: `${highlights.watch_out.name} has the most bounces or failures`,
+        }
+    }
+    if (needsAttention > 0) {
+        return {
+            ...card,
+            tone: 'warning',
+            value: humanFriendlyNumber(needsAttention),
+            caption: 'Messages need attention. See the Needs attention tab.',
+        }
+    }
+    return { ...card, tone: 'neutral', value: 'All clear', caption: 'No message needs attention' }
+}
+
 function spotlightCards(overview: MessagingOverviewApi): SpotlightCard[] {
     const { highlights, totals, tab_counts } = overview
-    const lead = highlights.top_conversions && highlights.top_conversions.value > 0 ? highlights.top_conversions : null
     const delivered = ratio(totals.email_delivered, totals.email_sent)
     const pushOpened = ratio(totals.push_opened, totals.push_sent)
     return [
-        lead
-            ? {
-                  key: 'top-conversions',
-                  title: 'Most conversions',
-                  tone: 'good',
-                  value: humanFriendlyNumber(lead.value),
-                  caption: lead.name,
-                  highlight: lead,
-              }
-            : {
-                  key: 'top-volume',
-                  title: 'Most sent',
-                  tone: 'neutral',
-                  value: highlights.top_volume ? humanFriendlyNumber(highlights.top_volume.value) : '-',
-                  caption: highlights.top_volume?.name ?? 'Nothing sent in this period',
-                  highlight: highlights.top_volume,
-              },
+        leadCard(highlights),
         {
             key: 'top-click-rate',
             title: 'Best click rate',
@@ -51,22 +79,7 @@ function spotlightCards(overview: MessagingOverviewApi): SpotlightCard[] {
             caption: highlights.top_click_rate?.name ?? 'Needs 20 emails sent to one message',
             highlight: highlights.top_click_rate,
         },
-        {
-            key: 'watch-out',
-            title: 'Watch out',
-            tone: highlights.watch_out || tab_counts.needs_attention > 0 ? 'warning' : 'neutral',
-            value: highlights.watch_out
-                ? percentage(highlights.watch_out.value, 1)
-                : tab_counts.needs_attention > 0
-                  ? humanFriendlyNumber(tab_counts.needs_attention)
-                  : 'All clear',
-            caption: highlights.watch_out
-                ? `${highlights.watch_out.name} has the most bounces or failures`
-                : tab_counts.needs_attention > 0
-                  ? 'Messages need attention. See the Needs attention tab.'
-                  : 'No message needs attention',
-            highlight: highlights.watch_out,
-        },
+        watchOutCard(highlights, tab_counts.needs_attention),
         {
             key: 'delivery',
             title: 'Delivery',

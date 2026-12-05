@@ -51,6 +51,22 @@ export type PeekLogs =
     | { state: 'error' }
     | { state: 'loaded'; rows: PeekLogRow[]; hasMore: boolean; engagementEnabled: boolean }
 
+function logsUnavailableState(message: MessagingMessageApi, featureFlags: FeatureFlagsSet): PeekLogs | null {
+    if (!message.channels.includes('email')) {
+        return { state: 'push' }
+    }
+    if (!message.is_code_send && !featureFlags[FEATURE_FLAGS.WORKFLOWS_EMAIL_ACTIVITY]) {
+        return { state: 'unavailable' }
+    }
+    return null
+}
+
+function logsErrorState(error: unknown): PeekLogs {
+    return error instanceof ApiError && (error.status === 403 || error.status === 404)
+        ? { state: 'denied' }
+        : { state: 'error' }
+}
+
 async function fetchLogs(
     projectId: string,
     message: MessagingMessageApi,
@@ -179,13 +195,13 @@ export interface messagingPeekLogicActions {
         dateFrom: string
         highlight: MessagingHighlightApi
     }
+    setDuplicatingId: (id: string | null) => {
+        id: string | null
+    }
     setLogsPage: (page: number) => {
         page: number
     }
     setOpeningHighlightId: (id: string | null) => {
-        id: string | null
-    }
-    setDuplicatingId: (id: string | null) => {
         id: string | null
     }
     setPeekTab: (tab: MessagingPeekTab) => {
@@ -261,11 +277,9 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
                     if (!message || !values.currentProjectId) {
                         return null
                     }
-                    if (!message.channels.includes('email')) {
-                        return { state: 'push' }
-                    }
-                    if (!message.is_code_send && !values.featureFlags[FEATURE_FLAGS.WORKFLOWS_EMAIL_ACTIVITY]) {
-                        return { state: 'unavailable' }
+                    const unavailable = logsUnavailableState(message, values.featureFlags)
+                    if (unavailable) {
+                        return unavailable
                     }
                     const peek = cache.peek
                     const page = values.logsPage
@@ -276,12 +290,7 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
                         return current() ? logs : values.logs
                     } catch (error) {
                         breakpoint()
-                        if (!current()) {
-                            return values.logs
-                        }
-                        return error instanceof ApiError && (error.status === 403 || error.status === 404)
-                            ? { state: 'denied' }
-                            : { state: 'error' }
+                        return current() ? logsErrorState(error) : values.logs
                     }
                 },
             },

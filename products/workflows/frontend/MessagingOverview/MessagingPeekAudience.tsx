@@ -4,7 +4,9 @@ import { LemonBanner, LemonSkeleton } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
 
-import { workflowTrigger } from './messagingMetrics'
+import type { HogFlowApi } from 'products/workflows/frontend/generated/api.schemas'
+
+import { MessagingTrigger, workflowTrigger } from './messagingMetrics'
 import { messagingPeekLogic } from './messagingPeekLogic'
 
 const EXIT_LABELS: Record<string, string> = {
@@ -23,6 +25,26 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
     )
 }
 
+function unscheduledSendLabel(trigger: MessagingTrigger | null): string {
+    if (trigger?.type === 'schedule' || trigger?.type === 'batch') {
+        return 'No schedule set up yet'
+    }
+    return trigger?.type === 'manual' ? 'When someone runs it by hand' : 'Each time it triggers'
+}
+
+function goalLabel(conversion: HogFlowApi['conversion']): string {
+    const goalEvents = conversion?.events?.length ?? 0
+    const goalConditions = conversion?.filters?.length ?? 0
+    const goalWindow = conversion?.window ? `, within ${conversion.window}` : ''
+    if (goalEvents > 0) {
+        return `${goalEvents === 1 ? '1 goal event' : `${goalEvents} goal events`}${goalWindow}`
+    }
+    if (goalConditions > 0) {
+        return `${goalConditions === 1 ? '1 property condition' : `${goalConditions} property conditions`}${goalWindow}`
+    }
+    return 'No goal set'
+}
+
 export function MessagingPeekAudience(): JSX.Element {
     const { workflow, workflowLoading } = useValues(messagingPeekLogic)
 
@@ -37,9 +59,6 @@ export function MessagingPeekAudience(): JSX.Element {
     }
 
     const trigger = workflowTrigger(workflow.trigger)
-    const goalEvents = workflow.conversion?.events?.length ?? 0
-    const goalConditions = workflow.conversion?.filters?.length ?? 0
-    const goalWindow = workflow.conversion?.window ? `, within ${workflow.conversion.window}` : ''
 
     return (
         <dl
@@ -54,13 +73,7 @@ export function MessagingPeekAudience(): JSX.Element {
             </Fact>
             <Fact label="When it sends">
                 {workflow.schedules.length === 0 ? (
-                    <span>
-                        {trigger?.type === 'schedule' || trigger?.type === 'batch'
-                            ? 'No schedule set up yet'
-                            : trigger?.type === 'manual'
-                              ? 'When someone runs it by hand'
-                              : 'Each time it triggers'}
-                    </span>
+                    <span>{unscheduledSendLabel(trigger)}</span>
                 ) : (
                     <ul className="m-0 flex list-none flex-col gap-1 p-0">
                         {workflow.schedules.map((schedule) => (
@@ -73,13 +86,7 @@ export function MessagingPeekAudience(): JSX.Element {
                 )}
             </Fact>
             <Fact label="Goal">
-                <span>
-                    {goalEvents > 0
-                        ? `${goalEvents === 1 ? '1 goal event' : `${goalEvents} goal events`}${goalWindow}`
-                        : goalConditions > 0
-                          ? `${goalConditions === 1 ? '1 property condition' : `${goalConditions} property conditions`}${goalWindow}`
-                          : 'No goal set'}
-                </span>
+                <span>{goalLabel(workflow.conversion)}</span>
             </Fact>
             <Fact label="Leaving">
                 <span>{EXIT_LABELS[workflow.exit_condition ?? ''] ?? 'Stays until the last step'}</span>

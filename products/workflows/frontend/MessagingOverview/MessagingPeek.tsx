@@ -8,6 +8,8 @@ import { LemonTabs } from 'lib/lemon-ui/LemonTabs'
 
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
+import type { HogFlowApi, MessagingMessageApi } from 'products/workflows/frontend/generated/api.schemas'
+
 import { holdsMaskedSecret } from '../Workflows/workflowDuplication'
 import { MessagingKindIcon } from './MessagingKindIcon'
 import { KIND_LABELS, messageEditorHref, messageStatusLabels } from './messagingMetrics'
@@ -25,6 +27,50 @@ const TABS: { key: MessagingPeekTab; label: string }[] = [
     { key: 'audience', label: 'Audience & schedule' },
     { key: 'code', label: 'Code & trigger' },
 ]
+
+function duplicateDisabledReason(
+    message: MessagingMessageApi,
+    workflow: HogFlowApi | null,
+    duplicatingId: string | null
+): string | undefined {
+    if (message.is_code_send) {
+        return 'Code sends are set up from code. Create a new one from its page.'
+    }
+    if (message.kind === 'broadcast') {
+        return 'Open the broadcast to send it again.'
+    }
+    if (message.kind === 'transactional') {
+        return 'A transactional email needs its own template. Create a new one from Transactional.'
+    }
+    if (!workflow) {
+        return 'Loading the message'
+    }
+    if (holdsMaskedSecret(workflow)) {
+        return "This message stores secrets, such as webhook headers, that a copy can't carry over."
+    }
+    if (workflow.schedules.length > 0 || workflow.draft) {
+        return "A copy can't carry over this message's schedule or unpublished changes."
+    }
+    if (duplicatingId && duplicatingId !== message.workflow_id) {
+        return 'Another message is still being copied.'
+    }
+    return undefined
+}
+
+function peekTabBody(tab: MessagingPeekTab, message: MessagingMessageApi): JSX.Element {
+    switch (tab) {
+        case 'overview':
+            return <MessagingPeekOverview message={message} />
+        case 'logs':
+            return <MessagingPeekLogs />
+        case 'workflow':
+            return <MessagingPeekWorkflow />
+        case 'audience':
+            return <MessagingPeekAudience />
+        default:
+            return <MessagingPeekCode message={message} />
+    }
+}
 
 export function MessagingPeek(): JSX.Element {
     const { message, tab, workflow, duplicatingId } = useValues(messagingPeekLogic)
@@ -84,23 +130,7 @@ export function MessagingPeek(): JSX.Element {
                                             size="small"
                                             onClick={duplicateMessage}
                                             loading={duplicatingId === message.workflow_id}
-                                            disabledReason={
-                                                message.is_code_send
-                                                    ? 'Code sends are set up from code. Create a new one from its page.'
-                                                    : message.kind === 'broadcast'
-                                                      ? 'Open the broadcast to send it again.'
-                                                      : message.kind === 'transactional'
-                                                        ? 'A transactional email needs its own template. Create a new one from Transactional.'
-                                                        : !workflow
-                                                          ? 'Loading the message'
-                                                          : holdsMaskedSecret(workflow)
-                                                            ? "This message stores secrets, such as webhook headers, that a copy can't carry over."
-                                                            : workflow.schedules.length > 0 || workflow.draft
-                                                              ? "A copy can't carry over this message's schedule or unpublished changes."
-                                                              : duplicatingId && duplicatingId !== message.workflow_id
-                                                                ? 'Another message is still being copied.'
-                                                                : undefined
-                                            }
+                                            disabledReason={duplicateDisabledReason(message, workflow, duplicatingId)}
                                             data-attr="messaging-overview-peek-duplicate"
                                         >
                                             Duplicate
@@ -123,19 +153,7 @@ export function MessagingPeek(): JSX.Element {
                                 data-attr="messaging-overview-peek-tabs"
                                 tabs={TABS.map(({ key, label }) => ({ key, label }))}
                             />
-                            <div className="min-h-0 flex-1 overflow-y-auto p-4">
-                                {tab === 'overview' ? (
-                                    <MessagingPeekOverview message={message} />
-                                ) : tab === 'logs' ? (
-                                    <MessagingPeekLogs />
-                                ) : tab === 'workflow' ? (
-                                    <MessagingPeekWorkflow />
-                                ) : tab === 'audience' ? (
-                                    <MessagingPeekAudience />
-                                ) : (
-                                    <MessagingPeekCode message={message} />
-                                )}
-                            </div>
+                            <div className="min-h-0 flex-1 overflow-y-auto p-4">{peekTabBody(tab, message)}</div>
                         </div>
                         <div className="flex flex-col gap-2">
                             <LemonButton
