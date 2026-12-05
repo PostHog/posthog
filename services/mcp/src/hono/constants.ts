@@ -1,6 +1,8 @@
 import { parseSigningKeys } from '@/lib/client-ip-signature'
 import type { Env } from '@/tools/types'
 
+import { MCP_INTENT_PROMPT_FLAG } from './intent-prompt'
+
 export const MCP_EXEC_SKILLS_FEATURE_FLAG = 'mcp-exec-skills'
 export const MCP_SERVED_SKILLS_LIST_FLAG = 'mcp-served-skills-list'
 export const MCP_INBOX_FIRST_FLAG = 'mcp-inbox-first'
@@ -9,6 +11,12 @@ export const MCP_CURSOR_EXEC_MODE_FLAG = 'mcp-cursor-exec-mode'
 export const MCP_TIME_SERIES_CHARTS_FLAG = 'mcp-time-series-charts'
 export const MCP_FEATURE_FLAGS_LAUNCH_FLAG = 'feature-flags-mcp-launch'
 export const MCP_SKILLS_EXTENSION_FLAG = 'mcp-skills-extension'
+export const MCP_STAMPED_EXPERIMENT_FLAGS: readonly string[] = [
+    MCP_INTENT_PROMPT_FLAG,
+    MCP_INBOX_FIRST_FLAG,
+    MCP_SELF_DRIVING_NUDGE_FLAG,
+    MCP_FEATURE_FLAGS_LAUNCH_FLAG,
+]
 
 export {
     USER_AGENT,
