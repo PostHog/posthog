@@ -3,6 +3,7 @@ import api from 'lib/api'
 import { InAppNotification } from '~/types'
 
 export interface NotificationsSSEHooks {
+    onOpen?: () => void
     onFirstMessage?: () => void
     onError?: (error: unknown) => void
 }
@@ -27,6 +28,7 @@ export function connectToNotificationsSSE(
             Authorization: `Bearer ${token}`,
         },
         signal,
+        onOpen: hooks.onOpen,
         onMessage: (event) => {
             if (!firstMessageSeen) {
                 firstMessageSeen = true
