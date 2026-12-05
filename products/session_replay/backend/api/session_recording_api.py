@@ -104,9 +104,13 @@ from products.access_control.backend.presentation.access_control import (
 from products.ai_training.backend.facade.api import queue_training_deletion
 from products.session_replay.backend.ai_data.ai_regex_prompts import AI_REGEX_PROMPTS
 from products.session_replay.backend.ai_data.ai_regex_schema import AiRegexSchema
+from products.session_replay.backend.facade import api as session_replay_api
 from products.session_replay.backend.facade.contracts import RecordingDeletedError
 from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
+from products.session_replay.backend.presentation.views.external_references import (
+    SessionRecordingExternalReferenceSerializer,
+)
 from products.session_replay.backend.queries.combine_session_ids_for_filtering import combine_session_id_filters
 from products.session_replay.backend.queries.console_logs import (
     MAX_CONSOLE_LOGS_PAGE_SIZE,
@@ -418,21 +422,8 @@ class SessionRecordingSerializer(serializers.ModelSerializer, UserAccessControlS
         if view and getattr(view, "action", None) == "list":
             return []
 
-        from products.session_replay.backend.api.session_recording_external_reference_api import (
-            SessionRecordingExternalReferenceSerializer,
-        )
-
-        external_references_manager = getattr(obj, "external_references", None)
-        if external_references_manager is None:
-            return []
-
-        return list(
-            SessionRecordingExternalReferenceSerializer(
-                external_references_manager.all(),
-                many=True,
-                context=self.context,
-            ).data
-        )
+        references = session_replay_api.list_external_references(team_id=obj.team_id, session_id=obj.session_id)
+        return list(SessionRecordingExternalReferenceSerializer(references, many=True).data)
 
     class Meta:
         model = SessionRecording
