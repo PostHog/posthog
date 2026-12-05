@@ -99,35 +99,91 @@ describe('LiveController', () => {
     })
 
     test.each(['timer fired', 'JavaScript suspended'])(
-        'the foreground reads at once after the background grace (%s)',
+        'the foreground reads stale data after the inactive grace (%s)',
         async (background) => {
             controller.setVisible(true)
             await answer({ data: 'a', complete: true })
 
-            controller.setForeground(false)
+            controller.setAppState('inactive')
             await jest.advanceTimersByTimeAsync(1000)
-            controller.setForeground(true)
+            controller.setAppState('active')
             expect(reads).toHaveLength(1)
             await jest.advanceTimersByTimeAsync(29_000)
             expect(reads).toHaveLength(2)
             await answer({ data: 'b', complete: true })
 
-            controller.setForeground(false)
+            controller.setAppState('inactive')
             if (background === 'timer fired') {
                 await jest.advanceTimersByTimeAsync(2000)
                 expect(events).toEqual(['background_stopped'])
                 await jest.advanceTimersByTimeAsync(10 * 60_000)
             } else {
-                jest.setSystemTime(Date.now() + 2000)
+                jest.setSystemTime(Date.now() + 30_000)
                 expect(events).toEqual([])
             }
             expect(reads).toHaveLength(2)
 
-            controller.setForeground(true)
+            controller.setAppState('active')
             expect(events).toEqual(['background_stopped', 'foreground_resumed'])
             expect(reads).toHaveLength(3)
         }
     )
+
+    test('returning with fresh data keeps the scheduled poll', async () => {
+        controller.setVisible(true)
+        await answer({ data: 'a', complete: true })
+        await jest.advanceTimersByTimeAsync(5000)
+        controller.setAppState('background')
+        await jest.advanceTimersByTimeAsync(5000)
+        expect(events).toEqual(['background_stopped'])
+
+        controller.setAppState('active')
+        await jest.advanceTimersByTimeAsync(19_999)
+        expect(reads).toHaveLength(1)
+        expect(controller.current.data).toBe('a')
+        await jest.advanceTimersByTimeAsync(1)
+        expect(reads).toHaveLength(2)
+    })
+
+    test('replaces an interrupted read without starting another on each quick app switch', async () => {
+        controller.setVisible(true)
+        await answer({ data: 'a', complete: true })
+        await jest.advanceTimersByTimeAsync(30_000)
+        const interrupted = lastRead()
+
+        controller.setAppState('background')
+        expect(interrupted.signal.aborted).toBe(true)
+        jest.setSystemTime(Date.now() + 30_000)
+        controller.setAppState('active')
+        expect(reads).toHaveLength(3)
+
+        controller.setAppState('background')
+        controller.setAppState('active')
+        interrupted.resolve({ data: 'stale', complete: true })
+        await jest.advanceTimersByTimeAsync(29_999)
+        expect(reads).toHaveLength(3)
+        expect(controller.current.data).toBe('a')
+        await jest.advanceTimersByTimeAsync(1)
+        expect(reads).toHaveLength(4)
+        await answer({ data: 'fresh', complete: true })
+        expect(controller.current.data).toBe('fresh')
+    })
+
+    test('foreground and recovery checks respect backoff after repeated failures', async () => {
+        controller.setVisible(true)
+        await answer(new Error('offline'))
+        await jest.advanceTimersByTimeAsync(30_000)
+        await answer(new Error('offline'))
+
+        controller.setAppState('background')
+        jest.setSystemTime(Date.now() + 10_000)
+        controller.setAppState('active')
+        await controller.checkRecovery()
+        await jest.advanceTimersByTimeAsync(49_999)
+        expect(reads).toHaveLength(2)
+        await jest.advanceTimersByTimeAsync(1)
+        expect(reads).toHaveLength(3)
+    })
 
     test('reads slow to once a minute after 10 minutes without a user action, and a pull resets them', async () => {
         controller.setVisible(true)

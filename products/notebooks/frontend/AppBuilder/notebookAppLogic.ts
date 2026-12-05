@@ -23,6 +23,7 @@ import { ApiConfig } from 'lib/api'
 import { serializeNode } from 'lib/components/MarkdownNotebook/markdown'
 import type { JSONContent } from 'lib/components/RichContentEditor/types'
 import { uuid } from 'lib/utils/dom'
+import { buildMarkdownNotebookContent } from 'scenes/notebooks/Notebook/markdownNotebookV2'
 import { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
 import { notebookNodeStalenessLogic } from 'scenes/notebooks/Notebook/notebookNodeStalenessLogic'
 import type { NotebookNodeRunTerminalStatus } from 'scenes/notebooks/Notebook/notebookNodeStalenessLogic'
@@ -33,17 +34,20 @@ import { urls } from 'scenes/urls'
 import type { NotebookBlockNode } from '../../../../frontend/src/lib/components/MarkdownNotebook/types'
 import type { NotebookVariable } from '../../../../frontend/src/scenes/notebooks/Notebook/notebookVariables'
 import type { NotebookType } from '../../../../frontend/src/scenes/notebooks/types'
-import { notebooksPartialUpdate, notebooksRetrieve } from '../generated/api'
+import { notebooksAppPreviewCreate, notebooksPartialUpdate, notebooksRetrieve } from '../generated/api'
 import type {
     NotebookApi,
     NotebookAppBlockApi,
     NotebookAppLayoutApi,
+    NotebookAppReleaseReviewApi,
     NotebookRunStatusResponseApi,
 } from '../generated/api.schemas'
 import type { NotebookAppBlockKindEnumApi } from '../generated/api.schemas'
+import { buildLaunchReview, type LaunchReviewSources } from './launchReview'
 import {
     appCellTitle,
     appSourceCells,
+    clearRemovedSelectionTargets,
     emptyAppLayout,
     mergeAppCellOutput,
     moveAppBlock,
@@ -77,6 +81,8 @@ export interface notebookAppLogicValues {
     }
     layout: NotebookAppLayoutApi
     preview: boolean
+    releaseReview: NotebookAppReleaseReviewApi | null
+    releaseReviewLoading: boolean
     savedNotebook: NotebookApi | null
     savedNotebookLoading: boolean
     selectedBlock: NotebookAppBlockApi | null
@@ -125,6 +131,36 @@ export interface notebookAppLogicActions {
     }
     changeLayout: (layout: NotebookAppLayoutApi) => {
         layout: NotebookAppLayoutApi
+    }
+    checkRelease: (layout: NotebookAppLayoutApi) => NotebookAppLayoutApi
+    checkReleaseFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    checkReleaseSuccess: (
+        releaseReview: NotebookAppReleaseReviewApi,
+        payload?: NotebookAppLayoutApi
+    ) => {
+        releaseReview: NotebookAppReleaseReviewApi
+        payload?: NotebookAppLayoutApi
+    }
+    createLaunchReview: (sources: LaunchReviewSources) => LaunchReviewSources
+    createLaunchReviewFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    createLaunchReviewSuccess: (
+        savedNotebook: NotebookApi,
+        payload?: LaunchReviewSources
+    ) => {
+        savedNotebook: NotebookApi
+        payload?: LaunchReviewSources
     }
     duplicateBlock: (id: string) => {
         id: string
@@ -176,6 +212,21 @@ export interface notebookAppLogicActions {
     removeTab: (id: string) => {
         id: string
     }
+    restoreRelease: () => any
+    restoreReleaseFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    restoreReleaseSuccess: (
+        savedNotebook: NotebookApi,
+        payload?: any
+    ) => {
+        savedNotebook: NotebookApi
+        payload?: any
+    }
     saveApp: (publish?: boolean) => boolean
     saveAppFailure: (
         error: string,
@@ -200,12 +251,8 @@ export interface notebookAppLogicActions {
     setAgentUpdatePending: (pending: boolean) => {
         pending: boolean
     }
-    setInputValue: (
-        name: string,
-        value: NotebookVariableValue
-    ) => {
-        name: string
-        value: NotebookVariableValue
+    setInputValues: (changes: Record<string, NotebookVariableValue>) => {
+        changes: Record<string, NotebookVariableValue>
     }
     setPreview: (preview: boolean) => {
         preview: boolean
@@ -306,11 +353,25 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
         useNotebookLayout: true,
         undo: true,
         redo: true,
-        setInputValue: (name: string, value: NotebookVariableValue) => ({ name, value }),
+        setInputValues: (changes: Record<string, NotebookVariableValue>) => ({ changes }),
         updateCellOutput: (nodeId: string, markdown: string) => ({ nodeId, markdown }),
         openSource: (nodeId: string) => ({ nodeId }),
     }),
-    loaders(({ props, values }) => ({
+    loaders(({ props, values, actions }) => ({
+        releaseReview: [
+            null as NotebookAppReleaseReviewApi | null,
+            {
+                checkRelease: async (layout: NotebookAppLayoutApi, breakpoint) => {
+                    const result = await notebooksAppPreviewCreate(
+                        String(ApiConfig.getCurrentTeamId()),
+                        props.shortId,
+                        normalizeAppLayout(layout)
+                    )
+                    breakpoint()
+                    return result
+                },
+            },
+        ],
         savedNotebook: [
             null as NotebookApi | null,
             {
@@ -321,6 +382,30 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
                         throw new Error('The app changed while loading. Save your changes or reload the saved draft.')
                     }
                     return result
+                },
+                createLaunchReview: async (sources: LaunchReviewSources) => {
+                    const source = notebookLogic({ shortId: props.shortId })
+                    const { notebook, notebookLoading, localContent, markdownEditorNodeId, markdownEditorValue } =
+                        source.values
+                    if (!notebook || !values.canEditNotebook || values.isTemplate) {
+                        throw new Error('This notebook is read-only.')
+                    }
+                    if (notebookLoading || localContent !== null) {
+                        throw new Error('Wait for the notebook to finish saving, then try again.')
+                    }
+                    const review = buildLaunchReview(markdownEditorValue, values.layout, sources)
+                    const saved = await notebooksPartialUpdate(String(ApiConfig.getCurrentTeamId()), props.shortId, {
+                        version: notebook.version,
+                        content: buildMarkdownNotebookContent(review.markdown, markdownEditorNodeId),
+                        app_revision: values.savedNotebook?.app_revision ?? 0,
+                        app_draft: normalizeAppLayout(review.layout),
+                    })
+                    actions.loadAppSuccess(saved)
+                    actions.selectTab(review.tabId)
+                    source.actions.loadNotebook()
+                    posthog.capture('notebook app launch review created', { short_id: props.shortId })
+                    lemonToast.success('Launch review draft saved')
+                    return saved
                 },
                 saveApp: async (publish: boolean = false) => {
                     if (!values.canEditNotebook || values.isTemplate) {
@@ -342,6 +427,18 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
                         tab_count: values.layout.tabs.length,
                     })
                     lemonToast.success(publish ? 'App layout published' : 'App draft saved')
+                    return result
+                },
+                restoreRelease: async () => {
+                    const result = await notebooksPartialUpdate(String(ApiConfig.getCurrentTeamId()), props.shortId, {
+                        app_revision: values.savedNotebook?.app_revision,
+                        restore_previous_app_release: true,
+                    })
+                    posthog.capture('notebook app release restored', {
+                        short_id: props.shortId,
+                        revision: result.app_revision,
+                    })
+                    lemonToast.success('Previous release restored')
                     return result
                 },
                 unpublishApp: async () => {
@@ -406,15 +503,27 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
                 loadAppSuccess: (_, { savedNotebook }) => savedNotebook.app_draft?.tabs[0]?.id ?? 'overview',
             },
         ],
-        preview: [false, { setPreview: (_, { preview }) => preview }],
+        preview: [
+            false,
+            {
+                setPreview: (_, { preview }) => preview,
+                restoreReleaseSuccess: () => false,
+                saveAppSuccess: (state, { payload }) => (payload ? false : state),
+            },
+        ],
         error: [
             null as string | null,
             {
                 loadApp: () => null,
+                createLaunchReview: () => null,
+                createLaunchReviewFailure: (_, { error }) => error,
                 saveApp: () => null,
                 loadAppFailure: (_, { error }) => error,
                 saveAppFailure: (_, { error }) => error,
                 unpublishAppFailure: (_, { error }) => error,
+                checkRelease: () => null,
+                checkReleaseFailure: (_, { error }) => error,
+                restoreReleaseFailure: (_, { error }) => error,
             },
         ],
     }),
@@ -537,13 +646,28 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
             }
             actions.addBlock('cell', { node_id: pinned.nodeId, title: appCellTitle(cell), display: 'output' })
         },
-        updateBlock: ({ id, patch }) =>
+        updateBlock: ({ id, patch }) => {
+            if (patch.node_id) {
+                const pinned = pinAppCell(values.markdownEditorValue, patch.node_id)
+                if (pinned.markdown !== values.markdownEditorValue) {
+                    const notebook = notebookLogic({ shortId: props.shortId })
+                    notebook.actions.handleMarkdownEditorChange(pinned.markdown)
+                    notebook.actions.saveNotebookNow()
+                    patch = { ...patch, node_id: pinned.nodeId }
+                }
+            }
             actions.changeLayout({
                 ...values.layout,
                 blocks: values.layout.blocks.map((block) => (block.id === id ? { ...block, ...patch } : block)),
-            }),
+            })
+        },
         removeBlock: ({ id }) => {
-            actions.changeLayout({ ...values.layout, blocks: values.layout.blocks.filter((block) => block.id !== id) })
+            actions.changeLayout(
+                clearRemovedSelectionTargets({
+                    ...values.layout,
+                    blocks: values.layout.blocks.filter((block) => block.id !== id),
+                })
+            )
             actions.selectBlock(null)
         },
         duplicateBlock: ({ id }) => {
@@ -583,11 +707,13 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
                     children: 'Remove tab',
                     status: 'danger',
                     onClick: () =>
-                        actions.changeLayout({
-                            ...values.layout,
-                            tabs: values.layout.tabs.filter((tab) => tab.id !== id),
-                            blocks: values.layout.blocks.filter((block) => block.tab_id !== id),
-                        }),
+                        actions.changeLayout(
+                            clearRemovedSelectionTargets({
+                                ...values.layout,
+                                tabs: values.layout.tabs.filter((tab) => tab.id !== id),
+                                blocks: values.layout.blocks.filter((block) => block.tab_id !== id),
+                            })
+                        ),
                 },
                 secondaryButton: { children: 'Cancel' },
             })
@@ -609,14 +735,19 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
             notebookLogic({ shortId: props.shortId }).actions.saveNotebookNow()
             actions.changeLayout({ ...values.layout, blocks })
         },
-        setInputValue: ({ name, value }) => {
+        setInputValues: ({ changes }) => {
             if (!values.canEditNotebook || values.isTemplate) {
                 return
             }
             notebookLogic({ shortId: props.shortId }).actions.setVariables(
-                values.variables.map((variable) => (variable.name === name ? { ...variable, value } : variable))
+                values.variables.map((variable) =>
+                    Object.hasOwn(changes, variable.name) ? { ...variable, value: changes[variable.name] } : variable
+                )
             )
-            posthog.capture('notebook app input changed', { short_id: props.shortId })
+            posthog.capture('notebook app input changed', {
+                short_id: props.shortId,
+                variable_type: values.variables.find((variable) => Object.hasOwn(changes, variable.name))?.type,
+            })
         },
         openSource: ({ nodeId }) => {
             posthog.capture('notebook app source opened', { short_id: props.shortId })

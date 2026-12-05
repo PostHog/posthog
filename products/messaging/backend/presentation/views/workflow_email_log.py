@@ -4,17 +4,22 @@ from uuid import UUID
 
 import posthoganalytics
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import OpenApiParameter, OpenApiResponse
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.response import Response
 
+from posthog.api.cdp_permissions import CDPLogPropertyAccessPermission
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.models import User
 from posthog.scopes.catalog import APIScopeObject
+from posthog.utils import flag_identity
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.messaging.backend.facade.contracts import EmailDeliveryStatus, WorkflowEmailSend
 from products.messaging.backend.facade.transactional_email_log import ACTIVITY_WINDOW_DAYS
 from products.messaging.backend.facade.workflow_email_log import (
@@ -38,6 +43,8 @@ ENGAGEMENT_NOTE = (
     "come from the `$workflows_email_*` events, which are only recorded while the project's engagement events "
     "setting is on."
 )
+WORKFLOW_NOT_FOUND = "No workflow with this ID was found in this project, or you do not have access to view it."
+SEND_NOT_FOUND = "No email send was found for this run and step, or you do not have access to view its workflow."
 INVOCATION_PARAMETER = OpenApiParameter(
     name="id",
     type=OpenApiTypes.UUID,
@@ -52,7 +59,9 @@ class WorkflowEmailListQuerySerializer(serializers.Serializer):
         required=False, help_text=f"Only sends at or after this time. Defaults to {DEFAULT_LIST_DAYS} days ago."
     )
     date_to = serializers.DateTimeField(required=False, help_text="Only sends before this time. Defaults to now.")
-    limit = serializers.IntegerField(required=False, default=50, min_value=1, max_value=200, help_text="Page size.")
+    limit = serializers.IntegerField(
+        required=False, default=50, min_value=1, max_value=200, help_text="Page size, at most 200."
+    )
     offset = serializers.IntegerField(required=False, default=0, min_value=0, help_text="Sends to skip.")
 
 
@@ -108,8 +117,10 @@ def _send_data(send: WorkflowEmailSend) -> dict[str, Any]:
     return {**asdict(send), "status": send.status.value}
 
 
+@extend_schema(extensions={"x-swagger-tag": "email_logs"})
 class WorkflowEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     schema = _PageSchema()
+    permission_classes = [CDPLogPropertyAccessPermission]
     scope_object = "hog_flow"
     scope_object_read_actions = ["list", "retrieve", "activity"]
 
@@ -124,39 +135,40 @@ class WorkflowEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     def initial(self, request: Any, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
         user = request.user
-        if not isinstance(user, User) or not posthoganalytics.feature_enabled(
+        identity = flag_identity(user, self.team, self.organization) if isinstance(user, User) else None
+        if identity is None or not posthoganalytics.feature_enabled(
             FEATURE_FLAG,
-            user.distinct_id or str(user.uuid),
-            groups={"organization": str(self.team.organization_id), "project": str(self.team.id)},
-            group_properties={
-                "organization": {"id": str(self.team.organization_id)},
-                "project": {"id": str(self.team.id)},
-            },
+            identity.distinct_id,
+            groups=identity.groups,
+            group_properties=identity.group_properties,
+            person_properties=identity.person_properties,
             send_feature_flag_events=False,
         ):
             raise NotFound()
 
     def _workflow_access(self) -> WorkflowViewAccess:
-        return get_workflow_view_access(team_id=self.team_id, user_access_control=self.user_access_control)
+        return get_workflow_view_access(team_id=self.team_id, subject=Subject(user_id=self.user_access_control.user.pk))
 
     def _require_access(self, *resources: APIScopeObject) -> None:
         # Session users skip API scopes, and access control checks only the hog_flow scope_object.
         for resource in resources:
-            if not self.user_access_control.check_access_level_for_resource(resource, "viewer"):
+            if not authorization.check(
+                resource=Resource(type=ResourceType(resource), project_id=self.team_id), action=Action.VIEW
+            ):
                 raise PermissionDenied(f"You need access to {resource} data to see workflow email recipients.")
 
     def _invocation_id(self, pk: str | None) -> UUID:
         try:
             return UUID(str(pk))
         except ValueError:
-            raise NotFound()
+            raise NotFound(SEND_NOT_FOUND)
 
     @validated_request(
         query_serializer=WorkflowEmailListQuerySerializer,
         responses={
             200: OpenApiResponse(response=WorkflowEmailListSerializer),
             403: OpenApiResponse(description="The user has no access to persons."),
-            404: OpenApiResponse(description="The project has no such workflow, or the user may not view it."),
+            404: OpenApiResponse(description=WORKFLOW_NOT_FOUND),
         },
         summary="List a workflow's email sends",
         operation_id="workflow_email_log_list",
@@ -177,7 +189,7 @@ class WorkflowEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 access=self._workflow_access(),
             )
         if page is None:
-            raise NotFound()
+            raise NotFound(WORKFLOW_NOT_FOUND)
         return Response(
             WorkflowEmailListSerializer(
                 {
@@ -194,7 +206,7 @@ class WorkflowEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         responses={
             200: OpenApiResponse(response=WorkflowEmailDetailSerializer),
             403: OpenApiResponse(description="The user has no access to persons."),
-            404: OpenApiResponse(description="The project has no such send, or the user may not view its workflow."),
+            404: OpenApiResponse(description=SEND_NOT_FOUND),
         },
         summary="Get a workflow email send",
         description=f"Get one email a workflow sent, with its delivery timeline. {ENGAGEMENT_NOTE}",
@@ -211,7 +223,7 @@ class WorkflowEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 access=self._workflow_access(),
             )
         if detail is None:
-            raise NotFound()
+            raise NotFound(SEND_NOT_FOUND)
         data = {
             **_send_data(detail.send),
             "timeline": [
@@ -226,7 +238,7 @@ class WorkflowEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         responses={
             200: OpenApiResponse(response=TransactionalEmailActivitySerializer),
             403: OpenApiResponse(description="The user has no access to persons or to querying events."),
-            404: OpenApiResponse(description="The project has no such send, or the user may not view its workflow."),
+            404: OpenApiResponse(description=SEND_NOT_FOUND),
         },
         summary="Get what a workflow email's recipient did around the send",
         description=f"The recipient's events in the {ACTIVITY_WINDOW_DAYS} days before and after one workflow email, "
@@ -245,5 +257,5 @@ class WorkflowEmailLogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 access=self._workflow_access(),
             )
         if activity is None:
-            raise NotFound()
+            raise NotFound(SEND_NOT_FOUND)
         return Response(TransactionalEmailActivitySerializer(asdict(activity)).data)

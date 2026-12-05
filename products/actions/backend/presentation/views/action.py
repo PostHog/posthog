@@ -1,4 +1,5 @@
 import json
+from collections.abc import Iterable
 from dataclasses import asdict
 from functools import lru_cache
 from typing import Any, Optional, cast
@@ -44,7 +45,8 @@ from posthog.event_usage import report_user_action
 from posthog.models import User
 from posthog.models.event.event import MAX_SELECTOR_LENGTH, Selector, SelectorTooLongError
 from posthog.models.property.util import build_selector_regex
-from posthog.permissions import is_service_auth
+from posthog.models.tag import tagify_filter
+from posthog.permissions import is_service_auth, scopes_caller_lacks
 from posthog.resource_limits import LimitKey, check_count_limit
 from posthog.taxonomy.hidden_events import HIDDEN_EVENT_REASON, added_hidden_event
 
@@ -214,6 +216,21 @@ class ActionStepJSONSerializer(serializers.Serializer):
         return _compile_selector(selector_str).warning if selector_str else None
 
 
+def _step_criteria_key(steps: Iterable[contracts.ActionStep]) -> str:
+    # The editor clears the matching option of a field the step doesn't set, which changes nothing it matches.
+    # JSON keeps 1 and true apart, and Python equality does not. The two values compile to different filters.
+    criteria = [
+        {
+            key: value
+            for key, value in asdict(step).items()
+            if value is not None
+            and not (key.endswith("_matching") and getattr(step, key.removesuffix("_matching")) is None)
+        }
+        for step in steps
+    ]
+    return json.dumps(criteria, sort_keys=True)
+
+
 # drf-spectacular publishes this docstring in the Action schema, so changing it changes the published API.
 class ActionSerializer(UserAccessControlSerializerMixin, serializers.Serializer):
     """Serializer mixin that handles tags for objects."""
@@ -369,15 +386,33 @@ class ActionSerializer(UserAccessControlSerializerMixin, serializers.Serializer)
                     {"steps": f"This filter uses the table '{denied_table}', which you don't have access to."},
                     code="permission_denied",
                 )
+            # Imported here: posthog.api.cohort imports this product's facade.
+            from posthog.api.cohort import action_steps_refusal  # noqa: PLC0415
+
+            new_steps = [contracts.ActionStep(**step) for step in attrs["steps"]]
+            # An unchanged resave passes, so an action that already reads a hidden property can still be renamed.
+            if instance is None or _step_criteria_key(new_steps) != _step_criteria_key(instance.steps):
+                refusal = action_steps_refusal(
+                    new_steps,
+                    team=self.context["get_team"](),
+                    user=self.context["request"].user,
+                    can_read_resource=lambda resource: (
+                        not scopes_caller_lacks(self.context["request"], [f"{resource}:read"])
+                    ),
+                )
+                if refusal:
+                    raise serializers.ValidationError({"steps": refusal}, code="restricted_property")
             hidden_event = added_hidden_event(
                 (step.get("event") for step in attrs["steps"]),
                 instance.get_step_events() if instance else [],
             )
-            if hidden_event and hides_flag_calls_from_query_builders(self.context["get_team"]().organization_id):
-                raise serializers.ValidationError(
-                    {"steps": f"You can't add a new step on {hidden_event}. {HIDDEN_EVENT_REASON}"},
-                    code="hidden_event",
-                )
+            if hidden_event:
+                team = self.context["get_team"]()
+                if hides_flag_calls_from_query_builders(team.organization_id, team_id=team.id):
+                    raise serializers.ValidationError(
+                        {"steps": f"You can't add a new step on {hidden_event}. {HIDDEN_EVENT_REASON}"},
+                        code="hidden_event",
+                    )
 
         return attrs
 
@@ -492,7 +527,7 @@ class ActionViewSet(
         return contracts.ActionListFilters(
             search=request.query_params.get("search") or None,
             created_by_ids=creator_ids,
-            tags=tuple(tags_list) if tags_list else (),
+            tags=tuple(tagify_filter(tags_list)) if tags_list else (),
             ordering=self._ordering_from_request(request),
         )
 

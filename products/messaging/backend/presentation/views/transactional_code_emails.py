@@ -17,6 +17,9 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.integrations import IntegrationRecord
 from posthog.models.tag import tagify
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.messaging.backend.facade.code_emails import (
     SOURCE_URL_MAX_LENGTH,
     find_source_candidates,
@@ -32,7 +35,6 @@ from products.messaging.backend.facade.contracts import (
     CodeManagedEmail,
     CodeManagedEmailNotFound,
 )
-from products.messaging.backend.presentation.views.message_templates import require_email_status_read
 from products.workflows.backend.facade.api import (
     WorkflowAccessDenied,
     WorkflowNotFound,
@@ -57,7 +59,8 @@ class CodeEmailSerializer(serializers.Serializer):
     description = serializers.CharField(help_text="What the email is for. Empty when nobody added one.")
     tags = serializers.ListField(child=serializers.CharField(), help_text="Tags for organizing transactional emails.")
     sensitive = serializers.BooleanField(
-        help_text="True when PostHog keeps no copy of each sent email's body and doesn't track link clicks."
+        help_text="True when PostHog keeps no copy of each sent email's body, turns click tracking off by default, "
+        "and records only the site address of a clicked link when click tracking is on."
     )
     source_url = serializers.CharField(
         allow_null=True, help_text="A link to the file in your repository that sends this email. Null when unlinked."
@@ -141,19 +144,16 @@ class CodeEmailSourceSearchUnavailableError(exceptions.APIException):
     default_code = "source_search_unavailable"
 
 
+@extend_schema(extensions={"x-swagger-tag": "transactional_email"})
 class TransactionalCodeEmailViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object = "hog_flow"
     scope_object_read_actions = ["list", "retrieve"]
     scope_object_write_actions = ["partial_update"]
 
-    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
-        super().initial(request, *args, **kwargs)
-        require_email_status_read(self.team)
-
     def _viewable_workflow_ids(self, workflow_ids: Collection[str]) -> set[str]:
         # A code email inherits the access rules of its hidden workflow.
         return get_viewable_workflow_ids(
-            team_id=self.team_id, user_access_control=self.user_access_control, workflow_ids=workflow_ids
+            team_id=self.team_id, user_id=self.user_access_control.user.pk, workflow_ids=workflow_ids
         )
 
     def _rows(self, emails: list[CodeManagedEmail]) -> list[dict[str, Any]]:
@@ -255,19 +255,12 @@ class TransactionalCodeEmailViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
 
     def _readable_integration(self) -> Callable[[IntegrationRecord], bool]:
         # The rule the integrations list applies, so the search reads no repository the person can't see there.
-        access = self.user_access_control.list_access_filter("integration")
-        user_id = self.request.user.id
-        if access is None:
-            return lambda _integration: True
-
-        def readable(integration: IntegrationRecord) -> bool:
-            if integration.created_by_id == user_id:
-                return True
-            if access.only_allowed:
-                return str(integration.id) in access.allowed_ids
-            return str(integration.id) not in access.blocked_ids
-
-        return readable
+        access = authorization.list_objects(
+            resource=Resource(type=ResourceType.INTEGRATION, project_id=self.team_id),
+            action=Action.VIEW,
+            creator_exempt=True,
+        )
+        return lambda integration: access.allows(str(integration.id), created_by_user_id=integration.created_by_id)
 
     def _require_workflow_editor(self, email: CodeManagedEmail) -> None:
         try:

@@ -21,15 +21,21 @@ use crate::h2_window::Http2Windows;
 use personhog_proto::personhog::service::v1::person_hog_service_client::PersonHogServiceClient;
 use personhog_proto::personhog::types::v1::{
     ConsistencyLevel, FencePersonRequest, FencePersonResponse, FencePersonsRequest,
-    FencePersonsResponse, FoldPersonDocumentRequest, FoldPersonDocumentResponse, GetPersonRequest,
-    Person, ReadOptions, ReleaseFenceRequest, ReleaseFenceResponse, ReleaseFencesRequest,
-    ReleaseFencesResponse, UpdatePersonPropertiesRequest, UpdatePersonPropertiesResponse,
+    FencePersonsResponse, FoldPersonDocumentRequest, FoldPersonDocumentResponse,
+    GetFlagContextRequest, GetFlagContextResponse, GetPersonRequest, Person, ReadOptions,
+    ReleaseFenceRequest, ReleaseFenceResponse, ReleaseFencesRequest, ReleaseFencesResponse,
+    ResolvePersonIdsRequest, ResolvePersonIdsResponse, UpdatePersonPropertiesRequest,
+    UpdatePersonPropertiesResponse,
 };
 
 /// Routing headers for leader-bound calls through the router.
 pub const TEAM_ID_HEADER: &str = "x-team-id";
 pub const PERSON_ID_HEADER: &str = "x-person-id";
 pub const READ_CONSISTENCY_HEADER: &str = "x-read-consistency";
+/// The partition the router sent a request to.
+pub const PARTITION_HEADER: &str = "x-partition";
+/// The changelog config epoch the router chose that partition under.
+pub const CHANGELOG_EPOCH_HEADER: &str = "x-changelog-epoch";
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -211,9 +217,11 @@ impl RouterClient {
         .await
     }
 
-    /// Person read. Strong reads route to the owning leader and therefore
-    /// carry the routing headers plus the strong-consistency opt-in;
-    /// eventual reads go to the replica with no headers.
+    /// Person read. Every read carries the routing headers, which name the
+    /// person's partition to the router. A strong read adds the
+    /// strong-consistency opt-in and goes to the owning leader; an eventual
+    /// read goes to a changelog follower of the partition where the router
+    /// has one that can answer, and is read from Postgres otherwise.
     pub async fn get_person(
         &self,
         team_id: i64,
@@ -227,6 +235,33 @@ impl RouterClient {
         })
         .await
         .map(|response| response.person)
+    }
+
+    /// Everything flag evaluation reads about one visitor. A named person is routed to a
+    /// follower of their partition, so the call then carries the routing headers.
+    pub async fn get_flag_context(
+        &self,
+        request: GetFlagContextRequest,
+    ) -> Result<GetFlagContextResponse, Status> {
+        let (team_id, person_id) = (request.team_id, request.person_id);
+        let mut request = self.request(request);
+        if let Some(person_id) = person_id {
+            stamp_person_routing_headers(&mut request, team_id, person_id);
+        }
+        Self::timed("GetFlagContext", self.client().get_flag_context(request)).await
+    }
+
+    /// The person each distinct ID maps to. Deleted and unknown distinct IDs are left out.
+    pub async fn resolve_person_ids(
+        &self,
+        request: ResolvePersonIdsRequest,
+    ) -> Result<ResolvePersonIdsResponse, Status> {
+        let request = self.request(request);
+        Self::timed(
+            "ResolvePersonIds",
+            self.client().resolve_person_ids(request),
+        )
+        .await
     }
 
     /// Leader-routed lifecycle fence (saga runner only): freeze the person
@@ -329,8 +364,8 @@ impl RouterClient {
                 ..Default::default()
             }),
         });
+        stamp_person_routing_headers(&mut request, team_id, person_id);
         if consistency == ConsistencyLevel::Strong {
-            stamp_person_routing_headers(&mut request, team_id, person_id);
             request.metadata_mut().insert(
                 READ_CONSISTENCY_HEADER,
                 tonic::metadata::MetadataValue::from_static("strong"),
@@ -414,10 +449,8 @@ mod tests {
         assert!(metadata.get(READ_CONSISTENCY_HEADER).is_none());
     }
 
-    /// The eventual-read branch carries no routing headers, so it is the
-    /// branch most likely to lose the client name in a request-building
-    /// refactor; an unnamed client must stay anonymous so the server label
-    /// falls back to `unknown` rather than an empty string.
+    /// An unnamed client must stay anonymous so the server label falls back
+    /// to `unknown` rather than an empty string.
     #[tokio::test]
     async fn client_name_is_stamped_only_when_configured() {
         let anonymous = client().build_update_request(UpdatePersonPropertiesRequest::default());
@@ -433,25 +466,25 @@ mod tests {
     }
 
     #[rstest]
-    #[case::strong(ConsistencyLevel::Strong, true)]
-    #[case::eventual(ConsistencyLevel::Eventual, false)]
-    #[case::unspecified(ConsistencyLevel::Unspecified, false)]
+    #[case::strong(ConsistencyLevel::Strong, Some("strong"))]
+    #[case::eventual(ConsistencyLevel::Eventual, None)]
+    #[case::unspecified(ConsistencyLevel::Unspecified, None)]
     #[tokio::test]
-    async fn get_person_request_headers_follow_the_routing_branch(
+    async fn every_person_read_names_the_person_and_only_a_strong_one_asks_for_the_leader(
         #[case] consistency: ConsistencyLevel,
-        #[case] leader_bound: bool,
+        #[case] opt_in: Option<&str>,
     ) {
         let request = client().build_get_person_request(7, 42, consistency);
         let metadata = request.metadata();
-        if leader_bound {
-            assert_eq!(metadata.get(TEAM_ID_HEADER).unwrap(), "7");
-            assert_eq!(metadata.get(PERSON_ID_HEADER).unwrap(), "42");
-            assert_eq!(metadata.get(READ_CONSISTENCY_HEADER).unwrap(), "strong");
-        } else {
-            assert!(metadata.get(TEAM_ID_HEADER).is_none());
-            assert!(metadata.get(PERSON_ID_HEADER).is_none());
-            assert!(metadata.get(READ_CONSISTENCY_HEADER).is_none());
-        }
+
+        assert_eq!(metadata.get(TEAM_ID_HEADER).unwrap(), "7");
+        assert_eq!(metadata.get(PERSON_ID_HEADER).unwrap(), "42");
+        assert_eq!(
+            metadata
+                .get(READ_CONSISTENCY_HEADER)
+                .map(|value| value.to_str().unwrap()),
+            opt_in
+        );
     }
 
     /// Answers the scripted statuses in order, then succeeds; counts calls.

@@ -6,6 +6,7 @@ import base64
 import asyncio
 import builtins
 import subprocess
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ from modal import (
 from modal.exception import (
     ConnectionError as ModalConnectionError,
     InvalidError as ModalInvalidError,
+    NotFoundError as ModalNotFoundError,
     ResourceExhaustedError as ModalResourceExhaustedError,
     ServiceError as ModalServiceError,
     TimeoutError as ModalTimeoutError,
@@ -654,7 +656,7 @@ class TestModalSandboxAgentServer:
                 return ExecutionResult(stdout="", stderr="", exit_code=0, error=None)
             if "http_code=" in command:
                 return ExecutionResult(
-                    stdout="gateway.us.posthog.com http_code=200", stderr="", exit_code=0, error=None
+                    stdout="ai-gateway.us.posthog.com http_code=200", stderr="", exit_code=0, error=None
                 )
             return ExecutionResult(stdout='{"status":"ok","hasSession":false}', stderr="", exit_code=0, error=None)
 
@@ -1381,7 +1383,7 @@ class TestModalSandboxAgentServer:
         mock_sandbox._sandbox.snapshot_directory.side_effect = error
         mock_sandbox._sandbox.snapshot_filesystem.side_effect = error
         if snapshot_method == "create_directory_snapshot":
-            mock_sandbox.create_directory_snapshot(DEFAULT_SANDBOX_WORKING_DIR)
+            mock_sandbox.create_directory_snapshot(DEFAULT_SANDBOX_WORKING_DIR, ttl_seconds=3600)
         else:
             mock_sandbox.create_snapshot()
 
@@ -1822,7 +1824,7 @@ class TestStartupFailureDiagnostics:
         def _exec(command: str, timeout_seconds: Any = None) -> ExecutionResult:
             if "http_code=" in command:
                 return ExecutionResult(
-                    stdout="gateway.us.posthog.com http_code=200", stderr="", exit_code=0, error=None
+                    stdout="ai-gateway.us.posthog.com http_code=200", stderr="", exit_code=0, error=None
                 )
             return ExecutionResult(stdout="ok", stderr="", exit_code=0, error=None)
 
@@ -1885,7 +1887,7 @@ class TestStartupFailureDiagnostics:
         def _exec(command: str, timeout_seconds: Any = None) -> ExecutionResult:
             if "http_code=" in command:
                 return ExecutionResult(
-                    stdout="gateway.us.posthog.com http_code=200", stderr="", exit_code=0, error=None
+                    stdout="ai-gateway.us.posthog.com http_code=200", stderr="", exit_code=0, error=None
                 )
             if "cpu_loop_ms" in command:
                 raise SandboxTimeoutError(
@@ -1928,7 +1930,7 @@ class TestStartupFailureDiagnostics:
                 return ExecutionResult(stdout="x" * log_bytes, stderr="", exit_code=0, error=None)
             if "http_code=" in command:
                 return ExecutionResult(
-                    stdout="gateway.us.posthog.com http_code=200", stderr="", exit_code=0, error=None
+                    stdout="ai-gateway.us.posthog.com http_code=200", stderr="", exit_code=0, error=None
                 )
             return ExecutionResult(stdout="ok", stderr="", exit_code=0, error=None)
 
@@ -1982,8 +1984,27 @@ class TestModalSandboxCreateAllowlist:
 
         assert mock_create.call_args.kwargs["outbound_domain_allowlist"] == []
 
-    @pytest.mark.parametrize("probe,observation", [(False, False), (True, False), (False, True)])
-    def test_create_sets_vm_runtime_experimental_option(self, probe: bool, observation: bool) -> None:
+    @pytest.mark.parametrize(
+        "probe,observation,enrollment",
+        [(False, False, False), (True, False, False), (False, True, False), (False, True, True)],
+    )
+    def test_create_sets_vm_runtime_experimental_option(self, probe: bool, observation: bool, enrollment: bool) -> None:
+        if enrollment:
+            with override_settings(
+                DEBUG=False,
+                TEST=False,
+                CLOUD_DEPLOYMENT="DEV",
+                SANDBOX_PROVIDER="modal",
+                AGENT_EGRESS_ENROLLMENT_CONFIG="",
+            ):
+                config = SandboxConfig(name="enrollment", vm_runtime=True, agent_egress_observation=True)
+                mock_create = self._create_with_config(config)
+            assert mock_create.call_args.kwargs["experimental_options"] == {
+                "vm_runtime": True,
+                "vm_sidecar_memory_reserve_mib": 1024,
+            }
+            assert "outbound_cidr_allowlist" not in mock_create.call_args.kwargs
+            return
         config = SandboxConfig(
             name="t",
             vm_runtime=True,
@@ -2033,6 +2054,46 @@ class TestModalSandboxCreateAllowlist:
             SandboxConfig.model_validate(values)
 
     @pytest.mark.parametrize(
+        "override,allowed",
+        [
+            ({}, True),
+            ({"agent_egress_resume": False}, False),
+            ({"agent_egress_observation": False}, False),
+            ({"resume_snapshot_external_id": None}, False),
+            ({"snapshot_mount_path": None}, False),
+            ({"snapshot_mount_path": "/"}, False),
+            ({"snapshot_mount_path": "/tmp"}, False),
+            ({"snapshot_mount_path": f"{DEFAULT_SANDBOX_WORKING_DIR}/.."}, False),
+            ({"snapshot_mount_path": f"{DEFAULT_SANDBOX_WORKING_DIR}/"}, False),
+            ({"snapshot_id": "snapshot-example"}, False),
+            ({"snapshot_external_id": "im-example"}, False),
+            ({"require_snapshot": True}, False),
+            ({"vm_runtime": False}, False),
+            ({"outbound_domain_allowlist": []}, False),
+            ({"block_network": True}, False),
+        ],
+    )
+    def test_egress_resume_requires_an_explicit_directory_handoff(
+        self, override: dict[str, object], allowed: bool
+    ) -> None:
+        values = {
+            "name": "enrollment-resume",
+            "vm_runtime": True,
+            "agent_egress_observation": True,
+            "agent_egress_resume": True,
+            "resume_snapshot_external_id": "im-example",
+            "snapshot_mount_path": DEFAULT_SANDBOX_WORKING_DIR,
+            **override,
+        }
+        if allowed:
+            config = SandboxConfig.model_validate(values)
+            assert config.resume_snapshot_external_id == "im-example"
+            assert config.snapshot_mount_path == DEFAULT_SANDBOX_WORKING_DIR
+        else:
+            with pytest.raises(ValueError):
+                SandboxConfig.model_validate(values)
+
+    @pytest.mark.parametrize(
         "override",
         [
             {"vm_runtime": False},
@@ -2061,7 +2122,10 @@ class TestModalSandboxCreateAllowlist:
     @override_settings(DEBUG=False, TEST=False)
     @pytest.mark.parametrize("observation", [False, True])
     def test_egress_profiles_reject_production_launch(self, observation: bool) -> None:
-        with pytest.raises(ValueError, match="development( or staging)? VM"):
+        with pytest.raises(
+            ValueError,
+            match="explicit directory handoff" if observation else "fresh, credential-free development or staging VM",
+        ):
             SandboxConfig(
                 name="probe",
                 template=SandboxTemplate.SLIM_BASE,
@@ -2495,6 +2559,53 @@ class TestModalSandboxCreateImageFallback:
             sandbox.config.image_fallback
         )
         assert "custom image posthog-dev-stack (never became ready) -> base image" in sandbox.config.image_fallback
+
+    def test_every_create_attempt_gets_a_fresh_sandbox_name(self):
+        config = SandboxConfig(
+            name="t",
+            template=SandboxTemplate.VM_BASE,
+            custom_image_name="posthog-dev-stack",
+            snapshot_external_id="im-snap-1",
+        )
+        names: list[str] = []
+        ready = iter([False, False, True])
+
+        def sandbox_create(**kwargs: Any) -> Any:
+            names.append(kwargs["name"])
+            sb = MagicMock()
+            sb.object_id = f"sb-{len(names)}"
+            if not next(ready):
+                sb.wait_until_ready.side_effect = ModalTimeoutError("readiness probe timed out")
+            return sb
+
+        with (
+            patch("products.tasks.backend.logic.services.modal_sandbox.modal.enable_output"),
+            patch.object(ModalSandbox, "_get_app_for_config", return_value=MagicMock()),
+            patch(
+                "products.tasks.backend.logic.services.modal_sandbox._get_template_image",
+                return_value=MagicMock(name="base"),
+            ),
+            patch(
+                "products.tasks.backend.logic.services.modal_sandbox.modal.Image.from_name",
+                return_value=MagicMock(name="custom"),
+            ),
+            patch(
+                "products.tasks.backend.logic.services.modal_sandbox.modal.Image.from_id",
+                return_value=MagicMock(name="snapshot"),
+            ),
+            patch(
+                "products.tasks.backend.logic.services.modal_sandbox._attach_local_package_mounts",
+                side_effect=lambda image, template, **kwargs: image,
+            ),
+            patch(
+                "products.tasks.backend.logic.services.modal_sandbox.modal.Sandbox.create", side_effect=sandbox_create
+            ),
+        ):
+            ModalSandbox.create(config)
+
+        assert len(names) == 3
+        assert len(set(names)) == 3
+        assert all(name.startswith("t-") for name in names)
 
     def test_unready_base_image_is_terminated_and_provisioning_fails(self):
         mock_sb = MagicMock()
@@ -3056,13 +3167,13 @@ class TestModalSandboxCreateSnapshot:
 
         capture_exception.assert_called_once()
 
-    def test_create_directory_snapshot_overrides_modal_default_timeout(self, mock_sandbox: Any):
+    def test_create_directory_snapshot_sets_timeout_and_expiry(self, mock_sandbox: Any):
         mock_sandbox._sandbox.snapshot_directory.return_value = MagicMock(object_id="im-dir-123")
 
-        assert mock_sandbox.create_directory_snapshot("/tmp/workspace") == "im-dir-123"
+        assert mock_sandbox.create_directory_snapshot("/tmp/workspace", ttl_seconds=3600) == "im-dir-123"
 
         mock_sandbox._sandbox.snapshot_directory.assert_called_once_with(
-            "/tmp/workspace", timeout=DIRECTORY_SNAPSHOT_TIMEOUT_SECONDS, ttl=None
+            "/tmp/workspace", timeout=DIRECTORY_SNAPSHOT_TIMEOUT_SECONDS, ttl=3600
         )
 
     def test_publish_filesystem_image_uses_published_image_snapshot_timeout(self, mock_sandbox: Any):
@@ -3077,6 +3188,26 @@ class TestModalSandboxCreateSnapshot:
             timeout=PUBLISHED_IMAGE_SNAPSHOT_TIMEOUT_SECONDS, ttl=None
         )
         image.publish.assert_called_once_with("posthog-dev-stack")
+
+    @pytest.mark.parametrize(
+        "error,raises",
+        [(None, False), (ModalNotFoundError("gone"), False), (ModalServiceError("unavailable"), True)],
+    )
+    def test_delete_snapshot_only_tolerates_a_missing_image(self, error: Exception | None, raises: bool) -> None:
+        deleted: list[str] = []
+
+        def image_delete(image_id: str) -> None:
+            deleted.append(image_id)
+            if error is not None:
+                raise error
+
+        with (
+            patch("products.tasks.backend.logic.services.modal_sandbox.modal_image_delete", image_delete),
+            pytest.raises(ModalServiceError) if raises else nullcontext(),
+        ):
+            ModalSandbox.delete_snapshot("im-123")
+
+        assert deleted == ["im-123"]
 
 
 class TestSessionInitProbeHosts:
@@ -3101,25 +3232,20 @@ class TestSessionInitProbeHosts:
         assert expected_host in hosts
         assert unused_host not in hosts
 
-    @override_settings(
-        SANDBOX_LLM_GATEWAY_URL="https://gateway.dev.posthog.dev",
-        SANDBOX_AI_GATEWAY_URL="https://ai-gateway.dev.posthog.dev",
-    )
-    def test_includes_both_configured_gateway_hosts(self):
-        # Routed products call the ai-gateway during session init; if the probe
+    @override_settings(SANDBOX_AI_GATEWAY_URL="https://ai-gateway.dev.posthog.dev")
+    def test_includes_configured_gateway_host(self):
+        # The agent calls the ai-gateway during session init; if the probe
         # omits its host, a blocked ai-gateway diagnoses as "no egress block
         # detected" (the exact failure class this probe exists to name).
         hosts = _session_init_probe_hosts()
-        assert "gateway.dev.posthog.dev" in hosts
         assert "ai-gateway.dev.posthog.dev" in hosts
 
-    @override_settings(
-        SANDBOX_LLM_GATEWAY_URL="https://gateway.us.posthog.com",
-        SANDBOX_AI_GATEWAY_URL=None,
-    )
-    def test_deduplicates_against_static_hosts_and_skips_unset(self):
-        hosts = _session_init_probe_hosts()
-        assert hosts.count("gateway.us.posthog.com") == 1
+    @pytest.mark.parametrize("gateway_url", ["https://api.anthropic.com", None])
+    def test_deduplicates_against_static_hosts_and_skips_unset(self, gateway_url: str | None):
+        with override_settings(SANDBOX_AI_GATEWAY_URL=gateway_url):
+            hosts = _session_init_probe_hosts()
+        assert hosts.count("api.anthropic.com") == 1
+        assert None not in hosts
 
 
 def _socks_rate_limit() -> Exception:
@@ -3344,6 +3470,28 @@ class TestModalSandboxProxyRateLimit:
             mock_sandbox.write_file("/tmp/target", b"payload")
 
         assert mock_sandbox._sandbox.exec.call_count == 1
+
+    def test_bounded_timeout_uses_the_sandbox_timeout_error(self, mock_sandbox: Any):
+        process = _running_process()
+        process.returncode = -1
+        mock_sandbox._sandbox.exec.return_value = process
+        with pytest.raises(SandboxTimeoutError):
+            mock_sandbox.execute_bounded("sleep 2", timeout_seconds=1, max_output_bytes=16)
+
+    def test_bounded_execution_rejects_output_before_reading_more(self, mock_sandbox: Any):
+        from products.tasks.backend.logic.services.sandbox import SandboxOutputTooLarge
+
+        def chunks():
+            yield b"123456"
+            yield b"789"
+            pytest.fail("Read past the output budget")
+
+        process = _running_process()
+        process.stdout = chunks()
+        mock_sandbox._sandbox.exec.return_value = process
+        with pytest.raises(SandboxOutputTooLarge):
+            mock_sandbox.execute_bounded("echo sample", timeout_seconds=5, max_output_bytes=8)
+        process.wait.assert_not_called()
 
     @pytest.mark.parametrize("stage", ["wait", "iterate"])
     def test_execute_stream_rate_limit_propagates(self, stage: str, mock_sandbox: Any):

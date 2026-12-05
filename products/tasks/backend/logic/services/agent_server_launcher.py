@@ -88,7 +88,13 @@ AGENT_SERVER_FREE_PORT_SCRIPT = (
     'pids=$(agent_server_pids); [ -n "$pids" ] && echo "$pids" | xargs kill -KILL 2>/dev/null; true'
 )
 
-AGENT_SERVER_LAUNCH_CAPABILITIES = ("pi_runtime", "auto_publish", "exec_permission_regex", "launch_before_repo_ready")
+AGENT_SERVER_LAUNCH_CAPABILITIES = (
+    "pi_runtime",
+    "auto_publish",
+    "exec_permission_regex",
+    "launch_before_repo_ready",
+    "tool_only",
+)
 AGENT_SERVER_PREFLIGHT_CAPABILITY_PREFIX = "__posthog_agent_preflight_capability="
 AGENT_SERVER_PREFLIGHT_REUSE_MARKER = "__posthog_agent_preflight_reuse=1"
 AGENT_SERVER_PREFLIGHT_CHMOD_EXIT_CODE = 91
@@ -125,18 +131,13 @@ EGRESS_PROBE_MAX_TIME_SECONDS = 3
 CURL_EXIT_OPERATION_TIMEOUT = 28
 CURL_EXIT_PATTERN = re.compile(r"curl_exit=(\d+)$")
 
-SESSION_INIT_PROBE_HOSTS = (
-    "gateway.us.posthog.com",
-    "gateway.eu.posthog.com",
-    "api.anthropic.com",
-)
+SESSION_INIT_PROBE_HOSTS = ("api.anthropic.com",)
 
 
 def _session_init_probe_hosts() -> list[str]:
-    """Hosts the startup-failure egress probe checks. Both gateway settings
-    are included: routed products call SANDBOX_AI_GATEWAY_URL, everything
-    else SANDBOX_LLM_GATEWAY_URL, and a block on either is this probe's
-    reason to exist.
+    """Hosts the startup-failure egress probe checks. The configured
+    SANDBOX_AI_GATEWAY_URL host leads: the agent's model calls go there,
+    and a block on it is this probe's reason to exist.
     """
     hosts = list(SESSION_INIT_PROBE_HOSTS)
     mcp_host = _hostname_from_url(
@@ -144,10 +145,9 @@ def _session_init_probe_hosts() -> list[str]:
     )
     if mcp_host and mcp_host not in hosts:
         hosts.insert(0, mcp_host)
-    for setting_name in ("SANDBOX_LLM_GATEWAY_URL", "SANDBOX_AI_GATEWAY_URL"):
-        gateway_host = _hostname_from_url(getattr(settings, setting_name, None))
-        if gateway_host and gateway_host not in hosts:
-            hosts.insert(0, gateway_host)
+    gateway_host = _hostname_from_url(settings.SANDBOX_AI_GATEWAY_URL)
+    if gateway_host and gateway_host not in hosts:
+        hosts.insert(0, gateway_host)
     return hosts
 
 
@@ -350,6 +350,7 @@ class AgentServerLaunchMixin(SandboxBase):
         codex_model_access: str | None = None,
         codex_run_token_file: str | None = None,
         sandbox_runtime: str | None = None,
+        run_policy: str | None = None,
     ) -> str:
         env_prefix = build_agent_runtime_env_prefix(
             interaction_origin=interaction_origin,
@@ -371,6 +372,7 @@ class AgentServerLaunchMixin(SandboxBase):
             benjamin_enabled=benjamin_enabled,
             pi_acp_conversation=pi_acp_conversation,
             unset_bedrock=self.disable_direct_bedrock,
+            run_policy=run_policy,
         )
         subscription_flag = build_subscription_flags(claude_model_access, codex_model_access)
         create_pr_flag = f" --createPr {shlex.quote('true' if create_pr else 'false')}"
@@ -627,6 +629,16 @@ class AgentServerLaunchMixin(SandboxBase):
             memory_watchdog_missing=MEMORY_WATCHDOG_MISSING_MARKER in lines,
         )
 
+    def _refuse_unenforced_tool_only(
+        self, preflight: AgentServerPreflight, run_policy: str | None, run_id: str
+    ) -> None:
+        if run_policy and json.loads(run_policy).get("tool_only") and not preflight.supports("tool_only"):
+            raise ProcessTaskFatalError(
+                "Installed sandbox agent-server cannot enforce a tool-only run",
+                {"sandbox_id": self.id, "run_id": run_id},
+                RuntimeError("agent-server predates tool-only runs"),
+            )
+
     def _launch_prepared_agent_server(
         self,
         build_command: Callable[[str | None], str],
@@ -731,6 +743,7 @@ class AgentServerLaunchMixin(SandboxBase):
         codex_run_token: str | None = None,
         sandbox_runtime: str | None = None,
         before_launch: Callable[[], None] | None = None,
+        run_policy: str | None = None,
     ) -> int | None:
         """Start the agent-server HTTP server in the sandbox.
 
@@ -743,6 +756,8 @@ class AgentServerLaunchMixin(SandboxBase):
         # Before the already-healthy shortcut: images that boot the agent server never relaunch it,
         # and the agent reads its skill directories when a session starts, not when the server does.
         preflight = self._agent_server_preflight(allowed_domains)
+        # Before the reuse shortcut: an older agent-server drops `tool_only` and runs with a shell.
+        self._refuse_unenforced_tool_only(preflight, run_policy, run_id)
         verify_eval_skills(self)
         if preflight.reused:
             return 0 if wait_for_health else None
@@ -824,6 +839,7 @@ class AgentServerLaunchMixin(SandboxBase):
                 codex_model_access=codex_model_access,
                 codex_run_token_file=codex_run_token_file,
                 sandbox_runtime=sandbox_runtime or self._sandbox_runtime(),
+                run_policy=run_policy,
             )
             if memory_watchdog_ready:
                 return f"{build_memory_watchdog_start_command()}; {command}"

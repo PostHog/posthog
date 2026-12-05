@@ -3,10 +3,14 @@ import { useValues } from 'kea'
 import { IconCheck, IconInfo, IconWarning } from '@posthog/icons'
 import { LemonCollapse, Link } from '@posthog/lemon-ui'
 
+import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { urls } from 'scenes/urls'
+
+import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { DnsRecordRows } from '../components/DnsRecordRows'
 import { NextWorkflowCard } from '../components/NextWorkflowCard'
+import { PreviousProviderCard } from '../components/PreviousProviderCard'
 import { SenderCard } from '../components/SenderCard'
 import { SendFromCodeNextCard } from '../components/SendFromCodeNextCard'
 import { StepHeading } from '../components/StepHeading'
@@ -27,8 +31,14 @@ const NEXT_STEP: Record<EmailDomainSetupOrigin, () => JSX.Element> = {
     transactional: SendFromCodeNextCard,
 }
 
-export function ReadyStep(): JSX.Element {
-    const { domain } = useValues(emailDomainSenderLogic)
+export function ReadyStep({
+    nextStep,
+    offersImport = false,
+}: {
+    nextStep?: JSX.Element
+    offersImport?: boolean
+}): JSX.Element {
+    const { domain, integrationId } = useValues(emailDomainSenderLogic)
     const { origin } = useValues(emailDomainLogic)
     const NextStep = NEXT_STEP[origin]
     const { records, foundCount, allRecordsFound } = useValues(emailDomainStatusLogic)
@@ -52,6 +62,15 @@ export function ReadyStep(): JSX.Element {
                 />
             </div>
             <SenderCard />
+            {integrationId !== null && (
+                <PreviousProviderCard
+                    integrationId={integrationId}
+                    offersImport={
+                        offersImport &&
+                        !getAccessControlDisabledReason(AccessControlResourceType.Workflow, AccessControlLevel.Editor)
+                    }
+                />
+            )}
             <LemonCollapse
                 defaultActiveKey={allRecordsFound ? undefined : 'records'}
                 panels={[
@@ -119,7 +138,7 @@ export function ReadyStep(): JSX.Element {
                     },
                 ]}
             />
-            <NextStep />
+            {nextStep ?? <NextStep />}
         </div>
     )
 }

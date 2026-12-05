@@ -1,29 +1,82 @@
 import os
 import re
+import sys
 import json
+import shlex
 import base64
+import shutil
 import signal
 import string
+import hashlib
+import tempfile
 import subprocess
 from bisect import bisect_right
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 DOCS_SOURCE_EXTENSIONS = (".md", ".mdx")
 MIN_QUOTE_CHARACTERS = 12
 DIFF_LINE_MARKER_PATTERN = re.compile(r"^[+\- ]", re.MULTILINE)
 CODE_FENCE = "`" * 3
+FRONTMATTER_FENCE = "---"
+IMPORT_PREFIX = "import "
+ESM_IMPORT_SOURCE_PATTERN = re.compile(r"""\sfrom\s+["'][^"']+["'];?$""")
+HEADING_PATTERN = re.compile(r"#{1,6}\s")
+HEADING_CLAIM_PATTERN = re.compile(r"\]\(|\]\[|<a\s|<code>|`|\d")
+SELF_CLOSING_COMPONENT_PATTERN = re.compile(r"<[A-Z][\w.]*\s*/>")
+MAX_BLOCK_WORDS = 80
+MAX_BLOCK_VERSIONS = 2
+VERSION_PATTERN = re.compile(r"\bv?\d+\.\d+\.\d+\b")
+LIST_ITEM_PATTERN = re.compile(r"\s*(?:\d+[.)]|[-*+])\s")
+NON_PROSE_LINE_PREFIXES = ("|", "<", "{", "export ")
+BLOCKQUOTE_MARKER_PATTERN = re.compile(r"^\s*(?:>\s?)+")
+LINK_TARGET_PATTERN = re.compile(r"\]\([^)]*\)|https?://\S+")
+CODE_FENCE_PATTERN = re.compile(r"^\s*(?P<marker>`{3,}|~{3,})(?P<info>.*)$")
 SOURCE_DIFF_ATTACHMENT_NAME = "knowledge-writer-source.diff"
 HARNESS_FOLDER = ".posthog"
+START_ARGUMENT = "start"
 WRITER_QUOTES_PATH = ".git/writer-quotes.json"
 COMPANION_PATHS = frozenset({"vercel.json", "src/navs/index.js"})
 RULES_FILE_NAMES = frozenset({"AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"})
-WRITER_FORMAT_COMMAND_PATH = ".git/writer-format-command"
-FORMAT_TIMEOUT_SECONDS = 300
-FORMAT_OUTPUT_TAIL_LINES = 20
+ENFORCER_TIMEOUT_SECONDS = 300
+ENFORCER_OUTPUT_TAIL_LINES = 20
+ENFORCER_INSTALL_MARKER_PREFIX = ".git/writer-enforcer-install-"
+PRE_COMMIT_VERSION = "4.7.0"
+PRE_COMMIT_CONFIG_PATH = ".pre-commit-config.yaml"
+COREPACK_VERSION = "0.36.0"
+LINT_STAGED_RUN = ("node_modules/.bin/lint-staged", "--no-stash")
+MISSING_TOOL_PATTERN = re.compile(r"Executable `[^`]+` not found|\bENOENT\b|command not found")
+ENFORCER_SECRET_NAME_PATTERN = re.compile(r"TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|CREDENTIAL", re.IGNORECASE)
+ENFORCER_INHERITED_NAMES = frozenset(
+    {
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TERM",
+        "LANG",
+        "TZ",
+        "TMPDIR",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy",
+        "all_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "NODE_EXTRA_CA_CERTS",
+        "REQUESTS_CA_BUNDLE",
+    }
+)
+ENFORCER_INHERITED_PREFIXES = ("LC_", "XDG_", "npm_config_", "NPM_CONFIG_", "COREPACK_", "PNPM_", "UV_", "PIP_")
+LOCKFILE_BY_PACKAGE_MANAGER = {"pnpm": "pnpm-lock.yaml", "yarn": "yarn.lock", "npm": "package-lock.json"}
 MAX_COMPANION_PATCH_CHARACTERS = 16_384
 PAGE_CHANGING_STATUSES = frozenset({"added", "removed"})
 SITE_PATH_PATTERN = re.compile(r"/(?![/\\])[^\s\\\x00-\x1f\x7f]*")
@@ -718,6 +771,12 @@ def is_docs_path(path: str, docs_paths: tuple[str, ...]) -> bool:
     return any(path == docs_path or path.startswith(f"{docs_path}/") for docs_path in docs_paths)
 
 
+def is_docs_page_or_companion(path: str, docs_folders: tuple[str, ...]) -> bool:
+    if is_rules_file(path) or any(segment.startswith(".") for segment in path.split("/")):
+        return False
+    return path in COMPANION_PATHS or (path.endswith(DOCS_SOURCE_EXTENSIONS) and is_docs_path(path, docs_folders))
+
+
 def changed_page_keys(
     changed_files: list[dict], docs_paths: tuple[str, ...], *, statuses: frozenset[str] = PAGE_CHANGING_STATUSES
 ) -> frozenset[str]:
@@ -825,7 +884,23 @@ def normalized(text: str) -> str:
 
 
 def quotable_source(source_text: str) -> str:
-    return normalized("\n".join([source_text, DIFF_LINE_MARKER_PATTERN.sub("", source_text)]))
+    diff_lines = source_text.splitlines()
+    return normalized(
+        "\n".join(
+            [
+                source_text,
+                DIFF_LINE_MARKER_PATTERN.sub("", source_text),
+                diff_side_text(diff_lines, dropped_marker="-"),
+                diff_side_text(diff_lines, dropped_marker="+"),
+            ]
+        )
+    )
+
+
+def diff_side_text(diff_lines: list[str], *, dropped_marker: str) -> str:
+    return "\n".join(
+        DIFF_LINE_MARKER_PATTERN.sub("", line) for line in diff_lines if not line.startswith(dropped_marker)
+    )
 
 
 def is_quoted(quote: str, normalized_text: str) -> bool:
@@ -835,17 +910,253 @@ def is_quoted(quote: str, normalized_text: str) -> bool:
 
 def added_page_lines(changed_files: list[dict]) -> list[str]:
     added_lines = (
-        line[1:].strip()
+        line
         for changed_file in changed_files
         if changed_file["filename"].endswith(DOCS_SOURCE_EXTENSIONS) and isinstance(changed_file.get("patch"), str)
-        for line in changed_file["patch"].split("\n")
-        if line.startswith("+")
+        for line in added_body_lines(changed_file["patch"])
     )
     return list(dict.fromkeys(line for line in added_lines if is_groundable_line(line)))
 
 
+def added_body_lines(patch: str) -> list[str]:
+    patch_lines = patch.split("\n")
+    body_start = frontmatter_line_count(patch_lines)
+    return [line[1:].strip() for line in patch_lines[body_start:] if line.startswith("+")]
+
+
+def frontmatter_line_count(patch_lines: list[str]) -> int:
+    header = HUNK_HEADER_PATTERN.match(patch_lines[0])
+    if header is None or int(header["head_start"]) > 1:
+        return 0
+    hunk_end = next(
+        (index for index, line in enumerate(patch_lines[1:], start=1) if HUNK_HEADER_PATTERN.match(line)),
+        len(patch_lines),
+    )
+    head_side_indexes = [index for index in range(1, hunk_end) if patch_lines[index].startswith(("+", " "))]
+    if not head_side_indexes or patch_lines[head_side_indexes[0]][1:].strip() != FRONTMATTER_FENCE:
+        return 0
+    closing_fence_index = next(
+        (index for index in head_side_indexes[1:] if patch_lines[index][1:].strip() == FRONTMATTER_FENCE),
+        None,
+    )
+    if closing_fence_index is not None:
+        return closing_fence_index + 1
+    is_whole_file_hunk = int(header["base_start"]) == 0
+    return 0 if is_whole_file_hunk else hunk_end
+
+
 def is_groundable_line(line: str) -> bool:
-    return not line.startswith(CODE_FENCE) and any(character.isalnum() for character in line)
+    return (
+        not line.startswith(CODE_FENCE)
+        and not is_page_structure(line)
+        and any(character.isalnum() for character in line)
+    )
+
+
+def is_page_structure(line: str) -> bool:
+    return (
+        (line.startswith(IMPORT_PREFIX) and ESM_IMPORT_SOURCE_PATTERN.search(line) is not None)
+        or (HEADING_PATTERN.match(line) is not None and HEADING_CLAIM_PATTERN.search(line) is None)
+        or SELF_CLOSING_COMPONENT_PATTERN.fullmatch(line) is not None
+    )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ProseBlock:
+    first_line: int
+    text: str
+    word_counter: Counter[str]
+    word_count: int
+    version_count: int
+
+
+def dense_block_problems(
+    changed_files: list[dict], base_texts: Mapping[str, str | None], head_texts: Mapping[str, str | None]
+) -> list[str]:
+    docs_pages = [
+        changed_file
+        for changed_file in changed_files
+        if changed_file["filename"].endswith(DOCS_SOURCE_EXTENSIONS) and not is_rules_file(changed_file["filename"])
+    ]
+    base_blocks_by_page = {
+        changed_file["filename"]: prose_blocks(base_texts.get(changed_file["filename"]) or "")
+        for changed_file in docs_pages
+    }
+    head_blocks_by_page = {
+        changed_file["filename"]: prose_blocks(head_texts.get(changed_file["filename"]) or "")
+        for changed_file in docs_pages
+    }
+    base_block_texts_by_page = {path: {block.text for block in blocks} for path, blocks in base_blocks_by_page.items()}
+    changed_blocks = [
+        (changed_file["filename"], head_block)
+        for changed_file in docs_pages
+        if changed_file["status"] != "removed"
+        for head_block in head_blocks_by_page[changed_file["filename"]]
+        if head_block.text not in base_block_texts_by_page[changed_file["filename"]]
+    ]
+    if not changed_blocks:
+        return []
+    base_candidates = [(path, block) for path, base_blocks in base_blocks_by_page.items() for block in base_blocks]
+    dense_candidates = [
+        (path, block) for path, block in base_candidates if dense_block_problem(path, block, None) is not None
+    ]
+    sources = [
+        best_source(path, changed_block, base_candidates, dense_candidates) for path, changed_block in changed_blocks
+    ]
+    departed_copy_count_by_source = Counter(
+        {
+            (path, text): departed_copy_count
+            for path, base_blocks in base_blocks_by_page.items()
+            for text, departed_copy_count in (
+                Counter(block.text for block in base_blocks)
+                - Counter(block.text for block in head_blocks_by_page[path])
+            ).items()
+        }
+    )
+    claim_count_by_source = Counter(
+        (source_path, source_block.text) for source_path, source_block in filter(None, sources)
+    )
+    own_page_claim_count_by_source = Counter(
+        (path, source[1].text)
+        for (path, _), source in zip(changed_blocks, sources)
+        if source is not None and source[0] == path
+    )
+    problems = []
+    for (path, changed_block), source in zip(changed_blocks, sources):
+        source_block = allowed_source_block(
+            path, source, own_page_claim_count_by_source, claim_count_by_source, departed_copy_count_by_source
+        )
+        problem = dense_block_problem(path, changed_block, source_block)
+        if problem is not None:
+            problems.append(problem)
+    return problems
+
+
+def best_source(
+    path: str,
+    changed_block: ProseBlock,
+    base_candidates: list[tuple[str, ProseBlock]],
+    dense_candidates: list[tuple[str, ProseBlock]],
+) -> tuple[str, ProseBlock] | None:
+    dense_shared_word_count = max(shared_word_counts(changed_block, dense_candidates, 0).values(), default=None)
+    if dense_shared_word_count is None:
+        return None
+    shared_word_count_by_index = shared_word_counts(changed_block, base_candidates, dense_shared_word_count)
+    return base_candidates[
+        max(
+            shared_word_count_by_index,
+            key=lambda index: (shared_word_count_by_index[index], base_candidates[index][0] == path),
+        )
+    ]
+
+
+def allowed_source_block(
+    path: str,
+    source: tuple[str, ProseBlock] | None,
+    own_page_claim_count_by_source: Counter[tuple[str, str]],
+    claim_count_by_source: Counter[tuple[str, str]],
+    departed_copy_count_by_source: Counter[tuple[str, str]],
+) -> ProseBlock | None:
+    if source is None:
+        return None
+    source_path, source_block = source
+    source_key = (source_path, source_block.text)
+    claim_count_by_key = own_page_claim_count_by_source if source_path == path else claim_count_by_source
+    return source_block if claim_count_by_key[source_key] <= departed_copy_count_by_source[source_key] else None
+
+
+def shared_word_counts(
+    changed_block: ProseBlock, base_candidates: list[tuple[str, ProseBlock]], min_word_count: int
+) -> dict[int, int]:
+    return {
+        index: shared_word_count
+        for index, (_, base_block) in enumerate(base_candidates)
+        if min_word_count <= base_block.word_count < 2 * changed_block.word_count
+        and (shared_word_count := sum((changed_block.word_counter & base_block.word_counter).values())) * 2
+        > base_block.word_count
+    }
+
+
+def dense_block_problem(path: str, block: ProseBlock, edited_base_block: ProseBlock | None) -> str | None:
+    base_version_count = edited_base_block.version_count if edited_base_block else 0
+    base_word_count = edited_base_block.word_count if edited_base_block else 0
+    if block.version_count > max(MAX_BLOCK_VERSIONS, base_version_count):
+        return (
+            f"{path} line {block.first_line + 1}: this block names {block.version_count} version numbers, "
+            f"over the limit of {MAX_BLOCK_VERSIONS}. Put the items and their versions in a table, "
+            "keep every fact, and run the check again."
+        )
+    if block.word_count > max(MAX_BLOCK_WORDS, base_word_count):
+        return (
+            f"{path} line {block.first_line + 1}: this block is {block.word_count} words, "
+            f"over the limit of {MAX_BLOCK_WORDS}. Split it: steps into a numbered list, separate cases into "
+            "bullets, items that share the same details into a table, or shorter paragraphs. "
+            "Keep every fact and run the check again."
+        )
+    return None
+
+
+def prose_blocks(text: str) -> list[ProseBlock]:
+    lines = [BLOCKQUOTE_MARKER_PATTERN.sub("", line, count=1) for line in text.split("\n")]
+    blocks: list[ProseBlock] = []
+    block_start: int | None = None
+    open_fence: str | None = None
+    for line_index in range(body_start_line(lines), len(lines)):
+        line = lines[line_index]
+        open_fence_after_line = open_fence_after(line, open_fence)
+        is_code_line = open_fence is not None or open_fence_after_line is not None
+        open_fence = open_fence_after_line
+        is_block_line = not is_code_line and is_prose_line(line)
+        starts_list_item = LIST_ITEM_PATTERN.match(line) is not None
+        if block_start is not None and (not is_block_line or starts_list_item):
+            blocks.append(prose_block(lines, block_start, line_index))
+            block_start = None
+        if block_start is None and is_block_line:
+            block_start = line_index
+    if block_start is not None:
+        blocks.append(prose_block(lines, block_start, len(lines)))
+    return blocks
+
+
+def open_fence_after(line: str, open_fence: str | None) -> str | None:
+    fence = CODE_FENCE_PATTERN.match(line)
+    if fence is None:
+        return open_fence
+    if open_fence is None:
+        return fence["marker"]
+    is_closing_fence = (
+        fence["marker"][0] == open_fence[0] and len(fence["marker"]) >= len(open_fence) and not fence["info"].strip()
+    )
+    return None if is_closing_fence else open_fence
+
+
+def body_start_line(lines: list[str]) -> int:
+    if not lines or lines[0].strip() != FRONTMATTER_FENCE:
+        return 0
+    closing_fence = next((index for index in range(1, len(lines)) if lines[index].strip() == FRONTMATTER_FENCE), None)
+    return 0 if closing_fence is None else closing_fence + 1
+
+
+def is_prose_line(line: str) -> bool:
+    stripped = line.strip()
+    return (
+        bool(stripped)
+        and not stripped.startswith(NON_PROSE_LINE_PREFIXES)
+        and HEADING_PATTERN.match(stripped) is None
+        and not is_page_structure(stripped)
+    )
+
+
+def prose_block(lines: list[str], first_line: int, end_line: int) -> ProseBlock:
+    words = LINK_TARGET_PATTERN.sub(" ", " ".join(lines[first_line:end_line])).split()
+    text = " ".join(words)
+    return ProseBlock(
+        first_line=first_line,
+        text=text,
+        word_counter=Counter(words),
+        word_count=len(words),
+        version_count=len(VERSION_PATTERN.findall(text)),
+    )
 
 
 def ancestor_directories(path: str) -> list[str]:
@@ -885,7 +1196,8 @@ def docs_folder_page_key(path: str, docs_folders: tuple[str, ...]) -> str | None
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class SandboxChangeSettings:
-    base_sha: str
+    start_sha: str
+    default_sha: str
     docs_folders: tuple[str, ...]
     docs_url_path: str
     max_path_bytes: int
@@ -898,6 +1210,7 @@ class SandboxChangeSettings:
 
 @dataclass(frozen=False, slots=True, kw_only=True)
 class SandboxChange:
+    base_tree: str
     problems: list[str]
     written: dict[str, str]
     deleted: list[str]
@@ -907,15 +1220,110 @@ class SandboxChange:
     head_texts: dict[str, str | None]
 
 
+def run_sandbox_script(settings: SandboxChangeSettings) -> int:
+    if sys.argv[1:] == [START_ARGUMENT]:
+        return sandbox_start(settings)
+    return sandbox_change_check(settings)
+
+
+def sandbox_start(settings: SandboxChangeSettings) -> int:
+    shas = dict.fromkeys((settings.start_sha, settings.default_sha))
+    subprocess.run(["git", "fetch", "-q", "origin", *shas], check=True)
+    subprocess.run(["git", "checkout", "-q", "--detach", start_commit(settings)], check=True)
+    show_agent("Checked out the docs to edit")
+    return 0
+
+
+def start_commit(settings: SandboxChangeSettings) -> str:
+    if settings.start_sha == settings.default_sha:
+        return settings.default_sha
+    tree = start_tree(settings)
+    identity = ("-c", "user.name=knowledge-writer", "-c", "user.email=knowledge-writer@localhost")
+    return (
+        git_output(*identity, "commit-tree", tree, "-p", settings.start_sha, "-m", "Docs writer start").decode().strip()
+    )
+
+
+def start_tree(settings: SandboxChangeSettings) -> str:
+    default_pages = page_entries(settings.default_sha, settings.docs_folders)
+    start_pages = page_entries(settings.start_sha, settings.docs_folders)
+    removals = [b"0 " + b"0" * len(settings.default_sha) + b"\t" + path for path in default_pages]
+    additions = [entry + b"\t" + path for path, entry in start_pages.items()]
+    index_info = b"".join(line + b"\0" for line in [*removals, *additions])
+    with tempfile.TemporaryDirectory(prefix="writer-start-index-") as folder:
+        environment = {**os.environ, "GIT_INDEX_FILE": os.path.join(folder, "index")}
+        git_output("read-tree", settings.default_sha, environment=environment)
+        git_output("update-index", "-z", "--index-info", environment=environment, stdin=index_info)
+        return git_output("write-tree", environment=environment).decode().strip()
+
+
+def page_entries(commit_sha: str, docs_folders: tuple[str, ...]) -> dict[bytes, bytes]:
+    listed = (
+        entry.split(b"\t", 1)
+        for entry in git_output("ls-tree", "-r", "-z", "--full-tree", commit_sha).split(b"\0")
+        if entry
+    )
+    return {
+        path: entry
+        for entry, path in listed
+        if is_docs_page_or_companion(path.decode("utf-8", "replace"), docs_folders)
+    }
+
+
+def started_tree(settings: SandboxChangeSettings) -> str | None:
+    if not all(is_commit_present(sha) for sha in (settings.start_sha, settings.default_sha)):
+        return None
+    tree = start_tree(settings)
+    if git_output("rev-parse", "HEAD^{tree}").decode().strip() != tree:
+        return None
+    return tree
+
+
+def is_commit_present(sha: str) -> bool:
+    return subprocess.run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], capture_output=True).returncode == 0
+
+
+def outside_pages_problem(edited_paths: frozenset[str], docs_folders: tuple[str, ...]) -> str | None:
+    outside_paths = sorted(
+        path for path in edited_paths if not is_docs_page_or_companion(path, docs_folders) and not is_rules_file(path)
+    )
+    if not outside_paths:
+        return None
+    return (
+        f"{len(outside_paths)} files that are not docs pages, navs, redirects or rules files differ from the files "
+        "you start from, so the repository's checks did not run. Undo your edits to them:\n"
+        + "\n".join(outside_paths[:ENFORCER_OUTPUT_TAIL_LINES])
+    )
+
+
 def sandbox_change_check(settings: SandboxChangeSettings) -> int:
     if os.path.lexists(settings.manifest_path):
         os.remove(settings.manifest_path)
-    format_result = run_format_command(settings.base_sha)
-    subprocess.run(["git", "add", "-A", "--", ".", f":(exclude){HARNESS_FOLDER}"], check=True)
-    subprocess.run(["git", "rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", HARNESS_FOLDER], check=True)
-    listed = git_output("diff", "--cached", "--raw", "-z", "--no-renames", settings.base_sha).split(b"\0")
+    base_tree = started_tree(settings)
+    if base_tree is None:
+        show_agent(
+            "The last commit does not hold the files you start from, so the checks did not run. "
+            f"Keep a copy of your edits outside the repository, undo them, run this script with `{START_ARGUMENT}`, "
+            "redo your edits and do not commit them."
+        )
+        return 1
+    edited_paths = paths_changed_since(base_tree)
+    outside_problem = outside_pages_problem(edited_paths, settings.docs_folders)
+    if outside_problem is not None:
+        show_agent(outside_problem)
+        return 1
+    stage_change()
+    enforcer_entries, enforcer_problems = run_enforcers(base_tree, edited_paths)
+    listed = git_output("diff", "--cached", "--raw", "-z", "--no-renames", base_tree).split(b"\0")
     change = SandboxChange(
-        problems=[], written={}, deleted=[], patches={}, changed_files=[], base_texts={}, head_texts={}
+        base_tree=base_tree,
+        problems=enforcer_problems,
+        written={},
+        deleted=[],
+        patches={},
+        changed_files=[],
+        base_texts={},
+        head_texts={},
     )
     for raw_entry, path in zip(listed[0::2], listed[1::2]):
         read_staged_path(change, settings, raw_entry, path)
@@ -932,6 +1340,7 @@ def sandbox_change_check(settings: SandboxChangeSettings) -> int:
         show_agent(f"warning: no quote from the source change backs this added line: {line}")
     for page_path in extra_pages(change.changed_files, settings.docs_folders, settings.routed_page_keys):
         show_agent(f"warning: {page_path}: edits an existing page outside the pages likely affected")
+    change.problems.extend(dense_block_problems(change.changed_files, change.base_texts, change.head_texts))
     spread_problem = change_spread_problem([*change.written, *change.deleted], settings)
     if spread_problem is not None:
         change.problems.append(spread_problem)
@@ -940,7 +1349,7 @@ def sandbox_change_check(settings: SandboxChangeSettings) -> int:
             "written": change.written,
             "deleted": change.deleted,
             "patches": change.patches,
-            **({"format": format_result} if format_result is not None else {}),
+            "enforcers": enforcer_entries,
         }
     )
     manifest_bytes = len(manifest.encode())
@@ -957,35 +1366,216 @@ def sandbox_change_check(settings: SandboxChangeSettings) -> int:
     return 0
 
 
-def run_format_command(base_sha: str) -> dict | None:
+@dataclass(frozen=True, slots=True, kw_only=True)
+class EnforcerRunner:
+    name: str
+    install: tuple[str, ...]
+    run: tuple[str, ...]
+    lockfile: str
+    is_given_changed_paths: bool
+    not_run_reason: str | None
+
+
+def stage_change() -> None:
+    subprocess.run(["git", "add", "-A", "--", ".", f":(exclude){HARNESS_FOLDER}"], check=True)
+    subprocess.run(["git", "rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", HARNESS_FOLDER], check=True)
+
+
+def run_enforcers(base_tree: str, edited_paths: frozenset[str]) -> tuple[list[dict], list[str]]:
+    origin_url = remote_origin_url()
+    credential_free_origin_url = url_without_credentials(origin_url) if origin_url else origin_url
+    if origin_url == credential_free_origin_url:
+        return run_enforcer_runners(base_tree, edited_paths)
+    set_remote_origin_url(credential_free_origin_url)
     try:
-        command = Path(WRITER_FORMAT_COMMAND_PATH).read_text().strip()
-    except OSError:
-        return None
-    if not command:
-        return None
-    edited_before = paths_changed_since(base_sha)
-    exit_code, output = run_with_timeout(command)
-    restore_paths_formatted_outside_change(base_sha, edited_before)
-    if exit_code is None:
-        show_agent(f"warning: the format command `{command}` did not finish within {FORMAT_TIMEOUT_SECONDS} seconds")
-    if exit_code:
-        output_tail = "\n".join(output.splitlines()[-FORMAT_OUTPUT_TAIL_LINES:])
-        show_agent(f"warning: the format command `{command}` exited with {exit_code}:\n{output_tail}")
-    return {"exit_code": exit_code}
+        return run_enforcer_runners(base_tree, edited_paths)
+    finally:
+        set_remote_origin_url(origin_url)
 
 
-def run_with_timeout(command: str) -> tuple[int | None, str]:
-    process = subprocess.Popen(
-        ["bash", "-c", command],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        errors="replace",
-        start_new_session=True,
+def remote_origin_url() -> str | None:
+    lookup = subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True, text=True)
+    return lookup.stdout.strip() if lookup.returncode == 0 else None
+
+
+def url_without_credentials(url: str) -> str:
+    parts = urlsplit(url)
+    if parts.username is None and parts.password is None:
+        return url
+    host = parts.netloc.rpartition("@")[2]
+    return urlunsplit(parts._replace(netloc=host))
+
+
+def set_remote_origin_url(url: str | None) -> None:
+    subprocess.run(["git", "remote", "set-url", "origin", str(url)], check=True)
+
+
+def run_enforcer_runners(base_tree: str, edited_paths: frozenset[str]) -> tuple[list[dict], list[str]]:
+    entries: list[dict] = []
+    problems: list[str] = []
+    for runner in (lint_staged_runner(), pre_commit_runner()):
+        if runner is None:
+            continue
+        entry, problem = run_enforcer(runner, base_tree, edited_paths)
+        entries.append(entry)
+        if problem is not None:
+            problems.append(problem)
+    return entries, problems
+
+
+def lint_staged_runner() -> EnforcerRunner | None:
+    try:
+        package = json.loads(Path("package.json").read_text())
+    except (OSError, ValueError):
+        package = {}
+    package = package if isinstance(package, dict) else {}
+    if not declares_lint_staged(package):
+        return None
+    package_manager = declared_package_manager(package.get("packageManager"))
+    lockfile = LOCKFILE_BY_PACKAGE_MANAGER.get(package_manager or "npm", "package-lock.json")
+    return EnforcerRunner(
+        name="lint-staged",
+        install=node_install_command(package_manager),
+        run=LINT_STAGED_RUN,
+        lockfile=lockfile,
+        is_given_changed_paths=False,
+        not_run_reason=node_install_refusal(package_manager, lockfile),
     )
+
+
+def declares_lint_staged(package: dict) -> bool:
+    dependency_lists = (package.get("dependencies"), package.get("devDependencies"))
+    return "lint-staged" in package or any(
+        isinstance(dependencies, dict) and "lint-staged" in dependencies for dependencies in dependency_lists
+    )
+
+
+def declared_package_manager(package_manager_field: object) -> str | None:
+    if isinstance(package_manager_field, str):
+        return package_manager_field.partition("@")[0]
+    return next((name for name, lockfile in LOCKFILE_BY_PACKAGE_MANAGER.items() if os.path.exists(lockfile)), None)
+
+
+def node_install_command(package_manager: str | None) -> tuple[str, ...]:
+    corepack = ("corepack",) if shutil.which("corepack") else ("npx", "--yes", f"corepack@{COREPACK_VERSION}")
+    if package_manager == "pnpm":
+        return (*corepack, "pnpm", "install", "--frozen-lockfile", "--ignore-scripts")
+    if package_manager == "yarn" and os.path.exists(".yarnrc.yml"):
+        return (*corepack, "yarn", "install", "--immutable", "--mode=skip-build")
+    if package_manager == "yarn":
+        return (*corepack, "yarn", "install", "--frozen-lockfile", "--ignore-scripts")
+    return ("npm", "ci", "--ignore-scripts")
+
+
+def node_install_refusal(package_manager: str | None, lockfile: str) -> str | None:
+    if package_manager is not None and package_manager not in LOCKFILE_BY_PACKAGE_MANAGER:
+        return f"the {package_manager} package manager is not supported"
+    if not os.path.exists(lockfile):
+        return f"there is no {lockfile} to install its tools from"
+    if subprocess.run(["git", "check-ignore", "-q", "node_modules/"]).returncode != 0:
+        return "node_modules is not ignored by git, so its tools cannot be installed"
+    return None
+
+
+def pre_commit_runner() -> EnforcerRunner | None:
+    if not os.path.exists(PRE_COMMIT_CONFIG_PATH):
+        return None
+    pre_commit = ("uvx", f"pre-commit@{PRE_COMMIT_VERSION}")
+    return EnforcerRunner(
+        name="pre-commit",
+        install=(*pre_commit, "install-hooks"),
+        run=(*pre_commit, "run", "--files"),
+        lockfile=PRE_COMMIT_CONFIG_PATH,
+        is_given_changed_paths=True,
+        not_run_reason=None if shutil.which("uvx") else "uvx is not installed",
+    )
+
+
+def run_enforcer(runner: EnforcerRunner, base_tree: str, edited_paths: frozenset[str]) -> tuple[dict, str | None]:
+    not_run_reason = runner.not_run_reason or install_runner(runner, base_tree, edited_paths)
+    if not_run_reason is None and shutil.which(runner.run[0]) is None:
+        not_run_reason = f"{runner.run[0]} is not installed"
+    if not_run_reason is not None:
+        show_agent(f"warning: the repository's {runner.name} could not run: {not_run_reason}")
+        return enforcer_entry(runner, None, not_run_reason), None
+    exit_code, output = run_enforcer_once(runner, base_tree, edited_paths)
+    if exit_code:
+        exit_code, output = run_enforcer_once(runner, base_tree, edited_paths)
+    missing_tool = MISSING_TOOL_PATTERN.search(output) if exit_code else None
+    if exit_code is None or missing_tool is not None:
+        not_run_reason = (
+            f"it did not finish within {ENFORCER_TIMEOUT_SECONDS} seconds"
+            if missing_tool is None
+            else f"a tool it calls is not installed ({missing_tool.group(0)})"
+        )
+        show_agent(f"warning: the repository's {runner.name} could not run: {not_run_reason}")
+        return enforcer_entry(runner, None, not_run_reason), None
+    if exit_code:
+        return enforcer_entry(runner, exit_code, None), (
+            f"the repository's {runner.name} failed with exit code {exit_code}. "
+            f"Fix what it reports and run the check again:\n{output_tail(output)}"
+        )
+    return enforcer_entry(runner, 0, None), None
+
+
+def install_runner(runner: EnforcerRunner, base_tree: str, edited_paths: frozenset[str]) -> str | None:
+    marker = Path(f"{ENFORCER_INSTALL_MARKER_PREFIX}{runner.name}")
+    lockfile_hash = hashlib.sha256(Path(runner.lockfile).read_bytes()).hexdigest()
+    if marker.exists() and marker.read_text() == lockfile_hash:
+        return None
+    exit_code, output = run_with_timeout(runner.install)
+    restore_paths_formatted_outside_change(base_tree, edited_paths)
+    stage_change()
+    if exit_code is None:
+        return f"installing its tools did not finish within {ENFORCER_TIMEOUT_SECONDS} seconds"
+    if exit_code:
+        show_agent(output_tail(output))
+        return f"installing its tools exited with {exit_code}"
+    marker.write_text(lockfile_hash)
+    return None
+
+
+def run_enforcer_once(runner: EnforcerRunner, base_tree: str, edited_paths: frozenset[str]) -> tuple[int | None, str]:
+    changed_files = sorted(path for path in edited_paths if os.path.isfile(path))
+    exit_code, output = run_with_timeout((*runner.run, *(changed_files if runner.is_given_changed_paths else [])))
+    restore_paths_formatted_outside_change(base_tree, edited_paths)
+    stage_change()
+    return exit_code, output
+
+
+def enforcer_entry(runner: EnforcerRunner, exit_code: int | None, not_run_reason: str | None) -> dict:
+    return {
+        "runner": runner.name,
+        "command": shlex.join(runner.run),
+        "exit_code": exit_code,
+        "not_run_reason": not_run_reason,
+    }
+
+
+def output_tail(output: str) -> str:
+    return "\n".join(output.splitlines()[-ENFORCER_OUTPUT_TAIL_LINES:])
+
+
+def run_with_timeout(argv: Sequence[str]) -> tuple[int | None, str]:
+    with tempfile.TemporaryDirectory(prefix="writer-enforcer-corepack-") as corepack_home:
+        return run_in_environment(argv, {**enforcer_environment(), "COREPACK_HOME": corepack_home})
+
+
+def run_in_environment(argv: Sequence[str], environment: Mapping[str, str]) -> tuple[int | None, str]:
     try:
-        output, _ = process.communicate(timeout=FORMAT_TIMEOUT_SECONDS)
+        process = subprocess.Popen(
+            list(argv),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            start_new_session=True,
+            env=dict(environment),
+        )
+    except FileNotFoundError:
+        return 127, f"{argv[0]} is not installed"
+    try:
+        output, _ = process.communicate(timeout=ENFORCER_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
         os.killpg(process.pid, signal.SIGKILL)
         process.communicate()
@@ -993,9 +1583,30 @@ def run_with_timeout(command: str) -> tuple[int | None, str]:
     return process.returncode, output
 
 
-def paths_changed_since(base_sha: str) -> frozenset[str]:
+def enforcer_environment() -> dict[str, str]:
+    inherited = {
+        name: value
+        for name, value in os.environ.items()
+        if is_enforcer_inherited_name(name) and not ENFORCER_SECRET_NAME_PATTERN.search(name)
+    }
+    return {
+        **inherited,
+        "CI": "1",
+        "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0",
+        "COREPACK_ON_UNVERIFIED_DOWNLOAD": "strict-error",
+        "NODE_USE_ENV_PROXY": "1",
+        "PIP_ONLY_BINARY": ":all:",
+        "UV_NO_BUILD": "1",
+    }
+
+
+def is_enforcer_inherited_name(name: str) -> bool:
+    return name in ENFORCER_INHERITED_NAMES or name.startswith(ENFORCER_INHERITED_PREFIXES)
+
+
+def paths_changed_since(base_tree: str) -> frozenset[str]:
     tracked = git_output(
-        "diff", "--name-only", "--no-renames", "-z", base_sha, "--", ".", f":(exclude){HARNESS_FOLDER}"
+        "diff", "--name-only", "--no-renames", "-z", base_tree, "--", ".", f":(exclude){HARNESS_FOLDER}"
     )
     untracked = git_output("ls-files", "--others", "--exclude-standard", "-z", "--", ".", f":(exclude){HARNESS_FOLDER}")
     return frozenset(
@@ -1003,22 +1614,22 @@ def paths_changed_since(base_sha: str) -> frozenset[str]:
     )
 
 
-def restore_paths_formatted_outside_change(base_sha: str, edited_before: frozenset[str]) -> None:
-    formatted_outside_change = sorted(paths_changed_since(base_sha) - edited_before)
+def restore_paths_formatted_outside_change(base_tree: str, edited_before: frozenset[str]) -> None:
+    formatted_outside_change = sorted(paths_changed_since(base_tree) - edited_before)
     if not formatted_outside_change:
         return
     listed_in_base = git_output(
-        "--literal-pathspecs", "ls-tree", "-r", "--name-only", "-z", base_sha, "--", *formatted_outside_change
+        "--literal-pathspecs", "ls-tree", "-r", "--name-only", "-z", base_tree, "--", *formatted_outside_change
     )
     paths_in_base = sorted(path.decode("utf-8", "replace") for path in listed_in_base.split(b"\0") if path)
     if paths_in_base:
-        git_output("--literal-pathspecs", "checkout", base_sha, "--", *paths_in_base)
+        git_output("--literal-pathspecs", "checkout", base_tree, "--", *paths_in_base)
     for created_path in sorted(set(formatted_outside_change) - set(paths_in_base)):
         git_output("--literal-pathspecs", "rm", "-q", "--cached", "--ignore-unmatch", "--", created_path)
         if os.path.lexists(created_path):
             os.remove(created_path)
     show_agent(
-        "The format command changed files you did not edit, so the check put them back: "
+        "The repository's tools changed files you did not edit, so the check put them back: "
         + ", ".join(formatted_outside_change)
     )
 
@@ -1062,8 +1673,16 @@ def show_agent(line: str) -> None:
     print(line)  # noqa: T201 — the sandbox agent reads the check's stdout
 
 
-def git_output(*arguments: str) -> bytes:
-    return subprocess.run(["git", *arguments], check=True, capture_output=True).stdout
+def git_output(*arguments: str, environment: Mapping[str, str] | None = None, stdin: bytes | None = None) -> bytes:
+    return subprocess.run(["git", *arguments], check=True, capture_output=True, env=environment, input=stdin).stdout
+
+
+def is_entry_changed_at_start(settings: SandboxChangeSettings, base_tree: str, name: str) -> bool:
+    at_start, in_tree = (
+        git_output("--literal-pathspecs", "ls-tree", "-z", commit, "--", name)
+        for commit in (settings.start_sha, base_tree)
+    )
+    return at_start != in_tree
 
 
 def change_spread_problem(changed_paths: list[str], settings: SandboxChangeSettings) -> str | None:
@@ -1099,6 +1718,11 @@ def read_staged_path(change: SandboxChange, settings: SandboxChangeSettings, raw
             f"{name}: only {' and '.join(DOCS_SOURCE_EXTENSIONS)} files can change under the docs folders"
         )
         return
+    if is_entry_changed_at_start(settings, change.base_tree, name):
+        change.problems.append(
+            f"{name}: the pull request you build on has another version of this file, undo this change"
+        )
+        return
     if not is_editable_base_mode(base_mode):
         change.problems.append(
             f"{name}: at the base commit this path is a symlink, submodule or executable file, "
@@ -1121,7 +1745,7 @@ def read_staged_path(change: SandboxChange, settings: SandboxChangeSettings, raw
     if base_mode is not None:
         change.base_texts[name] = base_text
     status = changed_file_status(is_in_base=base_mode is not None, is_deleted=is_deleted)
-    shipped_patch = staged_patch(change, settings.base_sha, name) if status == "modified" else None
+    shipped_patch = staged_patch(change, change.base_tree, name) if status == "modified" else None
     try:
         change.changed_files.append(changed_file_entry(name, status, base_text, head_text, shipped_patch))
     except PatchMismatch:
@@ -1138,7 +1762,7 @@ def staged_head_text(change: SandboxChange, name: str, blob: str) -> str | None:
     return head_text
 
 
-def staged_patch(change: SandboxChange, base_sha: str, name: str) -> str | None:
+def staged_patch(change: SandboxChange, base_tree: str, name: str) -> str | None:
     diff_lines = git_output(
         "--literal-pathspecs",
         "diff",
@@ -1147,7 +1771,7 @@ def staged_patch(change: SandboxChange, base_sha: str, name: str) -> str | None:
         "--no-ext-diff",
         "--no-textconv",
         "--text",
-        base_sha,
+        base_tree,
         "--",
         name,
     ).splitlines(keepends=True)

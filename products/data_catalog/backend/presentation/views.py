@@ -46,6 +46,7 @@ from ..facade import api
 from ..facade.enums import HOGQL_DEFINITION_KIND, INSIGHT_DEFINITION_KINDS, NODE_DEFINITION_KINDS
 from ..facade.models import Metric, RelationshipProposal, TableCertification
 from .serializers import (
+    CatalogAttentionSerializer,
     CertificationCreateSerializer,
     CertificationSerializer,
     MetricApproveRequestSerializer,
@@ -65,6 +66,8 @@ from .serializers import (
     PendingReviewCountsSerializer,
     RelationshipProposalSerializer,
     RelationshipRejectSerializer,
+    SuggestedMetricsPageSerializer,
+    SuggestedMetricsQuerySerializer,
     UsageSnapshotSerializer,
     UsageSnapshotSummarySerializer,
 )
@@ -118,11 +121,12 @@ class CatalogSearchFilter(SearchFilter):
 
 class MetricSearchFilter(CatalogSearchFilter):
     search_description = (
-        "Find metrics for a measure instead of reading the whole catalog. Send the user's words, the likely "
-        "metric name, and the spelled-out form of an acronym, separated by commas, such as "
-        "'mrr, monthly recurring revenue'. Results come best match first, 20 by default, and match_reason "
-        "says why each one matched. Words match by stem in the name, display name, description, and "
-        "definition. Synonyms do not match unless the metric's text contains them."
+        "Word search, plus semantic search when the organization approved AI data processing. "
+        f"Send up to {api.MAX_SEARCH_PHRASINGS} key terms for the metric, separated by commas: its likely name, a "
+        "synonym, and any acronym with its spelled-out form, such as "
+        "'mrr, monthly recurring revenue, subscription revenue'. "
+        f"Results come best match first, {api.SEARCH_DEFAULT_LIMIT} by default, and match_reason says why each one "
+        "matched."
     )
 
 
@@ -595,7 +599,6 @@ class RelationshipProposalViewSet(
             joining_table_key=data["joining_table_key"],
             field_name=data["field_name"],
             configuration=data.get("configuration"),
-            confidence=data.get("confidence"),
             reasoning=data.get("reasoning", ""),
             evidence=data.get("evidence"),
             request=request,
@@ -642,7 +645,7 @@ class UsageSnapshotViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
 
     scope_object = "data_catalog"
     # A plain ViewSet maps no actions to scopes by default, so API-key reads would 403 without these.
-    scope_object_read_actions = ["list", "latest"]
+    scope_object_read_actions = ["list", "latest", "suggested_metrics"]
     scope_object_write_actions = ["recompute"]
 
     def initial(self, request: Request, *args, **kwargs) -> None:
@@ -662,6 +665,27 @@ class UsageSnapshotViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if snapshot is None:
             raise NotFound(_NO_USAGE_SCAN)
         return Response(UsageSnapshotSerializer(snapshot).data)
+
+    @extend_schema(
+        parameters=[SuggestedMetricsQuerySerializer],
+        responses={200: SuggestedMetricsPageSerializer, 404: _USAGE_404},
+    )
+    @drf_action(detail=False, methods=["GET"], url_path="suggested_metrics")
+    @validated_request(
+        query_serializer=SuggestedMetricsQuerySerializer,
+        responses={200: SuggestedMetricsPageSerializer, 404: _USAGE_404},
+    )
+    def suggested_metrics(self, request: ValidatedRequest, **kwargs) -> Response:
+        """One page of the newest finished scan's Suggested list: proposals and measures that no metric covers,
+        ranked, without the rows that the reader may not see."""
+        query = request.validated_query_data
+        reader = api.usage_reader(self.team, cast(User, request.user), self.user_access_control)
+        page = api.suggested_metrics_page(
+            self.team_id, reader, limit=query["limit"], offset=query["offset"], search=query["search"]
+        )
+        if page is None:
+            raise NotFound(_NO_USAGE_SCAN)
+        return Response(SuggestedMetricsPageSerializer(page).data)
 
     @action(
         detail=False,
@@ -723,3 +747,13 @@ class CatalogViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     def metric_availability(self, request: Request, **kwargs) -> Response:
         """Whether the project has any live metric. Skips the list's per-table access checks, which build the whole HogQL schema."""
         return Response(MetricAvailabilitySerializer({"has_metrics": api.metrics_for_team(self.team).exists()}).data)
+
+
+class CatalogAttentionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
+    scope_object = "INTERNAL"
+
+    @action(detail=False, methods=["GET"], responses={200: CatalogAttentionSerializer})
+    def attention(self, request: Request, **kwargs) -> Response:
+        """The review and model counts of the catalog's navigation badge. Each part you can't read counts 0."""
+        attention = api.catalog_attention(self.team, cast(User, request.user), self.user_access_control)
+        return Response(CatalogAttentionSerializer(attention).data)

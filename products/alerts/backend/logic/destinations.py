@@ -169,6 +169,15 @@ def live_hog_function_ids(*, team_id: int, hog_function_ids: Collection[UUID]) -
     )
 
 
+def terraform_read_hog_function_ids(*, team_id: int, hog_function_ids: Collection[UUID]) -> frozenset[UUID]:
+    """The HogFunctions that a Terraform state has read at least once, so a state may still manage them."""
+    return frozenset(
+        HogFunction.objects.filter(
+            team_id=team_id, id__in=list(hog_function_ids), last_terraform_read_at__isnull=False
+        ).values_list("id", flat=True)
+    )
+
+
 def owned_alert_destination_ids(
     *, team_id: int, alert_id: str, allowed_event_ids: Collection[str], hog_function_ids: Collection[UUID]
 ) -> frozenset[UUID]:
@@ -341,7 +350,7 @@ def create_alert_destination_hog_functions(
             configs=configs,
         )
         created_ids = create_hog_functions(
-            [config.payload for config in configs],
+            [_with_secret_url(config.payload) for config in configs],
             team_id=team_id,
             created_by_id=created_by_id,
             allow_managed_alert_destination=True,
@@ -372,7 +381,7 @@ def rebuild_source_destination_hog_functions(
     for destination in source_destinations_without_hog_functions(team_id=team_id, public_id=alert_id):
         # A row delivery disabled stays off on the source too, rather than sending again after the handback.
         configs = [
-            AlertDestinationConfig(payload=_with_secret_url({**config.payload, "enabled": destination.enabled}))
+            AlertDestinationConfig(payload={**config.payload, "enabled": destination.enabled})
             for config in build_configs(destination.data)
         ]
         try:
@@ -493,6 +502,24 @@ def retire_alert_hog_functions(*, team_id: int, alert_id: str) -> None:
         hog_function.enabled = False
         hog_function.deleted = True
         hog_function.save()
+
+
+def retire_linked_hog_functions(*, team_id: int, alert_id: UUID, hog_function_ids: Collection[UUID]) -> None:
+    """Switches off and soft-deletes the named HogFunctions of one alert, whatever their events. One
+    that filters on another alert is left alone, so a row cannot retire a function it does not send for."""
+    retired = set(
+        HogFunction.objects.filter(
+            team_id=team_id,
+            id__in=list(hog_function_ids),
+            type=HogFunctionType.INTERNAL_DESTINATION,
+            deleted=False,
+            filters__properties__contains=[{"key": "alert_id", "value": str(alert_id)}],
+        )
+        .select_for_update()
+        .values_list("id", flat=True)
+    )
+    HogFunction.objects.filter(team_id=team_id, id__in=retired).update(deleted=True, enabled=False)
+    _reload_hog_functions_after_commit(team_id=team_id, hog_function_ids=retired)
 
 
 def soft_delete_all_alert_destinations(*, team_id: int, alert_id: str, allowed_event_ids: Collection[str]) -> int:

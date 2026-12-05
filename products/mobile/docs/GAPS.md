@@ -12,7 +12,7 @@ Known gaps and behavior that stays on the device.
   "Custom…" hide the report on this device only. Other devices and the web app still show it.
   "Until more signals arrive" is the only server-side snooze.
 - **Hidden navigation.** Teams, Notifications and Give feedback are not in v1.
-  The project switcher chevron does nothing yet. The nav pill's Products slot leaves the app for the
+  The nav pill's Products slot leaves the app for the
   web product library, and is dimmed in demo mode because there is no project to open.
 - **Agent progress UI.** The prototype's "Step N of M" segments are not shown; the run API has a
   free-text stage only.
@@ -52,8 +52,8 @@ Known gaps and behavior that stays on the device.
 - **No harness switch on a live run.** A chat started on Claude Code stays on it, and one on Codex stays on Codex. Start a new chat to switch.
 - **`set_config_option` result shape is unverified.** The app treats a 2xx without a JSON-RPC `error` as applied.
   The agent server source is not in this repo; its built dist answers `{ configOptions }`.
-- **In-progress reopen relies on the server backlog.** A live run is followed without a cursor and without reading `logs/`,
-  which shows the whole thread only on thin-tail runs. The web reads `logs/` and reconciles on every connect.
+- **In-progress reopen relies on the server backlog.** A live run is followed without a cursor and without reading `log_entries/`,
+  which shows the whole thread only on thin-tail runs. The web reads `log_entries/` and reconciles on every connect.
 - **Unsupported chart and notebook content opens on the web.** Classic approvals and clarification forms work in the app.
   Supported charts and notebook Markdown render inline; other notebook blocks and chart types keep a web fallback.
 - **Files from history show by name only.** A picked image draws from the file on the device.
@@ -252,3 +252,36 @@ by the mobile footer change:
 - **A filtered overview is cached on the device,** like the unfiltered one, so its cache key holds the filter values.
 - **A pinned tab keeps its trend canvas while another tab is focused.** The Views tab gives its canvases back through
   `ChartCanvasBudget`; the Web analytics and Live charts take no canvas slot, so each keeps one Skia canvas mounted.
+
+## Experiments
+
+### Experiments list
+
+- **The app cannot tell who started a run.** The server does not serialize `trigger`.
+  The app tells only the daily run (`result_source: timeseries_fallback`) from a recalculation.
+  Backend ask: `trigger` on the latest and run serializers.
+- **A row costs two reads.** Backend ask: a compact `latest_headline` (leader, change, significance, exposures, `query_to`) on `ExperimentBasicSerializer`.
+- **Running costs three requests a page.** Backend ask: a comma-separated `status=`.
+- **"Days to target" in a row is an estimate** from the saved running-time calculation.
+- **A row leaves out an absolute change**, because the row does not know the metric kind.
+- **Experiments cannot be the start page.** As with Errors and Sessions, a person can pin it but not choose it in Settings.
+- **Not on the phone:** create, tags, the created-by filter, sort and the archived list.
+
+### Experiment screen
+
+- **No "Notify me when significant".** `$experiment_metric_significant` goes only to Slack and webhooks.
+  Backend ask: a mobile push with `{ type: 'experiment', experiment_id, project_id }`.
+- **The conclusion note has no author or date.** Backend ask: both on the experiment serializer.
+- **How a variant shipped comes from the flag**, because the experiment does not store "experiment population" or "all users".
+- **Recalculation progress counts metrics, not rows.** The run has `rows_read` and `estimated_rows_total`, but a metric count never moves backwards.
+- **Not on the phone:** timeseries charts, breakdowns, recordings and variant screenshots.
+  Also missing: the health drill-down and `checks`, holdouts, shared metric editing, the running time calculator, and hypothesis or metric editing.
+
+### Experiment actions
+
+- **A pending approval lasts only for the session.** After a restart, or on another device, the detail does not show "Waiting for approval".
+  Backend ask: `pending_change_request` (id, action, created at) on the experiment serializer, or change requests readable with `experiment:read`.
+- **No project default for the cleanup repository.** `set_repository_as_team_default` needs `project:write` and project admin.
+- **Archive never disables the flag**, because that needs `feature_flag:write`. Unarchive, Reset and Freeze exposure are not on the phone.
+- **No cleanup PR progress.** The phone shows a toast, and the PR link arrives the usual way. `flag_cleanup_task/` could show progress later.
+- **A group-aggregated flag says "groups"**, because the app does not read group type names.

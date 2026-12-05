@@ -71,6 +71,14 @@ class ToolPreset(LabeledStrEnum):
     SUPPORT_NOTES = "support_notes", "Support notes"
 
 
+class SlackScoutGoal(LabeledStrEnum):
+    # What a Slack channel scout reports. Each goal has its own preset text in `slack_channel_scouts.py`.
+    PROBLEMS = "problems", "Problems and requests"
+    HIGHLIGHTS = "highlights", "Highlights and announcements"
+    UNANSWERED_QUESTIONS = "unanswered_questions", "Unanswered questions"
+    CUSTOM = "custom", "Custom"
+
+
 class SuggestedSourceProduct(LabeledStrEnum):
     # Products a report can suggest the team turn on because the report would have had better
     # evidence with them. Each value must equal a `ProductKey` whose data freshness spec says
@@ -85,10 +93,12 @@ class ReportLinkWritePath(StrEnum):
     # Which surface wrote a `report_link`. `EMIT` writes it with the report, before auto-start reads
     # the link gates. `EDIT` writes it on a report that exists, possibly after auto-start ran.
     # `MERGE` writes the `duplicate_of` link when the merge endpoint folds a report into another.
+    # `PLAN_EDIT` writes the `part_of` and `depends_on` links of a person's or agent's plan edit.
     EMIT = "emit"
     EDIT = "edit"
     PIPELINE = "pipeline"
     MERGE = "merge"
+    PLAN_EDIT = "plan_edit"
 
 
 class SignalSourceProduct(StrEnum):
@@ -112,6 +122,9 @@ class SignalSourceProduct(StrEnum):
     HEALTH_CHECKS = "health_checks"
     REPLAY_VISION = "replay_vision"
     ANALYTICS = "analytics"
+    # Slack channels synced to the data warehouse. Only scouts use it so far: a Slack channel scout records the Slack
+    # warehouse source it reads as its owner (`slack_channel_scouts.py`).
+    SLACK = "slack"
     # Tier-1 data-warehouse inbox sources (support / issue trackers / error tracking)
     FRESHDESK = "freshdesk"
     FRESHSERVICE = "freshservice"
@@ -338,6 +351,7 @@ SIGNAL_SOURCE_PRODUCT_LABELS: dict[SignalSourceProduct, str] = {
     SignalSourceProduct.ENDPOINTS: "Endpoints",
     SignalSourceProduct.REPLAY_VISION: "Replay Vision",
     SignalSourceProduct.ANALYTICS: "Product analytics",
+    SignalSourceProduct.SLACK: "Slack",
     SignalSourceProduct.FRESHDESK: "Freshdesk",
     SignalSourceProduct.FRESHSERVICE: "Freshservice",
     SignalSourceProduct.FRONT: "Front",

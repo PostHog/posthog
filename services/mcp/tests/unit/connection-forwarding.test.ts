@@ -5,6 +5,7 @@ import { ApiClient } from '@/api/client'
 import { ForwardingApiClient } from '@/lib/connection-forwarding'
 import { ExecCommandError, PostHogApiError, PostHogTransportError } from '@/lib/errors'
 import { StateManager } from '@/lib/StateManager'
+import { GENERATED_TOOL_MAP } from '@/tools/generated'
 import executeSqlTool from '@/tools/posthogAiTools/executeSql'
 import { createConnectionCallTool } from '@/tools/posthogConnections/call'
 import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
@@ -16,6 +17,7 @@ const TARGET = {
     organization_name: 'EU Org',
     region: 'EU',
     base_url: 'https://eu.posthog.com',
+    granted_scopes: [] as string[],
 }
 
 const FORWARD_PATH = '/api/projects/7/posthog_connections/99/forward/'
@@ -44,10 +46,13 @@ function createContext(request: ReturnType<typeof vi.fn>): Context {
 }
 
 /** Routes every connection endpoint; `forward` echoes back what the target "returned". */
-function createRequestMock(forwardResponse: { status: number; data: unknown }): ReturnType<typeof vi.fn> {
+function createRequestMock(
+    forwardResponse: { status: number; data: unknown },
+    target: Record<string, unknown> = TARGET
+): ReturnType<typeof vi.fn> {
     return vi.fn(async (opts: { method: string; path: string; body?: Record<string, unknown> }) => {
         if (opts.path === TARGET_PATH) {
-            return TARGET
+            return target
         }
         if (opts.path === FORWARD_PATH) {
             return forwardResponse
@@ -290,6 +295,36 @@ describe('posthog connection forwarding', () => {
             expect(request).not.toHaveBeenCalledWith(expect.objectContaining({ path: FORWARD_PATH }))
         })
 
+        it('reads a page of run log entries through the connection as JSON', async () => {
+            const page = { entries: [{ type: 'notification' }], offset: 200, count: 201 }
+            const forwarded: unknown[] = []
+            const request = vi.fn(async (opts: { path: string; body?: Record<string, unknown> }) => {
+                if (opts.path === TARGET_PATH) {
+                    return TARGET
+                }
+                forwarded.push(opts.body)
+                return { status: 200, data: page }
+            })
+            const tool = createConnectionCallTool((name) => GENERATED_TOOL_MAP[name]?.())
+
+            const result: any = await tool.handler(createContext(request), {
+                connection_id: '99',
+                tool: 'tasks-runs-session-logs-retrieve',
+                arguments: { task_id: 'task-id', id: 'run-id', offset: 200 },
+            })
+
+            expect({ forwarded, result: result.result }).toEqual({
+                forwarded: [
+                    {
+                        method: 'GET',
+                        path: 'api/projects/4242/tasks/task-id/runs/run-id/log_entries/',
+                        query: { output: 'json', start: '200', limit: '100', scope: 'chain' },
+                    },
+                ],
+                result: page,
+            })
+        })
+
         it('runs a tool that builds its own request through the connection, not against the target', async () => {
             // `execute-sql` reaches the API through `invokeMcpTool` rather than a generated handler.
             // Whatever route it takes has to be the client's, or it sends the caller's own bearer
@@ -344,6 +379,54 @@ describe('posthog connection forwarding', () => {
             const result: any = await tool.handler(createContext(request), {
                 connection_id: '99',
                 tool: AI_CONSENT_TOOL,
+                arguments: { query: 'x' },
+            })
+
+            expect(result.result).toEqual({ ok: true })
+        })
+
+        it('refuses a tool that needs scopes the connection was not granted, without forwarding it', async () => {
+            // The target answers such a call with a 403 that the server captures as an exception, one
+            // error tracking issue per tool and scope. A refusal here names the scopes to reconnect with.
+            const request = createRequestMock(
+                { status: 200, data: {} },
+                { ...TARGET, granted_scopes: ['inbox:read', 'task:read', 'action:read'] }
+            )
+            const tool = createConnectionCallTool(() => fakeTool('read-data-schema'))
+
+            const error: any = await tool
+                .handler(createContext(request), {
+                    connection_id: '99',
+                    tool: 'read-data-schema',
+                    arguments: { query: 'x' },
+                })
+                .catch((e) => e)
+
+            expect(error).toBeInstanceOf(ExecCommandError)
+            expect(error.reason).toBe('missing_scope')
+            expect(error.message).toContain('event_definition:read, property_definition:read')
+            expect(error.message).not.toContain('action:read')
+            expect(request).not.toHaveBeenCalledWith(expect.objectContaining({ path: FORWARD_PATH }))
+        })
+
+        it.each([
+            [
+                'grants every scope the tool needs',
+                ['action:read', 'event_definition:write', 'property_definition:read'],
+            ],
+            ['has scopes that are not known', []],
+            ['predates reporting its scopes', undefined],
+        ])('forwards a tool when the connection %s', async (_case, grantedScopes) => {
+            // Guards the other direction: an unknown grant must keep the old path, where the target decides.
+            const request = createRequestMock(
+                { status: 200, data: { ok: true } },
+                { ...TARGET, granted_scopes: grantedScopes }
+            )
+            const tool = createConnectionCallTool(() => fakeTool('read-data-schema'))
+
+            const result: any = await tool.handler(createContext(request), {
+                connection_id: '99',
+                tool: 'read-data-schema',
                 arguments: { query: 'x' },
             })
 

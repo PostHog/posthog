@@ -26,7 +26,6 @@ from posthog.api.property_value_metrics import PROPERTY_VALUES_DURATION
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.cloud_utils import get_cached_instance_license
-from posthog.helpers.dashboard_templates import create_data_ops_dashboard
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.user import User
@@ -39,10 +38,17 @@ from products.cdp.backend.facade.models import HogFunction, HogFunctionState, Ho
 from products.data_modeling.backend.facade.models import DataModelingJob, DataModelingJobEngine, DataWarehouseSavedQuery
 from products.data_quality.backend.presentation.serializers import DataQualityGateConfigSerializer
 from products.data_quality.backend.presentation.views import data_quality_gate_response
-from products.data_warehouse.backend.facade.api import get_managed_warehouse_data_status, get_source_schema_statuses
+from products.data_warehouse.backend.facade.api import (
+    create_data_ops_dashboard,
+    get_managed_warehouse_data_status,
+    get_managed_warehouse_landing_history,
+    get_source_schema_statuses,
+)
 from products.data_warehouse.backend.facade.models import TeamDataWarehouseConfig
 from products.data_warehouse.backend.presentation.managed_warehouse_data_status import (
     ManagedWarehouseDataStatusResponseSerializer,
+    ManagedWarehouseLandingHistoryQuerySerializer,
+    ManagedWarehouseLandingHistoryResponseSerializer,
     ManagedWarehouseSourceSchemasQuerySerializer,
     ManagedWarehouseSourceSchemasResponseSerializer,
 )
@@ -73,6 +79,7 @@ from products.data_warehouse.backend.presentation.pipeline_stats import (
     RunningActivityQuerySerializer,
 )
 from products.managed_warehouse.backend.presentation import views as managed_warehouse
+from products.warehouse_sources.backend.facade.billing import get_rows_synced_for_team
 from products.warehouse_sources.backend.facade.hogql import get_view_or_table_by_name
 from products.warehouse_sources.backend.facade.models import ExternalDataJob, ExternalDataSchema, ExternalDataSource
 from products.warehouse_sources.backend.facade.types import (
@@ -490,14 +497,16 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     @action(methods=["GET"], detail=False)
     def total_rows_stats(self, request: Request, **kwargs) -> Response:
         """
-        Returns aggregated statistics for the data warehouse total rows processed within the current billing period.
+        Returns this team's data warehouse rows processed within the organization's current billing period.
         Used by the frontend data warehouse scene to display usage information.
         """
         # breakdown_of_rows_by_source depends on the caller's readable sources, so it can never be
         # part of the cached payload: a value cached for a broadly-permissioned caller would leak
         # source ids and row counts to a teammate whose access is narrower. Everything else in the
         # payload is team-wide and permission-independent, so only that part is cached.
-        cache_key = _pipeline_stats_cache_key("total_rows_stats", self.team_id)
+        # The version part retires payloads cached before the total became project-scoped, which
+        # still carry the organization's usage.
+        cache_key = _pipeline_stats_cache_key("total_rows_stats", self.team_id, "v2")
         cached = cache.get(cache_key)
         if cached is not None:
             payload = dict(cached)
@@ -509,9 +518,7 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         billing_interval = ""
         billing_period_start = None
         billing_period_end = None
-        billing_tracked_rows = 0
         materialized_rows = 0
-        pending_billing_rows = 0
         rows_synced = 0
         billing_available = False
         breakdown_of_rows_by_source: dict[str, int] = {}
@@ -525,22 +532,11 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 billing_period_start = parser.parse(billing_period["current_period_start"])
                 billing_period_end = parser.parse(billing_period["current_period_end"])
                 billing_interval = billing_period.get("interval", "month")
-
-                usage_summary = org_billing.get("usage_summary", {})
-                billing_tracked_rows = usage_summary.get("rows_synced", {}).get("usage", 0)
                 billing_available = True
 
-                all_external_jobs = ExternalDataJob.objects.filter(
-                    team_id=self.team_id,
-                    created_at__gte=billing_period_start,
-                    created_at__lt=billing_period_end,
-                    billable=True,
-                )
-                total_db_rows = all_external_jobs.aggregate(total=Sum("rows_synced"))["total"] or 0
-
-                pending_billing_rows = max(0, total_db_rows - billing_tracked_rows)
-
-                rows_synced = billing_tracked_rows + pending_billing_rows
+                # Billing's usage summary counts the whole organization. Any project member can
+                # read this endpoint, and org-wide usage belongs on the billing page.
+                rows_synced = get_rows_synced_for_team(self.team_id, billing_period_start, billing_period_end)
 
                 data_modeling_jobs = DataModelingJob.objects.filter(
                     team_id=self.team_id,
@@ -571,8 +567,6 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             "breakdown_of_rows_by_source": breakdown_of_rows_by_source,
             "materialized_rows_in_billing_period": materialized_rows,
             "total_rows": rows_synced,
-            "tracked_billing_rows": billing_tracked_rows,
-            "pending_billing_rows": pending_billing_rows,
         }
 
         # Only a complete answer is worth reusing: caching a response assembled while billing was
@@ -1256,8 +1250,8 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             with transaction.atomic():
                 config = TeamDataWarehouseConfig.objects.select_for_update().get(team=self.team)
                 if not config.overview_dashboards.exists():
-                    dashboard = create_data_ops_dashboard(self.team, request.user)
-                    config.overview_dashboards.add(dashboard)
+                    dashboard_id = create_data_ops_dashboard(self.team, cast(User, request.user))
+                    config.overview_dashboards.add(dashboard_id)
 
         # TODO: In the future this endpoint will return multiple dashboards (one per use-case).
         # For now we only expose the first one (by creation order) to keep the UI simple.
@@ -1530,6 +1524,11 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                     if resp.data.get("state") == "ready"
                     else None
                 )
+                trino_connection = (resp.data["trino"] or {}).get("connection")
+                # The shared hoglake catalog serves every project as team_<id>, whatever
+                # schema name onboarding recorded for it.
+                if trino_connection and trino_connection.get("catalog") == "hoglake" and resp.data.get("schema_name"):
+                    resp.data["schema_name"] = f"team_{self.team_id}"
             else:
                 resp.data["trino"] = None
         return resp
@@ -1729,7 +1728,9 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         """Get events, persons, and imported source readiness for the managed warehouse."""
         if (disabled := self._managed_warehouse_disabled_response()) is not None:
             return disabled
-        return Response(get_managed_warehouse_data_status(self.team_id, user_access_control=self.user_access_control))
+        return Response(
+            get_managed_warehouse_data_status(self.team_id, readable_schema_ids=self._readable_team_schema_ids())
+        )
 
     @validated_request(
         query_serializer=ManagedWarehouseSourceSchemasQuerySerializer,
@@ -1749,13 +1750,35 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if (disabled := self._managed_warehouse_disabled_response()) is not None:
             return disabled
         source_id = str(request.validated_query_data["source_id"])
-        return Response(
-            {
-                "schemas": get_source_schema_statuses(
-                    self.team_id, source_id, user_access_control=self.user_access_control
-                )
-            }
+        schemas = get_source_schema_statuses(
+            self.team_id, source_id, readable_schema_ids=self._readable_team_schema_ids()
         )
+        return Response(ManagedWarehouseSourceSchemasResponseSerializer({"schemas": schemas}).data)
+
+    @validated_request(
+        query_serializer=ManagedWarehouseLandingHistoryQuerySerializer,
+        responses={200: OpenApiResponse(response=ManagedWarehouseLandingHistoryResponseSerializer)},
+        summary="Get daily landing history for the managed warehouse",
+        description="Per-day counts of completed and failed source workflow attempts and backfill partitions "
+        "over the last 7 or 30 days, oldest first.",
+    )
+    # nosemgrep: api-path-underscore -- new path matches the sibling managed-warehouse-* routes
+    @action(
+        methods=["GET"],
+        detail=False,
+        url_path="managed-warehouse-landing-history",
+        required_scopes=["warehouse_view:read", "external_data_source:read"],
+    )
+    def managed_warehouse_landing_history(self, request: Request, **kwargs) -> Response:
+        if (disabled := self._managed_warehouse_disabled_response()) is not None:
+            return disabled
+        history = get_managed_warehouse_landing_history(
+            self.team_id,
+            days=int(request.validated_query_data["days"]),
+            timezone_name=self.team.timezone,
+            readable_schema_ids=self._readable_team_schema_ids(),
+        )
+        return Response(ManagedWarehouseLandingHistoryResponseSerializer(history).data)
 
     @extend_schema(
         responses={

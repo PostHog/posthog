@@ -19,6 +19,7 @@ from products.warehouse_sources.sources.sdk.testing import (
 from products.warehouse_sources.sources.sentry._config import SentrySourceConfig
 from products.warehouse_sources.sources.sentry.sentry import (
     _MAX_RETRY_AFTER_SECONDS,
+    SENTRY_APP_INSTALLATIONS_NOT_FOUND_MESSAGE,
     SentryPaginator,
     SentryRateLimitedError,
     SentryResumeConfig,
@@ -719,6 +720,36 @@ class TestSentrySourceValidation:
         assert rows == [{"value": "Chrome", "issue_id": "100", "tag_key": "browser"}]
 
     @patch("products.warehouse_sources.sources.sentry.sentry._request_with_retry")
+    def test_issue_tag_values_skips_tag_on_bad_request(self, mock_request) -> None:
+        def side_effect(url, headers=None, params=None, timeout=None):
+            if url.endswith("/organizations/acme/issues/"):
+                return _response([{"id": "100"}])
+            if url.endswith("/organizations/acme/issues/100/tags/"):
+                return _response([{"key": "release channel.name"}, {"key": "browser"}])
+            if "tags/release%20channel.name/values/" in url:
+                # Sentry 400s this tag's values endpoint even though the tags listing returned it.
+                return _response(None, status_code=400)
+            if url.endswith("/organizations/acme/issues/100/tags/browser/values/"):
+                return _response([{"value": "Chrome"}])
+            return _response([])
+
+        mock_request.side_effect = side_effect
+
+        resp = sentry_source(
+            auth_token="token",
+            organization_slug="acme",
+            api_base_url="https://sentry.io",
+            endpoint="issue_tag_values",
+            team_id=123,
+            job_id="job-id",
+        )
+
+        # The 400 on the oddly-formatted tag is skipped; the healthy "browser" tag
+        # still yields its values instead of the whole sync failing.
+        rows = list(cast(Any, resp.items()))
+        assert rows == [{"value": "Chrome", "issue_id": "100", "tag_key": "browser"}]
+
+    @patch("products.warehouse_sources.sources.sentry.sentry._request_with_retry")
     def test_issue_tag_values_propagates_non_forbidden_client_error(self, mock_request) -> None:
         def side_effect(url, headers=None, params=None, timeout=None):
             if url.endswith("/organizations/acme/issues/"):
@@ -1340,6 +1371,31 @@ class TestSentryNewFlatEndpoints:
         parsed = datetime.strptime(incremental["initial_value"], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=UTC)
         assert abs((parsed - floor).total_seconds()) < 60
         assert resource["write_disposition"]["disposition"] == "merge"
+
+    @parameterized.expand(
+        [
+            # Sentry 404s this endpoint for an internal integration token, so the message names the token.
+            ("installations_404_names_token_type", "sentry_app_installations", 404, "personal token"),
+            ("installations_403_keeps_scope_message", "sentry_app_installations", 403, "missing required scopes"),
+            ("other_table_404_keeps_generic_message", "integrations", 404, "Check that your plan includes it"),
+        ]
+    )
+    def test_flat_endpoint_error_shows_matching_message(self, _name, endpoint, status, expected_text) -> None:
+        result = _driver().run(endpoint, always(_json({"detail": "Could not find requested organization"}, status)))
+
+        assert result.raised is not None
+        error = str(result.raised)
+        non_retryable = SentrySource().get_non_retryable_errors()
+        assert error_message_matches(error, non_retryable)
+        # Same pick as the import job: the first matching key with a message, else the error text.
+        shown = next(
+            (message for key, message in non_retryable.items() if message and error_message_matches(error, [key])),
+            error,
+        )
+        assert expected_text in shown
+        if endpoint == "sentry_app_installations" and status == 404:
+            assert shown == SENTRY_APP_INSTALLATIONS_NOT_FOUND_MESSAGE
+            assert "acme" not in shown
 
 
 class TestSentryNewFanoutEndpoints:

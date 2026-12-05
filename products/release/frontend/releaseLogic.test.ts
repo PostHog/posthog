@@ -78,6 +78,9 @@ describe('releaseLogic', () => {
     it('counts a release page open once per page, not per hash change', async () => {
         const capture = jest.mocked(posthog.capture)
         capture.mockClear()
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.RELEASE_OBJECTS], {
+            [FEATURE_FLAGS.RELEASE_OBJECTS]: true,
+        })
         router.actions.push(urls.release('r1'))
         const logic = releaseLogic()
         logic.mount()
@@ -91,6 +94,48 @@ describe('releaseLogic', () => {
             ['release page opened', { release_id: 'r2' }],
         ])
     })
+
+    it.each([
+        ['flags never arrive', [], urls.releaseCalendar(), []],
+        [
+            'flags arrive while the page is still open',
+            [FEATURE_FLAGS.RELEASE_OBJECTS],
+            urls.releaseCalendar(),
+            ['release calendar opened'],
+        ],
+        ['flags arrive after the person left the page', [FEATURE_FLAGS.RELEASE_OBJECTS], urls.projectHomepage(), []],
+        [
+            'the area flag arrives for the view all page',
+            [FEATURE_FLAGS.RELEASES_AREA],
+            null,
+            ['release view all opened'],
+        ],
+        ['only the objects flag arrives for the view all page', [FEATURE_FLAGS.RELEASE_OBJECTS], null, []],
+    ])(
+        'counts a page open only when the gate lets the person in: %s',
+        async (_name, arrivingFlags, pathWhenFlagsArrive, expected) => {
+            const capture = jest.mocked(posthog.capture)
+            capture.mockClear()
+            featureFlagLogic.actions.setFeatureFlags([], {})
+            const opened = pathWhenFlagsArrive === null ? urls.releases() : urls.releaseCalendar()
+            router.actions.push(opened)
+            const logic = releaseLogic()
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
+
+            if (pathWhenFlagsArrive && pathWhenFlagsArrive !== opened) {
+                router.actions.push(pathWhenFlagsArrive)
+            }
+            featureFlagLogic.actions.setFeatureFlags(
+                arrivingFlags,
+                Object.fromEntries(arrivingFlags.map((flag) => [flag, true]))
+            )
+            await expectLogic(logic).toFinishAllListeners()
+
+            const opens = capture.mock.calls.map((call) => String(call[0])).filter((event) => event.endsWith(' opened'))
+            expect(opens).toEqual(expected)
+        }
+    )
 
     it.each([
         [
@@ -195,5 +240,43 @@ describe('releaseLogic', () => {
             expect(mockedPartialUpdate).not.toHaveBeenCalled()
         }
         expect(capture.mock.calls.filter(([event]) => event === 'release broadcasts auto linked')).toEqual(events)
+    })
+
+    it.each([
+        [
+            'counts an accepted suggestion with the group and surface it came from',
+            { group: 'maybe', surface: 'combobox' } as const,
+            { release_id: 'r1', kind: 'flag', group: 'maybe', surface: 'combobox' },
+        ],
+        ['counts a plain link when the same item comes from search', undefined, { release_id: 'r1', kind: 'flag' }],
+    ])('%s', async (_name, accepted, expected) => {
+        const capture = jest.mocked(posthog.capture)
+        capture.mockClear()
+        const release = {
+            id: 'r1',
+            name: 'Quiet theme',
+            feature_flag_ids: [],
+            broadcast_ids: [],
+            broadcasts: [],
+            has_hidden_flags: false,
+            created_at: '2026-11-01T00:00:00Z',
+        }
+        mockedReleasesList.mockResolvedValue({ results: [release], count: 1, next: null } as never)
+        mockedPartialUpdate.mockReset()
+        mockedPartialUpdate.mockImplementation(async (_project, _id, changes) => ({ ...release, ...changes }) as never)
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.RELEASE_OBJECTS], {
+            [FEATURE_FLAGS.RELEASE_OBJECTS]: true,
+        })
+        const logic = releaseLogic()
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+
+        logic.actions.addLink('r1', { key: 'flag:7', kind: 'flag', id: '7', label: 'quiet-theme' }, accepted)
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(mockedPartialUpdate).toHaveBeenCalledWith(expect.any(String), 'r1', { feature_flag_ids: [7] })
+        expect(capture.mock.calls.filter(([event]) => event === 'release item linked')).toEqual([
+            ['release item linked', expected],
+        ])
     })
 })

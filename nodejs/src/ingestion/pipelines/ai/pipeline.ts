@@ -70,6 +70,7 @@ import { createRecordAiOverageUsageStep } from './steps/record-ai-overage-usage-
 import { createSplitAiEventsStep } from './steps/split-ai-events-step'
 import { createStampAiEventBytesStep } from './steps/stamp-ai-event-bytes-step'
 import { createValidateAiEventTokensStep } from './steps/validate-ai-event-tokens'
+import { createWarnAiContentRemovedStep } from './steps/warn-ai-content-removed-step'
 
 export interface AiIngestionPipelineConfig {
     outputs: IngestionOutputs<
@@ -96,6 +97,7 @@ export interface AiIngestionPipelineConfig {
     topHog: TopHogRegistry
     aiBlobStore: BlobStore | null
     aiBlobOffloadConfig: OffloadAiBlobsConfig
+    aiEventsRetentionDaysByTeam: ReadonlyMap<number, number>
     createEventUsageBatch: () => UsageRecordBatch
 }
 
@@ -146,6 +148,7 @@ export function createAiIngestionPipeline<
         topHog,
         aiBlobStore,
         aiBlobOffloadConfig,
+        aiEventsRetentionDaysByTeam,
         createEventUsageBatch,
     } = config
 
@@ -189,6 +192,7 @@ export function createAiIngestionPipeline<
             .pipe(createApplyPersonProcessingRestrictionsStep(eventIngestionRestrictionManager))
             .pipe(createDropOldEventsStep())
             .pipe(createApplyEventFiltersStep(eventFilterManager))
+            .pipe(createWarnAiContentRemovedStep())
             // Cookieless processing rewrites distinct_id; person fetch keys on the
             // final distinct_id, so it must run after this batch step.
             .gather()
@@ -270,7 +274,7 @@ export function createAiIngestionPipeline<
             .pipe(createRecordAiOverageUsageStep())
             .pipe(createCreateEventStep(EVENTS_OUTPUT))
             // Double-write to events + ai_events outputs.
-            .pipe(createSplitAiEventsStep())
+            .pipe(createSplitAiEventsStep({ retentionDaysByTeam: aiEventsRetentionDaysByTeam }))
             .pipe(createEmitEventStep({ outputs }), {
                 retry: { tries: 5, sleepMs: 100, name: 'emit_event' },
                 topHog: [

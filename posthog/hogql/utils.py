@@ -1,9 +1,16 @@
 from collections.abc import Sequence
-from dataclasses import fields
-from typing import Any, Union, get_args, get_origin
+from dataclasses import MISSING, fields
+from datetime import datetime
+from enum import StrEnum
+from functools import cache
+from types import NoneType, UnionType
+from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
+
+import pytz
 
 from posthog.hogql import ast
 from posthog.hogql.ast import AST, AST_CLASSES, Constant, Expr, HogQLXAttribute, HogQLXTag
+from posthog.hogql.base import Type
 
 _LIKE_ANY = object()  # '%' token: matches any run of characters, including empty
 _LIKE_ONE = object()  # '_' token: matches exactly one character
@@ -84,16 +91,6 @@ def unwrap_optional(t):
     return t
 
 
-def unwrap_list(t):
-    if get_origin(t) is list and len(get_args(t)) == 1:
-        return get_args(t)[0]
-    return t
-
-
-def is_ast_subclass(t):
-    return isinstance(t, type) and issubclass(t, AST)
-
-
 def is_simple_value(value: Any) -> bool:
     if isinstance(value, int) or isinstance(value, float) or isinstance(value, str) or isinstance(value, bool):
         return True
@@ -128,6 +125,89 @@ def deserialize_hx_tag(hog_tag: dict) -> HogQLXTag:
     return HogQLXTag(kind=tag_kind, attributes=attributes)
 
 
+_NO_MATCH = object()
+
+
+@cache
+def _field_types(kind: str) -> dict[str, Any]:
+    cls = AST_CLASSES[kind]
+    hints = get_type_hints(cls)
+    return {field.name: hints[field.name] for field in fields(cls) if field.init}
+
+
+@cache
+def _required_fields(kind: str) -> tuple[str, ...]:
+    return tuple(
+        field.name
+        for field in fields(AST_CLASSES[kind])
+        if field.init and field.default is MISSING and field.default_factory is MISSING
+    )
+
+
+def _match_field_type(value: Any, expected: Any, where: str) -> Any:
+    """Return `value` as the type `expected`, or `_NO_MATCH`. Raises only when a value nested inside it is invalid."""
+    if expected is Any:
+        if isinstance(value, list):
+            return [_as_field_value(item, Any, where) for item in value]
+        return value if value is None or isinstance(value, AST) or is_simple_value(value) else _NO_MATCH
+    if expected is NoneType:
+        return None if value is None else _NO_MATCH
+
+    origin = get_origin(expected)
+    if origin is list:
+        if not isinstance(value, list):
+            return _NO_MATCH
+        (item_type,) = get_args(expected)
+        return [_as_field_value(item, item_type, where) for item in value]
+    if origin is tuple:
+        item_types = get_args(expected)
+        if not isinstance(value, list | tuple) or len(value) != len(item_types):
+            return _NO_MATCH
+        return tuple(_as_field_value(item, item_type, where) for item, item_type in zip(value, item_types))
+    if origin is dict:
+        if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
+            return _NO_MATCH
+        _, item_type = get_args(expected)
+        return {key: _as_field_value(item, item_type, where) for key, item in value.items()}
+    if origin is Literal:
+        return value if isinstance(value, str) and value in get_args(expected) else _NO_MATCH
+
+    if not isinstance(expected, type):
+        return _NO_MATCH
+    if issubclass(expected, AST):
+        if isinstance(value, expected):
+            return value
+        # A plain value where an expression is declared becomes a constant. A Hog value that is inserted into
+        # `sql(...)` with `{...}` arrives this way.
+        if expected in (Expr, Constant) and not isinstance(value, AST) and is_simple_value(value):
+            return Constant(value=value)
+        return _NO_MATCH
+    if issubclass(expected, StrEnum):
+        return expected(value) if isinstance(value, str) and value in set(expected) else _NO_MATCH
+    if expected is bool:
+        return value if isinstance(value, bool) else _NO_MATCH
+    if expected is int:
+        return value if isinstance(value, int) and not isinstance(value, bool) else _NO_MATCH
+    if expected is str:
+        return value if isinstance(value, str) else _NO_MATCH
+    return _NO_MATCH
+
+
+def _as_field_value(value: Any, expected: Any, where: str) -> Any:
+    # The parser only builds nodes whose fields hold the declared types, and the passes that run after it, such as
+    # the resolver and the SQL printer, rely on that without checking. This dict was built by a user's Hog code,
+    # so a value that does not fit the declared type of its field is refused here.
+    if isinstance(value, dict) and ("__hx_ast" in value or "__hx_tag" in value):
+        value = deserialize_hx_ast(value)
+
+    options = get_args(expected) if get_origin(expected) in (Union, UnionType) else (expected,)
+    for option in options:
+        matched = _match_field_type(value, option, where)
+        if matched is not _NO_MATCH:
+            return matched
+    raise ValueError(f"Invalid value of type '{type(value).__name__}' for '{where}'")
+
+
 def deserialize_hx_ast(hog_ast: dict) -> AST:
     """
     Deserialize a HX AST and tag dicts into real Python AST classes.
@@ -140,41 +220,28 @@ def deserialize_hx_ast(hog_ast: dict) -> AST:
         return deserialize_hx_tag(hog_ast)
 
     kind = hog_ast.get("__hx_ast")
-    if kind is None or kind not in AST_CLASSES:
+    cls = AST_CLASSES.get(kind) if isinstance(kind, str) else None
+    # A `Type` node records what the resolver worked out for an expression, such as the table or column it refers
+    # to. Later passes take it as that result, so a dict from Hog code must not be able to build one.
+    if cls is None or issubclass(cls, Type):
         raise ValueError(f"Invalid or missing '__hx_ast' kind: {kind}")
 
-    cls = AST_CLASSES[kind]
-    cls_fields = {f.name: f.type for f in fields(cls)}
+    field_types = _field_types(kind)
     init_args: dict[str, Any] = {}
-
-    def _deserialize(value: Any, field_type: Any) -> Any:
-        if isinstance(value, dict) and "__hx_tag" in value:
-            return deserialize_hx_tag(value)
-
-        if isinstance(value, dict) and "__hx_ast" in value:
-            return deserialize_hx_ast(value)
-
-        if isinstance(value, list):
-            elem_type = unwrap_list(field_type)
-            return [_deserialize(v, elem_type) for v in value]
-
-        if is_ast_subclass(field_type):
-            if (field_type in (Expr, Constant)) and is_simple_value(value):
-                return Constant(value=value)
-            raise ValueError(f"Invalid type for field expecting '{field_type.__name__}', got '{type(value).__name__}'")
-
-        if is_simple_value(value):
-            return value
-
-        raise ValueError(f"Unexpected value of type '{type(value).__name__}' for field expecting '{field_type}'")
 
     for key, value in hog_ast.items():
         if key == "__hx_ast":
             continue
-        if key not in cls_fields:
+        if key not in field_types:
             raise ValueError(f"Unexpected field '{key}' for AST node '{kind}'")
 
-        init_args[key] = _deserialize(value, cls_fields[key])
+        init_args[key] = _as_field_value(value, field_types[key], f"{kind}.{key}")
+
+    # The Hog compiler leaves a field out of the dict when its value is None, so a missing field is read as None
+    # and checked against the declared type like any other value.
+    for key in _required_fields(kind):
+        if key not in init_args:
+            init_args[key] = _as_field_value(None, field_types[key], f"{kind}.{key}")
 
     return cls(**init_args)
 
@@ -242,3 +309,16 @@ def alias_output_columns(query: ast.SelectQuery | ast.SelectSetQuery, names: Seq
         for union_type in union_types:
             union_type.columns = columns
     return True
+
+
+def is_integer_timezone(timezone: str) -> bool:
+    # we make an assumption that if the timezone offset at the current time is non-integer, it always is, and vice versa
+    # this is currently true for all timezones in the tz database
+    try:
+        parsed = pytz.timezone(timezone)
+    except pytz.UnknownTimeZoneError:
+        return False
+    # An aware datetime avoids pytz raising on a naive time in a DST transition hour.
+    offset = datetime.now(parsed).utcoffset()
+    assert offset is not None
+    return offset.total_seconds() % 3600 == 0

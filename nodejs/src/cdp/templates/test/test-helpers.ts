@@ -69,6 +69,7 @@ export type DeepPartialHogFunctionInvocationGlobals = {
     person?: Partial<HogFunctionInvocationGlobals['person']>
     source?: Partial<HogFunctionInvocationGlobals['source']>
     request?: HogFunctionInvocationGlobals['request']
+    variables?: HogFunctionInvocationGlobals['variables']
 }
 
 const compileObject = async (
@@ -300,6 +301,7 @@ export class TemplateTester {
             actionId?: string
             actionStepCount?: number
             customerTaskIdempotencyVersion?: 1
+            invocationId?: string
         }
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFunction>> {
         if (this.template.mapping_templates) {
@@ -327,6 +329,9 @@ export class TemplateTester {
 
         const globalsWithInputs = await this.hogExecutor.hogExecutor.buildInputsWithGlobals(hogFunction, globals)
         const invocation = createInvocation(globalsWithInputs, hogFunction)
+        if (_options?.invocationId) {
+            invocation.id = _options.invocationId
+        }
         // Workflow-only async functions read the flow id and step id off the invocation the way
         // HogFlowFunctionsService sets them; there is no flow in this harness, so inject them.
         if (_options?.hogFlow) {

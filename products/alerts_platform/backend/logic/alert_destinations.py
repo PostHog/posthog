@@ -23,12 +23,42 @@ from products.alerts_platform.backend.facade.contracts import (
     AlertEventKind,
     DeletedSourceDestinations,
     DestinationType,
+    LinkedHogFunctionRetirer,
     NewAlertDestination,
     SourceDestination,
+    SourceKind,
     StoredAlertDestination,
 )
 from products.alerts_platform.backend.facade.enums import PlatformAlertOwner, PlatformAlertState
+from products.alerts_platform.backend.logic import source_configs
 from products.alerts_platform.backend.models import AlertDestination, PlatformAlert, PlatformAlertConfiguration
+
+_retirer: LinkedHogFunctionRetirer | None = None
+
+
+def register_linked_hog_function_retirer(retirer: LinkedHogFunctionRetirer) -> None:
+    global _retirer
+    if _retirer is not None and _retirer is not retirer:
+        raise RuntimeError("A different HogFunction retirer is already registered.")
+    _retirer = retirer
+
+
+def retire_linked_hog_functions(
+    *, team_id: int, configuration: PlatformAlertConfiguration, rows: Collection[AlertDestination]
+) -> None:
+    """Retires the HogFunctions that `rows` link to, which a person made by customizing a row. Call it in
+    the transaction that deletes the rows, so a delete that fails keeps them.
+
+    Without this, a customized HogFunction outlives its row and keeps sending for the alert.
+    """
+    linked = {hog_function_id for row in rows for hog_function_id in row.legacy_hog_function_ids}
+    if not linked:
+        return
+    # Raise rather than skip. A missing registration would leave the HogFunctions sending, and nothing would report it.
+    if _retirer is None:
+        raise RuntimeError("No HogFunction retirer is registered. products.alerts registers one in its ready().")
+    _retirer(team_id=team_id, alert_id=configuration.destination_alert_id, hog_function_ids=linked)
+
 
 # The destination types that open and close incidents rather than post messages.
 INCIDENT_DESTINATION_TYPES: Final = frozenset({DestinationType.PAGERDUTY, DestinationType.INCIDENT_IO})
@@ -93,6 +123,7 @@ def create_alert_destinations(
         configuration = (
             PlatformAlertConfiguration.objects.for_team(team_id).select_for_update().get(id=configuration_id)
         )
+        _refuse_incidents_the_source_never_sends(configuration.source_kind, configuration.alert_kind, destinations)
         _refuse_duplicates(team_id, configuration.id, destinations, hog_function_groups)
         rows = [
             AlertDestination.objects.for_team(team_id).create(
@@ -139,18 +170,26 @@ def destination_types_by_configuration(
 def delete_alert_destinations(
     *, team_id: int, configuration_id: UUID, destination_ids: Collection[UUID]
 ) -> dict[UUID, str]:
-    """Deletes the named destinations of one configuration, and returns the type of each one it deleted, by id.
+    """Deletes the named destinations of one configuration, with the HogFunctions they link to, and returns
+    the type of each one it deleted, by id.
 
     An id of another configuration is left alone, so a caller cannot reach past the alert it checked access to.
     The rows are locked before the delete, so of two concurrent deletes only the first returns a row.
     """
     with transaction.atomic():
+        # The configuration before its rows and their HogFunctions, the order an alert delete locks them
+        # in. Locking the rows first could deadlock against a concurrent delete of the whole alert.
+        configuration = (
+            PlatformAlertConfiguration.objects.for_team(team_id).select_for_update().filter(id=configuration_id).first()
+        )
         named = AlertDestination.objects.for_team(team_id).filter(
             configuration_id=configuration_id, id__in=destination_ids
         )
-        deleted = dict(named.select_for_update().values_list("id", "type"))
-        named.filter(id__in=deleted).delete()
-    return deleted
+        locked = list(named.select_for_update())
+        if locked and configuration is not None:
+            retire_linked_hog_functions(team_id=team_id, configuration=configuration, rows=locked)
+        named.filter(id__in=[row.id for row in locked]).delete()
+    return {row.id: row.type for row in locked}
 
 
 def enabled_alert_destinations(*, team_id: int, configuration_id: UUID) -> tuple[StoredAlertDestination, ...]:
@@ -311,6 +350,27 @@ def subscriber_user_ids_by_public_id(*, team_id: int, public_ids: Collection[UUI
     }
 
 
+def enabled_configuration_ids_subscribed_by(*, team_ids: Collection[int], source_kind: str, user_id: int) -> list[UUID]:
+    """The enabled configurations of a kind in these teams whose subscriber destinations name the user.
+
+    Every enabled subscriber row of the teams' enabled configurations is read, because the config is
+    encrypted and the database cannot filter on the users it names."""
+    return [
+        row.configuration_id
+        for team_id in team_ids
+        for row in AlertDestination.objects.for_team(team_id)
+        .filter(
+            configuration__source_kind=source_kind,
+            configuration__enabled=True,
+            type=DestinationType.EMAIL,
+            enabled=True,
+        )
+        .only("configuration_id", "type", "config")
+        .iterator(chunk_size=500)
+        if user_id in row.config.get("email_user_ids", ())
+    ]
+
+
 def remove_subscriber(*, team_ids: Collection[int], user_id: int) -> int:
     """Takes a user out of every subscriber destination of these teams' alerts, and returns how many
     alerts named them. A destination left naming nobody is deleted.
@@ -362,6 +422,23 @@ def _subscriber_rows(team_id: int, configuration_ids: Collection[UUID]) -> list[
 
 def _names_subscribers(row: AlertDestination) -> bool:
     return row.type == DestinationType.IN_APP or (row.type == DestinationType.EMAIL and "email_user_ids" in row.config)
+
+
+def _refuse_incidents_the_source_never_sends(
+    source_kind: str, alert_kind: str, destinations: Sequence[NewAlertDestination]
+) -> None:
+    # A source with no incident events never opens or resolves an incident, so an incident manager on
+    # its alert would be saved and never hear anything.
+    spec = source_configs.spec(SourceKind(source_kind), alert_kind)
+    if spec is None or spec.incident_event_ids is not None:
+        return
+    for destination in destinations:
+        if destination.data["type"] in INCIDENT_DESTINATION_TYPES:
+            label = DestinationType(destination.data["type"]).label
+            raise AlertDestinationValidationError(
+                f"This alert can't open or resolve incidents, so it can't send to {label}. Choose another destination.",
+                field="type",
+            )
 
 
 def _refuse_duplicates(

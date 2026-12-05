@@ -21,6 +21,7 @@ from products.replay_vision.backend.highlight_builds import (
     rebuild_changed_feeds,
     stored_generation,
 )
+from products.replay_vision.backend.highlight_rank import ANCHOR_VERSION
 from products.replay_vision.backend.models.replay_highlight_feed import (
     ReplayHighlightFeedEntry,
     ReplayHighlightFeedState,
@@ -35,7 +36,6 @@ from products.replay_vision.backend.models.replay_scanner import ReplayScanner, 
 from products.replay_vision.backend.observation_ranks import NewRank, record_ranks
 from products.replay_vision.backend.temporal.activities.rebuild_highlight_feeds import rebuild_highlight_feeds_activity
 from products.replay_vision.backend.tests.helpers import snapshot_for
-from products.replay_vision.backend.watch_rank import ANCHOR_VERSION
 
 _NOW = datetime(2026, 10, 20, 12, tzinfo=UTC)
 
@@ -202,12 +202,7 @@ class TestHighlightBuilds(BaseTest):
         )
 
         rank = ReplayObservationRank.objects.for_team(self.team.id).get(observation_id=observation.id)
-        assert (again, rank.contrast, rank.category, rank.feed_group_id is None) == (
-            written,
-            contrast,
-            category,
-            written == 1,
-        )
+        assert (again, rank.contrast, rank.category, rank.feed_group_id is None) == (written, contrast, category, False)
 
     def test_a_child_environments_ranks_reach_its_projects_builds(self) -> None:
         child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)

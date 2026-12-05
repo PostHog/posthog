@@ -1,9 +1,10 @@
+import re
 import uuid
 from datetime import datetime
 from typing import Any, cast
 
 from posthog.test.base import BaseTest, _create_event, _create_person, flush_persons_and_events
-from unittest.mock import MagicMock, patch
+from unittest.mock import DEFAULT, MagicMock, patch
 
 from django.db import DEFAULT_DB_ALIAS, OperationalError
 from django.test import SimpleTestCase, override_settings
@@ -18,6 +19,7 @@ from pydantic import (
 )
 from rest_framework.exceptions import ValidationError as DRFValidationError
 
+from posthog.hogql.constants import FLAG_CALLS_UNKEYED_FEATURE_READ_MAX_MEMORY_BYTES
 from posthog.hogql.hogql import HogQLContext
 
 from posthog.api.cohort import CohortFilters
@@ -63,6 +65,9 @@ from products.cohorts.backend.models.util import (
     sort_cohorts_topologically,
     validate_actors_query_for_cohort,
 )
+from products.event_definitions.backend.models import PropertyDefinition
+from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
+from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
 
 MISSING_COHORT_ID = 12345
 
@@ -577,6 +582,52 @@ class TestCohortUtils(BaseTest):
         )
         self.assertEqual(rows[0][0], 1)
 
+    def test_insert_by_query_skips_actors_without_a_person(self):
+        from products.cohorts.backend.models.util import insert_actors_into_cohort_by_query
+
+        cohort = Cohort.objects.create(team=self.team, name="query cohort", is_static=True)
+        member = uuid.uuid4()
+
+        written = insert_actors_into_cohort_by_query(
+            cohort,
+            "SELECT arrayJoin([toUUID(%(member)s), toUUID('00000000-0000-0000-0000-000000000000')]) AS actor_id",
+            {"member": str(member)},
+            HogQLContext(team_id=self.team.id),
+            team_id=self.team.id,
+        )
+
+        rows = sync_execute(
+            f"SELECT person_id FROM {PERSON_STATIC_COHORT_TABLE} WHERE team_id = %(team_id)s AND cohort_id = %(cohort_id)s",
+            {"team_id": self.team.id, "cohort_id": cohort.id},
+        )
+        self.assertEqual((written, rows), (1, [(member,)]))
+
+    def test_recalculation_publishes_the_number_of_people_its_own_insert_wrote(self) -> None:
+        # The first person matches through two distinct IDs, so the cohort query returns that person twice.
+        _create_person(team_id=self.team.pk, distinct_ids=["paid_1", "paid_2"])
+        _create_person(team_id=self.team.pk, distinct_ids=["paid_3"])
+        _create_person(team_id=self.team.pk, distinct_ids=["free_1"])
+        flush_persons_and_events()
+        cohort = _create_cohort(
+            team=self.team,
+            name="paid",
+            groups=[
+                {"properties": [{"key": "distinct_id", "value": "paid_", "operator": "icontains", "type": "person"}]}
+            ],
+        )
+
+        def lagging_replica(query: str, *args: object, **kwargs: object) -> object:
+            reads_members = query.lstrip().startswith("SELECT") and "FROM cohortpeople" in query
+            return [(0,)] if reads_members else DEFAULT
+
+        with patch(
+            "products.cohorts.backend.models.util.sync_execute", wraps=sync_execute, side_effect=lagging_replica
+        ):
+            cohort.calculate_people_ch(pending_version=0)
+
+        cohort.refresh_from_db()
+        self.assertEqual(cohort.count, 2)
+
     def test_copy_to_postgres_rereads_until_it_has_seen_the_rows_it_wrote(self):
         cohort = _create_cohort(team=self.team, name="test_cohort", groups=[], is_static=True)
         person = _create_person(team_id=self.team.id, distinct_ids=["person"], uuid=uuid.uuid4())
@@ -831,6 +882,87 @@ class TestCohortUtils(BaseTest):
         settings = execute.call_args.kwargs["settings"]
         self.assertEqual(settings["json_type_escape_dots_in_keys"], 1)
         self.assertEqual(settings["output_format_json_escape_forward_slashes"], 0)
+
+    def _assert_flag_call_memory_capped(self, settings: dict[str, Any]) -> None:
+        cap = FLAG_CALLS_UNKEYED_FEATURE_READ_MAX_MEMORY_BYTES
+        self.assertEqual(settings["max_memory_usage"], cap)
+        self.assertEqual(settings["max_bytes_before_external_group_by"], cap // 2)
+        self.assertEqual(settings["max_bytes_before_external_sort"], cap // 2)
+
+    def _recalculate_cohort_that_reads_a_feature_property_on_mode_2(self) -> Any:
+        OrganizationFeatureFlagsConfig.objects.update_or_create(
+            organization=self.organization,
+            defaults={"flag_evaluations_mode": FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY},
+        )
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name="saw new-checkout",
+            filters={
+                "properties": {
+                    "type": "AND",
+                    "values": [
+                        {
+                            "type": "AND",
+                            "values": [
+                                {
+                                    "key": "$feature_flag_called",
+                                    "type": "behavioral",
+                                    "value": "performed_event",
+                                    "event_type": "events",
+                                    "time_value": 30,
+                                    "time_interval": "day",
+                                    "event_filters": [
+                                        {
+                                            "key": "$feature/new-checkout",
+                                            "type": "event",
+                                            "value": "true",
+                                            "operator": "exact",
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            },
+        )
+        history = CohortCalculationHistory.objects.create(
+            team=self.team, cohort=cohort, filters={}, started_at=timezone.now()
+        )
+
+        with (
+            patch("products.feature_flags.backend.facade.flags.is_flag_evaluations_table_enabled", return_value=True),
+            patch("products.cohorts.backend.models.util.sync_execute", return_value=0) as execute,
+        ):
+            _recalculate_cohortpeople_for_team_hogql(cohort, 1, self.team, history)
+        return execute.call_args
+
+    def test_recalculation_caps_memory_for_a_cohort_that_reads_a_feature_property_on_mode_2(self):
+        call = self._recalculate_cohort_that_reads_a_feature_property_on_mode_2()
+
+        self._assert_flag_call_memory_capped(call.kwargs["settings"])
+
+    def test_recalculation_reads_a_boolean_feature_property_from_its_flag_subcolumn_on_mode_2(self):
+        PropertyDefinition.objects.create(
+            team=self.team, name="$feature/new-checkout", property_type="Boolean", type=PropertyDefinition.Type.EVENT
+        )
+        # Cloud teams default to the optimized property-groups mode, which reads flag_evaluations from its maps.
+        with patch("posthog.hogql.modifiers.is_cloud", return_value=True):
+            sql = self._recalculate_cohort_that_reads_a_feature_property_on_mode_2().args[0]
+
+        assert "properties_group_feature_flags.`key_$feature/new-checkout`" in sql, sql
+        assert "properties_group_feature_flags[" not in sql, sql
+        assert re.search(r"has\([\w.]*properties_group_feature_flags", sql) is None, sql
+
+    def test_insert_actors_into_cohort_by_query_caps_memory_when_the_context_marks_a_flag_call_read(self):
+        from products.cohorts.backend.models.util import insert_actors_into_cohort_by_query
+
+        cohort = Cohort.objects.create(team=self.team, name="Static Query Cohort", is_static=True)
+        context = HogQLContext(team_id=self.team.id, enable_select_queries=True, cap_flag_call_memory=True)
+
+        with patch("products.cohorts.backend.models.util.sync_execute") as execute:
+            insert_actors_into_cohort_by_query(cohort, "SELECT 1", {}, context, team_id=self.team.id)
+        self._assert_flag_call_memory_capped(execute.call_args.kwargs["settings"])
 
     def test_print_cohort_hogql_query_with_select_star_raises_error(self):
         """Test that SELECT * queries without explicit ID columns raise an error"""
@@ -1709,6 +1841,24 @@ class TestSortCohortsTopologically(BaseTest):
         result = sort_cohorts_topologically(all_cohort_ids, seen_cohorts_cache)
 
         self.assertEqual(result, [cohort.pk])
+
+    @parameterized.expand([("all",), ("in_cohort",)])
+    def test_sort_cohorts_topologically_skips_non_numeric_cohort_reference(self, value):
+        bad = _create_cohort(
+            team=self.team,
+            name="cohort_with_non_numeric_ref",
+            groups=[{"properties": [{"key": "id", "value": value, "type": "cohort"}]}],
+        )
+        dependent = _create_cohort(
+            team=self.team,
+            name="cohort_referencing_bad_cohort",
+            groups=[{"properties": [{"key": "id", "value": bad.pk, "type": "cohort"}]}],
+        )
+        seen_cohorts_cache: dict[int, CohortOrEmpty] = {bad.pk: bad, dependent.pk: dependent}
+
+        result = sort_cohorts_topologically({bad.pk, dependent.pk}, seen_cohorts_cache)
+
+        self.assertEqual(result, [bad.pk, dependent.pk])
 
 
 class TestParseErrorCode(BaseTest):

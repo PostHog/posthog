@@ -305,6 +305,34 @@ export const MaterializedView: Story = {
     },
 }
 
+export const RefreshSlowedByPlan: Story = {
+    parameters: {
+        msw: {
+            mocks: {
+                get: {
+                    '/api/environments/:team_id/data_modeling_nodes/:id/': () => [200, { ...node, type: 'matview' }],
+                    '/api/environments/:team_id/warehouse_saved_queries/:id/': () => [
+                        200,
+                        {
+                            ...savedQuery,
+                            is_materialized: true,
+                            status: 'Completed',
+                            sync_frequency: '1hour',
+                            plan_clamp: {
+                                previous_target_seconds: 900,
+                                plan_floor_seconds: 3600,
+                                at: '2026-09-13T12:00:00Z',
+                            },
+                        },
+                    ],
+                    '/api/projects/:team_id/data_modeling_jobs/': () => [200, { results: [], count: 0, next: null }],
+                },
+            },
+        },
+        testOptions: { snapshotBrowsers: [] },
+    },
+}
+
 export const NarrowMaterializedView: Story = {
     ...MaterializedView,
     decorators: NarrowView.decorators,
@@ -349,6 +377,7 @@ export const SuspendedWithRunHistory: Story = {
                                 results: Array.from({ length: Math.min(10, 25 - offset) }, (_, index) => ({
                                     id: `run-${offset + index}`,
                                     status: 'Failed',
+                                    trigger: index === 0 ? 'manual' : 'scheduled',
                                     rows_materialized: 0,
                                     rows_expected: null,
                                     error: 'The source table orders is unavailable.',
@@ -384,12 +413,8 @@ export const DeletedModel: Story = {
 }
 
 const QUILL_PARAMETERS = {
-    featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
+    featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
     testOptions: { snapshotBrowsers: [] },
-}
-
-export const QuillView: Story = {
-    parameters: QUILL_PARAMETERS,
 }
 
 export const QuillAiWrittenDescription: Story = {
@@ -413,24 +438,6 @@ export const QuillAiWrittenDescription: Story = {
     },
 }
 
-export const QuillMaterializedView: Story = {
-    parameters: { ...MaterializedView.parameters, ...QUILL_PARAMETERS },
-}
-
-export const QuillSuspendedWithRunHistory: Story = {
-    parameters: { ...SuspendedWithRunHistory.parameters, ...QUILL_PARAMETERS },
-}
-
-export const QuillNarrowSuspendedWithRunHistory: Story = {
-    ...QuillSuspendedWithRunHistory,
-    decorators: NarrowView.decorators,
-}
-
-export const QuillWarehouseTable: Story = {
-    args: WarehouseTable.args,
-    parameters: { ...WarehouseTable.parameters, ...QUILL_PARAMETERS },
-}
-
 export const QuillPostHogTableDataQuality: Story = {
     args: PostHogTable.args,
     parameters: {
@@ -438,10 +445,6 @@ export const QuillPostHogTableDataQuality: Story = {
         ...QUILL_PARAMETERS,
         pageUrl: urls.nodeDetail('events-table-node', 'data-quality'),
     },
-}
-
-export const QuillDeletedModel: Story = {
-    parameters: { ...DeletedModel.parameters, ...QUILL_PARAMETERS },
 }
 
 export const QuillMaterializationRefreshMode: Story = {
@@ -549,4 +552,8 @@ export const QuillNoConnectedModels: Story = {
             },
         },
     },
+}
+
+export const QuillRefreshSlowedByPlan: Story = {
+    parameters: { ...RefreshSlowedByPlan.parameters, ...QUILL_PARAMETERS },
 }

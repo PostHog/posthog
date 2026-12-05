@@ -1,44 +1,64 @@
 #!/usr/bin/env python3
 # ruff: noqa: T201 allow print statements
-"""Sort hoglint's new rows by the lines a change touches, while hoglint runs in shadow.
+"""Sort Hoglint's new rows by the lines a change touches, for the hook and the CI step.
 
-In shadow CI does not block, so master can carry findings that the ledger does not record yet,
-and every later check reports them. A row belongs to a change only when its place is a line the
-change adds or edits, so the script reads the change's diff at zero context. It reads hoglint's
-full view (`--all`) from stdout alone, because the default view can cut the list short and
-stderr can hold lines that are not part of the report.
+A row belongs to a change only when its place is a line the change adds or edits, so the script
+reads the change's diff at zero context. It reads Hoglint's full view (`--all`) from stdout alone,
+because the default view can cut the list short and stderr can hold lines that are not part of
+the report.
 
 An advisory row comes from a rule with `report = "advisory"` in the policy. It never blocks, in
-the hook or after the cutover, and the ledger does not record it, so hoglint prints every one of
-them in the full view, master's included. The script shows only the ones on changed lines.
+the hook or in CI, and the ledger does not record it, so Hoglint prints every one of them in the
+full view, master's included. The script shows only the ones on changed lines.
 
 CI mode reads `hoglint compare --all` or `hoglint check --all`. It prints a warning annotation
 for each row on a line the pull request changes, and a notice annotation for each advisory row on
-such a line. The step summary splits what the pull request adds into the rows that block after
-the cutover and the rows that only report. It shows compare's own new findings, ledger lines and
-code growth in the group of their rule, the annotated rows, the other rows and the count of
-advisory rows. With `--base`, it also prints a notice on each changed file that goes away when
-hoglint replaces tach, import-linter and the crossings scanner. It always exits 0.
+such a line. The step summary opens with the problems that block and have no row, such as a stale
+ledger line, each with its fix. It then splits what the pull request adds into what blocks, what
+only reports and what a person reviews, and lists the rows on other lines, which block as well.
+Only compare's code growth, exposed unknowns and base scan, and the check's rows and problems, set
+Hoglint's exit code, so a new finding that a new ledger line accepts shows as that ledger line,
+for a person's review. The summary ends with
+the count of advisory rows. It always exits 0: Hoglint's own exit decides the step.
 
 Hook mode (`--hook`) reads `hoglint check --index --all` and the staged diff, and prints what the
-developer reads instead of hoglint's output. It exits 1 to block the commit, and 0 otherwise.
+developer reads instead of Hoglint's output. It exits 1 to block the commit, and 0 otherwise.
 A row on a staged line blocks. New ledger debt or a new exception blocks when the commit also
-stages other files. hoglint judges ledger growth, except when a policy file is staged, because
-hoglint then skips that check; the script then reads the staged ledger diff itself. An advisory
+stages other files. Hoglint judges ledger growth, except when a policy file is staged, because
+Hoglint then skips that check; the script then reads the staged ledger diff itself. An advisory
 row on a staged line gets one line that says what to do, and never blocks. `--hoglint` names the
 command the hook ran, so that a `hoglint explain` hint is a command the developer can run.
 
-    hoglint_shadow.py <stdout file> --stderr <file> --status <exit> --until "<date>" [--base HEAD^1]
+After the verdict, hook mode sends one `hoglint_run` event through hogli's telemetry client: the
+outcome, the rules and owners of what blocks, hashes of the blocking findings, and what the commit
+adds to the ledger and the exceptions. The event holds no path, message or branch name, and its
+hashes are keyed with a secret that stays in the clone's git directory, so a reader of the
+telemetry cannot match them against known paths or branch names. A detached child process sends
+the event, so the commit never waits on the network, and the child sends nothing when hogli's
+telemetry is not active (`hogli telemetry:status`). `--started-ns` is the time the hook started
+Hoglint, for the event's duration. `--telemetry-opt-out` is the developer's own
+POSTHOG_TELEMETRY_OPT_OUT, read before the hook sets its own for the formatters.
+
+    hoglint_shadow.py <stdout file> --stderr <file> --status <exit> [--base HEAD^1]
     hoglint_shadow.py <stdout file> --stderr <file> --status <exit> --hook [--hoglint <command>]
+        [--started-ns <ns>] [--telemetry-opt-out <value>]
 """
 
 from __future__ import annotations
 
 import os
 import re
+import sys
+import hmac
+import json
+import time
+import hashlib
 import secrets
 import argparse
+import platform
+import functools
 import subprocess
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -52,7 +72,7 @@ except ImportError:
 # place, `at <site>` with optional owners, `  [team, ...]`, after it. The site is
 # `<path>:<line>` or `(no line)`, and a path can hold spaces and any letters.
 HEADLINE = re.compile(r"^(?P<rule>[a-z][a-z0-9-]*): (?P<message>.+)$")
-PLACE = re.compile(r"^\s*at (?P<site>.+?)(?:  \[[^\]]*\])?$")
+PLACE = re.compile(r"^\s*at (?P<site>.+?)(?:  \[(?P<owners>[^\]]*)\])?$")
 SITE = re.compile(r"^(?P<path>.+):(?P<line>\d+)$")
 # An unknown is one row, `<rule> [<cause>, <kind>] <place>: <reason>`, and the place is optional.
 UNKNOWN = re.compile(r"^(?P<rule>\S+) \[(?P<cause>[a-z-]+), (?P<kind>[a-z-]+)\] (?P<rest>.*)$")
@@ -60,16 +80,18 @@ UNKNOWN_AT_LINE = re.compile(r"^(?P<path>.+?):(?P<line>\d+): (?P<reason>.*)$")
 UNKNOWN_AT_FILE = re.compile(r"^(?P<path>[^:]*(?:/|\.py)[^:]*): (?P<reason>.*)$")
 # The title of the problem that carries the ways out for unknowns of one rule and kind.
 UNKNOWN_PROBLEM = re.compile(r"^\S+: (this place|each of these \d+ places) ")
-LEDGER_GROWTH = re.compile(r"^This change adds \d+ lines? to .+, with no policy change\.$")
+LEDGER_GROWTH = re.compile(r"^This change adds (?P<count>\d+) lines? to .+, with no policy change\.$")
 # A finding with no place line, such as a placement rule's, names its module first.
 MODULE = re.compile(r"^(?P<module>[A-Za-z_][\w.]*) ")
 # A section title ends with its row count, `advisory rows (898)`.
 COUNT = re.compile(r"\((?P<count>\d+)\)$")
 HUNK = re.compile(r"^@@ -\d+(?:,(?P<old>\d+))? \+(?P<start>\d+)(?:,(?P<new>\d+))? @@")
 OCTAL = re.compile(r"[0-7]{3}")
+# A line number in a message would give the same finding a new fingerprint each time code above it moves.
+LINE_NUMBER = re.compile(r":\d+\b|\bline \d+")
 
 # The causes of an unknown that the change under check added. An extractor unknown never blocks,
-# because the fault is in hoglint. Inherited unknowns came before the change, and no row shows them.
+# because the fault is in Hoglint. Inherited unknowns came before the change, and no row shows them.
 CHANGE_CAUSES = ("introduced", "ambiguous")
 EXTRACTOR_CAUSE = "extractor"
 
@@ -77,6 +99,8 @@ FINDINGS_TITLE = "new findings ("
 ADVISORY_TITLE = "advisory rows ("
 UNKNOWNS_TITLE = "unknowns ("
 GUARD_START = "Fix each finding"
+# The lines of a finding that say why it matters and how to fix it.
+ADVICE_STARTS = ("why: ", "fix (", "needs a person: ")
 # What the full view prints before its problems: the verdict, other `hoglint:` lines and the
 # count per rule.
 SKIPPED_TITLES = ("hoglint: ", "New findings by rule:", GUARD_START)
@@ -92,21 +116,36 @@ LATER_TITLES = (
     "What the hook checks",
 )
 ACCEPTED_TITLE = re.compile(r"^\d+ findings? accepted by the ledger$")
-COMPARE_SECTIONS = ("findings new (", "ledger lines added (", "code growth (fails) (")
+# compare's sections. Of them, code growth and unknowns exposed in code the base already had set
+# compare's exit code. A new finding that the ledger does not accept fails through the check that
+# compare prints after its sections, which lists the finding as a row. A new finding of an
+# advisory rule never blocks.
+BLOCKING_SECTIONS = ("code growth (fails) (", "incomplete, exposed by ")
+# compare prints this line, and exits 2, when it cannot scan the base.
+BASE_FAILED = "base scan failed (blocks): "
+NEW_FINDINGS_SECTIONS = ("findings new (",)
+LEDGER_SECTIONS = ("ledger lines added (",)
+# compare's sections that never block and ask for a person's eyes (hoglint/compare.py): new group
+# edges, which replace tach's `depends_on` declarations as the visible record of a new coupling,
+# new limit sites, and files that stop being watched.
+REVIEW_SECTIONS = ("new group edges (", "new or changed limit sites", "files that stop being watched (")
+# Growth compare passes only for a person to look at: a new exception allows it, or the change's own
+# policy change takes it out (Hoglint 0.3.3, D153).
+REVIEW_MARKER = "(needs a person's review)"
 
 LEDGER_FILE = "hoglint.ledger"
-# A change to one of these makes hoglint skip its own ledger growth check.
+# A change to one of these makes Hoglint skip its own ledger growth check.
 POLICY_FILES = ("hoglint.toml", "hoglint.exceptions.toml")
 POLICY_DIRS = ("tools/hoglint/",)
 EXCEPTIONS_FILE = "hoglint.exceptions.toml"
 # The CI step summary holds at most 1 MiB, so a long section shows its first rows and a count.
 SUMMARY_ROWS = 50
-OLD_TOOL_FILES = ("tach.toml", "products/model_crossing_uses_baseline.txt", "products/isolation_baseline.txt")
-# pyproject.toml stays, so only an edit in its import-linter table goes away.
-IMPORT_LINTER_WORDS = ("ignore_imports", "importlinter")
+PROBLEMS_HEADING = "**Problems that block**"
+BLOCKS_HEADING = "**From this PR: blocks**"
+OTHERS_HEADING = "**Not on lines this PR changes**"
 
 BLOCK_LINE = "hoglint blocks findings on the lines this commit changes. Fix them, or run `hoglint explain {rule}`."
-REST_LINE = "{count} not on lines this commit changes; CI and the ledger catch-up judge them."
+REST_LINE = "{count} not on lines this commit changes; CI judges them."
 LEDGER_LINE = (
     f"hoglint blocks new lines in {LEDGER_FILE} when the commit also changes other files. "
     "Commit the ledger lines alone, so that a person reviews them."
@@ -117,11 +156,21 @@ EXCEPTION_LINE = (
 )
 CONTINUES_LINE = "hoglint did not finish this check, so the commit continues. CI runs the full check."
 
-# The rules that report a coupling across products and do not block (`report = "advisory"` in
-# tools/hoglint/presets/posthog.toml). Their rows name the target after a verb: `<source> names
-# <target>, ...`, `<source> uses <target> in the shape ...`, `<source> loads the model <target> by
-# its label`. Every target of these rules is in a product.
-CROSSING_RULES = ("public-surface", "model-crossings", "get-model")
+REPO_ROOT = Path(__file__).resolve().parents[2]
+TELEMETRY_EVENT = "hoglint_run"
+SEND_TELEMETRY_FLAG = "--send-telemetry"
+MAX_FINGERPRINTS = 100
+# The hook writes the event to the child's stdin before the child reads it. A payload under the
+# pipe buffer (64 KiB on Linux and macOS) never makes the hook wait, so a larger one is dropped.
+MAX_PAYLOAD_BYTES = 32 * 1024
+TELEMETRY_KEY_FILE = "hoglint-telemetry-key"
+# The hex text of 32 random bytes.
+TELEMETRY_KEY_LENGTH = 64
+
+# The rule that reports a coupling across products and does not block (`report = "advisory"` in
+# tools/hoglint/presets/posthog.toml). Its rows name the target after a verb: `<source> names
+# <target>, ...`. Every target of the rule is in a product.
+CROSSING_RULES = ("public-surface",)
 TARGET_PRODUCT = re.compile(r" (?:names|uses|loads the model) (?P<product>products\.[A-Za-z_]\w*)\.")
 ADVISORY_LINE = "hoglint (advisory, does not block) {rule} at {place}: {message}. {advice}"
 CROSSING_ADVICE = (
@@ -141,7 +190,7 @@ class Block:
 
 @dataclass(frozen=True)
 class Row:
-    """A new finding or a new unknown, with the lines hoglint prints for it. `cause` is empty for
+    """A new finding or a new unknown, with the lines Hoglint prints for it. `cause` is empty for
     a finding. A row without a path or without a line has no place on a changed line."""
 
     rule: str
@@ -151,6 +200,7 @@ class Row:
     lines: tuple[str, ...]
     cause: str = ""
     module: str | None = None
+    owners: tuple[str, ...] = ()
 
     def place(self) -> str:
         if self.path is None:
@@ -159,6 +209,17 @@ class Row:
 
     def is_full(self) -> bool:
         return any(line.lstrip().startswith("see: ") for line in self.lines)
+
+    def advice(self) -> list[str]:
+        return [line.strip() for line in self.lines if line.strip().startswith(ADVICE_STARTS)]
+
+    def fingerprint(self) -> str:
+        """A hash that stays the same when the finding's line moves, so that a later run can tell
+        whether the finding is gone. It only goes to the local sender, which keys it again with
+        the clone's secret before anything leaves the machine."""
+        message = LINE_NUMBER.sub("", self.message)
+        key = "\0".join([self.rule, self.path or self.module or "", message])
+        return hashlib.sha256(key.encode()).hexdigest()
 
 
 @dataclass(frozen=False)
@@ -219,12 +280,12 @@ class ChangedLines:
             return True
         return row.line is not None and row.line in self.lines.get(row.path, set())
 
-    def ledger_grows(self) -> bool:
-        """Whether the diff adds a rule line to the ledger, or raises a count. A level line records
-        a group that passes a level, which is no debt, and a lowered count is a fix."""
+    def ledger_lines_added(self) -> int:
+        """The ledger rule lines the diff adds or raises the count of. A level line records a group
+        that passes a level, which is no debt, and a lowered count is a fix."""
         removed = ledger_counts(self.removed_text.get(LEDGER_FILE, []))
         added = ledger_counts(self.added_text.get(LEDGER_FILE, []))
-        return any(count > removed.get(key, 0) for key, count in added.items())
+        return sum(1 for key, count in added.items() if count > removed.get(key, 0))
 
 
 @dataclass(frozen=True)
@@ -243,19 +304,20 @@ class StagedChange:
     def stages_policy(self) -> bool:
         return any(name in POLICY_FILES or name.startswith(POLICY_DIRS) for name in self.names)
 
-    def adds_exceptions(self) -> bool:
-        """Whether the index holds an exception that HEAD does not, as data, whatever the TOML
-        spelling. A removed exception is a fix, like a lowered ledger count."""
+    def exceptions_added(self) -> int:
+        """The exceptions the index holds and HEAD does not, compared as data, whatever the TOML
+        spelling. A removed exception is a fix, like a lowered ledger count. When the text cannot
+        be compared as data, a changed file counts as one new exception."""
         if EXCEPTIONS_FILE not in self.names:
-            return False
+            return 0
         if tomllib is None:
-            return self.exceptions_before != self.exceptions_after
+            return int(self.exceptions_before != self.exceptions_after)
         try:
             before = tomllib.loads(self.exceptions_before).get("exception", [])
             after = tomllib.loads(self.exceptions_after).get("exception", [])
         except tomllib.TOMLDecodeError:
-            return True
-        return any(entry not in before for entry in after)
+            return 1
+        return sum(1 for entry in after if entry not in before)
 
 
 def module_files(module: str) -> list[str]:
@@ -334,7 +396,7 @@ def advice(row: Row) -> str:
 
 def runnable(text: str, hoglint: str) -> str:
     """hoglint's hints name the command `hoglint`, which is not on PATH when the hook found
-    hoglint in the flox venv, so the hints name the command the hook ran instead."""
+    Hoglint in the flox venv, so the hints name the command the hook ran instead."""
     return text.replace("see: hoglint ", f"see: {hoglint} ").replace("`hoglint ", f"`{hoglint} ")
 
 
@@ -396,14 +458,17 @@ class FullView:
             site = SITE.match(place["site"]) if place else None
             path = site["path"] if site else None
             number = int(site["line"]) if site else None
+            owners = tuple(owner.strip() for owner in place["owners"].split(",")) if place and place["owners"] else ()
             # A finding with no file, `at (no line)` or no place line at all, names its module.
             named = None if site else MODULE.match(headline["message"])
             module = named["module"] if named else None
-            rows.append(Row(headline["rule"], headline["message"], path, number, tuple(entry), module=module))
+            rows.append(
+                Row(headline["rule"], headline["message"], path, number, tuple(entry), module=module, owners=owners)
+            )
         return rows
 
     def unknowns(self) -> list[Row]:
-        """The unknowns a change can own or that hoglint caused, each with its own rule's ways out."""
+        """The unknowns a change can own or that Hoglint caused, each with its own rule's ways out."""
         block = self.block(UNKNOWNS_TITLE)
         if block is None:
             return []
@@ -458,19 +523,23 @@ class FullView:
         return None if block is None else block.title
 
     def problems_without_file(self) -> list[Block]:
-        """The problems the full view prints before the findings, except the ones for unknowns,
-        which come back as rows."""
-        out = []
+        """The problems the full view prints between its verdict and the findings, except the ones
+        for unknowns, which come back as rows. compare prints its own sections before the verdict,
+        so the list starts again at a verdict line."""
+        out: list[Block] = []
         for block in self.blocks:
             if block.title.startswith(FINDINGS_TITLE):
                 break
+            if block.title.startswith("hoglint: "):
+                out = []
+                continue
             if block.title.startswith(SKIPPED_TITLES) or UNKNOWN_PROBLEM.match(block.title):
                 continue
             out.append(block)
         return out
 
     def render(self, rows: list[Row]) -> list[str]:
-        """Each row with hoglint's lines for it; a finding rule's why and ways out once per rule."""
+        """Each row with Hoglint's lines for it; a finding rule's why and ways out once per rule."""
         out: list[str] = []
         explained: set[str] = set()
         for row in rows:
@@ -497,49 +566,97 @@ class HookFilter:
         self.change = change
         self.hoglint = hoglint
 
+    def could_not_run(self) -> bool:
+        """Exit 3 says Hoglint could not run. Any other failing exit without a report means the
+        same for the hook, and the commit continues."""
+        return self.status == 3 or (self.status != 0 and not self.view.is_report())
+
+    def judged_rows(self) -> list[Row]:
+        """The rows Hoglint reports when it fails with a report. They are empty when it passes."""
+        if self.status == 0 or self.could_not_run():
+            return []
+        return self.view.rows()
+
+    def blocking_rows(self) -> list[Row]:
+        return [row for row in self.judged_rows() if row.cause != EXTRACTOR_CAUSE and self.change.lines.covers(row)]
+
+    @functools.cached_property
+    def staged_advisory_rows(self) -> list[Row]:
+        """Cached, because the full view lists every advisory row of master, and the verdict and
+        the telemetry event both read them."""
+        if self.could_not_run():
+            return []
+        return [row for row in self.view.advisory_rows() if self.change.lines.covers(row)]
+
     def verdict(self) -> tuple[int, str]:
         out = [self.stderr] if self.stderr else []
-        blocking: list[Row] = []
+        blocking = self.blocking_rows()
         if self.status == 3:
             out.append(self.view.output.rstrip())
+        elif self.could_not_run():
+            out += [line for line in (self.view.first_line(), CONTINUES_LINE) if line]
         elif self.status == 0:
             out += self.advisory_lines()
             out += [block.title for block in self.view.blocks if block.title.startswith(("hoglint: ", "note: "))]
-        elif not self.view.is_report():
-            out += [line for line in (self.view.first_line(), CONTINUES_LINE) if line]
         else:
             out += self.advisory_lines()
-            rows = self.view.rows()
-            blocking = [row for row in rows if row.cause != EXTRACTOR_CAUSE and self.change.lines.covers(row)]
-            out += self.rows_text(blocking, [row for row in rows if row not in blocking])
+            out += self.rows_text(blocking, [row for row in self.judged_rows() if row not in blocking])
         policy = self.policy_lines()
         out += policy
         text = "\n".join(line for line in out if line)
         return (1 if blocking or policy else 0), runnable(text, self.hoglint)
 
     def advisory_lines(self) -> list[str]:
-        out = []
-        for row in self.view.advisory_rows():
-            if not self.change.lines.covers(row):
-                continue
-            out.append(ADVISORY_LINE.format(rule=row.rule, place=row.place(), message=row.message, advice=advice(row)))
-        return out
+        return [
+            ADVISORY_LINE.format(rule=row.rule, place=row.place(), message=row.message, advice=advice(row))
+            for row in self.staged_advisory_rows
+        ]
 
-    def ledger_grows(self) -> bool:
+    def ledger_lines_added(self) -> int:
         """hoglint judges ledger growth, and it knows a move from new debt. With a policy file
         staged it skips that check, so the staged ledger diff decides."""
         if self.change.stages_policy():
-            return self.change.lines.ledger_grows()
-        return any(LEDGER_GROWTH.match(problem.title) for problem in self.view.problems_without_file())
+            return self.change.lines.ledger_lines_added()
+        for problem in self.view.problems_without_file():
+            growth = LEDGER_GROWTH.match(problem.title)
+            if growth:
+                return int(growth["count"])
+        return 0
 
     def policy_lines(self) -> list[str]:
         """The lines that block new ledger debt or a new exception staged with other files."""
         out = []
-        if self.ledger_grows() and not self.change.alone(LEDGER_FILE):
+        if self.ledger_lines_added() and not self.change.alone(LEDGER_FILE):
             out.append(LEDGER_LINE)
-        if self.change.adds_exceptions() and not self.change.alone(EXCEPTIONS_FILE):
+        if self.change.exceptions_added() and not self.change.alone(EXCEPTIONS_FILE):
             out.append(EXCEPTION_LINE)
         return out
+
+    def outcome(self, code: int) -> str:
+        if self.could_not_run():
+            return "could_not_run"
+        if code == 1:
+            return "blocked"
+        if self.judged_rows() or self.staged_advisory_rows:
+            return "passed_with_findings"
+        return "clean"
+
+    def run_properties(self, code: int) -> dict[str, object]:
+        """The `hoglint_run` event's properties that the verdict knows. Paths and messages stay
+        local: a finding leaves only as its rule, its owners and its fingerprint."""
+        blocking = self.blocking_rows()
+        return {
+            "outcome": self.outcome(code),
+            "hoglint_status": self.status,
+            "blocking_rules": dict(Counter(row.rule for row in blocking)),
+            "advisory_rules": dict(Counter(row.rule for row in self.staged_advisory_rows)),
+            "unknown_count": sum(1 for row in blocking if row.cause),
+            "fingerprints": [row.fingerprint() for row in blocking][:MAX_FINGERPRINTS],
+            "owners": sorted({owner for row in blocking for owner in row.owners}),
+            "ledger_lines_added": self.ledger_lines_added(),
+            "exceptions_added": self.change.exceptions_added(),
+            "staged_file_count": len(self.change.names),
+        }
 
     def rows_text(self, blocking: list[Row], rest: list[Row]) -> list[str]:
         out = self.view.render(blocking)
@@ -570,12 +687,12 @@ class ShadowReport:
     row on a changed line is a warning, and an advisory row on a changed line is a notice, because
     it never blocks."""
 
-    def __init__(self, output: str, stderr: str, status: int, until: str, changed: ChangedLines) -> None:
+    def __init__(self, output: str, stderr: str, status: int, changed: ChangedLines, base: str | None = None) -> None:
         self.view = FullView(output)
         self.stderr = stderr
         self.status = status
-        self.until = until
         self.changed = changed
+        self.base = base
 
     def own_rows(self) -> list[Row]:
         return [row for row in self.view.rows() if self.changed.covers(row)]
@@ -587,56 +704,92 @@ class ShadowReport:
         return [row for row in self.view.advisory_rows() if self.changed.covers(row)]
 
     def annotations(self) -> list[str]:
-        out = [annotation("warning", row, f"hoglint {row.rule} (shadow)", row.message) for row in self.own_rows()]
+        # A blocking row carries Hoglint's why and fixes, because the diff is where the author reads it.
+        out = [
+            annotation("warning", row, f"hoglint {row.rule}", "\n".join([row.message, *row.advice()]))
+            for row in self.own_rows()
+        ]
         for row in self.own_advisory_rows():
             message = f"{row.message}. Does not block. {advice(row)}"
             out.append(annotation("notice", row, f"hoglint {row.rule} (advisory)", message))
         return out
 
-    def compare_sections(self, advisory: bool) -> list[str]:
-        """compare's own sections, cut to the rows of the advisory rules or to the other rows. A
-        compare row starts with its rule. compare lists an advisory rule's new rows with the rest,
-        but they do not make compare fail."""
+    def compare_sections(self, titles: tuple[str, ...], advisory: bool) -> list[str]:
+        """compare's sections with these titles, cut to the rows of the advisory rules or to the
+        other rows. A compare row starts with its rule. compare lists an advisory rule's new rows
+        with the rest, but they do not make compare fail."""
         advisory_rules = self.view.advisory_rules()
         out: list[str] = []
         for block in self.view.blocks:
-            if not block.title.startswith(COMPARE_SECTIONS):
+            if not block.title.startswith(titles):
                 continue
             rows = [line for line in block.lines if (line.split()[0] in advisory_rules) == advisory]
             if rows:
                 out += [COUNT.sub(f"({len(rows)})", block.title), *first_rows(rows)]
         return out
 
+    def review_sections(self) -> list[str]:
+        out: list[str] = []
+        for block in self.view.blocks:
+            if (block.title.startswith(REVIEW_SECTIONS) or REVIEW_MARKER in block.title) and block.lines:
+                out += [block.title, *first_rows(list(block.lines))]
+        return out
+
+    def problems(self) -> list[str]:
+        """The problems that block and have no row: compare's failed base scan, then each of the
+        check's problems with its why and fixes, which stay when a long list of stale lines is cut."""
+        out = [block.title for block in self.view.blocks if block.title.startswith(BASE_FAILED)]
+        for problem in self.view.problems_without_file():
+            rows = [line for line in problem.lines if not line.strip().startswith(ADVICE_STARTS)]
+            advice = [line for line in problem.lines if line.strip().startswith(ADVICE_STARTS)]
+            out += [problem.title, *first_rows(rows), *advice]
+        return out
+
     def did_not_run(self) -> str:
-        """The first line hoglint wrote, and the next one when the first only opens a list, such
+        """The first line Hoglint wrote, and the next one when the first only opens a list, such
         as `config error:`."""
         lines = [line.strip() for line in (self.view.output or self.stderr).splitlines() if line.strip()]
         first = " ".join(lines[:2]) if len(lines) > 1 and lines[0].endswith(":") else (lines or ["no output"])[0]
         return f"hoglint did not run (exit {self.status}): {first}"
 
-    def summary(self) -> str:
-        intro = f"hoglint runs in shadow until {self.until}. It does not block yet."
+    def intro(self, sections: list[str]) -> str:
+        """What Hoglint's exit means for this check, and the sections that show why it failed."""
+        command = f"hoglint compare --base {self.base}" if self.base else "hoglint check"
+        exited = f"`{command}` exited {self.status}"
+        if self.status == 0:
+            return f"{exited}: nothing blocks."
         if not self.view.is_report():
-            return "\n".join([intro, "", *fenced([self.did_not_run()]), ""])
-        parts = [
-            intro,
-            "",
-            "**From this PR: blocks**",
-            "",
-            f"From {self.until} on, hoglint blocks the rows in this section.",
-            "",
-        ]
-        compare = self.compare_sections(advisory=False)
+            return f"{exited}."
+        if not sections:
+            return f"{exited}, and nothing in this summary explains it. The log holds hoglint's full output."
+        listed = sections[0] if len(sections) == 1 else f"{', '.join(sections[:-1])} and {sections[-1]}"
+        return f"{exited}. It fails this check on {listed}."
+
+    def summary(self) -> str:
+        if not self.view.is_report():
+            return "\n".join([self.intro([]), "", *fenced([self.did_not_run()]), ""])
+        problems = self.problems()
+        growth = self.compare_sections(BLOCKING_SECTIONS, advisory=False)
         own = self.own_rows()
-        if compare:
-            parts += [*fenced(compare), ""]
+        others = [f"{row.rule} at {row.place()}: {row.message}" for row in self.other_rows()]
+        sections = [
+            *([f"the problems under {PROBLEMS_HEADING}"] if problems else []),
+            *([f"the rows under {BLOCKS_HEADING}"] if growth or own else []),
+            *([f"the rows under {OTHERS_HEADING}"] if others else []),
+        ]
+        parts = [self.intro(sections), ""]
+        if problems:
+            parts += [PROBLEMS_HEADING, "", *fenced(problems), ""]
+        parts += [BLOCKS_HEADING, "", "hoglint blocks the rows in this section.", ""]
+        if growth:
+            parts += [*fenced(growth), ""]
         if own:
             rendered = [*self.view.render(own[:SUMMARY_ROWS]), *more_rows(len(own))]
             parts += ["Rows on the lines this PR changes:", "", *fenced(rendered), ""]
-        if not compare and not own:
+        if not growth and not own:
             parts += ["- None.", ""]
         parts += ["**From this PR: reports only**", "", "These rows never block.", ""]
-        compare_advisory = self.compare_sections(advisory=True)
+        compare_advisory = self.compare_sections(NEW_FINDINGS_SECTIONS, advisory=True)
         own_advisory = self.own_advisory_rows()
         if compare_advisory:
             parts += [*fenced(compare_advisory), ""]
@@ -646,8 +799,12 @@ class ShadowReport:
             parts += ["Rows on the lines this PR changes:", "", *fenced(rendered), ""]
         if not compare_advisory and not own_advisory:
             parts += ["- None.", ""]
-        parts += ["**Not on lines this PR changes (master's debt, or reached through other files)**", ""]
-        others = [f"{row.rule} at {row.place()}: {row.message}" for row in self.other_rows()]
+        review = [*self.compare_sections(LEDGER_SECTIONS, advisory=False), *self.review_sections()]
+        parts += ["**From this PR: for a person's review**", "", "These rows do not block by themselves.", ""]
+        parts += [*fenced(review), ""] if review else ["- None.", ""]
+        parts += [OTHERS_HEADING, ""]
+        if others:
+            parts += ["These rows block as well. Each one is reached through other files, or comes from master.", ""]
         parts += fenced(first_rows(others)) if others else ["- None."]
         parts += ["", f"Advisory rows, which never block: {self.view.advisory_count()}.", ""]
         return "\n".join(line.replace("\t", " ") for line in parts)
@@ -659,7 +816,7 @@ def more_rows(total: int) -> list[str]:
 
 
 def fenced(lines: list[str]) -> list[str]:
-    """A text block. hoglint echoes string literals from the code it reads, so the fence is longer
+    """A text block. Hoglint echoes string literals from the code it reads, so the fence is longer
     than any backtick run in the lines, and no line can close it early."""
     longest = max((len(run) for line in lines for run in re.findall(r"`+", line)), default=0)
     fence = "`" * max(3, longest + 1)
@@ -668,26 +825,6 @@ def fenced(lines: list[str]) -> list[str]:
 
 def first_rows(rows: list[str]) -> list[str]:
     return [*rows[:SUMMARY_ROWS], *more_rows(len(rows))]
-
-
-class OldToolEdits:
-    def __init__(self, changed_paths: list[str], pyproject_diff: str, until: str) -> None:
-        self.changed_paths = changed_paths
-        self.pyproject_diff = pyproject_diff
-        self.until = until
-
-    def paths(self) -> list[str]:
-        out = [path for path in self.changed_paths if path in OLD_TOOL_FILES]
-        if "pyproject.toml" in self.changed_paths and any(w in self.pyproject_diff for w in IMPORT_LINTER_WORDS):
-            out.append("pyproject.toml")
-        return out
-
-    def notices(self) -> list[str]:
-        message = (
-            f"This file goes away on {self.until}, when hoglint replaces tach, import-linter and the "
-            "crossings scanner. After that, drop this edit when you rebase; hoglint needs no line here."
-        )
-        return [f"::notice file={escape_property(path)}::{escape_data(message)}" for path in self.paths()]
 
 
 def git(*args: str) -> str:
@@ -714,6 +851,60 @@ def read(path: Path | None) -> str:
     return path.read_text(errors="replace") if path is not None and path.exists() else ""
 
 
+def duration_ms(started_ns: str | None) -> int | None:
+    """Milliseconds since the hook started Hoglint. The shell passes an empty value when it could
+    not read the clock."""
+    if not started_ns or not started_ns.isdigit():
+        return None
+    return (time.time_ns() - int(started_ns)) // 1_000_000
+
+
+def sender_env(telemetry_opt_out: str) -> dict[str, str]:
+    """The hook sets POSTHOG_TELEMETRY_OPT_OUT=1 for every formatter it starts, which would also
+    stop this event. The sender gets the developer's own value back instead."""
+    env = dict(os.environ)
+    env["HOGLI_GIT_HOOK"] = "pre-commit"
+    env.pop("POSTHOG_TELEMETRY_OPT_OUT", None)
+    if telemetry_opt_out:
+        env["POSTHOG_TELEMETRY_OPT_OUT"] = telemetry_opt_out
+    # The child has no terminal, so it reads the human verdict from HOGLI_ACTOR, as a nested
+    # hogli command does.
+    if any(os.isatty(fd) for fd in (0, 1, 2)):
+        env["HOGLI_ACTOR"] = "human"
+    return env
+
+
+def start_sender(properties: dict[str, object], telemetry_opt_out: str) -> None:
+    """Hand the event to a detached child process. The child pays for importing hogli and for the
+    network, so the hook returns as soon as the child has its input. The child's output goes to
+    /dev/null, because a harness that reads the commit's output waits for every process that
+    holds the pipe open."""
+    payload = json.dumps(properties).encode()
+    if len(payload) > MAX_PAYLOAD_BYTES:
+        return
+    stderr = None if os.environ.get("HOGLI_DEBUG") == "1" else subprocess.DEVNULL
+    child = subprocess.Popen(
+        [sys.executable, str(Path(__file__).resolve()), SEND_TELEMETRY_FLAG],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=stderr,
+        env=sender_env(telemetry_opt_out),
+        cwd=REPO_ROOT,
+        start_new_session=True,
+    )
+    assert child.stdin is not None
+    child.stdin.write(payload)
+    child.stdin.close()
+
+
+def report_run(properties: dict[str, object], started_ns: str | None, telemetry_opt_out: str) -> None:
+    """Telemetry must never change what the hook decides, so any error here is dropped."""
+    try:
+        start_sender({"surface": "hook", "duration_ms": duration_ms(started_ns), **properties}, telemetry_opt_out)
+    except Exception:
+        pass
+
+
 def run_hook(args: argparse.Namespace) -> int:
     """Exit 0 lets the commit through and 1 blocks it. On any other exit the filter failed, and
     the hook lets the commit through."""
@@ -722,17 +913,109 @@ def run_hook(args: argparse.Namespace) -> int:
     change = StagedChange(lines, names)
     if EXCEPTIONS_FILE in names:
         change = StagedChange(lines, names, git_file(f"HEAD:{EXCEPTIONS_FILE}"), git_file(f":{EXCEPTIONS_FILE}"))
-    code, text = HookFilter(read(args.output), read(args.stderr), args.status, change, args.hoglint).verdict()
+    hook_filter = HookFilter(read(args.output), read(args.stderr), args.status, change, args.hoglint)
+    code, text = hook_filter.verdict()
     if text:
         print(text)
+    try:
+        properties = hook_filter.run_properties(code)
+    except Exception:
+        return code
+    report_run(properties, args.started_ns, args.telemetry_opt_out)
     return code
+
+
+def git_text(*args: str) -> str:
+    return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
+
+
+def write_key_file(path: Path, replace: bool) -> None:
+    """Writes the key to a temporary file first and then links or moves it into place, so the key
+    file never exists without its full content, even when the sender is killed half way or another
+    worktree's sender writes at the same time."""
+    temporary = path.with_name(f"{path.name}.{os.getpid()}")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "wb") as file:
+        file.write(secrets.token_hex(32).encode())
+    try:
+        if replace:
+            os.replace(temporary, path)
+        else:
+            os.link(temporary, path)
+    except FileExistsError:
+        pass
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def telemetry_key() -> bytes:
+    """A random secret in the clone's common git directory, shared by its worktrees and never
+    sent. Without it, a reader of the telemetry could hash a guessed path or branch name and
+    match the result against the event. A damaged key file is replaced, because a short key makes
+    the hashes guessable again."""
+    path = Path(git_text("rev-parse", "--path-format=absolute", "--git-common-dir")) / TELEMETRY_KEY_FILE
+    if not path.exists():
+        write_key_file(path, replace=False)
+    key = path.read_bytes()
+    if len(key) == TELEMETRY_KEY_LENGTH:
+        return key
+    write_key_file(path, replace=True)
+    return path.read_bytes()
+
+
+def keyed(key: bytes, text: str, length: int) -> str:
+    return hmac.new(key, text.encode(), hashlib.sha256).hexdigest()[:length]
+
+
+def worktree_branch_key(key: bytes) -> str:
+    """Groups the runs of one worktree and branch, because one person can run several agents in
+    parallel under one anonymous id."""
+    return keyed(key, f"{git_text('rev-parse', '--show-toplevel')}\0{git_text('branch', '--show-current')}", 16)
+
+
+def installed_version(package: str) -> str | None:
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version(package)
+    except PackageNotFoundError:
+        return None
+
+
+def send_telemetry() -> int:
+    """The detached child: send the event from stdin through hogli's telemetry client, under the
+    same rules as every hogli event. The hook's last-resort `python3` may not have hogli, and then
+    nothing is sent."""
+    try:
+        properties = json.load(sys.stdin)
+        sys.path.insert(0, str(REPO_ROOT / "tools" / "hogli-commands"))
+        from hogli import telemetry
+
+        if not telemetry.is_active():
+            return 0
+        from hogli_commands.telemetry_props import invocation_identity_properties
+
+        key = telemetry_key()
+        properties.update(
+            fingerprints=[keyed(key, fingerprint, 12) for fingerprint in properties.get("fingerprints", [])],
+            hoglint_version=installed_version("hoglint"),
+            worktree_branch_key=worktree_branch_key(key),
+            os=platform.system(),
+            **invocation_identity_properties(),
+        )
+        telemetry.track(TELEMETRY_EVENT, properties)
+        telemetry.flush(timeout=10)
+    except Exception as error:
+        if os.environ.get("HOGLI_DEBUG") == "1":
+            print(f"hoglint_run telemetry failed: {error}", file=sys.stderr)
+    return 0
 
 
 def report_findings(args: argparse.Namespace, changed: ChangedLines) -> None:
     output, stderr = read(args.output), read(args.stderr)
-    report = ShadowReport(output, stderr, args.status, args.until, changed)
+    report = ShadowReport(output, stderr, args.status, changed, args.base)
     print("::group::hoglint output")
-    # hoglint prints the PR's paths as they are, and a path may hold a line break followed by a
+    # Hoglint prints the PR's paths as they are, and a path may hold a line break followed by a
     # workflow command, so the runner reads no command until the echo ends.
     resume = secrets.token_hex(16)
     print(f"::stop-commands::{resume}")
@@ -751,38 +1034,37 @@ def report_findings(args: argparse.Namespace, changed: ChangedLines) -> None:
 
 
 def run_ci(args: argparse.Namespace) -> int:
-    changed: list[str] = []
     lines = ChangedLines()
     if args.base:
         try:
-            changed = git_names(args.base, "HEAD")
             lines = ChangedLines.of(git_diff(args.base, "HEAD"), git_names("--diff-filter=A", args.base, "HEAD"))
         except Exception as error:
             print(f"Could not read the changes of this pull request ({error}).")
     try:
         report_findings(args, lines)
     except Exception as error:
-        print(f"Could not read hoglint's output ({error}). hoglint runs in shadow, so this step passes.")
-    if changed:
-        try:
-            pyproject_diff = git_diff(args.base, "HEAD", "--", "pyproject.toml")
-            for notice in OldToolEdits(changed, pyproject_diff, args.until).notices():
-                print(notice)
-        except Exception as error:
-            print(f"Could not read the pyproject.toml diff ({error}).")
+        print(f"Could not read hoglint's output ({error}). hoglint's own exit decides this check.")
     return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("output", type=Path, help="file with hoglint's stdout, the full view (`--all`)")
+    parser.add_argument("output", type=Path, nargs="?", help="file with hoglint's stdout, the full view (`--all`)")
     parser.add_argument("--stderr", type=Path, help="file with hoglint's stderr")
     parser.add_argument("--status", type=int, default=1, help="hoglint's exit code")
     parser.add_argument("--hook", action="store_true", help="filter by the staged diff and exit 1 to block")
     parser.add_argument("--hoglint", default="hoglint", help="hook: the command that ran hoglint, for the hints")
-    parser.add_argument("--until", default="", help="CI: the day hoglint starts to block, as people read it")
     parser.add_argument("--base", help="CI: the pull request's base commit, to find the lines it changes")
+    parser.add_argument("--started-ns", help="hook: the time the hook started hoglint, from time.time_ns()")
+    parser.add_argument(
+        "--telemetry-opt-out",
+        default="",
+        help="hook: the developer's POSTHOG_TELEMETRY_OPT_OUT, before the hook sets its own",
+    )
+    parser.add_argument(SEND_TELEMETRY_FLAG, action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.send_telemetry:
+        return send_telemetry()
     if not args.hook:
         return run_ci(args)
     try:
@@ -790,6 +1072,7 @@ def main() -> int:
     except Exception as error:
         # Exit 1 blocks the commit, so a failure here must not end with Python's own exit 1.
         print(f"hoglint: could not compare the findings with the staged lines ({error}).")
+        report_run({"outcome": "filter_failed", "hoglint_status": args.status}, args.started_ns, args.telemetry_opt_out)
         return 2
 
 

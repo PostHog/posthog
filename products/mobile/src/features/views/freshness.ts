@@ -171,6 +171,21 @@ export function refreshHintText(until: number | null, now: number = serverNow())
     return `You can refresh again in ${minutesUntil(until, now)} min.`
 }
 
+export function dashboardStatusText(
+    status: StatusLine,
+    blocked: BlockedState,
+    cachedPull: boolean,
+    now: number = serverNow()
+): string | null {
+    if (status.kind === 'updating' || (status.kind === 'age' && status.failed)) {
+        return status.text
+    }
+    if (cachedPull || (blocked.blocked && status.kind !== 'hidden')) {
+        return refreshHintText(blocked.until, now)
+    }
+    return status.kind === 'fresh' ? 'Pull down to refresh.' : status.text
+}
+
 /**
  * The web dashboard's shared rule: a forced pass waits until `Dashboard.last_refresh` is 5 minutes old, unless the
  * oldest visible tile is already 5 minutes old. Returns the server ms when the rule stops blocking, or null.

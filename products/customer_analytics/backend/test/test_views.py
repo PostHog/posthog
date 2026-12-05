@@ -514,6 +514,44 @@ class TestAccountViewSet(APIBaseTest):
         assert status_date is not None
         self.assertEqual(status_date.isoformat(), "2026-08-01T12:30:00+00:00")
 
+    @parameterized.expand([("session", False), ("environment_key", True)])
+    def test_account_endpoints_only_use_rows_from_the_requested_environment(self, _name: str, use_key: bool) -> None:
+        account = self._create_account(name="Parent account", external_id="parent-account")
+        environment = Team.objects.create(organization=self.organization, parent_team=self.team, name="Environment")
+        headers = {}
+        if use_key:
+            token = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                label="Environment account editor",
+                user=self.user,
+                secure_value=hash_key_value(token),
+                scopes=["account:write"],
+                scoped_teams=[environment.id],
+            )
+            self.client.logout()
+            headers["authorization"] = f"Bearer {token}"
+
+        accounts_url = f"/api/environments/{environment.id}/accounts/"
+        detail_url = f"{accounts_url}{account.id}/"
+        response = self.client.get(accounts_url, headers=headers)
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert response.json()["results"] == []
+        assert self.client.get(detail_url, headers=headers).status_code == status.HTTP_404_NOT_FOUND
+        assert (
+            self.client.get(
+                f"{accounts_url}by_external_id/", {"external_id": account.external_id}, headers=headers
+            ).status_code
+            == status.HTTP_404_NOT_FOUND
+        )
+        assert (
+            self.client.patch(detail_url, {"name": "Changed"}, format="json", headers=headers).status_code
+            == status.HTTP_404_NOT_FOUND
+        )
+        assert self.client.delete(detail_url, headers=headers).status_code == status.HTTP_404_NOT_FOUND
+        account.refresh_from_db()
+        assert account.name == "Parent account"
+
     def test_list(self):
         a1 = self._create_account(name="Account 1")
         a2 = self._create_account(name="Account 2")
@@ -2122,6 +2160,7 @@ class TestCustomPropertyDefinitionViewSet(APIBaseTest):
         self.assertEqual(status.HTTP_201_CREATED, response.status_code, response.json())
         data = response.json()
         self.assertEqual(data["name"], "ARR")
+        self.assertEqual(data["key"], "arr")
         self.assertEqual(data["display_type"], "currency")
         self.assertTrue(data["is_big_number"])
         self.assertIn("id", data)
@@ -2202,6 +2241,25 @@ class TestCustomPropertyDefinitionViewSet(APIBaseTest):
         response = self._create(name="ARR")
 
         self.assertEqual(status.HTTP_409_CONFLICT, response.status_code, response.json())
+
+    @parameterized.expand(
+        [
+            ("lookalike_name", "ARR", None, "arr", "arr_2"),
+            ("non_latin_names", "Выручка", None, "Отток", "property_2"),
+            ("name_freed_by_rename", "ARR", "Revenue", "ARR", "arr_2"),
+        ]
+    )
+    def test_create_with_a_taken_key_gets_a_suffixed_key(
+        self, _name, first_name, renamed_to, second_name, expected_key
+    ):
+        first = self._create(name=first_name).json()
+        if renamed_to:
+            self.client.patch(f"{self.endpoint_base}{first['id']}/", {"name": renamed_to}, format="json")
+
+        response = self._create(name=second_name)
+
+        self.assertEqual(status.HTTP_201_CREATED, response.status_code, response.json())
+        self.assertEqual(response.json()["key"], expected_key)
 
     def test_list_returns_only_current_team_ordered_by_name(self):
         self._create(name="Beta", display_type="text")
@@ -2773,6 +2831,72 @@ class TestCustomPropertySourceViewSet(APIBaseTest):
         assert toggled.status_code == status.HTTP_200_OK
         assert toggled.json()["is_enabled"] is False
 
+    def test_account_source_rejects_remove_missing_row_behavior(self):
+        response = self.client.post(
+            self.endpoint,
+            {
+                "definition": str(self.definition.id),
+                "saved_query": str(self.view.id),
+                "source_column": "mrr",
+                "key_column": "org_id",
+                "missing_row_behavior": "remove",
+            },
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+
+    def test_patch_rejects_remove_missing_row_behavior_for_account_source(self):
+        created = self.client.post(
+            self.endpoint,
+            {
+                "definition": str(self.definition.id),
+                "saved_query": str(self.view.id),
+                "source_column": "mrr",
+                "key_column": "org_id",
+            },
+            format="json",
+        )
+        assert created.status_code == status.HTTP_201_CREATED, created.content
+
+        patched = self.client.patch(
+            f"{self.endpoint}{created.json()['id']}/", {"missing_row_behavior": "remove"}, format="json"
+        )
+
+        assert patched.status_code == status.HTTP_400_BAD_REQUEST, patched.content
+        assert b"only supported for person properties" in patched.content
+
+    @patch("posthoganalytics.feature_enabled", return_value=True)
+    def test_patch_rejects_remove_missing_row_behavior_for_group_source(self, _flag):
+        definition = self.client.post(
+            f"/api/projects/{self.team.id}/custom_property_definitions/",
+            {"name": "Plan tier", "display_type": "text", "target_type": "group", "group_type_index": 0},
+            format="json",
+        )
+        assert definition.status_code == status.HTTP_201_CREATED, definition.content
+        source = ExternalDataSource.objects.create(
+            team=self.team, source_id="s", connection_id="c", status="Running", source_type="Stripe"
+        )
+        schema = ExternalDataSchema.objects.create(team=self.team, source=source, name="orgs")
+        created = self.client.post(
+            self.endpoint,
+            {
+                "definition": definition.json()["id"],
+                "external_data_schema": str(schema.id),
+                "column_property_map": {"plan": "plan_tier"},
+                "key_column": "org_id",
+            },
+            format="json",
+        )
+        assert created.status_code == status.HTTP_201_CREATED, created.content
+
+        patched = self.client.patch(
+            f"{self.endpoint}{created.json()['id']}/", {"missing_row_behavior": "remove"}, format="json"
+        )
+
+        assert patched.status_code == status.HTTP_400_BAD_REQUEST, patched.content
+        assert b"only supported for person properties" in patched.content
+
     def _person_definition_and_schema(self):
         definition = create_custom_property_definition(
             team_id=self.team.id, name="Plan tier", target_type=TargetType.PERSON.value
@@ -2811,6 +2935,7 @@ class TestCustomPropertySourceViewSet(APIBaseTest):
             {
                 "column_property_map": {"plan": "plan_tier", "seats": "seat_count"},
                 "column_descriptions": {"seats": " Seat count "},
+                "missing_row_behavior": "remove",
             },
             format="json",
         )
@@ -2819,6 +2944,7 @@ class TestCustomPropertySourceViewSet(APIBaseTest):
         assert patched.json()["id"] == source_id
         assert patched.json()["column_property_map"] == {"plan": "plan_tier", "seats": "seat_count"}
         assert patched.json()["column_descriptions"] == {"seats": "Seat count"}
+        assert patched.json()["missing_row_behavior"] == "remove"
 
         invalid = self.client.patch(f"{self.endpoint}{source_id}/", {"column_property_map": {}}, format="json")
         assert invalid.status_code == status.HTTP_400_BAD_REQUEST, invalid.content
@@ -2858,6 +2984,7 @@ class TestCustomPropertySourceViewSet(APIBaseTest):
         assert create_properties["target_type"] == TargetType.PERSON.value
         assert create_properties["mapped_column_count"] == 2
         assert create_properties["reads_warehouse_table"] is True
+        assert create_properties["missing_row_behavior"] == "keep"
 
     def test_create_person_source_with_account_binding_is_rejected(self):
         definition, _schema = self._person_definition_and_schema()
@@ -2922,6 +3049,19 @@ class TestCustomPropertySourceViewSet(APIBaseTest):
         runs = self.client.get(f"{self.endpoint}{source_id}/runs/")
         assert runs.status_code == status.HTTP_200_OK
         assert any(run["status"] == "running" for run in runs.json()["results"])
+
+    @patch("products.warehouse_sources.backend.facade.temporal.trigger_schema_sync")
+    @patch("posthoganalytics.feature_enabled", return_value=True)
+    def test_person_source_sync_rejects_personal_api_keys(self, _flag, trigger_schema_sync) -> None:
+        source_id = self._create_person_source()
+        endpoint = f"{self.endpoint}{source_id}/sync/"
+        self.client.logout()
+        key = self.create_personal_api_key_with_scopes(["account:write", "external_data_source:write"])
+
+        denied = self.client.post(endpoint, HTTP_AUTHORIZATION=f"Bearer {key}")
+
+        assert denied.status_code == status.HTTP_403_FORBIDDEN, denied.content
+        trigger_schema_sync.assert_not_called()
 
     @patch("posthoganalytics.feature_enabled", return_value=True)
     def test_create_group_definition_and_source_round_trip(self, _flag):

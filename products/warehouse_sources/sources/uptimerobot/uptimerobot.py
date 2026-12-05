@@ -178,8 +178,9 @@ def _post(session: requests.Session, method: str, data: dict[str, Any], logger: 
         error = payload.get("error") or {}
         message = error.get("message") or str(error)
         # Invalid/missing keys surface as {"type": "invalid_parameter", "parameter_name": "api_key"}
-        # (verified against the live API); monitor-scoped keys hitting non-monitor endpoints report
-        # api_key errors too.
+        # (verified against the live API). A monitor-scoped key calling an account-wide method
+        # (getAlertContacts/getMWindows/getPSPs) surfaces as {"type": "not_authorized", ...} instead,
+        # with no "api_key" mention, so it falls through to the non-retryable entry in source.py.
         if "api_key" in str(error.get("parameter_name") or "") or "api_key" in str(message):
             raise UptimeRobotAuthError(f"{AUTH_ERROR_PREFIX}: {message}")
         raise UptimeRobotAPIError(f"UptimeRobot API error ({error.get('type')}): {message}")
@@ -277,7 +278,7 @@ def _get_v3_rows(
         logger.debug(f"UptimeRobot: resuming {config.name} from cursor {cursor}")
 
     while True:
-        params: dict[str, Any] = {"limit": V3_PAGE_LIMIT} if config.v3_accepts_limit else {}
+        params: dict[str, Any] = {"limit": config.v3_page_limit} if config.v3_accepts_limit else {}
         if cursor:
             params["cursor"] = cursor
         payload = _get_v3(session, config.method, params, logger)
@@ -315,7 +316,7 @@ def _child_list_pages(
 ) -> Iterator[tuple[list[dict[str, Any]], str | None]]:
     cursor = start_cursor
     while True:
-        params: dict[str, Any] = {"limit": V3_PAGE_LIMIT} if config.v3_accepts_limit else {}
+        params: dict[str, Any] = {"limit": config.v3_page_limit} if config.v3_accepts_limit else {}
         if cursor:
             params["cursor"] = cursor
         payload = _get_v3(session, path, params, logger)

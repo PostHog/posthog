@@ -2,11 +2,26 @@
 
 from typing import Any
 
+from django.db import models
+
 from pydantic import BaseModel, Field
 
 from posthog.schema import RecordingsQuery
 
 from products.replay_vision.backend.models.replay_scanner import apply_experiment_targeting
+
+# The bounds the API enforces on a stored scope. A variant key comes from a flag's JSONB filters,
+# where nothing bounds its length or how many there are, so a writer checks them before storing one.
+MAX_VARIANT_KEY_LENGTH = 400
+MAX_SCOPE_VARIANTS = 128
+
+
+class VariantsSource(models.TextChoices):
+    """Where a scope's `variants` list came from, which decides whether the launch receiver may
+    extend it. A class-backed enum so the generated OpenAPI component is named for it."""
+
+    ALL_AT_CREATION = "all_at_creation", "Every variant the experiment had when the scanner was made"
+    USER = "user", "A subset someone picked"
 
 
 class ExperimentScopeSettings(BaseModel, frozen=True):

@@ -15,8 +15,9 @@ from posthog.dataclasses import frozen
 from posthog.models import Team, User
 from posthog.storage import object_storage
 
-from products.access_control.backend.facade.contracts import ObjectAccessRef
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.cohorts.backend.facade.api import (
     find_cohort_ref_by_description,
     get_cohort_ref,
@@ -29,6 +30,7 @@ from products.workflows.backend.facade.contracts import (
     ContactsCohortFilled,
     ContactsCohortGone,
     ContactsImportAccessLost,
+    ContactsPartMissing,
     PeopleImportInvalid,
     ProviderContactsResult,
 )
@@ -85,8 +87,8 @@ def stage_provider_contacts(
     creator = _check_creator(team_id, user_id)
     if isinstance(creator, ProviderContactsResult):
         return creator
-    team, user, access = creator.team, creator.user, creator.access
-    cohort = import_cohort(team_id, user, access, description=cohort_description, name=cohort_name, source=source)
+    team, user = creator.team, creator.user
+    cohort = import_cohort(team_id, user, description=cohort_description, name=cohort_name, source=source)
     if cohort.cohort_id is None:
         return ProviderContactsResult(status="failed", notes=(cohort.problem,))
 
@@ -123,18 +125,21 @@ def stage_provider_contacts(
         )
 
     storage_prefix = f"{_STORAGE_FOLDER}/team-{team_id}/{import_key}"
+    existing = existing_distinct_ids(team_id, [person["distinct_id"] for person in people])
+    for person in people:
+        if person["distinct_id"] not in existing:
+            person["new"] = True
     chunks = 0
     for chunks, start in enumerate(range(0, len(people), CONTACT_CHUNK_SIZE), start=1):
         object_storage.write(
             _chunk_key(storage_prefix, chunks - 1), json.dumps(people[start : start + CONTACT_CHUNK_SIZE])
         )
-    existing = existing_distinct_ids(team_id, [person["distinct_id"] for person in people])
     return ProviderContactsResult(
         status="created" if people else "skipped",
         cohort_id=cohort.cohort_id,
         cohort_name=cohort.name,
         people=len(people),
-        new_people=sum(1 for person in people if person["distinct_id"] not in existing),
+        new_people=sum(1 for person in people if person.get("new")),
         skipped_new_people=skipped_new_people,
         dropped=dropped,
         person_emails=tuple(sorted(person_emails)),
@@ -172,7 +177,6 @@ def send_provider_contact_properties(
 class _Creator:
     team: Team
     user: User
-    access: UserAccessControl
 
 
 def _require_creator(team_id: int, user_id: int | None) -> None:
@@ -187,21 +191,32 @@ def _check_creator(team_id: int, user_id: int | None) -> _Creator | ProviderCont
     user = User.objects.filter(id=user_id).first()
     if user is None:
         return ProviderContactsResult(status="failed", notes=("The person who started this import no longer exists.",))
-    access = UserAccessControl(user=user, team=team)
+    subject = Subject(user_id=user.pk)
     # The import runs in the background, so the person who started it may have lost access since.
-    if not user.is_active or not access.has_project_access:
-        return ProviderContactsResult(
-            status="failed", notes=("The person who started this import can't access this project anymore.",)
-        )
-    if not access.check_access_level_for_resource("person", "editor"):
-        return ProviderContactsResult(
-            status="failed", notes=("The person who started this import can't edit persons in this project.",)
-        )
-    return _Creator(team=team, user=user, access=access)
+    with authorization.authorization_session():
+        if not user.is_active or not authorization.check(
+            resource=Resource.project(team_id), action=Action.VIEW, subject=subject
+        ):
+            return ProviderContactsResult(
+                status="failed", notes=("The person who started this import can't access this project anymore.",)
+            )
+        if not authorization.check(
+            resource=Resource(type=ResourceType.PERSON, project_id=team_id), action=Action.EDIT, subject=subject
+        ):
+            return ProviderContactsResult(
+                status="failed", notes=("The person who started this import can't edit persons in this project.",)
+            )
+    return _Creator(team=team, user=user)
 
 
 def import_contact_chunk(
-    team_id: int, storage_prefix: str, chunk: int, *, send_events: bool, created_by_id: int | None
+    team_id: int,
+    storage_prefix: str,
+    chunk: int,
+    *,
+    send_events: bool,
+    created_by_id: int | None,
+    wait_for_people: bool = True,
 ) -> ContactChunkOutcome:
     """Send one stored part's events, then wait until ingestion has created its people.
 
@@ -209,16 +224,18 @@ def import_contact_chunk(
     """
     _require_creator(team_id, created_by_id)
     key = _chunk_key(storage_prefix, chunk)
-    people = read_people(key)
-    if send_events and people:
+    people = _read_chunk(key)
+    if send_events:
         _send(Team.objects.get(id=team_id), people, key)
     distinct_ids = [person["distinct_id"] for person in people]
     deadline = time.monotonic() + WAIT_FOR_PEOPLE_SECONDS
     delay = WAIT_FIRST_DELAY_SECONDS
     while True:
         found = existing_distinct_ids(team_id, distinct_ids)
-        if len(found) >= len(distinct_ids) or time.monotonic() >= deadline:
-            return ContactChunkOutcome(people=len(people), found=len(found))
+        if not wait_for_people or len(found) >= len(distinct_ids) or time.monotonic() >= deadline:
+            return ContactChunkOutcome(
+                people=len(people), found=len(found), new_people=sum(1 for person in people if person.get("new"))
+            )
         time.sleep(delay)
         delay = min(delay * 2, WAIT_MAX_DELAY_SECONDS)
 
@@ -243,7 +260,12 @@ def _send(team: Team, people: list[StagedPerson], key: str) -> None:
             object_storage.write(acknowledged_key, json.dumps(sorted(acknowledged)))
         events = [event for event in events if event["event_uuid"] in unacknowledged]
     if events:
-        raise ContactsCaptureFailed(f"Capture didn't acknowledge {len(events)} events.")
+        new = {event["event_uuid"] for event, person in zip(set_events(people, key), people) if person.get("new")}
+        raise ContactsCaptureFailed(
+            f"Capture didn't acknowledge {len(events)} events.",
+            acknowledged=len(acknowledged),
+            new_people=len(acknowledged & new),
+        )
 
 
 def fill_contacts_cohort(
@@ -257,16 +279,16 @@ def fill_contacts_cohort(
     # Someone can delete the cohort while the parts are sent, and a deleted cohort stays as it was left.
     if cohort is None or cohort.deleted or not cohort.is_static:
         raise ContactsCohortGone("The cohort for this list was deleted or isn't static anymore.")
-    ref = ObjectAccessRef(
-        resource="cohort", id=str(cohort.id), team_id=cohort.team_id, created_by_id=cohort.created_by_id
+    resource = Resource(
+        type=ResourceType.COHORT, id=str(cohort.id), project_id=cohort.team_id, created_by_id=cohort.created_by_id
     )
     # Replacing the members removes people too, so the creator must still be able to edit this cohort.
-    if not creator.access.check_access_level_for_ref(ref, "editor"):
+    if not authorization.check(resource=resource, action=Action.EDIT, subject=Subject(user_id=creator.user.pk)):
         raise ContactsImportAccessLost("The person who started this import can't edit this cohort anymore.")
     members = [
         person["distinct_id"]
         for chunk in range(chunks)
-        for person in read_people(_chunk_key(storage_prefix, chunk))
+        for person in _read_chunk(_chunk_key(storage_prefix, chunk))
         if person.get("member", True)
     ]
     replaced = replace_static_cohort_members(team_id=team_id, cohort_id=cohort_id, distinct_ids=members)
@@ -296,6 +318,14 @@ def staged_contact_imports() -> set[tuple[int, str]]:
         if team.startswith("team-") and team[5:].isdigit() and import_run:
             found.add((int(team[5:]), import_run))
     return found
+
+
+def _read_chunk(key: str) -> list[StagedPerson]:
+    people = read_people(key)
+    # A stored part is never empty. Reading a missing one as no people would remove its people from their cohort.
+    if not people:
+        raise ContactsPartMissing("A stored part of this contact list is missing.")
+    return people
 
 
 def _chunk_key(storage_prefix: str, chunk: int) -> str:
