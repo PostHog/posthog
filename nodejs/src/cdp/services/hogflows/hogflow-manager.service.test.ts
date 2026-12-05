@@ -87,7 +87,7 @@ describe('HogFlowManager', () => {
 
     const hasPayload = (row: Record<string, unknown>): boolean =>
         Object.entries(row).some(
-            ([column, value]) => !['id', 'row_version', 'unchanged'].includes(column) && value !== null
+            ([column, value]) => !['id', 'team_id', 'row_version', 'unchanged'].includes(column) && value !== null
         )
 
     // Polls on performance.now(), because these tests freeze Date.now()
@@ -599,6 +599,39 @@ describe('HogFlowManager', () => {
                 expect(inputsOf(reloaded)).toEqual(expected)
             }
         )
+    })
+
+    it('loads no workflow of a deactivated organization, and loads them again once it is reactivated', async () => {
+        manager = new HogFlowManagerService(hub.postgres, hub.pubSub, hub.encryptedFields, false, true)
+        const updateOrganization = async (isActive: boolean): Promise<void> => {
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = $1 WHERE id = (SELECT organization_id FROM posthog_team WHERE id = $2)',
+                [isActive, teamId1],
+                'setOrganizationActive'
+            )
+        }
+        const setOrganizationActive = async (isActive: boolean): Promise<void> => {
+            await updateOrganization(isActive)
+            // This is normally dispatched by django
+            manager['onHogFlowsReloaded'](teamId1, [hogFlows[0].id, hogFlows[1].id])
+        }
+
+        expect(await manager.getHogFlow(hogFlows[0].id)).toMatchObject({ id: hogFlows[0].id })
+        await updateOrganization(false)
+        // A refresh without the reload message finds the cached flow's row unchanged
+        manager['lazyLoader'].markForRefresh(hogFlows[0].id)
+        expect(await manager.getHogFlow(hogFlows[0].id)).toBeNull()
+
+        await setOrganizationActive(false)
+        expect(await manager.getHogFlowsForTeam(teamId1)).toEqual([])
+        expect(await manager.getHogFlow(hogFlows[0].id)).toBeNull()
+
+        await setOrganizationActive(true)
+        expect((await manager.getHogFlowsForTeam(teamId1)).map((flow) => flow.id).sort()).toEqual(
+            [hogFlows[0].id, hogFlows[1].id].sort()
+        )
+        expect(await manager.getHogFlow(hogFlows[0].id)).toMatchObject({ id: hogFlows[0].id })
     })
 
     describe('encrypted inputs', () => {

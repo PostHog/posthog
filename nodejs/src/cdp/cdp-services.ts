@@ -163,6 +163,7 @@ export type CdpCoreServicesConfig = Pick<
     UsageIngestionConfig &
     Pick<
         CdpConfig,
+        | 'CDP_SKIP_DEACTIVATED_ORGANIZATIONS'
         | 'CDP_REDIS_HOST'
         | 'CDP_REDIS_PORT'
         | 'CDP_REDIS_PASSWORD'
@@ -506,12 +507,18 @@ export function createCdpCoreServices(
     // source has to be applied for `dualRead` / `dualWrite` to see it.
     configureValkeyReads(config.CDP_VALKEY_READ_FEATURES)
 
-    const hogFunctionManager = new HogFunctionManagerService(deps.postgres, deps.pubSub, deps.encryptedFields)
+    const hogFunctionManager = new HogFunctionManagerService(
+        deps.postgres,
+        deps.pubSub,
+        deps.encryptedFields,
+        config.CDP_SKIP_DEACTIVATED_ORGANIZATIONS
+    )
     const hogFlowManager = new HogFlowManagerService(
         deps.postgres,
         deps.pubSub,
         deps.encryptedFields,
-        config.CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN
+        config.CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN,
+        config.CDP_SKIP_DEACTIVATED_ORGANIZATIONS
     )
 
     const hogWatcherConfig = {
@@ -748,9 +755,19 @@ export function createCdpCoreServices(
     )
     const hogFlowInvocationRunner = new HogFlowInvocationRunner(recipientPreferencesService)
 
+    // Bounces and complaints for a deactivated organization's workflows keep arriving after it stops sending.
+    // They must still count under its workflows, or the sending tier sweep reads its complaint rate as clean.
+    const feedbackHogFlowManager = config.CDP_SKIP_DEACTIVATED_ORGANIZATIONS
+        ? new HogFlowManagerService(
+              deps.postgres,
+              deps.pubSub,
+              deps.encryptedFields,
+              config.CDP_HOGFLOW_LOAD_WITHOUT_EMAIL_DESIGN
+          )
+        : hogFlowManager
     const emailTrackingService = new EmailTrackingService(
         hogFunctionManager,
-        hogFlowManager,
+        feedbackHogFlowManager,
         hogFunctionMonitoringService,
         capturedEventsService,
         teamWorkflowsConfigService,

@@ -104,6 +104,7 @@ import {
 import { InvocationResultsService } from './services/invocation-results.service'
 import { IdempotentJobQueue, JobQueue } from './services/job-queue/job-queue.interface'
 import { createInvocationSanitizer } from './services/job-queue/shared'
+import { isTeamOrganizationInactive } from './services/managers/deactivated-organizations'
 import { GroupsManagerService, GroupsMap } from './services/managers/groups-manager.service'
 import { HogFunctionManagerService } from './services/managers/hog-function-manager.service'
 import { PersonsManagerService } from './services/managers/persons-manager.service'
@@ -970,6 +971,18 @@ export class CdpApi {
             }
         }
 
+    // A test run carries its config in the request, so the manager filters alone do not stop it.
+    private async rejectsDeactivatedOrganization(teamId: number, res: express.Response): Promise<boolean> {
+        if (
+            !this.config.CDP_SKIP_DEACTIVATED_ORGANIZATIONS ||
+            !(await isTeamOrganizationInactive(this.deps.postgres, teamId))
+        ) {
+            return false
+        }
+        res.status(403).json({ error: 'The organization is deactivated' })
+        return true
+    }
+
     private postFunctionInvocation = async (req: ModifiedRequest, res: express.Response): Promise<any> => {
         const requestOrigins = new Set<string>()
         try {
@@ -1003,10 +1016,16 @@ export class CdpApi {
             if (!team) {
                 return res.status(404).json({ error: 'Team not found' })
             }
-
             globals = isConvertibleClickHouseEvent(clickhouse_event)
                 ? convertToHogFunctionInvocationGlobals(clickhouse_event, team, this.config.SITE_URL)
                 : globals
+
+            // Transformations keep running at ingestion for a deactivated organization, but their previews are refused
+            // like any other test run. A preview runs the code the request sends, and an event transformation preview
+            // can read the team's stored secret inputs and integrations.
+            if (await this.rejectsDeactivatedOrganization(team.id, res)) {
+                return
+            }
 
             const functionType: string | undefined = configuration?.type ?? hogFunction?.type
 
@@ -1316,6 +1335,9 @@ export class CdpApi {
 
             if (!team) {
                 return res.status(404).json({ error: 'Team not found' })
+            }
+            if (await this.rejectsDeactivatedOrganization(team.id, res)) {
+                return
             }
 
             // NOTE: We allow the hog flow to be null if it is a "new" hog flow
