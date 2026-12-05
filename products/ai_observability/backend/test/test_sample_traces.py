@@ -134,3 +134,9 @@ class TestSeed(SimpleTestCase):
                 return {"result": "drop", "details": "invalid_options"}
 
             self._seed(results_for)
+
+    def test_raises_when_capture_does_not_answer_for_an_event(self) -> None:
+        with self.assertRaisesRegex(
+            RuntimeError, r"did not store \d+ of \d+ events: \['unconfirmed \(no result for the event\)'\]"
+        ):
+            self._seed(lambda event: None)

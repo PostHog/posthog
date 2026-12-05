@@ -161,8 +161,13 @@ def _post_chunk(token: str, host: str, chunk: list[CaptureEvent]) -> None:
         timeout=60,
     )
     response.raise_for_status()
+    # Capture answers with one result per event, so an event without an ok or warning result is unconfirmed.
     results = response.json().get("results", {})
-    rejected = [f"{r['result']} ({r.get('details')})" for r in results.values() if r.get("result") in ("drop", "retry")]
+    rejected = [
+        f"{r['result']} ({r.get('details')})" if isinstance(r, dict) else "unconfirmed (no result for the event)"
+        for r in (results.get(event["uuid"]) for event in chunk)
+        if not (isinstance(r, dict) and r.get("result") in ("ok", "warning"))
+    ]
     if rejected:
         raise RuntimeError(f"Capture did not store {len(rejected)} of {len(chunk)} events: {sorted(set(rejected))}")
 
