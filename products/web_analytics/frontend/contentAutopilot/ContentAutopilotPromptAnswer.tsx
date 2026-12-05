@@ -117,6 +117,7 @@ export const ContentAutopilotPromptAnswer = (): JSX.Element => {
                             <div className="grid grid-cols-1 @3xl/prompt-report:grid-cols-3 gap-4">
                                 <div className="min-w-0 @3xl/prompt-report:col-span-2">
                                     <ContentAutopilotAnswerText
+                                        engine={shownCheck.engine}
                                         text={shownAnswerBody.text}
                                         mentions={shownAnswerMentions}
                                         sentences={shownAnswerBody.sentences}

@@ -52,6 +52,15 @@ const DATAFORSEO_ENGINES = new Set([
 
 export const isDataForSeoEngine = (engine: string): boolean => DATAFORSEO_ENGINES.has(engine)
 
+const EMPTY_ANSWER_TEXT: Record<string, string> = {
+    'google-ai-overview': 'Google showed no AI Overview for this search.',
+}
+
+/** What an answer without text means. For an engine that reads a results page, an empty answer is a page without
+ *  the AI answer on it, not a broken engine. */
+export const emptyAnswerText = (engine: string): string =>
+    EMPTY_ANSWER_TEXT[engine] ?? 'The engine returned an empty answer.'
+
 export const DATAFORSEO_ANSWERS_NOTE = 'Answers for this engine come from a third-party data provider (DataForSEO).'
 export const PROMPT_PERSONAL_DATA_NOTE = "Prompts shouldn't contain personal data."
 

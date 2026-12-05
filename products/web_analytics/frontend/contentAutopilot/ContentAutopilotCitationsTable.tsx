@@ -9,6 +9,7 @@ import { AiVisibilityTag } from './AiVisibilityTag'
 import { ContentAutopilotAnswerText } from './ContentAutopilotAnswerText'
 import { ContentAutopilotCheckResult } from './ContentAutopilotCheckResult'
 import { ContentAutopilotEngineLabel } from './ContentAutopilotEngineLabel'
+import { DATAFORSEO_ANSWERS_NOTE, isDataForSeoEngine } from './utils'
 
 /** One row per answer behind a cited page, cited site or search. Expanding a row shows the answer. */
 export const ContentAutopilotCitationsTable = ({
@@ -37,8 +38,14 @@ export const ContentAutopilotCitationsTable = ({
             rowExpandable: (citation) => citation.answer_snippet !== null,
             onRowExpand: onExpand,
             expandedRowRender: (citation) => (
-                <div className="p-2">
+                <div className="flex flex-col gap-2 p-2">
+                    {isDataForSeoEngine(citation.engine) ? (
+                        <Text size="xs" variant="muted" className="m-0">
+                            {DATAFORSEO_ANSWERS_NOTE}
+                        </Text>
+                    ) : null}
                     <ContentAutopilotAnswerText
+                        engine={citation.engine}
                         text={fullAnswers[citation.id] ?? citation.answer_snippet ?? ''}
                         mentions={null}
                         sentences={[]}
