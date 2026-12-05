@@ -6,6 +6,7 @@ from collections.abc import Collection
 from typing import Optional
 from uuid import UUID
 
+from django.conf import settings
 from django.db import models, transaction
 from django.utils import timezone
 
@@ -29,10 +30,12 @@ from products.workflows.backend.facade.contracts import (
 )
 from products.workflows.backend.facade.enums import HogFlowOriginProduct
 from products.workflows.backend.models import HogFlow, TeamWorkflowsConfig
+from products.workflows.backend.models.hog_flow.hog_flow import SANDBOX_EMAIL_ACTION_TYPE
 from products.workflows.backend.services.hog_flow_writes import create_workflow, update_workflow
 from products.workflows.backend.services.sandbox_email.provisioning import (
     has_verified_own_sender,
     organization_blocked,
+    provision_sandbox_sender,
     sandbox_adoption_enabled,
 )
 
@@ -92,15 +95,39 @@ def code_email_actions(key: str) -> list[dict]:
     )
 
 
-def _actions(*, name: str, step_config: dict, email: dict) -> list[dict]:
-    return [
+def test_sender_actions(content: TransactionalEmailContent) -> list[dict]:
+    """The steps of a transactional email on the PostHog test sender. It sends from the test sender's own address,
+    so the template's sender, reply-to and tracking settings wait in the template until it moves to a verified
+    sender."""
+    return _with_email_step(
         {
-            "id": TRIGGER_ACTION_ID,
-            "name": "Trigger",
+            "id": TRANSACTIONAL_EMAIL_ACTION_ID,
+            "name": content.name,
             "description": "",
-            "type": "trigger",
-            "config": {"type": "api"},
-        },
+            "type": SANDBOX_EMAIL_ACTION_TYPE,
+            "on_error": "abort",
+            "config": {
+                **({"message_category_id": str(content.message_category_id)} if content.message_category_id else {}),
+                "message_category_type": "transactional",
+                "inputs": {
+                    "email": {
+                        "templating": "liquid",
+                        "value": {
+                            "to": {"email": RECIPIENT_EXPRESSION},
+                            "subject": content.subject,
+                            "preheader": content.preheader,
+                            "text": content.text,
+                            "html": content.html,
+                        },
+                    }
+                },
+            },
+        }
+    )
+
+
+def _actions(*, name: str, step_config: dict, email: dict) -> list[dict]:
+    return _with_email_step(
         {
             "id": TRANSACTIONAL_EMAIL_ACTION_ID,
             "name": name,
@@ -120,7 +147,20 @@ def _actions(*, name: str, step_config: dict, email: dict) -> list[dict]:
                     }
                 },
             },
+        }
+    )
+
+
+def _with_email_step(email_step: dict) -> list[dict]:
+    return [
+        {
+            "id": TRIGGER_ACTION_ID,
+            "name": "Trigger",
+            "description": "",
+            "type": "trigger",
+            "config": {"type": "api"},
         },
+        email_step,
         {
             "id": EXIT_ACTION_ID,
             "name": "Exit",
@@ -131,9 +171,12 @@ def _actions(*, name: str, step_config: dict, email: dict) -> list[dict]:
     ]
 
 
-def _content_fields(content: TransactionalEmailContent, from_integration_id: int) -> dict:
+def _content_fields(content: TransactionalEmailContent, from_integration_id: int | None) -> dict:
+    """The workflow fields for the content. A None sender puts the email on the PostHog test sender."""
     if not content.subject or not (content.html or content.text):
         raise TransactionalEmailContentInvalid()
+    if from_integration_id is None:
+        return {**_flow_fields(content.name, test_sender_actions(content)), "billable_action_types": []}
     return _flow_fields(content.name, transactional_email_actions(content, from_integration_id))
 
 
@@ -214,6 +257,14 @@ def code_send_sandbox_sender_available(team: Team) -> bool:
     return not has_verified_own_sender(team.id) and sandbox_adoption_enabled(team) and not organization_blocked(team)
 
 
+def transactional_test_sender_available(team: Team, *, sensitive: bool) -> bool:
+    """Whether a transactional email can go on the PostHog test sender. The test sender stores what it sends,
+    so a sensitive email can't use it."""
+    return (
+        not sensitive and settings.WORKFLOWS_SANDBOX_EMAIL_RUNTIME_ENABLED and code_send_sandbox_sender_available(team)
+    )
+
+
 def sending_domain_setup(team_id: int) -> SendingDomainSetup:
     unverified = [
         sender.id for sender in IntegrationManager.email.credentials.list(team_id) if not sender.config.get("verified")
@@ -227,20 +278,63 @@ def sending_domain_setup(team_id: int) -> SendingDomainSetup:
     )
 
 
-def _current_sender(flow: HogFlow) -> int | None:
+def _email_step(actions: list[dict]) -> dict | None:
     # The email step is missing when someone edited the workflow directly. The update writes it back.
-    email = next((action for action in flow.actions if action.get("id") == TRANSACTIONAL_EMAIL_ACTION_ID), None)
-    if email is None:
+    return next((action for action in actions if action.get("id") == TRANSACTIONAL_EMAIL_ACTION_ID), None)
+
+
+def _current_sender(flow: HogFlow) -> int | None:
+    email = _email_step(flow.actions)
+    if email is None or email.get("type") == SANDBOX_EMAIL_ACTION_TYPE:
         return None
     return email["config"]["inputs"]["email"]["value"]["from"].get("integrationId")
+
+
+def _on_test_sender(flow: HogFlow) -> bool:
+    email = _email_step(flow.actions)
+    return email is not None and email.get("type") == SANDBOX_EMAIL_ACTION_TYPE
+
+
+def _sender_for_address(team_id: int, from_email: str) -> int | None:
+    try:
+        return code_send_sender_id(team_id=team_id, email=from_email or None)
+    except (TransactionalEmailSenderUnavailable, TransactionalEmailSenderRequired):
+        return None
+
+
+def transactional_workflows_on_test_sender(
+    *, team_id: int, workflow_ids: Collection[UUID] | None = None
+) -> frozenset[UUID]:
+    """The transactional email workflows that send from the PostHog test sender, among `workflow_ids` when given."""
+    flows = HogFlow.objects.filter(
+        team_id=team_id,
+        origin_product=HogFlowOriginProduct.TRANSACTIONAL_EMAILS,
+        actions__contains=[{"id": TRANSACTIONAL_EMAIL_ACTION_ID, "type": SANDBOX_EMAIL_ACTION_TYPE}],
+    )
+    if workflow_ids is not None:
+        if not workflow_ids:
+            return frozenset()
+        flows = flows.filter(id__in=list(workflow_ids))
+    return frozenset(flows.values_list("id", flat=True))
 
 
 # Callers run outside a workflows request, so the revision writes need the team scope set here.
 @with_team_scope()
 def create_transactional_email_workflow(
-    *, team_id: int, user_id: Optional[int], content: TransactionalEmailContent
+    *, team_id: int, user_id: Optional[int], content: TransactionalEmailContent, on_test_sender: bool = False
 ) -> UUID:
-    from_integration_id = resolve_transactional_email_sender(team_id, content.from_integration_id)
+    """Create the workflow. With `on_test_sender`, it sends from the PostHog test sender instead of a verified one.
+    Raise when the test sender isn't available to this project."""
+    from_integration_id: int | None
+    if on_test_sender:
+        team = Team.objects.get(id=team_id)
+        if not transactional_test_sender_available(team, sensitive=content.sensitive):
+            raise TransactionalEmailSenderUnavailable()
+        # The test sender only sends for a project that has its sender row.
+        provision_sandbox_sender(team, None)
+        from_integration_id = None
+    else:
+        from_integration_id = resolve_transactional_email_sender(team_id, content.from_integration_id)
     result = create_workflow(
         team_id=team_id,
         user_id=user_id,
@@ -257,7 +351,9 @@ def create_transactional_email_workflow(
 @with_team_scope()
 def update_transactional_email_workflow(
     *, team_id: int, user_id: Optional[int], hog_flow_id: UUID, content: TransactionalEmailContent
-) -> None:
+) -> int | None:
+    """Write the content as a new version. Return the sender it sends from, or None for the PostHog test sender.
+    An email on the test sender moves to a verified sender for its address once one exists."""
     with transaction.atomic():
         # The lock keeps the status read here current, so update_workflow can't find it changed.
         flow = (
@@ -268,8 +364,18 @@ def update_transactional_email_workflow(
         )
         if flow is None:
             raise WorkflowNotFound()
+        from_integration_id: int | None
         if content.from_integration_id:
             from_integration_id = resolve_transactional_email_sender(team_id, content.from_integration_id)
+        elif _on_test_sender(flow):
+            from_integration_id = _sender_for_address(team_id, content.from_email)
+            if from_integration_id is None:
+                team = Team.objects.get(id=team_id)
+                # An email already on the test sender stays there when the flag turns off, but not for a blocked
+                # organization or once it is sensitive.
+                if content.sensitive or organization_blocked(team):
+                    raise TransactionalEmailSenderUnavailable()
+                provision_sandbox_sender(team, None)
         else:
             from_integration_id = _current_sender(flow) or resolve_transactional_email_sender(team_id, None)
         update_workflow(
@@ -284,6 +390,7 @@ def update_transactional_email_workflow(
             validated_status=flow.status,
             keeps_live_sensitivity=False,
         )
+    return from_integration_id
 
 
 @with_team_scope()

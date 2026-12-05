@@ -30,7 +30,7 @@ export function NoVerifiedSender({ onAddSender }: { onAddSender: () => void }): 
             thingName="email sender"
             description={
                 testSenderOffered
-                    ? "Transactional emails send from a verified domain. Set one up here, or write the email now with the PostHog test sender and save it. Once your domain is verified, make it transactional on the email's API tab."
+                    ? 'Transactional emails send from a verified domain. Set one up here, or start now with the PostHog test sender. It only sends to members of your organization until you verify a domain, then the email moves to it.'
                     : "Transactional emails send from a verified domain. Set one up here. Once it's verified, you can finish this email."
             }
             isEmpty

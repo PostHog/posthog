@@ -12,6 +12,7 @@ import { EmailSenderPicker } from 'scenes/hog-functions/email-templater/EmailSen
 
 import { EmailSetupModal } from '../../../Channels/EmailSetup/EmailSetupModal'
 import { sandboxSenderLogic } from '../../../Channels/sandboxSenderLogic'
+import { TEST_SENDER_SENSITIVE_REASON } from '../../../Channels/testSenderOffer'
 import { workflowsEmailSuspensionLogic } from '../../../workflowsEmailSuspensionLogic'
 import { transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
 import { NoVerifiedSender } from './NoVerifiedSender'
@@ -57,6 +58,23 @@ function SenderStepContent({ onAddSender }: { onAddSender: () => void }): JSX.El
         return <Spinner className="text-lg" />
     }
 
+    if (sendsFromTestSender && draft.sensitive) {
+        return (
+            <LemonBanner
+                type="warning"
+                className="max-w-200"
+                action={{
+                    children: 'Set up a sending domain',
+                    onClick: onAddSender,
+                    'data-attr': 'transactional-email-wizard-setup-sender',
+                }}
+            >
+                {TEST_SENDER_SENSITIVE_REASON} Turn off Protect sensitive data on the Name step, or set up a sending
+                domain.
+            </LemonBanner>
+        )
+    }
+
     if (sendsFromTestSender) {
         return (
             <LemonBanner
@@ -68,8 +86,8 @@ function SenderStepContent({ onAddSender }: { onAddSender: () => void }): JSX.El
                     'data-attr': 'transactional-email-wizard-setup-sender',
                 }}
             >
-                This email uses the PostHog test sender until you verify a sending domain. Save it now, and make it
-                transactional once your domain is verified.
+                This email uses the PostHog test sender until you verify a sending domain. Until then, it only reaches
+                members of your organization.
             </LemonBanner>
         )
     }
