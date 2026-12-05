@@ -29,7 +29,7 @@ import {
     MENTION_PLACE_NO_COMPETITORS_DESCRIPTION,
     POSITION_DESCRIPTION,
 } from './promptReport'
-import { engineTopicGrid, overviewTiles } from './promptsOverview'
+import { engineTopicGrid, overviewScreen, overviewTiles } from './promptsOverview'
 import { brandedAnswersNote, segmentPrompts, sortEngines, windowRange } from './utils'
 
 export const ContentAutopilotPromptsOverview = (): JSX.Element => {
@@ -50,14 +50,14 @@ export const ContentAutopilotPromptsOverview = (): JSX.Element => {
     const { topic } = useValues(contentAutopilotFiltersLogic)
     const { setupContext, wizardStep } = useValues(contentAutopilotSetupLogic)
 
-    if (overviewError === 'forbidden') {
+    const screen = overviewScreen(overviewError, wizardStep)
+    if (screen === 'disabled') {
         return <ContentAutopilotPromptsDisabled />
     }
-    // The wizard reads only the setup context, so an overview failure must not hide it mid-setup.
-    if (wizardStep) {
+    if (screen === 'wizard' && wizardStep) {
         return <AiVisibilitySetupWizard step={wizardStep} />
     }
-    if (overviewError === 'failed') {
+    if (screen === 'error') {
         return (
             <AiVisibilityBanner
                 type="error"
