@@ -53,6 +53,7 @@ from posthog.hogql.transforms.type_aware_simplification import (
     simplify_argmax_over_non_nullable,
     simplify_redundant_type_operations,
 )
+from posthog.hogql.transforms.winning_event_rows import filter_events_to_winning_rows
 from posthog.hogql.visitor import clone_expr
 from posthog.hogql.workload import WorkloadCollector
 
@@ -321,6 +322,12 @@ def prepare_ast_for_printing(
                     scopes=[scope.type for scope in stack if scope.type is not None] if stack else None,
                     resolver_factory=resolver_factory,
                 )
+
+    # The filter needs resolved types to find an aggregate over a properties document. It must run before lazy-table
+    # resolution and the property passes, because they compile the subquery that the filter adds.
+    if dialect == "clickhouse" and context.uses_new_events_schema():
+        with context.timings.measure("filter_events_to_winning_rows"):
+            filter_events_to_winning_rows(node, context, resolver_factory)
 
     # Modifier drives the production rollout (per-team override / staged default); the context flag
     # remains as the direct opt-in for tests and internal callers.

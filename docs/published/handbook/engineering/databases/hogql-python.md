@@ -358,6 +358,17 @@ A call with more path after the first key, such as `JSONExtractString(properties
 String, floating-point and Boolean extraction skip the serialization as well: they read the native value and apply the function's conversion and missing-value rules, independently of property-definition types. A stored floating-point value keeps the parser for string extraction, because JSON number formatting decides the result. It reads as false for Boolean extraction and as `Double` for `JSONType`, because the serialized form of an integral value is an integer token.
 Integer extraction keeps ClickHouse's JSON parser on the serialized value, because its coercion rules cost more SQL than the parse saves.
 `JSONHas`, a key computed per row and a call with no key still rebuild the whole document.
+A grouped query that returns the document of one row of each group, such as `argMax(properties, timestamp)`, would rebuild the document of every row of the group.
+On the native table HogQL adds a filter to such a query that keeps the rows where the second argument equals the group's maximum: `(distinct_id, timestamp) IN (SELECT distinct_id, max(timestamp) FROM events WHERE ... GROUP BY distinct_id)`.
+The subquery reads no document, so the query rebuilds a document for one row of each group and for the rows that tie with it.
+A query gets the filter when it reads the events table alone and every aggregate is `argMax` or `max` over one expression, or every aggregate is `argMin` or `min` over one expression.
+`count()` or any other aggregate needs every row, so a query that has one stays as written.
+`argMax` skips a row whose first argument is NULL, so every first argument must be a document or an events column that holds no NULL, such as `event`, or `toString` of one.
+A property such as `properties.plan` keeps the query as written.
+The filter, the grouping keys and the second argument run twice, so they cannot read a document, hold a subquery, call `rand()`, or read through a join other than the person ID overrides.
+When the query has a LIMIT and neither HAVING nor ORDER BY reads a document, the subquery takes HAVING, ORDER BY, LIMIT and OFFSET, and only the groups of the requested page get a document.
+A query with the filter runs with `load_balancing = 'in_order'`, which sends both reads to the same replica of each shard.
+A row that the subquery found on one replica can be missing on a replica that lags behind it, and its group would then lose all of its rows.
 Grouping keys and expressions evaluated after grouping use the general property reader so conversions reference the same expression as GROUP BY.
 This includes window inputs, HAVING, ORDER BY and LIMIT BY; ordinary aggregate inputs and row-level predicates retain direct-path optimizations.
 A JSON function with a constant first key reads the stored value after grouping, as it does before grouping, when its result depends on the stored type or on the content of an object or array.
