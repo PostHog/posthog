@@ -2423,6 +2423,27 @@ describe('featureFlagLogic', () => {
         })
     })
 
+    describe('hasEncryptedPayloadBeenSaved', () => {
+        it('is false for a new flag that turns encryption on before its first save', async () => {
+            router.actions.push(urls.featureFlag('new'))
+            const newLogic = featureFlagLogic({ id: 'new' })
+            newLogic.mount()
+            try {
+                await expectLogic(newLogic).toFinishAllListeners()
+                await expectLogic(newLogic, () => {
+                    newLogic.actions.setFeatureFlag({
+                        ...newLogic.values.featureFlag,
+                        is_remote_configuration: true,
+                        has_encrypted_payloads: true,
+                        filters: { ...v1Filters(newLogic.values.featureFlag), payloads: { true: '{"a": 1}' } },
+                    })
+                }).toMatchValues({ hasEncryptedPayloadBeenSaved: false })
+            } finally {
+                newLogic.unmount()
+            }
+        })
+    })
+
     describe('setFeatureFlagFilters', () => {
         it.each([
             ['an empty payload snapshot', {}],

@@ -1546,7 +1546,7 @@ export interface featureFlagLogicValues {
         | 'Release toggle (boolean)'
         | 'Remote configuration (single payload)'
     hasEarlyAccessFeatures: boolean
-    hasEncryptedPayloadBeenSaved: boolean | undefined
+    hasEncryptedPayloadBeenSaved: boolean
     hasExperiment: boolean | null
     hasSurveys: boolean | null
     hasUnsavedChanges: boolean
@@ -2736,7 +2736,10 @@ export interface featureFlagLogicMeta {
             currentOrganization: OrganizationType | null,
             currentProjectId: number | null
         ) => ProjectSelectOption[]
-        hasEncryptedPayloadBeenSaved: (featureFlag: FeatureFlagType, props: any) => boolean | undefined
+        hasEncryptedPayloadBeenSaved: (
+            featureFlag: FeatureFlagType,
+            originalFeatureFlag: FeatureFlagType | null
+        ) => boolean
         hasExperiment: (featureFlag: FeatureFlagType) => boolean | null
         showStaleFlagBanner: (featureFlag: FeatureFlagType, flagStatus: FeatureFlagStatusResponseApi | null) => boolean
         deletedCohortFilters: (featureFlag: FeatureFlagType) => CohortPropertyFilter[]
@@ -5976,16 +5979,11 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                 projectSelectOptions(currentOrganization?.teams, currentProjectId),
         ],
         hasEncryptedPayloadBeenSaved: [
-            (s) => [s.featureFlag, s.props],
-            (featureFlag: FeatureFlagType, props) => {
-                if (!featureFlag.has_encrypted_payloads) {
-                    return false
-                }
-                const savedFlag = featureFlagsLogic
-                    .findMounted()
-                    ?.values.featureFlags.results.find((flag) => flag.id === props.id)
-                return savedFlag?.has_encrypted_payloads
-            },
+            (s) => [s.featureFlag, s.originalFeatureFlag],
+            (featureFlag: FeatureFlagType, originalFeatureFlag: FeatureFlagType | null): boolean =>
+                !!featureFlag.has_encrypted_payloads &&
+                !!originalFeatureFlag?.id &&
+                !!originalFeatureFlag.has_encrypted_payloads,
         ],
         hasExperiment: [
             (s) => [s.featureFlag],
