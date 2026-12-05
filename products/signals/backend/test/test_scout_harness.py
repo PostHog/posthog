@@ -2815,17 +2815,20 @@ async def test_run_acts_as_the_skill_creator_when_one_resolves(ateam, aorganizat
 @pytest.mark.asyncio
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "emit,read_fails",
+    "emit,read_fails,self_parented",
     [
-        pytest.param(True, False, id="live"),
-        pytest.param(False, False, id="dry_run"),
-        pytest.param(True, True, id="read_fails"),
+        pytest.param(True, False, False, id="live"),
+        pytest.param(False, False, False, id="dry_run"),
+        pytest.param(True, True, False, id="read_fails"),
+        pytest.param(True, False, True, id="project_that_names_itself_as_parent"),
     ],
 )
 async def test_run_of_a_scout_in_a_space_describes_the_space_and_stamps_it(
-    ateam, aorganization, aerrors_skill, emit, read_fails
+    ateam, aorganization, aerrors_skill, emit, read_fails, self_parented
 ):
     def _seed_space() -> UUID:
+        if self_parented:
+            Team.objects.filter(id=ateam.id).update(parent_team_id=ateam.id)
         creator = User.objects.create_and_join(
             aorganization, f"space-owner-{random.randint(1, 99999)}@example.com", None
         )

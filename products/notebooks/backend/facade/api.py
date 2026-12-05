@@ -244,13 +244,22 @@ def create_markdown_notebook_in_folder(
     user_id: int | None,
     created_by_id: int | None,
     creation_source: str = NotebookCreationSource.SERVER,
+    replaces_notebook_id: UUID | None = None,
 ) -> contracts.NotebookData:
     """Create a markdown notebook filed in `folder`, a file system path, in place of the default notebooks folder.
 
     The notebook keeps the default visibility, because any other visibility removes its file system entry.
+    A notebook that replaces `replaces_notebook_id`, deleted or not, starts at a version above that notebook's.
+    Raises `NotebookCellLimitExceeded` when the markdown holds more cells than a notebook allows.
     """
     notebook = logic.create_markdown_notebook_in_folder(
-        team_id, title=title, markdown=markdown, folder=folder, user_id=user_id, created_by_id=created_by_id
+        team_id,
+        title=title,
+        markdown=markdown,
+        folder=folder,
+        user_id=user_id,
+        created_by_id=created_by_id,
+        replaces_notebook_id=replaces_notebook_id,
     )
     transaction.on_commit(
         lambda: capture_notebook_created(

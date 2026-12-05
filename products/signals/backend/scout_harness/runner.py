@@ -91,6 +91,7 @@ from products.signals.backend.scout_harness.skill_loader import (
     resolve_report_channel_variant,
     skill_uses_report_channel,
 )
+from products.signals.backend.scout_harness.suggestions import is_root_team
 from products.signals.backend.scout_harness.team_limits import (
     BackgroundBackoff,
     github_read_access_for_team,
@@ -616,7 +617,7 @@ async def _arun_signals_scout(
     # no read are checked first, so that a run in no space waits for no database worker.
     space = (
         await database_sync_to_async(_dispatch_space, thread_sensitive=False)(team, config, user_id)
-        if trial is None and config.space_id is not None and team.parent_team_id is None
+        if trial is None and config.space_id is not None and is_root_team(team)
         else None
     )
     space_section = _SpaceSection()

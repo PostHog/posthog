@@ -31,7 +31,7 @@ from products.notebooks.backend.facade.contracts import (
 )
 from products.signals.backend.models import SignalReport, SignalScratchpad
 from products.signals.backend.scout_harness.scout_naming import scout_display_name
-from products.signals.backend.spaces import logic
+from products.signals.backend.spaces import logic, membership
 from products.signals.backend.spaces.contracts import (
     ContextConflict,
     InvalidSpecTransition,
@@ -123,6 +123,7 @@ def _context_document(space: SignalSpace, user_id: int | None, *, for_write: boo
             folder=current.collection.path,
             user_id=creator_id,
             created_by_id=creator_id,
+            replaces_notebook_id=current.context_notebook_id,
         )
         current.context_notebook_id = notebook.id
         current.save(update_fields=["context_notebook", "updated_at"])
@@ -204,9 +205,11 @@ def _specs(space: SignalSpace) -> QuerySet[SignalSpaceSpec]:
     return SignalSpaceSpec.objects.for_team(space.team_id).filter(space=space)
 
 
-def _with_details(rows: QuerySet[SignalSpaceSpec], team_id: int) -> QuerySet[SignalSpaceSpec]:
+def _with_details(rows: QuerySet[SignalSpaceSpec], team_id: int, report_team_id: int) -> QuerySet[SignalSpaceSpec]:
+    # A space spans the project's environments, but a reader acts on one environment's reports.
     evidence = (
         SignalSpaceSpecEvidence.objects.for_team(team_id)
+        .filter(report__team_id=report_team_id)
         .exclude(report__status=SignalReport.Status.DELETED)
         .select_related("report")
         .only("spec_id", "report_id", "report__title", "report__status")
@@ -237,15 +240,22 @@ def _describe_spec(row: SignalSpaceSpec, notebook: NotebookHeader, *, markdown: 
     )
 
 
-def list_specs(space: SignalSpace, page: PageRequest, *, state: str | None = None, reader: User | None) -> Page[Spec]:
-    """The space's specs without their bodies, newest first, narrowed to one state when given."""
+def list_specs(
+    space: SignalSpace, page: PageRequest, *, state: str | None = None, reader: User | None, report_team_id: int
+) -> Page[Spec]:
+    """The space's specs without their bodies, newest first, narrowed to one state when given.
+
+    The evidence of each spec holds only the reports of team `report_team_id`.
+    """
     user_id = _actor_id(reader)
     rows = _specs(space)
     if state is not None:
         rows = rows.filter(state=state)
     notebook_ids = list(rows.values_list("notebook_id", flat=True))
     headers = notebooks.live_notebook_headers(space.team_id, notebook_ids, user_id=user_id)
-    visible = _with_details(rows.filter(notebook_id__in=headers), space.team_id).order_by("-created_at", "-pk")
+    visible = _with_details(rows.filter(notebook_id__in=headers), space.team_id, report_team_id).order_by(
+        "-created_at", "-pk"
+    )
     return Page(
         count=len(headers),
         results=[
@@ -269,10 +279,13 @@ def list_open_specs(space: SignalSpace) -> list[OpenSpec]:
 
 
 @_document_access(spec=True)
-def get_spec(space: SignalSpace, spec_id: UUID, *, reader: User | None) -> Spec:
-    """One spec with its body. Raises `SignalSpaceSpec.DoesNotExist`."""
+def get_spec(space: SignalSpace, spec_id: UUID, *, reader: User | None, report_team_id: int) -> Spec:
+    """One spec with its body, and the evidence that cites reports of team `report_team_id`.
+
+    Raises `SignalSpaceSpec.DoesNotExist`.
+    """
     user_id = _actor_id(reader, spec=True)
-    row = _with_details(_specs(space), space.team_id).get(pk=spec_id)
+    row = _with_details(_specs(space), space.team_id, report_team_id).get(pk=spec_id)
     notebook = notebooks.get_markdown_notebook(space.team_id, row.notebook_id, user_id=user_id)
     if notebook is None:
         raise SignalSpaceSpec.DoesNotExist
@@ -285,17 +298,22 @@ def _check_owner(space: SignalSpace, owner_id: int | None) -> None:
 
 
 def _replace_evidence(spec: SignalSpaceSpec, report_ids: list[UUID], report_team_id: int) -> None:
-    if len(report_ids) > SignalSpaceSpec.MAX_EVIDENCE:
+    """Replace the spec's evidence from team `report_team_id`. The evidence from other environments stays."""
+    ids = set(report_ids)
+    evidence = SignalSpaceSpecEvidence.objects.for_team(spec.team_id).filter(spec=spec)
+    if len(ids) + evidence.exclude(report__team_id=report_team_id).count() > SignalSpaceSpec.MAX_EVIDENCE:
         raise ValidationError(
             {"evidence_report_ids": f"A spec can cite at most {SignalSpaceSpec.MAX_EVIDENCE} reports."}
         )
-    ids = set(report_ids)
+    # Evidence rows before reports, the order in which the cascade of a report delete takes them.
+    evidence.filter(report__team_id=report_team_id).delete()
     reports = SignalReport.objects.filter(team_id=report_team_id, pk__in=ids).exclude(
         status=SignalReport.Status.DELETED
     )
-    if set(reports.values_list("pk", flat=True)) != ids:
+    # The foreign key checks at commit lock the reports in insert order. Locked here first in id order, they
+    # cannot cross a merge that holds some of them FOR UPDATE. The lock also keeps a report until commit.
+    if membership.lock_key_share(SignalReport, list(reports.values_list("pk", flat=True))) != ids:
         raise ValidationError({"evidence_report_ids": "Choose reports that exist in this project."})
-    SignalSpaceSpecEvidence.objects.for_team(spec.team_id).filter(spec=spec).delete()
     SignalSpaceSpecEvidence.all_teams.bulk_create(
         [
             SignalSpaceSpecEvidence(team_id=spec.team_id, spec=spec, report_id=report_id)
@@ -339,14 +357,17 @@ def create_spec(
             created_by=created_by,
             surface=tree.surface,
         )
-    notebook = notebooks.create_markdown_notebook_in_folder(
-        current.team_id,
-        title=title,
-        markdown=body_markdown,
-        folder=folder,
-        user_id=user_id,
-        created_by_id=user_id,
-    )
+    try:
+        notebook = notebooks.create_markdown_notebook_in_folder(
+            current.team_id,
+            title=title,
+            markdown=body_markdown,
+            folder=folder,
+            user_id=user_id,
+            created_by_id=user_id,
+        )
+    except NotebookCellLimitExceeded as error:
+        raise ValidationError({"body_markdown": str(error)}) from error
     spec = SignalSpaceSpec.all_teams.create(
         space=current,
         team=current.team,
@@ -357,7 +378,7 @@ def create_spec(
         owner_id=owner_id,
     )
     _replace_evidence(spec, evidence_report_ids, report_team_id)
-    return get_spec(current, spec.id, reader=created_by)
+    return get_spec(current, spec.id, reader=created_by, report_team_id=report_team_id)
 
 
 def _lock_spec(
@@ -418,7 +439,7 @@ def update_spec(
     if changes.title is not None:
         notebooks.rename_notebook(space.team_id, row.notebook_id, title=changes.title, user_id=user_id)
     row.save(update_fields=["state", "owner", "updated_at"])
-    return get_spec(space, spec_id, reader=user)
+    return get_spec(space, spec_id, reader=user, report_team_id=report_team_id)
 
 
 @_document_access(spec=True)

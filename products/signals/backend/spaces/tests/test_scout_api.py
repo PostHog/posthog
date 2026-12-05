@@ -1,4 +1,5 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 from uuid import uuid4
 
@@ -221,7 +222,7 @@ class TestScoutSpaceAPI(BaseTest):
             return (
                 self._stored_space(),
                 documents.get_context(self.space, reader=None),
-                documents.get_spec(self.space, spec.id, reader=None),
+                documents.get_spec(self.space, spec.id, reader=None, report_team_id=self.space.team_id),
             )
 
         before = stored()
@@ -362,7 +363,7 @@ class TestScoutSpaceAPI(BaseTest):
         other_context = documents.get_context(other, reader=None)
         report = self._report()
 
-        scout_api.update_run_space(
+        updated = scout_api.update_run_space(
             self.scout_run, description="From cart to receipt.", goals=[GoalDraft(text="Fewer failed payments")]
         )
         scout_api.add_run_space_reports(self.scout_run, report_ids=[report.id])
@@ -373,6 +374,10 @@ class TestScoutSpaceAPI(BaseTest):
         )
 
         space = scout_api.get_run_space(self.scout_run)
+        assert (updated.description, [goal.text for goal in updated.goals]) == (
+            "From cart to receipt.",
+            ["Fewer failed payments"],
+        )
         assert space.description == "From cart to receipt."
         assert [goal.text for goal in space.goals] == ["Fewer failed payments"]
         assert list(
@@ -385,6 +390,42 @@ class TestScoutSpaceAPI(BaseTest):
         assert SignalSpace.all_teams.get(pk=other.pk).description == ""
         assert not SignalSpaceGoal.all_teams.filter(space_id=other.pk).exists()
         assert documents.get_context(other, reader=None) == other_context
+
+    @parameterized.expand([("fields",), ("nothing",), ("nothing_with_the_space_deleted",)])
+    def test_update_answers_with_the_state_it_wrote(self, sent: str) -> None:
+        guarded_write = scout_api._guarded_write
+
+        @contextmanager
+        def guard_with_other_writes(run: SignalScoutRun) -> Iterator[Any]:
+            with guarded_write(run) as access:
+                if sent == "nothing_with_the_space_deleted":
+                    logic.delete_space(access.space)
+                yield access
+            if sent == "fields":
+                logic.update_space(self.space, team=self.team, user=self.user, description="Refunds first.")
+                logic.replace_goals(
+                    self.space, [GoalDraft(text="Faster refunds")], team=self.team, user=self.user, created_by=None
+                )
+
+        changes: dict[str, Any] = (
+            {"description": "From cart to receipt.", "goals": [GoalDraft(text="Fewer failed payments")]}
+            if sent == "fields"
+            else {}
+        )
+        with patch.object(scout_api, "_guarded_write", side_effect=guard_with_other_writes):
+            if sent == "nothing_with_the_space_deleted":
+                with self.assertRaises(NoSpace):
+                    scout_api.update_run_space(self.scout_run, **changes)
+                return
+            updated = scout_api.update_run_space(self.scout_run, **changes)
+
+        if sent == "fields":
+            assert (updated.description, [goal.text for goal in updated.goals]) == (
+                "From cart to receipt.",
+                ["Fewer failed payments"],
+            )
+        else:
+            assert updated == scout_api.get_run_space(self.scout_run)
 
     def test_a_scout_proposes_specs_as_itself_and_never_moves_their_state(self) -> None:
         report = self._report()
@@ -406,7 +447,10 @@ class TestScoutSpaceAPI(BaseTest):
         assert (proposed.state, proposed.proposed_by) == ("proposed", SpecProposer(kind="scout", name=_SKILL))
         assert [evidence.report_id for evidence in proposed.evidence] == [report.id]
         assert edited.state == "draft"
-        assert documents.get_spec(self.space, proposed.id, reader=None).body_markdown == "Retry twice."
+        assert (
+            documents.get_spec(self.space, proposed.id, reader=None, report_team_id=self.space.team_id).body_markdown
+            == "Retry twice."
+        )
 
     def test_a_scout_cannot_reach_a_spec_in_another_space(self) -> None:
         other = logic.create_space(team=self.team, user=self.user, name="Billing")
@@ -418,11 +462,11 @@ class TestScoutSpaceAPI(BaseTest):
             report_team_id=self.team.id,
             created_by=self.user,
         )
-        before = documents.get_spec(other, spec.id, reader=None)
+        before = documents.get_spec(other, spec.id, reader=None, report_team_id=other.team_id)
 
         with self.assertRaises(SignalSpaceSpec.DoesNotExist):
             scout_api.update_run_space_spec(
                 self.scout_run, spec.id, body_markdown="Send ten reminders.", base_version=spec.body_version
             )
 
-        assert documents.get_spec(other, spec.id, reader=None) == before
+        assert documents.get_spec(other, spec.id, reader=None, report_team_id=other.team_id) == before

@@ -91,13 +91,23 @@ def update_run_space(
     run: SignalScoutRun, *, description: str | None = None, goals: list[GoalDraft] | None = None
 ) -> ScoutSpace:
     """Change the description, replace the goals, or both."""
+    if description is None and goals is None:
+        # Nothing then holds the space row, so a read inside the write would answer a space deleted meanwhile
+        # with not found. The recheck answers it with `NoSpace`, as it does for every other write.
+        with _guarded_write(run) as access:
+            pass
+        return _read(run, access)
     # A refused goal list must not leave a changed description behind.
     with _guarded_write(run) as access:
         if description is not None:
             logic.update_space(access.space, team=run.team, user=access.user, description=description)
         if goals is not None:
             logic.replace_goals(access.space, goals, team=run.team, user=access.user, created_by=None)
-    return _read(run, access)
+        # Read while the writes above still hold the space row, so the answer shows the state this write commits.
+        space = SignalSpace.all_teams.select_related("collection").get(pk=access.space.pk)
+        written_goals = _goal_rows(space)
+    open_specs = documents.list_open_specs(space)
+    return _describe(space, team=run.team, user=access.user, open_specs=open_specs, goals=written_goals)
 
 
 def replace_run_space_context(run: SignalScoutRun, *, markdown: str, base_version: int) -> SpaceContext:
@@ -153,14 +163,25 @@ def update_run_space_spec(
     return spec
 
 
-def _describe(space: SignalSpace, *, team: Team, user: User, open_specs: list[OpenSpec]) -> ScoutSpace:
-    goals = SignalSpaceGoal.all_teams.filter(space_id=space.pk).order_by("position", "created_at", "id")
+def _goal_rows(space: SignalSpace) -> list[SignalSpaceGoal]:
+    return list(SignalSpaceGoal.all_teams.filter(space_id=space.pk).order_by("position", "created_at", "id"))
+
+
+def _describe(
+    space: SignalSpace,
+    *,
+    team: Team,
+    user: User,
+    open_specs: list[OpenSpec],
+    goals: list[SignalSpaceGoal] | None = None,
+) -> ScoutSpace:
+    goals = _goal_rows(space) if goals is None else goals
     context = documents.get_context(space, reader=None)
     return ScoutSpace(
         id=space.id,
         name=logic.space_name(space),
         description=space.description,
-        goals=logic.describe_goals(list(goals), team=team, user=user),
+        goals=logic.describe_goals(goals, team=team, user=user),
         context_markdown=context.markdown,
         context_version=context.version,
         open_specs=open_specs,

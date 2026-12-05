@@ -16,6 +16,7 @@ from posthog.paging import PageRequest
 
 from products.access_control.backend.facade.testing import create_access_control
 from products.notebooks.backend.facade import api as notebooks
+from products.notebooks.backend.sql_v2_state import MAX_NOTEBOOK_CELLS
 from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalScoutRun, SignalScratchpad
 from products.signals.backend.spaces import documents, logic
 from products.signals.backend.spaces.contracts import (
@@ -27,7 +28,7 @@ from products.signals.backend.spaces.contracts import (
     SpecEvidence,
     SpecProposer,
 )
-from products.signals.backend.spaces.models import SignalSpace, SignalSpaceSpec
+from products.signals.backend.spaces.models import SignalSpace, SignalSpaceSpec, SignalSpaceSpecEvidence
 from products.signals.backend.task_profiles import SCOUT
 from products.tasks.backend.facade import api as tasks
 
@@ -76,13 +77,18 @@ def test_context_recovers_in_current_collection(space, team, user, acting_person
     )
     writing = acting_person in ("writer", "scout_writer")
     if writing:
-        recovered = documents.replace_context(space, markdown="New context", base_version=0, user=actor)
+        with pytest.raises(ContextConflict) as stale:
+            documents.replace_context(space, markdown="New context", base_version=original.version, user=actor)
+        recovered = documents.replace_context(
+            space, markdown="New context", base_version=stale.value.current_version, user=actor
+        )
     else:
         recovered = documents.get_context(space, reader=actor)
     notebook = notebooks.get_notebook(team.pk, recovered.notebook_short_id)
     assert notebook is not None
     assert notebook.created_by_id == (actor.pk if actor is not None and acting_person == "writer" else None)
     assert recovered.notebook_short_id != original.notebook_short_id
+    assert recovered.version > original.version
     assert recovered.markdown == ("New context" if writing else logic.CONTEXT_TEMPLATE)
     assert (
         FileSystem.objects.get(team=team, type="notebook", ref=recovered.notebook_short_id).path
@@ -128,10 +134,12 @@ def test_spec_lifecycle(space, team, user, draft):
     assert proposed.proposed_by == SpecProposer(kind="scout", name="delivery-check")
     assert proposed.owner == user
     assert proposed.evidence == [SpecEvidence(report_id=report.id, title=report.title, status=report.status)]
-    listed = documents.list_specs(space, PageRequest(limit=1, offset=1), reader=None)
+    listed = documents.list_specs(space, PageRequest(limit=1, offset=1), reader=None, report_team_id=space.team_id)
     assert listed.count == 2
     assert [(item.id, item.body_markdown) for item in listed.results] == [(draft.id, None)]
-    filtered = documents.list_specs(space, PageRequest(limit=5), state="proposed", reader=None)
+    filtered = documents.list_specs(
+        space, PageRequest(limit=5), state="proposed", reader=None, report_team_id=space.team_id
+    )
     assert [item.id for item in filtered.results] == [proposed.id]
     changed = documents.update_spec(
         space,
@@ -154,7 +162,7 @@ def test_spec_lifecycle(space, team, user, draft):
     assert notebooks.get_notebook(team.pk, proposed.notebook_short_id) is None
     assert not FileSystem.objects.filter(team=team, ref=proposed.notebook_short_id, type="notebook").exists()
     with pytest.raises(SignalSpaceSpec.DoesNotExist):
-        documents.get_spec(space, proposed.id, reader=None)
+        documents.get_spec(space, proposed.id, reader=None, report_team_id=space.team_id)
 
 
 def test_spec_version_conflict_rolls_back_patch(space, user, draft):
@@ -182,7 +190,7 @@ def test_spec_version_conflict_rolls_back_patch(space, user, draft):
             user=user,
         )
     assert conflict.value.current_version == current.body_version
-    assert documents.get_spec(space, draft.id, reader=None) == current
+    assert documents.get_spec(space, draft.id, reader=None, report_team_id=space.team_id) == current
 
 
 _ALLOWED = {
@@ -204,17 +212,17 @@ def test_spec_transition(space, draft, initial, requested):
     SignalSpaceSpec.all_teams.filter(pk=draft.id).update(state=initial)
     if (initial, requested) in _ALLOWED:
         documents.update_spec(space, draft.id, SpecChanges(state=requested), report_team_id=space.team_id, user=None)
-        assert documents.get_spec(space, draft.id, reader=None).state == requested
+        assert documents.get_spec(space, draft.id, reader=None, report_team_id=space.team_id).state == requested
     else:
         with pytest.raises(InvalidSpecTransition) as refused:
             documents.update_spec(
                 space, draft.id, SpecChanges(state=requested), report_team_id=space.team_id, user=None
             )
         assert (refused.value.current, refused.value.requested) == (initial, requested)
-        assert documents.get_spec(space, draft.id, reader=None).state == initial
+        assert documents.get_spec(space, draft.id, reader=None, report_team_id=space.team_id).state == initial
 
 
-@pytest.mark.parametrize("reason", ["owner", "other_team", "deleted", "too_many"])
+@pytest.mark.parametrize("reason", ["owner", "other_team", "deleted", "too_many", "too_many_with_other_environments"])
 def test_invalid_spec_metadata(space, team, user, draft, reason):
     if reason == "owner":
         outsider = User.objects.create_and_join(
@@ -223,10 +231,15 @@ def test_invalid_spec_metadata(space, team, user, draft, reason):
         changes = SpecChanges(owner_id=outsider.pk)
         field = "owner_id"
     else:
-        if reason == "too_many":
-            reports = SignalReport.objects.bulk_create(
-                [SignalReport(team=team) for _ in range(SignalSpaceSpec.MAX_EVIDENCE + 1)]
-            )
+        if reason.startswith("too_many"):
+            count = SignalSpaceSpec.MAX_EVIDENCE + 1
+            if reason == "too_many_with_other_environments":
+                child = Team.objects.create(organization=team.organization, parent_team=team, name="Staging")
+                SignalSpaceSpecEvidence.all_teams.create(
+                    team=team, spec_id=draft.id, report=SignalReport.objects.create(team=child)
+                )
+                count = SignalSpaceSpec.MAX_EVIDENCE
+            reports = SignalReport.objects.bulk_create([SignalReport(team=team) for _ in range(count)])
             ids = [report.id for report in reports]
         else:
             report_team = Team.objects.create(organization=team.organization) if reason == "other_team" else team
@@ -237,7 +250,81 @@ def test_invalid_spec_metadata(space, team, user, draft, reason):
     with pytest.raises(ValidationError) as invalid:
         documents.update_spec(space, draft.id, changes, report_team_id=team.pk, user=user)
     assert field in invalid.value.detail
-    assert documents.get_spec(space, draft.id, reader=None) == draft
+    assert documents.get_spec(space, draft.id, reader=None, report_team_id=space.team_id) == draft
+
+
+def test_spec_evidence_belongs_to_the_environment_that_cites_it(space, team, draft):
+    child = Team.objects.create(organization=team.organization, parent_team=team, name="Staging")
+    replaced, ours = SignalReport.objects.create(team=team), SignalReport.objects.create(team=team)
+    theirs = SignalReport.objects.create(team=child)
+    for report_team, report in ((team, replaced), (child, theirs), (team, ours)):
+        documents.update_spec(
+            space, draft.id, SpecChanges(evidence_report_ids=[report.id]), report_team_id=report_team.pk, user=None
+        )
+
+    def evidence(report_team: Team) -> tuple[list, list]:
+        listed = documents.list_specs(space, PageRequest(limit=1), reader=None, report_team_id=report_team.pk)
+        read = documents.get_spec(space, draft.id, reader=None, report_team_id=report_team.pk)
+        return [item.report_id for item in listed.results[0].evidence], [item.report_id for item in read.evidence]
+
+    assert evidence(team) == ([ours.id], [ours.id])
+    assert evidence(child) == ([theirs.id], [theirs.id])
+
+
+@pytest.mark.parametrize("operation", ["create", "update"])
+def test_spec_body_over_the_cell_limit_is_refused(space, team, draft, operation):
+    body = "\n\n".join(
+        f'<SQLV2 nodeId="s{index}" code="select {index}" returnVariable="df{index}" />'
+        for index in range(MAX_NOTEBOOK_CELLS + 1)
+    )
+    with pytest.raises(ValidationError) as invalid:
+        if operation == "create":
+            documents.create_spec(
+                space,
+                title="Many cells",
+                body_markdown=body,
+                evidence_report_ids=[],
+                report_team_id=team.pk,
+                created_by=None,
+            )
+        else:
+            documents.update_spec(
+                space,
+                draft.id,
+                SpecChanges(body_markdown=body, base_version=draft.body_version),
+                report_team_id=team.pk,
+                user=None,
+            )
+    assert "body_markdown" in invalid.value.detail
+    assert documents.list_specs(space, PageRequest(limit=5), reader=None, report_team_id=team.pk).count == 1
+    assert documents.get_spec(space, draft.id, reader=None, report_team_id=team.pk) == draft
+
+
+@pytest.mark.parametrize("operation", ["create", "update"])
+def test_evidence_replacement_deletes_old_rows_then_locks_reports_in_id_order(space, team, draft, operation):
+    reports = sorted((SignalReport.objects.create(team=team) for _ in range(2)), key=lambda report: report.id)
+    ids = [report.id for report in reversed(reports)]
+    documents.update_spec(space, draft.id, SpecChanges(evidence_report_ids=[ids[0]]), report_team_id=team.pk, user=None)
+    with CaptureQueriesContext(connection) as queries:
+        if operation == "create":
+            documents.create_spec(
+                space, title="New", body_markdown="", evidence_report_ids=ids, report_team_id=team.pk, created_by=None
+            )
+        else:
+            documents.update_spec(
+                space, draft.id, SpecChanges(evidence_report_ids=ids), report_team_id=team.pk, user=None
+            )
+    evidence_table = f'"{SignalSpaceSpecEvidence._meta.db_table}"'
+
+    def step(sql: str) -> str | None:
+        if sql.startswith(f"DELETE FROM {evidence_table}"):
+            return "delete"
+        if f'"{SignalReport._meta.db_table}"' in sql and sql.endswith("ORDER BY id FOR KEY SHARE"):
+            return "lock"
+        return "insert" if sql.startswith(f"INSERT INTO {evidence_table}") else None
+
+    steps = [name for query in queries.captured_queries if (name := step(query["sql"]))]
+    assert steps == ["delete", "lock", "insert"]
 
 
 @pytest.mark.parametrize("operation", ["read", "update", "delete"])
@@ -245,12 +332,12 @@ def test_spec_is_scoped_to_space(space, team, user, draft, operation):
     other = _create_space(team, user, "Pricing")
     with pytest.raises(SignalSpaceSpec.DoesNotExist):
         if operation == "read":
-            documents.get_spec(other, draft.id, reader=None)
+            documents.get_spec(other, draft.id, reader=None, report_team_id=other.team_id)
         elif operation == "update":
             documents.update_spec(other, draft.id, SpecChanges(state="done"), report_team_id=team.pk, user=user)
         else:
             documents.delete_spec(other, draft.id, user=None)
-    assert documents.get_spec(space, draft.id, reader=None) == draft
+    assert documents.get_spec(space, draft.id, reader=None, report_team_id=space.team_id) == draft
 
 
 @pytest.fixture
@@ -278,8 +365,8 @@ def test_spec_owner_needs_project_access(space, draft, team, member, operation):
         else:
             documents.update_spec(space, draft.id, SpecChanges(owner_id=member.id), report_team_id=team.pk, user=None)
     assert "owner_id" in denied.value.detail
-    assert documents.list_specs(space, PageRequest(limit=2), reader=None).count == 1
-    assert documents.get_spec(space, draft.id, reader=None).owner is None
+    assert documents.list_specs(space, PageRequest(limit=2), reader=None, report_team_id=space.team_id).count == 1
+    assert documents.get_spec(space, draft.id, reader=None, report_team_id=space.team_id).owner is None
 
 
 @pytest.mark.parametrize("operation", ["recover_context", "create_spec"])
@@ -300,7 +387,7 @@ def test_creating_space_notebooks_requires_notebook_write_access(space, team, me
             documents.create_spec(
                 space, title="New", body_markdown="", evidence_report_ids=[], report_team_id=team.pk, created_by=member
             )
-        assert documents.list_specs(space, PageRequest(limit=1), reader=None).count == 0
+        assert documents.list_specs(space, PageRequest(limit=1), reader=None, report_team_id=space.team_id).count == 0
 
 
 @pytest.mark.parametrize("level", ["none", "viewer"])
@@ -325,21 +412,21 @@ def test_spec_notebook_access(space, team, member, draft, level, operation):
     spec = SignalSpaceSpec.objects.for_team(team.pk).get(pk=draft.id)
     create_access_control(team_id=team.pk, resource="notebook", resource_id=str(spec.notebook_id), access_level=level)
     if operation == "list":
-        listed = documents.list_specs(space, PageRequest(limit=5), reader=member)
+        listed = documents.list_specs(space, PageRequest(limit=5), reader=member, report_team_id=space.team_id)
         expected_ids = [] if level == "none" else [draft.id]
         assert (listed.count, [row.id for row in listed.results]) == (len(expected_ids), expected_ids)
     elif operation == "read" and level == "viewer":
-        assert documents.get_spec(space, draft.id, reader=member) == draft
+        assert documents.get_spec(space, draft.id, reader=member, report_team_id=space.team_id) == draft
     else:
         denied = SignalSpaceSpec.DoesNotExist if level == "none" else PermissionDenied
         with pytest.raises(denied):
             if operation == "read":
-                documents.get_spec(space, draft.id, reader=member)
+                documents.get_spec(space, draft.id, reader=member, report_team_id=space.team_id)
             elif operation == "update":
                 documents.update_spec(space, draft.id, SpecChanges(state="done"), report_team_id=team.pk, user=member)
             else:
                 documents.delete_spec(space, draft.id, user=member)
-        assert documents.get_spec(space, draft.id, reader=None) == draft
+        assert documents.get_spec(space, draft.id, reader=None, report_team_id=space.team_id) == draft
 
 
 def test_scout_can_edit_restricted_documents(space, team, member, draft):
@@ -359,7 +446,7 @@ def test_scout_can_edit_restricted_documents(space, team, member, draft):
     )
     assert (edited.state, edited.title, edited.body_markdown) == ("ready", "Scout", "Scout body")
     documents.delete_spec(space, draft.id, user=None)
-    assert documents.list_specs(space, PageRequest(limit=5), reader=None).count == 0
+    assert documents.list_specs(space, PageRequest(limit=5), reader=None, report_team_id=space.team_id).count == 0
 
 
 @pytest.mark.parametrize("operation", ["create", "recover"])
@@ -438,8 +525,16 @@ def test_spec_write_does_not_lock_space(space, draft, operation):
             lambda space, draft, actor: documents.list_memory(space, PageRequest(limit=1), reader=actor),
             PermissionDenied,
         ),
-        (lambda space, draft, actor: documents.list_specs(space, PageRequest(limit=1), reader=actor), PermissionDenied),
-        (lambda space, draft, actor: documents.get_spec(space, draft.id, reader=actor), SignalSpaceSpec.DoesNotExist),
+        (
+            lambda space, draft, actor: documents.list_specs(
+                space, PageRequest(limit=1), reader=actor, report_team_id=space.team_id
+            ),
+            PermissionDenied,
+        ),
+        (
+            lambda space, draft, actor: documents.get_spec(space, draft.id, reader=actor, report_team_id=space.team_id),
+            SignalSpaceSpec.DoesNotExist,
+        ),
         (
             lambda space, draft, actor: documents.create_spec(
                 space,
@@ -485,11 +580,19 @@ def test_scout_cannot_update_trashed_spec(space, draft, changes):
         documents.update_spec(space, draft.id, changes, report_team_id=space.team_id, user=None)
 
 
-def test_person_can_delete_trashed_spec(space, user, draft):
+@pytest.mark.parametrize("level", ["editor", "viewer", "none"])
+def test_deleting_a_trashed_spec_needs_edit_access(space, member, draft, level):
     row = SignalSpaceSpec.objects.for_team(space.team_id).get(pk=draft.id)
+    create_access_control(
+        team_id=space.team_id, resource="notebook", resource_id=str(row.notebook_id), access_level=level
+    )
     notebooks.delete_notebook(space.team_id, row.notebook_id, user_id=None)
-    documents.delete_spec(space, draft.id, user=user)
-    assert not SignalSpaceSpec.objects.for_team(space.team_id).filter(pk=draft.id).exists()
+    if level == "editor":
+        documents.delete_spec(space, draft.id, user=member)
+    else:
+        with pytest.raises(PermissionDenied if level == "viewer" else SignalSpaceSpec.DoesNotExist):
+            documents.delete_spec(space, draft.id, user=member)
+    assert SignalSpaceSpec.objects.for_team(space.team_id).filter(pk=draft.id).exists() is (level != "editor")
 
 
 def test_open_specs_leave_out_closed_and_trashed_specs(space, team, user, draft):

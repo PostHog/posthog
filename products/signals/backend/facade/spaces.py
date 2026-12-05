@@ -200,7 +200,7 @@ def remove_report(*, team_id: int, space_id: UUID, report_id: UUID) -> None:
 
 
 def list_specs(*, team_id: int, user: User, space_id: UUID, page: PageRequest, state: str | None) -> Page[Spec]:
-    return documents.list_specs(_live_space(team_id, space_id), page, state=state, reader=user)
+    return documents.list_specs(_live_space(team_id, space_id), page, state=state, reader=user, report_team_id=team_id)
 
 
 def create_spec(
@@ -225,7 +225,7 @@ def create_spec(
 
 
 def get_spec(*, team_id: int, user: User, space_id: UUID, spec_id: UUID) -> Spec:
-    return documents.get_spec(_live_space(team_id, space_id), spec_id, reader=user)
+    return documents.get_spec(_live_space(team_id, space_id), spec_id, reader=user, report_team_id=team_id)
 
 
 def update_spec(*, team_id: int, user: User, space_id: UUID, spec_id: UUID, changes: SpecChanges) -> Spec:

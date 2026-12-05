@@ -296,6 +296,14 @@ def _root_team_q() -> Q:
     return Q(parent_team_id__isnull=True) | Q(parent_team_id=F("id"))
 
 
+def is_root_team(team: Team) -> bool:
+    """Whether `team` is a project's main environment, by the same rule as `_root_team_q`.
+
+    A main environment stores its parent as null or as itself. Both forms occur.
+    """
+    return team.parent_team_id is None or team.parent_team_id == team.id
+
+
 def set_up_team_q() -> Q:
     """Projects that set Signals up: an enabled signal source, or an enabled scout a person turned on.
 

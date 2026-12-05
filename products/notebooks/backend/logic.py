@@ -244,6 +244,7 @@ def create_markdown_notebook_in_folder(
     folder: str,
     user_id: int | None,
     created_by_id: int | None,
+    replaces_notebook_id: UUID | None = None,
 ) -> Notebook:
     if user_id is not None and not authorization.check(
         resource=Resource(type=ResourceType.NOTEBOOK, project_id=team_id),
@@ -251,14 +252,22 @@ def create_markdown_notebook_in_folder(
         subject=Subject(user_id=user_id),
     ):
         raise NotebookAccessDenied("You do not have permission to create a notebook.")
+    content = build_markdown_notebook_content(markdown)
+    validate_cell_count(None, content)
+    replaced_version: int | None = None
+    if replaces_notebook_id is not None:
+        replaced = _base_queryset(team_id, include_deleted=True).filter(pk=replaces_notebook_id)
+        replaced_version = replaced.values_list("version", flat=True).first()
     notebook = Notebook(
         team_id=team_id,
         title=title,
-        content=build_markdown_notebook_content(markdown),
+        content=content,
         # Search reads text_content, so it mirrors the stored markdown, as a markdown save does.
         text_content=markdown,
         created_by_id=created_by_id,
         last_modified_by_id=created_by_id,
+        # A version read from the replaced notebook must never match this one in a version check.
+        version=0 if replaced_version is None else replaced_version + 1,
     )
     notebook._create_in_folder = folder
     with transaction.atomic():
@@ -333,10 +342,11 @@ def lock_notebook_for_edit(team_id: int, notebook_id: UUID, *, user_id: int | No
         .filter(pk=notebook_id)
         .first()
     )
-    if notebook is None or notebook.deleted:
+    if notebook is None:
         return False
+    # Checked before the trash test, because a caller can still change rows that depend on a trashed notebook.
     _require_notebook_access(notebook, user_id, Action.EDIT)
-    return True
+    return not notebook.deleted
 
 
 def get_markdown_notebook(team_id: int, notebook_id: UUID, *, user_id: int | None) -> MarkdownNotebook | None:

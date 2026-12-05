@@ -43,7 +43,7 @@ def add_reports(
         # The foreign key check at commit takes this lock anyway. Taken before the insert, it waits for a merge
         # that holds a report FOR UPDATE before this write inserts a link that the merge may be inserting too, so
         # the two cannot wait on each other. It also keeps a report from being deleted between this check and commit.
-        known = _lock_key_share(SignalReport, list(found))
+        known = lock_key_share(SignalReport, list(found))
         missing = sorted(str(report_id) for report_id in set(report_ids) - known)
         if missing:
             raise serializers.ValidationError(
@@ -102,22 +102,37 @@ def space_ids_by_report(report_ids: Collection[UUID | str]) -> dict[str, list[UU
 
 
 def file_scout_report(run: SignalScoutRun, report_id: UUID) -> None:
-    """Put a report that the run just created in its scout's space, when the scout is in a live one.
+    """Put a report that the run just created in the space stamped on the run at dispatch.
 
-    Runs inside the transaction that creates the report, so the report always exists here, and a
-    `ValidationError` from `add_reports` would mean a bug, not a race.
+    The scout must still be in that live space. A run with no stamp, or whose scout moved to another
+    space or left it since dispatch, files nothing, because the space endpoints refuse that run too.
+    Runs inside the transaction that creates the report, so the report always exists here.
     """
-    if run.scout_config_id is None:
+    stamped = (run.metadata or {}).get("space_id")
+    if run.scout_config_id is None or not stamped:
         return
     space = SignalSpace.live(run.team_id).filter(scouts__id=run.scout_config_id).first()
-    if space is None:
+    if space is None or str(space.id) != stamped:
         return
-    try:
-        add_reports(space, report_ids=[report_id], report_team_id=run.team_id, source=SignalSpaceReport.Source.SCOUT)
-    except SignalSpace.DoesNotExist:
-        # The space was deleted or left the top level after the read above. Its lookup returns no
-        # row rather than failing a statement, so the report's transaction carries on without a link.
+    # Key share, as a merge takes it, and not the NO KEY UPDATE of a person's add. This transaction can
+    # hold the team's report-link advisory lock already. A person's add can hold the space NO KEY UPDATE
+    # while it waits for a report that a merge holds, and the merge can wait for that advisory lock, so
+    # a wait for NO KEY UPDATE here would close the cycle. The report is new in this transaction, so no
+    # other writer holds it.
+    lock_key_share(SignalSpace, [space.id])
+    # Decided again under the lock, because the space can be deleted or leave the top level, and the scout
+    # can leave it, after the read above. The lock stops a delete of the space until commit. A detach or a move
+    # of the collection that commits after this query is not stopped.
+    if not SignalSpace.live(run.team_id).filter(pk=space.id, scouts__id=run.scout_config_id).exists():
         return
+    SignalSpaceReport.all_teams.bulk_create(
+        [
+            SignalSpaceReport(
+                team_id=space.team_id, space_id=space.id, report_id=report_id, source=SignalSpaceReport.Source.SCOUT
+            )
+        ],
+        ignore_conflicts=True,
+    )
 
 
 def inherit_report_spaces(report: SignalReport, *, from_report_ids: Collection[UUID]) -> None:
@@ -134,7 +149,7 @@ def inherit_report_spaces(report: SignalReport, *, from_report_ids: Collection[U
     # Key share, not the NO KEY UPDATE that `add_reports` takes: a writer can hold a space row NO KEY UPDATE while
     # it waits for one of the caller's report rows, and key share does not wait behind it. It still waits for a
     # space delete, and a space deleted after the read above does not come back, so it gets no link.
-    locked = _lock_key_share(SignalSpace, team_by_space)
+    locked = lock_key_share(SignalSpace, team_by_space)
     SignalSpaceReport.all_teams.bulk_create(
         [
             SignalSpaceReport(
@@ -146,7 +161,7 @@ def inherit_report_spaces(report: SignalReport, *, from_report_ids: Collection[U
     )
 
 
-def _lock_key_share(model: type[Model], ids: Collection[UUID]) -> set[UUID]:
+def lock_key_share(model: type[Model], ids: Collection[UUID]) -> set[UUID]:
     """Lock these rows FOR KEY SHARE, in ID order, and return the IDs of the ones that exist.
 
     Key share keeps a row from being deleted until the transaction ends, and conflicts with nothing weaker
