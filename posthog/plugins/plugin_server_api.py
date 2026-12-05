@@ -8,6 +8,8 @@ from typing import Any, Optional, Union
 import requests
 import structlog
 
+from posthog.hogql.compiler.bytecode_signing import sign_compiled_bytecode
+
 from posthog.jwt import PosthogJwtAudience
 from posthog.models.utils import UUIDT
 from posthog.redis import get_client
@@ -86,6 +88,8 @@ def populate_plugin_capabilities_on_workers(plugin_id: str):
 
 def create_hog_invocation_test(team_id: int, hog_function_id: str, payload: dict) -> requests.Response:
     logger.info(f"Creating hog invocation test for hog function {hog_function_id} on workers")
+    # The worker runs only bytecode signed for the team, so a test runs what this server compiled.
+    sign_compiled_bytecode(team_id, payload.get("configuration"))
     return internal_requests.post(
         CDP_API_URL + f"/api/projects/{team_id}/hog_functions/{hog_function_id}/invocations",
         json=payload,
@@ -95,6 +99,8 @@ def create_hog_invocation_test(team_id: int, hog_function_id: str, payload: dict
 
 def create_hog_flow_invocation_test(team_id: int, hog_flow_id: str, payload: dict) -> requests.Response:
     logger.info(f"Creating hog flow invocation test for hog flow {hog_flow_id} on workers")
+    # The worker runs only bytecode signed for the team, so a test runs what this server compiled.
+    sign_compiled_bytecode(team_id, payload.get("configuration"))
     return internal_requests.post(
         CDP_API_URL + f"/api/projects/{team_id}/hog_flows/{hog_flow_id}/invocations",
         json=payload,

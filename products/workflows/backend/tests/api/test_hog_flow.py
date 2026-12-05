@@ -1895,6 +1895,7 @@ class TestHogFlowAPI(APIBaseTest):
                         "value": "https://example.com",
                         "bytecode": ["_H", 1, 32, "https://example.com"],
                         "bytecode_contract": RUNTIME_CONTRACT,
+                        "bytecode_sig": ANY,
                         "order": 0,
                     }
                 },
@@ -2483,6 +2484,7 @@ class TestHogFlowAPI(APIBaseTest):
                 "value": "https://example.com",
                 "bytecode": ["_H", 1, 32, "https://example.com"],
                 "bytecode_contract": RUNTIME_CONTRACT,
+                "bytecode_sig": ANY,
             }
         }
 
@@ -7585,6 +7587,7 @@ class TestHogFlowAPI(APIBaseTest):
                 "value": "https://example.com",
                 "bytecode": ["_H", 1, 32, "https://example.com"],
                 "bytecode_contract": RUNTIME_CONTRACT,
+                "bytecode_sig": ANY,
             }
         }
 
@@ -7616,6 +7619,7 @@ class TestHogFlowAPI(APIBaseTest):
                 "value": "https://example.com",
                 "bytecode": ["_H", 1, 32, "https://example.com"],
                 "bytecode_contract": RUNTIME_CONTRACT,
+                "bytecode_sig": ANY,
             }
         }
 

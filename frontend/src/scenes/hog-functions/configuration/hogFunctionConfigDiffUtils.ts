@@ -184,8 +184,8 @@ export function hogFunctionFieldLabel(field: string): string {
     return DIFFABLE_FIELDS.find((diffable) => diffable.field === field)?.label ?? field
 }
 
-const DERIVED_FILTER_KEYS = ['bytecode', 'bytecode_error', 'bytecode_contract', 'transpiled']
-const DERIVED_INPUT_KEYS = ['bytecode', 'bytecode_contract', 'transpiled', 'order']
+const DERIVED_FILTER_KEYS = ['bytecode', 'bytecode_sig', 'bytecode_error', 'bytecode_contract', 'transpiled']
+const DERIVED_INPUT_KEYS = ['bytecode', 'bytecode_sig', 'bytecode_contract', 'transpiled', 'order']
 
 // Both sides of a draft diff come from the API, so `comparableContent` already strips derived input
 // keys. Value-only inputs would hide a templating change.

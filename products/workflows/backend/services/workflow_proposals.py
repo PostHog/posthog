@@ -170,7 +170,7 @@ MAX_MEASURABLE_CONVERSION_WINDOW = timedelta(days=30)
 OUTCOME_VERSION_LIMIT = 20
 
 # Written by the serializer on publish, not by whoever edited the workflow.
-DERIVED_STEP_KEYS = frozenset({"bytecode", "order", "transpiled"})
+DERIVED_STEP_KEYS = frozenset({"bytecode", "bytecode_sig", "order", "transpiled"})
 
 
 def merge_proposal_content(live_content: dict, proposal_content: dict) -> dict:

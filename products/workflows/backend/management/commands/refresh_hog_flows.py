@@ -9,6 +9,8 @@ from django.test import RequestFactory
 
 import structlog
 
+from posthog.hogql.compiler.bytecode_signing import count_unsigned_programs
+
 from products.workflows.backend.facade.secrets import (
     TemplateCache,
     mask_secret_action_inputs,
@@ -17,7 +19,7 @@ from products.workflows.backend.facade.secrets import (
     plaintext_secret_map,
 )
 from products.workflows.backend.facade.writes import save_validated_workflow
-from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
+from products.workflows.backend.models.hog_flow.hog_flow import SIGNED_BYTECODE_FIELDS, HogFlow
 from products.workflows.backend.presentation.views.hog_flow import HogFlowSerializer
 
 logger = structlog.get_logger(__name__)
@@ -33,7 +35,7 @@ def _secret_values(secrets: dict[str, dict[str, Any]]) -> dict[str, dict[str, An
 
 
 class Command(BaseCommand):
-    help = "Refresh HogFlows (all statuses) by re-saving them to trigger reload on workers"
+    help = "Refresh HogFlows (all statuses) by re-saving them, which recompiles and signs their bytecode and reloads workers"
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -61,6 +63,7 @@ class Command(BaseCommand):
         total_processed = 0
         total_updated = 0
         error_count = 0
+        unsigned = 0
 
         team_id = options.get("team_id")
         hog_flow_id = options.get("hog_flow_id")
@@ -178,6 +181,20 @@ class Command(BaseCommand):
                                     hog_flow_id=hog_flow.id,
                                     validated_data=dict(serializer.validated_data),
                                 )
+                                # The save signs what it compiled. Anything still unsigned stops
+                                # running once the CDP services enforce signatures, so name it.
+                                saved = HogFlow.objects.get(id=hog_flow.id)
+                                flow_unsigned = count_unsigned_programs(
+                                    saved.team_id, [getattr(saved, field) for field in SIGNED_BYTECODE_FIELDS]
+                                )
+                                if flow_unsigned:
+                                    unsigned += 1
+                                    self.stdout.write(
+                                        self.style.WARNING(
+                                            f"Unsigned bytecode left: team {saved.team_id}, workflow {saved.id} "
+                                            f"({saved.name!r}): {flow_unsigned} value(s)"
+                                        )
+                                    )
                             total_updated += 1
                             logger.info(
                                 "Would refresh HogFlow" if dry_run else "Successfully refreshed HogFlow",
@@ -218,6 +235,7 @@ class Command(BaseCommand):
                 f"\n{'Dry run' if dry_run else 'Refresh'} completed in {duration:.2f}s.\n"
                 f"Processed: {total_processed}\n"
                 f"{'Would update' if dry_run else 'Updated'}: {total_updated}\n"
+                f"Workflows with unsigned bytecode: {unsigned}\n"
                 f"Errors: {error_count}"
             )
         )

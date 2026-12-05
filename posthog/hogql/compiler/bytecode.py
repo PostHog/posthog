@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Literal, Optional, cast
 
 from posthog.hogql import ast
 from posthog.hogql.base import AST
+from posthog.hogql.compiler.bytecode_signing import ServerCompiledBytecode
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import QueryError
 from posthog.hogql.functions.mapping import find_hogql_function
@@ -100,7 +101,8 @@ def create_bytecode(
     allowed_cohort_ids: Optional[set[int]] = None,
 ) -> CompiledBytecode:
     supported_functions = supported_functions or set()
-    bytecode: list[Any] = []
+    # Marks the output as this server's own, which is what lets a save sign it. See bytecode_signing.
+    bytecode: list[Any] = ServerCompiledBytecode()
     if args is None:
         bytecode.append(HOGQL_BYTECODE_IDENTIFIER)
         bytecode.append(HOGQL_BYTECODE_VERSION)
