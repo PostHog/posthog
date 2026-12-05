@@ -21,12 +21,11 @@ _MAX_COLLECTION_PASSES = 50
 @frozen(frozen=False)
 class ColumnReads:
     """How the readers of one subquery column use it. `whole` is set by any read of the column itself; `keys` are the
-    first keys of `column.<key>` reads, with the reads themselves in `sites`, by the hidden alias the resolver wraps
-    every field in."""
+    first keys of `column.<key>` reads, with the property types of the reads themselves in `sites`."""
 
     whole: bool = False
     keys: set[str] = field(default_factory=set)
-    sites: dict[int, tuple[ast.Alias, ast.Field]] = field(default_factory=dict)
+    sites: dict[int, ast.PropertyType] = field(default_factory=dict)
 
 
 class ProjectionPushdownOptimizer(TraversingVisitor):
@@ -54,7 +53,7 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
     alias reference) consumes a column's value is `exported_properties`' question, answered from the select itself.
     """
 
-    def __init__(self, context: HogQLContext | None = None):
+    def __init__(self, context: HogQLContext | None = None) -> None:
         super().__init__()
         self.context = context
         self.demands: dict[int, set[str]] = defaultdict(set)
@@ -77,7 +76,6 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
         self.aligned_set_leaves: set[int] = set()
         # True during the collecting passes; gates pruning to the final one (see class docstring)
         self.collecting: bool = False
-        self._alias_stack: list[ast.Alias] = []
         # Alias types a clause named directly (`ORDER BY p`), which reads the aliased column's value itself
         self.alias_referenced_types: set[int] = set()
 
@@ -139,9 +137,8 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
             self.visit(node.having)
         if node.qualify:
             self.visit(node.qualify)
-        if node.order_by:
-            for expr in node.order_by:
-                self.visit(expr)
+        for expr in [*(node.order_by or []), *(node.interpolate or [])]:
+            self.visit(expr)
         if node.limit:
             self.visit(node.limit)
         if node.offset:
@@ -199,6 +196,10 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
         self.visit(node.initial_select_query)
         for set_node in node.subsequent_select_queries:
             self.visit(set_node.select_query)
+        if node.limit:
+            self.visit(node.limit)
+        if node.offset:
+            self.visit(node.offset)
 
         return node
 
@@ -489,13 +490,6 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
             return self._get_subquery(cte_select_query_type)
         return None
 
-    def visit_alias(self, node: ast.Alias) -> None:
-        self._alias_stack.append(node)
-        try:
-            super().visit_alias(node)
-        finally:
-            self._alias_stack.pop()
-
     def visit_field(self, node: ast.Field) -> ast.Field:
         """Record demand when field references subquery or CTE column"""
         field_type = node.type
@@ -521,22 +515,19 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
             return node
         self.demands[id(child)].add(field_type.name)
         reads = self.reads[(id(child), field_type.name)]
-        if self._is_key_read(property_type, node):
-            assert property_type is not None
+        if property_type is not None and self._is_key_read(property_type):
             reads.keys.add(cast(str, property_type.chain[0]))
-            reads.sites[id(self._alias_stack[-1])] = (self._alias_stack[-1], node)
+            reads.sites[id(property_type)] = property_type
         else:
             reads.whole = True
         return node
 
-    def _is_key_read(self, property_type: ast.PropertyType | None, node: ast.Field) -> bool:
-        """A `column.<key>` read the resolver wrapped in a hidden alias, which `exported_properties` can re-point.
-        A read of the JSON text itself, or of a position, needs the blob."""
-        if property_type is None or property_type.as_json or not property_type.chain:
+    def _is_key_read(self, property_type: ast.PropertyType) -> bool:
+        """A `column.<key>` read, which `exported_properties` can serve from a map of the keys read. A read of the
+        JSON text itself, or of a position, needs the blob."""
+        if property_type.as_json or not property_type.chain:
             return False
-        if not isinstance(property_type.chain[0], str):
-            return False
-        return bool(self._alias_stack) and self._alias_stack[-1].expr is node
+        return isinstance(property_type.chain[0], str)
 
     def _collect_join_constraint_column_demands(self, from_clause: ast.JoinExpr) -> None:
         """Collect demands from JOIN constraints"""
@@ -581,8 +572,12 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
                 node.type.columns = {k: v for k, v in node.type.columns.items() if k not in dropped_names}
 
     def _get_column_name(self, expr: ast.Expr) -> str | None:
-        """Extract column name from expression"""
+        """The name the resolver gave the select column, or None for a column it left unnamed"""
         if isinstance(expr, ast.Field):
+            if isinstance(expr.type, ast.PropertyType):
+                # A bare key read is an unnamed column. Named by its last key, `properties['event']` would stand in
+                # for the `event` column of the same select.
+                return None
             return str(expr.chain[-1]) if expr.chain else None
         elif isinstance(expr, ast.Alias):
             return expr.alias
@@ -602,8 +597,7 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
         """Visit and optimize CTEs. A CTE can only read the ones defined before it, so the last one goes first and
         its demands reach the earlier ones in the same pass."""
         for cte in reversed(list(ctes.values())):
-            if isinstance(cte.expr, ast.SelectQuery | ast.SelectSetQuery):
-                self.visit(cte.expr)
+            self.visit(cte.expr)
 
     def _prune_cte_columns(self, ctes: dict[str, ast.CTE]) -> None:
         """Prune asterisk-expanded columns from CTEs that aren't demanded"""
@@ -620,5 +614,5 @@ def pushdown_projections(node: _T_AST, context: HogQLContext, *, narrow_properti
     optimizer = ProjectionPushdownOptimizer(context)
     result = optimizer.optimize(node)
     if narrow_properties and optimizer.converged:
-        narrow_exported_properties(optimizer, context)
+        narrow_exported_properties(optimizer, context, result)
     return cast(_T_AST, result)
