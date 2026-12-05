@@ -529,6 +529,17 @@ class SignupEmailPrecheckThrottle(IPThrottle):
     rate = "30/minute"
 
 
+# Each check calls the Pwned Passwords API, so one address must not be able to use the endpoint as a proxy to it.
+class SignupPasswordCheckBurstThrottle(IPThrottle):
+    scope = "signup_password_check_burst"
+    rate = "10/minute"
+
+
+class SignupPasswordCheckSustainedThrottle(IPThrottle):
+    scope = "signup_password_check_sustained"
+    rate = "30/hour"
+
+
 class LoginPrecheckThrottle(IPThrottle):
     """
     Rate limit login precheck requests by IP.

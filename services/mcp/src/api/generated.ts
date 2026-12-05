@@ -129007,6 +129007,14 @@ export namespace Schemas {
       readonly previous_secret_valid_until: string | null;
     }
 
+    export interface SignupPasswordCheck {
+      /**
+         * The password chosen on the signup form. It is checked with the rules that signup applies, including the list of passwords found in known data breaches. It is not stored.
+         * @maxLength 72
+         */
+      password: string;
+    }
+
     /**
      * * `unavailable` - unavailable
      * * `rendering` - rendering

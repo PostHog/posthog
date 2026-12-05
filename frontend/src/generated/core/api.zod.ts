@@ -1671,6 +1671,21 @@ export const RevokeLeakedKeyCreateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
+ * Checks a password with the rules that signup applies, so the signup form can refuse it before the person fills in their profile. Creates no account and stores nothing.
+ * @summary Check a password for a new account
+ */
+export const signupPasswordCheckCreateBodyPasswordMax = 72
+
+export const SignupPasswordCheckCreateBody = /* @__PURE__ */ zod.object({
+    password: zod
+        .string()
+        .max(signupPasswordCheckCreateBodyPasswordMax)
+        .describe(
+            'The password chosen on the signup form. It is checked with the rules that signup applies, including the list of passwords found in known data breaches. It is not stored.'
+        ),
+})
+
+/**
  * Replace the authenticated user's profile and settings. Pass `@me` as the UUID to update the authenticated user. Prefer the PATCH endpoint for partial updates — PUT requires every writable field to be provided.
  */
 export const usersUpdateBodyFirstNameMax = 150

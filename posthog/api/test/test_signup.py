@@ -846,6 +846,39 @@ class TestSignupAPI(APIBaseTest):
         }
         assert User.objects.count() == count
 
+    @parameterized.expand(
+        [
+            ("breached", "vX9#qLm2$rTp-unique", status.HTTP_400_BAD_REQUEST, "password_compromised"),
+            ("too_short", "123", status.HTTP_400_BAD_REQUEST, "password_too_short"),
+            ("common", "password", status.HTTP_400_BAD_REQUEST, "password_too_weak"),
+            ("strong", VALID_TEST_PASSWORD, status.HTTP_204_NO_CONTENT, None),
+        ]
+    )
+    @override_settings(PWNED_PASSWORDS_CHECK_ENABLED=True)
+    def test_password_check_applies_the_signup_password_rules(
+        self, _name: str, password: str, expected_status: int, expected_code: str | None
+    ) -> None:
+        breached_range = requests.Response()
+        breached_range.status_code = 200
+        breached_range._content = f"{hashlib.sha1(b'vX9#qLm2$rTp-unique').hexdigest().upper()[5:]}:3".encode()
+        count = User.objects.count()
+
+        with patch("requests.request", return_value=breached_range):
+            res = self.client.post("/api/signup/password_check/", {"password": password})
+
+        assert res.status_code == expected_status, res.content
+        if expected_code:
+            assert res.json() == {"type": "validation_error", "code": expected_code, "detail": ANY, "attr": "password"}
+        assert User.objects.count() == count
+
+    def test_password_check_is_rate_limited_by_ip(self) -> None:
+        for i in range(10):
+            res = self.client.post("/api/signup/password_check/", {"password": VALID_TEST_PASSWORD})
+            assert res.status_code == status.HTTP_204_NO_CONTENT, f"request {i} was throttled early"
+
+        res = self.client.post("/api/signup/password_check/", {"password": VALID_TEST_PASSWORD})
+        assert res.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+
     def test_default_dashboard_is_created_on_signup(self):
         """
         Tests that the default web app dashboard is created on signup.

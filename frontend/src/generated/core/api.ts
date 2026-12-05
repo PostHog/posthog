@@ -127,6 +127,7 @@ import type {
     ServiceAccountWriteApi,
     ServiceAccountsListParams,
     SharingConfigurationApi,
+    SignupPasswordCheckApi,
     TagDefinitionApi,
     TagDefinitionsListParams,
     TagDefinitionsMergePreviewRetrieveParams,
@@ -3640,6 +3641,26 @@ export const revokeLeakedKeyCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(leakedKeyReportApi),
+    })
+}
+
+export const getSignupPasswordCheckCreateUrl = () => {
+    return `/api/signup/password_check/`
+}
+
+/**
+ * Checks a password with the rules that signup applies, so the signup form can refuse it before the person fills in their profile. Creates no account and stores nothing.
+ * @summary Check a password for a new account
+ */
+export const signupPasswordCheckCreate = async (
+    signupPasswordCheckApi: SignupPasswordCheckApi,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getSignupPasswordCheckCreateUrl(), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(signupPasswordCheckApi),
     })
 }
 
