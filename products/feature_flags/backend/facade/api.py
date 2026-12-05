@@ -230,16 +230,17 @@ def unarchive_flag(flag: FeatureFlag, *, team: Team, user: Any, request: Any | N
     return update_flag(flag, {"archived": False}, team=team, user=user, request=request)
 
 
-def validate_flag_restorable(flag_id: int, *, team_id: int) -> None:
+def validate_flag_restorable(flag_id: int, *, team_id: int, user: User | None = None) -> None:
     """Raise ``ValidationError`` when a release condition targets a missing or deleted cohort.
 
     A restored flag with such a condition fails every evaluation that reaches it. ``update_flag`` runs this
     check on a restore. A caller that restores a flag another way must run it first. A
-    hard-deleted id or another team's flag has nothing to check.
+    hard-deleted id or another team's flag has nothing to check. The error names a cohort only when
+    ``user`` can view it, or when no ``user`` is given.
     """
     flag = FeatureFlag.objects_including_soft_deleted.filter(pk=flag_id, team_id=team_id).first()
     if flag is not None:
-        _validate_stored_cohort_references(flag)
+        _validate_stored_cohort_references(flag, ServiceRequest(user))
 
 
 def clear_feature_enrollment(flag_id: int, *, team: Team) -> None:
