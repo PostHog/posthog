@@ -49,6 +49,7 @@ export interface contentAutopilotBrandDetailLogicValues {
     detailLoading: boolean
     kpis: BrandDetailKpi[] | null
     pickerBrands: AEOBrandApi[] | null
+    pickerBrandsFailed: boolean
     pickerBrandsLoading: boolean
     pickerGroups: BrandPickerGroup[]
     tab: BrandDetailTab
@@ -264,6 +265,13 @@ export const contentAutopilotBrandDetailLogic = kea<contentAutopilotBrandDetailL
                 openBrandDetail: () => null,
                 loadDetail: () => null,
                 loadDetailFailure: (_, { errorObject }) => detailErrorFrom(errorObject),
+            },
+        ],
+        pickerBrandsFailed: [
+            false,
+            {
+                loadPickerBrands: () => false,
+                loadPickerBrandsFailure: () => true,
             },
         ],
         tab: [
