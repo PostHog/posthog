@@ -434,6 +434,7 @@ export class CdpApi {
     private cancelInvocationsJwt: ScopedServiceJwt
     private cancelBatchJwt: ScopedServiceJwt
     private manualRunJwt: ScopedServiceJwt
+    private inFlightCountJwts: ScopedServiceJwt[]
     private scheduledRunsJwt: ScopedServiceJwt
     private stepResumeJwt: ScopedServiceJwt
     private transactionalEmailJwt: ScopedServiceJwt
@@ -539,6 +540,10 @@ export class CdpApi {
         this.manualRunJwt = new ScopedServiceJwt(
             PosthogJwtAudience.WORKFLOWS_MANUAL_RUN,
             config.WORKFLOWS_CANCEL_JWT_SECRET || ''
+        )
+        // Web signs with the cancel key and the Celery worker with the reschedule key.
+        this.inFlightCountJwts = [config.WORKFLOWS_CANCEL_JWT_SECRET, config.WORKFLOWS_RESCHEDULE_JWT_SECRET].map(
+            (keys) => new ScopedServiceJwt(PosthogJwtAudience.WORKFLOWS_IN_FLIGHT_COUNT, keys || '')
         )
         this.scheduledRunsJwt = new ScopedServiceJwt(
             PosthogJwtAudience.WORKFLOWS_SCHEDULED_RUNS,
@@ -1680,6 +1685,17 @@ export class CdpApi {
                 })
             }
 
+            const enabledJwts = this.inFlightCountJwts.filter((jwt) => jwt.enabled)
+            if (enabledJwts.length === 0) {
+                return res.status(503).json({
+                    error: 'Workflows scoped auth not configured (WORKFLOWS_CANCEL_JWT_SECRET and WORKFLOWS_RESCHEDULE_JWT_SECRET unset)',
+                })
+            }
+            const authorized = enabledJwts.some((jwt) => this.scopedWorkflowJwtMatches(jwt, req))
+            if (!authorized) {
+                return res.status(401).json({ error: 'Unauthorized: Invalid in-flight count token' })
+            }
+
             const { team_id, id } = req.params
             const team = await this.deps.teamManager.getTeam(parseInt(team_id)).catch(() => null)
             if (!team) {
@@ -2200,6 +2216,18 @@ export class CdpApi {
         label: string,
         extraClaims?: Record<string, string | undefined>
     ): boolean {
+        if (!this.scopedWorkflowJwtMatches(jwt, req, extraClaims)) {
+            res.status(401).json({ error: `Unauthorized: Invalid ${label} token` })
+            return false
+        }
+        return true
+    }
+
+    private scopedWorkflowJwtMatches(
+        jwt: ScopedServiceJwt,
+        req: ModifiedRequest,
+        extraClaims?: Record<string, string | undefined>
+    ): boolean {
         const { team_id, id } = req.params
         const authHeader = req.headers['authorization']
         const token =
@@ -2212,11 +2240,7 @@ export class CdpApi {
         }
         const extrasMatch = !extraClaims || Object.entries(extraClaims).every(([key, value]) => claims?.[key] === value)
         const flowMatches = id === undefined || claims?.hog_flow_id === id
-        if (!claims || claims.team_id !== parseInt(team_id) || !flowMatches || !extrasMatch) {
-            res.status(401).json({ error: `Unauthorized: Invalid ${label} token` })
-            return false
-        }
-        return true
+        return !!claims && claims.team_id === parseInt(team_id) && flowMatches && extrasMatch
     }
 
     // Pull forward the wake times of this workflow's parked jobs after a timing edit. Django

@@ -53,6 +53,8 @@ const SCOPED_AUTH_PATH_PATTERNS = [
     /^\/api\/projects\/[^/]+\/hog_flows\/[^/]+\/manual_invocations$/,
     /^\/api\/projects\/[^/]+\/sandbox_email\/test_send$/,
     /^\/api\/hog_flows\/scheduled_invocations$/,
+    // CdpApi.getHogFlowInFlightCount, verified against WORKFLOWS_CANCEL_JWT_SECRET or WORKFLOWS_RESCHEDULE_JWT_SECRET, audience-pinned.
+    /^\/api\/projects\/[^/]+\/hog_flows\/[^/]+\/in_flight_count$/,
     // CdpApi.postLiquidValidate, verified against CDP_LIQUID_VALIDATE_JWT_SECRET, audience-pinned.
     /^\/api\/projects\/[^/]+\/liquid\/validate$/,
 ]

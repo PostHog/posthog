@@ -7,9 +7,11 @@ from django.test import SimpleTestCase, override_settings
 from parameterized import parameterized
 
 from posthog.plugins.plugin_server_api import (
+    WORKFLOWS_IN_FLIGHT_COUNT_JWT_PURPOSES,
     WORKFLOWS_MANUAL_RUN_JWT_PURPOSE,
     WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_PURPOSE,
     create_hog_flow_manual_invocation,
+    get_hog_flow_in_flight_count,
     prepare_transactional_email_attachment_uploads,
     send_accepted_transactional_email,
     send_transactional_email,
@@ -112,3 +114,34 @@ class TestManualRunToken(SimpleTestCase):
             (claims["team_id"], claims["hog_flow_id"], claims["user_id"]), (7, "flow-1", "user@example.com")
         )
         self.assertEqual(kwargs["json"], {"user_id": "user@example.com", "variables": {"name": "Ada"}})
+
+
+class TestInFlightCountToken(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("web, both keys", ["test-cancel-key"], ["test-reschedule-key"], 0),
+            ("celery worker, reschedule key only", [], ["test-reschedule-key"], 1),
+        ]
+    )
+    @patch("posthog.plugins.plugin_server_api.internal_requests")
+    def test_signs_with_the_key_the_tier_holds(
+        self, _name, cancel_keys, reschedule_keys, signer, mock_internal_requests
+    ):
+        with override_settings(
+            WORKFLOWS_CANCEL_JWT_SECRETS=cancel_keys, WORKFLOWS_RESCHEDULE_JWT_SECRETS=reschedule_keys
+        ):
+            get_hog_flow_in_flight_count(7, "flow-1")
+            headers = mock_internal_requests.get.call_args.kwargs["headers"]
+            claims = WORKFLOWS_IN_FLIGHT_COUNT_JWT_PURPOSES[signer].verify(
+                headers["Authorization"].removeprefix("Bearer ")
+            )
+
+        self.assertEqual((claims["team_id"], claims["hog_flow_id"]), (7, "flow-1"))
+        self.assertEqual(list(headers), ["Authorization"])
+
+    @patch("posthog.plugins.plugin_server_api.internal_requests")
+    def test_refuses_without_a_key_instead_of_falling_back_to_the_shared_secret(self, mock_internal_requests):
+        with override_settings(WORKFLOWS_CANCEL_JWT_SECRETS=[], WORKFLOWS_RESCHEDULE_JWT_SECRETS=[]):
+            with self.assertRaises(RuntimeError):
+                get_hog_flow_in_flight_count(7, "flow-1")
+        mock_internal_requests.get.assert_not_called()
