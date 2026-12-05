@@ -722,6 +722,7 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
             ("policy_disabled", {"enabled": False}, {}, "workload_issuer_not_allowed"),
             ("policy_in_another_project", {"team": "other"}, {}, "workload_issuer_not_allowed"),
             ("plan_without_custom_issuers", {"plan": []}, {}, "workload_issuer_not_allowed"),
+            ("issuer_with_a_nul", {}, {"iss": f"{_CUSTOM_ISSUER}/\x00"}, "workload_issuer_not_allowed"),
             ("other_subject", {}, {"sub": "app:other"}, "workload_no_matching_policy"),
             ("condition_claim_differs", {}, {"https://acme.example.com/env": "staging"}, "workload_no_matching_policy"),
             (
@@ -757,6 +758,21 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
         assert response.json()["error_code"] == error_code, response.json()
         if error_code == "workload_issuer_not_allowed":
             self.discovery.assert_not_called()
+
+    def test_an_exchange_while_the_issuer_is_being_read_does_not_read_it_again(self) -> None:
+        nested: list[Any] = []
+
+        def read_discovery(*args: Any, **kwargs: Any) -> tuple[dict, None]:
+            if not nested:
+                nested.append(self._exchange(_custom_token()))
+            return _discovery_document(), None
+
+        self.discovery.side_effect = read_discovery
+
+        response = self._exchange(_custom_token())
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert nested[0].json()["error_code"] == "workload_issuer_not_allowed"
 
     @parameterized.expand(
         [

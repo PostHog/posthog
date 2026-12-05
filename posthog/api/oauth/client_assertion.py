@@ -300,7 +300,8 @@ def select_signing_key(jwks_uri: str, assertion: str, *, max_keys: int = JWKS_MA
     try:
         return _select_key(load_jwks(jwks_uri, max_keys=max_keys), assertion)
     except UnknownSigningKeyError:
-        marker = f"{JWKS_CACHE_PREFIX}rotation-refresh:{jwks_uri}"
+        # Per cap like the cache entry it refreshes, so a caller with another cap can't use up this one's refresh.
+        marker = f"{JWKS_CACHE_PREFIX}rotation-refresh:{max_keys}:{jwks_uri}"
         if not cache.add(marker, True, timeout=JWKS_ROTATION_REFRESH_MIN_INTERVAL_SECONDS):
             raise
         # Fetched directly rather than through load_jwks(force_refresh=True), whose failure

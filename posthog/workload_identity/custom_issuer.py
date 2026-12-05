@@ -46,6 +46,9 @@ def custom_issuer_url_error(issuer: str) -> str | None:
         return error
     if len(issuer) > ISSUER_MAX_LENGTH:
         return f"Issuer can be at most {ISSUER_MAX_LENGTH} characters long."
+    # Postgres refuses a NUL in a query parameter, so one would turn the policy lookup into a server error.
+    if not issuer.isprintable():
+        return "Issuer must not contain control characters."
     parsed = urlparse(issuer)
     if parsed.query or parsed.params:
         return "Issuer must not contain a query string."
@@ -113,11 +116,18 @@ def discover_jwks_uri(issuer: str) -> str:
         if "jwks_uri" in cached:
             return cached["jwks_uri"]
         raise CustomIssuerError(cached["error"])
+    # One fetch per issuer at a time, so a burst of exchanges for a slow issuer can't hold a worker each. The lock
+    # outlasts the fetch's total deadline, which is twice its timeout.
+    lock = f"{key}:fetching"
+    if not cache.add(lock, True, timeout=DISCOVERY_FETCH_TIMEOUT_SECONDS * 3):
+        raise CustomIssuerError("PostHog is already reading the issuer's discovery document. Try again in a moment.")
     try:
         jwks_uri = _fetch_jwks_uri(issuer)
     except CustomIssuerError as e:
         cache.set(key, {"error": str(e)}, timeout=DISCOVERY_NEGATIVE_CACHE_TTL_SECONDS)
         raise
+    finally:
+        cache.delete(lock)
     cache.set(key, {"jwks_uri": jwks_uri}, timeout=DISCOVERY_CACHE_TTL_SECONDS)
     return jwks_uri
 
