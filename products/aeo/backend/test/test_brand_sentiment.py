@@ -18,7 +18,9 @@ from posthog.models.organization import Organization
 from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 from posthog.onnx_model_integrity import ModelIntegrityError
+from posthog.redis import TEST_clear_clients
 from posthog.temporal.ai_observability.sentiment.tests.test_model import bake
+from posthog.token_bucket import Budget, TEST_reset_scripts
 
 from products.aeo.backend import aspect_model, sentiment_shadow
 from products.aeo.backend.brand import brand_pattern
@@ -46,6 +48,8 @@ _CURRENT_KEY = own_domains_key(["example.com"])
 
 @pytest.fixture(autouse=True)
 def _citation_tracking_flag_on() -> Iterator[None]:
+    TEST_clear_clients()
+    TEST_reset_scripts()
     with patch(_TRACKING_FLAG, return_value=True):
         yield
 
@@ -437,15 +441,20 @@ def _make_ineligible(team: Team, state: str) -> None:
             AEOPrompt.objects.filter(team=team).update(active=False)
     elif state == "org_pending_deletion":
         Organization.objects.filter(id=team.organization_id).update(is_pending_deletion=True)
+    elif state == "ai_not_approved":
+        Organization.objects.filter(id=team.organization_id).update(is_ai_data_processing_approved=False)
 
 
-@pytest.mark.parametrize("state", ["prompts_paused", "flag_off", "org_pending_deletion"])
+@pytest.mark.parametrize("from_run", [False, True])
+@pytest.mark.parametrize("state", ["prompts_paused", "flag_off", "org_pending_deletion", "ai_not_approved"])
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-async def test_a_backlog_pass_for_a_team_that_lost_eligibility_scores_nothing_and_stops(settings, state: str) -> None:
+async def test_a_pass_for_a_team_that_lost_eligibility_scores_nothing_and_stops(
+    settings, state: str, from_run: bool
+) -> None:
     team = await sync_to_async(_team)()
     await sync_to_async(create_own_brand)(team, "example.com")
-    await sync_to_async(_seed_run)(team)
+    run_id, _ = await sync_to_async(_seed_run)(team)
     await sync_to_async(_make_ineligible)(team, state)
     classify = MagicMock(
         side_effect=lambda texts, aspect: [_result(positive=0.6, neutral=0.3, negative=0.1) for _ in texts]
@@ -459,13 +468,52 @@ async def test_a_backlog_pass_for_a_team_that_lost_eligibility_scores_nothing_an
         )
 
     before = await sync_to_async(labels)()
-    inputs = AEOBrandSentimentInputs(team_id=team.id)
+    inputs = AEOBrandSentimentInputs(team_id=team.id, run_id=str(run_id) if from_run else None)
     with _aspect_model(classify), patch(_TRACKING_FLAG, return_value=state != "flag_off"):
         result = await ActivityEnvironment().run(classify_aeo_brand_sentiment, inputs)
 
     classify.assert_not_called()
     assert await sync_to_async(labels)() == before
     assert not backlog_continues(inputs, result)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_passes_share_one_inference_budget_that_the_runs_own_answers_do_not_spend(settings) -> None:
+    team = await sync_to_async(_team)()
+    await sync_to_async(create_own_brand)(team, "example.com")
+    run_id, checks = await sync_to_async(_seed_run)(team)
+    await sync_to_async(_check)(team, checks["praise"].prompt, uuid.uuid4(), "Example later.")
+    classify = MagicMock(
+        side_effect=lambda texts, aspect: [_result(positive=0.6, neutral=0.3, negative=0.1) for _ in texts]
+    )
+
+    def unscored() -> set[str | None]:
+        return set(
+            AEOCitationCheck.objects.for_team(team.id)
+            .filter(brand_sentiment_labeler__isnull=True, own_domains_key=_CURRENT_KEY, check_failed=False)
+            .exclude(answer_text__startswith="Rival")
+            .values_list("answer_text", flat=True)
+        )
+
+    backlog = AEOBrandSentimentInputs(team_id=team.id)
+    with (
+        _aspect_model(classify),
+        patch(f"{_MODULE}.INFERENCE_BUDGET", Budget(burst=2, per_hour=1)),
+        patch(f"{_MODULE}.BRANDS_PER_WRITE", 1),
+    ):
+        run_result = await ActivityEnvironment().run(
+            classify_aeo_brand_sentiment, AEOBrandSentimentInputs(team_id=team.id, run_id=str(run_id))
+        )
+        backlog_result = await ActivityEnvironment().run(classify_aeo_brand_sentiment, backlog)
+
+    # The run's two answers are free, the budget covers two of the three backlog answers, and the next pass
+    # stops without reading or continuing.
+    assert run_result["scored"] == 4
+    assert len(await sync_to_async(unscored)()) == 1
+    assert backlog_result["scored"] == 0
+    assert not backlog_continues(backlog, backlog_result)
+    assert classify.call_count == 4
 
 
 _SHADOW = "products.aeo.backend.sentiment_shadow"
@@ -499,21 +547,17 @@ def _fake_decide(request: DecisionRequest, timeout_seconds: float | None = None)
 
 
 @pytest.mark.parametrize(
-    "flag,approved,expected_events",
+    "flag,expected_events",
     [
-        pytest.param(True, True, 1, id="flag_on"),
-        pytest.param(None, True, 0, id="flag_off"),
-        pytest.param(True, False, 0, id="ai_processing_not_approved"),
+        pytest.param(True, 1, id="flag_on"),
+        pytest.param(None, 0, id="flag_off"),
     ],
 )
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-async def test_shadow_labelers_record_one_event_per_scored_answer(
-    flag: bool | None, approved: bool, expected_events: int
-) -> None:
+async def test_shadow_labelers_record_one_event_per_scored_answer(flag: bool | None, expected_events: int) -> None:
     team = await sync_to_async(_team)()
     run_id, recent, _ = await sync_to_async(_seed_competitor_answers)(team)
-    await sync_to_async(_approve_ai_data_processing)(team, approved)
     classify = MagicMock(side_effect=_fake_aspect)
     capture = MagicMock()
 

@@ -35,6 +35,7 @@ from posthog.sync import database_sync_to_async
 from posthog.temporal.common.base import PostHogWorkflow
 from posthog.temporal.common.client import sync_connect
 from posthog.temporal.common.utils import close_db_connections
+from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, consume, peek
 
 from products.aeo.backend import aspect_model, sentiment_shadow
 from products.aeo.backend.brand import brand_names, brand_pattern, brand_regex
@@ -77,6 +78,11 @@ BACKLOG_WINDOW = dt.timedelta(days=30)
 MAX_ROWS_PER_RUN = 2000
 # The shadow labelers stop this long before the activity's timeout, so the pass always returns in time.
 SHADOW_TIMEOUT_MARGIN = dt.timedelta(minutes=2)
+# Answers and brand rows each team may send to the model outside its own runs' answers, shared by every pass. Each
+# pass continues as new with a fresh time budget, so without this a team whose rows keep going stale, such as by
+# editing a brand's aliases over and over, could hold the worker. A labeler bump rescores a large team's window over
+# days, newest first. The run's own answers don't count: the citation run that produced them is already metered.
+INFERENCE_BUDGET = Budget(burst=2 * MAX_ROWS_PER_RUN, per_hour=2000)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -94,6 +100,8 @@ class _PendingAnswer:
     aspects: list[str]
     # The same name for the shadow labelers, or "" when the answer names more than one own brand.
     brand: str = ""
+    # From the run that started the pass, so it is not charged to the inference budget.
+    in_run: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -162,6 +170,7 @@ def _load_pending(inputs: AEOBrandSentimentInputs) -> _PendingBatch:
     fallback = brand_names(target_domains)[0]
     pending = []
     unscorable = []
+    run_ids = {check_id for check_id, _ in own_rows}
     for check_id, text in [*own_rows, *backlog_rows]:
         sentences = brand_sentences(text, target_domains)
         if not sentences:
@@ -173,6 +182,7 @@ def _load_pending(inputs: AEOBrandSentimentInputs) -> _PendingBatch:
                 sentences=sentences,
                 aspects=_own_aspects(text or "", sentences, pattern, fallback),
                 brand=_shadow_brand(sentences, pattern),
+                in_run=check_id in run_ids,
             )
         )
     return _PendingBatch(answers=pending, own_domains_key=key, unscorable=unscorable)
@@ -334,12 +344,37 @@ def _write_brand_scores(team_id: int, scored: Mapping[str, AnswerSentiment]) -> 
     return written
 
 
-def _backlog_can_run(team_id: int) -> bool:
+def _scoring_can_run(team_id: int) -> bool:
     # The tasks module starts this workflow, so the import cannot sit at the top.
-    from products.aeo.backend.tasks.tasks import sentiment_backlog_can_run  # noqa: PLC0415 -- import cycle
+    from products.aeo.backend.tasks.tasks import sentiment_scoring_can_run  # noqa: PLC0415 -- import cycle
 
     team = Team.objects.select_related("organization").filter(id=team_id).first()
-    return team is not None and sentiment_backlog_can_run(team)
+    return team is not None and sentiment_scoring_can_run(team)
+
+
+def _inference_budget_key(team_id: int) -> str:
+    return f"aeo_sentiment_inference:{team_id}"
+
+
+async def _inference_budget_spent(team_id: int) -> bool:
+    """Whether the budget holds less than one group of brand rows. A backlog pass then stops before it reads
+    anything, so the chain ends instead of continuing as new each time a few tokens refill. The charges below
+    still enforce the budget, since this read can race a concurrent pass."""
+    decision = await asyncio.to_thread(peek, _inference_budget_key(team_id), INFERENCE_BUDGET)
+    return isinstance(decision, BucketDecision) and decision.remaining < BRANDS_PER_WRITE
+
+
+async def _within_inference_budget(team_id: int, cost: int) -> bool:
+    """Charge `cost` rows to the team's inference budget, and say whether the pass may classify them. When Redis
+    cannot answer, the pass goes on: the time budget still bounds it."""
+    if cost == 0:
+        return True
+    decision = await asyncio.to_thread(consume, _inference_budget_key(team_id), INFERENCE_BUDGET, cost)
+    if isinstance(decision, BucketUnavailable):
+        return True
+    if not decision.allowed:
+        logger.info("aeo_brand_sentiment_budget_exhausted", team_id=team_id, retry_after=decision.retry_after)
+    return decision.allowed
 
 
 async def _classify(sentences: Sequence[BrandSentence], aspect: str) -> list[dict[str, float]]:
@@ -366,11 +401,11 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
     the activity reports it and leaves the rows unscored instead of retrying: the next run picks nothing up
     either, and the rows read as "not scored yet" until the worker image carries the model."""
     started = time.monotonic()
-    if inputs.run_id is None and not await database_sync_to_async(_backlog_can_run, thread_sensitive=False)(
-        inputs.team_id
-    ):
-        logger.info("aeo_brand_sentiment_backlog_ineligible", team_id=inputs.team_id)
+    if not await database_sync_to_async(_scoring_can_run, thread_sensitive=False)(inputs.team_id):
+        logger.info("aeo_brand_sentiment_ineligible", team_id=inputs.team_id, run_id=inputs.run_id)
         return {"scored": 0, "answers": 0, "brands_scored": 0, "skipped": "ineligible"}
+    if inputs.run_id is None and await _inference_budget_spent(inputs.team_id):
+        return {"scored": 0, "answers": 0, "brands_scored": 0, "skipped": "budget"}
     batch = await database_sync_to_async(_load_pending, thread_sensitive=False)(inputs)
     pending = batch.answers
     pending_brands = await database_sync_to_async(_load_pending_brands, thread_sensitive=False)(inputs.team_id)
@@ -401,6 +436,8 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
         if start and time.monotonic() > deadline:
             break
         group = pending[start : start + ANSWERS_PER_WRITE]
+        if not await _within_inference_budget(inputs.team_id, sum(not answer.in_run for answer in group)):
+            break
         scored: list[_ScoredAnswer] = []
         for answer in group:
             try:
@@ -432,6 +469,8 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
         if (start or classified) and time.monotonic() > deadline:
             break
         group_brands = brands[start : start + BRANDS_PER_WRITE]
+        if not await _within_inference_budget(inputs.team_id, len(group_brands)):
+            break
         brand_scores: dict[str, AnswerSentiment] = {}
         for brand in group_brands:
             try:
