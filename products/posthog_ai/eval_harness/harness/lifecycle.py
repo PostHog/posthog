@@ -553,6 +553,7 @@ class SandboxedEvalHarness:
                     AI_GATEWAY_API_KEY=self._ai_gateway_mint_key,
                     **self.provider.settings_overrides(),
                 )
+                overrides.update(_hosted_gateway_overrides())
 
             if overrides:
                 stack.enter_context(override_settings(**overrides))
@@ -661,3 +662,22 @@ class SandboxedEvalHarness:
             )
         await ctx.reporter.suite_finished(result)
         return result
+
+
+def _hosted_gateway_overrides() -> dict[str, str]:
+    """LOCAL EXPERIMENT, not for merge: send model calls to the hosted gateway with a dev mode token.
+
+    Set EVAL_AI_GATEWAY_DEV_TOKEN to a `phe_` from `hogli gateway:token`. The local gateway still
+    starts and goes unused.
+    """
+    token = os.environ.get("EVAL_AI_GATEWAY_DEV_TOKEN", "").strip()
+    if not token:
+        return {}
+    url = os.environ.get("EVAL_AI_GATEWAY_URL", "https://ai-gateway.us.posthog.com").rstrip("/")
+    return {
+        "SANDBOX_AI_GATEWAY_DEV_TOKEN": token,
+        "SANDBOX_AI_GATEWAY_URL": url,
+        "SANDBOX_AI_GATEWAY_WORKER_URL": url,
+        "AI_GATEWAY_URL": f"{url}/v1",
+        "AI_GATEWAY_API_KEY": token,
+    }
