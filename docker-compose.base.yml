@@ -359,9 +359,8 @@ services:
         # with object_storage_root_user, so SeaweedFS refuses unsigned requests and any
         # other key. The store holds session recordings, and a web page the developer opens
         # can send requests to localhost. That key is public, so a page could also sign its
-        # own. CORS only answers the dev app's origins, so other pages cannot read responses.
-        # A form POST it signed still writes, because SeaweedFS cannot refuse a request by
-        # origin and presigned POST uploads need that path. Set
+        # own. CORS only answers the dev app's origins, so other pages cannot read responses,
+        # and objectstorage-guard refuses their cross-site writes. Set
         # OBJECT_STORAGE_ALLOWED_ORIGINS when the app runs on another SITE_URL.
         # Pin >= 4.05: that's the first release that persists Content-Encoding metadata
         # (4.03/4.04 silently drop it, breaking gzipped objects that rely on the header
@@ -469,6 +468,38 @@ services:
             timeout: 5s
             retries: 30
             start_period: 10s
+
+    objectstorage-guard:
+        # Publishes objectstorage on the host, because the dev key is public and any web page
+        # the developer opens can send it requests. A request a browser marks cross-site gets
+        # 403, so a page cannot upload with a signed form POST or open an object, and every
+        # response carries a sandbox CSP, so uploaded HTML cannot run on this origin. The
+        # health check holds traffic until SeaweedFS refuses an unsigned request, which it
+        # accepts while its bootstrap is still removing old access.
+        image: caddy
+        restart: on-failure
+        entrypoint: sh
+        command: -c 'echo "$$CADDYFILE" > /etc/caddy/Caddyfile && exec caddy run -c /etc/caddy/Caddyfile'
+        environment:
+            CADDYFILE: |
+                {
+                    admin off
+                    auto_https off
+                }
+                :19000 {
+                    @cross-site header Sec-Fetch-Site cross-site
+                    route {
+                        respond @cross-site 403
+                        reverse_proxy objectstorage:19000 {
+                            header_down Content-Security-Policy sandbox
+                            header_down X-Content-Type-Options nosniff
+                            health_uri /posthog/
+                            health_status 403
+                            health_interval 1s
+                            lb_try_duration 10s
+                        }
+                    }
+                }
 
     objectstorage-azure:
         image: mcr.microsoft.com/azure-storage/azurite:3.35.0

@@ -52,15 +52,16 @@ services:
         # SeaweedFS, S3-compatible object storage on objectstorage:19000.
         # The bootstrap loop registers the canonical dev credentials and deletes the
         # anonymous identity earlier versions registered, so unsigned requests are refused.
-        # It also deletes bucket policies and bucket CORS, and blocks public ACLs. No browser app uses this stack, so
-        # CORS answers only http://localhost: the dev key is public, and a web page could sign
-        # its own requests. A signed form POST still writes; see docker-compose.base.yml.
+        # It also deletes bucket policies and bucket CORS, and blocks public ACLs. No browser
+        # app uses this stack, so CORS answers only http://localhost: the dev key is public,
+        # and a web page could sign its own requests. objectstorage-guard publishes the port
+        # and refuses cross-site requests.
         # See docker-compose.base.yml `objectstorage` for full rationale (incl. the >= 4.05
         # Content-Encoding and >= 4.49 gRPC pins, and why only S3 listens on the network).
         image: chrislusf/seaweedfs:4.54
         restart: on-failure
-        ports:
-            - '127.0.0.1:19000:19000'
+        depends_on:
+            - objectstorage-guard
         entrypoint:
             - /bin/sh
             - -c
@@ -128,6 +129,36 @@ services:
             timeout: 5s
             retries: 30
             start_period: 10s
+
+    objectstorage-guard:
+        # Publishes objectstorage on loopback, refuses cross-site browser requests and holds
+        # traffic until SeaweedFS refuses unsigned ones. See docker-compose.base.yml.
+        image: caddy
+        restart: on-failure
+        ports:
+            - '127.0.0.1:19000:19000'
+        entrypoint: sh
+        command: -c 'echo "$$CADDYFILE" > /etc/caddy/Caddyfile && exec caddy run -c /etc/caddy/Caddyfile'
+        environment:
+            CADDYFILE: |
+                {
+                    admin off
+                    auto_https off
+                }
+                :19000 {
+                    @cross-site header Sec-Fetch-Site cross-site
+                    route {
+                        respond @cross-site 403
+                        reverse_proxy objectstorage:19000 {
+                            header_down Content-Security-Policy sandbox
+                            header_down X-Content-Type-Options nosniff
+                            health_uri /posthog/
+                            health_status 403
+                            health_interval 1s
+                            lb_try_duration 10s
+                        }
+                    }
+                }
 
     kafka-ui:
         image: provectuslabs/kafka-ui:latest

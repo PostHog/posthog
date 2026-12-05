@@ -78,14 +78,21 @@ services:
         depends_on:
             - zookeeper
 
-    objectstorage:
+    objectstorage-guard:
         extends:
             file: docker-compose.base.yml
-            service: objectstorage
+            service: objectstorage-guard
         # Loopback only: the dev keys are public, so any client that reaches the port can
         # read and write the store. Containers use objectstorage:19000.
         ports:
             - '127.0.0.1:19000:19000'
+
+    objectstorage:
+        extends:
+            file: docker-compose.base.yml
+            service: objectstorage
+        depends_on:
+            - objectstorage-guard
         # Named volume from the SeaweedFS swap; the old MinIO volume is left in place
         # because SeaweedFS cannot read its on-disk format.
         volumes:
