@@ -1197,13 +1197,15 @@ class TestCreateReplayVisionScannerTool(BaseTest):
         scanner = await sync_to_async(ReplayScanner.objects.get)(id=artifact["scanner_id"])
         assert scanner.scanner_type == expected_type
         assert "experiment_id" not in scanner.scanner_config
-        assert scanner.scope["experiment_id"] == experiment.id
+        scope = scanner.scope
+        assert scope is not None
+        assert scope["experiment_id"] == experiment.id
         if variants:
-            assert scanner.scope["variants"] == variants
-            assert scanner.scope["variants_source"] == "user"
+            assert scope["variants"] == variants
+            assert scope["variants_source"] == "user"
         else:
-            assert scanner.scope["variants"] == ["control", "test"]
-            assert scanner.scope["variants_source"] == "all_at_creation"
+            assert scope["variants"] == ["control", "test"]
+            assert scope["variants_source"] == "all_at_creation"
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
@@ -1302,8 +1304,10 @@ class TestCreateReplayVisionScannerTool(BaseTest):
 
         # The schema's own text is the menu the model picks a type from, so the retired one must not
         # appear there under the flag. The surrounding prose is free to be reworded.
-        assert "'experiment'" in legacy.args_schema.model_fields["scanner_type"].description
-        assert "'experiment'" not in scoped.args_schema.model_fields["scanner_type"].description
+        legacy_type = legacy.args_schema.model_fields["scanner_type"].description or ""
+        scoped_type = scoped.args_schema.model_fields["scanner_type"].description or ""
+        assert "'experiment'" in legacy_type
+        assert "'experiment'" not in scoped_type
         assert legacy.description != scoped.description
 
     @pytest.mark.django_db
