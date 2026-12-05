@@ -14,8 +14,9 @@ from posthog.test.fixtures import create_app_metric2
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.messaging.backend.facade.testing import create_code_email_for_test
+from products.workflows.backend.facade.enums import HogFlowBatchJobState
 from products.workflows.backend.facade.testing import create_batch_job_for_test
-from products.workflows.backend.models import HogFlow, TeamWorkflowsConfig
+from products.workflows.backend.models import HogFlow, HogFlowBatchJob, HogFlowSchedule, TeamWorkflowsConfig
 
 NOW = datetime(2026, 11, 20, 12, 30, tzinfo=UTC)
 
@@ -295,16 +296,60 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("unknown_preset", {"date_from": "12d"}),
-            ("past_retention", {"date_from": "2026-07-01T00:00:00Z"}),
-            ("expired_day", {"date_from": "2026-08-22T13:00:00Z"}),
-            ("reversed_within_an_hour", {"date_from": "2026-11-20T10:40:00Z", "date_to": "2026-11-20T10:20:00Z"}),
-            ("bad_workflow_id", {"workflow_ids": "not-a-uuid"}),
-            ("date_to_with_preset", {"date_from": "7d", "date_to": "2026-11-01T00:00:00Z"}),
-            ("page_too_large", {"limit": "500"}),
+            ("sending", HogFlowBatchJobState.QUEUED, False, "sending", ["all", "live"], []),
+            ("sent", HogFlowBatchJobState.COMPLETED, False, "sent", ["all"], []),
+            ("failed", HogFlowBatchJobState.FAILED, False, "failed", ["all", "needs_attention"], ["broadcast_failed"]),
+            (
+                "partially_sent",
+                HogFlowBatchJobState.PARTIALLY_FAILED,
+                False,
+                "partially_sent",
+                ["all", "needs_attention"],
+                ["broadcast_failed"],
+            ),
+            ("scheduled", None, True, "scheduled", ["all", "scheduled"], []),
         ]
     )
-    def test_rejects_invalid_parameters(self, _name: str, params: dict[str, str]) -> None:
+    def test_places_broadcasts_in_tabs_by_their_latest_send(
+        self,
+        _name: str,
+        run: HogFlowBatchJobState | None,
+        schedule: bool,
+        state: str,
+        tabs: list[str],
+        reasons: list[str],
+    ) -> None:
+        broadcast = self._flow("Launch", origin_product=HogFlow.OriginProduct.BROADCASTS)
+        if run is not None:
+            job_id = create_batch_job_for_test(team_id=self.team.pk, workflow_id=str(broadcast.id))
+            HogFlowBatchJob.objects.filter(pk=job_id).update(status=run)
+        if schedule:
+            HogFlowSchedule.objects.create(
+                team=self.team, hog_flow=broadcast, rrule="FREQ=WEEKLY;BYDAY=MO", starts_at=NOW + timedelta(days=3)
+            )
+
+        body = self._get()
+
+        (row,) = body["messages"]
+        assert (row["broadcast_state"], row["attention_reasons"]) == (state, reasons)
+        assert [tab for tab, count in body["tab_counts"].items() if count] == tabs
+
+    @parameterized.expand(
+        [
+            ("unknown_preset", {"date_from": "12d"}, "date_from"),
+            ("past_retention", {"date_from": "2026-07-01T00:00:00Z"}, "date_from"),
+            ("expired_day", {"date_from": "2026-08-22T13:00:00Z"}, "date_from"),
+            (
+                "reversed_within_an_hour",
+                {"date_from": "2026-11-20T10:40:00Z", "date_to": "2026-11-20T10:20:00Z"},
+                "date_from",
+            ),
+            ("bad_workflow_id", {"workflow_ids": "not-a-uuid"}, "workflow_ids"),
+            ("date_to_with_preset", {"date_from": "7d", "date_to": "2026-11-01T00:00:00Z"}, "date_to"),
+            ("page_too_large", {"limit": "500"}, "limit"),
+        ]
+    )
+    def test_rejects_invalid_parameters(self, _name: str, params: dict[str, str], field: str) -> None:
         response = self.client.get(f"/api/projects/{self.team.pk}/hog_flows/messaging_overview/", params)
 
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert (response.status_code, response.json()["attr"]) == (status.HTTP_400_BAD_REQUEST, field)

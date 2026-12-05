@@ -1,3 +1,6 @@
+from datetime import datetime
+from uuid import UUID
+
 from django.db.models import TextChoices
 from django.utils import timezone
 
@@ -79,11 +82,7 @@ class MessagingOverviewQuerySerializer(serializers.Serializer):
                     raise serializers.ValidationError({"date_to": "Use date_to only with a datetime date_from."})
                 window = resolve_window(now=timezone.now(), preset=raw_from)
             else:
-                window = resolve_window(
-                    now=timezone.now(),
-                    date_from=serializers.DateTimeField().to_internal_value(raw_from),
-                    date_to=data.get("date_to"),
-                )
+                window = resolve_window(now=timezone.now(), date_from=_datetime(raw_from), date_to=data.get("date_to"))
         except OverviewRangeError as error:
             raise serializers.ValidationError({"date_from": str(error)})
         workflow_ids = parse_id_list(data.get("workflow_ids"), name="workflow_ids", parse=_uuid_string)
@@ -98,8 +97,15 @@ class MessagingOverviewQuerySerializer(serializers.Serializer):
         return data
 
 
+def _datetime(value: str) -> datetime:
+    try:
+        return serializers.DateTimeField().to_internal_value(value)
+    except serializers.ValidationError as error:
+        raise serializers.ValidationError({"date_from": error.detail})
+
+
 def _uuid_string(value: str) -> str:
-    return str(serializers.UUIDField().to_internal_value(value))
+    return str(UUID(value))
 
 
 class MessagingCountsSerializer(serializers.Serializer):
