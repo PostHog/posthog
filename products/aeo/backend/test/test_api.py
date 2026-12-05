@@ -730,13 +730,14 @@ class TestAEOPromptAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("competitors_only_with_brands", "competitors_only", True, ["competitors only?"], 1),
-            ("own_named", "own_named", False, ["own?", "shared?"], 0),
-            ("own_named_with_brands", "own_named", True, ["own?", "shared?"], 1),
+            ("competitors_only_with_brands", "competitors_only", True, 0, ["competitors only?"], 1),
+            ("own_named", "own_named", False, 0, ["own?", "shared?"], 0),
+            ("own_named_with_brands", "own_named", True, 0, ["own?", "shared?"], 1),
+            ("own_named_with_brands_past_the_last_page", "own_named", True, 50, [], 0),
         ]
     )
     def test_a_coverage_page_resolves_the_tracked_competitors_at_most_once(
-        self, _name: str, coverage: str, with_brands: bool, expected: list[str], resolves: int
+        self, _name: str, coverage: str, with_brands: bool, offset: int, expected: list[str], resolves: int
     ) -> None:
         self._record_coverage_set()
 
@@ -744,7 +745,12 @@ class TestAEOPromptAPI(APIBaseTest):
             prompt_coverage, "ranked_competitors", wraps=prompt_coverage.ranked_competitors
         ) as ranked_competitors:
             response = self.client.get(
-                self.url, {"coverage": coverage, **({"include_brand_coverage": "true"} if with_brands else {})}
+                self.url,
+                {
+                    "coverage": coverage,
+                    "offset": offset,
+                    **({"include_brand_coverage": "true"} if with_brands else {}),
+                },
             )
 
         assert sorted(row["prompt"] for row in response.json()["results"]) == expected
@@ -771,6 +777,21 @@ class TestAEOPromptAPI(APIBaseTest):
 
         assert statuses[-1] == (status.HTTP_429_TOO_MANY_REQUESTS if throttled else status.HTTP_200_OK)
         assert statuses[:2] == [status.HTTP_200_OK, status.HTTP_200_OK]
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_coverage_reads_share_one_budget_across_a_project_and_its_child_environment(
+        self, _rate_limit_enabled: MagicMock
+    ) -> None:
+        cache.clear()
+        self.addCleanup(cache.clear)
+        child = Team.objects.create(organization=self.organization, name="child env", parent_team=self.team)
+        query = {"include_brand_coverage": "true"}
+
+        with patch.object(AEOPromptCoverageBurstRateThrottle, "rate", "2/minute"):
+            statuses = [self.client.get(self.url, query).status_code for _ in range(2)]
+            statuses.append(self.client.get(f"/api/projects/{child.id}/aeo_prompts/", query).status_code)
+
+        assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
 
     @parameterized.expand([("matching", "_MATCHING_PROMPTS_SQL"), ("totals", "_PROMPT_TOTALS_SQL")])
     def test_coverage_reads_each_brand_row_once(self, _name: str, statement: str) -> None:

@@ -282,9 +282,11 @@ def list_prompts(
             answered = answered.filter(engine=engine)
         prompts = prompts.filter(Exists(answered), ~Exists(answered.filter(cited=True)))
     # Resolving the competitors aggregates the window's citations, so it runs only when a read compares them.
-    reads_competitors = include_brand_coverage or (coverage is not None and coverage != PromptCoverage.OWN_NAMED)
+    filters_on_competitors = coverage is not None and coverage != PromptCoverage.OWN_NAMED
     tracked = (
-        prompt_coverage.tracked_brands(team_id, window, scope) if window is not None and reads_competitors else None
+        prompt_coverage.tracked_brands(team_id, window, scope)
+        if window is not None and filters_on_competitors
+        else None
     )
     if coverage is not None and window is not None:
         prompts = prompts.filter(
@@ -293,6 +295,9 @@ def list_prompts(
     if brand and window is not None:
         prompts = prompts.filter(prompt_coverage.brand_filter(team_id, window, scope=scope, domain=brand))
     page = list(prompts.order_by("topic", "-rank", "created_at", "id")[offset : offset + limit])
+    # Showing the brands needs the competitors only for rows on the page, so an empty page skips that read.
+    if include_brand_coverage and tracked is None and window is not None and page:
+        tracked = prompt_coverage.tracked_brands(team_id, window, scope)
     coverages = (
         prompt_coverage.brand_coverage(
             team_id,
