@@ -12,10 +12,12 @@ import { retryImport } from 'lib/utils/retryImport'
 import { fullName } from 'lib/utils/strings'
 import { userLogic } from 'scenes/userLogic'
 
+import { UserTypeEnumApi } from '~/generated/core/api.schemas'
 import { HedgehogConfig, MinimalHedgehogConfig, UserBasicType } from '~/types'
 
 import { IconRobot } from '../icons'
 import { Lettermark, LettermarkColor } from '../Lettermark/Lettermark'
+import { serviceAccountHedgehogConfig } from './serviceAccountHedgehog'
 
 // This file ships on every logged-in page, and quill must load only where a page turns it on.
 const QuillProfilePicture = lazy(() =>
@@ -24,7 +26,7 @@ const QuillProfilePicture = lazy(() =>
 
 export interface ProfilePictureProps {
     user?:
-        | (Pick<Partial<UserBasicType>, 'first_name' | 'email' | 'last_name'> & {
+        | (Pick<Partial<UserBasicType>, 'first_name' | 'email' | 'last_name' | 'type'> & {
               hedgehog_config?: MinimalHedgehogConfig | HedgehogConfig
           })
         | null
@@ -57,7 +59,15 @@ export const ProfilePicture = React.forwardRef<HTMLSpanElement, ProfilePicturePr
 
     const combinedNameAndEmail = name && email ? `${name} <${email}>` : name || email
 
-    const hedgehogProfile = !!user?.hedgehog_config?.use_as_profile
+    const hedgehogConfig = useMemo(() => {
+        if (user?.hedgehog_config?.use_as_profile) {
+            return user.hedgehog_config
+        }
+        if (user?.type === UserTypeEnumApi.ServiceAccount) {
+            return serviceAccountHedgehogConfig(user.email || name || '')
+        }
+    }, [user?.hedgehog_config, user?.type, user?.email, name])
+    const hedgehogProfile = !!hedgehogConfig
 
     const gravatarUrl = useMemo(() => {
         if (hedgehogProfile || inStorybookTestRunner()) {
@@ -102,9 +112,7 @@ export const ProfilePicture = React.forwardRef<HTMLSpanElement, ProfilePicturePr
                     nameAndEmail={combinedNameAndEmail}
                     gravatarUrl={gravatarUrl}
                     hedgehogAvatar={
-                        hedgehogProfile && user.hedgehog_config ? (
-                            <HedgehogModeProfile config={user.hedgehog_config} size="100%" />
-                        ) : undefined
+                        hedgehogConfig ? <HedgehogModeProfile config={hedgehogConfig} size="100%" /> : undefined
                     }
                     size={size}
                     type={type}
@@ -118,8 +126,8 @@ export const ProfilePicture = React.forwardRef<HTMLSpanElement, ProfilePicturePr
 
     const pictureComponent = (
         <span className={clsx('ProfilePicture ph-no-capture', size, className)} ref={ref}>
-            {hedgehogProfile && user.hedgehog_config ? (
-                <HedgehogModeProfile config={user.hedgehog_config} size="100%" />
+            {hedgehogConfig ? (
+                <HedgehogModeProfile config={hedgehogConfig} size="100%" />
             ) : (
                 gravatarLoaded !== true && (
                     <>

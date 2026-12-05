@@ -6,14 +6,11 @@ import {
     KAFKA_CLICKHOUSE_TOPHOG,
     KAFKA_EVENTS_JSON,
     KAFKA_EVENTS_PLUGIN_INGESTION,
-    KAFKA_EVENTS_PLUGIN_INGESTION_ASYNC,
     KAFKA_EVENTS_PLUGIN_INGESTION_DLQ,
     KAFKA_EVENTS_PLUGIN_INGESTION_OVERFLOW,
     KAFKA_GROUPS,
     KAFKA_INGESTION_WARNINGS,
     KAFKA_LOG_ENTRIES,
-    KAFKA_PERSON,
-    KAFKA_PERSON_DISTINCT_ID,
 } from '~/common/config/kafka-topics'
 import type { PostgresRouterConfig } from '~/common/utils/db/postgres'
 import { isDevEnv, isProdEnv } from '~/common/utils/env-utils'
@@ -77,9 +74,6 @@ export type KafkaConsumerBaseConfig = Pick<
     | 'CONSUMER_MAX_BACKGROUND_TASKS'
     | 'CONSUMER_AUTO_CREATE_TOPICS'
 >
-
-export type PersonBatchWritingDbWriteMode = 'NO_ASSERT' | 'ASSERT_VERSION'
-export type PersonBatchWritingMode = 'BATCH' | 'SHADOW' | 'NONE'
 
 /**
  * Real-time lanes process live events and share `main`'s processing-time SLO.
@@ -160,15 +154,7 @@ export type IngestionConsumerConfig = {
     // sub-batch waits on, so the process exits with code 1 after this long.
     INGESTION_API_GRPC_STUCK_CLEANUP_TIMEOUT_MS: number
 
-    // Person batch writing config
-    PERSON_BATCH_WRITING_DB_WRITE_MODE: PersonBatchWritingDbWriteMode
-    PERSON_BATCH_WRITING_USE_BATCH_UPDATES: boolean
-    PERSON_BATCH_WRITING_OPTIMISTIC_UPDATES_ENABLED: boolean
-    PERSON_BATCH_WRITING_MAX_CONCURRENT_UPDATES: number
-    PERSON_BATCH_WRITING_MAX_OPTIMISTIC_UPDATE_RETRIES: number
-    PERSON_BATCH_WRITING_OPTIMISTIC_UPDATE_RETRY_INTERVAL_MS: number
-    // Teams whose batch person writes merge per key with the row. Comma-separated team IDs, or '*'; empty means none.
-    PERSON_BATCH_WRITING_PER_KEY_TEAM_ALLOWLIST: string
+    // Person store config
     /** Concurrent RPC fan-out in the personhog store (batch fetches and flush). */
     PERSONHOG_STORE_MAX_CONCURRENT_UPDATES: number
     /** How long a personhog store flush retries a retriable transport error. Zero turns the retry off. */
@@ -176,20 +162,11 @@ export type IngestionConsumerConfig = {
     PERSONS_PREFETCH_ENABLED: boolean
 
     // Person properties config
-    PERSON_UPDATE_CALCULATE_PROPERTIES_SIZE: number
-    PERSON_PROPERTIES_DB_CONSTRAINT_LIMIT_BYTES: number
-    PERSON_PROPERTIES_TRIM_TARGET_BYTES: number
     PERSON_PROPERTIES_UPDATE_ALL: boolean
-    PERSON_JSONB_SIZE_ESTIMATE_ENABLE: number
 
     // Person merge config
+    // The most distinct ids one merge may move from a source person; a larger merge is dead-lettered with a warning.
     PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: number
-    PERSON_MERGE_ASYNC_TOPIC: string
-    PERSON_MERGE_ASYNC_ENABLED: boolean
-    PERSON_MERGE_SYNC_BATCH_SIZE: number
-    // The saga's per-source move guard in SYNC mode; an over-limit source
-    // comes back skipped_move_limit for the merge-mode policy.
-    PERSONHOG_SYNC_MERGE_MOVE_LIMIT: number
     PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS: boolean
     // Teams for which the personhog store answers a merge whose target and sources already resolve
     // to one person, without the identity MergePersons call. The event's person update still runs.
@@ -199,32 +176,12 @@ export type IngestionConsumerConfig = {
     // unavailable, measured from the batch's first re-send and shared by every merge and step retry in it. Keep it well under
     // CONSUMER_LOOP_STALL_THRESHOLD_MS, which the whole batch has to fit in.
     PERSON_MERGE_RESEND_WAIT_MS: number
-    // Kill switch for emitting person_merge_events to the cohort-stream-processor.
-    // Enable ordering: (1) create the topic, (2) set INGESTION_OUTPUT_PERSON_MERGE_EVENTS_TOPIC
-    // (startup topic verification is then fatal by design), (3) flip this on. Flipping this on before
-    // the topic env is set is a no-op — see effectivePersonMergeEventsEnabled.
-    PERSON_MERGE_EVENTS_ENABLED: boolean
-    // Must equal the person_merge_events topic partition count and the Rust COHORT_PARTITION_COUNT.
-    PERSON_MERGE_EVENTS_PARTITION_COUNT: number
-    // Which teams to emit person_merge_events for: comma-separated team IDs, or '*' for all teams.
-    // Defaults to team 2 only. Unlike the Rust REALTIME_COHORT_TEAM_ALLOWLIST, an empty value here
-    // means "no teams", not "all teams"; use '*' to open the gate.
-    PERSON_MERGE_EVENTS_TEAM_ALLOWLIST: string
     // Fold consecutive runs of $identify merges for the same distinct_id in a batch into a single
     // merge operation (merge-storm mitigation). Master switch; when off, the planning step passes
     // every event through unplanned and merges stay sequential.
     PERSON_MERGE_FOLD_ENABLED: boolean
     // Teams eligible for merge folding: comma-separated team IDs, or '*' for all teams.
     PERSON_MERGE_FOLD_TEAM_ALLOWLIST: string
-    // Teams whose merges lock the person rows and write the survivor in the transaction; other teams queue it for
-    // the next flush. Enable after PERSON_BATCH_WRITING_PER_KEY_TEAM_ALLOWLIST. Team IDs, or '*'; empty means none.
-    PERSON_MERGE_LOCKED_OUTCOME_TEAM_ALLOWLIST: string
-    // Re-emit committed distinct id mappings for merge events that arrive already satisfied,
-    // debounced per (team, distinct id). Heals ClickHouse mapping rows lost to a crash between
-    // a merge's commit and its produce; see MergeMappingDebounce for why the cache is in-memory.
-    PERSON_MERGE_NOOP_MAPPING_EMISSION_ENABLED: boolean
-    PERSON_MERGE_NOOP_MAPPING_EMISSION_CACHE_SIZE: number
-    PERSON_MERGE_NOOP_MAPPING_EMISSION_TTL_MS: number
 
     // Group batch writing config
     GROUP_BATCH_WRITING_USE_BATCH_UPDATES: boolean
@@ -332,11 +289,6 @@ export type IngestionConsumerConfig = {
     PROPERTY_DEFS_CONSUMER_ENABLED_TEAMS: string
     PROPERTY_DEFS_WRITE_DISABLED: boolean
 
-    // Ingestion caching
-    DISTINCT_ID_LRU_SIZE: number
-    EVENT_PROPERTY_LRU_SIZE: number
-    PERSON_INFO_CACHE_TTL: number
-
     // Ingestion pipeline
     INGESTION_PIPELINE: string | null
     PLUGIN_SERVER_EVENTS_INGESTION_PIPELINE: string | null
@@ -373,43 +325,21 @@ export function getDefaultIngestionConsumerConfig(): IngestionConsumerConfig {
         INGESTION_API_GRPC_STUCK_DRAIN_TIMEOUT_MS: 60_000,
         INGESTION_API_GRPC_STUCK_CLEANUP_TIMEOUT_MS: 30_000,
 
-        // Person batch writing config
-        PERSON_BATCH_WRITING_DB_WRITE_MODE: 'NO_ASSERT',
-        PERSON_BATCH_WRITING_USE_BATCH_UPDATES: true,
-        PERSON_BATCH_WRITING_OPTIMISTIC_UPDATES_ENABLED: false,
-        PERSON_BATCH_WRITING_MAX_CONCURRENT_UPDATES: 10,
-        PERSON_BATCH_WRITING_MAX_OPTIMISTIC_UPDATE_RETRIES: 5,
-        PERSON_BATCH_WRITING_OPTIMISTIC_UPDATE_RETRY_INTERVAL_MS: 50,
-        PERSON_BATCH_WRITING_PER_KEY_TEAM_ALLOWLIST: '',
+        // Person store config
         PERSONHOG_STORE_MAX_CONCURRENT_UPDATES: 10,
         PERSONHOG_STORE_FLUSH_TRANSIENT_RETRY_BUDGET_MS: 10_000,
         PERSONS_PREFETCH_ENABLED: false,
 
         // Person properties config
-        PERSON_UPDATE_CALCULATE_PROPERTIES_SIZE: 0,
-        PERSON_PROPERTIES_DB_CONSTRAINT_LIMIT_BYTES: 655360,
-        PERSON_PROPERTIES_TRIM_TARGET_BYTES: 512 * 1024,
         PERSON_PROPERTIES_UPDATE_ALL: false,
-        PERSON_JSONB_SIZE_ESTIMATE_ENABLE: 0,
 
         // Person merge config
-        PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: 0,
-        PERSON_MERGE_ASYNC_TOPIC: '',
-        PERSON_MERGE_ASYNC_ENABLED: false,
-        PERSON_MERGE_SYNC_BATCH_SIZE: 0,
-        PERSONHOG_SYNC_MERGE_MOVE_LIMIT: 10_000,
+        PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: 10_000,
         PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS: false,
         PERSONHOG_SETTLE_SAME_PERSON_MERGES_TEAM_ALLOWLIST: '',
         PERSON_MERGE_RESEND_WAIT_MS: 20_000,
-        PERSON_MERGE_EVENTS_ENABLED: false,
-        PERSON_MERGE_EVENTS_PARTITION_COUNT: 64,
-        PERSON_MERGE_EVENTS_TEAM_ALLOWLIST: '2',
         PERSON_MERGE_FOLD_ENABLED: false,
         PERSON_MERGE_FOLD_TEAM_ALLOWLIST: '*',
-        PERSON_MERGE_LOCKED_OUTCOME_TEAM_ALLOWLIST: '',
-        PERSON_MERGE_NOOP_MAPPING_EMISSION_ENABLED: false,
-        PERSON_MERGE_NOOP_MAPPING_EMISSION_CACHE_SIZE: 500_000,
-        PERSON_MERGE_NOOP_MAPPING_EMISSION_TTL_MS: 60 * 60 * 1000,
 
         // Group batch writing config
         GROUP_BATCH_WRITING_USE_BATCH_UPDATES: true,
@@ -513,11 +443,6 @@ export function getDefaultIngestionConsumerConfig(): IngestionConsumerConfig {
         PROPERTY_DEFS_CONSUMER_ENABLED_TEAMS: isDevEnv() ? '*' : '',
         PROPERTY_DEFS_WRITE_DISABLED: isProdEnv() ? true : false,
 
-        // Ingestion caching
-        DISTINCT_ID_LRU_SIZE: 10000,
-        EVENT_PROPERTY_LRU_SIZE: 10000,
-        PERSON_INFO_CACHE_TTL: 5 * 60,
-
         // Ingestion pipeline
         INGESTION_PIPELINE: null,
         PLUGIN_SERVER_EVENTS_INGESTION_PIPELINE: null,
@@ -550,20 +475,8 @@ export type IngestionOutputsConfig = {
     INGESTION_OUTPUT_OVERFLOW_TOPIC: string
     INGESTION_OUTPUT_OVERFLOW_PRODUCER: ProducerName
 
-    INGESTION_OUTPUT_ASYNC_TOPIC: string
-    INGESTION_OUTPUT_ASYNC_PRODUCER: ProducerName
-
     INGESTION_OUTPUT_GROUPS_TOPIC: string
     INGESTION_OUTPUT_GROUPS_PRODUCER: ProducerName
-
-    INGESTION_OUTPUT_PERSONS_TOPIC: string
-    INGESTION_OUTPUT_PERSONS_PRODUCER: ProducerName
-
-    INGESTION_OUTPUT_PERSON_DISTINCT_IDS_TOPIC: string
-    INGESTION_OUTPUT_PERSON_DISTINCT_IDS_PRODUCER: ProducerName
-
-    INGESTION_OUTPUT_PERSON_MERGE_EVENTS_TOPIC: string
-    INGESTION_OUTPUT_PERSON_MERGE_EVENTS_PRODUCER: ProducerName
 
     INGESTION_OUTPUT_APP_METRICS_TOPIC: string
     INGESTION_OUTPUT_APP_METRICS_PRODUCER: ProducerName
@@ -607,17 +520,8 @@ export function getDefaultIngestionOutputsConfig(): IngestionOutputsConfig {
         INGESTION_OUTPUT_DLQ_PRODUCER: INGESTION_UPSTREAM_PRODUCER,
         INGESTION_OUTPUT_OVERFLOW_TOPIC: KAFKA_EVENTS_PLUGIN_INGESTION_OVERFLOW,
         INGESTION_OUTPUT_OVERFLOW_PRODUCER: INGESTION_UPSTREAM_PRODUCER,
-        INGESTION_OUTPUT_ASYNC_TOPIC: KAFKA_EVENTS_PLUGIN_INGESTION_ASYNC,
-        INGESTION_OUTPUT_ASYNC_PRODUCER: INGESTION_UPSTREAM_PRODUCER,
         INGESTION_OUTPUT_GROUPS_TOPIC: KAFKA_GROUPS,
         INGESTION_OUTPUT_GROUPS_PRODUCER: INGESTION_DOWNSTREAM_PRODUCER,
-        INGESTION_OUTPUT_PERSONS_TOPIC: KAFKA_PERSON,
-        INGESTION_OUTPUT_PERSONS_PRODUCER: INGESTION_DOWNSTREAM_PRODUCER,
-        INGESTION_OUTPUT_PERSON_DISTINCT_IDS_TOPIC: KAFKA_PERSON_DISTINCT_ID,
-        INGESTION_OUTPUT_PERSON_DISTINCT_IDS_PRODUCER: INGESTION_DOWNSTREAM_PRODUCER,
-        // Empty topic skips the startup topic-existence check.
-        INGESTION_OUTPUT_PERSON_MERGE_EVENTS_TOPIC: '',
-        INGESTION_OUTPUT_PERSON_MERGE_EVENTS_PRODUCER: INGESTION_DOWNSTREAM_PRODUCER,
         INGESTION_OUTPUT_APP_METRICS_TOPIC: KAFKA_APP_METRICS_2,
         INGESTION_OUTPUT_APP_METRICS_PRODUCER: INGESTION_DOWNSTREAM_PRODUCER,
         INGESTION_OUTPUT_LOG_ENTRIES_TOPIC: KAFKA_LOG_ENTRIES,

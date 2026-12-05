@@ -3704,8 +3704,9 @@ class TestOAuthAPI(APIBaseTest):
             self.assertEqual(reuse_response.json()["refresh_token"], new_refresh_token)
             self.assertEqual(reuse_response.json()["access_token"], new_access_token)
 
+    @parameterized.expand([("by_its_client", True), ("by_another_client", False)])
     @time_machine.travel("2025-01-01 00:00:00", tick=False)
-    def test_refresh_token_reuse_after_grace_period_revokes_token_family(self):
+    def test_refresh_token_reuse_after_grace_period_revokes_token_family(self, _name: str, by_its_client: bool):
         response = self.client.post("/oauth/authorize/", self.base_authorization_post_body)
         code = response.json()["redirect_to"].split("code=")[1].split("&")[0]
 
@@ -3724,23 +3725,20 @@ class TestOAuthAPI(APIBaseTest):
         self.assertEqual(first_refresh_response.status_code, status.HTTP_200_OK)
         new_refresh_token = first_refresh_response.json()["refresh_token"]
 
+        presenting_client = (
+            {}
+            if by_its_client
+            else {"client_id": self.public_application.client_id, "client_secret": "test_public_client_secret"}
+        )
+
         # Try to reuse old refresh token after grace period (2 minutes by default)
         with time_machine.travel("2025-01-01 00:03:00", tick=False):
-            reuse_response = self.post("/oauth/token/", refresh_data)
+            reuse_response = self.post("/oauth/token/", {**refresh_data, **presenting_client})
             self.assertEqual(reuse_response.status_code, status.HTTP_400_BAD_REQUEST)
             self.assertEqual(reuse_response.json()["error"], "invalid_grant")
 
-            # Verify all tokens in the family are revoked
-            old_token_db = OAuthRefreshToken.objects.get(token=old_refresh_token)
-            self.assertIsNotNone(old_token_db.revoked)
-
-            # New refresh token should also be revoked
             new_token_db = OAuthRefreshToken.objects.get(token=new_refresh_token)
-            self.assertIsNotNone(new_token_db.revoked)
-
-            # The new refresh token behavior depends on the OAuth library implementation
-            # Some implementations may immediately revoke all tokens in the family,
-            # while others may only mark them as suspicious for future use
+            self.assertEqual(new_token_db.revoked is not None, by_its_client)
 
     @time_machine.travel("2025-01-01 00:00:00", tick=False)
     def test_refresh_token_reuse_detection_query_count_is_constant_in_family_size(self):

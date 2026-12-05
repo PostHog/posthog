@@ -22,6 +22,7 @@ from django.http.request import RawPostDataException
 import grpc
 import requests
 import structlog
+import posthoganalytics
 from cryptography.fernet import InvalidToken
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import (
@@ -73,7 +74,7 @@ from posthog.auth import (
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.constants import FlagRequestType
 from posthog.dataclasses import frozen
-from posthog.event_usage import report_user_action
+from posthog.event_usage import get_event_source, report_team_action, report_user_action
 from posthog.exceptions import Conflict, first_error_message
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
@@ -176,6 +177,7 @@ from products.feature_flags.backend.flag_analytics import (
     increment_local_evaluation_request_counts,
     increment_request_count,
 )
+from products.feature_flags.backend.flag_description import FlagDescription, describe_flag
 from products.feature_flags.backend.flag_limits import get_max_feature_flags_for_team
 from products.feature_flags.backend.flag_status import (
     STALE_ACTIVE_PARAM_DESCRIPTION,
@@ -323,6 +325,19 @@ def _mirror_stored_fields(source: FeatureFlag, target: FeatureFlag) -> None:
     """Bring a stale copy of a flag up to date with the row that was just written."""
     for field in source._meta.concrete_fields:
         setattr(target, field.attname, getattr(source, field.attname))
+
+
+def _describe_for_launch_check(flag: FeatureFlag) -> FlagDescription | None:
+    try:
+        return describe_flag(flag)
+    except Exception as error:
+        capture_exception(error)
+        return None
+
+
+def _send_launch_check(team: Team, properties: dict[str, Any]) -> None:
+    with posthoganalytics.new_context(fresh=True, capture_exceptions=False):
+        report_team_action(team, "feature flag targeting changed", properties)
 
 
 _NO_STORED_VALUE = object()
@@ -2146,14 +2161,12 @@ class FeatureFlagSerializer(
         if self.context.get("skip_team_flag_requirements"):
             return attrs
 
-        self._validate_evaluation_contexts_requirement(attrs, request, team, creation_context)
+        self._validate_evaluation_contexts_requirement(attrs, team, creation_context)
         self._validate_tags_requirement(attrs, team, creation_context)
 
         return attrs
 
-    def _validate_evaluation_contexts_requirement(
-        self, attrs: dict, request: Any, team: Team, creation_context: str | None
-    ) -> None:
+    def _validate_evaluation_contexts_requirement(self, attrs: dict, team: Team, creation_context: str | None) -> None:
         """Enforce the team's "require evaluation contexts" setting."""
         # Survey flags are exempt from evaluation tag requirements
         # They are created automatically by the survey system and don't need manual tagging
@@ -2168,12 +2181,14 @@ class FeatureFlagSerializer(
 
         evaluation_contexts = attrs.get("evaluation_contexts")
 
-        if request.method == "POST":
+        # Branch on the instance rather than request.method, for the same reason as the tags check:
+        # launching an experiment updates its flag with the real POST request that triggered it.
+        if self.instance is None:
             if not evaluation_contexts:
                 raise serializers.ValidationError(
                     "At least one evaluation context is required to create a new feature flag."
                 )
-        elif request.method in ["PUT", "PATCH"] and self.instance:
+        else:
             # Flags that already have evaluation contexts can't have them all removed,
             # but flags without contexts aren't required to add them on update (only on creation).
             if (
@@ -3405,6 +3420,20 @@ class FeatureFlagSerializer(
 
         return instance
 
+    def _register_launch_check(self, before: FlagDescription | None, flag: FeatureFlag, request: Any) -> None:
+        try:
+            if before and (after := describe_flag(flag)) and after != before:
+                descriptions = {"before": asdict(before), "after": asdict(after)}
+                team = flag.team
+
+                def send_targeting_change() -> None:
+                    source = {"source": get_event_source(request), "was_impersonated": is_impersonated(request)}
+                    _send_launch_check(team, source | descriptions)
+
+                transaction.on_commit(send_targeting_change, robust=True)
+        except Exception as error:
+            capture_exception(error)
+
     @approval_gate(list(FLAG_WRITE_APPROVAL_ACTIONS))
     def update(self, instance: FeatureFlag, validated_data: dict, *args: Any, **kwargs: Any) -> FeatureFlag:
         request = self.context["request"]
@@ -3422,6 +3451,7 @@ class FeatureFlagSerializer(
         )
         rollback_input.is_valid(raise_exception=True)
         rollback_change: ExposureChange | None = None
+        launch_before: FlagDescription | None = None
         # The gate check can call the flags service. It runs before the row lock to keep that call out of the lock.
         # With the gate off, the contexts are never written, and the stale-write check does not compare them either.
         if "evaluation_contexts" in validated_data and not self._is_evaluation_contexts_feature_enabled():
@@ -3483,6 +3513,7 @@ class FeatureFlagSerializer(
                 # (setting deleted=False) can acquire the lock.
                 locked_instance = FeatureFlag.objects_including_soft_deleted.select_for_update().get(pk=instance.pk)
                 locked_version = locked_instance.version or 0
+                launch_before = None if self._v2_write else _describe_for_launch_check(locked_instance)
 
                 # V1 cleanup must not strip unknown keys from a v2 document before validation.
                 if not self._v2_write:
@@ -3627,6 +3658,7 @@ class FeatureFlagSerializer(
                 team=instance.team,
                 request=request,
             )
+        self._register_launch_check(launch_before, instance, request)
 
         # If flag is using encrypted payloads, replace them with redacted string or unencrypted value
         # if the request was made with a personal API key
@@ -4814,12 +4846,10 @@ def apply_encrypted_payload_response_form(request: Any, feature_flag_data: dict)
 class FlagLifecycleWriteRequest(ServiceRequest):
     """The request a flag lifecycle action hands to the flag facade.
 
-    The actions are POST but they perform an update, and two things in the write path branch on
-    the method. ``FeatureFlagSerializer.validate`` runs create-only validation on POST, so a team
-    with ``require_evaluation_contexts`` set would get "at least one evaluation context is
-    required to create a new feature flag" from a state flip. The approval gate's resource-id
-    extraction returns None for POST, so pending change requests for different flags collide and
-    the second one is dropped as a duplicate. Reporting the write as the PATCH it is fixes both.
+    The actions are POST but they perform an update, and the write path still branches on the
+    method in places. The approval gate's resource-id extraction returns None for POST, so pending
+    change requests for different flags collide and the second one is dropped as a duplicate.
+    Reporting the write as the PATCH it is avoids that.
 
     ``data`` stays empty whatever the caller sent. The serializer reads ``version``
     and ``original_flag`` off the request, so a body echoed back from an earlier read could

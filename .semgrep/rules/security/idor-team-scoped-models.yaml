@@ -249,6 +249,7 @@ rules:
                               |ExternalDataSourceDestination
                               |FeatureFlag
                               |FeatureFlagCodeAnalysis
+                              |FeatureFlagReplica
                               |FeatureFlagReplicationLink
                               |FeatureRequest
                               |FeatureRequestAccountLink
@@ -551,6 +552,7 @@ rules:
                               |SigningSecret
                               |Ticket
                               |TicketView
+                              |TicketExternalReference
                               |TicketMacro
                               |TicketViewFavorite
                               |ZendeskImportJob
@@ -825,6 +827,7 @@ rules:
                         |ExternalDataSource
                         |FeatureFlag
                         |FeatureFlagCodeAnalysis
+                        |FeatureFlagReplica
                         |FeatureFlagReplicationLink
                         |FeatureRequest
                         |FeatureRequestAccountLink
@@ -1117,6 +1120,7 @@ rules:
                         |SigningSecret
                         |Ticket
                         |TicketView
+                        |TicketExternalReference
                         |TicketMacro
                         |TicketViewFavorite
                         |ZendeskImportJob
@@ -1567,7 +1571,6 @@ rules:
                               |Project
                               |ProxyRecord
                               |ReplayVisionAdmissionBudget
-                              |ReplayVisionOrgAdmissionBudget
                               |Role
                               |RoleExternalReference
                               |RoleMembership
@@ -1658,7 +1661,6 @@ rules:
                         |Project
                         |ProxyRecord
                         |ReplayVisionAdmissionBudget
-                        |ReplayVisionOrgAdmissionBudget
                         |Role
                         |RoleExternalReference
                         |RoleMembership
