@@ -12,8 +12,6 @@ import structlog
 import posthoganalytics
 from asgiref.sync import async_to_sync
 
-from posthog.hogql.database.models import StringJSONDatabaseField
-
 from posthog.exceptions_capture import capture_exception
 from posthog.utils import get_machine_id
 
@@ -44,6 +42,14 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.metrics import (
     INCOMPLETE_RUN_COMPLETIONS_REFUSED_TOTAL,
+)
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.projections import (
+    ProjectionWriter,
+    extra_projections,
+    projection_writers,
+)
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.scd2_projection import (
+    history_hogql_schema,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ExportSignalMessage
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3 import read_parquet_first_values
@@ -413,40 +419,10 @@ def finalize_run(
 
     with _record_post_load_phases(run_signal):
         report_phase("post_load")
-        if stages_history(run_signal.cdc_write_mode, run_signal.sync_type):
-            # Versions written past a batch that never loaded would make its rows look older on the re-read.
-            _refuse_incomplete_run(run_signal)
-            # Before post-load, which registers and publishes the history table this writes.
-            async_to_sync(finalize_history_lane)(
-                delta_table_ref,
-                run_signal.primary_keys or [],
-                run_uuid=run_signal.run_uuid,
-                batch_index=run_signal.batch_index,
-            )
-            history_table = async_to_sync(delta_table_ref.get_delta_table)()
-            if history_table is not None:
-                # Only the batch tells a JSON string from a plain one, so those types carry over from it.
-                batch_types = internal_schema.to_hogql_types()
-                internal_schema = HogQLSchema()
-                internal_schema.add_pyarrow_schema(pyarrow_schema_from_arrow_exportable(history_table.schema()))
-                internal_schema.schema.update(
-                    {
-                        name: hogql_type
-                        for name, hogql_type in batch_types.items()
-                        if hogql_type == StringJSONDatabaseField.__name__ and name in internal_schema.schema
-                    }
-                )
-        post_load_result = async_to_sync(run_post_load_operations)(
-            job=job,
-            schema=schema,
-            source=schema.source,
-            delta_table_ref=delta_table_ref,
-            row_count=run_signal.total_rows or 0,
-            table_schema_dict=internal_schema.to_hogql_types(),
-            resource_name=run_signal.resource_name,
-            logger=logger,
-            cdc_write_mode=run_signal.cdc_write_mode,
+        post_load_result = _table_post_load(
+            run_signal, job=job, schema=schema, delta_table_ref=delta_table_ref, internal_schema=internal_schema
         )
+        _publish_projections(run_signal, projection_writers(run_signal, job, schema), verify_ownership)
 
         # Post-load can run minutes (compaction, S3 prep) — re-check before
         # completion promotes the cursor and releases the lock under a new owner.
@@ -472,6 +448,59 @@ def finalize_run(
     )
 
 
+def _table_post_load(
+    run_signal: ExportSignalMessage,
+    *,
+    job: ExternalDataJob,
+    schema: ExternalDataSchema,
+    delta_table_ref: DeltaTableRef,
+    internal_schema: HogQLSchema,
+) -> PostLoadResult:
+    """Post-load for the run's own table: register and publish it."""
+    if stages_history(run_signal.cdc_write_mode, run_signal.sync_type):
+        # Versions written past a batch that never loaded would make its rows look older on the re-read.
+        _refuse_incomplete_run(run_signal)
+        # Before post-load, which registers and publishes the history table this writes.
+        async_to_sync(finalize_history_lane)(
+            delta_table_ref,
+            run_signal.primary_keys or [],
+            run_uuid=run_signal.run_uuid,
+            batch_index=run_signal.batch_index,
+        )
+        history_table = async_to_sync(delta_table_ref.get_delta_table)()
+        if history_table is not None:
+            internal_schema = history_hogql_schema(history_table, internal_schema)
+    return async_to_sync(run_post_load_operations)(
+        job=job,
+        schema=schema,
+        source=schema.source,
+        delta_table_ref=delta_table_ref,
+        row_count=run_signal.total_rows or 0,
+        table_schema_dict=internal_schema.to_hogql_types(),
+        resource_name=run_signal.resource_name,
+        logger=logger,
+        cdc_write_mode=run_signal.cdc_write_mode,
+    )
+
+
+def _publish_projections(
+    run_signal: ExportSignalMessage, writers: list[ProjectionWriter], verify_ownership: Callable[[], None] | None
+) -> None:
+    """Publish what the projections kept, after the table's post-load moved the schema's sync bookkeeping.
+
+    Their results stay out of the triggers, which register and post-process the main table only.
+    """
+    if not writers:
+        return
+    # Versions written past a batch that never loaded would make its rows look older on the re-read.
+    _refuse_incomplete_run(run_signal)
+    for writer in writers:
+        # Publishing clears the run's staging, which a new owner may be reading after a long table post-load.
+        if verify_ownership is not None:
+            verify_ownership()
+        writer.publish(run_signal)
+
+
 def complete_already_written_run(run_signal: ExportSignalMessage, verify_ownership: Callable[[], None] | None) -> None:
     """Complete a run whose final batch is already in the table: post-load, job status, cursor, triggers."""
     if verify_ownership is not None:
@@ -479,6 +508,10 @@ def complete_already_written_run(run_signal: ExportSignalMessage, verify_ownersh
     with _record_post_load_phases(run_signal):
         report_phase("post_load")
         post_load_result = run_post_load_for_already_processed_batch(run_signal)
+        if extra_projections(run_signal):
+            job = ExternalDataJob.objects.prefetch_related("schema", "schema__source").get(id=run_signal.job_id)
+            assert job.schema is not None
+            _publish_projections(run_signal, projection_writers(run_signal, job, job.schema), verify_ownership)
         # Post-load can run minutes (compaction, S3 prep) — re-check before
         # completion promotes the cursor and releases the lock under a new owner.
         if verify_ownership is not None:
