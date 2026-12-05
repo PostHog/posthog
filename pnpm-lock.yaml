@@ -555,8 +555,8 @@ importers:
         specifier: ^3.0.5
         version: 3.0.5
       posthog-js-lite:
-        specifier: 4.14.2
-        version: 4.14.2
+        specifier: 4.14.3
+        version: 4.14.3
       sass:
         specifier: ^1.107.1
         version: 1.107.1
@@ -6580,8 +6580,8 @@ importers:
         specifier: ^0.577.0
         version: 0.577.0(react@18.3.1)
       posthog-js-lite:
-        specifier: 4.14.2
-        version: 4.14.2
+        specifier: 4.14.3
+        version: 4.14.3
       posthog-node:
         specifier: ^6.5.2
         version: 6.5.2(@opentelemetry/api@1.9.1)(rxjs@7.8.2)
@@ -11551,9 +11551,6 @@ packages:
   '@posthog/browser-common@0.15.5':
     resolution: {integrity: sha512-Dvh6Tr4mHyGxHr7DYjvrJA1tdMx2Eg2SZplzTzAtslLWuU3+/AjE1xUs6EVCeEO19OPQtG7C7P18p2kSCgILUA==}
 
-  '@posthog/core@1.69.6':
-    resolution: {integrity: sha512-un06H1K6uqY22Ht35RsrXS9hA65uLfiHzP+HD8NUBj972R144pCBx7yAsnEJ3CyIX6IejiVjoAGPq5Dtw4c/gQ==}
-
   '@posthog/core@1.71.1':
     resolution: {integrity: sha512-hkNuX/9jJXuGVcoYgBh5bCkhShY6UTavxtLmmABxwtNW1wV39JBF3TB0BUkNQdyDh3sg2CbqIW5+2DUPqaulsQ==}
 
@@ -11565,6 +11562,9 @@ packages:
 
   '@posthog/core@1.71.4':
     resolution: {integrity: sha512-3Ix8zoP8aaK3w/ITAc0M2zZiFNXVtQusHy94BRhM/JPR3odV1UORy011vNNASBjvMiX+HJbI7UGIsm2VFRlFtw==}
+
+  '@posthog/core@1.71.5':
+    resolution: {integrity: sha512-Pb4naVWUO6EwdlB1PkBp0sQxQVCTFPCYD1uHIktlIOWbsiwxz85KyHjrGMaj80evf6H4dC7IJXXMQMXi0jInSQ==}
 
   '@posthog/hedgehog-mode@0.0.64':
     resolution: {integrity: sha512-TnnZI3iAT2J4hG3wwwE7tmS5VEq857y3bPFx4+Au65MZVM7sOP69ZkHvFsWzBr3YWflyI/fNkUnGxt2FwnpGKw==}
@@ -11616,9 +11616,6 @@ packages:
 
   '@posthog/siphash@1.1.3':
     resolution: {integrity: sha512-nEFExVAIrA4cV0PiZaBY5ci4yaTu76cUFvhk+LWpuR7NUORRCZJI34tDc84Ph0yxE/qncye25d8ERGVS71JJLw==}
-
-  '@posthog/types@1.428.0':
-    resolution: {integrity: sha512-L/sVni5NqCy1bgXvHPQo5bQiTRY5OHMxKU2m4dN8GyrjoHn1+c/zpQXauS7kBhVjVgr4F6kHfBTx3WKSnQnfrQ==}
 
   '@posthog/types@1.428.1':
     resolution: {integrity: sha512-Aq35UVDX/fUIlsfIYtau18Rn10ZCcNy9fEwkED6GfsvCjYn+VGE1EtXj/qZN+3RmBkltBxRAzNw2XTXgxuXD7Q==}
@@ -21290,8 +21287,8 @@ packages:
   postgres-range@1.1.4:
     resolution: {integrity: sha512-i/hbxIE9803Alj/6ytL7UHQxRvZkI9O4Sy+J3HGc4F4oo/2eQAjTSNJ0bfxyse3bH0nuVesCk+3IRLaMtG3H6w==}
 
-  posthog-js-lite@4.14.2:
-    resolution: {integrity: sha512-6qe6ne1jVdK5rmCCAF0JVN5eR7F1SgDoWYPfulbNhOf6aWCDL7IVEBNRwJ0+qBOl5prhmT6wRvGrEkKn6Z85ZQ==}
+  posthog-js-lite@4.14.3:
+    resolution: {integrity: sha512-03XtFDg8AQwN26pFnDLSGIECyYvmNl8lbfqoWSscqzO190WxNCKcB+dtI1SPfBd63Qnf7aTYYd8g3S9KQ5wJ7A==}
 
   posthog-js@1.457.10:
     resolution: {integrity: sha512-t/t4XFFuY4DyRxkcrYSmjOWPuD42iegV6r7cIAgxq5Tx4U7Eyx6p2Mjp8oxoUZgtIjL3URV0da1cSBi7YAdACQ==}
@@ -31150,10 +31147,6 @@ snapshots:
       fflate: 0.4.8
       preact: 10.29.3
 
-  '@posthog/core@1.69.6':
-    dependencies:
-      '@posthog/types': 1.428.0
-
   '@posthog/core@1.71.1':
     dependencies:
       '@posthog/types': 1.428.1
@@ -31167,6 +31160,10 @@ snapshots:
       '@posthog/types': 1.428.1
 
   '@posthog/core@1.71.4':
+    dependencies:
+      '@posthog/types': 1.428.1
+
+  '@posthog/core@1.71.5':
     dependencies:
       '@posthog/types': 1.428.1
 
@@ -31212,8 +31209,6 @@ snapshots:
       '@types/react': 18.3.31
 
   '@posthog/siphash@1.1.3': {}
-
-  '@posthog/types@1.428.0': {}
 
   '@posthog/types@1.428.1': {}
 
@@ -43381,9 +43376,9 @@ snapshots:
 
   postgres-range@1.1.4: {}
 
-  posthog-js-lite@4.14.2:
+  posthog-js-lite@4.14.3:
     dependencies:
-      '@posthog/core': 1.69.6
+      '@posthog/core': 1.71.5
 
   posthog-js@1.457.10(@types/react@18.3.31)(react@18.3.1):
     dependencies:
