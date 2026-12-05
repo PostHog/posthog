@@ -993,6 +993,33 @@ class SentrySessionsRejectedError(Exception):
     """The sessions endpoint rejected our request with a non-recoverable 400."""
 
 
+# Sentry looks up the organization for this endpoint with an org-membership check, and answers 404
+# "Could not find requested organization" when the token's user is not an org member. An internal
+# integration token acts as the integration's proxy user, which is never a member, so it gets this
+# 404 with a correct slug. A slug renamed after setup, or a personal token whose user left the org,
+# gets the same 404, so the message names all three causes. The wording never interpolates the org,
+# URL, or response body.
+SENTRY_APP_INSTALLATIONS_NOT_FOUND_MESSAGE = (
+    "Sentry couldn't find your organization for the sentry_app_installations table. Sentry returns this "
+    "table only to a personal token whose user is a member of the organization, so internal integration "
+    "tokens don't work. Check the organization slug and that your token's user is still a member, or "
+    "reconnect with a personal token. You can also turn off syncing for this table."
+)
+
+
+class SentryAppInstallationsNotFoundError(Exception):
+    """The sentry-app-installations endpoint 404ed: an internal integration token, a non-member user, or a wrong slug."""
+
+
+def _explain_sentry_app_installations_404(exc: Exception) -> None:
+    # An error handler on the Resource, not a generator around it, so the pipeline still reads the
+    # resource itself and reaches its page checkpoints.
+    response = exc.response if isinstance(exc, HTTPError) else None
+    if response is not None and response.status_code == 404:
+        logger.warning("sentry_source.sentry_app_installations_not_found", status_code=response.status_code)
+        raise SentryAppInstallationsNotFoundError(SENTRY_APP_INSTALLATIONS_NOT_FOUND_MESSAGE) from exc
+
+
 def _iter_rows_tolerating_unavailable(
     rows: Iterator[dict[str, Any]],
     endpoint: str,
@@ -1733,4 +1760,6 @@ def sentry_source(
         resume_hook=resume_hook,
         initial_paginator_state=initial_paginator_state,
     )
+    if endpoint == "sentry_app_installations":
+        resource.add_error_handler(_explain_sentry_app_installations_404)
     return _make_source_response(endpoint_config, lambda: resource)

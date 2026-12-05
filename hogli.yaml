@@ -1397,3 +1397,7 @@ environment:
         bin_script: migrate-clickhouse-with-prod-grants
         description: 'Apply ClickHouse migrations, running recent ones with the prod migrations user grants'
         hidden: true
+    merge:objectstorage:hobby:
+        bin_script: merge-objectstorage-hobby
+        description: 'Copy the old hobby objectstorage volume into the single object store'
+        hidden: true

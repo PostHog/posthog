@@ -1154,6 +1154,47 @@ export interface AEOVisibilityDashboardApi {
     name: string
 }
 
+export interface AEOHeadToHeadPromptApi {
+    /** ID of the tracked prompt. */
+    prompt_id: string
+    /** The prompt's current text. */
+    prompt: string
+    /** Answered checks whose text names both the project's brand and the competitor: the denominator of 'own_first_share'. An answer that only cites one of them is not shared, because it has no mention order. */
+    shared_answers: number
+    /** Of those, the answers whose text names the project's brand before the competitor. */
+    own_first: number
+    /** Share (0-1) of the shared answers that name the project's brand first. */
+    own_first_share: number
+}
+
+export interface AEOPromptSetHeadToHeadPromptsApi {
+    /** Every prompt of the topic with a shared answer, the ones with the most first. */
+    prompts: AEOHeadToHeadPromptApi[]
+    /** Length of the window in days. */
+    days: number
+    /** First day of the window, in the project's timezone. */
+    window_from: string
+    /** Last day of the window, in the project's timezone. */
+    window_to: string
+    /** Which checks every count covers: 'all', 'branded' or 'non_branded' prompts, as requested.
+     *
+     * * `all` - All
+     * * `branded` - Branded
+     * * `non_branded` - Non-branded */
+    branded: BrandedSegmentEnumApi
+    /**
+     * The answer engine every count covers, as requested. Null when every engine counts.
+     * @nullable
+     */
+    engine: string | null
+    /** The topic the prompts ran with, as requested. Empty for prompts with no topic. */
+    topic: string
+    /** The competitor's registrable domain. */
+    domain: string
+    /** The competitor's name in the brand catalog. */
+    name: string
+}
+
 export interface AEOPromptMoverApi {
     /** Id of the prompt. Pass it to the prompt endpoints for its stats and checks. */
     prompt_id: string
@@ -1431,7 +1472,35 @@ export interface AEOPromptSetOverviewApi {
     tracked_competitors: number
 }
 
+export interface AEOHeadToHeadTopicApi {
+    /** The prompt topic the checks ran with. Spellings that differ only in letter case are one topic. Empty for prompts with no topic. */
+    topic: string
+    /** Answered checks whose text names both the project's brand and the competitor: the denominator of 'own_first_share'. An answer that only cites one of them is not shared, because it has no mention order. */
+    shared_answers: number
+    /** Of those, the answers whose text names the project's brand before the competitor. */
+    own_first: number
+    /** Share (0-1) of the shared answers that name the project's brand first. */
+    own_first_share: number
+    /** The project's average place in the shared answers, by first mention among the ranked brands. 1 means named before every other ranked brand; lower is better. */
+    own_average_place: number
+    /** The competitor's average place in the shared answers, by first mention among the ranked brands. Brands named at one offset share a place. */
+    rival_average_place: number
+}
+
+export interface AEOHeadToHeadApi {
+    /** The shared answers per topic, the topics with the most first, and the prompts with no topic last. */
+    topics: AEOHeadToHeadTopicApi[]
+    /** Answered checks whose text names both the project's brand and the competitor: the denominator of 'own_first_share'. An answer that only cites one of them is not shared, because it has no mention order. */
+    shared_answers: number
+    /** Of those, the answers whose text names the project's brand before the competitor. */
+    own_first: number
+    /** Share (0-1) of the shared answers that name the project's brand first. */
+    own_first_share: number
+}
+
 export interface AEORankedBrandApi {
+    /** Mention order against the project's brand in the answers that name both. Null for the project's own brand, and for a competitor no answer names next to it. */
+    head_to_head: AEOHeadToHeadApi | null
     /** Registrable domain of the brand, for example 'example.com'. */
     domain: string
     /** The word an answer must contain to count as naming the brand. For the project's own brand, a comma-separated list where any name counts. */
@@ -1455,11 +1524,23 @@ export interface AEORankedBrandApi {
      * @nullable
      */
     previous_visibility: number | null
+    /** Answers in the current window that name the brand and have a sentiment for it: the base of 'positive_share', 'neutral_share' and 'negative_share'. */
+    sentiment_scored: number
     /**
-     * The share (0-1) of scored answers naming the brand whose sentences about it were positive. Null when none of them was scored yet.
+     * Share (0-1) of the scored answers naming the brand whose sentences about it were positive. Null when none of them was scored yet.
      * @nullable
      */
     positive_share: number | null
+    /**
+     * Share (0-1) of the scored answers naming the brand whose sentences about it were neutral. Null when none of them was scored yet.
+     * @nullable
+     */
+    neutral_share: number | null
+    /**
+     * Share (0-1) of the scored answers naming the brand whose sentences about it were negative. Null when none of them was scored yet.
+     * @nullable
+     */
+    negative_share: number | null
 }
 
 export interface AEORankedBrandDayApi {
@@ -4002,6 +4083,60 @@ export type AeoPromptsCitationsParams = {
 export type AeoPromptsCitationsBranded = (typeof AeoPromptsCitationsBranded)[keyof typeof AeoPromptsCitationsBranded]
 
 export const AeoPromptsCitationsBranded = {
+    All: 'all',
+    Branded: 'branded',
+    NonBranded: 'non_branded',
+} as const
+
+export type AeoPromptsHeadToHeadPromptsParams = {
+    /**
+     * Registrable domain of a competitor in the rankings' 'brands', for example 'example.com'.
+     * @minLength 1
+     * @maxLength 253
+     */
+    brand: string
+    /**
+     * Which checks to count, by the prompt as it ran: 'all' (default), 'branded' (the prompt names the brand) or 'non_branded'. Every count, the window before included, uses the same checks. Use 'non_branded' to judge visibility, since a prompt that names the brand almost always gets an answer that mentions it. A prompt is branded when its text names the brand: the registrable name of a target domain as a word, case ignored, so 'example' and 'example.com' both name example.com. Branded prompts almost always get answers that mention the brand.
+     *
+     * * `all` - All
+     * * `branded` - Branded
+     * * `non_branded` - Non-branded
+     * @minLength 1
+     */
+    branded?: AeoPromptsHeadToHeadPromptsBranded
+    /**
+     * Count only the checks of prompts that aren't archived. Setup's first results use it, so the answers to prompts archived by a reset don't count.
+     */
+    current_prompts?: boolean
+    /**
+     * First day of the window. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default '-30d'. The window from date_from to date_to can cover at most 91 days.
+     * @maxLength 32
+     * @nullable
+     */
+    date_from?: string | null
+    /**
+     * Last day of the window, included. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default today. A later day is read as today.
+     * @maxLength 32
+     * @nullable
+     */
+    date_to?: string | null
+    /**
+     * Only count checks from this answer engine, for example 'claude-web-search'. Omit to count every engine.
+     * @maxLength 64
+     * @nullable
+     */
+    engine?: string | null
+    /**
+     * The topic whose prompts to list, as in the competitor's 'head_to_head.topics'. Empty for prompts with no topic.
+     * @maxLength 200
+     */
+    topic: string
+}
+
+export type AeoPromptsHeadToHeadPromptsBranded =
+    (typeof AeoPromptsHeadToHeadPromptsBranded)[keyof typeof AeoPromptsHeadToHeadPromptsBranded]
+
+export const AeoPromptsHeadToHeadPromptsBranded = {
     All: 'all',
     Branded: 'branded',
     NonBranded: 'non_branded',
