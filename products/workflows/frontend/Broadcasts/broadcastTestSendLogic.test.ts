@@ -215,7 +215,7 @@ describe('broadcastTestSendLogic', () => {
             case: 'a push delivered',
             channel: 'push',
             response: result({ logs: [log('Push notification accepted by FCM for 1 of 1 device(s).')] }),
-            toast: ['success', "Test notification sent to me's devices"],
+            toast: ['success', 'Test notification sent'],
             vouchedFor: 'me',
         },
         {
