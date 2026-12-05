@@ -112,6 +112,27 @@ describe('cohortEditLogic', () => {
         initKeaTests()
     })
 
+    describe('removePersonFromCohort', () => {
+        it.each([
+            [503, 'This cohort is busy. Try again in a few seconds.', false],
+            [500, 'Server error', true],
+        ])('on a %s shows the error and reports it only when unexpected', async (status, detail, reported) => {
+            useMocks({
+                patch: {
+                    '/api/projects/:team_id/cohorts/:id/remove_person_from_static_cohort/': () => [status, { detail }],
+                },
+            })
+            await initCohortLogic({ id: 1 })
+
+            await expectLogic(logic, () => {
+                logic.actions.removePersonFromCohort('person-uuid')
+            }).toFinishAllListeners()
+
+            expect(lemonToast.error).toHaveBeenCalledWith(detail)
+            expect(jest.mocked(posthog.captureException).mock.calls.length > 0).toBe(reported)
+        })
+    })
+
     describe('initial load', () => {
         it('loads existing cohort on mount', async () => {
             await initCohortLogic({ id: 1 })
