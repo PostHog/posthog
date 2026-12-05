@@ -200,6 +200,10 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
         self.visit(node.initial_select_query)
         for set_node in node.subsequent_select_queries:
             self.visit(set_node.select_query)
+        if node.limit:
+            self.visit(node.limit)
+        if node.offset:
+            self.visit(node.offset)
 
         return node
 

@@ -726,6 +726,16 @@ class TestProjectionPushdown(BaseTest):
                 "SELECT a, 0 AS v FROM base ORDER BY a WITH FILL FROM 0 TO 3 "
                 "INTERPOLATE (v AS (SELECT max(b) FROM base))",
             ),
+            (
+                "the_limit_of_a_union",
+                "WITH base AS (SELECT * FROM (SELECT 1 AS a, 2 AS b, 3 AS d)) "
+                "SELECT a FROM ((SELECT a FROM base UNION ALL SELECT 0 AS a) LIMIT (SELECT max(b) FROM base))",
+            ),
+            (
+                "the_offset_of_a_union",
+                "WITH base AS (SELECT * FROM (SELECT 1 AS a, 2 AS b, 3 AS d)) "
+                "SELECT a FROM ((SELECT a FROM base UNION ALL SELECT 0 AS a) OFFSET (SELECT max(b) FROM base))",
+            ),
         ]
     )
     def test_cte_column_read_only_inside(self, _name: str, query: str) -> None:

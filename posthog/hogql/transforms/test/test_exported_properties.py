@@ -303,7 +303,11 @@ class TestExportedPropertiesExecution(ClickhouseTestMixin, APIBaseTest):
             ("2024-01-02T10:00:00", "$pageview", {"utm_source": "google", "amount": 2, "email": "a@example.com"}),
             ("2024-01-02T11:00:00", "$pageview", {"utm_source": "", "amount": "7.5", "email": None}),
             ("2024-01-03T10:00:00", "$pageview", {"amount": None, "nested": {"a": {"b": "deep"}}}),
-            ("2024-01-03T11:00:00", "signup", {"utm_source": "bing", "n": 1.50, "t": True, "tags": ["a", "b"]}),
+            (
+                "2024-01-03T11:00:00",
+                "signup",
+                {"utm_source": "bing", "n": 1.50, "t": True, "tags": ["a", "b"], "": "x"},
+            ),
             ("2024-01-03T12:00:00", "signup", {"utm_source": 'say "hi"\\now', "email": "b@example.com"}),
             (
                 "2024-01-03T13:00:00",
@@ -417,6 +421,10 @@ class TestExportedPropertiesExecution(ClickhouseTestMixin, APIBaseTest):
             (
                 "bracket_key_as_a_select_column",
                 "WITH e AS (SELECT * FROM events) SELECT properties['email'] FROM e ORDER BY 1",
+            ),
+            (
+                "bracket_read_of_the_empty_key",
+                "WITH e AS (SELECT * FROM events) SELECT properties[''] FROM e WHERE event = 'signup' ORDER BY 1",
             ),
             (
                 "bracket_key_named_like_the_column_beside_a_star",
