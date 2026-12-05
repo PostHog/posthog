@@ -62,10 +62,9 @@ _MAP_TYPE_NAME = "Map(String, Nullable(String))"
 # text as `JSONExtractRaw` prints it, and `JSONExtractRaw` prints the float 2.0 as the integer 2. `JSONType` and
 # `JSONExtractBool` return a different answer for a float than for an integer, so they keep the document.
 _KEY_TEXT_JSON_FUNCTIONS = JSON_KEY_PATH_FUNCTIONS - {"JSONType", "JSONExtractBool"}
-# The targets of a typed extraction that convert a number to the same value from a float as from an integer. A
-# target that keeps the number's own type, such as Dynamic, has the problem `JSONType` has.
-_NUMBER_CONVERTING_TARGETS = frozenset({"String", "Float64", "Int64"})
-_TARGET_WRAPPER = re.compile(r"(?:Nullable|Array)\((.*)\)")
+# The targets of a typed extraction that convert a number to the same value from a float as from an integer, inside
+# any Nullable or Array. A target that keeps the number's own type, such as Dynamic, has the problem `JSONType` has.
+_NUMBER_CONVERTING_TARGET = re.compile(r"((?:Nullable\(|Array\()*)(?:String|Float64|Int64)(\)*)")
 
 
 def narrow_exported_properties(optimizer: "ProjectionPushdownOptimizer", context: HogQLContext) -> None:
@@ -119,10 +118,9 @@ def json_function_key_read(node: ast.Call) -> JSONFunctionKeyRead | None:
 def _converts_numbers(target: ast.Expr) -> bool:
     if not isinstance(target, ast.Constant) or not isinstance(target.value, str):
         return False
-    type_name = target.value
-    while (wrapped := _TARGET_WRAPPER.fullmatch(type_name)) is not None:
-        type_name = wrapped[1]
-    return type_name in _NUMBER_CONVERTING_TARGETS
+    # One pass over the text: it comes from the query, and nothing has bounded its length yet
+    match = _NUMBER_CONVERTING_TARGET.fullmatch(target.value)
+    return match is not None and match[1].count("(") == len(match[2])
 
 
 def _unwrap_hidden_aliases(expr: ast.Expr) -> ast.Expr:
