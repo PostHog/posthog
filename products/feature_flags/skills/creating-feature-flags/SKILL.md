@@ -28,6 +28,24 @@ No flags means they're new to flags in this project. What they say overrides the
 For someone new, define each term in a few words where it first comes up, such as "10% of users (the rollout: the share of matching people who get the flag)". Don't collect the definitions in a block up front.
 The terms are an on/off flag, a variant, a rollout, a release condition, and where a flag evaluates.
 
+## Questions before creating
+
+A clear request goes straight to creation, for example "only show the new greeting to 50% of iOS users".
+The one exception is a kill switch on a live feature. Ask whether its flag starts on or off, and don't create it until the person answers, even when the request sounds clear.
+Recommend on, with the key the person named or the feature's name with no purpose suffix, such as `file-preview-panel`. Turning it off hides the feature, and the key reads clearly in code.
+The other way is a `disable-` flag that starts off and hides the feature when turned on.
+Mention flag loading in the question: until flags load, the app reads the flag as off and hides the feature, unless the code passes a default of on. A `disable-` flag keeps the feature showing if flags fail to load.
+Give the flag a name that says it's a kill switch, such as "Kill switch: file preview panel".
+
+Ask only when the request leaves open something that changes the flag:
+
+- Is the feature new, or already live for some people?
+- Who should get it first?
+
+Give every question the answer you recommend and a short reason, so the person can just accept it, for example "I'd start with 10% of users, so a problem reaches few people".
+A question only the person can answer, such as what the flag is for, needs no recommendation.
+If the person said they are away, or asked for a draft without questions, decide with your recommended answers and list the open points in the report.
+
 ## Step 2: Pick the flag type
 
 Say why you picked it, in one line.
@@ -50,6 +68,9 @@ Without the code, pick with [references/runtime-without-code.md](references/runt
 Check the key is free with `feature-flag-get-definition-by-key`. `found: false` means it's free, archived flags included.
 If a flag already has the key, tell the person and suggest another key, or ask whether they meant that flag.
 Follow [references/best-practices.md](references/best-practices.md) for the key name, the conditions and persistence.
+Show who each release condition reaches with `feature-flags-user-blast-radius-create`. It reads the condition, not the flag, so it works before the flag exists.
+It ignores the rollout percentage, so multiply the count by it, for example "1,200 people match, so about 120 get it at 10%".
+Show the reach for a condition that covers everyone too. A flag that starts on serves those people right away, and for a `client` flag the count is the only check you can run.
 Then create the flag with `active: false` and the conditions and rollout the person asked for.
 When they named no rollout for a new release, start at 5 to 10% and list it under "Best guess, please check". When they asked for everyone, set that and mention the 5 to 10% practice in the report.
 A flag that's off serves nobody, whatever its rollout, so turning it on is the launch, and the person decides when.
@@ -61,7 +82,7 @@ There are two exceptions:
 
 ## Step 5: Check it works
 
-For a flag that's off or set to `client`, count who each release condition reaches with `feature-flags-user-blast-radius-create`. It reads the condition, not the flag, so it works while the flag is off. It ignores the rollout percentage, so multiply `affected` by it for the real reach.
+For a flag that's off or set to `client`, the reach you showed in Step 4 is the check.
 `feature-flags-test-evaluation-create` shows what one person gets and why. Use it right away for a flag that starts on, or once the person turns the flag on. It returns `flag_not_found` for a flag that's off, and for a `client` flag, because it runs from PostHog's servers.
 Right after a flag is created or turned on, it can also return `flag_not_found` until PostHog's flag cache catches up. For a flag that's on and not `client`, try once more a few seconds later before you report it.
 
@@ -78,8 +99,9 @@ Report in three groups, so the person can review it quickly:
 Put the one-line reasons from Steps 2 and 3 in these groups, so the person reads each one once.
 Always show the flag's link, from `_posthogUrl` in the `create-feature-flag` response. Then say what the flag does now:
 
-- Created off: it serves nobody until it's turned on, and what else has to happen first, for example "once this code ships". Recommend turning it on as the next step, and wait for the person to confirm before you do.
+- Created off to release something: it serves nobody until it's turned on, and what else has to happen first, for example "once this code ships". Recommend turning it on as the next step, and wait for the person to confirm before you do.
 - Created on: who it serves now, and that turning it off pulls the feature back.
+- A `disable-` kill switch: the feature stays as it is while the flag is off, and turning the flag on hides it. Never recommend turning it on.
 
 If you also changed the app's PostHog SDK setup so it requests flags, say this adds one flag request per page load or app launch.
 
