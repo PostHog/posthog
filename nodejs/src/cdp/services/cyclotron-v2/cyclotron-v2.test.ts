@@ -5270,7 +5270,7 @@ describe('Cyclotron V2', () => {
                             db.write(message)
                         }
                     })
-                    db.on('data', (chunk) => {
+                    db.on('data', (chunk: Buffer) => {
                         if (stalled) {
                             heldReplies.push(chunk)
                         } else {
