@@ -51,8 +51,13 @@ RETRY_AFTER_HEADERS = (
 COMMAND_NAME = "PostHogDataWarehouse"
 
 
+# Transport failures with no response to inspect. `ChunkedEncodingError` is a connection that
+# dropped while the body was read ("IncompleteRead").
+TRANSIENT_TRANSPORT_ERRORS = (requests.exceptions.ChunkedEncodingError, requests.exceptions.ConnectionError)
+
+
 class AzureCostManagementRetryableError(Exception):
-    """Transient upstream failure (throttle or 5xx) worth retrying."""
+    """Transient upstream failure (throttle, 5xx or dropped connection) worth retrying."""
 
     pass
 
@@ -354,12 +359,27 @@ class AzureCostManagementClient:
                 "Authorization": f"Bearer {self._token_or_mint()}",
                 "X-Ms-Command-Name": COMMAND_NAME,
             }
-            if method == "POST":
-                response = self._api_session.post(
-                    url, json=body or {}, headers=headers, timeout=REQUEST_TIMEOUT_SECONDS
+            try:
+                if method == "POST":
+                    response = self._api_session.post(
+                        url, json=body or {}, headers=headers, timeout=REQUEST_TIMEOUT_SECONDS
+                    )
+                else:
+                    response = self._api_session.get(url, headers=headers, timeout=REQUEST_TIMEOUT_SECONDS)
+            except TRANSIENT_TRANSPORT_ERRORS as error:
+                # A connection that drops mid-body raises before any response exists, so the status
+                # checks below never see it. The same request normally succeeds when sent again.
+                attempt += 1
+                if attempt >= MAX_RETRY_ATTEMPTS:
+                    raise AzureCostManagementRetryableError(
+                        f"Azure Cost Management error (retryable): {type(error).__name__}, url={url}"
+                    ) from error
+                delay = min(2.0**attempt, MAX_BACKOFF_SECONDS)
+                self._logger.debug(
+                    f"Azure Cost Management transport error: {type(error).__name__}, sleeping {delay}s (attempt {attempt})"
                 )
-            else:
-                response = self._api_session.get(url, headers=headers, timeout=REQUEST_TIMEOUT_SECONDS)
+                self._sleep(delay)
+                continue
 
             # Tokens last ~1h; a long backfill can outlive one, so re-mint once before giving up.
             if response.status_code == 401 and not reminted:

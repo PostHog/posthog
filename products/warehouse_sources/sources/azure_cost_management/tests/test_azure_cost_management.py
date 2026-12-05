@@ -66,6 +66,16 @@ def _driver(start_date: str | None = None) -> SourceDriver:
     )
 
 
+class _CutOffResponse(ScriptedResponse):
+    """A 200 whose connection closes before the promised body arrives, as a mid-stream drop does."""
+
+    def to_bytes(self) -> bytes:
+        return (
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 4096\r\n"
+            b'Connection: close\r\n\r\n{"properties": {"rows": [[1.5'
+        )
+
+
 def _client(sleep: Callable[[float], None] = lambda _seconds: None) -> AzureCostManagementClient:
     return AzureCostManagementClient("tenant", "client", "secret", mock.MagicMock(), sleep=sleep)
 
@@ -411,11 +421,37 @@ class TestClientRequest:
 
     @parameterized.expand(
         [
-            ("throttled", ScriptedResponse(status=429)),
-            ("truncated_body", ScriptedResponse(body=b'{"properties": {"rows": [')),
+            ("dropped_mid_body", _CutOffResponse(), requests.exceptions.ChunkedEncodingError),
+            ("connection_reset", ConnectionResetError("reset by peer"), requests.exceptions.ConnectionError),
         ]
     )
-    def test_exhausted_retries_raise_retryable_error(self, _name: str, answer: ScriptedResponse) -> None:
+    def test_retries_dropped_connections_then_succeeds(
+        self, _name: str, answer: ScriptedResponse | BaseException, transport_error: type[Exception]
+    ) -> None:
+        # The drop must reach the client as this error, or the case tests nothing.
+        with scripted_network([answer]):
+            with pytest.raises(transport_error):
+                requests.post(f"{MANAGEMENT_HOST}/q", timeout=5)
+
+        sleeps: list[float] = []
+        with scripted_network([_token_response(), answer, _query_response([["1.5", 20240101, "VMs"]])]) as network:
+            result = _client(sleeps.append).request("POST", f"{MANAGEMENT_HOST}/q")
+
+        assert result["properties"]["rows"] == [["1.5", 20240101, "VMs"]]
+        assert sleeps == [2.0]
+        assert [request.path for request in network.requests_log[1:]] == ["/q", "/q"]
+
+    @parameterized.expand(
+        [
+            ("throttled", ScriptedResponse(status=429)),
+            ("truncated_body", ScriptedResponse(body=b'{"properties": {"rows": [')),
+            ("dropped_mid_body", _CutOffResponse()),
+            ("connection_reset", ConnectionResetError("reset by peer")),
+        ]
+    )
+    def test_exhausted_retries_raise_retryable_error(
+        self, _name: str, answer: ScriptedResponse | BaseException
+    ) -> None:
         sleeps: list[float] = []
         with scripted_network([_token_response(), *[answer for _ in range(6)]]) as network:
             with pytest.raises(AzureCostManagementRetryableError):
