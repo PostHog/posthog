@@ -43,7 +43,8 @@ CATALOG_WRITE_TOOLS = frozenset(
     {
         METRIC_CREATE_TOOL,
         "data-catalog-metric-update",
-        "data-catalog-metric-delete",
+        # The delete tool asks for a typed confirmation, so the MCP server exposes it as prepare and execute calls.
+        "data-catalog-metric-delete-execute",
         "data-catalog-metrics-refresh-from-insight-create",
         "data-catalog-certification-propose",
         "data-catalog-relationship-propose",

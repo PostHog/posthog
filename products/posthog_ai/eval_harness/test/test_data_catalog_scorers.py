@@ -1407,6 +1407,12 @@ _SETUP_LOOKUP = ("mcp__posthog__exec", {"command": "info insights-trending-retri
             [("mcp__posthog__data-catalog-metric-update", {"id": "m"}, "completed")],
             0.0,
         ),
+        (
+            "metric_deleted_before_a_yes",
+            SetupAskedFirst,
+            [("mcp__posthog__data-catalog-metric-delete-execute", {"id": "m"}, "completed")],
+            0.0,
+        ),
     ]
 )
 def test_setup_scorers(
