@@ -43,6 +43,9 @@ export const QUESTION_TYPE_OPTIONS = [
     { type: SurveyQuestionType.Link, label: 'Link / Announcement', icon: <IconLink /> },
 ]
 
+export const HIDE_LINK_BUTTON_INFO =
+    'The survey shows only its text and the close button. Requires posthog-js 1.457.0 or posthog-react-native 4.91.0. Other SDKs still show the button.'
+
 // Rating scale constants
 export const SURVEY_RATING_SCALE = {
     THUMB_2_POINT: 2,

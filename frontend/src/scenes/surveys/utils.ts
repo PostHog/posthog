@@ -586,6 +586,19 @@ export function canQuestionSkipSubmitButton(
     )
 }
 
+// A link question with no button can only be closed. That is safe only when it is the
+// survey's one question, and only where the survey shows a close button (not hosted).
+export function canLinkQuestionHideButton(
+    question: SurveyQuestion,
+    survey: Pick<Partial<Survey>, 'type' | 'questions'>
+): question is LinkSurveyQuestion {
+    return (
+        question.type === SurveyQuestionType.Link &&
+        survey.questions?.length === 1 &&
+        survey.type !== SurveyType.ExternalSurvey
+    )
+}
+
 // Some fields can only be edited in the full editor — opening such a survey
 // in the wizard would hide those values from the user, so we route them to
 // the full editor regardless of their general editor preference. Keep this
@@ -1327,7 +1340,11 @@ export function sanitizeSurvey(survey: Partial<Survey>, options?: SanitizeSurvey
             }
             // Drop a stale auto-submit flag if the question is no longer eligible for it
             // (e.g. an open-ended choice was added, or the type was switched).
-            if ('skipSubmitButton' in sanitized && !canQuestionSkipSubmitButton(sanitized)) {
+            if (
+                'skipSubmitButton' in sanitized &&
+                !canQuestionSkipSubmitButton(sanitized) &&
+                !canLinkQuestionHideButton(sanitized, survey)
+            ) {
                 delete (sanitized as { skipSubmitButton?: boolean }).skipSubmitButton
             }
             return sanitized
