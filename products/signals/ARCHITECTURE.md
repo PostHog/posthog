@@ -1036,6 +1036,9 @@ A move to another space or an emit change that commits while the write runs make
 
 Both are markdown notebooks filed in the collection, so they show in the Library and people edit them in the notebook editor.
 The services reach notebooks only through the notebooks facade.
+Spaces writes the notebook title as the first level-1 heading, leaving it empty for a multiline title so the editor uses the title field.
+Person and scout routes hide the first line only when it is a level-1 heading whose text matches the heading Spaces writes for the current title, ignoring surrounding spaces and tabs.
+A spec title change, with or without a body edit, advances the notebook version once and publishes the change to open editors.
 
 `create_space` creates the context document from `CONTEXT_TEMPLATE`, titled `<name> context`.
 A write through Spaces holds at most `MAX_CONTEXT_BYTES` (100,000 bytes).

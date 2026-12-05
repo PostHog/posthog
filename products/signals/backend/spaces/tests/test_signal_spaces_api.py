@@ -8,6 +8,7 @@ from django.db import connection
 from django.test import SimpleTestCase
 from django.test.utils import CaptureQueriesContext
 
+from asgiref.sync import async_to_sync
 from parameterized import parameterized
 from rest_framework import status
 from rest_framework.request import Request
@@ -28,6 +29,7 @@ from posthog.temporal.oauth import (
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.notebooks.backend.facade import api as notebooks
+from products.notebooks.backend.facade.content import build_markdown_notebook_content
 from products.product_analytics.backend.facade.models import Insight
 from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalScoutRun
 from products.signals.backend.presentation.space_serializers import (
@@ -97,15 +99,27 @@ class SpacesAPITestCase(APIBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()
 
-    def _in_progress_run(self, team: Team, skill_name: str = "signals-scout-general") -> SignalScoutRun:
+    def _in_progress_run(
+        self, team: Team, skill_name: str = "signals-scout-general", *, space: SignalSpace | None = None
+    ) -> SignalScoutRun:
         Task = apps.get_model("tasks", "Task")
         TaskRun = apps.get_model("tasks", "TaskRun")
         task = Task.objects.create(
-            team=team, title="scout run", description="scout run", origin_product=Task.OriginProduct.SIGNALS_SCOUT
+            team=team,
+            title="scout run",
+            description="scout run",
+            origin_product=Task.OriginProduct.SIGNALS_SCOUT,
+            created_by=self.user if space else None,
         )
         task_run = TaskRun.objects.create(task=task, team=team, status=TaskRun.Status.IN_PROGRESS)
+        scout = SignalScoutConfig.all_teams.create(team=team, skill_name=skill_name, space=space)
         return SignalScoutRun.all_teams.create(
-            team=team, task_run=task_run, scout_config=_scout(team, skill_name), skill_name=skill_name, skill_version=1
+            team=team,
+            task_run=task_run,
+            scout_config=scout,
+            skill_name=skill_name,
+            skill_version=1,
+            metadata={"space_id": str(space.pk)} if space else {},
         )
 
     def _authenticate_as_scout(self, sandbox_task_id: UUID | None = None) -> None:
@@ -400,6 +414,176 @@ class TestSpaceLifecycle(SpacesAPITestCase):
         assert scout.space_id is None
         if report is not None:
             assert SignalReport.objects.filter(pk=report.pk).exists()
+
+
+class TestSpaceDocuments(SpacesAPITestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.space = self._create_space()
+        self.specs_url = self._url(self.space["id"], "specs")
+
+    def _create_spec(self, title: str, body: str) -> dict[str, Any]:
+        response = self.client.post(self.specs_url, {"title": title, "body_markdown": body}, format="json")
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        return response.json()
+
+    def _assert_notebook(self, short_id: str, title: str, markdown: str) -> None:
+        stored = notebooks.get_notebook(self.team.id, short_id)
+        assert stored is not None
+        assert (stored.title, stored.content, stored.text_content) == (
+            title,
+            build_markdown_notebook_content(markdown),
+            markdown,
+        )
+
+    @parameterized.expand(
+        [("literal_markup", "Retry *once*", "# Retry \\*once\\*"), ("multiline", "Retry\nonce", "# ")]
+    )
+    def test_create_spec_preserves_first_body_heading(self, _name: str, title: str, heading: str) -> None:
+        body = "## Problem\n\nCards can fail.\n"
+        spec = self._create_spec(title, body)
+
+        self._assert_notebook(spec["notebook_short_id"], title, heading + "\n\n" + body)
+        read = self.client.get(self.specs_url + spec["id"] + "/").json()
+        assert (read["title"], read["body_markdown"]) == (title, body)
+
+    @parameterized.expand([("body",), ("title",), ("both",)])
+    def test_edit_spec_keeps_heading_and_body_together(self, edit: str) -> None:
+        title, body = "Retry once", "## Problem"
+        spec = self._create_spec(title, body)
+        url = self.specs_url + spec["id"] + "/"
+        patch: dict[str, Any] = {}
+        if edit in ("title", "both"):
+            patch["title"] = title = "Retry twice"
+        if edit in ("body", "both"):
+            patch["base_version"] = spec["body_version"]
+            patch["body_markdown"] = body = "\n# A body heading\n\n  Indented.\n"
+
+        response = self.client.patch(url, patch, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        self._assert_notebook(spec["notebook_short_id"], title, f"# {title}\n\n{body}")
+        read = self.client.get(url).json()
+        assert (read["title"], read["body_markdown"]) == (title, body)
+        assert read["body_version"] == spec["body_version"] + 1
+
+    def test_repeating_title_with_state_change_preserves_body_version(self) -> None:
+        spec = self._create_spec("Retry", "Initial body")
+        url = self.specs_url + spec["id"] + "/"
+
+        response = self.client.patch(url, {"title": spec["title"], "state": "ready"}, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        read = self.client.get(url).json()
+        assert (read["state"], read["body_version"]) == ("ready", spec["body_version"])
+
+    def test_title_change_rejects_stale_editor_autosave(self) -> None:
+        spec = self._create_spec("Retry once", "Initial body")
+        short_id = spec["notebook_short_id"]
+        with self.captureOnCommitCallbacks(execute=True):
+            renamed = self.client.patch(self.specs_url + spec["id"] + "/", {"title": "Retry twice"}, format="json")
+        assert renamed.status_code == status.HTTP_200_OK, renamed.json()
+
+        stale_markdown = "# Retry once\n\nEdited body"
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/notebooks/{short_id}/collab/markdown_save/",
+            {
+                "client_id": "editor",
+                "version": spec["body_version"],
+                "title": spec["title"],
+                "content": build_markdown_notebook_content(stale_markdown),
+                "text_content": stale_markdown,
+            },
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_409_CONFLICT, response.json()
+        assert response.json()["version"] == spec["body_version"] + 1
+        self._assert_notebook(short_id, "Retry twice", "# Retry twice\n\nInitial body")
+
+    @parameterized.expand([("created",), ("recovered",)])
+    def test_context_stores_title_and_exchanges_only_the_body(self, source: str) -> None:
+        url = self._url(self.space["id"], "context")
+        if source == "recovered":
+            notebook_id = self._space_row(self.space["id"]).context_notebook_id
+            assert notebook_id is not None
+            notebooks.delete_notebook(self.team.id, notebook_id, user_id=self.user.pk)
+        original = self.client.get(url).json()
+        short_id = original["notebook_short_id"]
+        self._assert_notebook(short_id, "Checkout context", "# Checkout context\n\n" + logic.CONTEXT_TEMPLATE)
+        assert original["markdown"] == logic.CONTEXT_TEMPLATE
+        body = "# Context section\n\n  Keep this indentation.\n"
+        change = {"markdown": body, "base_version": original["version"]}
+
+        saved = self.client.put(url, change, format="json")
+
+        assert saved.status_code == status.HTTP_200_OK, saved.json()
+        self._assert_notebook(short_id, "Checkout context", "# Checkout context\n\n" + body)
+        assert saved.json()["markdown"] == self.client.get(url).json()["markdown"] == body
+        assert saved.json()["version"] == original["version"] + 1
+        stale = self.client.put(url, change, format="json")
+        assert stale.status_code == status.HTTP_409_CONFLICT, stale.json()
+        assert stale.json()["code"] == "context_conflict"
+        assert stale.json()["extra"]["current_version"] == saved.json()["version"]
+
+    @parameterized.expand([("renamed", True), ("heading_deleted", False)])
+    def test_spec_read_after_a_notebook_edit(self, _name: str, has_title: bool) -> None:
+        body = "## Problem\n\n# Later heading\n"
+        spec = self._create_spec("Retry once", body)
+        title = "Revised" if has_title else "Retry once"
+        markdown = f"# {title}\n\n{body}" if has_title else body
+        async_to_sync(notebooks.aupdate_notebook_content)(
+            self.team.id,
+            spec["notebook_short_id"],
+            content=build_markdown_notebook_content(markdown),
+            title=title,
+            text_content=markdown,
+            user=self.user,
+        )
+
+        read = self.client.get(self.specs_url + spec["id"] + "/").json()
+        assert (read["title"], read["body_markdown"]) == (title, body)
+
+    @parameterized.expand([("body", ""), ("title", ""), ("title", "# Retry \n\n")])
+    def test_spec_keeps_a_leading_body_heading_after_a_notebook_edit(self, edit: str, title_row: str) -> None:
+        title = "Retry"
+        spec = self._create_spec(title, "")
+        url = self.specs_url + spec["id"] + "/"
+        body = "# Retry once more\n\nFindings.\n"
+        markdown = title_row + body
+        async_to_sync(notebooks.aupdate_notebook_content)(
+            self.team.id,
+            spec["notebook_short_id"],
+            content=build_markdown_notebook_content(markdown),
+            title=title,
+            text_content=markdown,
+            user=self.user,
+        )
+        read = self.client.get(url).json()
+        assert read["body_markdown"] == body
+
+        if edit == "body":
+            body = read["body_markdown"] + "More findings.\n"
+            patch = {"body_markdown": body, "base_version": read["body_version"]}
+        else:
+            title = "Retry twice"
+            patch = {"title": title}
+        saved = self.client.patch(url, patch, format="json")
+
+        assert saved.status_code == status.HTTP_200_OK, saved.json()
+        assert self.client.get(url).json()["body_markdown"] == body
+        self._assert_notebook(spec["notebook_short_id"], title, f"# {title}\n\n{body}")
+
+    def test_scout_reads_context_body_and_open_spec_title(self) -> None:
+        spec = self._create_spec("Retry cards", "## Problem")
+        run = self._in_progress_run(self.team, space=self._space_row(self.space["id"]))
+        self._authenticate_as_scout(sandbox_task_id=run.task_run.task_id)
+
+        response = self.client.get(f"/api/projects/{self.team.id}/signals/scout/space/?run_id={run.id}")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["context_markdown"] == logic.CONTEXT_TEMPLATE
+        assert response.json()["open_specs"] == [{"id": spec["id"], "title": "Retry cards", "state": "draft"}]
 
 
 class TestSpaceList(SpacesAPITestCase):

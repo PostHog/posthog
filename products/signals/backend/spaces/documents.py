@@ -19,6 +19,7 @@ from posthog.models.file_system.tree import FileSystemTree
 from posthog.paging import Page, PageRequest
 
 from products.notebooks.backend.facade import api as notebooks
+from products.notebooks.backend.facade.content import markdown_with_title, markdown_without_title
 from products.notebooks.backend.facade.contracts import (
     MarkdownNotebook,
     NotebookAccessDenied,
@@ -116,10 +117,11 @@ def _context_document(space: SignalSpace, user_id: int | None, *, for_write: boo
             if document is not None:
                 return document
         creator_id = user_id if for_write else None
+        title = f"{logic.space_name(current)} context"[:256]
         notebook = notebooks.create_markdown_notebook_in_folder(
             current.team_id,
-            title=f"{logic.space_name(current)} context"[:256],
-            markdown=logic.CONTEXT_TEMPLATE,
+            title=title,
+            markdown=markdown_with_title(title, logic.CONTEXT_TEMPLATE),
             folder=current.collection.path,
             user_id=creator_id,
             created_by_id=creator_id,
@@ -135,7 +137,7 @@ def _context_document(space: SignalSpace, user_id: int | None, *, for_write: boo
 def _describe_context(document: MarkdownNotebook) -> SpaceContext:
     return SpaceContext(
         notebook_short_id=document.short_id,
-        markdown=document.markdown,
+        markdown=markdown_without_title(document.title, document.markdown),
         version=document.version,
         updated_at=document.last_modified_at,
         updated_by=User.objects.get(pk=document.last_modified_by_id)
@@ -151,11 +153,23 @@ def get_context(space: SignalSpace, *, reader: User | None) -> SpaceContext:
 
 
 def _replace_markdown(
-    team_id: int, notebook_id: UUID, markdown: str, base_version: int, user_id: int | None, field: str
+    team_id: int,
+    notebook_id: UUID,
+    markdown: str,
+    base_version: int,
+    user_id: int | None,
+    field: str,
+    *,
+    title: str | None = None,
 ) -> MarkdownNotebook:
     try:
         return notebooks.replace_notebook_markdown(
-            team_id, notebook_id, markdown=markdown, base_version=base_version, user_id=user_id
+            team_id,
+            notebook_id,
+            markdown=markdown if title is None else markdown_with_title(title, markdown),
+            prepend_current_title=title is None,
+            base_version=base_version,
+            user_id=user_id,
         )
     except (NotebookCellLimitExceeded, NotebookContentEditNotAllowed) as error:
         raise ValidationError({field: str(error)}) from error
@@ -289,7 +303,7 @@ def get_spec(space: SignalSpace, spec_id: UUID, *, reader: User | None, report_t
     notebook = notebooks.get_markdown_notebook(space.team_id, row.notebook_id, user_id=user_id)
     if notebook is None:
         raise SignalSpaceSpec.DoesNotExist
-    return _describe_spec(row, notebook, markdown=notebook.markdown)
+    return _describe_spec(row, notebook, markdown=markdown_without_title(notebook.title, notebook.markdown))
 
 
 def _check_owner(space: SignalSpace, owner_id: int | None) -> None:
@@ -361,7 +375,7 @@ def create_spec(
         notebook = notebooks.create_markdown_notebook_in_folder(
             current.team_id,
             title=title,
-            markdown=body_markdown,
+            markdown=markdown_with_title(title, body_markdown),
             folder=folder,
             user_id=user_id,
             created_by_id=user_id,
@@ -426,18 +440,36 @@ def update_spec(
         _check_owner(space, row.owner_id)
     if changes.evidence_report_ids is not None:
         _replace_evidence(row, changes.evidence_report_ids, report_team_id)
-    if changes.body_markdown is not None:
-        _check_size(changes.body_markdown, "body_markdown")
-        if changes.base_version is None:
+    body = changes.body_markdown
+    base_version = changes.base_version
+    title = changes.title
+    if title is not None:
+        notebook = notebooks.get_markdown_notebook(space.team_id, row.notebook_id, user_id=user_id)
+        if notebook is None:
+            raise SignalSpaceSpec.DoesNotExist
+        if title == notebook.title:
+            title = None
+        elif body is None:
+            body = markdown_without_title(notebook.title, notebook.markdown)
+            base_version = notebook.version
+    if body is not None:
+        _check_size(body, "body_markdown")
+        if base_version is None:
             raise ValidationError({"base_version": "Send the body version you read with a new body."})
         try:
             _replace_markdown(
-                space.team_id, row.notebook_id, changes.body_markdown, changes.base_version, user_id, "body_markdown"
+                space.team_id,
+                row.notebook_id,
+                body,
+                base_version,
+                user_id,
+                "body_markdown",
+                title=title,
             )
         except NotebookVersionConflict as error:
             raise SpecConflict(error.current_version) from error
-    if changes.title is not None:
-        notebooks.rename_notebook(space.team_id, row.notebook_id, title=changes.title, user_id=user_id)
+    if title is not None:
+        notebooks.rename_notebook(space.team_id, row.notebook_id, title=title, user_id=user_id)
     row.save(update_fields=["state", "owner", "updated_at"])
     return get_spec(space, spec_id, reader=user, report_team_id=report_team_id)
 

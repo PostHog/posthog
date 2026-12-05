@@ -150,7 +150,7 @@ def test_spec_lifecycle(space, team, user, draft):
     )
     assert (changed.title, changed.body_version, changed.owner, changed.evidence_count) == (
         "Dispatch",
-        proposed.body_version,
+        proposed.body_version + 1,
         None,
         0,
     )

@@ -12,6 +12,8 @@ from ..markdown_conversion import (
     build_markdown_notebook_content as build_markdown_notebook_content,
     convert_notebook_content_to_markdown as convert_notebook_content_to_markdown,
     is_markdown_notebook_content as is_markdown_notebook_content,
+    markdown_with_title as markdown_with_title,
+    markdown_without_title as markdown_without_title,
 )
 from ..util import (
     QUERY_NODE_TYPE as QUERY_NODE_TYPE,

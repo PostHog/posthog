@@ -17,6 +17,7 @@ from posthog.models.file_system.tree import FileSystemTree
 from posthog.utils import absolute_uri
 
 from products.notebooks.backend.facade import api as notebooks
+from products.notebooks.backend.facade.content import markdown_with_title
 from products.product_analytics.backend.facade import api as product_analytics
 from products.signals.backend.models import SignalReport, SignalScoutConfig
 from products.signals.backend.spaces.contracts import Goal, GoalDraft, GoalInsight, Space, SpaceCounts
@@ -155,11 +156,11 @@ def create_space(
         else:
             assert name is not None
             collection = tree.create_folder(escape_path(_checked_space_name(name)), created_by=user)
-        title = f"{split_path(collection.path)[-1]} context"
+        title = f"{split_path(collection.path)[-1]} context"[:_MAX_NOTEBOOK_TITLE_LENGTH]
         notebook = notebooks.create_markdown_notebook_in_folder(
             team.id,
-            title=title[:_MAX_NOTEBOOK_TITLE_LENGTH],
-            markdown=CONTEXT_TEMPLATE,
+            title=title,
+            markdown=markdown_with_title(title, CONTEXT_TEMPLATE),
             folder=collection.path,
             user_id=user.id,
             created_by_id=user.id,

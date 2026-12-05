@@ -44,6 +44,7 @@ from .markdown_conversion import (
     build_markdown_notebook_content,
     get_markdown_notebook_markdown,
     is_markdown_notebook_content,
+    markdown_with_title,
 )
 from .markdown_migration import to_markdown_notebook_content
 from .models import Notebook, ResourceNotebook
@@ -359,12 +360,20 @@ def get_markdown_notebook(team_id: int, notebook_id: UUID, *, user_id: int | Non
 
 @transaction.atomic
 def replace_notebook_markdown(
-    team_id: int, notebook_id: UUID, *, markdown: str, base_version: int, user_id: int | None
+    team_id: int,
+    notebook_id: UUID,
+    *,
+    markdown: str,
+    base_version: int,
+    user_id: int | None,
+    prepend_current_title: bool = False,
 ) -> MarkdownNotebook:
     notebook = _get_locked_notebook(_base_queryset(team_id).select_related("team__organization"), notebook_id)
     _require_notebook_access(notebook, user_id, Action.EDIT)
     if notebook.version != base_version:
         raise NotebookVersionConflict(notebook.version)
+    if prepend_current_title:
+        markdown = markdown_with_title(notebook.title, markdown)
     content = build_markdown_notebook_content(markdown)
     validate_cell_count(notebook.content, content)
     _validate_shared_notebook_edit(User.objects.get(pk=user_id) if user_id is not None else None, notebook, content)

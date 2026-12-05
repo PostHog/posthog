@@ -96,10 +96,21 @@ def lock_notebook_for_edit(team_id: int, notebook_id: UUID, *, user_id: int | No
 
 
 def replace_notebook_markdown(
-    team_id: int, notebook_id: UUID, *, markdown: str, base_version: int, user_id: int | None
+    team_id: int,
+    notebook_id: UUID,
+    *,
+    markdown: str,
+    base_version: int,
+    user_id: int | None,
+    prepend_current_title: bool = False,
 ) -> contracts.MarkdownNotebook:
     return logic.replace_notebook_markdown(
-        team_id, notebook_id, markdown=markdown, base_version=base_version, user_id=user_id
+        team_id,
+        notebook_id,
+        markdown=markdown,
+        base_version=base_version,
+        user_id=user_id,
+        prepend_current_title=prepend_current_title,
     )
 
 
