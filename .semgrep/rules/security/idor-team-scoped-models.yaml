@@ -339,7 +339,6 @@ rules:
                               |MessageSuppression
                               |MessageTemplate
                               |MessagingFailureDigestEntry
-                              |MessagingNotice
                               |MessagingNoticeEpisode
                               |MembershipCleanupCandidate
                               |MembershipCleanupScan
@@ -911,7 +910,6 @@ rules:
                         |MessageSuppression
                         |MessageTemplate
                         |MessagingFailureDigestEntry
-                        |MessagingNotice
                         |MessagingNoticeEpisode
                         |MembershipCleanupCandidate
                         |MembershipCleanupScan
@@ -1760,7 +1758,6 @@ rules:
                               |CommunitySkillVote
                               |GitHubInstallRequest
                               |IdentityProviderEmailVerification
-                              |MessagingFailureDigest
                               |PersonalAPIKey
                               |ScoreDefinitionVersion
                               |SignalUserAutonomyConfig
@@ -1819,7 +1816,6 @@ rules:
                         |CommunitySkillVote
                         |GitHubInstallRequest
                         |IdentityProviderEmailVerification
-                        |MessagingFailureDigest
                         |PersonalAPIKey
                         |ScoreDefinitionVersion
                         |SignalUserAutonomyConfig

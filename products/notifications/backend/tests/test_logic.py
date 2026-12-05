@@ -13,7 +13,6 @@ from products.access_control.backend.models.role import Role, RoleMembership
 from products.notifications.backend.cache import _unread_count_cache_key
 from products.notifications.backend.facade.contracts import NotificationData
 from products.notifications.backend.facade.enums import (
-    DeliveryPolicy,
     NotificationOnlyResourceType,
     NotificationType,
     Priority,
@@ -164,19 +163,10 @@ class TestCreateNotification(BaseTest):
         assert allowed_user.id in result
         assert denied_user.id not in result
 
-    @parameterized.expand(
-        [
-            (TargetType.USER, DeliveryPolicy.RESPECT_PREFERENCES),
-            (TargetType.ROLE, DeliveryPolicy.RESPECT_PREFERENCES),
-            (TargetType.ORGANIZATION, DeliveryPolicy.RESPECT_PREFERENCES),
-            (TargetType.ORGANIZATION, DeliveryPolicy.MANDATORY),
-        ]
-    )
+    @parameterized.expand([(TargetType.USER,), (TargetType.ROLE,), (TargetType.ORGANIZATION,)])
     @patch("products.notifications.backend.logic.posthoganalytics.feature_enabled", return_value=True)
     @patch("products.notifications.backend.logic._publish_to_kafka")
-    def test_create_notification_skips_recipients_without_project_access(
-        self, target_type, delivery_policy, mock_publish, mock_ff
-    ):
+    def test_create_notification_skips_recipients_without_project_access(self, target_type, mock_publish, mock_ff):
         allowed_user, denied_user = self._restrict_team_to_one_new_member()
         role = Role.objects.create(name="Reviewers", organization=self.organization)
         for user in (allowed_user, denied_user):
@@ -201,7 +191,6 @@ class TestCreateNotification(BaseTest):
                     body="",
                     target_type=target_type,
                     target_id=target_id,
-                    delivery_policy=delivery_policy,
                 )
             )
             if event is not None:
@@ -322,40 +311,26 @@ class TestCreateNotification(BaseTest):
             (
                 "muted_same_team",
                 lambda team: {"realtime_notifications_disabled": {"comment_mention": {str(team.id): True}}},
-                DeliveryPolicy.RESPECT_PREFERENCES,
                 False,
-            ),
-            (
-                "muted_same_team_mandatory",
-                lambda team: {"realtime_notifications_disabled": {"comment_mention": {str(team.id): True}}},
-                DeliveryPolicy.MANDATORY,
-                True,
             ),
             (
                 "muted_other_type",
                 lambda team: {"realtime_notifications_disabled": {"alert_firing": {str(team.id): True}}},
-                DeliveryPolicy.RESPECT_PREFERENCES,
                 True,
             ),
             (
                 "muted_other_team",
                 lambda team: {"realtime_notifications_disabled": {"comment_mention": {"99999": True}}},
-                DeliveryPolicy.RESPECT_PREFERENCES,
                 True,
             ),
-            ("settings_none", lambda team: None, DeliveryPolicy.RESPECT_PREFERENCES, True),
-            (
-                "realtime_key_none",
-                lambda team: {"realtime_notifications_disabled": None},
-                DeliveryPolicy.RESPECT_PREFERENCES,
-                True,
-            ),
+            ("settings_none", lambda team: None, True),
+            ("realtime_key_none", lambda team: {"realtime_notifications_disabled": None}, True),
         ]
     )
     @patch("products.notifications.backend.logic.posthoganalytics.feature_enabled", return_value=True)
     @patch("products.notifications.backend.logic._publish_to_kafka")
     def test_create_notification_respects_per_user_pref(
-        self, _name, settings_factory, delivery_policy, expect_notified, mock_publish, mock_ff
+        self, _name, settings_factory, expect_notified, mock_publish, mock_ff
     ):
         settings = settings_factory(self.team)
         if settings is None:
@@ -371,7 +346,6 @@ class TestCreateNotification(BaseTest):
             body="",
             target_type=TargetType.USER,
             target_id=str(self.user.id),
-            delivery_policy=delivery_policy,
         )
         event = create_notification(data)
 

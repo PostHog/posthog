@@ -1,9 +1,9 @@
 {% extends "email/base.html" %}
 {% block preheader %}{{ entries.0.title }}{% if entries|length > 1 %} and {{ entries|length|add:"-1" }} more{% endif %}{% endblock %}
-{% block heading %}Workflows to fix{% endblock %}
+{% block heading %}Messaging failures{% endblock %}
 {% block section %}
     <p style="color: #374151;">
-        These workflows had many failed runs. Each link opens the workflow's runs, where you can see what failed.
+        These messaging failures need attention. Open any link below to see what failed and fix it.
     </p>
     {% for entry in entries %}
         <div style="background-color: #ffffff;

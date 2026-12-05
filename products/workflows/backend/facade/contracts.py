@@ -25,7 +25,6 @@ from products.workflows.backend.facade.enums import (
     NoticeSkipReason,
     PushTokenImportRowFailureReason,
     PushTokenImportStatus,
-    SenderNoticeKind,
     SetupStepKey,
     TeamMemberSlackDmOutcome,
     WorkflowImportNoteLevel,
@@ -1637,33 +1636,6 @@ class MessagingFailure:
     total: int | None
     window_hours: int
     fix_url: str
-    creator_user_id: int | None
-    # When the caller read the failing state; a recovery recorded after it wins over this report.
-    observed_at: datetime | None = None
-
-
-@frozen
-class SenderNoticeContext:
-    """The variables a sender notice's email template reads. Each kind subclasses it with its own fields."""
-
-
-@frozen
-class SenderNoticeBell:
-    title: str
-    body: str
-    source_url: str
-
-
-@frozen
-class SenderNotice:
-    team_id: int
-    kind: SenderNoticeKind
-    campaign_key: str
-    template_name: str
-    subject: str
-    template_context: SenderNoticeContext
-    bell: SenderNoticeBell | None
-    workflow_id: str | None = None
 
 
 @frozen

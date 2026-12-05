@@ -69,7 +69,6 @@ class TestMessagingFailureDigest(BaseTest):
                 total=20,
                 window_hours=24,
                 fix_url=f"https://app.example.com/project/{flow.team_id}/workflows/{flow.id}/invocations",
-                creator_user_id=creator.id if creator else None,
             )
         )
         return flow
@@ -138,7 +137,7 @@ class TestMessagingFailureDigest(BaseTest):
         assert len(emails) == (1 if overdue_sent_at is None else 2)
         assert sum("Workflow 'Nurture' is failing" in body for body in emails) == 1
 
-    def test_an_overdue_digest_with_nothing_left_to_send_delays_that_days_email_without_losing_it(self) -> None:
+    def test_an_overdue_digest_with_nothing_left_to_send_does_not_block_todays_email(self) -> None:
         dropped = self.report("Welcome")
         self.clock.move_to("2026-12-03T16:00:00Z")
         self.report("Nurture")
@@ -146,11 +145,9 @@ class TestMessagingFailureDigest(BaseTest):
 
         self.clock.move_to("2026-12-04T14:07:00Z")
         self.run_sender()
-        self.clock.move_to("2026-12-04T15:07:00Z")
-        self.run_sender()
         assert self.emails_to_admin() == []
 
-        self.clock.move_to("2026-12-05T15:07:00Z")
+        self.clock.move_to("2026-12-04T15:07:00Z")
         self.run_sender()
         [body] = self.emails_to_admin()
         assert "Workflow 'Nurture' is failing" in body
@@ -240,17 +237,28 @@ class TestMessagingFailureDigest(BaseTest):
             ("its own project before the report", "own", True, False),
             ("its own project after the report", "own", False, False),
             ("the parent's project", "parent", True, True),
+            ("the project of a secondary environment before the report", "secondary", True, False),
+            ("the project of a secondary environment after the report", "secondary", False, False),
         ]
     )
-    def test_muting_a_child_environments_own_project_stops_its_email(
+    def test_muting_a_child_environments_own_project_in_the_settings_stops_its_email(
         self, _name: str, muted: str, before_report: bool, emailed: bool
     ) -> None:
-        environment = Team.objects.create(organization=self.organization, parent_team=self.team)
-        project_id = environment.project_id if muted == "own" else self.team.project_id
+        if muted == "secondary":
+            environment = Team.objects.create(organization=self.organization, project=self.project)
+            assert environment.id != environment.project_id
+        else:
+            environment = Team.objects.create(organization=self.organization, parent_team=self.team)
+        project_id = environment.project_id if muted in ("own", "secondary") else self.team.project_id
+        self.client.force_login(self.admin)
 
         def mute() -> None:
-            self.admin.partial_notification_settings = {"messaging_failures_disabled": {str(project_id): True}}
-            self.admin.save()
+            response = self.client.patch(
+                "/api/users/@me/",
+                {"notification_settings": {"messaging_failures_disabled": {str(project_id): True}}},
+                content_type="application/json",
+            )
+            assert response.status_code == 200, response.content
 
         if before_report:
             mute()
