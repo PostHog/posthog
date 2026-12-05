@@ -10,12 +10,8 @@ export interface RunPolicy {
   readonly threadLink: boolean;
   readonly defaultClientProvenance: string | undefined;
   readonly billingProduct: GatewayProduct | undefined;
-}
-
-export interface RunPolicyInput {
-  readonly originProduct: string | null | undefined;
-  readonly endRunWhenDone: boolean;
-  readonly callerEndsRun: boolean;
+  /** The model may call MCP tools but must have no way to run commands or write local files. */
+  readonly toolOnly: boolean;
 }
 
 export interface ServerRunPolicy {
@@ -32,6 +28,7 @@ const serverRunPolicySchema = z.object({
   thread_link: z.boolean(),
   default_client_provenance: z.string().nullable(),
   billing_product: z.enum(GATEWAY_PRODUCTS).optional().catch(undefined),
+  tool_only: z.boolean().default(false),
 });
 
 export function parseServerRunPolicy(raw: string): ServerRunPolicy | undefined {
@@ -53,6 +50,7 @@ export function parseServerRunPolicy(raw: string): ServerRunPolicy | undefined {
     threadLink: parsed.data.thread_link,
     defaultClientProvenance: parsed.data.default_client_provenance ?? undefined,
     billingProduct: parsed.data.billing_product,
+    toolOnly: parsed.data.tool_only,
   };
   return { runId: parsed.data.run_id, policy };
 }
@@ -65,46 +63,16 @@ export const RESTRICTIVE_RUN_POLICY: RunPolicy = {
   threadLink: false,
   defaultClientProvenance: undefined,
   billingProduct: undefined,
+  toolOnly: false,
 };
 
-const CALLER_ENDS_RUN_ORIGINS = new Set(["review_hog", "scout_suggestions"]);
-
-// Automated origins get no thread link, so sibling tasks keep one shared prompt cache.
-const THREAD_ORIGINS = new Set(["user_created", "posthog_ai"]);
-
-export function runPolicyFromOrigin({
-  originProduct,
-  endRunWhenDone,
-  callerEndsRun,
-}: RunPolicyInput): RunPolicy {
-  const origin = originProduct ?? "";
-  const originKnown = origin !== "";
-  const workflow = origin === "workflow";
-  const posthogAi = origin === "posthog_ai";
-
-  return {
-    // Workflow-origin runs are excluded unless run state carries the end-run
-    // key: they reply into the Slack thread that triggered them, and that relay
-    // only fires after the turn ends. `finish` marks the run terminal mid-turn,
-    // which makes the backend drop the relay (relay_task_run_message skips
-    // terminal runs), so the reply is lost every time. Without the key those
-    // runs end via their inactivity timeout instead. The backend writes the key
-    // for every workflow run with no Slack thread binding, so only thread-bound
-    // runs pay the timeout. An unknown origin also hides the tool: the origin
-    // fetch fails soft, and exposing `finish` on a blip would silently eat a
-    // workflow run's reply, while hiding it only costs a bounded idle window.
-    // ReviewHog and suggestions callers own completion. An agent-side finish can
-    // interrupt structured output, follow-up turns, or persistence.
-    finishTool:
-      !callerEndsRun &&
-      !CALLER_ENDS_RUN_ORIGINS.has(origin) &&
-      ((originKnown && !workflow) || endRunWhenDone),
-    finishReportRequired: workflow && endRunWhenDone,
-    reportActivityTool: origin === "task_analysis",
-    expectsSystemPrompt: posthogAi,
-    threadLink: THREAD_ORIGINS.has(origin),
-    // Browser session auth records no provenance, so a posthog_ai task without one comes from the web.
-    defaultClientProvenance: posthogAi ? "posthog_web" : undefined,
-    billingProduct: undefined,
-  };
+export function assertRuntimeEnforcesRunPolicy(
+  policy: RunPolicy,
+  runtime: string,
+): void {
+  if (policy.toolOnly && runtime !== "codex") {
+    throw new Error(
+      `This run allows MCP tools only, and the ${runtime} runtime cannot enforce that.`,
+    );
+  }
 }

@@ -18,6 +18,10 @@ from sshtunnel import BaseSSHTunnelForwarderError
 
 from posthog.dataclasses import frozen
 
+from products.warehouse_sources.backend.models.ssh_tunnel import (
+    SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE,
+    SSHGatewayClosedBeforeBannerError,
+)
 from products.warehouse_sources.backend.temporal.data_imports.external_data_job import Any_Source_Errors
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import error_message_matches
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import HostNotAllowedError
@@ -74,6 +78,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.mysql.mysq
     _TLSRequiredConnection,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.mysql.source import (
+    _CONNECTION_CLOSED_DURING_CONNECT_ERROR,
     _INVALID_CREDENTIALS_ERROR,
     _SSH_FORWARD_FAILED_ERROR,
     _SSH_FORWARD_FAILED_MESSAGE,
@@ -3154,6 +3159,20 @@ class TestMySQLSourceValidateCredentials:
                 pymysql.err.OperationalError(1045, "Access denied for user 'u'@'1.2.3.4' (using password: YES)"),
                 _INVALID_CREDENTIALS_ERROR,
             ),
+            # Transient connect failures that outlast the in-process connect retry. None of them
+            # match a non-retryable pattern, because a sync retries them.
+            (
+                pymysql.err.OperationalError(2013, "Lost connection to MySQL server during query"),
+                _CONNECTION_CLOSED_DURING_CONNECT_ERROR,
+            ),
+            (
+                pymysql.err.InternalError("Packet sequence number wrong - got 1 expected 2"),
+                _CONNECTION_CLOSED_DURING_CONNECT_ERROR,
+            ),
+            (
+                pymysql.err.OperationalError(1040, "Too many connections"),
+                "Could not connect to MySQL. Please check all connection details are valid.",
+            ),
         ],
     )
     def test_known_connection_errors_are_not_captured(self, source, mocker, raised, expected_error):
@@ -3213,6 +3232,16 @@ class TestMySQLSourceValidateCredentials:
         assert valid is False
         assert error != raw
         assert error == source.get_non_retryable_errors()[raw]
+
+    def test_ssh_gateway_closed_before_banner_is_mapped_not_leaked(self, source, mocker):
+        # Its message matches no non-retryable pattern, so the loop below would fall through to the
+        # generic SSH tunnel text without the type check.
+        mocker.patch.object(source, "get_schemas", side_effect=SSHGatewayClosedBeforeBannerError())
+
+        valid, error = source.validate_credentials(_make_config(), team_id=1)
+
+        assert valid is False
+        assert error == SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE
 
     def test_ssh_forward_failed_error_is_mapped_not_leaked(self, source, mocker):
         # `_SSH_FORWARD_FAILED_ERROR` is kept out of `get_non_retryable_errors` (it stays

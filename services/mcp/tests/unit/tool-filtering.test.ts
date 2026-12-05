@@ -29,6 +29,35 @@ const collectAlwaysAvailableToolNames = (): string[] =>
 
 describe('Tool Filtering - Features', () => {
     it.each([
+        { scopes: ['alert:read', 'error_tracking:read'], flag: true, read: true, write: false },
+        { scopes: ['alert:write', 'error_tracking:write'], flag: true, read: true, write: true },
+        { scopes: ['alert:write', 'external_data_source:write'], flag: true, read: false, write: false },
+        { scopes: ['alert:write', 'error_tracking:write'], flag: false, read: false, write: false },
+    ])('gates native Error tracking alerts by source access and rollout: %j', async ({ scopes, flag, read, write }) => {
+        const tools = await getToolsFromContext(createMockContext(scopes), {
+            featureFlags: { 'platform-alerts-source-error-tracking': flag, 'platform-alerts-source-warehouse': true },
+        })
+        const names = tools.map(({ name }) => name)
+        expect(names.includes('error-tracking-platform-alerts-list')).toBe(read)
+        expect(names.includes('error-tracking-platform-alerts-destinations-list')).toBe(read)
+        expect(names.includes('error-tracking-platform-alerts-create')).toBe(write)
+        expect(names.includes('error-tracking-platform-alerts-partial-update')).toBe(write)
+        expect(names.includes('error-tracking-platform-alerts-destinations-create')).toBe(write)
+    })
+
+    it('email sender tools need no rollout flag', async () => {
+        const tools = await getToolsFromContext(createMockContext(['integration:write']), { featureFlags: {} })
+        const names = tools.map((tool) => tool.name)
+        expect(names).toEqual(
+            expect.arrayContaining([
+                'integrations-email-partial-update',
+                'integrations-domain-connect-check-retrieve',
+                'integrations-domain-connect-apply-url-create',
+                'integrations-list',
+            ])
+        )
+    })
+    it.each([
         { scopes: ['llm_analytics:read'], enabled: true, visible: true },
         { scopes: ['offline_evaluation_ingestion:write'], enabled: true, visible: false },
         { scopes: ['llm_analytics:read'], enabled: false, visible: false },
@@ -356,9 +385,7 @@ describe('Tool Filtering - API Scopes', () => {
         { scopes: ['hog_flow:write'], visible: true },
         { scopes: ['transactional_email:read'], visible: false },
     ])('making a template transactional needs the send scope: $scopes', async ({ scopes, visible }) => {
-        const tools = await getToolsFromContext(createMockContext(scopes), {
-            featureFlags: { 'workflows-transactional-email-api': true },
-        })
+        const tools = await getToolsFromContext(createMockContext(scopes), { featureFlags: {} })
         const names = tools.map((tool) => tool.name)
 
         for (const name of [
@@ -1097,16 +1124,8 @@ describe('Tool Filtering - Feature Flags', () => {
         expect(on).toContain('accounts-meetings-list')
     })
 
-    it('keeps workflow disable hidden until backend draft routing is enabled', () => {
-        const hidden = getToolsForFeatures({ features: ['workflows'] })
-        expect(hidden).not.toContain('workflows-disable')
-        expect(hidden).toContain('workflows-enable')
-
-        const enabled = getToolsForFeatures({
-            features: ['workflows'],
-            featureFlags: { 'workflows-mcp-disable': true },
-        })
-        expect(enabled).toContain('workflows-disable')
+    it('lists workflow disable without a rollout flag', () => {
+        expect(getToolsForFeatures({ features: ['workflows'] })).toContain('workflows-disable')
     })
 
     it('exposes only the current notebook tools without rollout flags', () => {
@@ -1136,24 +1155,19 @@ describe('Tool Filtering - Feature Flags', () => {
             'workflows-email-activity',
             'scout-trials',
             'scout-scratchpad-discard-mcp',
+            'scout-config-retrieve-mcp',
             'signals-report-monitoring',
             'inbox-report-actions-mcp',
-            'inbox-reports-create-mcp',
             'signals-reviewer-exclusions-mcp',
             'cross-project-dashboards',
             'warehouse-suggestions',
             'scouts-tool-access',
-            'workflows-sending-tier-requests',
             'replay-vision-scanner-dashboard',
             'metrics-dashboard-import',
             'managed-warehouse-trino-query',
             'workflows-destination-suggestion',
             'marketing-analytics-conversion-setup-ai',
-            'marketing-analytics-recommendations',
-            'workflows-mcp-disable',
             'insight-data-checks',
-            'workflows-transactional-email-api',
-            'workflows-email-from-code',
             'activity-summary',
             'personal-inbox-ranking',
             'inbox-reports-search',
@@ -1166,11 +1180,15 @@ describe('Tool Filtering - Feature Flags', () => {
             'warehouse-migration-import',
             'mcp-feature-flag-restore-version',
             'platform-alerts-source-warehouse',
+            'platform-alerts-source-error-tracking',
             'dwh-custom-source-ai-builder',
-            'workflows-bulk-suppressions-mcp',
+            'data-warehouse-rename-saved-view',
             'signals-source-filters',
             'error-tracking-issue-tags',
             'inbox-plan-edits-mcp',
+            'scout-send-message',
+            'inbox-slack-channel-scouts',
+            'feature-flag-delete-in-projects',
         ]
         expect(allFlags).toEqual(expect.arrayContaining(branchFlags))
         // The flags branches add are asserted on the line above and held out of the list and
@@ -1190,10 +1208,8 @@ describe('Tool Filtering - Feature Flags', () => {
                 'tasks',
                 'tasks-mcp-agent-run-start',
                 'marketing-analytics-mcp',
-                'product-business-knowledge',
                 'field-notes',
                 'mcp-analytics-intent-routing',
-                'metrics',
                 'engineering-analytics',
                 'web-analytics-path-cleaning-suggestions',
                 'stamphog',
@@ -1208,18 +1224,19 @@ describe('Tool Filtering - Feature Flags', () => {
                 'context-layer',
                 'warehouse-multi-destination',
                 'autoresearch',
-                'marketing-analytics-setup-plan-mcp',
                 'subscription-source-summaries',
-                'aeo-citation-tracking',
+                'web-analytics-content-autopilot',
                 'self-driving-usage-display',
                 'logs-agent-tools',
                 'release-objects',
+                'signals-monitor-pr',
+                'today-custom-places',
             ])
         )
         expect(flags).toContain('ai-observability-composite-validation')
         expect(allFlags).not.toContain('dashboard-widgets')
         expect(allFlags).not.toContain('self-driving-usage-mcp')
-        expect(flags).toHaveLength(38)
+        expect(flags).toHaveLength(37)
     })
 
     it('keeps human and task context wiki tools on separate scopes', () => {

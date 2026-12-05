@@ -483,6 +483,17 @@ export const ErrorTrackingIssuesUpdateBody = /* @__PURE__ */ zod.object({
         .describe('Issue severity to set, or null to remove the assigned severity.'),
     name: zod.string().nullish().describe('Optional issue display name.'),
     description: zod.string().nullish().describe('Optional issue description.'),
+    resolved_until: zod
+        .union([
+            zod
+                .enum(['next_occurrence', 'new_release'])
+                .describe('\* `next_occurrence` - Next occurrence\n\* `new_release` - New release'),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'What reopens the issue while it is resolved. next_occurrence reopens it on any new exception. new_release reopens it only on an exception from a newer release than any it was seen in, or on an exception without a release. Send it together with status resolved. When omitted or null, an issue that becomes resolved gets next_occurrence, and an issue that is already resolved keeps its value.\n\n\* `next_occurrence` - Next occurrence\n\* `new_release` - New release'
+        ),
 })
 
 export const ErrorTrackingIssuesPartialUpdateBody = /* @__PURE__ */ zod.object({
@@ -499,6 +510,17 @@ export const ErrorTrackingIssuesPartialUpdateBody = /* @__PURE__ */ zod.object({
         .describe('Issue severity to set, or null to remove the assigned severity.'),
     name: zod.string().nullish().describe('Optional issue display name.'),
     description: zod.string().nullish().describe('Optional issue description.'),
+    resolved_until: zod
+        .union([
+            zod
+                .enum(['next_occurrence', 'new_release'])
+                .describe('\* `next_occurrence` - Next occurrence\n\* `new_release` - New release'),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'What reopens the issue while it is resolved. next_occurrence reopens it on any new exception. new_release reopens it only on an exception from a newer release than any it was seen in, or on an exception without a release. Send it together with status resolved. When omitted or null, an issue that becomes resolved gets next_occurrence, and an issue that is already resolved keeps its value.\n\n\* `next_occurrence` - Next occurrence\n\* `new_release` - New release'
+        ),
 })
 
 export const ErrorTrackingIssuesAssignPartialUpdateBody = /* @__PURE__ */ zod.object({
@@ -588,6 +610,17 @@ export const ErrorTrackingIssuesBulkCreateBody = /* @__PURE__ */ zod.object({
         ])
         .optional()
         .describe('Assignment target. Required when action is assign; null unassigns.'),
+    resolved_until: zod
+        .union([
+            zod
+                .enum(['next_occurrence', 'new_release'])
+                .describe('\* `next_occurrence` - Next occurrence\n\* `new_release` - New release'),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'What reopens the issues while they are resolved, as on a single issue update. Only valid when action is set_status and status is resolved. When omitted or null, issues that become resolved get next_occurrence, and issues that are already resolved keep their value.\n\n\* `next_occurrence` - Next occurrence\n\* `new_release` - New release'
+        ),
 })
 
 /**
@@ -1109,6 +1142,130 @@ export const ErrorTrackingReleasesPartialUpdateBody = /* @__PURE__ */ zod.object
         .describe('Free-form metadata object. Omit to preserve the current value.'),
 })
 
+/**
+ * Imports Sentry inbound filters and rate limits as PostHog suppression rules and rate limits.
+ */
+export const errorTrackingSentryMigrationApplyCreateBodyAuthTokenMax = 1024
+
+export const errorTrackingSentryMigrationApplyCreateBodyBaseUrlDefault = `https://sentry.io`
+export const errorTrackingSentryMigrationApplyCreateBodyBaseUrlMax = 2048
+
+export const errorTrackingSentryMigrationApplyCreateBodyOrganizationSlugMax = 255
+
+export const errorTrackingSentryMigrationApplyCreateBodyProjectSlugMax = 255
+
+export const errorTrackingSentryMigrationApplyCreateBodyRegionUrlMax = 2048
+
+export const errorTrackingSentryMigrationApplyCreateBodyItemIdsItemMax = 255
+
+export const errorTrackingSentryMigrationApplyCreateBodyItemIdsMax = 1000
+
+export const ErrorTrackingSentryMigrationApplyCreateBody = /* @__PURE__ */ zod.object({
+    auth_token: zod
+        .string()
+        .max(errorTrackingSentryMigrationApplyCreateBodyAuthTokenMax)
+        .describe(
+            "Sentry auth token with the `org:read` and `project:read` scopes. PostHog uses it for this request only and doesn't store it."
+        ),
+    base_url: zod
+        .string()
+        .max(errorTrackingSentryMigrationApplyCreateBodyBaseUrlMax)
+        .default(errorTrackingSentryMigrationApplyCreateBodyBaseUrlDefault)
+        .describe(
+            'Base URL of the Sentry instance. It must use `https:\/\/`. Defaults to `https:\/\/sentry.io`. Use your own URL for self-hosted Sentry.'
+        ),
+    organization_slug: zod
+        .string()
+        .max(errorTrackingSentryMigrationApplyCreateBodyOrganizationSlugMax)
+        .describe('Slug of the Sentry organization.'),
+    project_slug: zod
+        .string()
+        .max(errorTrackingSentryMigrationApplyCreateBodyProjectSlugMax)
+        .describe('Slug of the Sentry project to import from.'),
+    region_url: zod
+        .string()
+        .max(errorTrackingSentryMigrationApplyCreateBodyRegionUrlMax)
+        .nullish()
+        .describe(
+            'Region URL Sentry reports for the organization, as returned by the projects action. PostHog uses it only when it is on the same host as `base_url`.'
+        ),
+    item_ids: zod
+        .array(zod.string().max(errorTrackingSentryMigrationApplyCreateBodyItemIdsItemMax))
+        .max(errorTrackingSentryMigrationApplyCreateBodyItemIdsMax)
+        .describe('IDs of the preview items to import.'),
+})
+
+/**
+ * Imports Sentry inbound filters and rate limits as PostHog suppression rules and rate limits.
+ */
+export const errorTrackingSentryMigrationPreviewCreateBodyAuthTokenMax = 1024
+
+export const errorTrackingSentryMigrationPreviewCreateBodyBaseUrlDefault = `https://sentry.io`
+export const errorTrackingSentryMigrationPreviewCreateBodyBaseUrlMax = 2048
+
+export const errorTrackingSentryMigrationPreviewCreateBodyOrganizationSlugMax = 255
+
+export const errorTrackingSentryMigrationPreviewCreateBodyProjectSlugMax = 255
+
+export const errorTrackingSentryMigrationPreviewCreateBodyRegionUrlMax = 2048
+
+export const ErrorTrackingSentryMigrationPreviewCreateBody = /* @__PURE__ */ zod.object({
+    auth_token: zod
+        .string()
+        .max(errorTrackingSentryMigrationPreviewCreateBodyAuthTokenMax)
+        .describe(
+            "Sentry auth token with the `org:read` and `project:read` scopes. PostHog uses it for this request only and doesn't store it."
+        ),
+    base_url: zod
+        .string()
+        .max(errorTrackingSentryMigrationPreviewCreateBodyBaseUrlMax)
+        .default(errorTrackingSentryMigrationPreviewCreateBodyBaseUrlDefault)
+        .describe(
+            'Base URL of the Sentry instance. It must use `https:\/\/`. Defaults to `https:\/\/sentry.io`. Use your own URL for self-hosted Sentry.'
+        ),
+    organization_slug: zod
+        .string()
+        .max(errorTrackingSentryMigrationPreviewCreateBodyOrganizationSlugMax)
+        .describe('Slug of the Sentry organization.'),
+    project_slug: zod
+        .string()
+        .max(errorTrackingSentryMigrationPreviewCreateBodyProjectSlugMax)
+        .describe('Slug of the Sentry project to import from.'),
+    region_url: zod
+        .string()
+        .max(errorTrackingSentryMigrationPreviewCreateBodyRegionUrlMax)
+        .nullish()
+        .describe(
+            'Region URL Sentry reports for the organization, as returned by the projects action. PostHog uses it only when it is on the same host as `base_url`.'
+        ),
+})
+
+/**
+ * Imports Sentry inbound filters and rate limits as PostHog suppression rules and rate limits.
+ */
+export const errorTrackingSentryMigrationProjectsCreateBodyAuthTokenMax = 1024
+
+export const errorTrackingSentryMigrationProjectsCreateBodyBaseUrlDefault = `https://sentry.io`
+export const errorTrackingSentryMigrationProjectsCreateBodyBaseUrlMax = 2048
+
+export const ErrorTrackingSentryMigrationProjectsCreateBody = /* @__PURE__ */ zod.object({
+    auth_token: zod
+        .string()
+        .max(errorTrackingSentryMigrationProjectsCreateBodyAuthTokenMax)
+        .describe(
+            "Sentry auth token with the `org:read` and `project:read` scopes. PostHog uses it for this request only and doesn't store it."
+        ),
+    base_url: zod
+        .string()
+        .max(errorTrackingSentryMigrationProjectsCreateBodyBaseUrlMax)
+        .default(errorTrackingSentryMigrationProjectsCreateBodyBaseUrlDefault)
+        .describe(
+            'Base URL of the Sentry instance. It must use `https:\/\/`. Defaults to `https:\/\/sentry.io`. Use your own URL for self-hosted Sentry.'
+        ),
+})
+
+export const errorTrackingSettingsUpdateSettingsPartialUpdateBodyAutoResolveAfterDaysMax = 365
+
 export const ErrorTrackingSettingsUpdateSettingsPartialUpdateBody = /* @__PURE__ */ zod.object({
     adaptive_ingestion_enabled: zod
         .boolean()
@@ -1149,6 +1306,14 @@ export const ErrorTrackingSettingsUpdateSettingsPartialUpdateBody = /* @__PURE__
         .optional()
         .describe(
             "Whether PostHog writes an AI summary of each new issue in this project. Each summary uses the organization's AI credits. Setting it to true fails until the organization approves AI data processing. Setting it to false always succeeds."
+        ),
+    auto_resolve_after_days: zod
+        .number()
+        .min(1)
+        .max(errorTrackingSettingsUpdateSettingsPartialUpdateBodyAutoResolveAfterDaysMax)
+        .nullish()
+        .describe(
+            'Days without a new exception before an active issue can resolve automatically. Issues with no exception recorded since receipt tracking began stay open. Null turns it off.'
         ),
 })
 
@@ -1227,11 +1392,16 @@ export const ErrorTrackingSpikeDetectionConfigUpdateConfigPartialUpdateBody = /*
 })
 
 export const ErrorTrackingStackFramesBatchGetCreateBody = /* @__PURE__ */ zod.object({
-    raw_ids: zod.array(zod.string()).describe("Raw frame IDs in 'hash\/part' format to resolve in a single request."),
+    raw_ids: zod
+        .array(zod.string())
+        .optional()
+        .describe(
+            "Raw frame IDs in 'hash\/part' format to resolve in a single request. Send at most 1000 distinct IDs per request. Required when symbol_set is not set."
+        ),
     symbol_set: zod
         .string()
         .nullish()
-        .describe('Optional symbol set reference to scope the lookup to a single symbol set.'),
+        .describe('Symbol set reference to scope the lookup to a single symbol set. Required when raw_ids is not set.'),
 })
 
 export const errorTrackingSuppressionRulesCreateBodySamplingRateDefault = 1
@@ -1425,10 +1595,13 @@ export const errorTrackingTagRulesCreateBodyLabelMax = 128
 export const errorTrackingTagRulesCreateBodyDescriptionDefault = ``
 export const errorTrackingTagRulesCreateBodyDescriptionMax = 1000
 
+export const errorTrackingTagRulesCreateBodyKindDefault = `property`
 export const errorTrackingTagRulesCreateBodyFiltersOneValuesItemOneValuesItemOperatorDefault = `exact`
 export const errorTrackingTagRulesCreateBodyFiltersOneValuesItemOneValuesItemTypeDefault = `event`
 export const errorTrackingTagRulesCreateBodyFiltersOneValuesItemTwoOperatorDefault = `exact`
 export const errorTrackingTagRulesCreateBodyFiltersOneValuesItemTwoTypeDefault = `event`
+export const errorTrackingTagRulesCreateBodyQuestionMax = 500
+
 export const errorTrackingTagRulesCreateBodyOrderKeyDefault = 0
 export const errorTrackingTagRulesCreateBodyOrderKeyMin = -2147483648
 export const errorTrackingTagRulesCreateBodyOrderKeyMax = 2147483647
@@ -1443,6 +1616,26 @@ export const ErrorTrackingTagRulesCreateBody = /* @__PURE__ */ zod.object({
         .max(errorTrackingTagRulesCreateBodyDescriptionMax)
         .default(errorTrackingTagRulesCreateBodyDescriptionDefault)
         .describe('What the tag means. Shown with the tag. Defaults to empty.'),
+    color: zod
+        .union([
+            zod
+                .enum(['blue', 'teal', 'green', 'yellow', 'orange', 'red', 'pink', 'purple'])
+                .describe(
+                    '\* `blue` - Blue\n\* `teal` - Teal\n\* `green` - Green\n\* `yellow` - Yellow\n\* `orange` - Orange\n\* `red` - Red\n\* `pink` - Pink\n\* `purple` - Purple'
+                ),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'Color of the tag, from a fixed set of named colors. Null shows the tag in a color picked from its label. Defaults to null.\n\n\* `blue` - Blue\n\* `teal` - Teal\n\* `green` - Green\n\* `yellow` - Yellow\n\* `orange` - Orange\n\* `red` - Red\n\* `pink` - Pink\n\* `purple` - Purple'
+        ),
+    kind: zod
+        .enum(['property', 'decision_model'])
+        .describe('\* `property` - Properties match\n\* `decision_model` - Decision model says yes')
+        .default(errorTrackingTagRulesCreateBodyKindDefault)
+        .describe(
+            'How the rule decides which issues get the tag. A `property` rule tags issues whose event properties match `filters`. A `decision_model` rule asks the decision model, an AI model that answers yes\/no questions about an error. It reads the first exception of each new issue, and the issue gets the tag when its answer to `question` is yes. Existing issues are not checked. A rule keeps the kind it was created with. Defaults to `property`.\n\n\* `property` - Properties match\n\* `decision_model` - Decision model says yes'
+        ),
     filters: zod
         .object({
             type: zod.enum(['AND', 'OR']),
@@ -1586,8 +1779,16 @@ export const ErrorTrackingTagRulesCreateBody = /* @__PURE__ */ zod.object({
                 ])
             ),
         })
+        .optional()
         .describe(
-            'Property-group filters on event properties. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected.'
+            'Property-group filters on event properties, for a `property` rule. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. Required for a `property` rule. A `decision_model` rule does not take filters.'
+        ),
+    question: zod
+        .string()
+        .max(errorTrackingTagRulesCreateBodyQuestionMax)
+        .optional()
+        .describe(
+            'The yes\/no question of a `decision_model` rule. Required for that kind. A `property` rule does not take a question. Ask what caused the error, for example \"Did this error happen because a network request failed or timed out?\". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.'
         ),
     order_key: zod
         .number()
@@ -1605,6 +1806,7 @@ export const errorTrackingTagRulesUpdateBodyFiltersOneValuesItemOneValuesItemOpe
 export const errorTrackingTagRulesUpdateBodyFiltersOneValuesItemOneValuesItemTypeDefault = `event`
 export const errorTrackingTagRulesUpdateBodyFiltersOneValuesItemTwoOperatorDefault = `exact`
 export const errorTrackingTagRulesUpdateBodyFiltersOneValuesItemTwoTypeDefault = `event`
+export const errorTrackingTagRulesUpdateBodyQuestionMax = 500
 
 export const ErrorTrackingTagRulesUpdateBody = /* @__PURE__ */ zod.object({
     label: zod
@@ -1617,6 +1819,19 @@ export const ErrorTrackingTagRulesUpdateBody = /* @__PURE__ */ zod.object({
         .max(errorTrackingTagRulesUpdateBodyDescriptionMax)
         .optional()
         .describe('Replacement description. Omit to keep the existing description.'),
+    color: zod
+        .union([
+            zod
+                .enum(['blue', 'teal', 'green', 'yellow', 'orange', 'red', 'pink', 'purple'])
+                .describe(
+                    '\* `blue` - Blue\n\* `teal` - Teal\n\* `green` - Green\n\* `yellow` - Yellow\n\* `orange` - Orange\n\* `red` - Red\n\* `pink` - Pink\n\* `purple` - Purple'
+                ),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'Replacement color. Null switches to a color picked from the label. Omit to keep the existing color.\n\n\* `blue` - Blue\n\* `teal` - Teal\n\* `green` - Green\n\* `yellow` - Yellow\n\* `orange` - Orange\n\* `red` - Red\n\* `pink` - Pink\n\* `purple` - Purple'
+        ),
     filters: zod
         .object({
             type: zod.enum(['AND', 'OR']),
@@ -1762,7 +1977,14 @@ export const ErrorTrackingTagRulesUpdateBody = /* @__PURE__ */ zod.object({
         })
         .optional()
         .describe(
-            'Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags.'
+            'Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. A `decision_model` rule does not take filters.'
+        ),
+    question: zod
+        .string()
+        .max(errorTrackingTagRulesUpdateBodyQuestionMax)
+        .optional()
+        .describe(
+            'Replacement yes\/no question for a `decision_model` rule. Omit to keep the existing question. A `property` rule does not take a question. A new question applies to new issues. Issues that already have the tag keep it, and the rule keeps its key. Ask what caused the error, for example \"Did this error happen because a network request failed or timed out?\". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.'
         ),
 })
 
@@ -1774,6 +1996,7 @@ export const errorTrackingTagRulesPartialUpdateBodyFiltersOneValuesItemOneValues
 export const errorTrackingTagRulesPartialUpdateBodyFiltersOneValuesItemOneValuesItemTypeDefault = `event`
 export const errorTrackingTagRulesPartialUpdateBodyFiltersOneValuesItemTwoOperatorDefault = `exact`
 export const errorTrackingTagRulesPartialUpdateBodyFiltersOneValuesItemTwoTypeDefault = `event`
+export const errorTrackingTagRulesPartialUpdateBodyQuestionMax = 500
 
 export const ErrorTrackingTagRulesPartialUpdateBody = /* @__PURE__ */ zod.object({
     label: zod
@@ -1786,6 +2009,19 @@ export const ErrorTrackingTagRulesPartialUpdateBody = /* @__PURE__ */ zod.object
         .max(errorTrackingTagRulesPartialUpdateBodyDescriptionMax)
         .optional()
         .describe('Replacement description. Omit to keep the existing description.'),
+    color: zod
+        .union([
+            zod
+                .enum(['blue', 'teal', 'green', 'yellow', 'orange', 'red', 'pink', 'purple'])
+                .describe(
+                    '\* `blue` - Blue\n\* `teal` - Teal\n\* `green` - Green\n\* `yellow` - Yellow\n\* `orange` - Orange\n\* `red` - Red\n\* `pink` - Pink\n\* `purple` - Purple'
+                ),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'Replacement color. Null switches to a color picked from the label. Omit to keep the existing color.\n\n\* `blue` - Blue\n\* `teal` - Teal\n\* `green` - Green\n\* `yellow` - Yellow\n\* `orange` - Orange\n\* `red` - Red\n\* `pink` - Pink\n\* `purple` - Purple'
+        ),
     filters: zod
         .object({
             type: zod.enum(['AND', 'OR']),
@@ -1931,7 +2167,14 @@ export const ErrorTrackingTagRulesPartialUpdateBody = /* @__PURE__ */ zod.object
         })
         .optional()
         .describe(
-            'Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags.'
+            'Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. A `decision_model` rule does not take filters.'
+        ),
+    question: zod
+        .string()
+        .max(errorTrackingTagRulesPartialUpdateBodyQuestionMax)
+        .optional()
+        .describe(
+            'Replacement yes\/no question for a `decision_model` rule. Omit to keep the existing question. A `property` rule does not take a question. A new question applies to new issues. Issues that already have the tag keep it, and the rule keeps its key. Ask what caused the error, for example \"Did this error happen because a network request failed or timed out?\". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.'
         ),
 })
 

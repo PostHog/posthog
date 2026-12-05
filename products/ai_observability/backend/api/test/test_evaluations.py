@@ -1,6 +1,7 @@
 import json
 from datetime import timedelta
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
@@ -26,7 +27,6 @@ from posthog.temporal.ai_observability.evaluation_llm_judge import BooleanEvalRe
 from products.access_control.backend.models.access_control import AccessControl
 from products.ai_observability.backend.api.evaluations import (
     EvaluationSerializer,
-    EvaluationsOverviewPeriodSerializer,
     ModelConfigurationSerializer,
     TestHogRequestSerializer as HogRequestSerializer,
     _TargetConfigField,
@@ -491,6 +491,31 @@ class TestTargetConfigFieldSchema(SimpleTestCase):
 
 
 class TestEvaluationConfigsApi(APIBaseTest):
+    @parameterized.expand([("on_create", True), ("on_first_passing_rule", False)])
+    def test_default_report_stays_off_without_ai_approval(self, _name: str, create_with_rule: bool) -> None:
+        self.organization.is_ai_data_processing_approved = False
+        self.organization.save()
+        url = f"/api/environments/{self.team.id}/evaluations/"
+        rule = {"operator": "gte", "threshold": 7}
+        response = self.client.post(
+            url,
+            {
+                "name": "Response score",
+                "evaluation_type": "hog",
+                "evaluation_config": {"source": "return 7;"},
+                "output_type": "numeric",
+                "output_config": {"min": 0, "max": 10, **({"passing_rule": rule} if create_with_rule else {})},
+                "enabled": True,
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.json())
+        evaluation_id = response.json()["id"]
+        if not create_with_rule:
+            self.assertFalse(EvaluationReport.objects.filter(evaluation_id=evaluation_id).exists())
+            response = self.client.patch(f"{url}{evaluation_id}/", {"output_config": {"passing_rule": rule}})
+            self.assertEqual(response.status_code, 200, response.json())
+        self.assertFalse(EvaluationReport.objects.get(evaluation_id=evaluation_id).enabled)
+
     @parameterized.expand(
         [
             (output_type, enabled, frequency)
@@ -3132,6 +3157,31 @@ class TestEvaluationsOverviewAccessControl(ClickhouseTestMixin, _EvaluationAcces
                 "The period is outside the supported date range.",
             ),
             (
+                "malformed date",
+                "overview/?date_from=2026-13-01",
+                "date_from",
+                "Enter a date (YYYY-MM-DD), an ISO 8601 datetime or a relative date such as -7d.",
+            ),
+            (
+                "relative date past the supported range",
+                "overview/?date_from=2026-03-01&date_to=-999999y",
+                "date_to",
+                "The period is outside the supported date range.",
+            ),
+            *(
+                (
+                    name,
+                    f"overview/?date_from={quote(date_from)}",
+                    "date_from",
+                    "Enter a date (YYYY-MM-DD), an ISO 8601 datetime or a relative date such as -7d.",
+                )
+                for name, date_from in [
+                    ("relative date with a non-ASCII digit", "-\u0661d"),
+                    ("relative date too long to parse", "-" + "1" * 8000 + "\u0661d"),
+                    ("relative date with too many digits", "-20000000h"),
+                ]
+            ),
+            (
                 "outcome without a passing rule",
                 "{id}/runs/?outcome=failed",
                 "outcome",
@@ -3160,14 +3210,14 @@ class TestEvaluationsOverviewAccessControl(ClickhouseTestMixin, _EvaluationAcces
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert (response.json()["attr"], response.json()["detail"]) == (attr, detail)
 
+    @parameterized.expand([("all time", "all"), ("180 days", "-180d"), ("days before year one", "-999999d")])
+    def test_a_period_too_long_returns_400_with_its_code(self, _name: str, date_from: str) -> None:
+        response = self.client.get(f"/api/projects/{self.team.id}/evaluations/overview/?date_from={date_from}")
 
-class TestEvaluationsOverviewPeriod(SimpleTestCase):
-    @parameterized.expand(
-        [
-            ("date", {"date_from": "2026-03-10"}, True),
-            ("instant with offset", {"date_to": "2026-03-10T05:30:00+05:30"}, True),
-            ("not a date", {"date_from": "2026-13-01"}, False),
-        ]
-    )
-    def test_period_parsing(self, _name: str, data: dict[str, str], valid: bool) -> None:
-        assert EvaluationsOverviewPeriodSerializer(data=data).is_valid() is valid
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert (response.json()["attr"], response.json()["code"]) == ("date_from", "period_too_long")
+
+    def test_a_relative_range_reads_the_overview(self) -> None:
+        response = self.client.get(f"/api/projects/{self.team.id}/evaluations/overview/?date_from=-24h")
+
+        assert response.status_code == status.HTTP_200_OK

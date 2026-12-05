@@ -22,7 +22,7 @@ from django.conf import settings
 from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex, OpClass
 from django.core.exceptions import ValidationError
-from django.db import connection, models, transaction
+from django.db import DatabaseError, connection, models, transaction
 from django.db.models.fields.json import KeyTransform
 from django.utils import timezone as django_timezone
 
@@ -97,6 +97,22 @@ SCOUT_TRIAL_ORIGIN_KEY_PREFIX = "scout-trial:"
 SCOUT_TRIAL_JUDGE_ORIGIN_KEY_PREFIX = "scout-trial-judge:"
 
 
+def team_task_logs_s3_prefix(team_id: int) -> str:
+    return f"{settings.OBJECT_STORAGE_TASKS_FOLDER}/logs/team_{int(team_id)}/"
+
+
+def team_task_artifacts_s3_prefix(team_id: int) -> str:
+    return f"{settings.OBJECT_STORAGE_TASKS_FOLDER}/artifacts/team_{int(team_id)}/"
+
+
+def organization_task_sessions_s3_prefix(organization_id: uuid.UUID | str) -> str:
+    return f"task-sessions/{uuid.UUID(str(organization_id))}/"
+
+
+def task_sessions_s3_prefix(organization_id: uuid.UUID | str, task_id: uuid.UUID | str) -> str:
+    return f"{organization_task_sessions_s3_prefix(organization_id)}{uuid.UUID(str(task_id))}/"
+
+
 def execute_after_commit(callback: Callable[[], object]) -> None:
     """Run commit side effects immediately in tests, where TestCase never commits its wrapper transaction."""
     if settings.TEST:
@@ -106,18 +122,6 @@ def execute_after_commit(callback: Callable[[], object]) -> None:
 
 
 LIVE_RUN_STALE_AFTER = timedelta(hours=24)
-
-
-def fail_stale_live_runs(run_ids: list[uuid.UUID], stale_before: datetime) -> None:
-    from products.tasks.backend.facade.api import claim_and_fail_stale_run  # noqa: PLC0415 -- the facade imports models
-
-    for run_id in run_ids:
-        claim_and_fail_stale_run(
-            run_id,
-            "This run stopped responding, so a new run replaced it.",
-            error_type="stale_live_run",
-            not_updated_since=stale_before,
-        )
 
 
 def log_run_started_beside_live_run(task_run: "TaskRun", live_run_ids: list[uuid.UUID]) -> None:
@@ -148,6 +152,7 @@ TASK_RUN_SUMMARY_STATE_KEY = "task_summary"
 PRIOR_RUN_SUMMARY_STATE_KEY = "prior_run_summary"
 TASK_RUN_TAGS_STATE_KEY = "task_tags"
 TASK_RUN_FINISH_REPORT_STATE_KEY = "finish_report_saved"
+ENDED_BY_STALE_SWEEP_STATE_KEY = "ended_by_stale_sweep"
 PRIOR_RUN_TAGS_STATE_KEY = "prior_run_tags"
 
 # Stage `Task.create_run` stamps on a person-started signals run, so it resolves a mintable
@@ -836,6 +841,14 @@ class Task(Taggable, DeletedMetaFields, models.Model):
         value = (self.options or {}).get("github_access")
         return GithubAccess(value) if value else None
 
+    @staticmethod
+    def is_user_origin(origin_product: str | None) -> bool:
+        return not origin_product or origin_product in (
+            Task.OriginProduct.USER_CREATED.value,
+            Task.OriginProduct.IMAGE_BUILDER.value,
+            Task.OriginProduct.SPACE_SETUP.value,
+        )
+
     @property
     def stored_profile(self) -> TaskProfile | None:
         if not self.profile:
@@ -1089,10 +1102,8 @@ class Task(Taggable, DeletedMetaFields, models.Model):
             state["initial_permission_mode"] = permission_mode
         state["ai_defaults_source"] = resolved.source
 
-    def _cloud_run_ids_holding_the_task(
-        self, runs: models.QuerySet["TaskRun"], exclude_run_id: uuid.UUID | None
-    ) -> list[uuid.UUID]:
-        unfinished = runs.filter(
+    def live_cloud_run_ids(self, exclude_run_id: uuid.UUID | None = None) -> list[uuid.UUID]:
+        unfinished = self.runs.filter(
             team_id=self.team_id,
             environment=TaskRun.Environment.CLOUD,
             status__in=[TaskRun.Status.QUEUED, TaskRun.Status.IN_PROGRESS],
@@ -1106,11 +1117,6 @@ class Task(Taggable, DeletedMetaFields, models.Model):
             and (not (state or {}).get("await_user_message") or (state or {}).get("warm_activation_started"))
         ]
 
-    def live_cloud_run_ids(self, exclude_run_id: uuid.UUID | None = None) -> list[uuid.UUID]:
-        return self._cloud_run_ids_holding_the_task(
-            self.runs.filter(updated_at__gte=django_timezone.now() - LIVE_RUN_STALE_AFTER), exclude_run_id
-        )
-
     def refuse_run_beside_live_run(self, *, source: str, exclude_run_id: uuid.UUID | None = None) -> None:
         live_run_ids = self.live_cloud_run_ids(exclude_run_id)
         if live_run_ids:
@@ -1123,12 +1129,6 @@ class Task(Taggable, DeletedMetaFields, models.Model):
                 source=source,
             )
             raise TaskRunAlreadyLiveError()
-        stale_before = django_timezone.now() - LIVE_RUN_STALE_AFTER
-        stale_run_ids = self._cloud_run_ids_holding_the_task(
-            self.runs.filter(updated_at__lt=stale_before), exclude_run_id
-        )
-        if stale_run_ids:
-            execute_after_commit(lambda: fail_stale_live_runs(stale_run_ids, stale_before))
 
     def observe_run_started_beside_live_runs(self, task_run: "TaskRun") -> None:
         live_run_ids = self.live_cloud_run_ids(exclude_run_id=task_run.id)
@@ -1194,9 +1194,8 @@ class Task(Taggable, DeletedMetaFields, models.Model):
         dedicated_stream = (extra_state or {}).get("use_dedicated_stream")
         if dedicated_stream is None:
             dedicated_stream = dedicated_stream_configured()
-        from products.tasks.backend.task_done import check_wake, warm_done_mode
+        from products.tasks.backend.task_done import check_wake
 
-        warm_done_mode(self)
         with transaction.atomic():
             if trial_admission is not None:
                 trial_admission.lock_report(self.signal_report_source_id)
@@ -1567,7 +1566,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
     @staticmethod
     def _github_resolution_allowed(origin_product: str, *, has_repository: bool) -> bool:
         # Repo-less tokens are unscoped. Scouts are listed so their read-only token keeps refreshing.
-        if origin_product == Task.OriginProduct.ACCOUNT_AUDIT:
+        if origin_product in (Task.OriginProduct.ACCOUNT_AUDIT, Task.OriginProduct.AUTORESEARCH):
             return False
         return has_repository or origin_product in (
             Task.OriginProduct.USER_CREATED,
@@ -2761,6 +2760,11 @@ class TaskRun(models.Model):
         LOCAL = "local", "Local"
         CLOUD = "cloud", "Cloud"
 
+    class AgentStatus(models.TextChoices):
+        STARTING = "starting", "Starting"
+        READY = "ready", "Ready"
+        BUSY = "busy", "Busy"
+
     # nosemgrep: prefer-uuid7-django-pk -- TODO: migrate to uuid7 or clarify intent
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     task = models.ForeignKey(Task, on_delete=models.CASCADE, related_name="runs")
@@ -2854,6 +2858,8 @@ class TaskRun(models.Model):
     # The requested start time for a deferred run. It remains populated after dispatch so the
     # actual queue/start timestamps can be compared with the requested time.
     scheduled_at = models.DateTimeField(null=True, blank=True)
+    last_heartbeat_at = models.DateTimeField(null=True, blank=True)
+    agent_status = models.CharField(max_length=20, choices=AgentStatus, null=True, blank=True)
 
     class Meta:
         db_table = "posthog_task_run"
@@ -3003,6 +3009,7 @@ class TaskRun(models.Model):
         "sandbox_connect_token",
         "sandbox_backend",
         "failure_error_type",
+        ENDED_BY_STALE_SWEEP_STATE_KEY,
         "cancel_requested_at",
         # A resumed run's turns must be able to replace the previous execution's finish report.
         TASK_RUN_FINISH_REPORT_STATE_KEY,
@@ -3041,6 +3048,7 @@ class TaskRun(models.Model):
                 revoked_at=django_timezone.now(),
                 revoked_by="tasks-worker",
                 revocation_reason=reason,
+                git_read_grant=None,
             )
 
     def prepare_for_cloud_resume(self) -> None:
@@ -3201,6 +3209,47 @@ class TaskRun(models.Model):
             return persisted
         return self.get_workflow_id(self.task_id, self.id)
 
+    @staticmethod
+    def write_liveness(
+        run_id: uuid.UUID | str,
+        team_id: int,
+        *,
+        heartbeat_at: datetime | None = None,
+        agent_status: "TaskRun.AgentStatus | None" = None,
+    ) -> bool:
+        updates: dict[str, Any] = {}
+        if heartbeat_at is not None:
+            updates["last_heartbeat_at"] = heartbeat_at
+        if agent_status is not None:
+            updates["agent_status"] = agent_status
+        try:
+            written = (
+                TaskRun.objects.filter(id=run_id, team_id=team_id)
+                .exclude(status__in=(TaskRun.Status.COMPLETED, TaskRun.Status.FAILED, TaskRun.Status.CANCELLED))
+                .update(**updates)
+            )
+        except DatabaseError:
+            logger.warning("task_run.liveness_write_failed", task_run_id=str(run_id), exc_info=True)
+            return False
+        return bool(written)
+
+    def set_agent_status(self, agent_status: "TaskRun.AgentStatus") -> None:
+        if TaskRun.write_liveness(self.pk, self.team_id, agent_status=agent_status):
+            self.agent_status = agent_status
+
+    def record_heartbeat(self) -> None:
+        heartbeat_at = django_timezone.now()
+        if TaskRun.write_liveness(
+            self.pk, self.team_id, heartbeat_at=heartbeat_at, agent_status=TaskRun.AgentStatus.BUSY
+        ):
+            self.last_heartbeat_at = heartbeat_at
+            self.agent_status = TaskRun.AgentStatus.BUSY
+
+    def record_client_heartbeat(self) -> None:
+        heartbeat_at = django_timezone.now()
+        TaskRun.objects.filter(pk=self.pk, team_id=self.team_id).update(last_heartbeat_at=heartbeat_at)
+        self.last_heartbeat_at = heartbeat_at
+
     def heartbeat_workflow(self, agent_active: bool = False, *, force: bool = False) -> None:
         if not agent_active:
             return
@@ -3224,6 +3273,8 @@ class TaskRun(models.Model):
         except Exception as e:
             logger.warning("task_run.heartbeat_failed", task_run_id=str(self.id), error=str(e))
 
+        self.record_heartbeat()
+
     def signal_agent_turn_completed(self, *, succeeded: bool = False) -> None:
         import asyncio
 
@@ -3243,12 +3294,16 @@ class TaskRun(models.Model):
         except Exception as e:
             logger.warning("task_run.turn_completed_signal_failed", task_run_id=str(self.id), error=str(e))
 
+        self.set_agent_status(TaskRun.AgentStatus.READY)
+
     def signal_agent_boot_milestone(
         self, milestone: Literal["agent_command_dispatched", "agent_activity_observed"]
     ) -> bool:
         import asyncio
 
         from posthog.temporal.common.client import sync_connect
+
+        self.set_agent_status(TaskRun.AgentStatus.BUSY)
 
         try:
             client = sync_connect()
@@ -3283,6 +3338,8 @@ class TaskRun(models.Model):
             asyncio.run(handle.signal(ProcessTaskWorkflow.client_activity))
         except Exception as e:
             logger.warning("task_run.client_activity_signal_failed", task_run_id=str(self.id), error=str(e))
+            return
+        self.record_client_heartbeat()
 
     @property
     def log_url(self) -> str:
@@ -3295,13 +3352,11 @@ class TaskRun(models.Model):
 
     def get_task_s3_prefix(self) -> str:
         """Base prefix for task-scoped objects in S3."""
-        tasks_folder = settings.OBJECT_STORAGE_TASKS_FOLDER
-        return f"{tasks_folder}/logs/team_{self.team_id}/task_{self.task_id}"
+        return f"{team_task_logs_s3_prefix(self.team_id)}task_{self.task_id}"
 
     def get_artifact_s3_prefix(self) -> str:
         """Base prefix for storing artifacts in S3."""
-        tasks_folder = settings.OBJECT_STORAGE_TASKS_FOLDER
-        return f"{tasks_folder}/artifacts/team_{self.team_id}/task_{self.task_id}/run_{self.id}"
+        return f"{team_task_artifacts_s3_prefix(self.team_id)}task_{self.task_id}/run_{self.id}"
 
     def get_resume_chain(self, max_depth: int = 10) -> list["TaskRun"]:
         """Walk `state.resume_from_run_id` from this run upward.
@@ -3310,22 +3365,13 @@ class TaskRun(models.Model):
         depth and a seen-set guard against cycles. The walk is scoped to this
         task — a stale cross-task `resume_from_run_id` is silently dropped.
 
-        Loads sibling runs in a single query and walks in-memory so chain depth
-        doesn't translate to per-hop database round trips.
+        Loads one row per ancestor, so the cost follows the chain depth and not
+        the number of runs on the task.
         """
         chain: list[TaskRun] = [self]
-        if max_depth <= 0:
-            return chain
-
-        # Walking the chain only needs id/state/artifacts and the bits that
-        # `log_url` derives from (team_id, task_id). Fetching the full row would
-        # pull every column for every historical run on the task.
-        siblings_qs = self.task.runs.only("id", "team_id", "task_id", "state", "artifacts")
-        siblings_by_id: dict[str, TaskRun] = {str(run.id): run for run in siblings_qs}
         seen: set[str] = {str(self.id)}
-        current: TaskRun | None = self
-        depth = 0
-        while current is not None and depth < max_depth:
+        current = self
+        while len(chain) <= max_depth:
             prior_id_raw = (current.state or {}).get("resume_from_run_id")
             if not prior_id_raw:
                 break
@@ -3336,11 +3382,18 @@ class TaskRun(models.Model):
             if prior_id in seen:
                 break
             seen.add(prior_id)
-            current = siblings_by_id.get(prior_id)
-            if current is None:
+            # Walking the chain only needs id/state/artifacts, the bits that
+            # `log_url` derives from (team_id, task_id), and created_at for the
+            # Pi run markers. Fetching the full row would pull every column.
+            prior = (
+                self.task.runs.only("id", "team_id", "task_id", "state", "artifacts", "created_at")
+                .filter(id=prior_id)
+                .first()
+            )
+            if prior is None:
                 break
-            chain.append(current)
-            depth += 1
+            chain.append(prior)
+            current = prior
         chain.reverse()
         return chain
 
@@ -3362,7 +3415,7 @@ class TaskRun(models.Model):
 
     def _task_session_chain(self, max_depth: int) -> list["TaskRun"]:
         earlier = list(
-            self.task.runs.only("id", "team_id", "task_id", "created_at")
+            self.task.runs.only("id", "team_id", "task_id", "state", "created_at")
             .filter(active_task_session_id=self.active_task_session_id, created_at__lt=self.created_at)
             .order_by("-created_at")[:max_depth]
         )
@@ -3405,6 +3458,9 @@ class TaskRun(models.Model):
         """
         entries = [e for e in entries if not self._is_agent_message_chunk(e)]
         if not entries:
+            return
+        if not TaskRun.objects.filter(pk=self.pk).exists():
+            logger.info("task_run.append_log_skipped_run_deleted", task_run_id=str(self.pk), team_id=self.team_id)
             return
 
         append_jsonl_object(self.log_url, entries, lock_attempts=lock_attempts, batch_id=batch_id)
@@ -4074,6 +4130,8 @@ class AgentEgressRegistration(models.Model):
     revoked_at = models.DateTimeField(null=True)
     revoked_by = models.CharField(max_length=64, null=True)
     revocation_reason = models.CharField(max_length=64, null=True)
+    git_read_grant = EncryptedJSONStringField(null=True)
+    git_read_grant_version = models.UUIDField(null=True, editable=False)
 
     objects = EnvironmentScopedManager()
 

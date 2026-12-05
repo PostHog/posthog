@@ -1601,7 +1601,8 @@
 # ---
 # name: TestFeatureFlagsUsageReport.test_usage_report_decide_requests.66
   '''
-  WITH tuple(toDate(timestamp), event, cityHash64(distinct_id), cityHash64(uuid)) AS event_key
+  WITH tuple(toDate(timestamp), event, cityHash64(distinct_id), cityHash64(uuid)) AS event_key,
+       if(replaceRegexpAll(JSONExtractRaw(properties, '$lib'), '^"|"$', '') = 'web', replaceRegexpAll(JSONExtractRaw(properties, '$mcp_interface'), '^"|"$', '') = 'webmcp', 0) AS is_web_mcp
   SELECT team_id,
          uniqExactIf(event_key, event = '$mcp_tool_call') AS mcp_tool_call_events,
          uniqExactIf(event_key, event = '$mcp_missing_capability') AS mcp_missing_capability_events,
@@ -1611,7 +1612,33 @@
          uniqExactIf(event_key, event = '$mcp_resources_list') AS mcp_resources_list_events,
          uniqExactIf(event_key, event = '$mcp_prompt_get') AS mcp_prompt_get_events,
          uniqExactIf(event_key, event = '$mcp_prompts_list') AS mcp_prompts_list_events,
-         uniqExactIf(event_key, if(replaceRegexpAll(JSONExtractRaw(properties, '$lib'), '^"|"$', '') = 'web', replaceRegexpAll(JSONExtractRaw(properties, '$mcp_interface'), '^"|"$', '') = 'webmcp', 0)) AS web_mcp_events
+         uniqExactIf(event_key, is_web_mcp) AS web_mcp_events,
+         countIf(is_web_mcp) AS web_mcp_raw_event_rows,
+         countIf(event = '$mcp_tool_call'
+                 AND replaceRegexpAll(JSONExtractRaw(properties, '$mcp_intent'), '^"|"$', '') != '') AS mcp_tool_calls_with_intent,
+         countIf(event = '$mcp_tool_call'
+                 AND "$session_id" != '') AS mcp_tool_calls_with_session,
+         countIf(event = '$mcp_tool_call'
+                 AND distinct_id != 'anonymous'
+                 AND distinct_id != "$session_id"
+                 AND distinct_id != replaceRegexpAll(JSONExtractRaw(properties, '$mcp_session_id'), '^"|"$', '')) AS mcp_identified_tool_calls,
+         countIf(event = '$mcp_tool_call'
+                 AND replaceRegexpAll(JSONExtractRaw(properties, '$mcp_conversation_id'), '^"|"$', '') != '') AS mcp_tool_calls_with_conversation,
+         countIf(event = '$mcp_tool_call'
+                 AND replaceRegexpAll(JSONExtractRaw(properties, '$mcp_client_name'), '^"|"$', '') != '') AS mcp_tool_calls_with_client,
+         countIf(event = '$mcp_tool_call'
+                 AND replaceRegexpAll(JSONExtractRaw(properties, '$mcp_parameters'), '^"|"$', '') != '') AS mcp_tool_calls_with_parameters,
+         countIf(event = '$mcp_tool_call'
+                 AND replaceRegexpAll(JSONExtractRaw(properties, '$mcp_is_error'), '^"|"$', '') = 'true') AS mcp_errored_tool_calls,
+         uniqIf(coalesce(nullIf(replaceRegexpAll(JSONExtractRaw(properties, '$mcp_exec_tool_call_name'), '^"|"$', ''), ''), if(replaceRegexpAll(JSONExtractRaw(properties, '$mcp_tool_name'), '^"|"$', '') = 'exec'
+                                                                                                                               AND replaceRegexpAll(JSONExtractRaw(properties, '$mcp_exec_verb'), '^"|"$', '') = 'call', nullIf(nullIf(replaceRegexpAll(JSONExtractRaw(properties, '$mcp_exec_target_tool'), '^"|"$', ''), ''), 'unrecognized'), NULL), replaceRegexpAll(JSONExtractRaw(properties, '$mcp_tool_name'), '^"|"$', '')), event = '$mcp_tool_call'
+                AND coalesce(nullIf(replaceRegexpAll(JSONExtractRaw(properties, '$mcp_exec_tool_call_name'), '^"|"$', ''), ''), if(replaceRegexpAll(JSONExtractRaw(properties, '$mcp_tool_name'), '^"|"$', '') = 'exec'
+                                                                                                                                   AND replaceRegexpAll(JSONExtractRaw(properties, '$mcp_exec_verb'), '^"|"$', '') = 'call', nullIf(nullIf(replaceRegexpAll(JSONExtractRaw(properties, '$mcp_exec_target_tool'), '^"|"$', ''), ''), 'unrecognized'), NULL), replaceRegexpAll(JSONExtractRaw(properties, '$mcp_tool_name'), '^"|"$', '')) != '') AS mcp_distinct_tools,
+         uniqIf(replaceRegexpAll(JSONExtractRaw(properties, '$mcp_server_name'), '^"|"$', ''), event = '$mcp_tool_call'
+                AND replaceRegexpAll(JSONExtractRaw(properties, '$mcp_server_name'), '^"|"$', '') != '') AS mcp_distinct_servers,
+         uniqIf(distinct_id, event = '$mcp_tool_call') AS mcp_distinct_tool_callers,
+         uniqIf("$session_id", event = '$mcp_tool_call'
+                AND "$session_id" != '') AS mcp_distinct_sessions
   FROM events PREWHERE timestamp >= '2022-01-10 00:00:00'
   AND timestamp < '2022-01-10 23:59:59'
   AND startsWith(event, '$mcp_')

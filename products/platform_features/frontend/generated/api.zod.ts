@@ -413,6 +413,12 @@ export const AdvancedActivityLogsExportCreateBody = /* @__PURE__ */ zod.object({
         id: zod.number(),
         uuid: zod.uuid(),
         distinct_id: zod.string().max(advancedActivityLogsExportCreateBodyUserDistinctIdMax).nullish(),
+        type: zod
+            .enum(['human', 'service_account'])
+            .describe('\* `human` - Human\n\* `service_account` - Service account')
+            .describe(
+                'Whether this user is a human or a service account.\n\n\* `human` - Human\n\* `service_account` - Service account'
+            ),
         first_name: zod.string().max(advancedActivityLogsExportCreateBodyUserFirstNameMax).optional(),
         last_name: zod.string().max(advancedActivityLogsExportCreateBodyUserLastNameMax).optional(),
         email: zod.email().max(advancedActivityLogsExportCreateBodyUserEmailMax),
@@ -618,6 +624,40 @@ export const CommentsSendToSlackCreateBody = /* @__PURE__ */ zod.object({
         .max(commentsSendToSlackCreateBodyChannelIdMax)
         .describe(
             "Slack channel ID to create the mirrored thread in. The bot must be a member of the channel. The channel's display name is resolved server-side."
+        ),
+})
+
+/**
+ * Start a discussion from a Slack thread that already exists. The thread's first message becomes the discussion's opening comment, and its replies are imported shortly after. From then on, replies on either side sync across, as for a discussion sent with send_to_slack. A Slack thread can back only one discussion, so linking a thread that already syncs is a 400. 404 when the feature is not enabled for the team.
+ */
+export const commentsLinkSlackThreadCreateBodyScopeMax = 79
+
+export const commentsLinkSlackThreadCreateBodyItemIdMax = 72
+
+export const commentsLinkSlackThreadCreateBodyUrlMax = 2048
+
+export const commentsLinkSlackThreadCreateBodyUrlRegExp = new RegExp(
+    '^\\s\*https:\/\/([A-Za-z0-9-]+\\.)\*slack\\.com\/archives\/[A-Z0-9]+\/p\\d{16}\/?([?#]\\S\*)?\\s\*$'
+)
+
+export const CommentsLinkSlackThreadCreateBody = /* @__PURE__ */ zod.object({
+    scope: zod
+        .string()
+        .max(commentsLinkSlackThreadCreateBodyScopeMax)
+        .describe('Resource type the discussion is attached to (e.g. Ticket).'),
+    item_id: zod
+        .string()
+        .max(commentsLinkSlackThreadCreateBodyItemIdMax)
+        .describe('ID of the resource the discussion is attached to.'),
+    integration_id: zod
+        .number()
+        .describe("ID of the Slack integration (kind='slack') whose bot reads and replies in the thread."),
+    url: zod
+        .string()
+        .max(commentsLinkSlackThreadCreateBodyUrlMax)
+        .regex(commentsLinkSlackThreadCreateBodyUrlRegExp)
+        .describe(
+            "Slack message link (Copy link in Slack) to the thread's first message or any reply in it. The bot must be a member of the channel."
         ),
 })
 

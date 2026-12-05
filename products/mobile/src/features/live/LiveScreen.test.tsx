@@ -6,6 +6,9 @@ import { useTabHeaderStore } from '@/features/tabs/tabHeaderStore'
 import { EMPTY_LIVE_SNAPSHOT } from '@/model/live'
 import { DEFAULT_LIVE_TRAFFIC_FILTERS } from '@/model/liveTrafficFilters'
 
+import { adaptiveLayout } from '@/ui/adaptiveLayout'
+import * as appLayout from '@/ui/useAppLayout'
+
 import type { LiveFeed } from './hooks'
 import { LiveScreen } from './LiveScreen'
 import { useLivePreference } from './livePreference'
@@ -31,6 +34,10 @@ jest.mock('expo-router', () => ({
 }))
 jest.mock('@/features/views/useViewsContext', () => ({
     useViewsContext: () => ({ access: { state: 'ok' }, scope: null, identity: 'demo' }),
+}))
+jest.mock('@/demo/demoMode', () => ({
+    ...jest.requireActual<typeof import('@/demo/demoMode')>('@/demo/demoMode'),
+    useDataMode: () => 'demo',
 }))
 jest.mock('@/features/views/pointSheet/ChartSheetsProvider', () => ({
     ChartSheetsProvider: ({ children }: { children: ReactNode }): ReactNode => children,
@@ -78,6 +85,22 @@ function screen(chrome: 'tab' | 'stack' = 'tab'): ReactElement {
 }
 
 describe('LiveScreen', () => {
+    test.each([
+        [390, ['live-mobile-metrics', 'live-map', 'live-activity', 'live-events']],
+        [960, ['live-activity', 'live-events', 'live-mobile-metrics', 'live-map']],
+    ] as const)('orders Live cards for a %i-point screen', (width, expectedOrder) => {
+        const layout = jest.spyOn(appLayout, 'useAppLayout').mockReturnValue(adaptiveLayout(width, 650, 0, 0))
+        try {
+            mockFeed = feed()
+            mockFeed.snapshot.profile = { kind: 'mixed' }
+            const view = render(screen())
+            const cards = view.getAllByTestId(/^(live-mobile-metrics|live-map|live-activity|live-events)$/)
+            expect(cards.map((card) => card.props.testID)).toEqual(expectedOrder)
+        } finally {
+            layout.mockRestore()
+        }
+    })
+
     test('edits platform and traffic filters together, cancels edits and clears from an empty result', () => {
         mockFeed = { ...feed(), state: 'quiet' }
         const view = render(screen())
@@ -187,6 +210,34 @@ describe('LiveScreen', () => {
         fireEvent.press(view.getByTestId('live-filters-clear'))
         fireEvent.press(view.getByTestId('live-filters-apply'))
         view.unmount()
+    })
+
+    test('hides the banner independently of active filters and restores it from the filter sheet', () => {
+        mockFeed = feed()
+        const view = render(screen())
+        const open = (): void => act(() => useTabHeaderStore.getState().slots.live?.filter?.onPress())
+        open()
+        fireEvent.press(view.getByTestId('live-filter-mobile'))
+        fireEvent.press(view.getByTestId('live-filters-apply'))
+
+        fireEvent.press(view.getByLabelText('Hide filter banner'))
+        expect(view.queryByTestId('live-filter-summary')).toBeNull()
+        expect(useTabHeaderStore.getState().slots.live?.filter?.count).toBe(1)
+
+        open()
+        expect(view.getByLabelText('Mobile')).toBeSelected()
+        expect(view.getByLabelText('Show filter banner')).toHaveProp('value', false)
+        fireEvent(view.getByLabelText('Show filter banner'), 'valueChange', true)
+        fireEvent.press(view.getByText('Cancel'))
+        expect(view.queryByTestId('live-filter-summary')).toBeNull()
+
+        open()
+        fireEvent(view.getByLabelText('Show filter banner'), 'valueChange', true)
+        fireEvent.press(view.getByTestId('live-filters-apply'))
+        expect(view.getByLabelText('Edit Live filters. Mobile')).toBeTruthy()
+        open()
+        fireEvent.press(view.getByTestId('live-filters-clear'))
+        fireEvent.press(view.getByTestId('live-filters-apply'))
     })
 
     test.each(['web', 'mobile', 'mixed'] as const)(

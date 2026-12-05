@@ -6,18 +6,22 @@ name: Turbo CI
 on:
     workflow_call:
 
+env:
+    # Turbo sends usage events to telemetry.vercel.com on every run, CI included, unless this is set.
+    TURBO_TELEMETRY_DISABLED: '1'
+
 jobs:
     turbo-affected-4:
         timeout-minutes: 30
         name: Turbo Affected
         # Keep merge-queue runs on Depot to avoid hosted-runner queue delays.
-        runs-on: ${{ startsWith(github.head_ref, 'trunk-merge/') && 'depot-ubuntu-22.04-4' || 'ubuntu-22.04' }}
+        runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'trunk-merge/') && 'depot-ubuntu-22.04-4' || 'ubuntu-22.04' }}
         permissions:
             contents: read
 
         steps:
             - name: Check out code
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   # Just fetch the current commit/PR head
                   fetch-depth: 1

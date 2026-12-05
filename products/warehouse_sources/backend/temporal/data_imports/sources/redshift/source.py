@@ -17,6 +17,10 @@ from products.warehouse_sources.backend.facade.source_config import (
     SourceFieldSSHTunnelConfig,
 )
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
+from products.warehouse_sources.backend.models.ssh_tunnel import (
+    SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE,
+    SSHGatewayClosedBeforeBannerError,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import FieldType
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import (
     HOST_RESOLUTION_EXHAUSTED_MESSAGE,
@@ -90,6 +94,16 @@ _CONNECTION_DROPPED_EXHAUSTED_MESSAGE = (
     "enabled and will run again on its next schedule."
 )
 
+# libpq raises this when the endpoint answers its SSL request with an error instead of a yes or no.
+# Redshift accepts SSL, so the host and port point at something else, such as a proxy. Every retry
+# gets the same answer.
+_SSL_EXCHANGE_ERROR = "server sent an error response during SSL exchange"
+_SSL_EXCHANGE_SETUP_MESSAGE = (
+    "Your Redshift host refused PostHog's request for an SSL connection. Check that the host and port "
+    "point directly at your Redshift cluster, not at a proxy or load balancer, and that the cluster "
+    "accepts SSL connections."
+)
+
 RedshiftErrors = {
     **CERTIFICATE_ERRORS,
     "password authentication failed for user": "Invalid user or password",
@@ -99,6 +113,7 @@ RedshiftErrors = {
     "timeout expired": "Connection timed out. Check that your database is reachable from the public internet and that PostHog's egress IP addresses are allowed through your firewall (see the docs). For a database that can't be exposed publicly, use the SSH tunnel option.",
     "SSL connection has been closed unexpectedly": "SSL connection error. Please check your SSL settings.",
     "server does not support SSL": "The server does not support SSL, which we require for Redshift. Please check the host and port point to your Redshift cluster.",
+    _SSL_EXCHANGE_ERROR: _SSL_EXCHANGE_SETUP_MESSAGE,
     "Connection refused": "Connection refused. Please check the host and port.",
     # Through an SSH tunnel libpq connects to 127.0.0.1, so a bastion that can't reach the cluster
     # shows up as the local forward closing the connection during the startup handshake.
@@ -268,6 +283,7 @@ class RedshiftSource(SQLSource[RedshiftSourceConfig], SSHTunnelMixin, ValidateDa
             "failed: timeout expired": None,
             "SSL connection has been closed unexpectedly": None,
             "server does not support SSL": None,
+            _SSL_EXCHANGE_ERROR: f"{_SSL_EXCHANGE_SETUP_MESSAGE} Then re-enable the sync.",
             "does not exist": None,
             "QueryTimeoutException": None,
             # `QueryTimeoutException` above only matches once Temporal's `ApplicationError` wraps
@@ -333,6 +349,8 @@ class RedshiftSource(SQLSource[RedshiftSourceConfig], SSHTunnelMixin, ValidateDa
             return False, f"Could not connect to {self.source_name}. Please check all connection details are valid."
         except BaseSSHTunnelForwarderError as e:
             raw = e.value or ""
+            if isinstance(e, SSHGatewayClosedBeforeBannerError):
+                return False, SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE
             if _SSH_GATEWAY_SESSION_ERROR in raw:
                 return False, _SSH_GATEWAY_UNREACHABLE_MESSAGE
             return (

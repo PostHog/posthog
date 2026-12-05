@@ -79,7 +79,7 @@ import type { TraceSpansTreeQueryResponse } from '../../schema/schema-general'
 import { DataNodeLogicProps, dataNodeLogic } from '../DataNode/dataNodeLogic'
 import { QueryFeature, getQueryFeatures } from '../DataTable/queryFeatures'
 import { getAutoBoxPlotSettings } from './Components/Charts/sqlBoxPlotAdapter'
-import { humanizeEventColumnValue } from './eventColumnLabels'
+import { chartAxisValues } from './eventColumnLabels'
 import { ColumnScalar, FORMATTING_TEMPLATES } from './types'
 
 export enum SideBarTab {
@@ -120,6 +120,7 @@ export interface AxisSeriesSettings {
 export interface AxisSeries<T> {
     column: Column
     data: T[]
+    rawData?: unknown[]
     settings?: AxisSeriesSettings
 }
 
@@ -720,6 +721,7 @@ export interface dataVisualizationLogicValues {
     isPinningEnabled: boolean
     isShowingCachedResults: boolean
     isTableVisualization: boolean
+    isTextWrapped: boolean
     isTransposed: boolean
     needsHogVm: boolean
     numericalColumns: Column[]
@@ -809,6 +811,9 @@ export interface dataVisualizationLogicActions {
     }
     setTableSorted: () => {
         value: true
+    }
+    setTextWrapped: (wrapped: boolean) => {
+        wrapped: boolean
     }
     setTransposeResults: (transpose: boolean) => {
         transpose: boolean
@@ -1103,6 +1108,7 @@ export const dataVisualizationLogic = kea<dataVisualizationLogicType>([
         toggleColumnPin: (columnName: string) => ({ columnName }),
         setTableSorted: true,
         setTransposeResults: (transpose: boolean) => ({ transpose }),
+        setTextWrapped: (wrapped: boolean) => ({ wrapped }),
         _setQuery: (node: VisualizationNode) => ({ node }),
     })),
     reducers(({ props }) => ({
@@ -1401,6 +1407,12 @@ export const dataVisualizationLogic = kea<dataVisualizationLogicType>([
                 setTableSorted: () => true,
             },
         ],
+        isTextWrapped: [
+            false,
+            {
+                setTextWrapped: (_, { wrapped }) => wrapped,
+            },
+        ],
     })),
     selectors({
         response: [
@@ -1636,14 +1648,8 @@ export const dataVisualizationLogic = kea<dataVisualizationLogicType>([
                     return null
                 }
 
-                return {
-                    column,
-                    data: data.map((n: any) =>
-                        query.kind === NodeKind.BIVisualizationNode
-                            ? n[column.dataIndex]
-                            : humanizeEventColumnValue(column.name, n[column.dataIndex])
-                    ),
-                }
+                const values: string[] = data.map((row: any[]) => row[column.dataIndex])
+                return { column, ...chartAxisValues(column.name, values, query.kind === NodeKind.BIVisualizationNode) }
             },
         ],
         sourceTabularColumns: [
@@ -2066,6 +2072,9 @@ export const dataVisualizationLogic = kea<dataVisualizationLogicType>([
                     transpose,
                 },
             }))
+        },
+        setTextWrapped: ({ wrapped }) => {
+            posthog.capture('sql table text wrapped', { wrapped, query_kind: values.query.kind })
         },
         toggleChartSettingsPanel: ({ open }) => {
             const shouldOpen = open ?? !values.isChartSettingsPanelOpen

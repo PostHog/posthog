@@ -19,13 +19,14 @@ import {
   DISMISSAL_REASON_OPTIONS,
   type DismissalReasonOptionValue,
   type GatewayModel,
-  getCloudTaskGatewayUrl,
+  gatewayModelRowsFromTaskModels,
   isSupportedReasoningEffort,
   normalizeGatewayModelsResponse,
   RESOLVE_REASON_OPTIONS,
   type ReportStateReason,
   type ResolveReasonOptionValue,
   resolveCloudInitialPermissionMode,
+  taskModelsUrl,
 } from "@posthog/shared";
 import type {
   ActionabilityJudgmentArtefact,
@@ -86,7 +87,6 @@ import type {
   WorkClaimArtefact,
   WorkReleaseArtefact,
 } from "@posthog/shared/domain-types";
-import { buildPosthogProjectHeaderRecord } from "@posthog/shared/posthog-property-headers";
 import {
   spaceSetupInputSchema,
   spaceSetupStartedSchema,
@@ -130,6 +130,10 @@ import {
 } from "./fetcher";
 import { type ResolvedPerson, targetedDistinctIds } from "./flag-audience";
 import { createApiClient, type Schemas } from "./generated";
+import {
+  parseLogEntriesPage,
+  type TaskRunSessionLogsPage,
+} from "./log-entries";
 import type {
   McpAgentGrantScope,
   McpAuditCounts,
@@ -306,14 +310,8 @@ export interface RecordingExport {
 }
 
 type SessionLogsPage =
-  | { ok: true; entries: StoredLogEntry[]; headers: Headers }
+  | { ok: true; body: string; headers: Headers }
   | { ok: false; status: number; statusText: string };
-
-export interface TaskRunSessionLogsPage {
-  entries: StoredLogEntry[];
-  hasMore: boolean;
-  matchingCount: number | null;
-}
 
 export interface TaskUsage {
   token_cost_usd: number;
@@ -2212,16 +2210,15 @@ export class PostHogAPIClient {
 
   async getCloudTaskGatewayModels(): Promise<GatewayModel[]> {
     const teamId = await this.getTeamId();
-    const url = new URL(`${getCloudTaskGatewayUrl(this.apiHost)}/v1/models`);
+    const url = new URL(taskModelsUrl(this.apiHost, teamId));
     const response = await this.api.fetcher.fetch({
       method: "get",
       url,
       path: url.pathname,
-      parameters: {
-        header: buildPosthogProjectHeaderRecord(teamId),
-      },
     });
-    return normalizeGatewayModelsResponse(await response.json());
+    return normalizeGatewayModelsResponse(
+      gatewayModelRowsFromTaskModels(await response.json()),
+    );
   }
 
   async getCloudTaskConfigOptions(
@@ -5213,6 +5210,13 @@ export class PostHogAPIClient {
     }
   }
 
+  async heartbeatTaskRun(taskId: string, runId: string): Promise<void> {
+    const teamId = await this.getTeamId();
+    const path = `/api/projects/${teamId}/tasks/${taskId}/runs/${runId}/heartbeat/`;
+    const url = new URL(`${this.api.baseUrl}${path}`);
+    await this.api.fetcher.fetch({ method: "post", url, path });
+  }
+
   // AbortController + setTimeout because Hermes, which runs this client on
   // mobile, has no AbortSignal.timeout.
   private async fetchSessionLogsPage(
@@ -5243,8 +5247,8 @@ export class PostHogAPIClient {
         }
         // Read the body here, while the timer is still armed: fetch resolves on
         // headers, and a page body stalling after them is what wedges hydration.
-        const entries = (await response.json()) as StoredLogEntry[];
-        return { ok: true, entries, headers: response.headers };
+        const body = await response.text();
+        return { ok: true, body, headers: response.headers };
       } catch (err) {
         const status = requestErrorStatus(err);
         const retryable = status === undefined || status >= 500;
@@ -5262,37 +5266,30 @@ export class PostHogAPIClient {
     options: { limit: number; offset?: number; after?: string },
   ): Promise<TaskRunSessionLogsPage> {
     const teamId = await this.getTeamId();
-    const path = `/api/projects/${teamId}/tasks/${taskId}/runs/${runId}/session_logs/`;
+    const path = `/api/projects/${teamId}/tasks/${taskId}/runs/${runId}/log_entries/`;
     const url = new URL(`${this.api.baseUrl}${path}`);
+    const offset = options.offset ?? 0;
     url.searchParams.set("limit", String(options.limit));
-    if (options.offset) {
-      url.searchParams.set("offset", String(options.offset));
-    }
+    url.searchParams.set("start", String(offset));
     if (options.after) {
       url.searchParams.set("after", options.after);
     }
-    const page = await this.fetchSessionLogsPage(
-      url,
-      path,
-      options.offset ?? 0,
-    );
+    const page = await this.fetchSessionLogsPage(url, path, offset);
     if (!page.ok) {
       throw new Error(
-        `Failed to fetch session logs page at offset ${options.offset ?? 0}: ${page.status} ${page.statusText}`,
+        `Failed to fetch session logs page at offset ${offset}: ${page.status} ${page.statusText}`,
       );
     }
-    // Number(null) is 0, so an absent header must stay null.
-    const matchingHeader = page.headers.get("X-Matching-Count");
-    const matchingCount =
-      matchingHeader === null ? null : Number(matchingHeader);
-    return {
-      entries: page.entries,
-      hasMore: page.headers.get("X-Has-More") === "true",
-      matchingCount:
-        matchingCount !== null && Number.isFinite(matchingCount)
-          ? matchingCount
-          : null,
-    };
+    return parseLogEntriesPage(page.body, page.headers, offset);
+  }
+
+  async getTaskRunLog(taskId: string, runId: string): Promise<string> {
+    const teamId = await this.getTeamId();
+    const path = `/api/projects/${teamId}/tasks/${taskId}/runs/${runId}/log_entries/`;
+    const url = new URL(`${this.api.baseUrl}${path}`);
+    url.searchParams.set("scope", "run");
+    const response = await this.api.fetcher.fetch({ method: "get", url, path });
+    return await response.text();
   }
 
   async getTaskRunSessionLogsResult(
@@ -5866,6 +5863,7 @@ export class PostHogAPIClient {
     if (params?.ordering) {
       url.searchParams.set("ordering", params.ordering);
     }
+    if (params?.sort) url.searchParams.set("sort", params.sort);
     if (params?.search) url.searchParams.set("search", params.search);
     if (params?.unread !== undefined)
       url.searchParams.set("unread", String(params.unread));

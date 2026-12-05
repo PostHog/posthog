@@ -8,7 +8,12 @@ from syrupy.extensions.json import JSONSnapshotExtension
 
 from products.tasks.backend import model_catalog
 from products.tasks.backend.constants import get_required_model_flag
-from products.tasks.backend.facade.model_catalogue import GatewayModel, available_model_choices
+from products.tasks.backend.facade.model_catalogue import (
+    FREE_TIER_PIN_KEY,
+    GatewayModel,
+    available_model_choices,
+    plan_model_choices,
+)
 from products.tasks.backend.models import Task
 from products.tasks.backend.temporal.process_task.utils import ReasoningEffort, RuntimeAdapter
 
@@ -220,6 +225,19 @@ class TestAvailableModelChoices:
         ):
             assert [c.model for c in available_model_choices("posthog_code")] == ["claude-fable-5"]
 
+    def test_drops_models_the_product_pin_does_not_admit(self) -> None:
+        gateway = (
+            GatewayModel(id="claude-opus-5-5", owned_by="anthropic", context_window=1000000),
+            GatewayModel(id="gpt-4o", owned_by="openai", context_window=128000),
+        )
+        with patch(
+            "products.tasks.backend.logic.services.model_catalogue.list_gateway_models",
+            return_value=gateway,
+        ):
+            choices = available_model_choices("posthog_code")
+
+        assert [(c.model, c.context_window) for c in choices] == [("claude-opus-5-5", 1000000)]
+
     def test_keeps_vendor_served_models_the_catalog_routes(self) -> None:
         # The gateway owns these under the party serving them, not the harness that drives
         # them, so routing on the owner alone dropped every one from the web picker.
@@ -237,6 +255,26 @@ class TestAvailableModelChoices:
         assert [c.model for c in choices] == [m.id for m in gateway]
         assert {c.runtime_adapter for c in choices} == {"claude"}
         assert [c.label for c in choices] == ["DeepSeek V4 Flash", "GLM-5.3 Flash", "Kimi K3"]
+
+    @parameterized.expand(
+        [
+            ("posthog_code", "claude-opus-5-5", True),
+            (FREE_TIER_PIN_KEY, "claude-opus-5-5", False),
+            (FREE_TIER_PIN_KEY, "moonshotai/kimi-k3.1-pro", True),
+        ]
+    )
+    def test_marks_whether_the_plan_pin_admits_each_model(self, plan_pin: str, model: str, allowed: bool) -> None:
+        gateway = (
+            GatewayModel(id="claude-opus-5-5", owned_by="anthropic", context_window=1000000),
+            GatewayModel(id="moonshotai/kimi-k3.1-pro", owned_by="moonshotai", context_window=1048576),
+        )
+        with patch(
+            "products.tasks.backend.logic.services.model_catalogue.list_gateway_models",
+            return_value=gateway,
+        ):
+            choices = {c.model: c for c in plan_model_choices("posthog_code", plan_pin)}
+
+        assert choices[model].allowed is allowed
 
 
 def test_every_model_resolves_to_its_catalog_flag() -> None:

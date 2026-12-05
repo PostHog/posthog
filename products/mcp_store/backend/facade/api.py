@@ -13,19 +13,21 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 import structlog
 
 from posthog.models.user import User
-from posthog.models.user_integration import slack_link_fits, slack_link_for
+from posthog.models.user_integration import UserIntegration, slack_link_fits, slack_link_for
+from posthog.organization_offboarding_types import OffboardingResource
 
 from products.mcp_store.backend.agents import (
     BuiltInAgentKey,
     built_in_agent_key_for_task_origin,
     create_gateway_agent_token,
     credential_owner_eligible,
+    eligible_credential_owners as eligible_credential_owners,
     get_built_in_agent,
     is_builtin_agent_enforcement_enabled,
 )
@@ -63,6 +65,7 @@ from products.mcp_store.backend.models import (
     MCPServiceAccount,
     MCPServiceAccountServerAccess,
 )
+from products.mcp_store.backend.organization_offboarding import member_mcp_offboarding_resources
 from products.mcp_store.backend.policy import (
     GatewayCaller,
     PolicyContext,
@@ -84,8 +87,8 @@ from products.mcp_store.backend.tools import (
     resync_installation_tools,
 )
 
-# Re-exported for the presentation layer ("presentation must use facade"
-# import-linter contract): the single MCP URL policy entry point — shared SSRF
+# Re-exported for the presentation layer (Hoglint's `presentation-uses-facade`
+# rule): the single MCP URL policy entry point — shared SSRF
 # validation, overridden only by the exact team-scoped internal allowlist.
 from products.mcp_store.backend.url_policy import check_mcp_url_policy as check_mcp_url_policy
 
@@ -158,7 +161,9 @@ def resolve_member_unlisted_tool_state(
 ) -> str:
     """Re-list an unknown tool and refuse it unless the server advertises it."""
     installation = MCPServerInstallation.objects.filter(id=installation_id, team_id=team_id).first()
-    tool = _registered_tool(installation, tool_name) if installation is not None else None
+    if installation is None:
+        return "do_not_use"
+    tool = _registered_tool(installation, tool_name)
     if tool is None or tool.removed_at is not None:
         return "do_not_use"
     if gateway_server_id is None:
@@ -168,6 +173,7 @@ def resolve_member_unlisted_tool_state(
         caller=GatewayCaller(kind="member", user_id=user_id),
         gateway_server_id=gateway_server_id,
         legacy_rows={},
+        installation_owner_id=installation.user_id,
     )
     state = _member_tool_state(context, tool_name, tool.annotations, block_locked_approvals=True)
     return state if state == "do_not_use" else "needs_approval"
@@ -325,7 +331,7 @@ def _mounts_for_agent_run(
     rows = (
         MCPServiceAccountServerAccess.objects.for_team(team_id)
         .filter(service_account=agent_account)
-        .filter(reachable_agent_grants(team_id, credential_owner_id))
+        .filter(reachable_agent_grants(team_id, credential_owner_id, service_account_id=agent_account.id))
         .select_related(
             "gateway_server",
             "installation__template",
@@ -391,10 +397,13 @@ def _agent_installation_infos(
     agent_account: MCPServiceAccount,
     mounts: list[tuple[MCPServiceAccountServerAccess, MCPServerInstallation]],
     credential_owner_id: int | None,
+    may_run_write_tools: bool,
 ) -> list[ActiveInstallation]:
     if not mounts:
         return []
-    proxy_token = create_gateway_agent_token(agent_account, credential_owner_id=credential_owner_id)
+    proxy_token = create_gateway_agent_token(
+        agent_account, credential_owner_id=credential_owner_id, may_run_write_tools=may_run_write_tools
+    )
     mounts_per_server = Counter(access.gateway_server_id for access, _installation in mounts)
 
     infos: list[ActiveInstallation] = []
@@ -490,6 +499,42 @@ def slack_mcp_user_scopes(team_id: int, user_id: int | None) -> tuple[str, ...]:
     nothing the server may not read. Empty when the team cannot use the Slack MCP."""
     template = _connectable_slack_template(team_id, user_id)
     return tuple(template.oauth_scope_allowlist or ()) if template is not None else ()
+
+
+def slack_link_connects_slack_mcp(team_id: int, user_id: int) -> bool:
+    """Whether a new Slack account link would connect the member's Slack MCP. A link leaves a working connection as
+    it is, also one with its own token or one for another Slack identity, and keeps a connection the member turned
+    off turned off, so in those cases a new link changes nothing."""
+    if _connectable_slack_template(team_id, user_id) is None:
+        return False
+    installation = MCPServerInstallation.objects.filter(
+        team_id=team_id, user_id=user_id, url=SLACK_MCP_URL, scope="personal"
+    ).first()
+    return installation is None or (installation.is_enabled and not _is_oauth_ready(installation))
+
+
+def has_slack_mcp_connected(team_id: int, user_id: int) -> bool:
+    """Whether the member's tasks mount a working Slack MCP, so an agent can read Slack with the member's access."""
+    return _slack_mcp_installations(team_id, user_id).exists()
+
+
+def slack_mcp_installation_id(team_id: int, user_id: int, *, slack_team_id: str, slack_user_id: str) -> str | None:
+    """The member's working Slack MCP installation that reads this Slack workspace as this Slack user, so a run can
+    mount it and nothing else. Only a connection made from the member's Slack link shows whose Slack it reads, so a
+    connection with its own token never counts. None when there is none."""
+    linked = _slack_mcp_installations(team_id, user_id).filter(
+        linked_user_integration__user_id=user_id,
+        linked_user_integration__kind=UserIntegration.IntegrationKind.SLACK,
+        linked_user_integration__integration_id=slack_user_id,
+        linked_user_integration__config__slack_team_id=slack_team_id,
+    )
+    found = linked.values_list("id", flat=True).first()
+    return str(found) if found else None
+
+
+def _slack_mcp_installations(team_id: int, user_id: int) -> QuerySet[MCPServerInstallation]:
+    ready_ids = [installation.id for installation in get_active_installations(team_id, user_id)]
+    return MCPServerInstallation.objects.filter(team_id=team_id, id__in=ready_ids, url=SLACK_MCP_URL)
 
 
 # The token keys of an installation that holds its own token. A linked installation has none of them.
@@ -601,9 +646,19 @@ def get_installations_for_sandbox(
     )
 
 
+def _eligible_sharers(installations: Iterable[MCPServerInstallation], team_id: int) -> set[int]:
+    """Owners of the shared installations among `installations` who can still
+    lend them. Shared rows outlive their owner's offboarding, so this is re-read
+    wherever a shared credential is used."""
+    return eligible_credential_owners(
+        {installation.user_id for installation in installations if installation.scope == "shared"}, team_id
+    )
+
+
 def _member_unmounted_reason(
     installation: MCPServerInstallation,
     user_id: int | None,
+    eligible_owner_ids: set[int],
     revoked_gateway_server_ids: set[uuid.UUID],
     allowed_gateway_server_ids: set[str] | None,
     allowed_installation_ids: set[str] | None,
@@ -621,6 +676,8 @@ def _member_unmounted_reason(
         health_failure = "server_disabled"
     elif gateway_server_id is not None and gateway_server_id in revoked_gateway_server_ids:
         health_failure = "revoked"
+    elif installation.user_id not in eligible_owner_ids:
+        health_failure = "owner_left"
     elif installation.user_id != user_id and is_posthog_installation(installation):
         health_failure = "owner_only"
     elif not _is_oauth_ready(installation):
@@ -653,6 +710,7 @@ def resolve_installations_for_sandbox(
     credential_owner_id: int | None = None,
     allowed_installation_ids: list[str] | None = None,
     allowed_gateway_server_ids: list[str] | None = None,
+    may_run_write_tools: bool = False,
 ) -> SandboxInstallations:
     """Return MCP installations for sandbox agent use.
 
@@ -764,9 +822,16 @@ def resolve_installations_for_sandbox(
                 if allowed_gateway_server_ids is not None
                 else None
             )
+            # Personal rows count too: a task run can still act as a member who lost access.
+            eligible_owner_ids = eligible_credential_owners({candidate.user_id for candidate in candidates}, team_id)
             for candidate in candidates:
                 reason = _member_unmounted_reason(
-                    candidate, user_id, revoked_gateway_server_ids, allowed_servers, allowed_installations
+                    candidate,
+                    user_id,
+                    eligible_owner_ids,
+                    revoked_gateway_server_ids,
+                    allowed_servers,
+                    allowed_installations,
                 )
                 if reason is None:
                     installations.append(candidate)
@@ -779,7 +844,7 @@ def resolve_installations_for_sandbox(
     results: list[ActiveInstallation]
     if agent_key is not None:
         results = (
-            _agent_installation_infos(agent_account, agent_mounts, credential_owner_id)
+            _agent_installation_infos(agent_account, agent_mounts, credential_owner_id, may_run_write_tools)
             if agent_account is not None
             else []
         )
@@ -876,7 +941,7 @@ def resolve_agent_gateway_server_ids(
     reachable_server_ids = set(
         MCPServiceAccountServerAccess.objects.for_team(team_id)
         .filter(service_account=account, gateway_server__is_team_enabled=True)
-        .filter(reachable_agent_grants(team_id, credential_owner_id))
+        .filter(reachable_agent_grants(team_id, credential_owner_id, service_account_id=account.id))
         .values_list("gateway_server_id", flat=True)
     )
     reachable = {str(server_id) for server_id in reachable_server_ids}
@@ -920,7 +985,15 @@ def member_installation_for_host(team_id: int, user_id: int, server_host: str) -
     own = next((installation for installation in matching if installation.scope == "personal"), None)
     if own is not None:
         return own
-    return next((installation for installation in matching if installation.scope == "shared"), None)
+    eligible_sharer_ids = _eligible_sharers(matching, team_id)
+    return next(
+        (
+            installation
+            for installation in matching
+            if installation.scope == "shared" and installation.user_id in eligible_sharer_ids
+        ),
+        None,
+    )
 
 
 def _connector_tool(tool: MCPServerInstallationTool) -> ConnectorTool:
@@ -1109,9 +1182,22 @@ def call_member_server_tool(
 
 def member_server_hosts(team_id: int, user_id: int) -> list[str]:
     """Hosts of every enabled server the member can call: their own connections and the team's shared ones."""
-    urls = (
+    installations = list(
         MCPServerInstallation.objects.filter(team_id=team_id, is_enabled=True)
         .filter(Q(user_id=user_id, scope="personal") | Q(scope="shared"))
-        .values_list("url", flat=True)
+        .only("url", "scope", "user_id")
     )
-    return sorted({host for url in urls if (host := _installation_host(url))})
+    eligible_sharer_ids = _eligible_sharers(installations, team_id)
+    return sorted(
+        {
+            host
+            for installation in installations
+            if (installation.scope != "shared" or installation.user_id in eligible_sharer_ids)
+            and (host := _installation_host(installation.url))
+        }
+    )
+
+
+def list_member_offboarding_resources(organization_id: str, user_id: int) -> list[OffboardingResource]:
+    """The member's MCP connections that teammates or agents lose when the member is removed."""
+    return member_mcp_offboarding_resources(organization_id, user_id)

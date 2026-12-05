@@ -23,6 +23,10 @@ export interface HttpRequest {
     form?: Record<string, string>
     token?: string
     timeoutMs?: number
+    // The request goes to the PostHog API, so its answer can carry notices (see `Notices.watch`).
+    posthog?: boolean
+    // `manual` returns a 3xx to the caller instead of sending the request again to its target.
+    redirect?: RequestRedirect
 }
 
 export interface HttpResponse {
@@ -55,13 +59,17 @@ export async function sendRequest(fetchFn: RuntimeFetch, url: URL, request: Http
                   ? undefined
                   : JSON.stringify(request.body),
             timeoutMs: request.timeoutMs ?? REQUEST_TIMEOUT_MS,
+            posthogApi: request.posthog === true,
+            redirect: request.redirect,
         })
         text = await response.text()
     } catch (error) {
-        throw new HogError(
-            'network_error',
-            `hog couldn't reach ${url.origin}${transportReason(error)}.`,
-            'Check the host and your network connection.'
+        const reason = transportReason(error)
+        throw new NetworkError(
+            `hog couldn't reach ${url.origin}${reason === undefined ? '' : ` (${reason})`}.`,
+            'Check the host and your network connection.',
+            reason,
+            proxyRefusal(error)
         )
     }
     // Callers check `json` against a schema of their own. A body that isn't JSON leaves it undefined.
@@ -69,15 +77,43 @@ export async function sendRequest(fetchFn: RuntimeFetch, url: URL, request: Http
     return { status: response.status, ok: response.ok, json, text, headers: response.headers }
 }
 
+const TIMED_OUT = 'timed out'
+
 // Bun's fetch message can hold a request header value, such as the whole Authorization header when
 // the token has a character a header can't carry. So the reason comes only from the error's name or
 // its code, like ENOTFOUND or CERT_HAS_EXPIRED, never from its message.
-function transportReason(error: unknown): string {
+function transportReason(error: unknown): string | undefined {
     if (error instanceof Error && error.name === 'TimeoutError') {
-        return ' (timed out)'
+        return TIMED_OUT
     }
     const code = error instanceof Error ? (error as Error & { code?: unknown }).code : undefined
-    return typeof code === 'string' && /^[A-Z][A-Za-z0-9_]*$/.test(code) ? ` (${code})` : ''
+    return typeof code === 'string' && /^[A-Z][A-Za-z0-9_]*$/.test(code) ? code : undefined
+}
+
+// Bun 1.4.3 and later reject a refused CONNECT with ERR_PROXY_TUNNEL and the proxy's status, where
+// earlier versions return the proxy's answer as the response.
+function proxyRefusal(error: unknown): number | undefined {
+    const { code, status } = error instanceof Error ? (error as Error & { code?: unknown; status?: unknown }) : {}
+    return code === 'ERR_PROXY_TUNNEL' && typeof status === 'number' ? status : undefined
+}
+
+export class NetworkError extends HogError {
+    constructor(
+        message: string,
+        hint: string | undefined,
+        readonly reason: string | undefined,
+        readonly proxyStatus?: number
+    ) {
+        super('network_error', message, hint)
+    }
+
+    get timedOut(): boolean {
+        return this.reason === TIMED_OUT
+    }
+
+    protected override copy(patch: ErrorPatch): NetworkError {
+        return new NetworkError(patch.message ?? this.message, patch.hint ?? this.hint, this.reason, this.proxyStatus)
+    }
 }
 
 export interface ApiErrorOptions {
@@ -198,7 +234,7 @@ export class PostHogApi {
         const url = this.url(path)
         const send = (): Promise<HttpResponse> =>
             this.session.send(
-                (token) => sendRequest(this.fetchFn, url, { method, body, token, timeoutMs }),
+                (token) => sendRequest(this.fetchFn, url, { method, body, token, timeoutMs, posthog: true }),
                 (answer) => answer.status === 401
             )
         let response = await send()

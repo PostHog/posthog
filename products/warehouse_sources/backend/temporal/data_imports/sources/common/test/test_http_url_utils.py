@@ -16,26 +16,26 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.htt
         # Single redact-listed param
         (
             "https://api.example.com/v1/users?api_key=secret",
-            "https://api.example.com/v1/users?api_key=REDACTED",
+            "https://api.example.com/v1/users?api_key=[REDACTED]",
         ),
         # Mixed params: only the secret is redacted
         (
             "https://api.example.com/v1/users?api_key=secret&page=2",
-            "https://api.example.com/v1/users?api_key=REDACTED&page=2",
+            "https://api.example.com/v1/users?api_key=[REDACTED]&page=2",
         ),
         # Case-insensitive matching of param name
         (
             "https://api.example.com/?API_KEY=secret",
-            "https://api.example.com/?API_KEY=REDACTED",
+            "https://api.example.com/?API_KEY=[REDACTED]",
         ),
         # All known auth-bearing names
         (
             "https://x.test/?apikey=a&access_token=b&auth=c&auth_token=d&client_secret=e",
-            "https://x.test/?apikey=REDACTED&access_token=REDACTED&auth=REDACTED&auth_token=REDACTED&client_secret=REDACTED",
+            "https://x.test/?apikey=[REDACTED]&access_token=[REDACTED]&auth=[REDACTED]&auth_token=[REDACTED]&client_secret=[REDACTED]",
         ),
         (
             "https://x.test/?key=a&password=b&secret=c&sig=d&signature=e&token=f",
-            "https://x.test/?key=REDACTED&password=REDACTED&secret=REDACTED&sig=REDACTED&signature=REDACTED&token=REDACTED",
+            "https://x.test/?key=[REDACTED]&password=[REDACTED]&secret=[REDACTED]&sig=[REDACTED]&signature=[REDACTED]&token=[REDACTED]",
         ),
         # Unrelated params are preserved verbatim
         (
@@ -45,7 +45,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.htt
         # Fragment + path are preserved
         (
             "https://api.example.com/v1/users?token=abc#frag",
-            "https://api.example.com/v1/users?token=REDACTED#frag",
+            "https://api.example.com/v1/users?token=[REDACTED]#frag",
         ),
     ],
 )
@@ -64,7 +64,7 @@ def test_scrub_url_preserves_param_order():
 def test_scrub_url_handles_repeated_keys():
     """When a key appears twice, both values are redacted."""
     out = scrub_url("https://x.test/?token=a&token=b")
-    assert out == "https://x.test/?token=REDACTED&token=REDACTED"
+    assert out == "https://x.test/?token=[REDACTED]&token=[REDACTED]"
 
 
 def test_scrub_url_returns_input_on_garbage():
@@ -91,7 +91,7 @@ def test_scrub_url_returns_input_on_garbage():
         # Query scrubbing still applies alongside a masked path.
         (
             "https://x.test/customers/jo%40example.com?api_key=secret&page=2",
-            "https://x.test/customers/{email}?api_key=REDACTED&page=2",
+            "https://x.test/customers/{email}?api_key=[REDACTED]&page=2",
         ),
         # An `@` without a dot-suffixed domain is not an address — keep it readable.
         ("https://x.test/images/base@sha256:abc", "https://x.test/images/base@sha256:abc"),
@@ -141,6 +141,9 @@ def test_url_template_replaces_id_segments(url: str, expected: str) -> None:
         ("https://api.example.com/v1/users", "api.example.com"),
         ("http://localhost:8000/path", "localhost:8000"),
         ("https://api.example.com:443/", "api.example.com:443"),
+        ("https://user:pass@analytics.example.com:8443/api", "analytics.example.com:8443"),
+        ("https://user:pass@analytics.example.com/api", "analytics.example.com"),
+        ("http://[2001:db8::1]:8080/path", "[2001:db8::1]:8080"),
         ("not-a-url", "unknown"),
         ("", "unknown"),
     ],
@@ -157,22 +160,22 @@ def test_host_of(url: str, expected: str) -> None:
         (
             "https://x.test/?subscription-key=sk_live_abcdef123456",
             ["sk_live_abcdef123456"],
-            "https://x.test/?subscription-key=REDACTED",
+            "https://x.test/?subscription-key=[REDACTED]",
         ),
         # Percent-encoded form is matched too (query values are URL-encoded).
         (
             "https://x.test/?k=a%20b%2Bc",
             ["a b+c"],
-            "https://x.test/?k=REDACTED",
+            "https://x.test/?k=[REDACTED]",
         ),
         # Value in a header-style string / sample payload.
         (
             '{"headers": {"Subscription-Key": "sk_live_abcdef123456"}}',
             ["sk_live_abcdef123456"],
-            '{"headers": {"Subscription-Key": "REDACTED"}}',
+            '{"headers": {"Subscription-Key": "[REDACTED]"}}',
         ),
         # Multiple secrets.
-        ("a=tok_one b=tok_two", ["tok_one", "tok_two"], "a=REDACTED b=REDACTED"),
+        ("a=tok_one b=tok_two", ["tok_one", "tok_two"], "a=[REDACTED] b=[REDACTED]"),
         # Empty / too-short values are skipped so unrelated text isn't mangled.
         ("page=2&id=ab", ["", "ab"], "page=2&id=ab"),
         # No secrets supplied — text is returned untouched.

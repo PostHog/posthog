@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { parseServerRunPolicy, runPolicyFromOrigin } from "./run-policy";
+import {
+  assertRuntimeEnforcesRunPolicy,
+  parseServerRunPolicy,
+  RESTRICTIVE_RUN_POLICY,
+} from "./run-policy";
 import policyCases from "./run-policy-cases.json";
 
 const RUN_ID = "run-1";
@@ -10,18 +14,23 @@ const SERVER_POLICY = {
 
 describe("run policy", () => {
   it.each(policyCases.policy_from_origin)(
-    "resolves $name from its origin as the server does",
-    ({ origin_product, end_run_when_done, caller_ends_run, expected }) => {
-      const policy = runPolicyFromOrigin({
-        originProduct: origin_product,
-        endRunWhenDone: end_run_when_done,
-        callerEndsRun: caller_ends_run,
-      });
-
-      expect(policy).toEqual(
-        parseServerRunPolicy(JSON.stringify({ ...expected, run_id: RUN_ID }))
-          ?.policy,
+    "reads the policy the server resolves for $name",
+    ({ expected }) => {
+      const parsed = parseServerRunPolicy(
+        JSON.stringify({ ...expected, run_id: RUN_ID }),
       );
+
+      expect(parsed?.policy).toEqual({
+        finishTool: expected.finish_tool,
+        finishReportRequired: expected.finish_report_required,
+        reportActivityTool: expected.report_activity_tool,
+        expectsSystemPrompt: expected.expects_system_prompt,
+        threadLink: expected.thread_link,
+        defaultClientProvenance:
+          expected.default_client_provenance ?? undefined,
+        billingProduct: undefined,
+        toolOnly: expected.tool_only,
+      });
     },
   );
 
@@ -31,6 +40,38 @@ describe("run policy", () => {
     );
 
     expect([parsed?.runId, parsed?.policy.threadLink]).toEqual([RUN_ID, true]);
+  });
+
+  it.each<[string, unknown, boolean]>([
+    ["a tool-only run", true, true],
+    ["a server too old to send the key", undefined, false],
+  ])("reads tool-only from %s", (_, tool_only, expected) => {
+    const parsed = parseServerRunPolicy(
+      JSON.stringify({ ...SERVER_POLICY, tool_only }),
+    );
+
+    expect(parsed?.policy.toolOnly).toBe(expected);
+  });
+
+  it.each(["claude", "pi"])(
+    "refuses to launch a tool-only run on the %s runtime",
+    (runtime) => {
+      expect(() =>
+        assertRuntimeEnforcesRunPolicy(
+          { ...RESTRICTIVE_RUN_POLICY, toolOnly: true },
+          runtime,
+        ),
+      ).toThrow(runtime);
+    },
+  );
+
+  it("launches a tool-only run on the codex runtime", () => {
+    expect(() =>
+      assertRuntimeEnforcesRunPolicy(
+        { ...RESTRICTIVE_RUN_POLICY, toolOnly: true },
+        "codex",
+      ),
+    ).not.toThrow();
   });
 
   it.each<[string, unknown, string | undefined]>([

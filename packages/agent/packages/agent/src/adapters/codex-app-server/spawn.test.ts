@@ -175,17 +175,54 @@ describe("buildAppServerArgs", () => {
     expect(args).toContain('mcp_oauth_credentials_store="file"');
   });
 
-  it("renders configOverrides bare for numbers and quoted for strings", () => {
+  it("renders configOverrides bare for numbers and booleans and quoted for strings", () => {
     const args = buildAppServerArgs({
       binaryPath: "/bundle/codex",
       configOverrides: {
         auto_compact_token_limit: 16000,
+        "features.apps": false,
         model_verbosity: "low",
       },
     });
 
     expect(args).toContain("auto_compact_token_limit=16000");
+    expect(args).toContain("features.apps=false");
     expect(args).toContain('model_verbosity="low"');
+  });
+
+  it("turns off commands, patches and file-writing tools for a tool-only run", () => {
+    const args = buildAppServerArgs({
+      binaryPath: BINARY_PATH,
+      configOverrides: { sandbox_mode: "danger-full-access" },
+      toolOnly: true,
+    });
+
+    expect(args.slice(-12)).toEqual([
+      "-c",
+      "features.shell_tool=false",
+      "-c",
+      'sandbox_mode="read-only"',
+      "-c",
+      'approval_policy="never"',
+      "-c",
+      "features.image_generation=false",
+      "-c",
+      "features.memories=false",
+      "-c",
+      'web_search="disabled"',
+    ]);
+  });
+
+  it("keeps the codex tools when the run is not tool-only", () => {
+    const args = buildAppServerArgs({ binaryPath: BINARY_PATH });
+
+    expect(
+      args.filter((arg) =>
+        /^(features\.shell_tool|approval_policy|web_search|features\.image_generation|features\.memories)=/.test(
+          arg,
+        ),
+      ),
+    ).toEqual([]);
   });
 
   it("shortens the gateway stream idle timeout only in cloud sandboxes", () => {

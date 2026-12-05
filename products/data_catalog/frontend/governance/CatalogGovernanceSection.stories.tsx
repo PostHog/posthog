@@ -35,11 +35,7 @@ const meta: Meta<typeof DataCatalogScene> = {
     parameters: {
         pageUrl: urls.dataCatalog('governance'),
         mockDate: '2026-10-30',
-        featureFlags: [
-            FEATURE_FLAGS.TODAY_RAIL_NAV,
-            FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE,
-            FEATURE_FLAGS.DATA_CATALOG_USAGE,
-        ],
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.DATA_CATALOG_USAGE],
         msw: { mocks: governanceMocks(USAGE_SNAPSHOT) },
         testOptions: { snapshotBrowsers: [] },
     },
@@ -74,3 +70,6 @@ export const WithScan: Story = {
 export const Narrow: Story = { decorators: [inMainContent('w-128')] }
 export const NoScanYet: Story = { parameters: { msw: { mocks: governanceMocks(null) } } }
 export const PartlyFailed: Story = { parameters: { msw: { mocks: governanceMocks(PARTLY_FAILED_USAGE_SNAPSHOT) } } }
+export const SomeTopicsHidden: Story = {
+    parameters: { msw: { mocks: governanceMocks({ ...USAGE_SNAPSHOT, hidden_topics: 2 }) } },
+}
