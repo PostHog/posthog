@@ -50,6 +50,7 @@ const guidanceRuleBase = z.object({
     /** The notice is shown once the session's matching-call count reaches this. */
     threshold: z.number().int().min(1),
     maxPerSession: z.number().int().min(1),
+    oncePerUserDays: z.number().int().min(1).optional(),
     /** Once the session has called any of these (same `*` prefix syntax), the rule stays silent. */
     suppressIfCalled: z.array(z.string().min(1)),
     /** Every tool the notice names, so it never points at one the caller's roster lacks. */

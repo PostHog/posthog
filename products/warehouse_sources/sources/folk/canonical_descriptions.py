@@ -158,4 +158,23 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "object_type": "The name of the object type, such as Deals.",
         },
     },
+    "interactions": {
+        "description": "Past and upcoming interactions of each person and company: imported emails, calendar events, WhatsApp messages, and calls, plus manually logged interactions.",
+        "docs_url": "https://developer.folk.app/api-reference/interactions/list-interactions",
+        "columns": {
+            "id": "Unique identifier for the interaction.",
+            "interaction_type": "The kind of interaction: email, calendar, whatsapp, call, or logged.",
+            "entity": "The person or company the interaction is linked to.",
+            "date_time": "The date and time of the interaction, in ISO format.",
+            "from": "The sender or organizer of the interaction.",
+            "to": "The recipients or attendees of the interaction.",
+            "title": "The title of a logged interaction.",
+            "content": "The content of the interaction: text for a logged interaction, or an object (such as subject and snippet, or call status) for an imported one. Privacy rules can omit parts of it.",
+            "privacy_level": "The privacy level that controls how much of the interaction is shared with the workspace.",
+            "activity_type": "The activity type of a logged interaction: a predefined activity, a messaging app, or an emoji.",
+            "url": "A link to open the interaction in its original source, when available.",
+            "entity_id": "The person or company the interactions were listed for.",
+            "timeframe": "Whether the interaction was listed as past or upcoming at sync time.",
+        },
+    },
 }

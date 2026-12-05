@@ -1,6 +1,6 @@
 import { type AiHandoffsFilters, handoffListParams } from './aiHandoffsSceneLogic'
 
-const NO_FILTERS: AiHandoffsFilters = { reason: 'all', assignee: 'all', channel: 'all', priority: [], search: '' }
+const NO_FILTERS: AiHandoffsFilters = { reason: 'all', assignee: [], channel: 'all', priority: [], search: '' }
 const ALWAYS_SENT = { order_by: 'updated_at', limit: 20 }
 
 describe('aiHandoffsSceneLogic', () => {
@@ -21,7 +21,7 @@ describe('aiHandoffsSceneLogic', () => {
             'every filter set, on page 3',
             {
                 reason: 'reply_ready' as const,
-                assignee: 'me' as const,
+                assignee: ['me' as const, { type: 'user' as const, id: 7 }],
                 channel: 'email' as const,
                 priority: ['high' as const, 'critical' as const],
                 search: 'refund',
@@ -30,7 +30,7 @@ describe('aiHandoffsSceneLogic', () => {
             {
                 ...ALWAYS_SENT,
                 ai_handoff: 'reply_ready',
-                assignee: 'me',
+                assignee: 'me,user:7',
                 channel_source: 'email',
                 priority: 'high,critical',
                 search: 'refund',
