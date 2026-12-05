@@ -5,23 +5,35 @@ from typing import Any, Optional
 
 from requests import Request, Response
 
+from posthog.dataclasses import frozen
+
+from products.warehouse_sources.backend.temporal.data_imports.naming_convention import NamingConvention
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source import (
     RESTAPIConfig,
     rest_api_resource,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source.paginators import BasePaginator
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source.resource import Resource
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source.typing import EndpointResource
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.resumable import ResumableSourceManager
 from products.warehouse_sources.backend.temporal.data_imports.sources.salesforce.auth import SalesforceAuth
+from products.warehouse_sources.backend.temporal.data_imports.sources.salesforce.metadata import (
+    OBJECT_NAME,
+    UNSUPPORTED_OBJECT,
+    UPDATE_FIELDS,
+    SalesforceMetadata,
+    UnsupportedSalesforceObject,
+)
+from products.warehouse_sources.backend.temporal.data_imports.sources.salesforce.settings import ENDPOINTS
 
 
-@dataclasses.dataclass
+@frozen
 class SalesforceResumeConfig:
     model_name: str
     last_record_id: str
-    # Preserved from the initial SOQL query so the resumed run re-applies the same
-    # `SystemModstamp >= ...` predicate; None for non-incremental (full-refresh) runs.
+    # A resume must keep the original timestamp bound even after the pipeline advances its watermark.
     date_filter: Optional[str] = None
+    incremental_field: str | None = None
 
 
 # Note: When pulling all fields, salesforce requires a 200 limit. We circumvent the pagination by using Id ordering.
@@ -414,23 +426,75 @@ def get_resource(name: str, should_use_incremental_field: bool, api_version: str
     return resources[name]
 
 
-_DATE_FILTER_RE = re.compile(r"SystemModstamp >= (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}.+?)\s")
+_DATE_FILTER_RE = re.compile(r"\b([A-Za-z]+) >= (\S+) ORDER BY Id ASC LIMIT 200$")
+_SOQL_DATETIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})", re.ASCII)
+_RECORD_ID = re.compile(r"[A-Za-z0-9]+")
 
 
-def _build_next_query(model_name: str, last_record_id: str, date_filter: Optional[str]) -> str:
-    if date_filter is not None:
-        return (
-            f"SELECT FIELDS(ALL) FROM {model_name} "
-            f"WHERE Id > '{last_record_id}' AND SystemModstamp >= {date_filter} "
-            f"ORDER BY Id ASC LIMIT 200"
+def _build_query(
+    object_name: str,
+    *,
+    last_record_id: str | None = None,
+    incremental_field: str | None = None,
+    date_filter: str | None = None,
+) -> str:
+    if not OBJECT_NAME.fullmatch(object_name):
+        raise ValueError("Invalid Salesforce object name")
+    filters: list[str] = []
+    if last_record_id is not None:
+        if not _RECORD_ID.fullmatch(last_record_id):
+            raise ValueError("Invalid Salesforce record ID")
+        filters.append(f"Id > '{last_record_id}'")
+    if incremental_field is not None:
+        if incremental_field not in UPDATE_FIELDS or date_filter is None or not _SOQL_DATETIME.fullmatch(date_filter):
+            raise ValueError("Invalid Salesforce incremental filter")
+        filters.append(f"{incremental_field} >= {date_filter}")
+    where = f" WHERE {' AND '.join(filters)}" if filters else ""
+    return f"SELECT FIELDS(ALL) FROM {object_name}{where} ORDER BY Id ASC LIMIT 200"
+
+
+def _discovered_resource(name: str, incremental_field: str | None, api_version: str) -> EndpointResource:
+    def incremental_query(value: str | datetime) -> str:
+        return _build_query(
+            name,
+            incremental_field=incremental_field,
+            date_filter=value.isoformat() if isinstance(value, datetime) else value,
         )
-    return f"SELECT FIELDS(ALL) FROM {model_name} WHERE Id > '{last_record_id}' ORDER BY Id ASC LIMIT 200"
+
+    return {
+        "name": name,
+        "table_name": NamingConvention.normalize_identifier(name),
+        "write_disposition": {"disposition": "merge", "strategy": "upsert"} if incremental_field else "replace",
+        "endpoint": {
+            "data_selector": "records",
+            "path": f"/services/data/{api_version}/query",
+            "params": {
+                "q": {
+                    "type": "incremental",
+                    "cursor_path": incremental_field,
+                    "initial_value": "2000-01-01T00:00:00.000+0000",
+                    "convert": incremental_query,
+                }
+                if incremental_field
+                else _build_query(name),
+            },
+        },
+        "table_format": "delta",
+    }
 
 
 class SalesforceEndpointPaginator(BasePaginator):
-    def __init__(self, should_use_incremental_field: bool):
+    def __init__(
+        self,
+        should_use_incremental_field: bool,
+        *,
+        object_name: str | None = None,
+        incremental_field: str = "SystemModstamp",
+    ) -> None:
         super().__init__()
         self.should_use_incremental_field = should_use_incremental_field
+        self.object_name = object_name
+        self.incremental_field = incremental_field
         self._model_name: Optional[str] = None
         self._last_record_id: Optional[str] = None
         self._date_filter: Optional[str] = None
@@ -456,7 +520,7 @@ class SalesforceEndpointPaginator(BasePaginator):
             return
 
         last_record = res["records"][-1]
-        model_name = res["records"][0]["attributes"]["type"]
+        model_name = self.object_name or res["records"][0]["attributes"]["type"]
 
         self._has_next_page = True
         self._last_record_id = last_record["Id"]
@@ -473,12 +537,12 @@ class SalesforceEndpointPaginator(BasePaginator):
                 query = (request.params or {}).get("q", "")
                 date_match = _DATE_FILTER_RE.search(query)
 
-                if not date_match:
+                if not date_match or date_match.group(1) != self.incremental_field:
                     raise ValueError(
                         "No date filter found in initial query. Incremental loading requires a date filter."
                     )
 
-                self._date_filter = date_match.group(1)
+                self._date_filter = date_match.group(2)
 
         self._advance_query(request)
 
@@ -493,10 +557,14 @@ class SalesforceEndpointPaginator(BasePaginator):
             # without it we would silently drop the SystemModstamp predicate and
             # over-fetch records.
             raise ValueError("Cannot advance paginator: date_filter is required for incremental mode")
-        date_filter = self._date_filter if self.should_use_incremental_field else None
         if request.params is None:
             request.params = {}
-        request.params["q"] = _build_next_query(self._model_name, self._last_record_id, date_filter)
+        request.params["q"] = _build_query(
+            self._model_name,
+            last_record_id=self._last_record_id,
+            incremental_field=self.incremental_field if self.should_use_incremental_field else None,
+            date_filter=self._date_filter,
+        )
 
     def get_resume_state(self) -> Optional[dict[str, Any]]:
         if not (self._has_next_page and self._model_name and self._last_record_id):
@@ -509,6 +577,8 @@ class SalesforceEndpointPaginator(BasePaginator):
         }
         if self._date_filter is not None:
             state["date_filter"] = self._date_filter
+            if self.incremental_field != "SystemModstamp":
+                state["incremental_field"] = self.incremental_field
         return state
 
     def set_resume_state(self, state: dict[str, Any]) -> None:
@@ -516,15 +586,23 @@ class SalesforceEndpointPaginator(BasePaginator):
         last_record_id = state.get("last_record_id")
         if not model_name or not last_record_id:
             return
+        date_filter = state.get("date_filter")
+        if self.object_name and model_name != self.object_name:
+            raise ValueError("Salesforce checkpoint belongs to a different object")
+        if date_filter and (
+            not self.should_use_incremental_field
+            or (state.get("incremental_field") or "SystemModstamp") != self.incremental_field
+        ):
+            raise ValueError("Salesforce checkpoint does not match the current sync settings")
         self._model_name = model_name
         self._last_record_id = last_record_id
-        self._date_filter = state.get("date_filter")
+        self._date_filter = date_filter
         self._has_next_page = True
 
 
 def salesforce_source(
     instance_url: str,
-    access_token: str,
+    access_token: str | None,
     refresh_token: str,
     endpoint: str,
     team_id: int,
@@ -533,15 +611,31 @@ def salesforce_source(
     resumable_source_manager: ResumableSourceManager[SalesforceResumeConfig],
     api_version: str,
     should_use_incremental_field: bool = False,
-):
+    incremental_field: str | None = None,
+) -> Resource:
+    auth = SalesforceAuth(refresh_token, access_token, instance_url)
+    if endpoint in ENDPOINTS:
+        cursor_field: str | None = "SystemModstamp"
+        resource = get_resource(endpoint, should_use_incremental_field, api_version)
+    else:
+        obj = SalesforceMetadata(auth, api_version).describe_object(endpoint)
+        cursor_field = incremental_field if should_use_incremental_field else None
+        if should_use_incremental_field and cursor_field not in obj.incremental_fields:
+            raise UnsupportedSalesforceObject(UNSUPPORTED_OBJECT)
+        resource = _discovered_resource(obj.name, cursor_field, api_version)
+
     config: RESTAPIConfig = {
         "client": {
             "base_url": instance_url,
-            "auth": SalesforceAuth(refresh_token, access_token, instance_url),
-            "paginator": SalesforceEndpointPaginator(should_use_incremental_field=should_use_incremental_field),
+            "auth": auth,
+            "paginator": SalesforceEndpointPaginator(
+                should_use_incremental_field=should_use_incremental_field,
+                object_name=endpoint,
+                incremental_field=cursor_field or "SystemModstamp",
+            ),
         },
         "resource_defaults": {},
-        "resources": [get_resource(endpoint, should_use_incremental_field, api_version)],
+        "resources": [resource],
     }
 
     initial_paginator_state: Optional[dict[str, Any]] = None
@@ -549,6 +643,8 @@ def salesforce_source(
         resume_config = resumable_source_manager.load_state()
         if resume_config is not None:
             initial_paginator_state = dataclasses.asdict(resume_config)
+            if resume_config.incremental_field is None:
+                initial_paginator_state.pop("incremental_field")
 
     def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
         if state and state.get("model_name") and state.get("last_record_id"):

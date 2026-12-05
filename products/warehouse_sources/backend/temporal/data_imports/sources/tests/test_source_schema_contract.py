@@ -193,7 +193,7 @@ UNKNOWN_SCHEMA_MESSAGE_WITHOUT_NAME = {
 
 
 # Sources that treat `names=[]` like `names=None` and return every schema. Each entry is a defect to fix.
-EMPTY_NAMES_RETURNS_ALL_SCHEMAS = {"Fillout", "LlamaCloud", "RedditAds", "Salesforce", "Sentry", "Typeform"}
+EMPTY_NAMES_RETURNS_ALL_SCHEMAS = {"Fillout", "LlamaCloud", "RedditAds", "Sentry", "Typeform"}
 
 
 @frozen
@@ -211,7 +211,13 @@ def _list_schemas(source: _BaseSource[Any]) -> SchemaListing:
     # is the one that exercises the filter on all of them.
     best: SchemaListing | None = None
     reasons: set[str] = set()
-    for config in placeholder_configs(source._config_class):
+    # Connected Salesforce catalogs require credentials. The connector tests cover that path.
+    configs = (
+        iter((source._placeholder_config(),))
+        if str(source.source_type) == "Salesforce"
+        else placeholder_configs(source._config_class)
+    )
+    for config in configs:
         names: tuple[str, ...] = ()
         with scripted_network([]) as network:
             try:
