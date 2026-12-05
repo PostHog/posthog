@@ -144,11 +144,9 @@ def _watch_connections(adapter: HTTPAdapter) -> None:
     adapter.poolmanager.pool_classes_by_scheme = _DEADLINE_POOL_CLASSES
     proxy_manager_for = adapter.proxy_manager_for
 
-    def watched_proxy_manager_for(proxy: str, **proxy_kwargs: Any) -> urllib3.PoolManager:
+    def watched_proxy_manager_for(proxy: str, **proxy_kwargs: Any) -> urllib3.ProxyManager:
         manager = proxy_manager_for(proxy, **proxy_kwargs)
-        # A SOCKS manager has connection classes of its own, so it keeps only the per-read timeout.
-        if isinstance(manager, urllib3.ProxyManager):
-            manager.pool_classes_by_scheme = _DEADLINE_POOL_CLASSES
+        manager.pool_classes_by_scheme = _DEADLINE_POOL_CLASSES
         return manager
 
     adapter.proxy_manager_for = watched_proxy_manager_for  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
