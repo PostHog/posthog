@@ -5,7 +5,7 @@ import { combineUrl, router } from 'kea-router'
 import posthog from 'posthog-js'
 
 import type { ProductSetupProbe } from 'lib/components/ProductEmptyState/setupProbes'
-import { FEATURE_FLAGS, INSIGHT_VISUAL_ORDER } from 'lib/constants'
+import { AI_VISIBILITY_STAGE, FEATURE_FLAGS, INSIGHT_VISUAL_ORDER } from 'lib/constants'
 import { toParams } from 'lib/utils/url'
 import type { Params } from 'scenes/sceneTypes'
 import type { SurveysTabs } from 'scenes/surveys/surveysLogic'
@@ -37,7 +37,6 @@ import {
 import { ExperimentsTabs } from '~/types'
 
 import { AlertType } from 'products/alerts/frontend/types'
-import { AI_VISIBILITY_STAGE } from 'products/web_analytics/frontend/contentAutopilot/aiVisibilityStage'
 
 import { AI_OBSERVABILITY_CLUSTER_URL_PATTERN } from '../../products/ai_observability/frontend/clusters/constants'
 import { scorerFiltersFromSearchParams } from '../../products/ai_observability/frontend/scoreDefinitions/scoreDefinitionNavigation'
