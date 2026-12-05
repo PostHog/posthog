@@ -1769,6 +1769,30 @@ class TestUnfinishedEarlierBatchesSync:
         assert unfinished.count == expected_count
 
     @pytest.mark.asyncio
+    async def test_reports_the_continued_jobs_that_queued_a_final_batch(self, conn, _db_url):
+        await _insert_batch(conn, batch_index=0, job_id="job-finished", run_uuid="run-finished-a1")
+        await _insert_batch(conn, batch_index=1, job_id="job-finished", run_uuid="run-finished-a1", is_final_batch=True)
+        await _insert_batch(conn, batch_index=0, job_id="job-stalled", run_uuid="run-stalled-a1")
+        await _insert_batch(
+            conn,
+            batch_index=0,
+            job_id="job-stalled",
+            run_uuid="run-stalled-a2",
+            schema_id="schema-2",
+            is_final_batch=True,
+        )
+
+        finished = BatchQueue.get_jobs_with_final_batch_sync(
+            _db_url,
+            team_id=1,
+            schema_id="schema-1",
+            job_ids=["job-finished", "job-stalled"],
+            connect_timeout_seconds=5,
+        )
+
+        assert finished == {"job-finished"}
+
+    @pytest.mark.asyncio
     async def test_reports_the_aged_out_batch_that_the_claim_skipped(self, conn, _db_url):
         # The run gates do not read an aged-out 'pending' batch, so the claim hands out the final
         # batch of its run. The completion check must still see the aged batch.
