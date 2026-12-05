@@ -507,7 +507,14 @@ def _model_values(write: PlaylistWrite) -> dict[str, Any]:
     return values
 
 
+def _require_filters_object(write: PlaylistWrite) -> None:
+    # The counting job reads saved filters as an object, so any other JSON fails on every run it is picked for.
+    if "filters" in write.fields_set and not isinstance(write.filters, dict):
+        raise PlaylistWriteRejectedError("Filters must be an object.")
+
+
 def create_playlist(*, team: Team, user: User, was_impersonated: bool, write: PlaylistWrite) -> PlaylistWithCounts:
+    _require_filters_object(write)
     playlist_type = write.type if "type" in write.fields_set else None
     if not playlist_type or playlist_type not in ["collection", "filters"]:
         raise PlaylistWriteRejectedError("Must provide a valid playlist type: either filters or collection")
@@ -546,6 +553,7 @@ def update_playlist(
 ) -> PlaylistWithCounts:
     if playlist.is_synthetic:
         raise PlaylistWriteRejectedError("Cannot update synthetic playlists")
+    _require_filters_object(write)
 
     instance = SessionRecordingPlaylist.objects.select_related("created_by", "last_modified_by", "team").get(
         team_id=team.id, id=playlist.id

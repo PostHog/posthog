@@ -33,7 +33,13 @@ from products.access_control.backend.models.access_control import AccessControl
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.session_replay.backend.facade import api as session_replay_api
-from products.session_replay.backend.facade.contracts import PLAYLIST_COUNT_REDIS_PREFIX, PlaylistNotFoundError
+from products.session_replay.backend.facade.contracts import (
+    PLAYLIST_COUNT_REDIS_PREFIX,
+    PlaylistNotFoundError,
+    PlaylistType,
+    PlaylistWrite,
+    PlaylistWriteRejectedError,
+)
 from products.session_replay.backend.facade.testing import produce_replay_summary
 from products.session_replay.backend.logic.playlist_counts import (
     MAX_SAVED_FILTER_SESSION_IDS_PER_PLAYLIST,
@@ -385,6 +391,12 @@ class TestSessionRecordingPlaylist(APIBaseTest, QueryMatchingTest):
         with self.assertRaises(PlaylistNotFoundError):
             access(playlist, other_team, self.user)
         assert not SessionRecordingPlaylistItem.objects.exists()
+
+    def test_facade_writes_reject_filters_that_are_not_an_object(self) -> None:
+        write = PlaylistWrite(fields_set=frozenset({"type", "filters"}), type=PlaylistType.FILTERS, filters=["x"])
+
+        with self.assertRaises(PlaylistWriteRejectedError):
+            session_replay_api.create_playlist(team=self.team, user=self.user, was_impersonated=False, write=write)
 
     def test_can_create_many_playlists_without_n_plus_1(self):
         with self.assertNumQueries(11 * 50 + 1):
