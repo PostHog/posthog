@@ -12,6 +12,7 @@ from posthog.models.scoping import team_scope
 
 from products.alerts_platform.backend.facade.api import record_outcomes, slot_of
 from products.alerts_platform.backend.facade.contracts import (
+    AlertDeliveryRequest,
     AlertEventKind,
     CheckFailure,
     GroupOutcome,
@@ -19,6 +20,7 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceBatchEvaluation,
     SourceKind,
 )
+from products.alerts_platform.backend.facade.enums import PlatformAlertOwner
 from products.alerts_platform.backend.facade.temporal import source_evaluation_timeout
 from products.alerts_platform.backend.facade.testing import (
     configuration,
@@ -64,7 +66,7 @@ class TestPlatformBillingEvaluation(BaseTest):
                 check_interval_minutes=60,
                 cooldown_minutes=0,
                 next_check_at=DUE_AT,
-                **fields,
+                **{"owner": PlatformAlertOwner.PLATFORM, **fields},
             ).id
 
     def _evaluate(self, *responses: dict[str, Any] | Exception) -> tuple[SourceBatchEvaluation, Any]:
@@ -83,7 +85,7 @@ class TestPlatformBillingEvaluation(BaseTest):
     def test_a_platform_row_is_checked_against_its_own_metric_and_threshold(
         self, _name: str, metric: str, response: dict[str, Any], kind: AlertEventKind, value: float
     ) -> None:
-        self._alert(source_config={"metric": metric, "condition": {"threshold_value": "100.50"}})
+        configuration_id = self._alert(source_config={"metric": metric, "condition": {"threshold_value": "100.50"}})
 
         evaluation, fetch = self._evaluate(response)
 
@@ -96,7 +98,19 @@ class TestPlatformBillingEvaluation(BaseTest):
             f"slot:{slot_of(DUE_AT, CUTOFF)}",
         )
         assert fetch.call_args.args == (self.organization,)
-        assert evaluation.deliveries == ()
+        expected = (
+            AlertDeliveryRequest(
+                source=SourceKind.BILLING,
+                team_id=self.team.id,
+                configuration_id=str(configuration_id),
+                evaluation_key=outcome.evaluation_key,
+                destination_alert_id=str(configuration_id),
+                event_ids_by_kind={"firing": "$billing_alert_firing", "resolved": "$billing_alert_resolved"},
+                source_alert_url="http://localhost:8010/organization/billing/alerts",
+                owned_by_platform=True,
+            ),
+        )
+        assert evaluation.deliveries == (expected if kind == AlertEventKind.FIRING else ())
 
     @parameterized.expand(
         [
@@ -168,8 +182,12 @@ class TestPlatformBillingEvaluation(BaseTest):
         configuration_ids = [self._alert(name=f"Bound {n}") for n in range(3)]
 
         # The first outcome alone overruns a 25-byte budget; the two after it fit.
+        outcome_sizes = iter([30, 10, 10])
         with (
-            patch(f"{_MODULE}.payload_bytes", side_effect=[30, 10, 10]),
+            patch(
+                f"{_MODULE}.payload_bytes",
+                side_effect=lambda value: 0 if isinstance(value, AlertDeliveryRequest) else next(outcome_sizes),
+            ),
             patch(f"{_MODULE}.MAX_BATCH_PAYLOAD_BYTES", 25),
         ):
             evaluation, _ = self._evaluate(_billing_response(150))
@@ -177,7 +195,7 @@ class TestPlatformBillingEvaluation(BaseTest):
             record_outcomes(self.team.id, evaluation.outcomes, CUTOFF)
             still_due = count_still_due(configuration_ids, at=CUTOFF)
 
-        assert (len(evaluation.outcomes), evaluation.omitted, still_due) == (2, 1, 1)
+        assert (len(evaluation.outcomes), len(evaluation.deliveries), evaluation.omitted, still_due) == (2, 2, 1, 1)
 
 
 def test_the_binding_holds_the_whole_batch() -> None:

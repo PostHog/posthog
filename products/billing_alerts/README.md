@@ -14,6 +14,8 @@ Destinations are `AlertDestination` rows for Slack, Microsoft Teams and webhooks
 A Slack destination must use a Slack workspace connected to the home project.
 
 `platform_source_cycle.py` evaluates due alerts: one billing call per batch, comparing the current-period or projected total, after discount, with the threshold in USD.
+A firing or a resolve goes to the alert's destinations through the platform's native delivery.
+`platform_wording.py` words the message: the amount and the threshold in USD with cents, and a link to the billing Alerts tab.
 Check-now runs the same comparison without recording or sending anything.
 
 The legacy `BillingAlertConfiguration` stack (its models, Temporal schedule, HogFunction destinations and events) is still in the tree, unused by the API, until it is deleted.

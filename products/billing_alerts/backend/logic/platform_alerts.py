@@ -25,7 +25,6 @@ from posthog.models.team.team import Team
 from products.alerts_platform.backend.facade import api as platform_api
 from products.alerts_platform.backend.facade.contracts import (
     AlertDestinationData,
-    AlertEventKind,
     DestinationType,
     InvalidPlatformAlertEdit,
     NewAlertDestination,
@@ -53,11 +52,9 @@ from products.billing_alerts.backend.facade.contracts import (
 from products.billing_alerts.backend.logic.evaluator import BillingAlertEvaluationError
 from products.billing_alerts.backend.platform_source_config import BillingPlatformAlertConfig
 from products.billing_alerts.backend.platform_source_cycle import check_alert_now
+from products.billing_alerts.backend.platform_wording import DESTINATION_EVENT_KINDS
 
 SOURCE_KIND: Final = SourceKind.BILLING
-# A billing alert announces a firing and its resolve. A failed billing call is transient, so errors
-# have nothing to tell a destination.
-DESTINATION_EVENT_KINDS: Final = (AlertEventKind.FIRING, AlertEventKind.RESOLVED)
 EVENTS_LOOKBACK: Final = timedelta(days=30)
 
 
