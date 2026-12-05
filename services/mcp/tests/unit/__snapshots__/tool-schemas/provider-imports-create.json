@@ -7,8 +7,8 @@
             "type": "string"
         },
         "provider": {
-            "description": "The provider to import from.\n\n* `customerio` - Customer.io\n* `resend` - Resend\n* `postmark` - Postmark\n* `sendgrid` - SendGrid\n* `mailgun` - Mailgun\n* `mailchimp` - Mailchimp",
-            "enum": ["customerio", "resend", "postmark", "sendgrid", "mailgun", "mailchimp"],
+            "description": "The provider to import from.\n\n* `customerio` - Customer.io\n* `resend` - Resend\n* `postmark` - Postmark\n* `sendgrid` - SendGrid\n* `mailgun` - Mailgun\n* `mailchimp` - Mailchimp\n* `brevo` - Brevo",
+            "enum": ["customerio", "resend", "postmark", "sendgrid", "mailgun", "mailchimp", "brevo"],
             "type": "string"
         },
         "settings": {
