@@ -82,6 +82,21 @@ from products.web_analytics.backend.hogql_queries.metrics import (
     WEB_ANALYTICS_QUERY_DURATION,
     WEB_ANALYTICS_QUERY_ERRORS,
 )
+from products.web_analytics.backend.hogql_queries.session_restriction_preflight import (
+    SessionCounts,
+    cached_sessions_per_day,
+    cached_web_sessions_per_day,
+    counts_cache_key,
+    hash_filters,
+    lookup_session_counts,
+    matching_certainly_over_cap,
+    range_teaches_estimates,
+    range_too_small_to_restrict,
+    sessions_per_day_from_counts,
+    store_sessions_per_day,
+    store_web_sessions_per_day,
+    web_sessions_per_day_from_counts,
+)
 from products.web_analytics.backend.hogql_queries.traffic_type import get_traffic_category_expr, get_traffic_type_expr
 from products.web_analytics.backend.hogql_queries.web_lazy_precompute_common import (
     compute_filters_eligibility_hash,
@@ -123,6 +138,10 @@ SESSION_RESTRICTION_FEATURE_FLAG_KEY = "web-analytics-session-restriction"
 SESSION_RESTRICTION_MIN_SESSIONS_IN_RANGE = 2_000_000
 SESSION_RESTRICTION_MAX_MATCHING_SHARE = 0.5
 
+# A cached count can be an hour old, and the matching sessions of a range that includes today grow in that
+# time. A cached count this close to the cap declines, so only a fresh count is held to the exact cap.
+SESSION_RESTRICTION_CACHED_COUNT_CAP_SHARE = 0.8
+
 # Turns on the sessionFilterGlobalJoin modifier for a team. A modifier set on the query itself wins.
 SESSION_FILTER_GLOBAL_JOIN_FEATURE_FLAG_KEY = "web-analytics-session-filter-global-join"
 
@@ -162,12 +181,17 @@ def _expr_reads_session_field(expr: ast.Expr) -> bool:
     return found
 
 
-def session_restriction_pays(matching_sessions: Optional[int], sessions_in_range: Optional[int]) -> bool:
+def session_restriction_pays(
+    matching_sessions: Optional[int], sessions_in_range: Optional[int], *, cached: bool = False
+) -> bool:
     if matching_sessions is None or not sessions_in_range:
         return False
+    max_matching_sessions = SESSION_ID_SET_MAX_MATCHING_SESSIONS * (
+        SESSION_RESTRICTION_CACHED_COUNT_CAP_SHARE if cached else 1
+    )
     return (
         sessions_in_range >= SESSION_RESTRICTION_MIN_SESSIONS_IN_RANGE
-        and matching_sessions <= SESSION_ID_SET_MAX_MATCHING_SESSIONS
+        and matching_sessions <= max_matching_sessions
         and matching_sessions <= SESSION_RESTRICTION_MAX_MATCHING_SHARE * sessions_in_range
     )
 
@@ -192,6 +216,9 @@ class WebAnalyticsQueryRunner(AnalyticsQueryRunner[WAR], ABC):
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        # The legacy web_pre_aggregated_* tables are being dropped, so neither a project's stored modifier nor a
+        # query's own value may route a read to them.
+        self.modifiers.useWebAnalyticsPreAggregatedTables = False
         # Runs again after dashboard filters are applied, which can add or remove a session filter.
         if not hasattr(self, "_session_filter_global_join_requested"):
             self._session_filter_global_join_requested = self.modifiers.sessionFilterGlobalJoin
@@ -534,14 +561,75 @@ WHERE and(
         The pushdown drops person, session, cohort and group filters, so the preflight leaves them out too. The
         events these filters match are a superset of the events the full filters match.
         """
-        filters = [
+        return property_to_expr(self._events_evaluable_property_filters(), team=self.team)
+
+    def _events_evaluable_property_filters(self) -> list[Any]:
+        return [
             p
             for p in [*self.effective_query_properties, *self._test_account_filters]
             if get_property_type(p) == "event"
         ]
-        return property_to_expr(filters, team=self.team)
 
     def _run_session_restriction_preflight(self) -> bool:
+        sessions_table = (
+            "raw_sessions_v3" if self.modifiers.sessionTableVersion == SessionTableVersion.V3 else "raw_sessions"
+        )
+        periods = [self.query_date_range]
+        if self.query_compare_to_date_range is not None:
+            periods.append(self.query_compare_to_date_range)
+        days = (self.query_date_range.date_to().date() - self.query_date_range.date_from().date()).days + 1
+        # A range that ends before it starts has no rows to restrict, and no per-day rate to estimate from.
+        if days < 1:
+            return False
+
+        sessions_per_day = cached_sessions_per_day(self.team.pk, sessions_table)
+        if range_too_small_to_restrict(
+            sessions_per_day, days, len(periods), min_sessions_in_range=SESSION_RESTRICTION_MIN_SESSIONS_IN_RANGE
+        ):
+            tag_queries(web_analytics_session_restriction_preflight_skipped="small_range")
+            return False
+        # A session or person filter does not narrow the count, because the preflight keeps event filters only.
+        event_filters = self._events_evaluable_property_filters()
+        if not event_filters and matching_certainly_over_cap(
+            cached_web_sessions_per_day(self.team.pk),
+            days,
+            len(periods),
+            max_matching_sessions=SESSION_ID_SET_MAX_MATCHING_SESSIONS,
+        ):
+            tag_queries(web_analytics_session_restriction_preflight_skipped="matching_over_cap")
+            return False
+
+        lookup = lookup_session_counts(
+            counts_cache_key(
+                team_id=self.team.pk,
+                sessions_table=sessions_table,
+                periods=[(p.date_from(), p.date_to()) for p in periods],
+                filters_hash=hash_filters(event_filters),
+            ),
+            self._count_restriction_sessions,
+        )
+        if lookup.counts is None:
+            if lookup.count_in_flight:
+                tag_queries(web_analytics_session_restriction_preflight_skipped="count_in_flight")
+            return False
+        if not lookup.cached and range_teaches_estimates(
+            self.query_date_range.date_from(), self.query_date_range.date_to(), self.query_date_range.now_with_timezone
+        ):
+            store_sessions_per_day(
+                self.team.pk, sessions_table, sessions_per_day_from_counts(lookup.counts.in_range, days, len(periods))
+            )
+            if not event_filters:
+                store_web_sessions_per_day(
+                    self.team.pk, web_sessions_per_day_from_counts(lookup.counts.matching, days, len(periods))
+                )
+        tag_queries(
+            web_analytics_session_restriction_matching_sessions=lookup.counts.matching,
+            web_analytics_session_restriction_sessions_in_range=lookup.counts.in_range,
+            web_analytics_session_restriction_preflight_cached=lookup.cached,
+        )
+        return session_restriction_pays(lookup.counts.matching, lookup.counts.in_range, cached=lookup.cached)
+
+    def _count_restriction_sessions(self) -> Optional[SessionCounts]:
         v3 = self.modifiers.sessionTableVersion == SessionTableVersion.V3
         raw_table = "raw_sessions_v3" if v3 else "raw_sessions"
         extractor = SessionMinTimestampWhereClauseExtractorV3 if v3 else SessionMinTimestampWhereClauseExtractorV2
@@ -605,15 +693,13 @@ SELECT
             )
         except Exception as e:
             logger.exception("web_analytics_session_restriction_preflight_failed", error=e)
-            return False
+            return None
         if not response.results:
-            return False
+            return None
         matching, in_range = response.results[0]
-        tag_queries(
-            web_analytics_session_restriction_matching_sessions=matching,
-            web_analytics_session_restriction_sessions_in_range=in_range,
-        )
-        return session_restriction_pays(matching, in_range)
+        if matching is None or in_range is None:
+            return None
+        return SessionCounts(matching=matching, in_range=in_range)
 
     @cached_property
     def filters_eligibility_hash(self) -> Optional[str]:

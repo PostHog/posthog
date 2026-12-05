@@ -128,11 +128,13 @@ describe('todayShellLogic', () => {
         ['/data-management/events', '/data-management'],
         ['/data-management-old', null],
         ['/replay/abc', '/replay/home'],
+        ['/models/abc', '/data-catalog'],
     ])('selects the product for %s', (path, href) => {
         const products = [
             { path: 'Data management', href: '/data-management' },
             { path: 'Destinations', href: '/data-management/destinations?tab=all' },
             { path: 'Session replay', href: '/replay/home' },
+            { path: 'Data catalog', href: '/data-catalog' },
         ]
         expect(navProductHrefForPath(path, products)).toBe(href)
     })
@@ -333,6 +335,20 @@ describe('todayShellLogic', () => {
 
         logic.actions.pickPane(openPane)
         router.actions.push('/project/1/dashboard')
+        expect(logic.values.activePane).toBe(pane)
+    })
+
+    test.each([
+        ['monitor', 'monitor'],
+        ['home', 'analytics'],
+    ] as const)('opening MCP analytics with the %s pane open shows the %s pane', (openPane, pane) => {
+        const flags = { [FEATURE_FLAGS.TODAY_RAIL_NAV]: true, [FEATURE_FLAGS.MONITOR_AREA]: true }
+        featureFlagLogic.actions.setFeatureFlags(Object.keys(flags), flags)
+        const logic = todayShellLogic()
+        logic.mount()
+
+        logic.actions.pickPane(openPane)
+        router.actions.push('/project/1/mcp-analytics/dashboard')
         expect(logic.values.activePane).toBe(pane)
     })
 

@@ -18,8 +18,8 @@ import type { StepDefinition } from '@posthog/shared-onboarding/steps'
 
 import { LemonSelectSection } from 'lib/lemon-ui/LemonSelect/LemonSelect'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
-import { OnboardingDocsContentWrapper } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
-import SetupWizardBanner from 'scenes/onboarding/shared/SetupWizardBanner'
+import SetupWizardBanner from 'lib/onboarding/SetupWizardBanner'
+import { OnboardingDocsContentWrapper } from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { SDKKey } from '~/types'
 

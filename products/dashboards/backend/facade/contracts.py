@@ -15,6 +15,7 @@ from uuid import UUID
 from pydantic import JsonValue
 from pydantic.dataclasses import dataclass
 
+from posthog.constants import UserType
 from posthog.dataclasses import frozen
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
@@ -294,6 +295,7 @@ class DashboardTemplateWriteRejected(ValueError):
 class DashboardTemplateCreator:
     """The user fields a template response shows for its creator."""
 
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: str | None
@@ -652,17 +654,12 @@ class DashboardCustomizationRejected(ValueError):
         self.field = field
 
 
-# A board document is stored as the client sends it. Only its size and schema version are checked, so a malformed
-# tile still saves and the scene shows it as an error tile.
-MAX_BOARD_SPEC_BYTES = 1_000_000
-
-
 class BoardNotFound(Exception):
     """No live board in this team has the uid."""
 
 
-class BoardSpecInvalid(Exception):
-    """The board document is not one this code can read, or is over the size cap. The message says why."""
+class BoardUidTaken(Exception):
+    """A live board already holds the uid of the deleted board being brought back."""
 
 
 class BoardReadOnly(Exception):

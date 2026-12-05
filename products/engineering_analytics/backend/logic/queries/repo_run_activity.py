@@ -1,7 +1,8 @@
 """One point per commit of a branch, collapsed from the latest run of each of the commit's workflows.
 
-A commit fails when any workflow decisively failed, and has no conclusion or duration until every
-workflow settles. A workflow that a re-run turned green counts as green.
+A commit fails when any workflow decisively failed, and has no conclusion or duration while any
+workflow is pending. It has no duration either while a workflow's latest run has no end time. A
+workflow that a re-run turned green counts as green.
 """
 
 from datetime import datetime
@@ -11,7 +12,7 @@ from posthog.hogql import ast
 from products.engineering_analytics.backend.facade.contracts import WorkflowRunActivity, WorkflowRunActivityPoint
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource
 from products.engineering_analytics.backend.logic.queries._workflow_filters import (
-    DECISIVE_FAILURE_CONCLUSIONS_SQL,
+    LATEST_RUN_VERDICT,
     branch_filter_clause,
 )
 
@@ -22,23 +23,23 @@ _SELECT = f"""
     SELECT
         max(w.id) AS run_id,
         multiIf(
-            countIf(w.status = 'completed' AND w.conclusion IN ({DECISIVE_FAILURE_CONCLUSIONS_SQL})) > 0, 'failure',
-            countIf(w.status != 'completed') > 0, '',
-            countIf(w.conclusion = 'success') > 0, 'success',
+            countIf(w.verdict = 'failure') > 0, 'failure',
+            countIf(w.verdict = 'pending') > 0, '',
+            countIf(w.verdict = 'success') > 0, 'success',
             'neutral'
         ) AS conclusion,
         min(w.run_started_at) AS run_started_at,
-        if(countIf(w.status != 'completed') = 0, dateDiff('second', min(w.run_started_at), max(w.updated_at)), NULL)
-            AS duration_seconds,
+        if(countIf(w.verdict = 'pending' OR w.updated_at IS NULL) = 0,
+            dateDiff('second', min(w.run_started_at), max(w.updated_at)), NULL) AS duration_seconds,
         any(w.head_branch) AS head_branch,
         w.head_sha AS head_sha
     FROM (
         SELECT
             argMax(r.id, r.run_started_at) AS id,
-            argMax(r.status, r.run_started_at) AS status,
-            argMax(r.conclusion, r.run_started_at) AS conclusion,
+            {LATEST_RUN_VERDICT} AS verdict,
             max(r.run_started_at) AS run_started_at,
-            argMax(r.updated_at, r.run_started_at) AS updated_at,
+            -- argMax skips a NULL but not a tuple holding one, so the newest run's missing end means no duration.
+            tupleElement(argMax(tuple(r.updated_at), r.run_started_at), 1) AS updated_at,
             any(r.head_branch) AS head_branch,
             r.head_sha AS head_sha
         FROM __RUNS_SOURCE__ AS r

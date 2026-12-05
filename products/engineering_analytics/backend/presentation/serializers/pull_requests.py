@@ -270,11 +270,14 @@ class CIStatusRollupSerializer(DataclassSerializer):
             "runs": {"help_text": "Distinct workflows run on the PR's head SHA."},
             "passing": {"help_text": "Latest runs that completed with conclusion 'success'."},
             "failing": {"help_text": "Latest runs that ended in failure, timeout, startup failure, or staleness."},
-            "pending": {"help_text": "Latest runs not yet completed (queued or in progress)."},
+            "pending": {
+                "help_text": "Latest runs not yet completed (queued or in progress), except runs that stopped reporting."
+            },
             "inconclusive": {
-                "help_text": "Latest runs that completed without a pass-or-fail verdict: cancelled, skipped, "
-                "neutral, or action required. Together with the three counts above this covers every run, so "
-                "a PR whose CI was entirely cancelled is not readable as passing."
+                "help_text": "Latest runs without a pass-or-fail verdict: cancelled, skipped, neutral, action "
+                "required, or stopped reporting. A run stops reporting when it has not completed and has had no "
+                "update for a day. Together with the three counts above this covers every run, so a PR whose CI "
+                "was entirely cancelled is not readable as passing."
             },
             "failing_workflows": {
                 "help_text": "The workflow names behind `failing`, sorted - names what is failing instead of "
@@ -298,7 +301,10 @@ class PushCISampleSerializer(DataclassSerializer):
             "failed": {
                 "help_text": "True when any latest-per-workflow run on this push ended in a decisive failure.",
             },
-            "pending": {"help_text": "True when any latest-per-workflow run on this push hasn't completed yet."},
+            "pending": {
+                "help_text": "True when any latest-per-workflow run on this push hasn't completed yet and hasn't "
+                "stopped reporting. A run stops reporting after a day with no update."
+            },
         }
 
 

@@ -1,10 +1,11 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest'
 
 import { MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_SERVED_SKILLS_LIST_FLAG } from '@/hono/constants'
 import { InstructionsBuilder } from '@/hono/instructions'
 import type { ResolvedState } from '@/hono/request-state-resolver'
 import { ToolCatalog } from '@/hono/tool-catalog'
 import { ToolExecutor } from '@/hono/tool-executor'
+import { getPostHogClient } from '@/lib/posthog'
 import { PRODUCT_SERVED_SKILLS } from '@/skills/served-skills'
 import { makeSkillFile, SkillCatalog } from '@/skills/skill-catalog'
 
@@ -29,11 +30,26 @@ vi.mock('@/generated/served-skills.json', () => ({
 
 describe('ToolExecutor served skills', () => {
     let catalog: ToolCatalog
+    let captureToolCall: MockInstance<ReturnType<typeof getPostHogClient>['captureToolCall']>
 
     beforeAll(async () => {
         catalog = new ToolCatalog()
         await catalog.warmup()
     })
+
+    beforeEach(() => {
+        captureToolCall = vi.spyOn(getPostHogClient(), 'captureToolCall').mockImplementation(() => {})
+    })
+
+    afterEach(() => {
+        captureToolCall.mockRestore()
+    })
+
+    const misses = (): unknown[] =>
+        captureToolCall.mock.calls
+            .map(([call]) => call.properties ?? {})
+            .filter((properties) => properties.$mcp_skill_lookup_miss_kind !== undefined)
+            .map((properties) => [properties.$mcp_skill_lookup_miss_kind, properties.$mcp_skill_name])
 
     const unlistedSkill = 'internal-runbook'
     const skills = new SkillCatalog(
@@ -95,5 +111,17 @@ describe('ToolExecutor served skills', () => {
         expect(read.content[0]!.text.includes(`# ${skill}`)).toBe(served)
         expect(read.content[0]!.text.includes('Unknown skill')).toBe(!served)
         expect(search.content[0]!.text.includes(`posthog:${skill}`)).toBe(served)
+        await vi.waitFor(() => expect(misses()).toEqual(served ? [] : [['not_served', skill]]))
+    })
+
+    it('records a skill that exists in no catalog as unknown, not as hidden', async () => {
+        const state = makeToolExecutorState([], {
+            useSingleExec: true,
+            toolFeatureFlags: { [MCP_EXEC_SKILLS_FEATURE_FLAG]: true, [MCP_SERVED_SKILLS_LIST_FLAG]: true },
+        })
+
+        await learn('learn posthog:no-such-skill', state)
+
+        await vi.waitFor(() => expect(misses()).toEqual([['unknown', 'no-such-skill']]))
     })
 })

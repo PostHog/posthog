@@ -1,5 +1,6 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 
+import { withoutUnusedVariables } from '../filters/variable/variableFilterSpec'
 import { PanelHostContext } from '../panels/core/panelHostContext'
 import { cachedResult, runCachedQuery } from './queryCache'
 import type { DataFrame, QueryRequest, QueryResult, RunQuery } from './queryTypes'
@@ -65,10 +66,19 @@ export function carryOverResults(
     })
 }
 
+function withUsedFilters(request: QueryRequest): QueryRequest {
+    if (!request.filters) {
+        return request
+    }
+    const { query } = request
+    const text = query.language === 'query' ? JSON.stringify(query.query) : query.query
+    return { ...request, filters: withoutUnusedVariables(request.filters, text) }
+}
+
 /** Runs a chart's queries through the host's runner, and again when a query, its time range or the dashboard refresh changes. */
 export function useQueryFrames(requests: QueryRequest[], runQuery: RunQuery): QueryFrames[] {
     // An edit rebuilds the request objects, so the queries run again only when their content changes.
-    const queryKeys = requests.map((request) => JSON.stringify(request))
+    const queryKeys = requests.map((request) => JSON.stringify(withUsedFilters(request)))
     const keysKey = JSON.stringify(queryKeys)
     const { refresh, timing } = useContext(PanelHostContext)
     const [results, setResults] = useState<QueryFrames[]>(() => queryKeys.map((key) => initial(runQuery, key, refresh)))

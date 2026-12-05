@@ -1,0 +1,459 @@
+import {
+    type Dashboard,
+    GRID,
+    type GridTab,
+    type SavedFilter,
+    type Tile,
+} from '../../dashboard/document/dashboardTypes'
+import { timeFilter } from '../../filters/time/timeFilterSpec'
+import type { TimeRange } from '../../filters/time/timeRangeSchema'
+import {
+    VARIABLE_FILTER_TYPE,
+    type VariableFilterConfig,
+    variableNameProblem,
+} from '../../filters/variable/variableFilterSpec'
+import type { ChartConfig } from '../../panels/chart/chartSpec'
+import type { SavedPanel } from '../../panels/core/panelSchema'
+import { MAX_QUERY_TEXT } from '../../query/querySchema'
+import {
+    type ImportResult,
+    type ImportedVariable,
+    type Json,
+    type TileStatus,
+    chartPanel,
+    idMaker,
+    importedTile,
+    inline,
+    notePanel,
+    own,
+    reportBuilder,
+    isBoardTime,
+    shownAs,
+} from '../core/importReport'
+
+// v1 lays tiles on 12 columns of 80px rows with 16px margins. Boards use `GRID.columns` columns of 22px steps.
+const COLUMN_SCALE = GRID.columns / 12
+const V1_ROW_PX = 80 + 16
+const V2_ROW_PX = GRID.rowPx + GRID.gapPx
+const DEFAULT_SIZE = { w: 6, h: 5 }
+
+type V1Place = { x: number; y: number; w: number; h: number }
+
+const VIZ_BY_KIND: Record<string, ChartConfig['viz']> = {
+    FunnelsQuery: { type: 'funnel' },
+    PathsQuery: { type: 'sankey' },
+    LifecycleQuery: { type: 'bar', options: { stack: true } },
+    DataTableNode: { type: 'table' },
+}
+
+const VIZ_BY_DISPLAY: Record<string, ChartConfig['viz']> = {
+    ActionsLineGraph: { type: 'line' },
+    ActionsLineGraphCumulative: { type: 'line' },
+    ActionsAreaGraph: { type: 'area' },
+    // v1 draws `ActionsBar` stacked too.
+    ActionsBar: { type: 'bar', options: { stack: true } },
+    ActionsStackedBar: { type: 'bar', options: { stack: true } },
+    ActionsUnstackedBar: { type: 'bar' },
+    ActionsBarValue: { type: 'bar', options: { orientation: 'horizontal' } },
+    BoldNumber: { type: 'metric' },
+    Metric: { type: 'metric' },
+    ActionsTable: { type: 'table' },
+    ActionsPie: { type: 'pie' },
+    ActionsDonut: { type: 'pie' },
+    ActionsProportionBar: { type: 'proportion' },
+    TwoDimensionalHeatmap: { type: 'heatmap' },
+    CalendarHeatmap: { type: 'heatmap' },
+    BoxPlot: { type: 'box-plot' },
+    SlopeGraph: { type: 'slope' },
+    ScatterPlot: { type: 'scatter' },
+}
+
+// The query batch endpoint has no frames for a trends query drawn these ways, so the chart could only show an error.
+const UNFRAMED_TRENDS_DISPLAYS: Record<string, string> = {
+    TwoDimensionalHeatmap: 'heatmaps of trends',
+    CalendarHeatmap: 'calendar heatmaps',
+    BoxPlot: 'box plots of trends',
+    SlopeGraph: 'slope graphs of trends',
+    ScatterPlot: 'scatter plots of trends',
+}
+
+// A funnel shown over time or as time to convert returns series or a histogram, not steps.
+const VIZ_BY_FUNNEL_TYPE: Record<string, ChartConfig['viz']> = {
+    trends: { type: 'line' },
+    time_to_convert: { type: 'bar' },
+}
+
+const TEXT_APPEARANCE: SavedPanel['appearance'] = { backgroundColor: 'transparent', border: false }
+
+const UNSUPPORTED_DISPLAYS: Record<string, string> = { WorldMap: 'world maps' }
+
+// Kinds whose display picks the chart. Anything else falls back to a table.
+const DISPLAY_KINDS = new Set(['TrendsQuery', 'StickinessQuery', 'HogQLQuery'])
+
+// Web links and in-app paths only, so a converted link never runs script.
+const SAFE_URL = /^(https?:\/\/|\/(?![/\\]))/i
+// One quantifier per run of spaces, so a long run can't backtrack. The closing `#`s and spaces are trimmed after.
+const LEADING_HEADING = /^\s*#{1,6}[ \t]+([^\n]*)(?:\n+|$)/
+const V1_RELATIVE = /^-(\d+)([hdwmy])$/
+// v1 writes months as `m`; boards read `m` as minutes and `M` as months.
+const V2_UNIT: Record<string, string> = { h: 'h', d: 'd', w: 'w', m: 'M', y: 'y' }
+const DATE_KEYS = new Set(['date_from', 'date_to', 'explicitDate'])
+
+const FILTER_NAMES: Record<string, string> = {
+    properties: 'property',
+    breakdown_filter: 'breakdown',
+    interval: 'interval',
+    filterTestAccounts: 'test account',
+    compareFilter: 'comparison',
+    metricVariables: 'metrics variable',
+}
+
+function timePoint(v1: unknown): string | undefined {
+    if (typeof v1 !== 'string' || !v1) {
+        return undefined
+    }
+    const relative = V1_RELATIVE.exec(v1)
+    const point = relative ? `now-${relative[1]}${V2_UNIT[relative[2]]}` : v1
+    return isBoardTime(point) ? point : undefined
+}
+
+/** v1's date range as a board time range, or undefined when it has none or boards can't express it. */
+function timeRange(dateFrom: unknown, dateTo: unknown): TimeRange | undefined {
+    const from = timePoint(dateFrom)
+    const to = dateTo ? timePoint(dateTo) : 'now'
+    return from && to ? { from, to } : undefined
+}
+
+function hasValue(value: unknown): boolean {
+    if (Array.isArray(value)) {
+        return value.length > 0
+    }
+    if (value && typeof value === 'object') {
+        return Object.keys(value).length > 0
+    }
+    return value !== undefined && value !== null && value !== ''
+}
+
+function v1Place(layouts: Json): V1Place | undefined {
+    const sm = layouts?.sm
+    if (sm && ['x', 'y', 'w', 'h'].every((key) => Number.isFinite(sm[key]))) {
+        return { x: sm.x, y: sm.y, w: sm.w, h: sm.h }
+    }
+    return undefined
+}
+
+const toRows = (v1Rows: number): number => Math.round((v1Rows * V1_ROW_PX) / V2_ROW_PX)
+
+function boardPlace(place: V1Place, top: number): Tile['place'] {
+    const x = Math.min(GRID.columns - 1, Math.max(0, Math.round(place.x)) * COLUMN_SCALE)
+    return {
+        x,
+        y: Math.max(0, toRows(place.y - top)),
+        w: Math.min(GRID.columns - x, Math.max(1, Math.round(place.w)) * COLUMN_SCALE),
+        // Both edges scale, so tiles that touched on v1 still touch here.
+        h: Math.max(1, toRows(place.y - top + place.h) - toRows(place.y - top)),
+    }
+}
+
+function insightSource(query: Json): Json {
+    return query?.source && typeof query.source === 'object' ? query.source : query
+}
+
+function displayOf(query: Json): unknown {
+    const source = insightSource(query)
+    return query?.display ?? source?.trendsFilter?.display ?? source?.stickinessFilter?.display
+}
+
+function chartViz(query: Json): { viz: ChartConfig['viz']; lossy?: string } {
+    const source = insightSource(query)
+    if (source?.kind === 'FunnelsQuery') {
+        const funnelType = source.funnelsFilter?.funnelVizType
+        return {
+            viz: (typeof funnelType === 'string' && own(VIZ_BY_FUNNEL_TYPE, funnelType)) || VIZ_BY_KIND.FunnelsQuery,
+        }
+    }
+    // The table wrapper is checked first, as unwrapping it would draw a SQL table as a line.
+    const byKind = own(VIZ_BY_KIND, String(query?.kind)) ?? own(VIZ_BY_KIND, String(source?.kind))
+    if (byKind) {
+        return { viz: byKind }
+    }
+    const display = displayOf(query)
+    if (DISPLAY_KINDS.has(String(source?.kind)) || query?.kind === 'DataVisualizationNode') {
+        const byDisplay = typeof display === 'string' ? own(VIZ_BY_DISPLAY, display) : undefined
+        if (byDisplay) {
+            return { viz: byDisplay }
+        }
+        return { viz: query?.kind === 'DataVisualizationNode' ? { type: 'table' } : { type: 'line' } }
+    }
+    return { viz: { type: 'table' }, lossy: shownAs(`chart for ${inline(source?.kind)}`, 'a table') }
+}
+
+function markdownPanel(body: string): SavedPanel {
+    const heading = LEADING_HEADING.exec(body)
+    const rest = heading ? body.slice(heading[0].length) : ''
+    const title = heading ? heading[1].replace(/[ \t#]+$/, '') : ''
+    if (title && rest.trim()) {
+        return { type: 'markdown', title, config: { text: rest }, appearance: TEXT_APPEARANCE }
+    }
+    return { type: 'markdown', config: { text: body }, appearance: TEXT_APPEARANCE }
+}
+
+function variableFilters(
+    variables: Json,
+    report: ReturnType<typeof reportBuilder>
+): { filters: SavedFilter[]; imported: ImportedVariable[] } {
+    const filters: SavedFilter[] = []
+    const imported: ImportedVariable[] = []
+    for (const variable of Object.values<Json>(variables && typeof variables === 'object' ? variables : {})) {
+        const name = String(variable?.code_name ?? '')
+        if (!name) {
+            continue
+        }
+        const raw = variable.isNull ? undefined : variable.value
+        let values: string[] = []
+        if (Array.isArray(raw)) {
+            values = raw.map(String)
+        } else if (raw !== undefined && raw !== null) {
+            values = [String(raw)]
+        }
+        // Board variables hold text, and HogQL would bind a number or boolean sent as text as a string.
+        const typed = [raw].flat().some((value) => typeof value === 'number' || typeof value === 'boolean')
+        const problem = typed ? 'typed' : variableNameProblem(name, filters)
+        if (problem) {
+            report.note(`The SQL variable ${inline(name)} couldn't become a filter, so queries use its saved value.`)
+        } else {
+            const config: VariableFilterConfig = {
+                name,
+                source: 'textbox',
+                ...(values.length > 1 ? { multi: true } : {}),
+                ...(values.length > 0 ? { default: { values } } : {}),
+            }
+            filters.push({ id: `variable-${name}`, type: VARIABLE_FILTER_TYPE, label: name, config })
+        }
+        imported.push({
+            name,
+            kind: 'sql',
+            ...(values.length > 0 ? { value: values.join(', ') } : {}),
+            ...(problem ? {} : { filter: true }),
+        })
+    }
+    return { filters, imported }
+}
+
+/** What boards can't run or draw about this query, or undefined when a chart can show it. */
+function unsupportedQuery(query: Json, display: unknown): string | undefined {
+    if (typeof display === 'string' && own(UNSUPPORTED_DISPLAYS, display)) {
+        return UNSUPPORTED_DISPLAYS[display]
+    }
+    const source = insightSource(query)
+    if (source?.kind === 'TrendsQuery' && typeof display === 'string' && own(UNFRAMED_TRENDS_DISPLAYS, display)) {
+        return UNFRAMED_TRENDS_DISPLAYS[display]
+    }
+    // The query batch endpoint runs queries on ClickHouse only, and refuses a target longer than `MAX_QUERY_TEXT`.
+    if (
+        [query, source].some(
+            (node) => node?.connectionId || ![undefined, null, 'default'].includes(node?.executionTarget)
+        )
+    ) {
+        return 'queries on a direct warehouse connection'
+    }
+    if (JSON.stringify({ query }).length > MAX_QUERY_TEXT) {
+        return 'queries this long'
+    }
+    return undefined
+}
+
+interface ConvertedTile {
+    panel: Tile['panel']
+    title: string
+    from: string
+    status: TileStatus
+    reasons: string[]
+}
+
+function convertTile(tile: Json, report: ReturnType<typeof reportBuilder>): ConvertedTile {
+    const reasons: string[] = []
+    let status: TileStatus = 'mapped'
+    let panel: Tile['panel']
+    let title = ''
+    let from = 'unknown'
+
+    if (tile.insight) {
+        const insight = tile.insight
+        const query = insight.query
+        title = String(insight.name || insight.derived_name || 'Untitled insight')
+        from = String(insightSource(query)?.kind ?? 'insight')
+        const display = displayOf(query)
+        let what: string | undefined
+        if (!query || typeof query !== 'object' || !query.kind) {
+            status = 'unsupported'
+            reasons.push('This insight has no query to copy.')
+            panel = notePanel(title, '**Not supported yet:** this insight has no query.', [])
+        } else if ((what = unsupportedQuery(query, display))) {
+            report.query(false)
+            status = 'unsupported'
+            reasons.push(`Boards don't have ${what} yet.`)
+            panel = notePanel(title, `**Not supported yet:** ${what}`, [])
+        } else {
+            report.query(true)
+            const { viz, lossy } = chartViz(query)
+            if (lossy) {
+                reasons.push(lossy)
+            }
+            if (hasValue(tile.filters_overrides)) {
+                reasons.push("The tile's own filter overrides were left out.")
+            }
+            const description = insight.description ? String(insight.description) : undefined
+            panel = chartPanel(title, description, [{ refId: 'A', query: { language: 'query', query } }], viz)
+            if (tile.transparent_background) {
+                panel = { ...panel, appearance: { backgroundColor: 'transparent' } }
+            }
+            status = reasons.length > 0 ? 'partial' : 'mapped'
+        }
+    } else if (tile.text) {
+        from = 'text'
+        const body = String(tile.text.body ?? '')
+        panel = markdownPanel(body)
+        title = panel.title ?? ''
+        if (body.includes('![')) {
+            status = 'partial'
+            reasons.push("Images in text cards may not show on boards. Check the tile's text.")
+        }
+    } else if (tile.button_tile) {
+        from = 'button'
+        const url = String(tile.button_tile.url ?? '').replace(/\s/g, '')
+        const label = String(tile.button_tile.text || url).replace(/\s+/g, ' ')
+        title = label
+        if (SAFE_URL.test(url)) {
+            const text = `[${label.replace(/([\\[\]<>])/g, '\\$1')}](<${url.replace(/>/g, '%3E').replace(/\\/g, '%5C')}>)`
+            panel = {
+                type: 'markdown',
+                config: { text },
+                appearance: TEXT_APPEARANCE,
+            }
+        } else {
+            status = 'unsupported'
+            reasons.push("Its link isn't a web address or a PostHog path, so it isn't kept as a link.")
+            panel = notePanel(label, `**Not supported yet:** a button linking to \`${inline(url)}\``, [])
+        }
+    } else {
+        const widgetType = String(tile.widget?.widget_type ?? 'unknown')
+        from = `widget:${widgetType}`
+        title = String(tile.widget?.name || widgetType)
+        status = 'unsupported'
+        reasons.push("Boards don't have this widget yet.")
+        panel = notePanel(title, `**Not supported yet:** the \`${inline(widgetType)}\` widget`, [])
+    }
+
+    return { panel, title, from, status, reasons }
+}
+
+/**
+ * A PostHog dashboard, as the dashboards API returns it, as a board. Each insight becomes a chart running the insight's
+ * query inline, so later edits to the insight don't reach the board. Text cards and buttons become markdown.
+ */
+export function importPostHog(input: unknown): ImportResult {
+    const root = input as Json
+    if (!root || typeof root !== 'object' || !Array.isArray(root.tiles)) {
+        throw new Error("This isn't a PostHog dashboard.")
+    }
+    const report = reportBuilder('posthog')
+    const nextId = idMaker('ph')
+    const tabId = idMaker('tab')
+    const filters = root.filters && typeof root.filters === 'object' ? root.filters : {}
+    const boardTime = timeRange(filters.date_from, filters.date_to)
+    if (filters.date_from && !boardTime) {
+        report.note(`The date range ${inline(filters.date_from)} has no board equivalent, so each chart keeps its own.`)
+    }
+
+    const liveTiles: Json[] = root.tiles.filter((tile: Json) => tile && !tile.deleted)
+    // v1 stacks a tile with no saved layout below the others.
+    let bottom = Math.max(0, ...liveTiles.map((tile) => v1Place(tile.layouts)).map((p) => (p ? p.y + p.h : 0)))
+
+    interface Converted {
+        place: V1Place
+        id: string
+        panel: Tile['panel']
+    }
+    const groups = new Map<string | null, Converted[]>()
+
+    for (const tile of liveTiles) {
+        let place = v1Place(tile.layouts)
+        if (!place) {
+            place = { x: 0, y: bottom, ...DEFAULT_SIZE }
+            bottom += DEFAULT_SIZE.h
+        }
+        const { panel, title, from, status, reasons } = convertTile(tile, report)
+        const id = nextId(title || from)
+        report.tile({ tileId: id, title, from, status, reasons })
+        const key = typeof tile.group_key === 'string' && tile.group_key ? tile.group_key : null
+        groups.set(key, [...(groups.get(key) ?? []), { place, id, panel }])
+    }
+
+    const groupMeta: Json = root.customization?.groups ?? {}
+    const groupTitle = (key: string, index: number): string => {
+        const title = groupMeta?.[key]?.title
+        return typeof title === 'string' && title ? title : `Group ${index}`
+    }
+    const tilesAt = (items: Converted[], top: number): Tile[] =>
+        items.map((item) => importedTile(item.id, boardPlace(item.place, top), item.panel))
+    const topOf = (items: Converted[]): number => Math.min(...items.map((item) => item.place.y))
+
+    // v1 shows ungrouped tiles after every group.
+    const ungrouped = groups.get(null)
+    if (ungrouped) {
+        groups.delete(null)
+        groups.set(null, ungrouped)
+    }
+    const tabs: GridTab[] = []
+    const grouped = [...groups.keys()].some((key) => key !== null)
+    if (grouped && root.customization?.group_display === 'tabs') {
+        ;[...groups.entries()].forEach(([key, items], index) => {
+            const title = key === null ? 'Other tiles' : groupTitle(key, index + 1)
+            tabs.push({ id: tabId(title), title, tiles: tilesAt(items, topOf(items)) })
+        })
+    } else {
+        const tiles: Tile[] = []
+        ;[...groups.entries()].forEach(([key, items], index) => {
+            if (key === null) {
+                tiles.push(...tilesAt(items, 0))
+                return
+            }
+            const title = groupTitle(key, index + 1)
+            const inner = tilesAt(items, topOf(items))
+            const innerBottom = Math.max(0, ...inner.map((tile) => tile.place.y + tile.place.h))
+            tiles.push({
+                id: nextId(title),
+                place: { x: 0, y: toRows(topOf(items)), w: GRID.columns, h: innerBottom + GRID.sectionChromeRows },
+                panel: { type: 'section', title, tiles: inner },
+            })
+        })
+        tabs.push({ id: tabId('Overview'), title: 'Overview', tiles })
+    }
+
+    const { filters: variables, imported } = variableFilters(root.variables, report)
+    report.report.variables = imported
+    const leftOut = Object.keys(filters)
+        .filter((key) => !DATE_KEYS.has(key) && hasValue(filters[key]))
+        .map((key) => own(FILTER_NAMES, key) ?? key)
+    if (hasValue(root.quick_filter_ids)) {
+        leftOut.push('quick')
+    }
+    if (leftOut.length > 0) {
+        report.note(
+            `The dashboard's ${leftOut.join(', ')} filters weren't carried over, so each chart runs with its own settings.`
+        )
+    }
+
+    const tags = Array.isArray(root.tags) ? root.tags.filter((tag: unknown) => typeof tag === 'string') : []
+    const dashboard: Dashboard = {
+        version: 2,
+        title: String(root.name || 'Untitled dashboard'),
+        ...(root.description ? { description: String(root.description) } : {}),
+        ...(tags.length > 0 ? { tags } : {}),
+        showFilterBar: true,
+        filters: [timeFilter(boardTime), ...variables],
+        tabs,
+    }
+    return { dashboard, report: report.finish() }
+}

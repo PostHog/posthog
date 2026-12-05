@@ -14,7 +14,7 @@ import type { ScopeAccessLevel } from 'lib/scopes'
 
 import { APIKeyTable } from '../shared/APIKeyTable'
 import { GatewayKeySpend } from './GatewayKeySpend'
-import { MAX_PROJECT_API_KEYS_PER_PROJECT, projectSecretAPIKeysLogic } from './projectSecretAPIKeysLogic'
+import { projectSecretAPIKeysLogic } from './projectSecretAPIKeysLogic'
 import { QuillEditKeyDialog } from './QuillEditKeyDialog'
 
 function EditKeyModal(): JSX.Element {
@@ -151,7 +151,7 @@ function EditKeyModal(): JSX.Element {
 }
 
 export function ProjectSecretAPIKeys(): JSX.Element {
-    const { keys, keysLoading } = useValues(projectSecretAPIKeysLogic)
+    const { keys, keysLoading, createKeyDisabledReason } = useValues(projectSecretAPIKeysLogic)
     const { setEditingKeyId, deleteKey, rollKey } = useActions(projectSecretAPIKeysLogic)
 
     const restrictionReason = useRestrictedArea({
@@ -161,10 +161,6 @@ export function ProjectSecretAPIKeys(): JSX.Element {
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     const openNewKey = (): void => setEditingKeyId('new')
-    const createDisabledReason =
-        keys.length >= MAX_PROJECT_API_KEYS_PER_PROJECT
-            ? `Maximum ${MAX_PROJECT_API_KEYS_PER_PROJECT} keys per project`
-            : undefined
     const keyTable = (
         <APIKeyTable
             keys={keys}
@@ -190,7 +186,7 @@ export function ProjectSecretAPIKeys(): JSX.Element {
                 </Text>
                 {!restrictionReason && (
                     <div>
-                        <Button variant="primary" onClick={openNewKey} disabledReason={createDisabledReason}>
+                        <Button variant="primary" onClick={openNewKey} disabledReason={createKeyDisabledReason}>
                             <IconPlus />
                             Create project secret API key
                         </Button>
@@ -218,7 +214,7 @@ export function ProjectSecretAPIKeys(): JSX.Element {
                     type="primary"
                     icon={<IconPlus />}
                     onClick={openNewKey}
-                    disabledReason={createDisabledReason}
+                    disabledReason={createKeyDisabledReason}
                 >
                     Create project secret API key
                 </LemonButton>

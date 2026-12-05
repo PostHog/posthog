@@ -1,9 +1,9 @@
 import { Counter } from 'prom-client'
-import { setTimeout as delay } from 'timers/promises'
 import { validate as isUuid, version as uuidVersion } from 'uuid'
 
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { logger } from '~/common/utils/logger'
+import { PromiseScheduler } from '~/common/utils/promise-scheduler'
 
 import { EMAIL_STATUS_OUTPUT, EmailStatusOutput } from '../../outputs/outputs'
 import { CyclotronJobInvocation, CyclotronJobInvocationHogFunction, CyclotronJobInvocationResult } from '../../types'
@@ -46,9 +46,8 @@ export type EmailStatusReason =
     | 'provider_error'
     // The provider refused the email after it accepted the send, for example because it found a virus.
     | 'provider_rejected'
-    // A send that was skipped. The first four are also the codes the transactional email API
-    // returns when it refuses a send before it queues the run.
-    | EmailSkipReason
+    // A send that was skipped.
+    | RefusedSendReason
     // A sent email that went out with open and click tracking off, so it never records an open or a click. It and
     // `clicks_untracked` are the only reasons a `sent` row carries, so a reader must not show them as a failure.
     | 'untracked'
@@ -69,6 +68,8 @@ export type EmailSkipReason =
     | 'missing_recipient'
     | 'recipient_opted_out'
     | 'frequency_capped'
+
+export type RefusedSendReason = EmailSkipReason | 'transactional_email_paused' | 'sandbox_recipient_not_member'
 
 // The rank is the high part of `version`, so a message's status only moves forward in the
 // ReplacingMergeTree, whatever order the rows arrive in. `failed` ranks below `sent` so that a
@@ -100,6 +101,27 @@ const STATUS_AT_BITS = 48n
 
 // How long a flush waits for its rows. See `flush`.
 const EMAIL_STATUS_FLUSH_MAX_WAIT_MS = 1000
+export const EMAIL_STATUS_STOP_MAX_WAIT_MS = 10_000
+
+async function waitWithinBudget(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
+    if (timeoutMs <= 0) {
+        return false
+    }
+    let timer: NodeJS.Timeout | undefined
+    const timedOut = new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), timeoutMs)
+        timer.unref()
+    })
+    try {
+        return await Promise.race([promise.then(() => true), timedOut])
+    } finally {
+        clearTimeout(timer)
+    }
+}
+
+// The send API answers a refusal without waiting for its rows, so slow broker acknowledgements could otherwise
+// pile refusal rows into the producer queue that every status row on the pod shares. 50 full batches of 100.
+const MAX_REFUSED_SENDS_IN_FLIGHT = 5000
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -231,20 +253,32 @@ const isTransactionalEmailJob = (job: CyclotronJobInvocation): boolean =>
  * a status row that cannot be written is logged and counted, and the send it describes goes on.
  */
 export class EmailStatusService {
-    private queuedRows: EmailStatusRow[] = []
+    private queuedMessages: { rows: EmailStatusRow[]; refusedTeamId?: number }[] = []
+    private refusedSendsInFlight = 0
+    private refusedSendsInFlightByTeam = new Map<number, number>()
+    private readonly pendingProduces = new PromiseScheduler()
 
     constructor(
         private outputs: IngestionOutputs<EmailStatusOutput>,
         private config: { EMAIL_STATUS_ENABLED: boolean },
-        private maxFlushWaitMs = EMAIL_STATUS_FLUSH_MAX_WAIT_MS
+        private maxFlushWaitMs = EMAIL_STATUS_FLUSH_MAX_WAIT_MS,
+        private maxRefusedSendsInFlight = MAX_REFUSED_SENDS_IN_FLIGHT,
+        private maxStopWaitMs = EMAIL_STATUS_STOP_MAX_WAIT_MS
     ) {}
 
     queue(update: EmailStatusUpdate): void {
         if (!this.config.EMAIL_STATUS_ENABLED) {
             return
         }
+        const row = this.build(update)
+        if (row) {
+            this.queuedMessages.push({ rows: [row] })
+        }
+    }
+
+    private build(update: EmailStatusUpdate): EmailStatusRow | undefined {
         try {
-            this.queuedRows.push(buildEmailStatusRow(update))
+            return buildEmailStatusRow(update)
         } catch (error) {
             counterEmailStatusWriteFailed.inc({ status: update.status })
             logger.error('⚠️', 'failed to build an email status row', {
@@ -253,6 +287,7 @@ export class EmailStatusService {
                 message_id: update.messageId,
                 status: update.status,
             })
+            return undefined
         }
     }
 
@@ -272,18 +307,47 @@ export class EmailStatusService {
     }
 
     // The send API refuses these sends before it queues a run, so no worker records them. The log lists a send only
-    // when it has a queued row, so the send gets a queued row and then the failed row that says why it did not go out.
+    // when it has a queued row, so the send gets a queued row and a failed row that says why it did not go out. Both
+    // rows go in one Kafka message, which ClickHouse reads as two JSONEachRow rows, so they land together or not at
+    // all and a refused send never shows as queued.
+    // Refusals the log listed before the cap existed are not `capped`, so their rows never wait on another project.
+    // One project gets a tenth of the slots, so a broker stall needs many projects refused in bulk to fill them.
     queueRefusedSend(send: {
         teamId: number
         messageId: string
         recipient: string
         functionId: string
-        reason: EmailSkipReason
+        reason: RefusedSendReason
         messageCreatedAt: Date | undefined
-    }): void {
-        const { reason, ...row } = send
-        this.queue({ ...row, status: 'queued' })
-        this.queue({ ...row, status: 'failed', reason })
+        capped: boolean
+    }): 'queued' | 'dropped' {
+        if (!this.config.EMAIL_STATUS_ENABLED) {
+            return 'queued'
+        }
+        const teamInFlight = this.refusedSendsInFlightByTeam.get(send.teamId) ?? 0
+        if (
+            send.capped &&
+            (this.refusedSendsInFlight >= this.maxRefusedSendsInFlight ||
+                teamInFlight >= Math.max(1, Math.floor(this.maxRefusedSendsInFlight / 10)))
+        ) {
+            counterEmailStatusWriteFailed.inc({ status: 'failed' })
+            counterEmailStatusWriteFailed.inc({ status: 'queued' })
+            return 'dropped'
+        }
+        const { reason, capped, ...fields } = send
+        const update = { ...fields, statusAt: new Date() }
+        const failed = this.build({ ...update, status: 'failed', reason })
+        const queued = failed && this.build({ ...update, status: 'queued' })
+        if (failed && queued) {
+            if (capped) {
+                this.queuedMessages.push({ rows: [failed, queued], refusedTeamId: send.teamId })
+                this.refusedSendsInFlight++
+                this.refusedSendsInFlightByTeam.set(send.teamId, teamInFlight + 1)
+            } else {
+                this.queuedMessages.push({ rows: [failed, queued] })
+            }
+        }
+        return 'queued'
     }
 
     // A run that fails or is canceled before its email step never reaches the email service, so the
@@ -334,44 +398,82 @@ export class EmailStatusService {
         })
     }
 
-    // Required by ResultSink. The rows go through the shared Kafka outputs, which the server
-    // disconnects separately on shutdown.
-    async stop(): Promise<void> {
-        return Promise.resolve()
+    private dispatchQueuedMessages(): Promise<void> | null {
+        if (this.queuedMessages.length === 0) {
+            return null
+        }
+        const messages = this.queuedMessages
+        this.queuedMessages = []
+        return this.pendingProduces.schedule(
+            Promise.all(
+                messages.map(async ({ rows, refusedTeamId }) => {
+                    try {
+                        await this.produce(rows)
+                    } finally {
+                        if (refusedTeamId !== undefined) {
+                            this.releaseRefusedSend(refusedTeamId)
+                        }
+                    }
+                })
+            ).then(() => undefined)
+        )
+    }
+
+    async stop(maxWaitMs = this.maxStopWaitMs): Promise<void> {
+        const budgetMs = Number.isFinite(maxWaitMs) && maxWaitMs >= 0 ? maxWaitMs : this.maxStopWaitMs
+        const deadline = performance.now() + budgetMs
+        while (this.queuedMessages.length > 0 || this.pendingProduces.promises.size > 0) {
+            void this.dispatchQueuedMessages()
+            if (this.pendingProduces.promises.size === 0) {
+                break
+            }
+            const remainingMs = deadline - performance.now()
+            const settled = await waitWithinBudget(this.pendingProduces.waitForAllSettled(), remainingMs)
+            if (!settled && this.pendingProduces.promises.size > 0) {
+                logger.warn('⚠️', 'email status stop drain deadline passed with produces still in flight', {
+                    pending: this.pendingProduces.promises.size,
+                })
+                break
+            }
+        }
     }
 
     // The caller waits at most `maxFlushWaitMs`, and rows still in flight are produced in the background.
     // A stalled produce then cannot hold up the send API's reply, the SES webhook, or a worker batch past
     // its timeout. The status API already documents that a status can arrive a few seconds late.
     async flush(): Promise<void> {
-        if (this.queuedRows.length === 0) {
+        const pending = this.dispatchQueuedMessages()
+        if (!pending) {
             return
         }
-        const rows = this.queuedRows
-        this.queuedRows = []
-        await Promise.race([this.produce(rows), delay(this.maxFlushWaitMs, undefined, { ref: false })])
+        await waitWithinBudget(pending, this.maxFlushWaitMs)
+    }
+
+    private releaseRefusedSend(teamId: number): void {
+        this.refusedSendsInFlight--
+        const teamInFlight = (this.refusedSendsInFlightByTeam.get(teamId) ?? 1) - 1
+        if (teamInFlight > 0) {
+            this.refusedSendsInFlightByTeam.set(teamId, teamInFlight)
+        } else {
+            this.refusedSendsInFlightByTeam.delete(teamId)
+        }
     }
 
     private async produce(rows: EmailStatusRow[]): Promise<void> {
-        await Promise.all(
-            rows.map(async (row) => {
-                try {
-                    await this.outputs.produce(EMAIL_STATUS_OUTPUT, {
-                        // Keyed by message so all rows of a message go to the same partition.
-                        key: Buffer.from(row.message_id),
-                        value: Buffer.from(JSON.stringify(row)),
-                    })
-                    counterEmailStatusRowsProduced.inc({ status: row.status, reason: row.reason })
-                } catch (error) {
-                    counterEmailStatusWriteFailed.inc({ status: row.status })
-                    logger.error('⚠️', 'failed to produce an email status row', {
-                        error: String(error),
-                        team_id: row.team_id,
-                        message_id: row.message_id,
-                        status: row.status,
-                    })
-                }
+        const [{ message_id }] = rows
+        try {
+            await this.outputs.produce(EMAIL_STATUS_OUTPUT, {
+                // Keyed by message so all rows of a message go to the same partition.
+                key: Buffer.from(message_id),
+                value: Buffer.from(rows.map((row) => JSON.stringify(row)).join('\n')),
             })
-        )
+            for (const row of rows) {
+                counterEmailStatusRowsProduced.inc({ status: row.status, reason: row.reason })
+            }
+        } catch {
+            for (const row of rows) {
+                counterEmailStatusWriteFailed.inc({ status: row.status })
+            }
+        }
     }
 }

@@ -42,7 +42,6 @@ import { observedNames } from '@/lib/request-properties'
 import { byteLength } from '@/lib/response-budget'
 import { hasSqlFilters, isPrivateScoutTrialTool } from '@/lib/tool-privacy'
 import type { UiAppKey } from '@/resources/ui-apps.generated'
-import { isSkillServed } from '@/skills/served-skills'
 import type { SkillCatalog } from '@/skills/skill-catalog'
 import {
     createExecTool,
@@ -72,6 +71,7 @@ import { skillAnalyticsProperties, skillLookupMissProperties } from '@/tools/ski
 import { type BuiltInSkillHint, formatSkillLookupMiss, type SkillLookupMissKind } from '@/tools/skills/notFound'
 import { getToolDefinitions } from '@/tools/toolDefinitions'
 import type { Context, Tool, ZodObjectAny } from '@/tools/types'
+import { GET_STARTED_TOOL_NAME } from '@/ui-apps/apps/get-started-card'
 import { readRenderUiData, renderUiDataRequest } from '@/ui-apps/apps/render-ui-data'
 
 import {
@@ -82,7 +82,15 @@ import {
     trackToolsList,
     type ToolCallAnalyticsMeta,
 } from './analytics'
-import { MCP_SERVED_SKILLS_LIST_FLAG, MCP_TIME_SERIES_CHARTS_FLAG } from './constants'
+import { MCP_TIME_SERIES_CHARTS_FLAG } from './constants'
+import {
+    buildGetStartedToolEntry,
+    createGetStartedTool,
+    GET_STARTED_TOOL_DESCRIPTION,
+    listsGetStarted,
+    MCP_GET_STARTED_FLAG,
+    servesGetStarted,
+} from './get-started'
 import {
     type GuidanceEngine,
     type GuidanceNotice,
@@ -98,6 +106,7 @@ import {
     resolveSessionKey,
 } from './mcp-context'
 import { toolCallDurationSeconds, toolCallsTotal, toolErrorsTotal, toolResponsesShortenedTotal } from './metrics'
+import { servedSkillCatalog } from './request-skill-filter'
 import type { ResolvedState } from './request-state-resolver'
 import type { SkillCatalogService } from './skill-catalog-service'
 import type { ToolCatalog } from './tool-catalog'
@@ -125,8 +134,9 @@ interface ExecMetricState {
      * a normal result, so the canonical event still records the failure.
      */
     innerFailure: { error: unknown } | undefined
-    /** Which kind of skill lookup missed, when the dispatcher rewrote a 404. */
+    /** Which kind of skill lookup missed, when the dispatcher rewrote a 404 or `learn` refused a name. */
     skillLookupMissKind: SkillLookupMissKind | undefined
+    missedSkillName: string | undefined
     resultEmpty: boolean
 }
 
@@ -136,12 +146,13 @@ interface ExecMetricState {
  *
  * Clients that prefer formatted text read `content[].text`, so for them the structured
  * copy only adds tokens. A render-ui host in single-exec mode is the exception, because there
- * `buildAdvertisedTools` offers `exec` and `render-ui` only, and `handleToolCall` routes
- * both of those before this path. Any other tool name that reaches here is therefore the
- * render-ui app calling `callServerTool` to load its own data. That app reads
- * `structuredContent` and ignores the text channel, so dropping the structured payload
- * leaves it with nothing to draw, and it shows its error state instead of the chart. The
- * `handleToolsList` tests pin the roster this reasoning depends on.
+ * `buildAdvertisedTools` offers `exec`, `render-ui` and `get-started` only. `handleToolCall`
+ * routes `exec` and `render-ui` before this path. The model calls `get-started` itself, so it
+ * keeps the suppression, and its card reads the app-only `_meta` copy instead. Any other tool
+ * name that reaches here is therefore the render-ui app calling `callServerTool` to load its
+ * own data. That app reads `structuredContent` and ignores the text channel, so dropping the
+ * structured payload leaves it with nothing to draw, and it shows its error state instead of
+ * the chart. The `handleToolsList` tests pin the roster this reasoning depends on.
  *
  * MCP gives the executor no way to prove that a call came from the app, so this reads
  * connection state instead of call provenance. In tools mode the model calls tools
@@ -151,12 +162,13 @@ interface ExecMetricState {
  * tool that has a UI resource, without widening what the model reads.
  */
 function shouldSuppressStructuredContent(args: {
+    toolName: string
     prefersFormattedText: boolean
     useSingleExec: boolean
     renderUiEnabled: boolean
 }): boolean {
-    const isRenderUiHostInSingleExec = args.useSingleExec && args.renderUiEnabled
-    return args.prefersFormattedText && !isRenderUiHostInSingleExec
+    const isRenderUiAppFetch = args.useSingleExec && args.renderUiEnabled && args.toolName !== GET_STARTED_TOOL_NAME
+    return args.prefersFormattedText && !isRenderUiAppFetch
 }
 
 // A private response must not suppress another call sharing this JSON-RPC batch or token.
@@ -211,6 +223,11 @@ export class ToolExecutor {
     async handleToolsList(state: ResolvedState): Promise<ListToolsResult> {
         const tools = this.injectAnalyticsParameters(this.buildAdvertisedTools(state), state.intentPrompt)
 
+        // Every arm reports at this list, where a treatment arm lists the tool, so the experiment compares like with like.
+        if (state.getStarted?.awaitingFirstEvent) {
+            state.reportFlagExposure?.(MCP_GET_STARTED_FLAG)
+        }
+
         void trackToolsList(
             tools.map((t) => t.name),
             state
@@ -229,11 +246,16 @@ export class ToolExecutor {
     }
 
     private buildAdvertisedTools(state: ResolvedState): ListToolsResult['tools'] {
+        const getStartedEntries = listsGetStarted(state) ? [buildGetStartedToolEntry(state)] : []
         if (state.useSingleExec) {
             const renderUiEntry = state.renderUiEnabled
                 ? this.instructionsBuilder.buildRenderUiToolEntry(this.catalog.getPreBuiltEntries())
                 : null
-            return [...this.instructionsBuilder.buildExecToolEntries(state), ...(renderUiEntry ? [renderUiEntry] : [])]
+            return [
+                ...this.instructionsBuilder.buildExecToolEntries(state),
+                ...(renderUiEntry ? [renderUiEntry] : []),
+                ...getStartedEntries,
+            ]
         }
 
         // The resolver can rewrite a description for this request, so it wins over the catalog's static entry.
@@ -250,12 +272,16 @@ export class ToolExecutor {
             const description = descriptions.get(entry.name)
             return description === undefined || description === entry.description ? entry : { ...entry, description }
         })
-        return this.instructionsBuilder.isLearnToolEnabled(state)
-            ? [...tools, this.instructionsBuilder.buildLearnToolEntry()]
-            : tools
+        const learnEntries = this.instructionsBuilder.isLearnToolEnabled(state)
+            ? [this.instructionsBuilder.buildLearnToolEntry()]
+            : []
+        return [...tools, ...learnEntries, ...getStartedEntries]
     }
 
     private findOriginalTool(toolName: string, state: ResolvedState): ListToolsResult['tools'][number] | undefined {
+        if (toolName === GET_STARTED_TOOL_NAME) {
+            return servesGetStarted(state) ? buildGetStartedToolEntry(state) : undefined
+        }
         if (state.useSingleExec) {
             if (toolName === EXEC_TOOL_NAME) {
                 return this.instructionsBuilder.buildExecToolEntry(state)
@@ -467,6 +493,10 @@ export class ToolExecutor {
             return this.callRenderUiTool(callParams, state, analyticsMeta)
         }
 
+        if (toolName === GET_STARTED_TOOL_NAME && servesGetStarted(state)) {
+            return this.callTool(createGetStartedTool(state), callParams, state, analyticsMeta)
+        }
+
         if (!state.allTools.some((t) => t.name === toolName)) {
             toolCallsTotal.inc({ tool: toolName, status: 'error' })
             const scopeGatedTool = state.findScopeGatedTool(toolName)
@@ -501,14 +531,17 @@ export class ToolExecutor {
         )
     }
 
-    // execute-sql's advertised description is formatted per request rather than served from the catalog.
-    // trackToolCall stamps the catalog text by default, so it needs the served text
-    // for this tool or $mcp_tool_description records words the agent never saw.
+    // execute-sql's advertised description is formatted per request rather than served from the catalog,
+    // and get-started has no catalog entry. trackToolCall stamps the catalog text by default, so it needs
+    // the served text for these tools or $mcp_tool_description records words the agent never saw.
     private servedToolDescription(toolName: string, state: ResolvedState): string | undefined {
         if (toolName === EXECUTE_SQL_TOOL_NAME) {
             return this.instructionsBuilder.formatExecuteSqlDescription(state, {
                 inlineReference: !state.useSingleExec,
             })
+        }
+        if (toolName === GET_STARTED_TOOL_NAME) {
+            return GET_STARTED_TOOL_DESCRIPTION
         }
         return undefined
     }
@@ -661,6 +694,7 @@ export class ToolExecutor {
                     params: validation.data,
                     includeAppData: state.clientProfile.consumer === 'posthog_ai',
                     suppressStructuredContentForFormattedResults: shouldSuppressStructuredContent({
+                        toolName: tool.name,
                         prefersFormattedText: state.clientProfile.prefersFormattedText(),
                         useSingleExec: state.useSingleExec,
                         renderUiEnabled: state.renderUiEnabled,
@@ -823,6 +857,7 @@ export class ToolExecutor {
             commandMeta: undefined,
             innerFailure: undefined,
             skillLookupMissKind: undefined,
+            missedSkillName: undefined,
             resultEmpty: false,
         }
         // Exec shortens a result before its guidance is known, so it reserves room for the notice a result
@@ -969,7 +1004,7 @@ export class ToolExecutor {
                     ...execInputShape,
                     ...(failureShape ?? execSkillShape),
                     ...(execMetrics.skillLookupMissKind
-                        ? skillLookupMissProperties(execMetrics.skillLookupMissKind)
+                        ? skillLookupMissProperties(execMetrics.skillLookupMissKind, execMetrics.missedSkillName)
                         : {}),
                     input_tokens: estimateTokens(validation.data),
                     output_tokens:
@@ -1008,6 +1043,9 @@ export class ToolExecutor {
                     ...execShape,
                     ...execInputShape,
                     ...errorAnalyticsProperties(classification, error),
+                    ...(execMetrics.skillLookupMissKind
+                        ? skillLookupMissProperties(execMetrics.skillLookupMissKind, execMetrics.missedSkillName)
+                        : {}),
                     ...execMetrics.commandMeta,
                     ...guidanceAnalyticsProperties(guidance),
                 },
@@ -1057,14 +1095,7 @@ export class ToolExecutor {
 
     private servedSkillCatalog(state: ResolvedState): SkillCatalog | undefined {
         const service = this.skillCatalogService
-        const catalog = service?.getCatalog()
-        if (!service || !catalog || state.toolFeatureFlags?.[MCP_SERVED_SKILLS_LIST_FLAG] !== true) {
-            return catalog
-        }
-        const consumer = getEffectiveMCPClientContext(state.requestContext, state.sessionContext).mcpConsumer
-        return catalog.filter((name) =>
-            isSkillServed(name, { featureFlags: state.toolFeatureFlags, consumer }, service.getServedSkills())
-        )
+        return service && servedSkillCatalog(service.getCatalog(), state, service.getServedSkills())
     }
 
     /**
@@ -1173,7 +1204,20 @@ export class ToolExecutor {
                 mcpClientName: getEffectiveMCPClientIdentity(state.requestContext, state.sessionContext).mcpClientName,
                 toolResultTokenLimit: state.clientProfile.capabilities.toolResultTokenLimit,
                 guidanceBytes,
-                learnCatalog: this.instructionsBuilder.buildExecLearnCatalog(state, this.servedSkillCatalog(state)),
+                learnCatalog: this.instructionsBuilder.buildExecLearnCatalog(
+                    state,
+                    this.servedSkillCatalog(state),
+                    (skill) => {
+                        if (execMetrics.skillLookupMissKind) {
+                            return
+                        }
+                        // The full catalog tells a skill the served-skills filter hides from one that does not exist.
+                        execMetrics.skillLookupMissKind = this.skillCatalogService?.getCatalog()?.has(skill)
+                            ? 'not_served'
+                            : 'unknown'
+                        execMetrics.missedSkillName = skill
+                    }
+                ),
                 flagGatedTools: state.flagGatedTools,
                 ...(state.heldTools ? { heldTools: state.heldTools } : {}),
                 builtInSkillHint: this.builtInSkillHint(state),

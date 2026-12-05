@@ -140,6 +140,9 @@
 //         the target universe could not be enumerated. A change set of nothing
 //         but prose reports the single "prose" lane, which overlaps only other
 //         prose-only PRs.
+//         LANE_CLAIMS_FILE, when set: the full claim with the files behind each
+//         lane (describeClaims in trunk-lane-telemetry.js), the data a later
+//         narrowing is checked against
 //         Diagnostics on stderr
 
 const { execFileSync } = require('child_process')
@@ -296,6 +299,7 @@ const TRIPWIRE_RULES = [
     ['.github/scripts/trunk-impacted-targets*.js', UNIVERSAL],
     ['.github/scripts/trunk-lane-telemetry*.js', UNIVERSAL],
     ['.github/scripts/turbo-discover*.js', UNIVERSAL],
+    ['.github/scripts/hoglint-evidence*.js', UNIVERSAL],
     ['.github/workflows/trunk-impacted-targets.yml', UNIVERSAL],
     ['turbo.json', UNIVERSAL],
 
@@ -2485,14 +2489,14 @@ function importDependentProducts(changedProducts, importGraph) {
 }
 
 function loadImportMap(repoRoot) {
-    const { loadImportGraph, importDependents } = require('./turbo-discover')
+    const { loadImportGraph, importDependents } = require('./hoglint-evidence')
     const graph = loadImportGraph(repoRoot)
     return graph === null ? null : { graph, importDependents }
 }
 
-// The same `hoglint watched --map` run as the import map: turbo-discover keeps one per process.
+// The same `hoglint watched` run as the import graph: hoglint-evidence keeps one per process.
 function loadWatched(repoRoot) {
-    const { loadWatchedSets } = require('./turbo-discover')
+    const { loadWatchedSets } = require('./hoglint-evidence')
     return loadWatchedSets(repoRoot)
 }
 
@@ -3133,6 +3137,29 @@ function extendContext(context, fields) {
     return Object.assign(Object.create(context), fields)
 }
 
+// The context a run without Hoglint's answer sees: no import graph and no isolated product, so a
+// product backend file claims every backend lane. Lane telemetry reads files through it when the
+// targets were computed without Hoglint, so the telemetry does not start a Hoglint run.
+// It must replace every Hoglint-derived lazy field that buildContext defines. A field missing here
+// starts a Hoglint run when telemetry reads it.
+function withoutHoglint(context) {
+    const watched = { status: 'unavailable', digest: null, isolated: new Set(), watched: new Map() }
+    const fields = {
+        importGraph: null,
+        mappedProducts: listMappedProducts(context.products, null),
+        backendDetachedProducts: loadBackendDetachedProducts(REPO_ROOT, context.products, null),
+        watched,
+        isolatedProducts: listIsolatedProducts(context.products, watched),
+        contractSurfaces: loadContractSurfaces(context.products, watched),
+    }
+    const derived = Object.create(context)
+    for (const [name, value] of Object.entries(fields)) {
+        // defineProperty, because assignment cannot shadow the getter that buildContext defines.
+        Object.defineProperty(derived, name, { value, enumerable: true })
+    }
+    return derived
+}
+
 function buildContext(repoRoot) {
     const products = listProducts(repoRoot)
     const rustInventory = loadRustInventory(repoRoot)
@@ -3152,7 +3179,8 @@ function buildContext(repoRoot) {
         rustInventory,
     }
     // Hoglint answers these, and a run takes most of a minute. A docs-only or frontend-only
-    // change never reads them, so it never runs Hoglint.
+    // change never reads them, so it never runs Hoglint. withoutHoglint replaces each of these
+    // fields, so add a new one there too.
     defineLazyField(context, 'importGraph', () => loadImportMap(repoRoot))
     defineLazyField(context, 'mappedProducts', () => listMappedProducts(products, context.importGraph))
     defineLazyField(context, 'backendDetachedProducts', () =>
@@ -3190,6 +3218,7 @@ module.exports = {
     stripJsonComments,
     tripwireDomain,
     parseRustAffectedCrates,
+    withoutHoglint,
     ALL,
     CARGO_LOCK,
     CLI_ARTIFACTS,
@@ -3247,6 +3276,21 @@ if (require.main === module) {
             )
         } catch (error) {
             console.error(`Could not write lane telemetry (${error.message}); keeping computed targets`)
+        }
+    }
+    if (process.env.LANE_CLAIMS_FILE) {
+        try {
+            const { describeClaims } = require('./trunk-lane-telemetry')
+            const { watchedTelemetry } = require('./hoglint-evidence')
+            const claimsContext = context
+                ? extendContext(context, { deletedFiles: deletedFiles ?? findDeletedFiles(changedFiles) })
+                : null
+            fs.writeFileSync(
+                process.env.LANE_CLAIMS_FILE,
+                JSON.stringify(describeClaims(changedFiles, result, claimsContext, watchedTelemetry(REPO_ROOT)))
+            )
+        } catch (error) {
+            console.error(`Could not write lane claims (${error.message}); keeping computed targets`)
         }
     }
 }

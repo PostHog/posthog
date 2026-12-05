@@ -63,3 +63,21 @@ class TodaySeasonalProgress(ProductTeamModel):
 
     def __str__(self) -> str:
         return f"{self.user_id} {self.campaign}"
+
+
+class TodayPlaces(ProductTeamModel):
+    id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
+    user_id = models.BigIntegerField()
+    places = models.JSONField(null=True, blank=True)
+    rail_display = models.CharField(max_length=16, default="icons-labels", db_default="icons-labels")
+    version = models.PositiveIntegerField(default=0, db_default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta(ProductTeamModel.Meta):
+        constraints = [
+            models.UniqueConstraint(fields=["team_id", "user_id"], name="today_places_unique_user"),
+        ]
+        indexes = [models.Index(fields=["user_id"], name="today_places_user")]
+
+    def __str__(self) -> str:
+        return f"{self.user_id} places v{self.version}"

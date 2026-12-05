@@ -40,13 +40,16 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     destination_named_in_failure,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor import (
-    IncompleteRunError,
     process_message,
+)
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion import (
+    IncompleteRunError,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ExportSignalMessage
 from products.warehouse_sources_queue.backend.core.jobs_db import UnfinishedEarlierBatches
 
 _PROCESSOR = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor"
+_RUN_COMPLETION = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion"
 _EVERY_EARLIER_BATCH_DELIVERED = UnfinishedEarlierBatches(count=0, first_batch_index=None, states=())
 
 
@@ -451,7 +454,10 @@ class TestExternalOnlyRunCompletion(DeliveryTestCase):
                 sync_to_async,
             ),
             mock.patch(f"{_PROCESSOR}.close_old_connections"),
-            mock.patch(f"{_PROCESSOR}.BatchQueue.get_unfinished_earlier_batches_sync", return_value=earlier_batches),
+            mock.patch(f"{_RUN_COMPLETION}.close_old_connections"),
+            mock.patch(
+                f"{_RUN_COMPLETION}.BatchQueue.get_unfinished_earlier_batches_sync", return_value=earlier_batches
+            ),
         ):
             process_message(signal.to_dict())
 

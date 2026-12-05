@@ -14,6 +14,7 @@ import { healthIssues } from './healthPanelFindings'
 export function ExperimentHealthChip(): JSX.Element | null {
     const { healthFindings, experimentLoadCount } = useValues(experimentLogic)
     const { reportHealthChecksOpened, reportHealthFindingShown } = useActions(experimentLogic)
+    const { activeTabKey } = useValues(experimentSceneLogic)
     const { setActiveTabKey } = useActions(experimentSceneLogic)
     const state = healthChipState(healthFindings)
 
@@ -29,6 +30,10 @@ export function ExperimentHealthChip(): JSX.Element | null {
         return null
     }
     const openHealthTab = (): void => {
+        // A click while the health tab is open opens nothing, so it doesn't count as another visit.
+        if (activeTabKey === 'health') {
+            return
+        }
         setActiveTabKey('health')
         reportHealthChecksOpened('meta_bar')
     }

@@ -1,1 +1,1 @@
-0001_squash_2026_11_02_initial
+0003_wizard_run_app_selection
