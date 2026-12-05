@@ -82,7 +82,6 @@ from . import (
     welcome,
 )
 from .column_configuration import ColumnConfigurationViewSet
-from .core_event import CoreEventViewSet
 from .data_management import DataManagementViewSet
 from .emoji_search import EmojiSearchViewSet
 from .event_filter_config import EventFilterConfigViewSet
@@ -593,14 +592,6 @@ projects_router.register(
 
 # nosemgrep: api-path-underscore -- shipped public API path, a rename breaks clients
 projects_router.register(r"js-snippet", JsSnippetViewSet, "project_js_snippet", ["team_id"])
-
-
-projects_router.register(
-    r"core_events",
-    CoreEventViewSet,
-    "project_core_events",
-    ["team_id"],
-)
 
 
 # --- Product route auto-discovery -----------------------------------------------------

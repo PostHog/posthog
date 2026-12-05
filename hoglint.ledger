@@ -6315,7 +6315,6 @@ removed:public-surface	surveys	posthog.session_recordings.queries.test.session_r
 removed:public-surface	surveys	products.session_replay.backend.facade.testing.produce_replay_summary	1
 removed:public-surface	workflows	products.access_control.backend.property_access_control.get_non_writable_property_names	1
 reverse-accessor	posthog.models.comment.comment.Comment	products.conversations.backend.models.email_thread.EmailThreadMessage	comment	email_thread_message	1
-reverse-accessor	posthog.models.core_event.CoreEvent	products.marketing_analytics.backend.models.marketing_analytics_goal_mapping.MarketingAnalyticsGoalMapping	core_event	marketing_goal_mappings	1
 reverse-accessor	posthog.models.integration.model.Integration	products.session_replay.backend.models.session_recording_external_reference.SessionRecordingExternalReference	integration	external_references	1
 reverse-accessor	posthog.models.integration.model.Integration	products.slack_app.backend.models.SlackSettings	default_integration	slack_settings_as_default	1
 reverse-accessor	posthog.models.integration.model.Integration	products.slack_app.backend.models.SlackThreadTaskMapping	integration	slack_thread_task_mappings	1
@@ -6372,7 +6371,6 @@ reverse-accessor	posthog.models.team.team.Team	products.feature_flags.backend.mo
 reverse-accessor	posthog.models.team.team.Team	products.feature_flags.backend.models.team_feature_flags_config.TeamFeatureFlagsConfig	team	teamfeatureflagsconfig	1
 reverse-accessor	posthog.models.team.team.Team	products.logs.backend.models.TeamLogsConfig	team	teamlogsconfig	1
 reverse-accessor	posthog.models.team.team.Team	products.managed_warehouse.backend.models.ManagedWarehouseSourceJob	team	managed_warehouse_source_jobs	1
-reverse-accessor	posthog.models.team.team.Team	products.marketing_analytics.backend.models.marketing_analytics_goal_mapping.MarketingAnalyticsGoalMapping	team	marketing_analytics_goal_mappings	1
 reverse-accessor	posthog.models.team.team.Team	products.mcp_analytics.backend.models.MCPIntentClusterSnapshot	team	mcp_intent_cluster_snapshot	1
 reverse-accessor	posthog.models.team.team.Team	products.mcp_store.backend.models.MCPGatewayServer	team	gateway_servers	1
 reverse-accessor	posthog.models.team.team.Team	products.mcp_store.backend.models.MCPOrgRule	team	org_rules	1

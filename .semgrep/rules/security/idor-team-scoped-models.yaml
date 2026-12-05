@@ -331,7 +331,6 @@ rules:
                               |ManagedWarehouseBackfillPartition
                               |ManagedWarehouseSourceJob
                               |ManagedWarehouseViewTranslationResult
-                              |MarketingAnalyticsGoalMapping
                               |Meeting
                               |MeetingParticipant
                               |MessageCategory
@@ -900,7 +899,6 @@ rules:
                         |ManagedWarehouseBackfillPartition
                         |ManagedWarehouseSourceJob
                         |ManagedWarehouseViewTranslationResult
-                        |MarketingAnalyticsGoalMapping
                         |Meeting
                         |MeetingParticipant
                         |MessageCategory
@@ -1251,7 +1249,6 @@ rules:
                         |Conversation
                         |ConversationRestoreToken
                         |ConversionRecommendationRun
-                        |CoreEvent
                         |CoreMemory
                         |CustomerJourney
                         |CustomerProfileConfig
@@ -1356,7 +1353,6 @@ rules:
                         |LogsRetentionRule
                         |LogsSigningSecret
                         |LogsView
-                        |MarketingAnalyticsGoalMapping
                         |MaterializedColumnSlot
                         |MCPAnalyticsSubmission
                         |MCPMeasuredStats

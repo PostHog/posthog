@@ -3734,16 +3734,6 @@ export const getTreeItemsMetadata = (): FileSystemImport[] => [
         sceneKeys: ['Annotations'],
     },
     {
-        path: 'Core events',
-        category: 'Schema',
-        iconType: 'core_event',
-        iconColor: ['var(--color-product-core-events-light)', 'var(--color-product-core-events-dark)'],
-        href: urls.coreEvents(),
-        searchKeywords: ['key events', 'conversion events'],
-        flag: FEATURE_FLAGS.NEW_TEAM_CORE_EVENTS,
-        sceneKeys: [],
-    },
-    {
         path: `Destinations`,
         category: 'CDP',
         type: 'hog_function/destination',
