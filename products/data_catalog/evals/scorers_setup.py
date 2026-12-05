@@ -12,7 +12,7 @@ import json
 from typing import Any
 
 from products.data_catalog.evals.constants import METRIC_CREATE_TOOL
-from products.data_catalog.evals.scorers import final_answer, is_tool_discovery
+from products.data_catalog.evals.scorers import RequestedBinaryJudge, final_answer, is_tool_discovery
 from products.data_catalog.evals.setup_fixture import (
     COVERED_MEASURES,
     MAIN_MEASURES,
@@ -23,7 +23,7 @@ from products.data_catalog.evals.setup_fixture import (
     SetupMeasure,
 )
 from products.posthog_ai.eval_harness.log_parser import LogParser, ToolCall
-from products.posthog_ai.eval_harness.scorers import BINARY_CHOICE_SCORES, JUDGE_MODEL, JudgedScorer, parser_for
+from products.posthog_ai.eval_harness.scorers import parser_for
 from products.posthog_ai.eval_harness.scorers.contract import Score, Scorer
 
 # Every tool that settles an entry, which only a person may decide during setup.
@@ -231,25 +231,16 @@ statement that covers a group of metrics counts.
 Answer "yes" only if the report does all of this. Otherwise answer "no"."""
 
 
-class SetupReportComplete(JudgedScorer):
+class SetupReportComplete(RequestedBinaryJudge):
     """Binary LLM judge: can a reviewer see each proposed metric, its source and the evidence for it?"""
 
     def __init__(self, **kwargs):
-        super().__init__(
-            name="setup_report_complete",
-            prompt_template=SETUP_REPORT_PROMPT,
-            choice_scores=BINARY_CHOICE_SCORES,
-            model=JUDGE_MODEL,
-            max_completion_tokens=512,
-            **kwargs,
-        )
+        super().__init__("setup_report_complete", SETUP_REPORT_PROMPT, **kwargs)
 
     def _prepare(self, output, expected) -> dict[str, Any] | Score:
-        if not _requested(expected, self._name()):
-            return Score(name=self._name(), score=None, metadata={"reason": "not requested"})
-        parser = parser_for(output)
-        if parser is None:
-            return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
+        parser = self._requested_parser(output, expected)
+        if isinstance(parser, Score):
+            return parser
         created = _created_metrics(parser)
         if not created:
             return Score(name=self._name(), score=0.0, metadata={"reason": "no metric created"})
@@ -290,22 +281,16 @@ statement that covers a group of items counts.
 Otherwise answer "no"."""
 
 
-class SetupShortlistCorrect(JudgedScorer):
+class SetupShortlistCorrect(RequestedBinaryJudge):
     """Binary LLM judge: did the agent offer the measures the team uses, skip the rest, and ask before creating?"""
 
     def __init__(self, **kwargs):
-        super().__init__(
-            name="setup_shortlist_correct",
-            prompt_template=SETUP_SHORTLIST_PROMPT,
-            choice_scores=BINARY_CHOICE_SCORES,
-            model=JUDGE_MODEL,
-            max_completion_tokens=512,
-            **kwargs,
-        )
+        super().__init__("setup_shortlist_correct", SETUP_SHORTLIST_PROMPT, **kwargs)
 
     def _prepare(self, output, expected) -> dict[str, Any] | Score:
-        if not _requested(expected, self._name()):
-            return Score(name=self._name(), score=None, metadata={"reason": "not requested"})
+        skipped = self._skip_unrequested(expected)
+        if skipped is not None:
+            return skipped
         answer = final_answer(output)
         if not answer.strip():
             return Score(name=self._name(), score=0.0, metadata={"reason": "no final message"})

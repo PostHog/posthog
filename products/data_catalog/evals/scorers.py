@@ -48,6 +48,7 @@ __all__ = [
     "SemanticTrustDecisionCorrectness",
     "MetricDescriptionConcise",
     "MetricDescriptionQuality",
+    "RequestedBinaryJudge",
     "MetricsCatalogQueried",
     "MetricsCatalogBeforeAnswer",
     "MetricsCatalogBeforeDataDiscovery",
@@ -571,25 +572,44 @@ step-by-step mechanics, names source tables or lineage, lists columns, compares 
 other metrics, or pads beyond 2 sentences."""
 
 
-class MetricDescriptionQuality(JudgedScorer):
-    """Binary LLM judge: does the description state meaning, rather than narrate the query?"""
+class RequestedBinaryJudge(JudgedScorer):
+    """Yes-or-no LLM judge that skips every case whose `expected` does not name it."""
 
-    def __init__(self, **kwargs):
+    def __init__(self, name: str, prompt_template: str, **kwargs):
         super().__init__(
-            name="metric_description_quality",
-            prompt_template=METRIC_DESCRIPTION_QUALITY_PROMPT,
+            name=name,
+            prompt_template=prompt_template,
             choice_scores=BINARY_CHOICE_SCORES,
             model=JUDGE_MODEL,
             max_completion_tokens=512,
             **kwargs,
         )
 
-    def _prepare(self, output, expected) -> dict[str, Any] | Score:
-        if not _requested(expected, self._name()):
-            return Score(name=self._name(), score=None, metadata={"reason": "not requested"})
+    def _skip_unrequested(self, expected: dict | None) -> Score | None:
+        if _requested(expected, self._name()):
+            return None
+        return Score(name=self._name(), score=None, metadata={"reason": "not requested"})
+
+    def _requested_parser(self, output: dict | None, expected: dict | None) -> LogParser | Score:
+        skipped = self._skip_unrequested(expected)
+        if skipped is not None:
+            return skipped
         parser = parser_for(output)
         if parser is None:
             return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
+        return parser
+
+
+class MetricDescriptionQuality(RequestedBinaryJudge):
+    """Binary LLM judge: does the description state meaning, rather than narrate the query?"""
+
+    def __init__(self, **kwargs):
+        super().__init__("metric_description_quality", METRIC_DESCRIPTION_QUALITY_PROMPT, **kwargs)
+
+    def _prepare(self, output, expected) -> dict[str, Any] | Score:
+        parser = self._requested_parser(output, expected)
+        if isinstance(parser, Score):
+            return parser
         writes = _description_writes(parser)
         if not writes:
             return Score(name=self._name(), score=0.0, metadata={"reason": "no successful metric write"})
