@@ -3,6 +3,7 @@ from datetime import time
 from django.db import models
 from django.db.models import Q
 
+from posthog.models.scoping.manager import EnvironmentScopedManager
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 from posthog.models.utils import UUIDModel
 
@@ -502,4 +503,55 @@ class SlackChannelSettings(UUIDModel):
                 fields=["slack_workspace_id", "slack_channel_id", "organization"],
                 name="uniq_slack_channel_settings_per_org",
             )
+        ]
+
+
+class SlackWeakMemberLink(UUIDModel):
+    """Cached weak (outbound-only) mapping from a PostHog user to a Slack member in one workspace.
+
+    Weak resolution is intended strictly for outbound notifications, direct messages, and mentions
+    where the caller has already verified that the PostHog user can read the object in `team`.
+    Rows come from either an OIDC-linked `UserIntegration(kind="slack")` account (`linked`) or a
+    best-effort `users.lookupByEmail` check (`email`, with `slack_member_id=""` when unmatched).
+
+    Never use this table for inbound Slack -> PostHog authentication, permission checks, or acting
+    on a user's behalf: email-derived rows are not strong identity proof. Use OIDC-verified
+    `UserIntegration(kind="slack")` in `slack_user_oauth.py` for strong resolution instead.
+    """
+
+    class Source(models.TextChoices):
+        LINKED = "linked", "Linked Slack account"
+        EMAIL = "email", "Email lookup"
+
+    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
+    integration = models.ForeignKey(
+        "posthog.Integration",
+        on_delete=models.CASCADE,
+        related_name="+",
+    )
+    user = models.ForeignKey("posthog.User", on_delete=models.CASCADE, db_constraint=False, related_name="+")
+    slack_member_id = models.CharField(max_length=64, blank=True, default="", db_default="")
+    source = models.CharField(
+        max_length=16,
+        choices=Source.choices,
+        default=Source.EMAIL,
+        db_default=Source.EMAIL,
+    )
+    checked_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    objects = EnvironmentScopedManager()
+    all_teams = models.Manager()
+
+    class Meta:
+        default_manager_name = "all_teams"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["integration", "user"],
+                name="uniq_slack_weak_member_link_int_user",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["team", "integration"], name="slack_weak_mem_team_int_idx"),
         ]

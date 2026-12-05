@@ -40,6 +40,7 @@ from products.slack_app.backend.facade.types import (
     SlackRepositoryOptions,
     SlackSetupNotFound,
     SlackWorkspaceDefaultsChange,
+    WeakSlackMemberCounts,
     WorkspaceSetup,
 )
 from products.slack_app.backend.logic.feature_tips.features import SlackFeature
@@ -73,8 +74,19 @@ from products.slack_app.backend.services.public_channel_catalog import public_ch
 from products.slack_app.backend.services.slack_auth import invalidate_auth_state
 from products.slack_app.backend.services.slack_scopes import SLACK_CANVAS_SCOPE, SLACK_FILE_SCOPE, has_scopes
 from products.slack_app.backend.services.slack_user_info import invalidate_workspace_bot_user_id
+from products.slack_app.backend.services.slack_user_oauth import (
+    linked_slack_user_id as linked_slack_user_id,
+    linked_slack_user_ids_by_user as linked_slack_user_ids_by_user,
+)
 from products.slack_app.backend.services.task_notifications import (
     task_slack_notifications_muted as slack_task_notifications_muted,
+)
+from products.slack_app.backend.services.weak_member_resolution import (
+    WeakSlackMemberSyncTrigger as WeakSlackMemberSyncTrigger,
+    project_weak_slack_members_changed as project_weak_slack_members_changed,
+    resolve_weak_slack_member_id as resolve_weak_slack_member_id,
+    weak_slack_member_counts as weak_slack_member_counts,
+    weak_slack_member_link_status as weak_slack_member_link_status,
 )
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration, with_teams
 
@@ -109,6 +121,15 @@ __all__ = [
     "list_slack_setup_channels",
     "set_slack_workspace_default_project",
     "invalidate_slack_integration_auth_state",
+    "linked_slack_user_id",
+    "linked_slack_user_ids_by_user",
+    "WeakSlackMemberCounts",
+    "WeakSlackMemberSyncTrigger",
+    "project_weak_slack_members_changed",
+    "resolve_weak_slack_member_id",
+    "start_weak_slack_member_sync",
+    "weak_slack_member_counts",
+    "weak_slack_member_link_status",
     "record_slack_feature_used",
     "slack_artifact_delivery_state_updates",
     "slack_shared_channel_allows_replies",
@@ -349,3 +370,17 @@ def update_slack_channel_settings(
         task_instructions=task_instructions,
         from_agent_task=from_agent_task,
     )
+
+
+def start_weak_slack_member_sync(
+    *,
+    team_id: int,
+    integration_id: int,
+    trigger: WeakSlackMemberSyncTrigger = "connect",
+) -> bool:
+    """Start the Temporal workflow that syncs weak (outbound-only) PostHog -> Slack member links."""
+    from products.slack_app.backend.temporal.sync_weak_member_links import (
+        start_weak_slack_member_sync as _start,  # noqa: PLC0415 - keep temporalio off the light facade import path
+    )
+
+    return _start(team_id=team_id, integration_id=integration_id, trigger=trigger)

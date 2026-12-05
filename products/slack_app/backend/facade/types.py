@@ -166,3 +166,11 @@ class ChannelOption:
 class ChannelJoinResult:
     channel_id: str
     error: str | None
+
+
+@frozen
+class WeakSlackMemberCounts:
+    """Matched and active candidate counts from weak member resolution for one Slack install."""
+
+    matched: int
+    candidates: int

@@ -143,6 +143,14 @@ FOREIGN_KEYS: dict[tuple[str, str], tuple[Any, Fields]] = {
             "thread_ts": "1.0",
         },
     ),
+    ("slack_app.SlackWeakMemberLink", "integration"): (
+        models.CASCADE,
+        lambda team, user: {
+            "team": team,
+            "user": user,
+            "checked_at": timezone.now(),
+        },
+    ),
     ("messaging.OptOutSyncConfig", "app_integration"): (models.SET_NULL, lambda team, user: {"team": team}),
     ("messaging.OptOutSyncConfig", "webhook_integration"): (models.SET_NULL, lambda team, user: {"team": team}),
     ("messaging.OptOutSyncConfig", "track_integration"): (models.SET_NULL, lambda team, user: {"team": team}),

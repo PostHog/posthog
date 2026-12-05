@@ -29,6 +29,19 @@ def invalidate_repo_list_on_user_github_change(sender: Any, instance: UserIntegr
     _invalidate_user_repo_list_cache(instance.user_id)
 
 
+@receiver(post_delete, sender=UserIntegration)
+def clear_weak_slack_links_on_user_unlink(sender: Any, instance: UserIntegration, **kwargs: Any) -> None:
+    if instance.kind != UserIntegration.IntegrationKind.SLACK:
+        return
+    from products.slack_app.backend.models import SlackWeakMemberLink  # noqa: PLC0415
+
+    SlackWeakMemberLink.all_teams.filter(
+        user_id=instance.user_id,
+        source=SlackWeakMemberLink.Source.LINKED,
+        slack_member_id=instance.integration_id,
+    ).delete()
+
+
 @receiver(post_save, sender="posthog.Integration")
 def onboard_slack_inbox_on_install(sender: Any, instance: WorkspaceIntegration, created: bool, **kwargs) -> None:
     """Fresh Slack install -> capture ``slack app installed`` and enqueue the #posthog-inbox onboarding
@@ -51,6 +64,9 @@ def onboard_slack_inbox_on_saved(row: IntegrationRecord, *, created: bool, confi
 
 
 def _onboard_slack_inbox(instance: WorkspaceIntegration, *, created: bool) -> None:
+    team_id = instance.team_id
+    # Enqueue on both fresh installs and re-authorizations (e.g. when users:read.email is newly granted).
+    transaction.on_commit(lambda: _request_slack_member_sync(team_id), robust=True)
     if created:
         # Deferred: keep the import lazy since this receiver is wired from AppConfig.ready().
         from products.slack_app.backend.inbox_channel import has_inbox_scopes  # noqa: PLC0415
@@ -59,11 +75,18 @@ def _onboard_slack_inbox(instance: WorkspaceIntegration, *, created: bool) -> No
         # Robust, so a failed capture cannot stop the onboarding callback queued after it.
         transaction.on_commit(lambda: _capture_install(instance, has_inbox_scopes=inbox_scopes), robust=True)
         if inbox_scopes:
-            team_id, integration_id = instance.team_id, instance.id
+            integration_id = instance.id
             transaction.on_commit(lambda: _start_inbox_onboarding_workflow(team_id, integration_id))
             return
 
     transaction.on_commit(lambda: _start_installer_onboarding(instance), robust=True)
+
+
+def _request_slack_member_sync(team_id: int) -> None:
+    # Deferred: keep the signals stack off AppConfig.ready().
+    from products.signals.backend.facade.api import request_slack_member_sync  # noqa: PLC0415
+
+    request_slack_member_sync(team_id)
 
 
 def _start_installer_onboarding(integration: WorkspaceIntegration) -> None:

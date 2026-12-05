@@ -56,6 +56,10 @@ from products.slack_app.backend.temporal.activities.report_implementation import
     finish_slack_report_implementation_activity,
     prepare_slack_report_implementation_activity,
 )
+from products.slack_app.backend.temporal.sync_weak_member_links import (
+    record_weak_slack_member_sync_finished_activity,
+    sync_weak_slack_member_links_batch_activity,
+)
 from products.slack_app.backend.temporal.types import (
     SLACK_APP_PROCESSING_REACTION,
     SLACK_APP_QUEUED_REACTION,
@@ -118,6 +122,8 @@ SLACK_APP_ACTIVITIES: list[ActivityDefinition] = [
     run_posthog_slack_inbox_onboarding_activity,
     prepare_slack_unfurl_charts_activity,
     post_slack_unfurl_charts_activity,
+    sync_weak_slack_member_links_batch_activity,
+    record_weak_slack_member_sync_finished_activity,
 ]
 
 __all__ = [
@@ -180,4 +186,6 @@ __all__ = [
     "run_posthog_slack_inbox_onboarding_activity",
     "post_slack_unfurl_charts_activity",
     "prepare_slack_unfurl_charts_activity",
+    "record_weak_slack_member_sync_finished_activity",
+    "sync_weak_slack_member_links_batch_activity",
 ]

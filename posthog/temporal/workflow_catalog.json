@@ -1335,6 +1335,16 @@
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
   },
   {
+    "temporal_workflow_type": "signals-slack-member-sync",
+    "product": "signals",
+    "task_queues": "SELF_DRIVING_TASK_QUEUE"
+  },
+  {
+    "temporal_workflow_type": "signals-slack-member-sync-sweep",
+    "product": "signals",
+    "task_queues": "SELF_DRIVING_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "signup-enrichment",
     "product": "growth",
     "task_queues": "GENERAL_PURPOSE_TASK_QUEUE,SIGNUP_ENRICHMENT_TASK_QUEUE"
@@ -1376,6 +1386,11 @@
   },
   {
     "temporal_workflow_type": "slack-app-onboarding",
+    "product": "slack_app",
+    "task_queues": "TASKS_TASK_QUEUE"
+  },
+  {
+    "temporal_workflow_type": "slack-app-sync-weak-member-links",
     "product": "slack_app",
     "task_queues": "TASKS_TASK_QUEUE"
   },
