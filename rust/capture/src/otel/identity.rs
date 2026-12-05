@@ -9,6 +9,7 @@ const SPAN_DISTINCT_ID_KEYS: &[&str] = &[
     "ai.settings.context.posthog_distinct_id",
     "posthog.distinct_id",
     "user.id",
+    "vercel.ai_gateway.user.id",
 ];
 
 /// Resource-level keys are the per-process fallback used when no per-span
@@ -159,6 +160,15 @@ mod tests {
         assert_eq!(
             extract_distinct_id_for_span(&span_attrs, None, "fallback"),
             "posthog-id-value"
+        );
+    }
+
+    #[test]
+    fn test_span_vercel_ai_gateway_user_id_is_the_distinct_id() {
+        let span_attrs = vec![string_kv("vercel.ai_gateway.user.id", "gateway-user")];
+        assert_eq!(
+            extract_distinct_id_for_span(&span_attrs, None, "fallback"),
+            "gateway-user"
         );
     }
 
