@@ -478,7 +478,7 @@ services:
         # requires an explicit trusted Origin for cross-site requests. The sandbox CSP
         # keeps uploaded HTML from running on the storage origin. The read-only marker
         # tracks completion of the current bootstrap, including after a storage restart.
-        image: caddy
+        image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
         restart: on-failure
         entrypoint: sh
         command: -c 'printf "%s\n" "$$CADDYFILE" > /etc/caddy/Caddyfile && exec caddy run -c /etc/caddy/Caddyfile'
