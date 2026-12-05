@@ -1,0 +1,76 @@
+import { useActions, useValues } from 'kea'
+
+import { LemonBanner, LemonSkeleton } from '@posthog/lemon-ui'
+
+import { SceneExport } from 'scenes/sceneTypes'
+
+import { SceneContent } from '~/layout/scenes/components/SceneContent'
+import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
+import { ProductKey } from '~/queries/schema/schema-general'
+
+import type { MessagingOverviewApi } from 'products/workflows/frontend/generated/api.schemas'
+
+import { MessagingNewMenu } from './MessagingNewMenu'
+import { MessagingOnboarding } from './MessagingOnboarding'
+import { messagingOverviewLogic } from './messagingOverviewLogic'
+import { MessagingOverviewToolbar } from './MessagingOverviewToolbar'
+import { MessagingSentChart } from './MessagingSentChart'
+
+export const scene: SceneExport = {
+    component: MessagingOverviewScene,
+    logic: messagingOverviewLogic,
+    productKey: ProductKey.WORKFLOWS,
+}
+
+function LoadError(): JSX.Element {
+    const { loadOverview } = useActions(messagingOverviewLogic)
+    return (
+        <LemonBanner
+            type="error"
+            action={{ children: 'Try again', onClick: () => loadOverview(), 'data-attr': 'messaging-overview-retry' }}
+        >
+            Couldn't load your messages. Try again, and if it keeps happening contact support.
+        </LemonBanner>
+    )
+}
+
+function OverviewBody({ overview }: { overview: MessagingOverviewApi }): JSX.Element {
+    const { overviewFailed } = useValues(messagingOverviewLogic)
+    return (
+        <div className="flex flex-col gap-4" data-attr="messaging-overview">
+            <MessagingOverviewToolbar options={overview.filter_options} />
+            {overviewFailed && <LoadError />}
+            <MessagingSentChart overview={overview} />
+        </div>
+    )
+}
+
+export function MessagingOverviewScene(): JSX.Element {
+    const { overview, overviewFailed, overviewEnabled, hasNoMessages } = useValues(messagingOverviewLogic)
+
+    return (
+        <SceneContent>
+            <SceneTitleSection
+                name="Messaging"
+                description="Everything you send to people, and how it lands"
+                resourceType={{ type: 'broadcasts' }}
+                actions={<MessagingNewMenu />}
+            />
+            {!overviewEnabled ? null : overview === null ? (
+                overviewFailed ? (
+                    <LoadError />
+                ) : (
+                    <div className="flex flex-col gap-4">
+                        <LemonSkeleton className="h-8 w-80" />
+                        <LemonSkeleton className="h-72 w-full" />
+                        <LemonSkeleton className="h-64 w-full" />
+                    </div>
+                )
+            ) : hasNoMessages ? (
+                <MessagingOnboarding />
+            ) : (
+                <OverviewBody overview={overview} />
+            )}
+        </SceneContent>
+    )
+}

@@ -377,7 +377,6 @@ describe('sceneLogic', () => {
         ['/data-pipelines/transformations', urls.transformations()],
         ['/data-pipelines/batch-exports', urls.destinations('batch')],
         ['/data-pipelines/new/destination', urls.dataPipelinesNew('destination')],
-        ['/messaging', urls.workflows()],
         ['/messaging/campaigns', urls.workflows()],
         ['/messaging/opt-outs', urls.workflows('opt-outs')],
         ['/messaging/broadcasts', urls.broadcasts()],
