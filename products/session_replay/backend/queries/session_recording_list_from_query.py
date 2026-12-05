@@ -291,7 +291,14 @@ class SessionRecordingListFromQuery(SessionRecordingsListingBaseQuery):
         # sessions v3 holds complete data only from its coverage start, so a team on the default table version
         # reads it only for recent ranges inside that coverage. An explicit version, requested or stored, wins.
         requested = self._hogql_query_modifiers
-        if requested is not None and requested.sessionTableVersion not in (None, SessionTableVersion.AUTO):
+        # A query runner passes modifiers that already hold the team's default version, so a version equal to
+        # that default is not an override.
+        team_default = create_default_modifiers_for_team(self._team).sessionTableVersion
+        if requested is not None and requested.sessionTableVersion not in (
+            None,
+            SessionTableVersion.AUTO,
+            team_default,
+        ):
             return requested
         stored = self._team.modifiers.get("sessionTableVersion") if isinstance(self._team.modifiers, dict) else None
         if stored not in (None, SessionTableVersion.AUTO.value):

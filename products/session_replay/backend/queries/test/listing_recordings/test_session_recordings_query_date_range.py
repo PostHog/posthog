@@ -20,6 +20,7 @@ from posthog.schema import (
 
 from posthog.models.utils import uuid7
 
+from products.session_replay.backend.queries.recordings_query_runner import RecordingsQueryRunner
 from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 from products.session_replay.backend.queries.sub_queries.base_query import SessionRecordingsQueryDateRange
 
@@ -202,12 +203,22 @@ class TestReplaySessionsTableVersion(APIBaseTest):
                 {"date_from": "-7d", "properties": [HogQLPropertyFilter(key="session.$vitals_lcp > 2500")]},
                 SessionTableVersion.V2,
             ),
+            ("recent_range_through_the_query_runner", {"date_from": "-7d"}, SessionTableVersion.V3, True),
+            (
+                "filter_on_a_field_only_v2_has_through_the_query_runner",
+                {"date_from": "-7d", "properties": [HogQLPropertyFilter(key="session.$vitals_lcp > 2500")]},
+                SessionTableVersion.V2,
+                True,
+            ),
         ]
     )
-    def test_new_org_reads_its_default_sessions_table(self, _name, query_kwargs, expected_read_version) -> None:
+    def test_new_org_reads_its_default_sessions_table(
+        self, _name, query_kwargs, expected_read_version, through_runner=False
+    ) -> None:
         self.organization.created_at = datetime(2026, 11, 10, tzinfo=UTC)
         self.organization.save()
-        query = SessionRecordingListFromQuery(team=self.team, query=RecordingsQuery(**query_kwargs))
+        self.team.created_at = datetime(2026, 11, 10, tzinfo=UTC)
+        self.team.save()
 
         with (
             patch(
@@ -221,6 +232,10 @@ class TestReplaySessionsTableVersion(APIBaseTest):
             patch("posthog.ph_client.feature_enabled_or_false", return_value=True),
             override_settings(CLOUD_DEPLOYMENT="US"),
         ):
+            if through_runner:
+                query = RecordingsQueryRunner(team=self.team, query=RecordingsQuery(**query_kwargs))._listing()
+            else:
+                query = SessionRecordingListFromQuery(team=self.team, query=RecordingsQuery(**query_kwargs))
             read_version = query._resolved_sessions_table_version()
 
         assert read_version == expected_read_version
