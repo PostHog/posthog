@@ -43,7 +43,7 @@ import {
     MCP_CURSOR_EXEC_MODE_FLAG,
     MCP_EXEC_SKILLS_FEATURE_FLAG,
     MCP_SKILLS_EXTENSION_FLAG,
-    MCP_INBOX_FIRST_FLAG,
+    MCP_STAMPED_EXPERIMENT_FLAGS,
     MCP_SELF_DRIVING_NUDGE_FLAG,
     MCP_SERVED_SKILLS_LIST_FLAG,
     MCP_TIME_SERIES_CHARTS_FLAG,
@@ -303,9 +303,7 @@ export class RequestStateResolver {
                 MCP_SERVED_SKILLS_LIST_FLAG,
                 MCP_CURSOR_EXEC_MODE_FLAG,
                 MCP_INTERVIEW_RECRUITMENT_FLAG,
-                MCP_INTENT_PROMPT_FLAG,
-                MCP_INBOX_FIRST_FLAG,
-                MCP_SELF_DRIVING_NUDGE_FLAG,
+                ...MCP_STAMPED_EXPERIMENT_FLAGS,
                 MCP_TIME_SERIES_CHARTS_FLAG,
                 MCP_GET_STARTED_FLAG,
                 ...GUIDANCE_RULE_FLAGS,
@@ -703,9 +701,7 @@ export class RequestStateResolver {
                     flagKeys.map((key) => [
                         key,
                         key !== MCP_INTERVIEW_RECRUITMENT_FLAG &&
-                            key !== MCP_INTENT_PROMPT_FLAG &&
-                            key !== MCP_INBOX_FIRST_FLAG &&
-                            key !== MCP_SELF_DRIVING_NUDGE_FLAG &&
+                            !MCP_STAMPED_EXPERIMENT_FLAGS.includes(key) &&
                             key !== MCP_TIME_SERIES_CHARTS_FLAG &&
                             key !== MCP_GET_STARTED_FLAG &&
                             !GUIDANCE_RULE_FLAGS.includes(key),

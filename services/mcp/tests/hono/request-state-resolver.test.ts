@@ -213,8 +213,10 @@ import type { RedisLike } from '@/hono/cache/RedisCache'
 import {
     MCP_CURSOR_EXEC_MODE_FLAG,
     MCP_EXEC_SKILLS_FEATURE_FLAG,
+    MCP_FEATURE_FLAGS_LAUNCH_FLAG,
     MCP_SELF_DRIVING_NUDGE_FLAG,
     MCP_SERVED_SKILLS_LIST_FLAG,
+    MCP_STAMPED_EXPERIMENT_FLAGS,
 } from '@/hono/constants'
 import { MCP_GET_STARTED_FLAG } from '@/hono/get-started'
 import { GUIDANCE_RULE_FLAGS } from '@/hono/guidance/rules'
@@ -913,19 +915,35 @@ describe('RequestStateResolver MCP client contexts', () => {
         MCP_INTENT_PROMPT_FLAG,
         MCP_CURSOR_EXEC_MODE_FLAG,
         MCP_SERVED_SKILLS_LIST_FLAG,
+        MCP_FEATURE_FLAGS_LAUNCH_FLAG,
         'flag-only-a-served-skill-names',
     ])('evaluates %s even though no generated tool declares it', async (flag) => {
         const servedSkillFlags = vi
             .spyOn(servedSkills, 'getServedSkillFeatureFlags')
             .mockReturnValue(['flag-only-a-served-skill-names'])
         vi.mocked(evaluateFeatureFlags).mockResolvedValueOnce({ flags: { [flag]: true }, payloads: {} })
+        mockAnalyticsContext.current = { organizationId: 'org-a', projectUuid: 'project-a' }
         try {
             const result = await makeResolver().resolve(makeProps())
 
-            expect(evaluateFeatureFlags).toHaveBeenCalledWith(expect.arrayContaining([flag]), 'distinct-id', undefined)
+            expect(evaluateFeatureFlags).toHaveBeenLastCalledWith(expect.arrayContaining([flag]), 'distinct-id', {
+                organization: 'org-a',
+                project: 'project-a',
+            })
             expect(result.toolFeatureFlags?.[flag]).toBe(true)
         } finally {
             servedSkillFlags.mockRestore()
+        }
+    })
+
+    it.each(MCP_STAMPED_EXPERIMENT_FLAGS)('keeps the stamped experiment flag %s off on a local stack', async (flag) => {
+        vi.stubEnv('POSTHOG_API_BASE_URL', 'http://localhost:8000')
+        try {
+            const result = await makeResolver().resolve(makeProps())
+
+            expect(result.toolFeatureFlags?.[flag]).toBe(false)
+        } finally {
+            vi.unstubAllEnvs()
         }
     })
 

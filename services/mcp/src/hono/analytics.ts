@@ -24,8 +24,7 @@ import { MAX_CAPTURED_DESCRIPTION_LENGTH, getToolCategory, getToolDescription } 
 import { GET_STARTED_TOOL_NAME } from '@/ui-apps/apps/get-started-card'
 import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
-import { MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from './constants'
-import { MCP_INTENT_PROMPT_FLAG } from './intent-prompt'
+import { MCP_STAMPED_EXPERIMENT_FLAGS } from './constants'
 import { interviewRecruitmentProperties } from './interview-recruitment'
 import { buildMCPSessionAnalyticsProperties, getEffectiveMCPClientIdentity } from './mcp-context'
 import type { ResolvedState } from './request-state-resolver'
@@ -263,9 +262,9 @@ export async function trackToolCall(
                     ? { mcp_request_header_names: requestContext.requestHeaderNames }
                     : {}),
                 ...extraProperties,
-                [`$feature/${MCP_INTENT_PROMPT_FLAG}`]: state.toolFeatureFlags?.[MCP_INTENT_PROMPT_FLAG],
-                [`$feature/${MCP_INBOX_FIRST_FLAG}`]: state.toolFeatureFlags?.[MCP_INBOX_FIRST_FLAG],
-                [`$feature/${MCP_SELF_DRIVING_NUDGE_FLAG}`]: state.toolFeatureFlags?.[MCP_SELF_DRIVING_NUDGE_FLAG],
+                ...Object.fromEntries(
+                    MCP_STAMPED_EXPERIMENT_FLAGS.map((flag) => [`$feature/${flag}`, state.toolFeatureFlags?.[flag]])
+                ),
                 is_impersonated: state.isImpersonated === true,
                 suppress_analytics: state.suppressAnalytics === true,
             },
