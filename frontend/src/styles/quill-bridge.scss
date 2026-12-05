@@ -422,9 +422,12 @@
  * sets them on every element under [data-quill], not only on the wrapper. So the hatch must
  * set Lemon's values on each descendant too, or LemonTag and LemonBanner text turns pale.
  * base.scss gives these one value for both themes.
+ * An element that sets data-quill itself, such as a quill Badge in a Lemon insight card, is quill
+ * again and keeps quill's values. Lemon's #388600 is a text color, so as a success badge fill it
+ * leaves the badge's dark green text unreadable.
  */
 [data-quill] [data-not-quill],
-[data-quill] [data-not-quill] * {
+[data-quill] [data-not-quill] *:not([data-quill]) {
     --success: #388600;
     --warning: #f7a501;
 }
