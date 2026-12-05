@@ -871,11 +871,13 @@ def _auto_promotion_choice(
         )
     now = datetime.datetime.now(datetime.UTC)
     # A failed read for the switch must not also cost the day's promotion within the served recipe.
+    # A malformed gate record raises AttributeError or TypeError, and a corrupt scores object an
+    # OSError from pyarrow, so those are caught here too.
     try:
         recipe_switch, promotion = _recipe_switch_choice(
             client, bucket, prefix, partition_key, pointer, overrides, auto, now
         )
-    except (BotoCoreError, ClientError, ValueError, KeyError) as error:
+    except (BotoCoreError, ClientError, ValueError, KeyError, AttributeError, TypeError, OSError) as error:
         recipe_switch, promotion = f"not switched: {error!r}", None
     if promotion is None:
         result, promotion = _within_recipe_choice(
