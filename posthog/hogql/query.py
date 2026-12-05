@@ -23,6 +23,7 @@ from posthog.schema import (
     HogQLQueryModifiers,
     HogQLQueryResponse,
     HogQLVariable,
+    SessionTableVersion,
 )
 
 from posthog.hogql import ast, query_stats
@@ -46,6 +47,7 @@ from posthog.hogql.database.schema.duckdb_table_functions import (
 )
 from posthog.hogql.database.schema.information_schema import InformationSchemaTable
 from posthog.hogql.database.schema.logs import get_hogql_max_bytes_to_read_for_logs_user_queries
+from posthog.hogql.database.schema.sessions_v3 import SESSIONS_V2_ONLY_FIELDS, references_sessions_v2_only_field
 from posthog.hogql.database.warehouse_usage import (
     WarehouseSourceUsage,
     extract_warehouse_sources,
@@ -82,7 +84,7 @@ from posthog.hogql.feature_extractor import extract_hogql_features
 from posthog.hogql.filters import replace_filters
 from posthog.hogql.functions.prompt_jev import PromptJevFinder
 from posthog.hogql.hogql import HogQLContext
-from posthog.hogql.modifiers import create_default_modifiers_for_team
+from posthog.hogql.modifiers import create_default_modifiers_for_team, sessions_v3_is_team_default
 from posthog.hogql.multi_query import SharingQuery, is_query_sharing_enabled
 from posthog.hogql.parser import parse_select, sanitize_client_parser_mode
 from posthog.hogql.placeholders import find_placeholders, replace_placeholders
@@ -293,7 +295,7 @@ class HogQLQueryExecutor:
         self._executing = False
 
     @tracer.start_as_current_span("HogQLQueryExecutor._parse_query")
-    def _parse_query(self):
+    def _parse_query(self) -> None:
         with self.timings.measure("query"):
             if isinstance(self.query, ast.SelectQuery) or isinstance(self.query, ast.SelectSetQuery):
                 self.select_query = self.query
@@ -305,6 +307,19 @@ class HogQLQueryExecutor:
                     # Client-supplied `parserMode` can't force the best-effort-guarded cpp backend.
                     parser_mode=sanitize_client_parser_mode(self.query_modifiers.parserMode),
                 )
+        self._fall_back_to_sessions_v2_for_v2_only_fields()
+
+    def _fall_back_to_sessions_v2_for_v2_only_fields(self) -> None:
+        # A query written against v2 keeps reading v2 when v3 is only the new-organization default.
+        if self.query_modifiers.sessionTableVersion != SessionTableVersion.V3:
+            return
+        filters = self.filters.model_dump_json() if self.filters is not None else ""
+        if not references_sessions_v2_only_field(self.select_query) and not any(
+            name in filters for name in SESSIONS_V2_ONLY_FIELDS
+        ):
+            return
+        if sessions_v3_is_team_default(self.team):
+            self.query_modifiers.sessionTableVersion = SessionTableVersion.V2
 
     @tracer.start_as_current_span("HogQLQueryExecutor._process_variables")
     def _process_variables(self):
