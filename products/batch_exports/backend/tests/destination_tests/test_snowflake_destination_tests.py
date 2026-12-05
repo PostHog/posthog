@@ -13,6 +13,7 @@ from products.batch_exports.backend.destination_tests.snowflake import (
     Status,
 )
 from products.batch_exports.backend.temporal.destinations.snowflake_batch_export import load_private_key
+from products.batch_exports.backend.tests.temporal.destinations.snowflake.utils import snowflake_test_database_name
 
 REQUIRED_ENV_VARS = (
     "SNOWFLAKE_WAREHOUSE",
@@ -29,7 +30,9 @@ def snowflake_env_vars_are_set():
     return True
 
 
-SKIP_IF_MISSING_REQUIRED_ENV_VARS = pytest.mark.requires_vendor_credentials(check=snowflake_env_vars_are_set)
+SKIP_IF_MISSING_REQUIRED_ENV_VARS = pytest.mark.requires_vendor_credentials(
+    check=snowflake_env_vars_are_set, vendor="snowflake"
+)
 
 pytestmark = [SKIP_IF_MISSING_REQUIRED_ENV_VARS, pytest.mark.asyncio]
 
@@ -37,7 +40,7 @@ pytestmark = [SKIP_IF_MISSING_REQUIRED_ENV_VARS, pytest.mark.asyncio]
 @pytest.fixture
 def database():
     """Generate a unique database name for tests."""
-    return f"test_batch_exports_{uuid.uuid4()}"
+    return snowflake_test_database_name()
 
 
 @pytest.fixture
@@ -304,31 +307,32 @@ def password():
 
 
 @pytest.fixture
-def user(snowflake_cursor, password):
+def user(snowflake_cursor, database, password):
     """Manage a test user without any privileges."""
-    test_user = "EMPTY_TEST_USER"
-    snowflake_cursor.execute(f"DROP USER IF EXISTS {test_user}")
+    test_user = f"{database.replace('-', '').upper()}_USER"
 
     # Snowflake now enforces 2FA on many accounts so we need to bypass this for this new user
-    snowflake_cursor.execute(f"CREATE USER {test_user} PASSWORD = '{password}' MINS_TO_BYPASS_MFA = 30")
+    snowflake_cursor.execute(
+        f"CREATE USER {test_user} PASSWORD = '{password}' MINS_TO_BYPASS_MFA = 30 DAYS_TO_EXPIRY = 1"
+    )
 
-    yield test_user
-
-    snowflake_cursor.execute(f"DROP USER {test_user}")
+    try:
+        yield test_user
+    finally:
+        snowflake_cursor.execute(f"DROP USER {test_user}")
 
 
 @pytest.fixture
-def role(snowflake_cursor, snowflake_config, user, ensure_database):
+def role(snowflake_cursor, database, user, ensure_database):
     """Manage a test role without any privileges."""
-    test_role = "EMPTY_TEST_ROLE"
-    snowflake_cursor.execute(f"DROP ROLE IF EXISTS {test_role}")
+    test_role = f"{database.replace('-', '').upper()}_ROLE"
 
     snowflake_cursor.execute(f"CREATE ROLE {test_role}")
-    snowflake_cursor.execute(f"GRANT ROLE {test_role} TO USER {user}")
-
-    yield test_role
-
-    snowflake_cursor.execute(f"DROP ROLE {test_role}")
+    try:
+        snowflake_cursor.execute(f"GRANT ROLE {test_role} TO USER {user}")
+        yield test_role
+    finally:
+        snowflake_cursor.execute(f"DROP ROLE {test_role}")
 
 
 async def test_snowflake_schema_without_permissions(

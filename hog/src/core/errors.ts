@@ -127,6 +127,17 @@ export function wrapFailure(
     return new HogError(code, `${context}: ${message}`, hint, EXIT_FAILURE, details, serverDetail)
 }
 
+// The code of a failed system call, such as EACCES. It never holds a path, so telemetry can carry it.
+export function errnoCode(error: unknown): string | undefined {
+    const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined
+    return typeof code === 'string' && /^E[A-Z0-9]+$/.test(code) ? code : undefined
+}
+
+export function errnoDetails(error: unknown): Readonly<Record<string, unknown>> | undefined {
+    const errno = errnoCode(error)
+    return errno === undefined ? undefined : { errno }
+}
+
 export const SERVER_DETAIL_HIDDEN = "PostHog's reason is hidden in CI. Run the command outside CI to see it."
 
 export function withServerDetail(message: string, serverDetail: string): string {

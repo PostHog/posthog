@@ -4,7 +4,7 @@ from parameterized import parameterized
 
 from products.warehouse_sources.sources.profound._config import ProfoundSourceConfig
 from products.warehouse_sources.sources.profound.source import ProfoundSource
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, route
+from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, error_message_matches, route
 
 SOURCE_MODULE = "products.warehouse_sources.sources.profound.source"
 
@@ -84,3 +84,25 @@ class TestProfoundSource:
 
         assert result.raised is None
         assert result.paths == ["/v1/org/categories"]
+
+    @parameterized.expand(
+        [
+            ("rejected_request_stops", 400, True),
+            ("rate_limit_retries", 429, False),
+            ("server_error_retries", 500, False),
+        ]
+    )
+    def test_a_rejected_report_request_is_not_retried(self, _name: str, status: int, non_retryable: bool) -> None:
+        # Profound answers the same 400 to a resent body, so retrying only repeats the failure.
+        result = _driver().run(
+            "Citations",
+            route(
+                {
+                    "/v1/org/categories": [ScriptedResponse(json=[{"id": "c1"}])],
+                    "/v2/reports/citations": [ScriptedResponse(status=status, json={"detail": "rejected"})] * 10,
+                }
+            ),
+        )
+
+        assert result.raised is not None
+        assert error_message_matches(str(result.raised), ProfoundSource().get_non_retryable_errors()) is non_retryable

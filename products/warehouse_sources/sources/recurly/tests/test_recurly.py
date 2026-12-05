@@ -8,6 +8,7 @@ from products.warehouse_sources.sources.recurly._config import RecurlySourceConf
 from products.warehouse_sources.sources.recurly.recurly import (
     RecurlyPaginator,
     RecurlyResumeConfig,
+    _bulk_coupons,
     _extract_cursor,
     _format_datetime,
     _usage_add_ons,
@@ -83,6 +84,23 @@ class TestUsageAddOns:
         rows = _usage_add_ons({"id": "sub-1", "add_ons": add_ons})
 
         assert rows == [{"subscription_id": "sub-1", "add_on_id": add_on_id} for add_on_id in expected_add_on_ids]
+
+
+class TestBulkCoupons:
+    @pytest.mark.parametrize(
+        "coupon, expected",
+        [
+            ({"id": "c1", "coupon_type": "bulk"}, [{"coupon_id": "c1"}]),
+            ({"id": "c1", "coupon_type": "single_code"}, []),
+            ({"id": "c1"}, []),
+            ({"coupon_type": "bulk"}, []),
+            ({"id": None, "coupon_type": "bulk"}, []),
+        ],
+    )
+    def test_only_bulk_coupons_with_an_id_are_requested(
+        self, coupon: dict[str, Any], expected: list[dict[str, Any]]
+    ) -> None:
+        assert _bulk_coupons(coupon) == expected
 
 
 class TestRecurlyPaginator:
@@ -264,6 +282,78 @@ class TestRecurlyFanOut:
         ]
         assert {(r.param("sort"), r.param("order"), r.param("limit")) for r in usage_requests} == {
             ("recorded_timestamp", "asc", "200")
+        }
+
+    def test_account_balances_turn_each_balance_object_into_one_row(self) -> None:
+        balance: dict[str, Any] = {
+            "object": "account_balance",
+            "account": {"id": "a1", "code": "acme"},
+            "past_due": True,
+            "balances": [{"currency": "USD", "amount": 12.5}, {"currency": "EUR", "amount": 0}],
+        }
+        result = self._driver().run(
+            "account_balances",
+            route(
+                {
+                    "/accounts": [ScriptedResponse(json=_list_body([{"id": "a1"}, {"id": "a2"}, {"id": "a3"}]))],
+                    "/accounts/a1/balance": [ScriptedResponse(json=balance)],
+                    # An account removed between the listing and its balance fetch.
+                    "/accounts/a2/balance": [ScriptedResponse(status=404, json={"error": {}})],
+                    "/accounts/a3/balance": [
+                        ScriptedResponse(json={"object": "account_balance", "past_due": False, "balances": []})
+                    ],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert [(row["account_id"], row["past_due"], row["balances"]) for row in result.rows] == [
+            ("a1", True, balance["balances"]),
+            ("a3", False, []),
+        ]
+        assert all("_accounts_id" not in row for row in result.rows)
+        balance_queries = [request.query for request in result.requests if request.path.endswith("/balance")]
+        # The spec declares no query parameters for the balance endpoint.
+        assert balance_queries == [{}, {}, {}]
+
+    def test_unique_coupon_codes_walk_only_bulk_coupons_and_tag_rows(self) -> None:
+        coupons: list[dict[str, Any]] = [
+            {"id": "c1", "coupon_type": "bulk"},
+            {"id": "c2", "coupon_type": "single_code"},
+            {"id": "c3", "coupon_type": "bulk"},
+        ]
+        result = self._driver().run(
+            "unique_coupon_codes",
+            route(
+                {
+                    "/coupons": [ScriptedResponse(json=_list_body(coupons))],
+                    "/coupons/c1/unique_coupon_codes": [
+                        ScriptedResponse(
+                            json=_list_body(
+                                [{"id": "u1", "bulk_coupon_id": "c1"}],
+                                has_more=True,
+                                next_path="/coupons/c1/unique_coupon_codes?cursor=c2",
+                            )
+                        ),
+                        ScriptedResponse(json=_list_body([{"id": "u2", "bulk_coupon_id": "c1"}])),
+                    ],
+                    "/coupons/c3/unique_coupon_codes": [
+                        ScriptedResponse(json=_list_body([{"id": "u3", "bulk_coupon_id": "c3"}]))
+                    ],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert [(row["coupon_id"], row["id"]) for row in result.rows] == [("c1", "u1"), ("c1", "u2"), ("c3", "u3")]
+        code_requests = [request for request in result.requests if request.path.endswith("/unique_coupon_codes")]
+        assert [(request.path, request.param("cursor")) for request in code_requests] == [
+            ("/coupons/c1/unique_coupon_codes", None),
+            ("/coupons/c1/unique_coupon_codes", "c2"),
+            ("/coupons/c3/unique_coupon_codes", None),
+        ]
+        assert {(r.param("sort"), r.param("order"), r.param("limit")) for r in code_requests} == {
+            ("created_at", "asc", "200")
         }
 
     def test_resume_skips_completed_parents_and_continues_the_current_one(self) -> None:

@@ -102,6 +102,17 @@ const deltalite = suite('build-deltalite.yml')
 const agentEgress = suite('ci-agent-egress.yml')
 const llmAnalyticsImage = suite('cd-llm-analytics-image.yml')
 const aeoImage = suite('cd-aeo-image.yml')
+const containerImages = suite('container-images-cd.yml')
+const PUBLIC_IMAGES_PAUSED = { CD_DEPLOY_ENABLED: 'true', PUBLIC_IMAGE_PUSH_PAUSED: 'true' }
+const dispatchExpecting = (expectedSha: string): ReturnType<typeof workflowDispatch> => {
+    const github = workflowDispatch()
+    return { ...github, event: { ...(github.event as object), inputs: { 'expected-sha': expectedSha } } }
+}
+const noWorkerChanges = {
+    posthog_build: {
+        check_temporal_worker_changes: pathsFilter({ nodejs: false, selfDriving: false }),
+    },
+}
 const mcpImage = suite('cd-mcp-image.yml')
 const agentProxyImage = suite('cd-agent-proxy-image.yml')
 const storybook = suite('ci-storybook.yml')
@@ -607,7 +618,7 @@ const EXPECTATIONS: Expectation[] = [
     ...[push(), workflowDispatch()].map((github, index) =>
         llmAnalyticsImage(
             { name: index ? 'master dispatch' : 'master push', github, vars: { CD_DEPLOY_ENABLED: 'true' } },
-            { runs: ['posthog_llm_analytics_build', 'deploy_dispatch', 'ordered_image_alias'] }
+            { runs: ['posthog_llm_analytics_build', 'ordered_image_alias'] }
         )
     ),
     llmAnalyticsImage(
@@ -616,11 +627,11 @@ const EXPECTATIONS: Expectation[] = [
             github: push(),
             vars: { CD_DEPLOY_ENABLED: 'true', ORDERED_IMAGE_ALIAS_PAUSED: 'true' },
         },
-        { runs: ['posthog_llm_analytics_build', 'deploy_dispatch'], skipped: ['ordered_image_alias'] }
+        { runs: ['posthog_llm_analytics_build'], skipped: ['ordered_image_alias'] }
     ),
     llmAnalyticsImage(
         { name: 'publishing disabled', github: push(), vars: { CD_DEPLOY_ENABLED: 'false' } },
-        { runs: ['posthog_llm_analytics_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+        { runs: ['posthog_llm_analytics_build'], skipped: ['ordered_image_alias'] }
     ),
     llmAnalyticsImage(
         {
@@ -628,15 +639,15 @@ const EXPECTATIONS: Expectation[] = [
             github: pullRequest({ labels: ['build-llm-analytics-image'] }),
             vars: { CD_DEPLOY_ENABLED: 'true' },
         },
-        { runs: ['posthog_llm_analytics_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+        { runs: ['posthog_llm_analytics_build'], skipped: ['ordered_image_alias'] }
     ),
     llmAnalyticsImage(
         { name: 'ready PR', vars: { CD_DEPLOY_ENABLED: 'true' } },
-        { skipped: ['posthog_llm_analytics_build', 'deploy_dispatch', 'ordered_image_alias'] }
+        { skipped: ['posthog_llm_analytics_build', 'ordered_image_alias'] }
     ),
     llmAnalyticsImage(
         { name: 'branch dispatch', github: workflowDispatch('feat/example'), vars: { CD_DEPLOY_ENABLED: 'true' } },
-        { runs: ['posthog_llm_analytics_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+        { runs: ['posthog_llm_analytics_build'], skipped: ['ordered_image_alias'] }
     ),
     llmAnalyticsImage(
         {
@@ -644,7 +655,7 @@ const EXPECTATIONS: Expectation[] = [
             github: { ...push(), repository_owner: 'octocat' },
             vars: { CD_DEPLOY_ENABLED: 'true' },
         },
-        { skipped: ['posthog_llm_analytics_build', 'deploy_dispatch', 'ordered_image_alias'] }
+        { skipped: ['posthog_llm_analytics_build', 'ordered_image_alias'] }
     ),
     llmAnalyticsImage(
         {
@@ -656,23 +667,7 @@ const EXPECTATIONS: Expectation[] = [
         {
             results: {
                 posthog_llm_analytics_build: 'failure',
-                deploy_dispatch: 'skipped',
                 ordered_image_alias: 'skipped',
-            },
-        }
-    ),
-    llmAnalyticsImage(
-        {
-            name: 'failed dispatch',
-            github: push(),
-            vars: { CD_DEPLOY_ENABLED: 'true' },
-            steps: { deploy_dispatch: { deployer: { outcome: 'failure' } } },
-        },
-        {
-            results: {
-                posthog_llm_analytics_build: 'success',
-                deploy_dispatch: 'failure',
-                ordered_image_alias: 'success',
             },
         }
     ),
@@ -811,8 +806,28 @@ const EXPECTATIONS: Expectation[] = [
     ...[push(), workflowDispatch()].map((github, index) =>
         aeoImage(
             { name: index ? 'master dispatch' : 'master push', github, vars: { CD_DEPLOY_ENABLED: 'true' } },
-            { runs: ['posthog_aeo_build', 'deploy_dispatch', 'ordered_image_alias'] }
+            { runs: ['posthog_aeo_build', 'ordered_image_alias'] }
         )
+    ),
+    containerImages(
+        { name: 'master push, public images paused', github: push(), vars: PUBLIC_IMAGES_PAUSED },
+        { runs: ['posthog_build', 'paused_release_fanout'] }
+    ),
+    containerImages(
+        { name: 'master push', github: push(), vars: { CD_DEPLOY_ENABLED: 'true' } },
+        { runs: ['posthog_build'], skipped: ['paused_release_fanout'] }
+    ),
+    containerImages(
+        { name: 'master dispatch, public images paused', github: workflowDispatch(), vars: PUBLIC_IMAGES_PAUSED },
+        { runs: ['posthog_build'], skipped: ['paused_release_fanout'] }
+    ),
+    containerImages(
+        {
+            name: 'publishing disabled, public images paused',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'false', PUBLIC_IMAGE_PUSH_PAUSED: 'true' },
+        },
+        { skipped: ['posthog_build', 'paused_release_fanout'] }
     ),
     aeoImage(
         {
@@ -820,11 +835,11 @@ const EXPECTATIONS: Expectation[] = [
             github: push(),
             vars: { CD_DEPLOY_ENABLED: 'true', ORDERED_IMAGE_ALIAS_PAUSED: 'true' },
         },
-        { runs: ['posthog_aeo_build', 'deploy_dispatch'], skipped: ['ordered_image_alias'] }
+        { runs: ['posthog_aeo_build'], skipped: ['ordered_image_alias'] }
     ),
     aeoImage(
         { name: 'publishing disabled', github: push(), vars: { CD_DEPLOY_ENABLED: 'false' } },
-        { runs: ['posthog_aeo_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+        { runs: ['posthog_aeo_build'], skipped: ['ordered_image_alias'] }
     ),
     aeoImage(
         {
@@ -832,7 +847,7 @@ const EXPECTATIONS: Expectation[] = [
             github: pullRequest({ labels: ['build-aeo-image'] }),
             vars: { CD_DEPLOY_ENABLED: 'true' },
         },
-        { runs: ['posthog_aeo_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+        { runs: ['posthog_aeo_build'], skipped: ['ordered_image_alias'] }
     ),
     // A fork's labeled PR never reaches the AWS steps, which would fail without the repository's secrets.
     aeoImage(
@@ -841,15 +856,15 @@ const EXPECTATIONS: Expectation[] = [
             github: pullRequest({ labels: ['build-aeo-image'], fork: true }),
             vars: { CD_DEPLOY_ENABLED: 'true' },
         },
-        { skipped: ['posthog_aeo_build', 'deploy_dispatch', 'ordered_image_alias'] }
+        { skipped: ['posthog_aeo_build', 'ordered_image_alias'] }
     ),
     aeoImage(
         { name: 'ready PR', vars: { CD_DEPLOY_ENABLED: 'true' } },
-        { skipped: ['posthog_aeo_build', 'deploy_dispatch', 'ordered_image_alias'] }
+        { skipped: ['posthog_aeo_build', 'ordered_image_alias'] }
     ),
     aeoImage(
         { name: 'branch dispatch', github: workflowDispatch('feat/example'), vars: { CD_DEPLOY_ENABLED: 'true' } },
-        { runs: ['posthog_aeo_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+        { runs: ['posthog_aeo_build'], skipped: ['ordered_image_alias'] }
     ),
     aeoImage(
         {
@@ -857,7 +872,7 @@ const EXPECTATIONS: Expectation[] = [
             github: { ...push(), repository_owner: 'octocat' },
             vars: { CD_DEPLOY_ENABLED: 'true' },
         },
-        { skipped: ['posthog_aeo_build', 'deploy_dispatch', 'ordered_image_alias'] }
+        { skipped: ['posthog_aeo_build', 'ordered_image_alias'] }
     ),
     aeoImage(
         {
@@ -869,23 +884,7 @@ const EXPECTATIONS: Expectation[] = [
         {
             results: {
                 posthog_aeo_build: 'failure',
-                deploy_dispatch: 'skipped',
                 ordered_image_alias: 'skipped',
-            },
-        }
-    ),
-    aeoImage(
-        {
-            name: 'failed dispatch',
-            github: push(),
-            vars: { CD_DEPLOY_ENABLED: 'true' },
-            steps: { deploy_dispatch: { deployer: { outcome: 'failure' } } },
-        },
-        {
-            results: {
-                posthog_aeo_build: 'success',
-                deploy_dispatch: 'failure',
-                ordered_image_alias: 'success',
             },
         }
     ),
@@ -1387,6 +1386,72 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
         { name: 'ready PR, vs-base sections posted after both builds', github: pullRequest() },
         { job: 'frontend-size-report', step: 'layer-graph', runs: true }
     ),
+    ...['deploy-ingestion', 'deploy-self-driving'].flatMap((step) =>
+        [
+            { name: 'no worker changes', vars: { CD_DEPLOY_ENABLED: 'true' }, runs: false },
+            { name: 'no worker changes, public images paused', vars: PUBLIC_IMAGES_PAUSED, runs: true },
+        ].map(({ name, vars, runs }) => ({
+            file: 'container-images-cd.yml',
+            job: 'posthog_build',
+            step,
+            scenario: { name, github: push(), vars, steps: noWorkerChanges },
+            runs,
+        }))
+    ),
+    ...['dispatch-releases'].flatMap((step) =>
+        [
+            { name: 'a commit to release', releaseSha: 'a'.repeat(40), runs: true },
+            { name: 'no commit to release', releaseSha: '', runs: false },
+        ].map(({ name, releaseSha, runs }) => ({
+            file: 'container-images-cd.yml',
+            job: 'paused_release_fanout',
+            step,
+            scenario: {
+                name,
+                github: push(),
+                vars: PUBLIC_IMAGES_PAUSED,
+                steps: { paused_release_fanout: { 'branch-head': { outputs: { 'release-sha': releaseSha } } } },
+            },
+            runs,
+        }))
+    ),
+    ...[
+        { file: 'container-images-cd.yml', job: 'posthog_build' },
+        { file: 'cd-llm-analytics-image.yml', job: 'posthog_llm_analytics_build' },
+        { file: 'cd-aeo-image.yml', job: 'posthog_aeo_build' },
+    ].flatMap(({ file, job }) =>
+        [
+            { name: 'master push', github: push(), runs: false },
+            { name: 'plain dispatch', github: dispatchExpecting(''), runs: false },
+            {
+                name: 'dispatch at the expected commit',
+                github: dispatchExpecting(String(workflowDispatch().sha)),
+                runs: false,
+            },
+            { name: 'dispatch resolved to a newer commit', github: dispatchExpecting('f'.repeat(40)), runs: true },
+        ].map(({ name, github, runs }) => ({
+            file,
+            job,
+            step: 'expected-sha',
+            scenario: { name, github, vars: PUBLIC_IMAGES_PAUSED },
+            runs,
+        }))
+    ),
+    ...[
+        { name: 'master push', github: push(), runs: true },
+        { name: 'break-glass dispatch', github: dispatchExpecting(''), runs: false },
+        {
+            name: 'paused-release fan-out dispatch',
+            github: dispatchExpecting(String(workflowDispatch().sha)),
+            runs: true,
+        },
+    ].map(({ name, github, runs }) => ({
+        file: 'container-images-cd.yml',
+        job: 'posthog_build',
+        step: 'verify-boot',
+        scenario: { name, github, vars: PUBLIC_IMAGES_PAUSED },
+        runs,
+    })),
 ]
 
 const namedJobs = (file: string): Set<string> =>
@@ -2509,6 +2574,80 @@ describe('CI workflow run plans', () => {
         expect(gate.status, gate.stdout).toBe(0)
     })
 
+    it.each([
+        ['ready PR, backend Python only', pullRequest(), { mcp: false, 'mcp-backend': true }, 2, 2, false, false],
+        ['ready PR, MCP change', pullRequest(), { mcp: true, 'mcp-backend': false }, 2, 2, true, true],
+        ['ready PR, truncated list', pullRequest(), { mcp: false, 'mcp-backend': false }, 3000, 3500, false, false],
+        [
+            'ready PR labeled run-ci-mcp, backend Python only',
+            pullRequest({ labels: ['run-ci-mcp'] }),
+            { mcp: false, 'mcp-backend': true },
+            2,
+            2,
+            false,
+            true,
+        ],
+        [
+            'draft PR labeled run-ci-mcp, backend Python only',
+            pullRequest({ draft: true, labels: ['run-ci-mcp'] }),
+            { mcp: false, 'mcp-backend': true },
+            2,
+            2,
+            false,
+            false,
+        ],
+        ['merge queue, backend Python only', mergeQueue(), { mcp: false, 'mcp-backend': true }, 2, 2, false, true],
+        ['merge queue, nothing MCP reads', mergeQueue(), { mcp: false, 'mcp-backend': false }, 2, 2, false, false],
+        ['merge queue, API file cap', mergeQueue(), { mcp: false, 'mcp-backend': false }, 3000, 3000, false, true],
+        ['merge queue, truncated list', mergeQueue(), { mcp: false, 'mcp-backend': false }, 3000, 3500, false, true],
+        ['merge queue, count mismatch', mergeQueue(), { mcp: false, 'mcp-backend': false }, 3, 2, false, true],
+    ] as const)('MCP CI on a %s', (name, github, changed, fileCount, changedFiles, unitRuns, integrationRuns) => {
+        const wf = workflow('ci-mcp.yml')
+        const event = github.event as Record<string, JsonValue>
+        const filter = pathsFilter({ ...changed, 'mcp-typescript': false })
+        const plan = planWorkflow(wf, {
+            name,
+            github: {
+                ...github,
+                event: { ...event, pull_request: { ...(event.pull_request as object), changed_files: changedFiles } },
+            },
+            steps: {
+                changes: {
+                    filter: { outputs: { ...filter.outputs, all_files: 'true', all_files_count: `${fileCount}` } },
+                },
+            },
+        })
+        expect(plan.errors).toEqual([])
+        for (const job of ['build', 'unit-tests']) {
+            expect(plan.jobs[job]?.result, job).toBe(unitRuns ? 'success' : 'skipped')
+        }
+        expect(plan.jobs['integration-tests']?.result).toBe(integrationRuns ? 'success' : 'skipped')
+        // The gate must still read a failed integration run when only mcp-backend matched,
+        // or a backend change that breaks MCP passes the merge queue green.
+        const needs = Object.fromEntries(
+            ['changes', 'build', 'unit-tests', 'integration-tests', 'handle-snapshots'].map((job) => [
+                job,
+                {
+                    result: job === 'integration-tests' && integrationRuns ? 'failure' : plan.jobs[job]?.result,
+                    outputs: plan.jobs[job]?.outputs ?? {},
+                },
+            ])
+        )
+        const script = evaluateValue(
+            wf.jobs.mcp_tests?.steps?.find((step) => step.name === 'Check all MCP jobs')?.run,
+            { needs },
+            planFunctions({ dependenciesSucceeded: false, dependenciesFailed: true, cancelled: false })
+        )
+        const gate = spawnSync('bash', ['-eu', '-c', String(script)], { encoding: 'utf8' })
+        expect(gate.status, gate.stdout).toBe(integrationRuns ? 1 : 0)
+    })
+
+    it('MCP CI reuses a result only when the backend the integration tests boot is unchanged', () => {
+        const filterStep = workflow('ci-mcp.yml').jobs.changes?.steps?.find((step) => step.id === 'filter')
+        const scope = String(filterStep?.with?.['reuse-filters']).trim().split('\n')
+        expect(scope).toEqual(['mcp', 'mcp-backend', 'mcp-typescript'])
+    })
+
     it.each(['ci-nodejs-container.yml', 'ci-recording-rasterizer-container.yml'])(
         '%s builds a PR image once the PR is ready, never for a draft',
         (file) => {
@@ -2735,6 +2874,14 @@ ${script}
         }
     )
 
+    // Kargo deploys these workers from the ordered release tags, so a deploy job must not come back.
+    it.each([
+        ['cd-llm-analytics-image.yml', ['ordered_image_alias', 'posthog_llm_analytics_build']],
+        ['cd-aeo-image.yml', ['ordered_image_alias', 'posthog_aeo_build']],
+    ])('%s defines only the build and ordered alias jobs', (file, jobs) => {
+        expect(Object.keys(workflow(file).jobs).sort()).toEqual(jobs)
+    })
+
     it.each(EXPECTATIONS)(
         '$file on $scenario.name runs the intended jobs',
         ({ file, scenario, runs, skipped, results }) => {
@@ -2761,6 +2908,40 @@ ${script}
     )
 })
 
+describe('paused release hand-off', () => {
+    const images = workflow('container-images-cd.yml')
+    const skipPattern = new RegExp(
+        String(
+            images.jobs.paused_release_fanout?.steps?.find((step) => step.id === 'branch-head')?.env
+                ?.PATHS_THAT_SKIP_THE_IMAGE_BUILD
+        )
+    )
+    const ignoredByTrigger = (images.on as { push: { 'paths-ignore': string[] } }).push['paths-ignore']
+    const ignoredByChanges = String(images.jobs.changes?.steps?.find((step) => step.id === 'filter')?.with?.filters)
+        .split('\n')
+        .map((line) => line.trim().match(/^- '!(.+)'$/)?.[1])
+        .filter((glob): glob is string => glob !== undefined)
+
+    it.each([...ignoredByTrigger, ...ignoredByChanges])(
+        'treats a push that only touches %s as one that builds no image',
+        (glob) => {
+            expect(skipPattern.test(glob.replace('**', 'any/file.txt'))).toBe(true)
+        }
+    )
+
+    it.each(['posthog/api/__init__.py', 'frontend/src/index.tsx', 'rust-tools/x', 'products/desktop-ish/x'])(
+        'treats a push touching %s as one that builds an image',
+        (file) => {
+            expect(skipPattern.test(file)).toBe(false)
+        }
+    )
+
+    it('reads both lists of image-skipping paths', () => {
+        expect(ignoredByTrigger.length).toBeGreaterThan(0)
+        expect(ignoredByChanges.length).toBeGreaterThan(0)
+    })
+})
+
 describe('run-ci label removal', () => {
     const removals = [
         { file: DEPOT_BACKEND, label: 'run-ci-backend', job: 'remove-full-run-label' },
@@ -2776,9 +2957,9 @@ describe('run-ci label removal', () => {
             workflow(file).jobs[job]?.steps?.filter((step) => String(step.run ?? '').includes(`labels/${label}`))
         )
         expect(removalSteps(file, label)).toHaveLength(1)
-        expect(
-            [...workflowFiles, DEPOT_BACKEND].filter((other) => removalSteps(other, label).length > 0)
-        ).toEqual([file])
+        expect([...workflowFiles, DEPOT_BACKEND].filter((other) => removalSteps(other, label).length > 0)).toEqual([
+            file,
+        ])
     })
 
     it('mints the PostHog tests App token in a backend job that runs no pull request code', () => {
@@ -2788,8 +2969,7 @@ describe('run-ci label removal', () => {
         )
         expect(
             steps.filter(
-                (step) =>
-                    /^(\.\/|actions\/checkout@)/.test(step.uses ?? '') || /\bgit\b/.test(String(step.run ?? ''))
+                (step) => /^(\.\/|actions\/checkout@)/.test(step.uses ?? '') || /\bgit\b/.test(String(step.run ?? ''))
             )
         ).toEqual([])
     })

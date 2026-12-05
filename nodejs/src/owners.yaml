@@ -66,6 +66,7 @@ rules:
     - match:
           - '/common/services/internal-capture*.test.*'
           - '/common/utils/connection-rate-limiter.test.*'
+          - '/common/utils/scrub-url-for-logs.test.*'
           - '/common/utils/seal-intrinsics.test.*'
           - '/messaging/push-subscriptions/*.test.*'
       owners: team-workflows

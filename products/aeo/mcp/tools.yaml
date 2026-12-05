@@ -342,6 +342,19 @@ tools:
             id:
                 description: The prompt id (a UUID), from `aeo-prompts-list`.
         feature_flag: web-analytics-content-autopilot
+    aeo-prompts-head-to-head-prompts-get:
+        operation: aeo_prompts_head_to_head_prompts
+        enabled: false
+        disabled_reason: The route lands first; the tool is enabled once it is deployed everywhere
+        title: Compare the project with one competitor across a topic's prompts
+        description: >
+            List the prompts of one topic (`topic`, empty for prompts with no topic) whose answers name both the project
+            and one competitor (`brand`, its domain from `aeo-prompts-rankings-get`), from `date_from` to `date_to` (a
+            date such as `2026-11-01` or a relative day such as `-30d`, the default; at most 91 days, in the project's
+            timezone). Each prompt has `shared_answers`, the answers naming both, and `own_first_share`, the share of
+            them that name the project first. Pass the `date_from`, `date_to`, `branded` and `engine` of the rankings so
+            the counts match their `head_to_head`. Use it to answer "on which prompts does X get named before us".
+        feature_flag: web-analytics-content-autopilot
     aeo-prompts-import:
         operation: aeo_prompts_bulk_import
         enabled: true
@@ -448,7 +461,11 @@ tools:
             the checks: `all` (default), `branded` (the prompt names the brand) or `non_branded`; prefer `non_branded`
             to judge visibility. Use it to answer "who is winning AI answers in our space" and "which pages do the
             engines cite most". For set totals per engine and topic, use `aeo-prompts-overview-get`. To open the answers
-            behind a domain or a page, pass it to `aeo-prompts-citations-list`.
+            behind a domain or a page, pass it to `aeo-prompts-citations-list`. Each competitor's `head_to_head` covers
+            the answers whose text names both it and the project (`shared_answers`): `own_first_share` is the share that
+            names the project first, overall and per topic, and each topic has `own_average_place` and
+            `rival_average_place`, both brands' mention order among the ranked brands in those answers (lower is
+            better). A share or place over few shared answers is noisy, so quote `shared_answers` with it.
         feature_flag: web-analytics-content-autopilot
     aeo-prompts-search-detail-get:
         operation: aeo_prompts_search_detail

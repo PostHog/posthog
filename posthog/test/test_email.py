@@ -24,6 +24,7 @@ from django.utils import timezone
 import urllib3
 import requests
 import posthoganalytics
+import urllib3.connection
 from celery.exceptions import Retry
 from parameterized import parameterized
 from prometheus_client import REGISTRY
@@ -513,7 +514,9 @@ class TestEmail(BaseTest):
                     urllib3.exceptions.MaxRetryError(
                         urllib3.HTTPConnectionPool("us.posthog.com"),
                         "/",
-                        urllib3.exceptions.NewConnectionError(None, "refused"),
+                        urllib3.exceptions.NewConnectionError(
+                            urllib3.connection.HTTPConnection("us.posthog.com"), "refused"
+                        ),
                     )
                 ),
                 ["transactional email failed"],
