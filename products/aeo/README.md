@@ -148,6 +148,7 @@ A prompt longer than an engine accepts records a failed check without a call.
 | ---------------- | ------------------------------------------------ | ---------------------------------------------------------------------------- | ---------- |
 | `chatgpt-app`    | The ChatGPT app with search (`force_web_search`) | `ai_optimization/chat_gpt/llm_scraper/live/advanced`, up to 2,000 characters | \$0.004    |
 | `google-ai-mode` | Google's AI Mode                                 | `serp/google/ai_mode/live/advanced`, up to 700 characters                    | \$0.004    |
+| `gemini-app`     | The Gemini app                                   | `ai_optimization/gemini/llm_scraper/live/advanced`, up to 2,000 characters   | \$0.004    |
 
 ChatGPT cites nothing on some answers even with search forced, so such an answer is stored as an answer without citations, not as a failure.
 

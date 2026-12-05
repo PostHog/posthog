@@ -35,6 +35,7 @@ from posthog.egress.limiter.policies import Priority
 
 from products.aeo.backend.engines import (
     CHATGPT_APP,
+    GEMINI_APP,
     GOOGLE_AI_MODE,
     CitationCheck,
     ParsedAnswer,
@@ -255,7 +256,8 @@ class DataForSEOEngine:
 
 def parse_llm_scraper(result: dict[str, Any]) -> ParsedAnswer:
     """An LLM Scraper result: `sources` are what the answer cites, `search_results` what the assistant read, and
-    `fan_out_queries` the searches it ran. An answer can come back without any of them, even with web search forced."""
+    `fan_out_queries` the searches it ran. An answer can come back without any of them, even with web search forced,
+    and Gemini's results carry no search results or searches at all."""
     queries = result.get("fan_out_queries")
     return ParsedAnswer(
         answer_text=answer_markdown(result.get("markdown")),
@@ -317,6 +319,14 @@ ENDPOINTS: dict[str, DataForSEOEndpoint] = {
             switches={},
             max_keyword_chars=700,
             parse=parse_ai_overview,
+        ),
+        DataForSEOEndpoint(
+            engine=GEMINI_APP,
+            model="gemini",
+            path="/v3/ai_optimization/gemini/llm_scraper/live/advanced",
+            switches={},
+            max_keyword_chars=2000,
+            parse=parse_llm_scraper,
         ),
     )
 }

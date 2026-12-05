@@ -16,6 +16,7 @@ export const CHECK_COSTS: Record<string, CheckCost> = {
     'openai-web-search': { median: 0.034, p90: 0.037 },
     'chatgpt-app': { median: 0.004, p90: null },
     'google-ai-mode': { median: 0.004, p90: null },
+    'gemini-app': { median: 0.004, p90: null },
 }
 
 const RUNS_PER_MONTH: Record<CheckFrequencyEnumApi, number> = { daily: 30, every_3_days: 10, weekly: 52 / 12 }
