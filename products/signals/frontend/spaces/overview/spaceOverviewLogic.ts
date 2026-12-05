@@ -30,7 +30,6 @@ import {
 import {
     type PaginatedSignalReportListListApi,
     type PaginatedSpaceSpecListApi,
-    type PatchedSpaceGoalUpdateApi,
     type SignalReportListApi,
     SignalsSpacesSpecsListState,
     type SpaceApi,
@@ -38,7 +37,12 @@ import {
     type SpaceSpecApi,
 } from 'products/signals/frontend/generated/api.schemas'
 
-import { isSelfDrivingSpacesEnabled, isSpacesGateAndTeamActive } from '../selfDrivingSpaces'
+import {
+    canLoadSpaceResource,
+    createSpacesReloadListeners,
+    isSelfDrivingSpacesEnabled,
+    isSpacesGateAndTeamActive,
+} from '../selfDrivingSpaces'
 import { parseSpaceApiError } from '../spaceErrors'
 import { isSpaceWriteInFlight, type LoadSpaceOptions, SPACE_GOALS_WRITE_KEY, spaceLogic } from '../spaceLogic'
 import { isSpaceId, type SpaceId } from '../spaceTypes'
@@ -49,17 +53,22 @@ import {
     captureSpaceGoalUpdated,
 } from './overviewAnalytics'
 import {
-    buildCreateGoalPayload,
-    buildUpdateGoalPayload,
+    computeNeedsYouLoading,
     extractLoadError,
+    findValidGoalMoveIndex,
     GOAL_ERROR_FIELDS,
     type GoalErrorField,
+    type GoalInsightOption,
     isForbiddenLoadError,
+    mapInsightOptions,
     mergeById,
     NEEDS_YOU_ITEMS_LIMIT,
     type OverviewLoadError,
     parseNextOffset,
+    prepareGoalSave,
     RECENT_REPORTS_LIMIT,
+    shouldRetryOverviewResource,
+    shouldStartOverviewInitialLoad,
     sortSpaceGoals,
     validateGoalTextLocal,
 } from './overviewHelpers'
@@ -69,11 +78,6 @@ const INSIGHT_SEARCH_DEBOUNCE_MS = 250
 
 export interface SpaceOverviewLogicProps {
     spaceId: SpaceId
-}
-
-export interface GoalInsightOption {
-    shortId: string
-    name: string
 }
 
 export type GoalEditorMode = 'create' | 'edit'
@@ -197,20 +201,10 @@ export interface spaceOverviewLogicActions {
         errorObject?: any
     }
     loadInsightOptionsSuccess: (
-        insightOptionsResult:
-            | {
-                  name: string
-                  shortId: string
-              }[]
-            | null,
+        insightOptionsResult: GoalInsightOption[] | null,
         payload?: string | undefined
     ) => {
-        insightOptionsResult:
-            | {
-                  name: string
-                  shortId: string
-              }[]
-            | null
+        insightOptionsResult: GoalInsightOption[] | null
         payload?: string | undefined
     }
     loadMoreNeedsYouReports: (_: void) => void
@@ -398,10 +392,8 @@ export interface spaceOverviewLogicMeta {
             spacesEnabled: boolean,
             currentTeamId: number | null,
             needsYouReportsResponse: PaginatedSignalReportListListApi | null,
-            needsYouReportsResponseLoading: boolean,
             needsYouReportsUnavailable: boolean,
             proposedSpecsResponse: PaginatedSpaceSpecListApi | null,
-            proposedSpecsResponseLoading: boolean,
             proposedSpecsUnavailable: boolean
         ) => boolean
         recentReports: (recentReportsResponse: PaginatedSignalReportListListApi | null) => SignalReportListApi[]
@@ -574,14 +566,15 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
             null as GoalInsightOption[] | null,
             {
                 loadInsightOptions: async (search: string | undefined, breakpoint) => {
-                    if (!values.spacesEnabled || !values.currentTeamId) {
+                    const isGateOpen = (): boolean => Boolean(values.spacesEnabled && values.currentTeamId)
+                    if (!isGateOpen()) {
                         return null
                     }
                     const query = (search ?? '').trim()
                     if (query.length > 0) {
                         await breakpoint(INSIGHT_SEARCH_DEBOUNCE_MS)
                     }
-                    if (!values.spacesEnabled || !values.currentTeamId) {
+                    if (!isGateOpen()) {
                         return null
                     }
                     const response = await insightsList(String(values.currentTeamId), {
@@ -594,17 +587,10 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
                         throw error
                     })
                     breakpoint()
-                    if (!values.spacesEnabled || !values.currentTeamId) {
+                    if (!isGateOpen()) {
                         return null
                     }
-                    return (response.results ?? [])
-                        .filter((insight): insight is typeof insight & { short_id: string } =>
-                            Boolean(insight.short_id)
-                        )
-                        .map((insight) => ({
-                            shortId: insight.short_id,
-                            name: insight.name || insight.derived_name || 'Untitled insight',
-                        }))
+                    return mapInsightOptions(response.results)
                 },
             },
         ],
@@ -1000,43 +986,26 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
                 s.spacesEnabled,
                 s.currentTeamId,
                 s.needsYouReportsResponse,
-                s.needsYouReportsResponseLoading,
                 s.needsYouReportsUnavailable,
                 s.proposedSpecsResponse,
-                s.proposedSpecsResponseLoading,
                 s.proposedSpecsUnavailable,
             ],
             (
                 spacesEnabled: boolean,
                 currentTeamId: number | null,
                 needsYouReportsResponse: PaginatedSignalReportListListApi | null,
-                needsYouReportsResponseLoading: boolean,
                 needsYouReportsUnavailable: boolean,
                 proposedSpecsResponse: PaginatedSpaceSpecListApi | null,
-                proposedSpecsResponseLoading: boolean,
                 proposedSpecsUnavailable: boolean
-            ): boolean => {
-                if (!spacesEnabled || !isSpaceId(props.spaceId)) {
-                    return false
-                }
-                if (currentTeamId === null) {
-                    return true
-                }
-                const reportsResolved = needsYouReportsResponse !== null || needsYouReportsUnavailable
-                const specsResolved = proposedSpecsResponse !== null || proposedSpecsUnavailable
-                if (reportsResolved && specsResolved) {
-                    return false
-                }
-                const hasItems =
-                    (needsYouReportsResponse?.results.length ?? 0) > 0 ||
-                    (proposedSpecsResponse?.results.length ?? 0) > 0
-                if (hasItems) {
-                    return false
-                }
-                return (
-                    needsYouReportsResponseLoading || proposedSpecsResponseLoading || !reportsResolved || !specsResolved
-                )
-            },
+            ): boolean =>
+                computeNeedsYouLoading({
+                    canLoad: spacesEnabled && isSpaceId(props.spaceId),
+                    currentTeamId,
+                    needsYouReportsResponse,
+                    needsYouReportsUnavailable,
+                    proposedSpecsResponse,
+                    proposedSpecsUnavailable,
+                }),
         ],
         recentReports: [
             (s) => [s.recentReportsResponse],
@@ -1070,38 +1039,69 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
     })),
 
     listeners(({ actions, props, values, cache }) => {
+        const shouldRefreshInsightOptions = (): boolean =>
+            values.goalEditorOpen &&
+            !values.insightOptionsResultLoading &&
+            !values.insightOptionsUnavailable &&
+            values.insightOptionsResolvedQuery !== values.insightSearch.trim()
+
         const syncInitialLoads = (): void => {
-            if (!values.spacesEnabled || !values.currentTeamId || !isSpaceId(props.spaceId)) {
+            if (!canLoadSpaceResource(values.spacesEnabled, values.currentTeamId, props.spaceId)) {
                 return
             }
             if (
-                values.needsYouReportsResponse === null &&
-                !values.needsYouReportsResponseLoading &&
-                !values.needsYouReportsUnavailable
+                shouldStartOverviewInitialLoad(
+                    values.needsYouReportsResponse,
+                    values.needsYouReportsResponseLoading,
+                    values.needsYouReportsUnavailable
+                )
             ) {
                 actions.loadNeedsYouReports()
             }
             if (
-                values.proposedSpecsResponse === null &&
-                !values.proposedSpecsResponseLoading &&
-                !values.proposedSpecsUnavailable
+                shouldStartOverviewInitialLoad(
+                    values.proposedSpecsResponse,
+                    values.proposedSpecsResponseLoading,
+                    values.proposedSpecsUnavailable
+                )
             ) {
                 actions.loadProposedSpecs()
             }
             if (
-                values.recentReportsResponse === null &&
-                !values.recentReportsResponseLoading &&
-                !values.recentReportsUnavailable
+                shouldStartOverviewInitialLoad(
+                    values.recentReportsResponse,
+                    values.recentReportsResponseLoading,
+                    values.recentReportsUnavailable
+                )
             ) {
                 actions.loadRecentReports()
             }
-            if (
-                values.goalEditorOpen &&
-                !values.insightOptionsResultLoading &&
-                !values.insightOptionsUnavailable &&
-                values.insightOptionsResolvedQuery !== values.insightSearch.trim()
-            ) {
+            if (shouldRefreshInsightOptions()) {
                 actions.loadInsightOptions(values.insightSearch)
+            }
+        }
+
+        const acquireGoalWriteSpace = (): ReturnType<typeof spaceLogic.build> | null => {
+            if (values.goalWriteInFlight) {
+                return null
+            }
+            const ownerSpace = spaceLogic.findMounted({ spaceId: props.spaceId })
+            if (!ownerSpace || isSpaceWriteInFlight(ownerSpace.values.inFlightWrites, SPACE_GOALS_WRITE_KEY)) {
+                return null
+            }
+            return ownerSpace
+        }
+
+        const settleGoalWriteOnError = (
+            ownerSpace: ReturnType<typeof spaceLogic.build>,
+            spaceId: SpaceId,
+            onMountedError: () => void
+        ): void => {
+            if (spaceLogic.findMounted({ spaceId }) === ownerSpace) {
+                ownerSpace.actions.markWriteSettled(SPACE_GOALS_WRITE_KEY)
+            }
+            if (!cache.unmounted) {
+                onMountedError()
             }
         }
 
@@ -1175,79 +1175,57 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
                 }
             },
             saveGoal: async () => {
-                if (values.goalWriteInFlight) {
+                const ownerSpace = acquireGoalWriteSpace()
+                if (!ownerSpace) {
                     return
                 }
-                const ownerSpace = spaceLogic.findMounted({ spaceId: props.spaceId })
-                if (!ownerSpace || isSpaceWriteInFlight(ownerSpace.values.inFlightWrites, SPACE_GOALS_WRITE_KEY)) {
-                    return
-                }
-                if (!values.spacesEnabled || !values.currentTeamId || !isSpaceId(props.spaceId)) {
+                if (!canLoadSpaceResource(values.spacesEnabled, values.currentTeamId, props.spaceId)) {
                     actions.saveGoalFailed(null, 'Could not save this goal right now.')
                     return
                 }
 
                 // Capture every submitted value before awaiting so a late response never reads a newer editor's state.
                 const requestContext = getContext()
-                const submittingTeamId = values.currentTeamId
+                const submittingTeamId = values.currentTeamId!
                 const teamId = String(submittingTeamId)
                 const spaceId = props.spaceId
-                const submittedMode = values.goalEditorMode
-                const submittedGoalId = values.goalEditorGoalId
-                const submittedText = values.goalEditorText
-                const submittedInitialText = values.goalEditorInitialText
                 const submittedInsightShortId = values.goalEditorInsightShortId
                 const submittedInitialInsightShortId = values.goalEditorInitialInsightShortId
 
-                let updatePayload: PatchedSpaceGoalUpdateApi | null = null
-                if (submittedMode === 'edit' && submittedGoalId) {
-                    updatePayload = buildUpdateGoalPayload(
-                        submittedText,
-                        submittedInitialText,
-                        submittedInsightShortId,
-                        submittedInitialInsightShortId
-                    )
-                    if (updatePayload === null) {
-                        actions.closeGoalEditor()
-                        return
-                    }
-                    if (updatePayload.text !== undefined) {
-                        const textError = validateGoalTextLocal(submittedText)
-                        if (textError) {
-                            actions.saveGoalFailed('text', textError)
-                            return
-                        }
-                    }
-                } else {
-                    const textError = validateGoalTextLocal(submittedText)
-                    if (textError) {
-                        actions.saveGoalFailed('text', textError)
-                        return
-                    }
+                const prepared = prepareGoalSave({
+                    mode: values.goalEditorMode,
+                    goalId: values.goalEditorGoalId,
+                    text: values.goalEditorText,
+                    initialText: values.goalEditorInitialText,
+                    insightShortId: submittedInsightShortId,
+                    initialInsightShortId: submittedInitialInsightShortId,
+                })
+                if (prepared.kind === 'noop') {
+                    actions.closeGoalEditor()
+                    return
+                }
+                if (prepared.kind === 'invalid') {
+                    actions.saveGoalFailed(prepared.field, prepared.message)
+                    return
                 }
 
                 ownerSpace.actions.markWriteStarted(SPACE_GOALS_WRITE_KEY)
                 actions.saveGoalStarted()
-                const isEditWrite = Boolean(submittedMode === 'edit' && submittedGoalId && updatePayload)
                 try {
-                    if (isEditWrite && submittedGoalId && updatePayload) {
-                        await signalsSpacesGoalsPartialUpdate(teamId, spaceId, submittedGoalId, updatePayload)
+                    if (prepared.kind === 'edit') {
+                        await signalsSpacesGoalsPartialUpdate(teamId, spaceId, prepared.goalId, prepared.payload)
                     } else {
-                        const payload = buildCreateGoalPayload(submittedText, submittedInsightShortId)
-                        await signalsSpacesGoalsCreate(teamId, spaceId, payload)
+                        await signalsSpacesGoalsCreate(teamId, spaceId, prepared.payload)
                     }
                 } catch (error) {
-                    if (spaceLogic.findMounted({ spaceId }) === ownerSpace) {
-                        ownerSpace.actions.markWriteSettled(SPACE_GOALS_WRITE_KEY)
-                    }
-                    if (!cache.unmounted) {
+                    settleGoalWriteOnError(ownerSpace, spaceId, () => {
                         const parsed = parseSpaceApiError(
                             error,
                             'Could not save this goal. Try again.',
                             GOAL_ERROR_FIELDS
                         )
                         actions.saveGoalFailed(parsed.field, parsed.message)
-                    }
+                    })
                     return
                 }
 
@@ -1258,7 +1236,7 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
                     submittingTeamId,
                     actions.saveGoalSucceeded,
                     () => {
-                        if (isEditWrite) {
+                        if (prepared.kind === 'edit') {
                             captureSpaceGoalUpdated(
                                 spaceId,
                                 Boolean(submittedInsightShortId),
@@ -1271,20 +1249,17 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
                 )
             },
             confirmRemoveGoal: async () => {
-                if (values.goalWriteInFlight) {
-                    return
-                }
-                const ownerSpace = spaceLogic.findMounted({ spaceId: props.spaceId })
-                if (!ownerSpace || isSpaceWriteInFlight(ownerSpace.values.inFlightWrites, SPACE_GOALS_WRITE_KEY)) {
+                const ownerSpace = acquireGoalWriteSpace()
+                if (!ownerSpace) {
                     return
                 }
                 const goal = values.goalPendingRemoval
-                if (!values.spacesEnabled || !values.currentTeamId || !isSpaceId(props.spaceId) || !goal) {
+                if (!canLoadSpaceResource(values.spacesEnabled, values.currentTeamId, props.spaceId) || !goal) {
                     actions.removeGoalFailed('Could not remove this goal right now.')
                     return
                 }
                 const requestContext = getContext()
-                const submittingTeamId = values.currentTeamId
+                const submittingTeamId = values.currentTeamId!
                 const teamId = String(submittingTeamId)
                 const spaceId = props.spaceId
                 const goalId = goal.id
@@ -1294,13 +1269,10 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
                 try {
                     await signalsSpacesGoalsDestroy(teamId, spaceId, goalId)
                 } catch (error) {
-                    if (spaceLogic.findMounted({ spaceId }) === ownerSpace) {
-                        ownerSpace.actions.markWriteSettled(SPACE_GOALS_WRITE_KEY)
-                    }
-                    if (!cache.unmounted) {
+                    settleGoalWriteOnError(ownerSpace, spaceId, () => {
                         const parsed = parseSpaceApiError(error, 'Could not remove this goal. Try again.')
                         actions.removeGoalFailed(parsed.message)
-                    }
+                    })
                     return
                 }
 
@@ -1314,28 +1286,20 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
                 )
             },
             moveGoal: async ({ goalId, targetPosition }) => {
-                if (values.goalWriteInFlight) {
+                const ownerSpace = acquireGoalWriteSpace()
+                if (!ownerSpace) {
                     return
                 }
-                const ownerSpace = spaceLogic.findMounted({ spaceId: props.spaceId })
-                if (!ownerSpace || isSpaceWriteInFlight(ownerSpace.values.inFlightWrites, SPACE_GOALS_WRITE_KEY)) {
-                    return
-                }
-                if (!values.spacesEnabled || !values.currentTeamId || !isSpaceId(props.spaceId)) {
+                if (!canLoadSpaceResource(values.spacesEnabled, values.currentTeamId, props.spaceId)) {
                     actions.moveGoalFailed('Could not reorder goals right now.')
                     return
                 }
-                const currentIndex = values.goals.findIndex((goal) => goal.id === goalId)
-                if (
-                    currentIndex < 0 ||
-                    targetPosition < 0 ||
-                    targetPosition >= values.goals.length ||
-                    currentIndex === targetPosition
-                ) {
+                const currentIndex = findValidGoalMoveIndex(values.goals, goalId, targetPosition)
+                if (currentIndex === null) {
                     return
                 }
                 const requestContext = getContext()
-                const submittingTeamId = values.currentTeamId
+                const submittingTeamId = values.currentTeamId!
                 const teamId = String(submittingTeamId)
                 const spaceId = props.spaceId
 
@@ -1346,13 +1310,10 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
                         position: targetPosition,
                     })
                 } catch (error) {
-                    if (spaceLogic.findMounted({ spaceId }) === ownerSpace) {
-                        ownerSpace.actions.markWriteSettled(SPACE_GOALS_WRITE_KEY)
-                    }
-                    if (!cache.unmounted) {
+                    settleGoalWriteOnError(ownerSpace, spaceId, () => {
                         const parsed = parseSpaceApiError(error, 'Could not reorder goals. Try again.')
                         actions.moveGoalFailed(parsed.message)
-                    }
+                    })
                     return
                 }
 
@@ -1361,7 +1322,7 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
                 )
             },
             retryGoalsRefresh: () => {
-                if (!values.spacesEnabled || !values.currentTeamId || !isSpaceId(props.spaceId)) {
+                if (!canLoadSpaceResource(values.spacesEnabled, values.currentTeamId, props.spaceId)) {
                     return
                 }
                 if (isForbiddenLoadError(values.goalsRefreshFailure)) {
@@ -1370,33 +1331,22 @@ export const spaceOverviewLogic: LogicWrapper<spaceOverviewLogicType> = kea<spac
                 spaceLogic.findMounted({ spaceId: props.spaceId })?.actions.loadSpace()
             },
             retryNeedsYou: () => {
-                if (!values.spacesEnabled || !values.currentTeamId || !isSpaceId(props.spaceId)) {
+                if (!canLoadSpaceResource(values.spacesEnabled, values.currentTeamId, props.spaceId)) {
                     return
                 }
-                if (
-                    (values.needsYouReportsError !== null && !isForbiddenLoadError(values.needsYouReportsError)) ||
-                    (values.needsYouReportsResponse === null && values.needsYouReportsError === null)
-                ) {
+                if (shouldRetryOverviewResource(values.needsYouReportsResponse, values.needsYouReportsError)) {
                     actions.loadNeedsYouReports()
                 }
-                if (
-                    (values.proposedSpecsError !== null && !isForbiddenLoadError(values.proposedSpecsError)) ||
-                    (values.proposedSpecsResponse === null && values.proposedSpecsError === null)
-                ) {
+                if (shouldRetryOverviewResource(values.proposedSpecsResponse, values.proposedSpecsError)) {
                     actions.loadProposedSpecs()
                 }
             },
-            [teamLogic.actionTypes.loadCurrentTeamSuccess]: () => {
-                syncInitialLoads()
-            },
-            [featureFlagLogic.actionTypes.setFeatureFlags]: () => {
-                syncInitialLoads()
-            },
+            ...createSpacesReloadListeners(syncInitialLoads),
         }
     }),
 
     afterMount(({ actions, values, props }) => {
-        if (values.spacesEnabled && values.currentTeamId && isSpaceId(props.spaceId)) {
+        if (canLoadSpaceResource(values.spacesEnabled, values.currentTeamId, props.spaceId)) {
             actions.loadNeedsYouReports()
             actions.loadProposedSpecs()
             actions.loadRecentReports()

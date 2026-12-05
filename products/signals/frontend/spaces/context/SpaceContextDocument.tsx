@@ -1,28 +1,15 @@
-import { IconExternal, IconLock, IconNotebook } from '@posthog/icons'
-import {
-    Button,
-    Card,
-    CardContent,
-    Empty,
-    EmptyContent,
-    EmptyDescription,
-    EmptyHeader,
-    EmptyMedia,
-    EmptyTitle,
-    Heading,
-    SkeletonText,
-    Text,
-} from '@posthog/quill'
+import { IconExternal } from '@posthog/icons'
+import { Button, Heading, Text } from '@posthog/quill'
 
 import { TZLabel } from 'lib/components/TZLabel'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
 import type { SpaceContextApi } from 'products/signals/frontend/generated/api.schemas'
 
-import { SpaceMarkdown } from '../components/SpaceMarkdown'
 import type { SpaceId } from '../spaceTypes'
 import { spaceNotebookUrl } from '../spaceUrls'
 import { captureSpaceContextEditOpened } from './spaceContextAnalytics'
+import { SpaceContextDocumentBody } from './SpaceContextDocumentBody'
 import { type SpaceContextErrorKind, formatContextEditor } from './spaceContextUtils'
 
 export interface SpaceContextDocumentProps {
@@ -46,7 +33,6 @@ export function SpaceContextDocument({
 }: SpaceContextDocumentProps): JSX.Element {
     const showLoading = resolving || (loading && context === null && errorKind === null)
     const editUrl = context?.notebook_short_id ? spaceNotebookUrl(context.notebook_short_id) : null
-    const hasMarkdown = context !== null && context.markdown.trim().length > 0
     const editorName = context ? formatContextEditor(context.updated_by) : null
 
     return (
@@ -101,82 +87,16 @@ export function SpaceContextDocument({
                 )}
             </div>
 
-            {showLoading ? (
-                <Card aria-busy="true" aria-label="Loading context document" data-attr="inbox-space-context-loading">
-                    <CardContent>
-                        <SkeletonText lines={5} />
-                    </CardContent>
-                </Card>
-            ) : errorKind === 'restricted' ? (
-                <Empty className="py-8" data-attr="inbox-space-context-restricted">
-                    <EmptyHeader>
-                        <EmptyMedia variant="icon">
-                            <IconLock />
-                        </EmptyMedia>
-                        <EmptyTitle>You don’t have access to this context document</EmptyTitle>
-                        <EmptyDescription>
-                            The notebook behind this space’s context is restricted. Ask a project admin or the
-                            notebook’s owner for access.
-                        </EmptyDescription>
-                    </EmptyHeader>
-                </Empty>
-            ) : errorKind === 'error' ? (
-                <Empty className="py-8" data-attr="inbox-space-context-error">
-                    <EmptyHeader>
-                        <EmptyTitle>Context document didn’t load</EmptyTitle>
-                        <EmptyDescription>{errorMessage ?? 'Check your connection and try again.'}</EmptyDescription>
-                    </EmptyHeader>
-                    <EmptyContent>
-                        <Button
-                            variant="outline"
-                            loading={loading}
-                            onClick={onRetry}
-                            data-attr="inbox-space-context-retry"
-                        >
-                            Try again
-                        </Button>
-                    </EmptyContent>
-                </Empty>
-            ) : context === null ? null : !hasMarkdown ? (
-                <Empty className="py-8" data-attr="inbox-space-context-empty">
-                    <EmptyHeader>
-                        <EmptyMedia variant="icon">
-                            <IconNotebook />
-                        </EmptyMedia>
-                        <EmptyTitle>Context document is empty</EmptyTitle>
-                        <EmptyDescription>
-                            Add notes on what this space covers, where the code lives, and what scouts should pay
-                            attention to.
-                        </EmptyDescription>
-                    </EmptyHeader>
-                    {editUrl && (
-                        <EmptyContent>
-                            <Button
-                                variant="outline"
-                                nativeButton={false}
-                                render={
-                                    <LinkPrimitive
-                                        to={editUrl}
-                                        onClickCapture={() =>
-                                            captureSpaceContextEditOpened(spaceId, context.notebook_short_id)
-                                        }
-                                    />
-                                }
-                                data-attr="inbox-space-context-empty-edit"
-                            >
-                                Edit in notebook
-                                <IconExternal />
-                            </Button>
-                        </EmptyContent>
-                    )}
-                </Empty>
-            ) : (
-                <Card data-attr="inbox-space-context-document">
-                    <CardContent>
-                        <SpaceMarkdown markdown={context.markdown} />
-                    </CardContent>
-                </Card>
-            )}
+            <SpaceContextDocumentBody
+                spaceId={spaceId}
+                context={context}
+                editUrl={editUrl}
+                loading={loading}
+                showLoading={showLoading}
+                errorKind={errorKind}
+                errorMessage={errorMessage}
+                onRetry={onRetry}
+            />
         </section>
     )
 }

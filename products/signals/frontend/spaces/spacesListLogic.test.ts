@@ -2,6 +2,7 @@ import { MOCK_DEFAULT_TEAM } from '~/lib/api.mock'
 
 /* oxlint-disable react-hooks/rules-of-hooks -- useMocks is a test helper, not a React hook */
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { connect, kea, listeners } from 'kea'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 import { createElement } from 'react'
@@ -638,6 +639,73 @@ describe('spacesListLogic', () => {
         expect(logic.values.setupStarting).toBe(false)
         expect(logic.values.isSetupRunning).toBe(false)
         expect(logic.values.setupError).toBe('This part of spaces is not available yet.')
+    })
+
+    it('sends a retry started in a microtask from a setupFailed listener', async () => {
+        const firstAttempt = createDeferred<[number, Record<string, any>]>()
+        let postCalls = 0
+
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/spaces/': () => [
+                    200,
+                    { count: 0, next: null, previous: null, results: [] },
+                ],
+                '/api/projects/:team_id/signals/spaces/setup/': () => [
+                    200,
+                    { status: SpaceSetupStatusEnumApi.None, run_id: null, space_id: null },
+                ],
+            },
+            post: {
+                '/api/projects/:team_id/signals/spaces/setup/': () => {
+                    postCalls += 1
+                    if (postCalls === 1) {
+                        return firstAttempt.promise
+                    }
+                    return [200, { status: SpaceSetupStatusEnumApi.Done, run_id: RUN_UUID, space_id: SPACE_UUID_3 }]
+                },
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+
+        let retried = false
+        const retryOnFailureLogic = kea([
+            connect(() => ({
+                actions: [spacesListLogic, ['setupFailed', 'startFirstSpaceSetup']],
+            })),
+            listeners(({ actions }) => ({
+                setupFailed: () => {
+                    if (retried) {
+                        return
+                    }
+                    retried = true
+                    queueMicrotask(() => {
+                        actions.startFirstSpaceSetup()
+                    })
+                },
+            })),
+        ])
+
+        logic = spacesListLogic()
+        logic.mount()
+        const mountedRetryLogic = retryOnFailureLogic()
+        mountedRetryLogic.mount()
+        try {
+            await expectLogic(logic).toFinishAllListeners()
+
+            logic.actions.startFirstSpaceSetup()
+            expect(logic.values.setupStarting).toBe(true)
+
+            firstAttempt.resolve([500, { detail: 'Temporary error' }])
+            await expectLogic(logic).toDispatchActions(['setupFailed', 'startFirstSpaceSetup']).toFinishAllListeners()
+
+            expect(postCalls).toBe(2)
+            expect(logic.values.setupStarting).toBe(false)
+            expect(logic.values.setupError).toBeNull()
+            expect(logic.values.setupStatus?.status).toBe(SpaceSetupStatusEnumApi.Done)
+        } finally {
+            mountedRetryLogic.unmount()
+        }
     })
 
     it('ends the running state and shows a recoverable error when a setup poll fails', async () => {

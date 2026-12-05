@@ -280,6 +280,22 @@ function applyDefaultScopeIfEmpty(
     }
 }
 
+function resolveSpaceIdListParam(
+    listParamsSpaceId: SpaceId | undefined,
+    activeSpaceId: SpaceId | null
+): { space_id: SpaceId } | Record<string, never> {
+    const spaceId = listParamsSpaceId ?? activeSpaceId
+    return spaceId ? { space_id: spaceId } : {}
+}
+
+function buildSpaceIgnoredListApiParams(listParams: ReportListParams): Record<string, any> {
+    return {
+        ...listParams,
+        ...buildSignalReportListSortParams('updated_at', 'desc'),
+        include_source_metadata: 'false',
+    }
+}
+
 /**
  * A write that timed out or lost its response can still have saved, so every surface that shows the report reloads
  * it. This list can be mounted without the inbox scene, for example in a row menu, and then only reloads itself.
@@ -1085,11 +1101,7 @@ export const reportListLogic = kea<reportListLogicType>([
                 ignoreInboxFilters: boolean | undefined
             ) => {
                 if (ignoreInboxFilters) {
-                    return {
-                        ...listParams,
-                        ...buildSignalReportListSortParams('updated_at', 'desc'),
-                        include_source_metadata: 'false',
-                    }
+                    return buildSpaceIgnoredListApiParams(listParams)
                 }
                 const teammateUuid = teammateUuidFromScope(scope)
                 return {
@@ -1107,9 +1119,7 @@ export const reportListLogic = kea<reportListLogicType>([
                     assignee,
                     needs_you: scope === INBOX_SCOPE_NEEDS_YOU ? 'true' : undefined,
                     created_window: activeCreatedWindow ?? undefined,
-                    ...((listParams.space_id ?? activeSpaceId)
-                        ? { space_id: listParams.space_id ?? activeSpaceId }
-                        : {}),
+                    ...resolveSpaceIdListParam(listParams.space_id, activeSpaceId),
                     // Pages the "For you" group before the rest, so a later page never adds to a group above it.
                     for_you_first: listLeadsWithForYou({
                         quillUi: isSelfDrivingQuillUi(featureFlags),

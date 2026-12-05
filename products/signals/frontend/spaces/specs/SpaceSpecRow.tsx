@@ -136,7 +136,7 @@ export function SpaceSpecRow({
             {error && (
                 <div
                     role="alert"
-                    className="border-t border-border px-4 py-2 text-xs text-destructive"
+                    className="border-t border-border px-4 py-2 text-xs text-destructive-foreground"
                     data-attr="inbox-space-spec-row-error"
                 >
                     {error}

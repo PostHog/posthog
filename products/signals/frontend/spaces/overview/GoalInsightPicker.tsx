@@ -14,9 +14,23 @@ import {
     Spinner,
 } from '@posthog/quill'
 
-import type { GoalInsightOption } from './spaceOverviewLogic'
+import {
+    buildGoalInsightKeys,
+    buildGoalInsightNamesMap,
+    type GoalInsightOption,
+    type GoalInsightPickerStatus,
+    resolveGoalInsightDisplayName,
+    resolveGoalInsightPickerStatus,
+} from './overviewHelpers'
 
 const NO_INSIGHT_KEY = '__no_insight__'
+
+const INSIGHT_PICKER_STATUS: Record<GoalInsightPickerStatus, { family: 'error' | 'empty'; label: string }> = {
+    forbidden: { family: 'error', label: 'You don’t have access to view saved insights.' },
+    unavailable: { family: 'error', label: 'Couldn’t load saved insights. Close and try searching again.' },
+    no_match: { family: 'empty', label: 'No saved insights match your search.' },
+    empty: { family: 'empty', label: 'No saved insights found.' },
+}
 
 export interface GoalInsightPickerProps {
     id: string
@@ -52,21 +66,12 @@ export function GoalInsightPicker({
 
     const { namesByShortId, items, selectableOptions } = useMemo(() => {
         const activeOptions = loading || unavailable ? [] : options
-        const map = new Map<string, string>()
-        if (selectedShortId) {
-            map.set(selectedShortId, selectedName || selectedShortId)
+        const includeNoneOption = !loading && !unavailable && (selectedShortId !== null || search.trim() === '')
+        return {
+            namesByShortId: buildGoalInsightNamesMap(activeOptions, selectedShortId, selectedName),
+            items: buildGoalInsightKeys(activeOptions, NO_INSIGHT_KEY, includeNoneOption),
+            selectableOptions: activeOptions,
         }
-        for (const option of activeOptions) {
-            map.set(option.shortId, option.name)
-        }
-        const keys: string[] = []
-        if (!loading && !unavailable && (selectedShortId !== null || search.trim() === '')) {
-            keys.push(NO_INSIGHT_KEY)
-        }
-        for (const option of activeOptions) {
-            keys.push(option.shortId)
-        }
-        return { namesByShortId: map, items: keys, selectableOptions: activeOptions }
     }, [loading, options, search, selectedName, selectedShortId, unavailable])
 
     const itemToStringLabel = useCallback(
@@ -86,9 +91,14 @@ export function GoalInsightPicker({
         [namesByShortId, onSelect]
     )
 
-    const resolvedDisplayName = selectedShortId
-        ? (selectedName ?? namesByShortId.get(selectedShortId) ?? selectedShortId)
-        : null
+    const resolvedDisplayName = resolveGoalInsightDisplayName(selectedShortId, selectedName, namesByShortId)
+    const status = resolveGoalInsightPickerStatus({
+        loading,
+        unavailable,
+        forbidden,
+        hasOptions: selectableOptions.length > 0,
+        search,
+    })
 
     return (
         <div className="flex min-w-0 items-center gap-2">
@@ -138,16 +148,9 @@ export function GoalInsightPicker({
                             </span>
                         </MenuLabel>
                     )}
-                    {!loading && unavailable && (
-                        <MenuLabel className="whitespace-normal">
-                            {forbidden
-                                ? 'You don’t have access to view saved insights.'
-                                : 'Couldn’t load saved insights. Close and try searching again.'}
-                        </MenuLabel>
-                    )}
-                    {!loading && !unavailable && selectableOptions.length === 0 && (
-                        <MenuLabel className="whitespace-normal">
-                            {search.trim() ? 'No saved insights match your search.' : 'No saved insights found.'}
+                    {status && (
+                        <MenuLabel key={INSIGHT_PICKER_STATUS[status].family} className="whitespace-normal">
+                            {INSIGHT_PICKER_STATUS[status].label}
                         </MenuLabel>
                     )}
                     <ComboboxList>

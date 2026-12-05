@@ -43,7 +43,7 @@ import {
     scoutDisplayName,
     type ScoutRollup,
 } from '../../inbox/utils/scoutRunsWindow'
-import { isSelfDrivingSpacesEnabled } from '../selfDrivingSpaces'
+import { canLoadSpaceResource, createSpacesReloadListeners, isSelfDrivingSpacesEnabled } from '../selfDrivingSpaces'
 import { parseSpaceApiError } from '../spaceErrors'
 import { spaceLogic } from '../spaceLogic'
 import { spacesListLogic } from '../spacesListLogic'
@@ -55,13 +55,14 @@ import {
 } from './spaceScoutsAnalytics'
 import {
     type AddableScoutsPartition,
+    computeAddDialogLoading,
     hasUnknownScoutSpace,
     indexSpacesById,
     isScoutAddableToSpace,
     isScoutVisibleToUser,
     partitionAddableScouts,
-    resolveScoutSpace,
     type ScoutRunHistoryState,
+    summarizeSelectedScoutsForAdd,
 } from './spaceScoutsUtils'
 
 export const MAX_SCOUTS_PER_ADD_REQUEST = 50
@@ -675,17 +676,20 @@ export const spaceScoutsLogic: LogicWrapper<spaceScoutsLogicType> = kea<spaceSco
                 spacesResponseLoading: boolean,
                 spacesUnavailable: boolean,
                 unknownSpaceRefreshNeeded: boolean
-            ): boolean => {
-                if (!addDialogOpen || !spacesEnabled) {
-                    return false
-                }
-                const scoutsPending =
-                    allProjectScoutsLoading || (allProjectScouts === null && !allProjectScoutsUnavailable)
-                const spacesPending =
-                    spacesResponseLoading ||
-                    (!spacesLoaded && !spacesUnavailable && (currentTeamId === null || spacesLoading))
-                return scoutsPending || spacesPending || unknownSpaceRefreshNeeded
-            },
+            ): boolean =>
+                computeAddDialogLoading({
+                    addDialogOpen,
+                    spacesEnabled,
+                    currentTeamId,
+                    allProjectScouts,
+                    allProjectScoutsLoading,
+                    allProjectScoutsUnavailable,
+                    spacesLoaded,
+                    spacesLoading,
+                    spacesResponseLoading,
+                    spacesUnavailable,
+                    unknownSpaceRefreshNeeded,
+                }),
         ],
         addableScouts: [
             (s) => [s.visibleProjectScouts, s.spacesById, s.addSearch, s.addDialogLoading, s.addDialogUnavailable],
@@ -786,7 +790,7 @@ export const spaceScoutsLogic: LogicWrapper<spaceScoutsLogicType> = kea<spaceSco
         }
 
         const syncInitialLoads = (): void => {
-            if (!values.spacesEnabled || !values.currentTeamId || !isSpaceId(props.spaceId)) {
+            if (!canLoadSpaceResource(values.spacesEnabled, values.currentTeamId, props.spaceId)) {
                 return
             }
             if (values.scouts === null && !values.scoutsLoading) {
@@ -798,6 +802,66 @@ export const spaceScoutsLogic: LogicWrapper<spaceScoutsLogicType> = kea<spaceSco
             }
             if (values.addDialogOpen && values.allProjectScouts === null && !values.allProjectScoutsLoading) {
                 actions.loadAllProjectScouts()
+            }
+        }
+
+        const isAddDialogReadyToSubmit = (): boolean =>
+            canLoadSpaceResource(values.spacesEnabled, values.currentTeamId, props.spaceId) &&
+            !values.addDialogLoading &&
+            !values.addDialogUnavailable &&
+            Boolean(values.visibleProjectScouts)
+
+        const handleAddScoutsError = (
+            error: unknown,
+            sameMount: boolean,
+            requestContext: ReturnType<typeof getContext>,
+            teamId: number,
+            singleScoutName: string | null,
+            scoutCount: number,
+            initialSpaceName: string | null
+        ): void => {
+            if (sameMount) {
+                const parsed = parseSpaceApiError(error, 'Could not add scouts to this space. Try again.')
+                actions.addScoutsFailed(parsed.message)
+                return
+            }
+            if (canRefreshForTeam(requestContext, teamId)) {
+                const parsed = parseSpaceApiError(error, 'Try again.')
+                const subject = singleScoutName ?? (scoutCount === 1 ? '1 scout' : `${scoutCount} scouts`)
+                toast.error({
+                    title: `Could not add ${subject} to ${resolveSpaceLabel(false, initialSpaceName)}`,
+                    description: parsed.message,
+                })
+            }
+        }
+
+        const handleDetachScoutError = (
+            error: unknown,
+            sameMount: boolean,
+            requestContext: ReturnType<typeof getContext>,
+            teamId: number,
+            target: SignalScoutConfigApi,
+            initialSpaceName: string | null
+        ): void => {
+            const parsed = parseSpaceApiError(error, 'Could not remove this scout from the space. Try again.')
+            if (parsed.status === 404) {
+                if (sameMount) {
+                    actions.detachScoutNotFound(target.id)
+                }
+                if (canRefreshForTeam(requestContext, teamId)) {
+                    spaceScoutsLogic.findMounted({ spaceId: props.spaceId })?.actions.loadScouts()
+                    refreshDependentViews()
+                }
+                return
+            }
+            if (sameMount) {
+                actions.detachScoutFailed(parsed.message)
+            } else if (canRefreshForTeam(requestContext, teamId)) {
+                const lateError = parseSpaceApiError(error, 'Try again.')
+                toast.error({
+                    title: `Could not remove ${scoutDisplayName(target)} from ${resolveSpaceLabel(false, initialSpaceName)}`,
+                    description: lateError.message,
+                })
             }
         }
 
@@ -832,14 +896,7 @@ export const spaceScoutsLogic: LogicWrapper<spaceScoutsLogicType> = kea<spaceSco
                 if (cache.addingScouts) {
                     return
                 }
-                if (
-                    !values.spacesEnabled ||
-                    !values.currentTeamId ||
-                    !isSpaceId(props.spaceId) ||
-                    values.addDialogLoading ||
-                    values.addDialogUnavailable ||
-                    !values.visibleProjectScouts
-                ) {
+                if (!isAddDialogReadyToSubmit() || !values.visibleProjectScouts) {
                     actions.addScoutsFailed('Could not add scouts to this space right now.')
                     return
                 }
@@ -848,20 +905,14 @@ export const spaceScoutsLogic: LogicWrapper<spaceScoutsLogicType> = kea<spaceSco
                     actions.addScoutsFailed('Select at least one scout to add.')
                     return
                 }
-                const selectedScouts = values.visibleProjectScouts.filter((scout) => scoutIds.includes(scout.id))
-                const singleScoutName =
-                    scoutIds.length === 1 && selectedScouts.length === 1 ? scoutDisplayName(selectedScouts[0]) : null
-                const movedScouts = selectedScouts.filter(
-                    (scout) =>
-                        resolveScoutSpace(scout.space_id, values.spacesById) !== null &&
-                        scout.space_id !== props.spaceId
-                )
-                const movedCount = movedScouts.length
-                const movedFromSpaceIds = new Set<SpaceId>(
-                    movedScouts.map((scout) => scout.space_id).filter((id): id is SpaceId => Boolean(id))
+                const { singleScoutName, movedCount, movedFromSpaceIds } = summarizeSelectedScoutsForAdd(
+                    values.visibleProjectScouts,
+                    scoutIds,
+                    props.spaceId,
+                    values.spacesById
                 )
 
-                const teamId = values.currentTeamId
+                const teamId = values.currentTeamId!
                 const initialSpaceName = readSpaceName()
                 const requestContext = getContext()
                 const disposables = cache.disposables
@@ -891,19 +942,15 @@ export const spaceScoutsLogic: LogicWrapper<spaceScoutsLogicType> = kea<spaceSco
                         })
                     }
                 } catch (error) {
-                    const sameMount = isSameMount()
-                    if (sameMount) {
-                        const parsed = parseSpaceApiError(error, 'Could not add scouts to this space. Try again.')
-                        actions.addScoutsFailed(parsed.message)
-                    } else if (canRefreshForTeam(requestContext, teamId)) {
-                        const parsed = parseSpaceApiError(error, 'Try again.')
-                        const subject =
-                            singleScoutName ?? (scoutIds.length === 1 ? '1 scout' : `${scoutIds.length} scouts`)
-                        toast.error({
-                            title: `Could not add ${subject} to ${resolveSpaceLabel(false, initialSpaceName)}`,
-                            description: parsed.message,
-                        })
-                    }
+                    handleAddScoutsError(
+                        error,
+                        isSameMount(),
+                        requestContext,
+                        teamId,
+                        singleScoutName,
+                        scoutIds.length,
+                        initialSpaceName
+                    )
                 } finally {
                     cache.addingScouts = false
                 }
@@ -913,11 +960,11 @@ export const spaceScoutsLogic: LogicWrapper<spaceScoutsLogicType> = kea<spaceSco
                     return
                 }
                 const target = values.scoutPendingDetach
-                if (!target || !values.spacesEnabled || !values.currentTeamId || !isSpaceId(props.spaceId)) {
+                if (!target || !canLoadSpaceResource(values.spacesEnabled, values.currentTeamId, props.spaceId)) {
                     actions.detachScoutFailed('Could not remove this scout from the space right now.')
                     return
                 }
-                const teamId = values.currentTeamId
+                const teamId = values.currentTeamId!
                 const initialSpaceName = readSpaceName()
                 const requestContext = getContext()
                 const disposables = cache.disposables
@@ -939,27 +986,7 @@ export const spaceScoutsLogic: LogicWrapper<spaceScoutsLogicType> = kea<spaceSco
                         })
                     }
                 } catch (error) {
-                    const sameMount = isSameMount()
-                    const parsed = parseSpaceApiError(error, 'Could not remove this scout from the space. Try again.')
-                    if (parsed.status === 404) {
-                        if (sameMount) {
-                            actions.detachScoutNotFound(target.id)
-                        }
-                        if (canRefreshForTeam(requestContext, teamId)) {
-                            spaceScoutsLogic.findMounted({ spaceId: props.spaceId })?.actions.loadScouts()
-                            refreshDependentViews()
-                        }
-                        return
-                    }
-                    if (sameMount) {
-                        actions.detachScoutFailed(parsed.message)
-                    } else if (canRefreshForTeam(requestContext, teamId)) {
-                        const lateError = parseSpaceApiError(error, 'Try again.')
-                        toast.error({
-                            title: `Could not remove ${scoutDisplayName(target)} from ${resolveSpaceLabel(false, initialSpaceName)}`,
-                            description: lateError.message,
-                        })
-                    }
+                    handleDetachScoutError(error, isSameMount(), requestContext, teamId, target, initialSpaceName)
                 } finally {
                     cache.detachingScout = false
                 }
@@ -970,17 +997,12 @@ export const spaceScoutsLogic: LogicWrapper<spaceScoutsLogicType> = kea<spaceSco
             [spacesListLogic.actionTypes.loadSpacesSuccess]: () => {
                 maybeRefreshUnknownSpaces()
             },
-            [teamLogic.actionTypes.loadCurrentTeamSuccess]: () => {
-                syncInitialLoads()
-            },
-            [featureFlagLogic.actionTypes.setFeatureFlags]: () => {
-                syncInitialLoads()
-            },
+            ...createSpacesReloadListeners(syncInitialLoads),
         }
     }),
 
     afterMount(({ actions, values, props, cache }) => {
-        if (values.spacesEnabled && values.currentTeamId && isSpaceId(props.spaceId)) {
+        if (canLoadSpaceResource(values.spacesEnabled, values.currentTeamId, props.spaceId)) {
             actions.loadScouts()
             cache.latestRunsRequested = true
             actions.loadLatestRuns()

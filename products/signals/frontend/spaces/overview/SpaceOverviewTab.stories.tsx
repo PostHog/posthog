@@ -13,9 +13,7 @@ import {
     type PaginatedSignalReportListListApi,
     type PaginatedSpaceSpecListApi,
     type PatchedSpaceGoalUpdateApi,
-    type SignalReportListApi,
     SignalReportStatusEnumApi,
-    SignalReportWorkStateEnumApi,
     SignalSpaceSpecStateEnumApi,
     type SpaceApi,
     type SpaceGoalApi,
@@ -25,6 +23,7 @@ import {
     SpaceSpecProposerKindEnumApi,
 } from 'products/signals/frontend/generated/api.schemas'
 
+import { makeSpaceStoryReport } from '../__mocks__/spaceReportFixtures'
 import { inboxSpaceUrl } from '../spaceUrls'
 import { MAX_GOALS_PER_SPACE } from './overviewHelpers'
 import { SpaceOverviewTab } from './SpaceOverviewTab'
@@ -80,67 +79,8 @@ const MOCK_INSIGHT_RESULT = {
     last_refresh: '2026-12-05T11:30:00Z',
 }
 
-function makeReport(overrides: Partial<SignalReportListApi> & { id: string; title: string }): SignalReportListApi {
-    return {
-        summary: 'Checkout investigation summary.',
-        summary_lead: 'Checkout investigation summary.',
-        reviewer_assignment: null,
-        status: SignalReportStatusEnumApi.Ready,
-        total_weight: 8,
-        signal_count: 3,
-        signals_at_run: 3,
-        collapsed_note_count: 0,
-        startup_failure: null,
-        created_at: '2026-12-04T15:00:00Z',
-        updated_at: '2026-12-05T09:00:00Z',
-        artefact_count: 2,
-        charts: [],
-        metrics: [],
-        suggested_prompts: [],
-        tags: ['checkout'],
-        source_suggestion: null,
-        priority: 'P1',
-        actionability: 'immediately_actionable',
-        already_addressed: false,
-        decisions: null,
-        dismissal_reason: null,
-        dismissal_note: null,
-        suppression_source: null,
-        suppression_explanation: null,
-        repo_slug: 'example/shop',
-        is_self_improvement_report: false,
-        research_context: null,
-        is_suggested_reviewer: false,
-        source_products: [],
-        scout_name: null,
-        implementation_pr_url: null,
-        pull_requests: [],
-        implementation_pr_state: null,
-        implementation_pr_merged: false,
-        tracker_issue_url: null,
-        tracker_issue_reference: null,
-        tracker_issue_error: null,
-        source_issues: [],
-        work_state: SignalReportWorkStateEnumApi.Unclaimed,
-        assignee: null,
-        implementation_in_flight: false,
-        refund: null,
-        refund_ineligibility_reason: null,
-        billing_exempt_reason: null,
-        channel_id: null,
-        space_ids: [SPACE_ID],
-        ranking: { status: 'unscored' } as SignalReportListApi['ranking'],
-        plan: null,
-        inbox_merge_key: null,
-        personal_tier: null,
-        personal_reason: null,
-        suggested_reviewer_count: 0,
-        monitoring_summary: null,
-        monitoring_outcome: null,
-        link_summary: null,
-        ...overrides,
-    }
-}
+const makeReport = (overrides: Parameters<typeof makeSpaceStoryReport>[1]): ReturnType<typeof makeSpaceStoryReport> =>
+    makeSpaceStoryReport(SPACE_ID, overrides)
 
 const POPULATED_SPACE: SpaceApi = {
     id: SPACE_ID,

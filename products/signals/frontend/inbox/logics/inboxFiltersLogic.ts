@@ -259,6 +259,54 @@ function sameSet(a: string[], b: string[]): boolean {
     return a.length === b.length && [...a].sort().join(',') === [...b].sort().join(',')
 }
 
+function applySpaceSearchParam(
+    params: Record<string, string>,
+    spaceId: SpaceId | null | undefined,
+    spaceFilterAvailable: boolean | undefined
+): void {
+    const spaceAllowed = spaceFilterAvailable ?? true
+    if (spaceAllowed && spaceId && isSpaceId(spaceId)) {
+        params[SPACE_ID_URL_KEY] = spaceId
+    }
+}
+
+function hasFilterUrlParams(searchParams: Record<string, any>, spaceFilterAvailable: boolean): boolean {
+    return (
+        FILTER_URL_KEYS.some((key) => key in searchParams) || (spaceFilterAvailable && SPACE_ID_URL_KEY in searchParams)
+    )
+}
+
+function haveFilterListsChanged(values: InboxFilterState, parsed: InboxFilterState): boolean {
+    return (
+        !sameSet(values.sourceProductFilter, parsed.sourceProductFilter) ||
+        !sameSet(values.scoutFilter, parsed.scoutFilter) ||
+        !sameSet(values.tagFilter, parsed.tagFilter) ||
+        !sameSet(values.priorityFilter, parsed.priorityFilter) ||
+        !sameSet(values.stateFilter, parsed.stateFilter)
+    )
+}
+
+function haveFilterScalarsChanged(
+    values: InboxFilterState & { spaceFilterAvailable: boolean },
+    parsed: InboxFilterState
+): boolean {
+    return (
+        values.scope !== parsed.scope ||
+        values.sortField !== parsed.sortField ||
+        values.sortDirection !== parsed.sortDirection ||
+        values.searchQuery !== parsed.searchQuery ||
+        values.createdWindow !== parsed.createdWindow ||
+        (values.spaceFilterAvailable && (values.spaceId ?? null) !== parsed.spaceId)
+    )
+}
+
+function hasFilterStateChanged(
+    values: InboxFilterState & { spaceFilterAvailable: boolean },
+    parsed: InboxFilterState
+): boolean {
+    return haveFilterScalarsChanged(values, parsed) || haveFilterListsChanged(values, parsed)
+}
+
 /** Build the query params that mirror the current (non-default) filter state. Defaults are omitted so a shared URL stays clean. */
 export function filterSearchParams(
     values: InboxFilterState,
@@ -294,10 +342,7 @@ export function filterSearchParams(
     if (values.createdWindow) {
         params.created = values.createdWindow
     }
-    const spaceAllowed = availability.spaceFilterAvailable ?? true
-    if (spaceAllowed && values.spaceId && isSpaceId(values.spaceId)) {
-        params[SPACE_ID_URL_KEY] = values.spaceId
-    }
+    applySpaceSearchParam(params, values.spaceId, availability.spaceFilterAvailable)
     return params
 }
 
@@ -1280,10 +1325,7 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
 
     urlToAction(({ actions, values }) => {
         const applyFromUrl = (_: unknown, searchParams: Record<string, any>): void => {
-            const hasFilterParams =
-                FILTER_URL_KEYS.some((key) => key in searchParams) ||
-                (values.spaceFilterAvailable && SPACE_ID_URL_KEY in searchParams)
-            if (!hasFilterParams) {
+            if (!hasFilterUrlParams(searchParams, values.spaceFilterAvailable)) {
                 // Bare inbox URL: keep the persisted state, but reflect any non-default filters back
                 // into the URL so the current view is immediately shareable.
                 const desired = filterSearchParams(values, { spaceFilterAvailable: values.spaceFilterAvailable })
@@ -1304,19 +1346,7 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
                 modelSortAvailable: values.modelSortAvailable,
                 spaceFilterAvailable: values.spaceFilterAvailable,
             })
-            const changed =
-                values.scope !== parsed.scope ||
-                !sameSet(values.sourceProductFilter, parsed.sourceProductFilter) ||
-                !sameSet(values.scoutFilter, parsed.scoutFilter) ||
-                !sameSet(values.tagFilter, parsed.tagFilter) ||
-                !sameSet(values.priorityFilter, parsed.priorityFilter) ||
-                !sameSet(values.stateFilter, parsed.stateFilter) ||
-                values.sortField !== parsed.sortField ||
-                values.sortDirection !== parsed.sortDirection ||
-                values.searchQuery !== parsed.searchQuery ||
-                values.createdWindow !== parsed.createdWindow ||
-                (values.spaceFilterAvailable && values.spaceId !== parsed.spaceId)
-            if (changed) {
+            if (hasFilterStateChanged(values, parsed)) {
                 actions.setFilters(parsed)
             }
         }

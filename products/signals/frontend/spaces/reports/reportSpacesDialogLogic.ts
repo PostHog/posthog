@@ -64,6 +64,19 @@ function mountedDialogForContext(requestContext: KeaContext): ReturnType<typeof 
     return getContext() === requestContext ? reportSpacesDialogLogic.findMounted() : null
 }
 
+function createWriteReleaser(pendingWrites: Set<string>, requestContext: KeaContext, reportId: string): () => void {
+    let released = false
+    return (): void => {
+        if (released) {
+            return
+        }
+        released = true
+        if (pendingWrites.delete(reportId)) {
+            mountedDialogForContext(requestContext)?.actions.reportMembershipWriteFinished(reportId)
+        }
+    }
+}
+
 function targetSpaceIdsForSync(spaceIds: readonly SpaceId[]): Set<SpaceId> {
     const ids = new Set<SpaceId>(spaceIds)
     const spacesList = spacesListLogic.findMounted()?.values.spaces
@@ -405,170 +418,30 @@ export const reportSpacesDialogLogic = kea<reportSpacesDialogLogicType>([
 
             pendingWrites.add(report.id)
             actions.reportMembershipWriteStarted(report.id)
-            const releaseWrite = (): void => {
-                if (pendingWrites.delete(report.id)) {
-                    mountedDialogForContext(requestContext)?.actions.reportMembershipWriteFinished(report.id)
-                }
-            }
+            const releaseWrite = createWriteReleaser(pendingWrites, requestContext, report.id)
 
-            const projectId = String(teamId)
-            const surface = values.openSurface
-            const initialBaseline = [...values.initialSpaceIds]
-            const succeededAdds: SpaceId[] = []
-            const succeededRemoves: SpaceId[] = []
-            const failedAdds: SpaceId[] = []
-            const failedRemoves: SpaceId[] = []
-            let hadNotFoundDelete = false
-            let firstError: unknown = null
-            const isStillActive = (): boolean => isSpacesGateAndTeamActive(requestContext, teamId)
-
-            try {
-                const operations: Array<{ kind: 'add' | 'remove'; spaceId: SpaceId; promise: Promise<unknown> }> = [
-                    ...toAdd.map((spaceId) => ({
-                        kind: 'add' as const,
-                        spaceId,
-                        promise: signalsSpacesReportsCreate(projectId, spaceId, { report_ids: [report.id] }),
-                    })),
-                    ...toRemove.map((spaceId) => ({
-                        kind: 'remove' as const,
-                        spaceId,
-                        promise: signalsSpacesReportsDestroy(projectId, spaceId, report.id),
-                    })),
-                ]
-
-                const settled = await Promise.allSettled(operations.map((op) => op.promise))
-
-                settled.forEach((result, index) => {
-                    const operation = operations[index]
-                    if (result.status === 'fulfilled') {
-                        if (operation.kind === 'add') {
-                            succeededAdds.push(operation.spaceId)
-                        } else {
-                            succeededRemoves.push(operation.spaceId)
-                        }
-                    } else if (operation.kind === 'remove' && parseSpaceApiError(result.reason, '').status === 404) {
-                        // A 404 on DELETE means the membership is already absent on the server.
-                        hadNotFoundDelete = true
-                        succeededRemoves.push(operation.spaceId)
-                    } else {
-                        if (operation.kind === 'add') {
-                            failedAdds.push(operation.spaceId)
-                        } else {
-                            failedRemoves.push(operation.spaceId)
-                        }
-                        if (firstError === null) {
-                            firstError = result.reason
-                        }
-                    }
-                })
-
-                const succeededSpaceIds = [...succeededAdds, ...succeededRemoves]
-                if (succeededSpaceIds.length > 0 && isTeamActive(requestContext, teamId)) {
-                    applyReportSpaceChangeToMountedSurfaces(
-                        report.id,
-                        {
-                            kind: 'delta',
-                            addedSpaceIds: succeededAdds,
-                            removedSpaceIds: succeededRemoves,
-                        },
-                        succeededSpaceIds
-                    )
-                    if (isStillActive()) {
-                        refreshSpaceSurfaces(succeededSpaceIds, 'report_membership', {
-                            requestContext,
-                            expectedTeamId: teamId,
-                        })
-                    }
-                }
-
-                const freshSpaceIds = hadNotFoundDelete
-                    ? await refreshReportAfterMissingMembership(projectId, report.id, succeededRemoves, isStillActive)
-                    : null
-
-                const mounted = mountedDialogForContext(requestContext)
-                const isSameDialog = Boolean(mounted && mounted.values.dialogGeneration === saveGeneration)
-                const currentBaseline = isSameDialog && mounted ? mounted.values.initialSpaceIds : initialBaseline
-                const nextBaseline =
-                    freshSpaceIds ??
-                    applyReportSpaceChangeToIds(currentBaseline, {
-                        kind: 'delta',
-                        addedSpaceIds: succeededAdds,
-                        removedSpaceIds: succeededRemoves,
-                    })
-                const nextSelectedSet = new Set(nextBaseline)
-                for (const spaceId of failedAdds) {
-                    nextSelectedSet.add(spaceId)
-                }
-                for (const spaceId of failedRemoves) {
-                    nextSelectedSet.delete(spaceId)
-                }
-                const nextSelectedSpaceIds = [...nextSelectedSet]
-                const remainingDiff = diffReportSpaces(nextBaseline, nextSelectedSpaceIds)
-                const reconciledAllEdits =
-                    freshSpaceIds !== null && remainingDiff.toAdd.length === 0 && remainingDiff.toRemove.length === 0
-
-                if (firstError !== null && !reconciledAllEdits) {
-                    releaseWrite()
-                    if (isSameDialog && mounted) {
-                        const parsed = parseSpaceApiError(
-                            firstError,
-                            "Couldn't update spaces for this report. Try again."
-                        )
-                        mounted.actions.saveReportSpacesFailed(parsed.message, nextBaseline, nextSelectedSpaceIds)
-                    } else if (isStillActive()) {
-                        const parsed = parseSpaceApiError(firstError, 'Open Add to space and try again.')
-                        toast.error({
-                            title:
-                                succeededSpaceIds.length > 0
-                                    ? "Couldn't update all spaces for this report"
-                                    : "Couldn't update spaces for this report",
-                            description: parsed.message,
-                        })
-                    }
-                    return
-                }
-
-                if (reconciledAllEdits && isStillActive()) {
-                    const reconciledSpaceIds = [...failedAdds, ...failedRemoves]
-                    if (reconciledSpaceIds.length > 0) {
-                        refreshSpaceSurfaces(reconciledSpaceIds, 'report_membership', {
-                            requestContext,
-                            expectedTeamId: teamId,
-                        })
-                    }
-                }
-
-                releaseWrite()
-                if (isStillActive()) {
-                    captureReportSpacesUpdated(report.id, toAdd.length, toRemove.length, surface)
-                    if (isSameDialog && mounted) {
-                        toast.success({ title: 'Updated spaces for this report' })
-                        mounted.actions.saveReportSpacesSucceeded(nextBaseline)
-                    }
-                } else if (isSameDialog && mounted) {
-                    mounted.actions.closeDialog()
-                }
-            } finally {
-                releaseWrite()
-            }
+            await executeReportSpacesSave({
+                requestContext,
+                saveGeneration,
+                teamId,
+                reportId: report.id,
+                surface: values.openSurface,
+                initialBaseline: [...values.initialSpaceIds],
+                toAdd,
+                toRemove,
+                releaseWrite,
+            })
         },
         removeReportFromSpace: async ({ spaceId, report }) => {
             const requestContext = getContext()
             const pendingWrites = pendingWritesForContext(requestContext)
-            if (pendingWrites.has(report.id)) {
-                return
-            }
             const teamId = values.currentTeamId
-            if (!values.spacesEnabled || !teamId) {
+            if (pendingWrites.has(report.id) || !values.spacesEnabled || !teamId) {
                 return
             }
             pendingWrites.add(report.id)
             actions.reportMembershipWriteStarted(report.id)
-            const releaseWrite = (): void => {
-                if (pendingWrites.delete(report.id)) {
-                    mountedDialogForContext(requestContext)?.actions.reportMembershipWriteFinished(report.id)
-                }
-            }
+            const releaseWrite = createWriteReleaser(pendingWrites, requestContext, report.id)
             const projectId = String(teamId)
             const isStillActive = (): boolean => isSpacesGateAndTeamActive(requestContext, teamId)
             const removalDelta: ReportSpaceChange = {
@@ -578,19 +451,7 @@ export const reportSpacesDialogLogic = kea<reportSpacesDialogLogicType>([
             }
             try {
                 await signalsSpacesReportsDestroy(projectId, spaceId, report.id)
-                if (isTeamActive(requestContext, teamId)) {
-                    applyReportSpaceChangeToMountedSurfaces(report.id, removalDelta, [spaceId])
-                    if (isStillActive()) {
-                        refreshSpaceSurfaces([spaceId], 'report_membership', {
-                            requestContext,
-                            expectedTeamId: teamId,
-                        })
-                    }
-                    const mounted = mountedDialogForContext(requestContext)
-                    if (mounted?.values.report?.id === report.id) {
-                        mounted.actions.dropSpaceFromDialog(report.id, spaceId)
-                    }
-                }
+                reconcileRemovedReportSpace(requestContext, teamId, report.id, spaceId, removalDelta, isStillActive)
                 if (isStillActive()) {
                     captureReportRemovedFromSpace(spaceId, report.id)
                     toast.success({ title: 'Removed report from space' })
@@ -598,19 +459,7 @@ export const reportSpacesDialogLogic = kea<reportSpacesDialogLogicType>([
             } catch (error) {
                 const parsed = parseSpaceApiError(error, "Couldn't remove this report from the space. Try again.")
                 if (parsed.status === 404) {
-                    if (isTeamActive(requestContext, teamId)) {
-                        applyReportSpaceChangeToMountedSurfaces(report.id, removalDelta, [spaceId])
-                        if (isStillActive()) {
-                            refreshSpaceSurfaces([spaceId], 'report_membership', {
-                                requestContext,
-                                expectedTeamId: teamId,
-                            })
-                        }
-                        const mounted = mountedDialogForContext(requestContext)
-                        if (mounted?.values.report?.id === report.id) {
-                            mounted.actions.dropSpaceFromDialog(report.id, spaceId)
-                        }
-                    }
+                    reconcileRemovedReportSpace(requestContext, teamId, report.id, spaceId, removalDelta, isStillActive)
                     await refreshReportAfterMissingMembership(projectId, report.id, [spaceId], isStillActive)
                     if (isStillActive()) {
                         toast.info({ title: 'Report was already removed from this space' })
@@ -633,6 +482,295 @@ export const reportSpacesDialogLogic = kea<reportSpacesDialogLogicType>([
         },
     })),
 ])
+
+interface ReportSpaceOperation {
+    kind: 'add' | 'remove'
+    spaceId: SpaceId
+    promise: Promise<unknown>
+}
+
+interface SettledReportSpaceWrites {
+    succeededAdds: SpaceId[]
+    succeededRemoves: SpaceId[]
+    failedAdds: SpaceId[]
+    failedRemoves: SpaceId[]
+    hadNotFoundDelete: boolean
+    firstError: unknown
+}
+
+function classifySettledReportSpaceWrites(
+    operations: readonly ReportSpaceOperation[],
+    settled: readonly PromiseSettledResult<unknown>[]
+): SettledReportSpaceWrites {
+    const succeededAdds: SpaceId[] = []
+    const succeededRemoves: SpaceId[] = []
+    const failedAdds: SpaceId[] = []
+    const failedRemoves: SpaceId[] = []
+    let hadNotFoundDelete = false
+    let firstError: unknown = null
+
+    settled.forEach((result, index) => {
+        const operation = operations[index]
+        if (result.status === 'fulfilled') {
+            ;(operation.kind === 'add' ? succeededAdds : succeededRemoves).push(operation.spaceId)
+            return
+        }
+        if (operation.kind === 'remove' && parseSpaceApiError(result.reason, '').status === 404) {
+            // A 404 on DELETE means the membership is already absent on the server.
+            hadNotFoundDelete = true
+            succeededRemoves.push(operation.spaceId)
+            return
+        }
+        ;(operation.kind === 'add' ? failedAdds : failedRemoves).push(operation.spaceId)
+        if (firstError === null) {
+            firstError = result.reason
+        }
+    })
+
+    return { succeededAdds, succeededRemoves, failedAdds, failedRemoves, hadNotFoundDelete, firstError }
+}
+
+function computePostSaveReportSpacesState(params: {
+    currentBaseline: readonly SpaceId[]
+    freshSpaceIds: SpaceId[] | null
+    succeededAdds: readonly SpaceId[]
+    succeededRemoves: readonly SpaceId[]
+    failedAdds: readonly SpaceId[]
+    failedRemoves: readonly SpaceId[]
+}): { nextBaseline: SpaceId[]; nextSelectedSpaceIds: SpaceId[]; reconciledAllEdits: boolean } {
+    const nextBaseline =
+        params.freshSpaceIds ??
+        applyReportSpaceChangeToIds(params.currentBaseline, {
+            kind: 'delta',
+            addedSpaceIds: params.succeededAdds,
+            removedSpaceIds: params.succeededRemoves,
+        })
+    const nextSelectedSet = new Set(nextBaseline)
+    for (const spaceId of params.failedAdds) {
+        nextSelectedSet.add(spaceId)
+    }
+    for (const spaceId of params.failedRemoves) {
+        nextSelectedSet.delete(spaceId)
+    }
+    const nextSelectedSpaceIds = [...nextSelectedSet]
+    const remainingDiff = diffReportSpaces(nextBaseline, nextSelectedSpaceIds)
+    const reconciledAllEdits =
+        params.freshSpaceIds !== null && remainingDiff.toAdd.length === 0 && remainingDiff.toRemove.length === 0
+    return { nextBaseline, nextSelectedSpaceIds, reconciledAllEdits }
+}
+
+function reconcileRemovedReportSpace(
+    requestContext: ReturnType<typeof getContext>,
+    teamId: number,
+    reportId: string,
+    spaceId: SpaceId,
+    removalDelta: ReportSpaceChange,
+    isStillActive: () => boolean
+): void {
+    if (!isTeamActive(requestContext, teamId)) {
+        return
+    }
+    applyReportSpaceChangeToMountedSurfaces(reportId, removalDelta, [spaceId])
+    if (isStillActive()) {
+        refreshSpaceSurfaces([spaceId], 'report_membership', {
+            requestContext,
+            expectedTeamId: teamId,
+        })
+    }
+    const mounted = mountedDialogForContext(requestContext)
+    if (mounted?.values.report?.id === reportId) {
+        mounted.actions.dropSpaceFromDialog(reportId, spaceId)
+    }
+}
+
+function syncCommittedReportSpaces(
+    requestContext: ReturnType<typeof getContext>,
+    teamId: number,
+    reportId: string,
+    succeededAdds: readonly SpaceId[],
+    succeededRemoves: readonly SpaceId[],
+    isStillActive: () => boolean
+): void {
+    const succeededSpaceIds = [...succeededAdds, ...succeededRemoves]
+    if (succeededSpaceIds.length === 0 || !isTeamActive(requestContext, teamId)) {
+        return
+    }
+    applyReportSpaceChangeToMountedSurfaces(
+        reportId,
+        {
+            kind: 'delta',
+            addedSpaceIds: succeededAdds,
+            removedSpaceIds: succeededRemoves,
+        },
+        succeededSpaceIds
+    )
+    if (isStillActive()) {
+        refreshSpaceSurfaces(succeededSpaceIds, 'report_membership', {
+            requestContext,
+            expectedTeamId: teamId,
+        })
+    }
+}
+
+function reportSaveSpacesFailure(params: {
+    mounted: ReturnType<typeof reportSpacesDialogLogic.build> | null
+    isSameDialog: boolean
+    firstError: unknown
+    nextBaseline: SpaceId[]
+    nextSelectedSpaceIds: SpaceId[]
+    succeededCount: number
+    isStillActive: () => boolean
+}): void {
+    if (params.isSameDialog && params.mounted) {
+        const parsed = parseSpaceApiError(params.firstError, "Couldn't update spaces for this report. Try again.")
+        params.mounted.actions.saveReportSpacesFailed(parsed.message, params.nextBaseline, params.nextSelectedSpaceIds)
+        return
+    }
+    if (params.isStillActive()) {
+        const parsed = parseSpaceApiError(params.firstError, 'Open Add to space and try again.')
+        toast.error({
+            title:
+                params.succeededCount > 0
+                    ? "Couldn't update all spaces for this report"
+                    : "Couldn't update spaces for this report",
+            description: parsed.message,
+        })
+    }
+}
+
+function finalizeSaveReportSpacesSuccess(params: {
+    mounted: ReturnType<typeof reportSpacesDialogLogic.build> | null
+    isSameDialog: boolean
+    reportId: string
+    toAddCount: number
+    toRemoveCount: number
+    surface: ReportSpacesDialogSurface | null
+    nextBaseline: SpaceId[]
+    isStillActive: () => boolean
+}): void {
+    if (params.isStillActive()) {
+        captureReportSpacesUpdated(params.reportId, params.toAddCount, params.toRemoveCount, params.surface)
+        if (params.isSameDialog && params.mounted) {
+            toast.success({ title: 'Updated spaces for this report' })
+            params.mounted.actions.saveReportSpacesSucceeded(params.nextBaseline)
+        }
+    } else if (params.isSameDialog && params.mounted) {
+        params.mounted.actions.closeDialog()
+    }
+}
+
+function buildReportSpaceOperations(
+    projectId: string,
+    reportId: string,
+    toAdd: readonly SpaceId[],
+    toRemove: readonly SpaceId[]
+): ReportSpaceOperation[] {
+    return [
+        ...toAdd.map((spaceId) => ({
+            kind: 'add' as const,
+            spaceId,
+            promise: signalsSpacesReportsCreate(projectId, spaceId, { report_ids: [reportId] }),
+        })),
+        ...toRemove.map((spaceId) => ({
+            kind: 'remove' as const,
+            spaceId,
+            promise: signalsSpacesReportsDestroy(projectId, spaceId, reportId),
+        })),
+    ]
+}
+
+async function executeReportSpacesSave(params: {
+    requestContext: ReturnType<typeof getContext>
+    saveGeneration: number
+    teamId: number
+    reportId: string
+    surface: ReportSpacesDialogSurface | null
+    initialBaseline: SpaceId[]
+    toAdd: SpaceId[]
+    toRemove: SpaceId[]
+    releaseWrite: () => void
+}): Promise<void> {
+    const {
+        requestContext,
+        saveGeneration,
+        teamId,
+        reportId,
+        surface,
+        initialBaseline,
+        toAdd,
+        toRemove,
+        releaseWrite,
+    } = params
+    const projectId = String(teamId)
+    const isStillActive = (): boolean => isSpacesGateAndTeamActive(requestContext, teamId)
+
+    try {
+        const operations = buildReportSpaceOperations(projectId, reportId, toAdd, toRemove)
+        const settled = await Promise.allSettled(operations.map((op) => op.promise))
+        const outcome = classifySettledReportSpaceWrites(operations, settled)
+
+        syncCommittedReportSpaces(
+            requestContext,
+            teamId,
+            reportId,
+            outcome.succeededAdds,
+            outcome.succeededRemoves,
+            isStillActive
+        )
+
+        const freshSpaceIds = outcome.hadNotFoundDelete
+            ? await refreshReportAfterMissingMembership(projectId, reportId, outcome.succeededRemoves, isStillActive)
+            : null
+
+        const mounted = mountedDialogForContext(requestContext)
+        const isSameDialog = Boolean(mounted && mounted.values.dialogGeneration === saveGeneration)
+        const currentBaseline = isSameDialog && mounted ? mounted.values.initialSpaceIds : initialBaseline
+        const { nextBaseline, nextSelectedSpaceIds, reconciledAllEdits } = computePostSaveReportSpacesState({
+            currentBaseline,
+            freshSpaceIds,
+            succeededAdds: outcome.succeededAdds,
+            succeededRemoves: outcome.succeededRemoves,
+            failedAdds: outcome.failedAdds,
+            failedRemoves: outcome.failedRemoves,
+        })
+
+        if (outcome.firstError !== null && !reconciledAllEdits) {
+            releaseWrite()
+            reportSaveSpacesFailure({
+                mounted,
+                isSameDialog,
+                firstError: outcome.firstError,
+                nextBaseline,
+                nextSelectedSpaceIds,
+                succeededCount: outcome.succeededAdds.length + outcome.succeededRemoves.length,
+                isStillActive,
+            })
+            return
+        }
+
+        const reconciledSpaceIds = reconciledAllEdits ? [...outcome.failedAdds, ...outcome.failedRemoves] : []
+        if (reconciledSpaceIds.length > 0 && isStillActive()) {
+            refreshSpaceSurfaces(reconciledSpaceIds, 'report_membership', {
+                requestContext,
+                expectedTeamId: teamId,
+            })
+        }
+
+        releaseWrite()
+        finalizeSaveReportSpacesSuccess({
+            mounted,
+            isSameDialog,
+            reportId,
+            toAddCount: toAdd.length,
+            toRemoveCount: toRemove.length,
+            surface,
+            nextBaseline,
+            isStillActive,
+        })
+    } finally {
+        releaseWrite()
+    }
+}
 
 export function openReportSpacesDialog(report: SignalReport, surface: ReportSpacesDialogSurface): void {
     if (pendingWritesForContext().has(report.id)) {

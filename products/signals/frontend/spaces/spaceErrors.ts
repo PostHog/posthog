@@ -28,35 +28,65 @@ function matchErrorField<TField extends string>(attr: unknown, allowedFields: re
     return null
 }
 
+function extractErrorStatus(error: unknown, apiError: ApiError | null): number | null {
+    if (apiError?.status !== undefined && apiError.status !== null) {
+        return apiError.status
+    }
+    const rawStatus = (error as { status?: unknown } | null)?.status
+    return typeof rawStatus === 'number' ? rawStatus : null
+}
+
+function extractErrorCode(error: unknown, apiError: ApiError | null): string | null {
+    if (apiError?.code) {
+        return apiError.code
+    }
+    const rawCode = (error as { code?: unknown } | null)?.code
+    if (typeof rawCode === 'string') {
+        return rawCode
+    }
+    const dataCode = (error as { data?: { code?: unknown } } | null)?.data?.code
+    return typeof dataCode === 'string' ? dataCode : null
+}
+
+function extractErrorAttr(error: unknown, apiError: ApiError | null): unknown {
+    if (apiError?.attr !== undefined && apiError.attr !== null) {
+        return apiError.attr
+    }
+    const err = error as { attr?: unknown; data?: { attr?: unknown } } | null
+    return err?.attr ?? err?.data?.attr
+}
+
+function extractCurrentVersion(error: unknown): number | null {
+    const err = error as {
+        extra?: { current_version?: unknown }
+        data?: { extra?: { current_version?: unknown } }
+    } | null
+    const rawCurrentVersion = err?.extra?.current_version ?? err?.data?.extra?.current_version
+    return typeof rawCurrentVersion === 'number' ? rawCurrentVersion : null
+}
+
+function extractErrorDetail(error: unknown, apiError: ApiError | null): string | null {
+    if (apiError?.detail) {
+        return apiError.detail
+    }
+    const dataDetail = (error as { data?: { detail?: unknown } } | null)?.data?.detail
+    if (typeof dataDetail === 'string') {
+        return dataDetail
+    }
+    return readableErrorMessage(error) ?? null
+}
+
 export function parseSpaceApiError<TField extends string = SpaceErrorField>(
     error: unknown,
     fallbackMessage: string,
     allowedFields: readonly TField[] = SPACE_ERROR_FIELDS as readonly TField[]
 ): ParsedSpaceApiError<TField> {
     const apiError = error instanceof ApiError ? error : null
-    const status =
-        apiError?.status ??
-        (typeof (error as { status?: unknown })?.status === 'number' ? (error as { status: number }).status : null)
-    const code =
-        apiError?.code ??
-        (typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : null) ??
-        (typeof (error as { data?: { code?: unknown } })?.data?.code === 'string'
-            ? (error as { data: { code: string } }).data.code
-            : null)
-    const rawAttr =
-        apiError?.attr ??
-        (error as { attr?: unknown; data?: { attr?: unknown } } | null)?.attr ??
-        (error as { data?: { attr?: unknown } } | null)?.data?.attr
-    const rawCurrentVersion =
-        (error as { extra?: { current_version?: unknown } } | null)?.extra?.current_version ??
-        (error as { data?: { extra?: { current_version?: unknown } } } | null)?.data?.extra?.current_version
-    const currentVersion = typeof rawCurrentVersion === 'number' ? rawCurrentVersion : null
-    const detail =
-        apiError?.detail ??
-        (typeof (error as { data?: { detail?: unknown } })?.data?.detail === 'string'
-            ? (error as { data: { detail: string } }).data.detail
-            : null) ??
-        readableErrorMessage(error)
+    const status = extractErrorStatus(error, apiError)
+    const code = extractErrorCode(error, apiError)
+    const rawAttr = extractErrorAttr(error, apiError)
+    const currentVersion = extractCurrentVersion(error)
+    const detail = extractErrorDetail(error, apiError)
 
     if (status === 409 && code === 'folder_exists') {
         return {
@@ -78,9 +108,8 @@ export function parseSpaceApiError<TField extends string = SpaceErrorField>(
         }
     }
 
-    const field = matchErrorField(rawAttr, allowedFields)
     return {
-        field,
+        field: matchErrorField(rawAttr, allowedFields),
         code,
         status,
         message: detail || fallbackMessage,

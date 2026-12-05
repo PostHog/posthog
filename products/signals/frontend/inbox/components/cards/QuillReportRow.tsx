@@ -18,12 +18,17 @@ import { userLogic } from 'scenes/userLogic'
 import { todayShellLogic } from '~/layout/today/todayShellLogic'
 
 import { spaceReportsListLogicProps } from '../../../spaces/reports/reportSpaceIds'
-import { ReportSpaceRowActions } from '../../../spaces/reports/ReportSpacesDialog'
+import { ReportSpaceRowActions } from '../../../spaces/reports/ReportSpaceRowActions'
 import { useSelfDrivingSpacesEnabled } from '../../../spaces/selfDrivingSpaces'
 import type { SpaceId } from '../../../spaces/spaceTypes'
 import { inboxBulkActionsLogic } from '../../logics/inboxBulkActionsLogic'
 import type { InboxRankingSortField } from '../../logics/inboxFiltersLogic'
-import { type ReportListSectionKey, reportListLogic, sectionListLogicProps } from '../../logics/reportListLogic'
+import {
+    type ReportListLogicProps,
+    type ReportListSectionKey,
+    reportListLogic,
+    sectionListLogicProps,
+} from '../../logics/reportListLogic'
 import { InboxReportSectionKey, SignalReport, SignalReportStatus } from '../../types'
 import { reportOutcomeLabel, reportOutcomeNote } from '../../utils/dismissalReasons'
 import { inboxReportDetailUrl } from '../../utils/inboxReportUrls'
@@ -61,6 +66,29 @@ export interface QuillReportRowSpaceContext {
     onRemove: () => void
 }
 
+function resolveReportRowListProps(
+    sectionKey: ReportListSectionKey,
+    spaceContext: QuillReportRowSpaceContext | undefined
+): ReportListLogicProps {
+    return spaceContext
+        ? spaceReportsListLogicProps(spaceContext.spaceId)
+        : sectionListLogicProps(sectionKey as InboxReportSectionKey)
+}
+
+function resolveReportRowUrl(reportId: string, spaceContext: QuillReportRowSpaceContext | undefined): string {
+    return spaceContext?.backUrl
+        ? inboxReportDetailUrl(reportId, spaceContext.backUrl)
+        : urls.inboxReport('reports', reportId)
+}
+
+function isReportRowSelectable(isResolved: boolean, spaceContext: QuillReportRowSpaceContext | undefined): boolean {
+    return !isResolved && !spaceContext
+}
+
+function hasPhoneReportRowActions(actionsCount: number, spacesEnabled: boolean): boolean {
+    return actionsCount > 0 || spacesEnabled
+}
+
 interface RowAction {
     key: string
     label: string
@@ -87,11 +115,7 @@ export const QuillReportRow = memo(function QuillReportRow({
     const { user } = useValues(userLogic)
     const { phoneLayout } = useValues(todayShellLogic)
     const spacesEnabled = useSelfDrivingSpacesEnabled()
-    const listLogic = reportListLogic(
-        spaceContext
-            ? spaceReportsListLogicProps(spaceContext.spaceId)
-            : sectionListLogicProps(sectionKey as InboxReportSectionKey)
-    )
+    const listLogic = reportListLogic(resolveReportRowListProps(sectionKey, spaceContext))
     const { claimSavingReportIds } = useValues(listLogic)
     const { dismissReport, removeReport, restoreReport, setReportClaimed } = useActions(listLogic)
     const title = reportTitle(report)
@@ -117,7 +141,10 @@ export const QuillReportRow = memo(function QuillReportRow({
 
     // Hold a row, or Shift-click it, to select it. A click on a row action is not a selection gesture. Every row but a
     // resolved one is selectable, as in the control list.
-    const { isSelected, cardHandlers } = useReportCardSelection(report.id, !isResolved && !spaceContext)
+    const { isSelected, cardHandlers } = useReportCardSelection(
+        report.id,
+        isReportRowSelectable(isResolved, spaceContext)
+    )
 
     const { isDismissing, onDismissClick } = useReportDismiss({
         reportId: report.id,
@@ -179,11 +206,7 @@ export const QuillReportRow = memo(function QuillReportRow({
                 {/* The related-report strip sits outside the selection gestures, so its links take their own clicks. */}
                 <div {...cardHandlers}>
                     <LinkPrimitive
-                        to={
-                            spaceContext?.backUrl
-                                ? inboxReportDetailUrl(report.id, spaceContext.backUrl)
-                                : urls.inboxReport('reports', report.id)
-                        }
+                        to={resolveReportRowUrl(report.id, spaceContext)}
                         className="QuillReportRow__link"
                         data-attr="inbox-report-row-link"
                     >
@@ -264,7 +287,7 @@ export const QuillReportRow = memo(function QuillReportRow({
                         <ProfilePicture user={claimant} size="sm" />
                     </span>
                 )}
-                {phoneLayout && (actions.length > 0 || spacesEnabled) ? (
+                {phoneLayout && hasPhoneReportRowActions(actions.length, spacesEnabled) ? (
                     // A phone has no hover, so the same actions sit behind a menu that is always there.
                     <DropdownMenu>
                         <DropdownMenuTrigger

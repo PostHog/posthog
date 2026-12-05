@@ -1,15 +1,4 @@
-import {
-    Button,
-    Callout,
-    CalloutActions,
-    CalloutContent,
-    CalloutDescription,
-    CalloutIcon,
-    Item,
-    ItemContent,
-    ItemGroup,
-    Text,
-} from '@posthog/quill'
+import { Button, Item, ItemContent, ItemGroup, Text } from '@posthog/quill'
 
 import { TZLabel } from 'lib/components/TZLabel'
 
@@ -17,6 +6,7 @@ import type { SpaceMemoryEntryApi } from 'products/signals/frontend/generated/ap
 
 import { SpaceMarkdown } from '../components/SpaceMarkdown'
 import { formatMemoryKey, formatScoutName } from './spaceContextUtils'
+import { SpaceMemoryLoadMoreErrorCallout } from './SpaceMemoryLoadMoreErrorCallout'
 
 export interface SpaceMemoryEntryListProps {
     entries: SpaceMemoryEntryApi[]
@@ -84,17 +74,7 @@ export function SpaceMemoryEntryList({
             </ItemGroup>
 
             {loadMoreError && (
-                <Callout tone="destructive" role="alert" data-attr="inbox-space-context-memory-load-more-error">
-                    <CalloutIcon />
-                    <CalloutContent>
-                        <CalloutDescription>{loadMoreError}</CalloutDescription>
-                    </CalloutContent>
-                    <CalloutActions>
-                        <Button variant="outline" loading={loadingMore} onClick={onLoadMore}>
-                            Try again
-                        </Button>
-                    </CalloutActions>
-                </Callout>
+                <SpaceMemoryLoadMoreErrorCallout error={loadMoreError} loadingMore={loadingMore} onRetry={onLoadMore} />
             )}
 
             {hasMore && (

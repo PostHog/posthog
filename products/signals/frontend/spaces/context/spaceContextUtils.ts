@@ -6,6 +6,7 @@ import {
 } from 'products/signals/frontend/generated/api.schemas'
 
 import { parseSpaceApiError, spaceUserDisplayName } from '../spaceErrors'
+import { parseNextPageOffsetParams } from '../spacePagination'
 
 export const MEMORY_PAGE_SIZE = 20
 
@@ -38,25 +39,11 @@ export function parseMemoryNextPageParams(
     previousOffset: number,
     defaultLimit: number = MEMORY_PAGE_SIZE
 ): SignalsSpacesMemoryListParams | null {
-    if (!next) {
-        return null
-    }
-    try {
-        const parsed = new URL(next, 'http://localhost')
-        const rawOffset = parsed.searchParams.get('offset')
-        const rawLimit = parsed.searchParams.get('limit')
-        const offset = rawOffset !== null ? Number(rawOffset) : fallbackOffset
-        const limit = rawLimit !== null ? Number(rawLimit) : defaultLimit
-        if (!Number.isFinite(offset) || offset <= previousOffset) {
-            return null
-        }
-        return {
-            offset,
-            limit: Number.isFinite(limit) && limit > 0 ? limit : defaultLimit,
-        }
-    } catch {
-        return null
-    }
+    return parseNextPageOffsetParams(next, {
+        fallbackOffset,
+        minOffsetExclusive: previousOffset,
+        defaultLimit,
+    })
 }
 
 export function mergeMemoryEntries(
@@ -92,4 +79,33 @@ export function formatMemoryKey(key: string, kind: SpaceMemoryKindEnumApi): stri
 export function formatScoutName(scoutName: string | null | undefined): string {
     const trimmed = scoutName?.trim()
     return trimmed || 'Unknown scout'
+}
+
+export interface SpaceContextMemoryViewFlags {
+    showLoading: boolean
+    initialError: boolean
+    refreshError: boolean
+    loadedCount: number
+    learnedLoadMoreError: string | null
+    scratchpadsLoadMoreError: string | null
+}
+
+export function deriveSpaceContextMemoryFlags(params: {
+    memoryEntries: readonly SpaceMemoryEntryApi[] | null
+    memoryStateLoading: boolean
+    memoryResolving: boolean
+    memoryError: string | null
+    memoryLoadMoreError: string | null
+    memoryLoadMoreErrorSource: 'learned' | 'scratchpads' | null
+}): SpaceContextMemoryViewFlags {
+    const hasEntries = params.memoryEntries !== null
+    return {
+        showLoading: params.memoryResolving || (params.memoryStateLoading && !hasEntries),
+        initialError: params.memoryError !== null && !hasEntries,
+        refreshError: params.memoryError !== null && hasEntries,
+        loadedCount: params.memoryEntries?.length ?? 0,
+        learnedLoadMoreError: params.memoryLoadMoreErrorSource === 'learned' ? params.memoryLoadMoreError : null,
+        scratchpadsLoadMoreError:
+            params.memoryLoadMoreErrorSource === 'scratchpads' ? params.memoryLoadMoreError : null,
+    }
 }

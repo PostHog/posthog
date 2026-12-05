@@ -3,18 +3,16 @@ import '../tabs/QuillInboxList.scss'
 import { useValues } from 'kea'
 import { router } from 'kea-router'
 
-import { Button, Heading, Tabs, TabsList, TabsTrigger, Text } from '@posthog/quill'
+import { Heading, Tabs, TabsList, TabsTrigger, Text } from '@posthog/quill'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
-import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import 'scenes/project-homepage/today/Today.scss'
 import { urls } from 'scenes/urls'
 
 import { todayShellLogic } from '~/layout/today/todayShellLogic'
 
-import { SPACES_LABEL, useSelfDrivingSpacesEnabled } from '../../../spaces/selfDrivingSpaces'
-import { SpacesHeaderActions } from '../../../spaces/SpacesHeaderActions'
-import { inboxSpacesUrl } from '../../../spaces/spaceUrls'
+import { useSelfDrivingSpacesEnabled } from '../../../spaces/selfDrivingSpaces'
+import { SpacesInboxHeaderControls } from '../../../spaces/SpacesInboxHeaderControls'
 import { inboxSceneLogic } from '../../inboxSceneLogic'
 import { forYouCountLogic } from '../../logics/forYouCountLogic'
 import { reportListLogic, sectionListLogicProps } from '../../logics/reportListLogic'
@@ -23,6 +21,11 @@ import { ScoutsRosterActions } from '../config/scouts/ScoutsRosterActions'
 import { InboxSettingsButton } from './InboxSettingsButton'
 import { InboxTriageButton } from './InboxTriageButton'
 import { QuillInboxFilterMenu } from './QuillInboxFilterMenu'
+
+function resolveInboxHeaderTabs(monitoringEnabled: boolean, spacesEnabled: boolean): InboxTabKey[] {
+    const tabs: InboxTabKey[] = INBOX_TAB_KEYS.filter((key) => key !== 'monitoring' || monitoringEnabled)
+    return spacesEnabled ? [...tabs, 'spaces'] : tabs
+}
 
 export function QuillInboxHeader(): JSX.Element {
     const { activeTab, scoutsInAutomate, homePaneHidesTabs } = useValues(inboxSceneLogic)
@@ -33,10 +36,7 @@ export function QuillInboxHeader(): JSX.Element {
     const { forYouCount } = useValues(forYouCountLogic)
     const monitoringEnabled = useFeatureFlag('SIGNALS_REPORT_MONITORING')
     const spacesEnabled = useSelfDrivingSpacesEnabled()
-    const tabKeys: InboxTabKey[] = [
-        ...INBOX_TAB_KEYS.filter((key) => key !== 'monitoring' || monitoringEnabled),
-        ...(spacesEnabled ? (['spaces'] as const) : []),
-    ]
+    const tabKeys = resolveInboxHeaderTabs(monitoringEnabled, spacesEnabled)
     const subtitle =
         activeTab !== 'reports' || openCount === null
             ? INBOX_TAB_DESCRIPTION[activeTab]
@@ -75,17 +75,12 @@ export function QuillInboxHeader(): JSX.Element {
                         </Tabs>
                     )}
                     <div className="ml-auto flex shrink-0 items-center gap-1.5 pb-1.5">
-                        {activeTab === 'spaces' && spacesEnabled && <SpacesHeaderActions />}
-                        {(scoutsInAutomate || homePaneHidesTabs) && spacesEnabled && activeTab !== 'spaces' && (
-                            <Button
-                                variant="outline"
-                                nativeButton={false}
-                                render={<LinkPrimitive to={inboxSpacesUrl()} />}
-                                data-attr="inbox-header-spaces-link"
-                            >
-                                {SPACES_LABEL}
-                            </Button>
-                        )}
+                        <SpacesInboxHeaderControls
+                            spacesEnabled={spacesEnabled}
+                            activeTab={activeTab}
+                            scoutsInAutomate={scoutsInAutomate}
+                            homePaneHidesTabs={homePaneHidesTabs}
+                        />
                         {activeTab === 'scouts' && <ScoutsRosterActions />}
                         {activeTab === 'reports' && (
                             <>

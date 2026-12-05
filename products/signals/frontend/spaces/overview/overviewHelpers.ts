@@ -6,6 +6,8 @@ import { isSavedInsightNode } from '~/queries/utils'
 import { ChartDisplayType } from '~/types'
 
 import {
+    type PaginatedSignalReportListListApi,
+    type PaginatedSpaceSpecListApi,
     type PatchedSpaceGoalUpdateApi,
     type SignalReportListApi,
     type SpaceGoalApi,
@@ -83,12 +85,12 @@ export function validateGoalTextLocal(rawText: string): string | null {
     return null
 }
 
-export function buildCreateGoalPayload(text: string, insightShortId: string | null): SpaceGoalCreateApi {
+function buildCreateGoalPayload(text: string, insightShortId: string | null): SpaceGoalCreateApi {
     const trimmed = text.trim()
     return insightShortId ? { text: trimmed, insight_short_id: insightShortId } : { text: trimmed }
 }
 
-export function buildUpdateGoalPayload(
+function buildUpdateGoalPayload(
     text: string,
     initialText: string,
     insightShortId: string | null,
@@ -198,4 +200,208 @@ export function goalChartContainerClassName(query: Node): string {
     const isSelfSizing = !(isInsightVizNode(query) || isSavedInsightNode(query) || isGraphicalSqlNode(query))
     const heightClass = isSelfSizing ? GOAL_CHART_MAX_HEIGHT_CLASSES[size] : GOAL_CHART_HEIGHT_CLASSES[size]
     return `flex flex-col overflow-y-auto ${heightClass}`
+}
+
+export interface GoalInsightOption {
+    shortId: string
+    name: string
+}
+
+export function buildGoalInsightNamesMap(
+    activeOptions: readonly GoalInsightOption[],
+    selectedShortId: string | null,
+    selectedName: string | null
+): Map<string, string> {
+    const map = new Map<string, string>()
+    if (selectedShortId) {
+        map.set(selectedShortId, selectedName || selectedShortId)
+    }
+    for (const option of activeOptions) {
+        map.set(option.shortId, option.name)
+    }
+    return map
+}
+
+export function buildGoalInsightKeys(
+    activeOptions: readonly GoalInsightOption[],
+    noInsightKey: string,
+    includeNoneOption: boolean
+): string[] {
+    const keys: string[] = includeNoneOption ? [noInsightKey] : []
+    for (const option of activeOptions) {
+        keys.push(option.shortId)
+    }
+    return keys
+}
+
+export type GoalInsightPickerStatus = 'forbidden' | 'unavailable' | 'no_match' | 'empty'
+
+export function resolveGoalInsightPickerStatus(params: {
+    loading: boolean
+    unavailable: boolean
+    forbidden: boolean
+    hasOptions: boolean
+    search: string
+}): GoalInsightPickerStatus | null {
+    if (params.loading) {
+        return null
+    }
+    if (params.unavailable) {
+        return params.forbidden ? 'forbidden' : 'unavailable'
+    }
+    if (!params.hasOptions) {
+        return params.search.trim() ? 'no_match' : 'empty'
+    }
+    return null
+}
+
+function isOverviewResourceResolved(response: unknown, unavailable: boolean): boolean {
+    return response !== null || unavailable
+}
+
+export function shouldStartOverviewInitialLoad(response: unknown, loading: boolean, unavailable: boolean): boolean {
+    return response === null && !loading && !unavailable
+}
+
+export function shouldRetryOverviewResource(response: unknown, error: OverviewLoadError | null): boolean {
+    if (error !== null) {
+        return !isForbiddenLoadError(error)
+    }
+    return response === null
+}
+
+export function computeNeedsYouLoading(params: {
+    canLoad: boolean
+    currentTeamId: number | null
+    needsYouReportsResponse: PaginatedSignalReportListListApi | null
+    needsYouReportsUnavailable: boolean
+    proposedSpecsResponse: PaginatedSpaceSpecListApi | null
+    proposedSpecsUnavailable: boolean
+}): boolean {
+    if (!params.canLoad) {
+        return false
+    }
+    if (params.currentTeamId === null) {
+        return true
+    }
+    const reportsResolved = isOverviewResourceResolved(
+        params.needsYouReportsResponse,
+        params.needsYouReportsUnavailable
+    )
+    const specsResolved = isOverviewResourceResolved(params.proposedSpecsResponse, params.proposedSpecsUnavailable)
+    if (reportsResolved && specsResolved) {
+        return false
+    }
+    const reportsCount = params.needsYouReportsResponse?.results.length ?? 0
+    const specsCount = params.proposedSpecsResponse?.results.length ?? 0
+    if (reportsCount > 0 || specsCount > 0) {
+        return false
+    }
+    return true
+}
+
+type PreparedGoalSave =
+    | { kind: 'noop' }
+    | { kind: 'invalid'; field: GoalErrorField; message: string }
+    | { kind: 'edit'; goalId: string; payload: PatchedSpaceGoalUpdateApi }
+    | { kind: 'create'; payload: SpaceGoalCreateApi }
+
+export function prepareGoalSave(params: {
+    mode: 'create' | 'edit'
+    goalId: string | null
+    text: string
+    initialText: string
+    insightShortId: string | null
+    initialInsightShortId: string | null
+}): PreparedGoalSave {
+    if (params.mode === 'edit' && params.goalId) {
+        const updatePayload = buildUpdateGoalPayload(
+            params.text,
+            params.initialText,
+            params.insightShortId,
+            params.initialInsightShortId
+        )
+        if (updatePayload === null) {
+            return { kind: 'noop' }
+        }
+        if (updatePayload.text !== undefined) {
+            const textError = validateGoalTextLocal(params.text)
+            if (textError) {
+                return { kind: 'invalid', field: 'text', message: textError }
+            }
+        }
+        return { kind: 'edit', goalId: params.goalId, payload: updatePayload }
+    }
+    const textError = validateGoalTextLocal(params.text)
+    if (textError) {
+        return { kind: 'invalid', field: 'text', message: textError }
+    }
+    return { kind: 'create', payload: buildCreateGoalPayload(params.text, params.insightShortId) }
+}
+
+export function findValidGoalMoveIndex(
+    goals: readonly Pick<SpaceGoalApi, 'id'>[],
+    goalId: string,
+    targetPosition: number
+): number | null {
+    const currentIndex = goals.findIndex((goal) => goal.id === goalId)
+    const outOfBounds = targetPosition < 0 || targetPosition >= goals.length
+    if (currentIndex < 0 || outOfBounds || currentIndex === targetPosition) {
+        return null
+    }
+    return currentIndex
+}
+
+export function mapInsightOptions(
+    results: ReadonlyArray<{ short_id?: string | null; name?: string | null; derived_name?: string | null }> | undefined
+): GoalInsightOption[] {
+    return (results ?? [])
+        .filter((insight): insight is typeof insight & { short_id: string } => Boolean(insight.short_id))
+        .map((insight) => ({
+            shortId: insight.short_id,
+            name: insight.name || insight.derived_name || 'Untitled insight',
+        }))
+}
+
+export type NeedsYouEmptyState = 'all' | 'reports' | 'specs'
+
+export function resolveNeedsYouEmptyState(params: {
+    needsYouOneFailed: boolean
+    specsFailed: boolean
+    reportsFailed: boolean
+    hasReportsResponse: boolean
+    hasSpecsResponse: boolean
+}): NeedsYouEmptyState | null {
+    if (!params.needsYouOneFailed) {
+        return 'all'
+    }
+    if (params.specsFailed && params.hasReportsResponse) {
+        return 'reports'
+    }
+    if (params.reportsFailed && params.hasSpecsResponse) {
+        return 'specs'
+    }
+    return null
+}
+
+export function resolveGoalInsightDisplayName(
+    selectedShortId: string | null,
+    selectedName: string | null,
+    namesByShortId: ReadonlyMap<string, string>
+): string | null {
+    if (!selectedShortId) {
+        return null
+    }
+    return selectedName ?? namesByShortId.get(selectedShortId) ?? selectedShortId
+}
+
+export function buildOverviewErrorAlert(
+    error: OverviewLoadError | null,
+    options: { forbiddenText: string; retryText: string; onRetry: () => void }
+): { description: string; onRetry?: () => void } {
+    const forbidden = isForbiddenLoadError(error)
+    return {
+        description: forbidden ? options.forbiddenText : options.retryText,
+        onRetry: forbidden ? undefined : options.onRetry,
+    }
 }

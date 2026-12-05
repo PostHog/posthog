@@ -183,7 +183,6 @@ export function QuillInboxFilterMenu(): JSX.Element {
         activeCreatedWindow,
         timeWindowAvailable,
         sourceFilterAvailable,
-        spaceFilterAvailable,
         hasActiveFilters,
     } = useValues(inboxFiltersLogic)
     const {
@@ -381,7 +380,7 @@ export function QuillInboxFilterMenu(): JSX.Element {
                         dataAttr="inbox-filter-tags"
                     />
                 )}
-                {spaceFilterAvailable && <SpaceFilterSubMenu />}
+                <SpaceFilterSubMenu />
                 <FilterClearItem active={filtersOn} onClear={() => clearFilters()} dataAttr="inbox-filter-clear" />
             </DropdownMenuContent>
         </DropdownMenu>

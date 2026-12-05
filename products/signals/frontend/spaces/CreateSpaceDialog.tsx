@@ -20,21 +20,14 @@ import {
     FieldError,
     FieldGroup,
     FieldLabel,
-    Input,
     RadioGroup,
     RadioGroupItem,
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
-    Skeleton,
-    Text,
     Textarea,
 } from '@posthog/quill'
 
+import { CreateSpaceCollectionField } from './CreateSpaceCollectionField'
 import { type CreateSpaceMode, createSpaceLogic } from './createSpaceLogic'
-import { collectionDisplayName, SPACE_DESCRIPTION_MAX_LENGTH, SPACE_NAME_MAX_LENGTH } from './spaceErrors'
+import { SPACE_DESCRIPTION_MAX_LENGTH } from './spaceErrors'
 
 export function CreateSpaceDialog(): JSX.Element {
     const {
@@ -55,7 +48,11 @@ export function CreateSpaceDialog(): JSX.Element {
     const { closeDialog, setMode, setName, setSelectedCollectionId, setDescription, submitCreateSpace } =
         useActions(createSpaceLogic)
 
-    const selectedCollection = adoptableCollections.find((entry) => entry.id === selectedCollectionId) ?? null
+    const disabledReason = submitting ? 'Creating space' : undefined
+    const submitDisabledReason =
+        mode === 'existing' && !collectionsPending && adoptableCollections.length === 0
+            ? 'No available collections to use'
+            : undefined
 
     const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
         event.preventDefault()
@@ -104,14 +101,14 @@ export function CreateSpaceDialog(): JSX.Element {
                                 >
                                     <RadioGroupItem
                                         value="new"
-                                        disabledReason={submitting ? 'Creating space' : undefined}
+                                        disabledReason={disabledReason}
                                         data-attr="inbox-space-create-mode-new"
                                     >
                                         Create a new collection
                                     </RadioGroupItem>
                                     <RadioGroupItem
                                         value="existing"
-                                        disabledReason={submitting ? 'Creating space' : undefined}
+                                        disabledReason={disabledReason}
                                         data-attr="inbox-space-create-mode-existing"
                                     >
                                         Use an existing collection
@@ -119,78 +116,19 @@ export function CreateSpaceDialog(): JSX.Element {
                                 </RadioGroup>
                             </Field>
 
-                            {mode === 'new' ? (
-                                <Field data-invalid={Boolean(nameError)}>
-                                    <FieldLabel htmlFor="signals-space-name">Name</FieldLabel>
-                                    <Input
-                                        id="signals-space-name"
-                                        autoFocus
-                                        placeholder="e.g. Checkout"
-                                        value={name}
-                                        maxLength={SPACE_NAME_MAX_LENGTH}
-                                        aria-invalid={Boolean(nameError)}
-                                        disabledReason={submitting ? 'Creating space' : undefined}
-                                        onChange={(event: ChangeEvent<HTMLInputElement>) => setName(event.target.value)}
-                                        data-attr="inbox-space-create-name"
-                                    />
-                                    {nameError ? (
-                                        <FieldError data-attr="inbox-space-create-name-error">{nameError}</FieldError>
-                                    ) : (
-                                        <FieldDescription>
-                                            Creates a top-level collection with this name in your Library.
-                                        </FieldDescription>
-                                    )}
-                                </Field>
-                            ) : (
-                                <Field data-invalid={Boolean(collectionError)}>
-                                    <FieldLabel htmlFor="signals-space-collection">Existing collection</FieldLabel>
-                                    {collectionsPending ? (
-                                        <Skeleton className="h-9 w-full rounded-md" />
-                                    ) : collectionsUnavailable ? (
-                                        <Text size="xs" variant="destructive" render={<p className="m-0" />}>
-                                            Couldn’t load collections. Switch to a new collection or reopen this dialog
-                                            to try again.
-                                        </Text>
-                                    ) : adoptableCollections.length === 0 ? (
-                                        <Text size="xs" variant="muted" render={<p className="m-0" />}>
-                                            Every top-level collection already has a space, or none exist yet. Create a
-                                            new collection instead.
-                                        </Text>
-                                    ) : (
-                                        <Select
-                                            value={selectedCollectionId ?? ''}
-                                            onValueChange={(value) =>
-                                                setSelectedCollectionId(value ? String(value) : null)
-                                            }
-                                        >
-                                            <SelectTrigger
-                                                id="signals-space-collection"
-                                                aria-invalid={Boolean(collectionError)}
-                                                disabledReason={submitting ? 'Creating space' : undefined}
-                                                data-attr="inbox-space-create-collection"
-                                            >
-                                                <SelectValue placeholder="Choose a collection">
-                                                    {selectedCollection
-                                                        ? collectionDisplayName(selectedCollection.path)
-                                                        : 'Choose a collection'}
-                                                </SelectValue>
-                                            </SelectTrigger>
-                                            <SelectContent>
-                                                {adoptableCollections.map((entry) => (
-                                                    <SelectItem key={entry.id} value={entry.id}>
-                                                        {collectionDisplayName(entry.path)}
-                                                    </SelectItem>
-                                                ))}
-                                            </SelectContent>
-                                        </Select>
-                                    )}
-                                    {collectionError && (
-                                        <FieldError data-attr="inbox-space-create-collection-error">
-                                            {collectionError}
-                                        </FieldError>
-                                    )}
-                                </Field>
-                            )}
+                            <CreateSpaceCollectionField
+                                mode={mode}
+                                name={name}
+                                nameError={nameError}
+                                selectedCollectionId={selectedCollectionId}
+                                collectionError={collectionError}
+                                adoptableCollections={adoptableCollections}
+                                collectionsPending={collectionsPending}
+                                collectionsUnavailable={collectionsUnavailable}
+                                submitting={submitting}
+                                onNameChange={setName}
+                                onSelectCollection={setSelectedCollectionId}
+                            />
 
                             <Field data-invalid={Boolean(descriptionError)}>
                                 <FieldLabel htmlFor="signals-space-description">
@@ -203,7 +141,7 @@ export function CreateSpaceDialog(): JSX.Element {
                                     value={description}
                                     maxLength={SPACE_DESCRIPTION_MAX_LENGTH}
                                     aria-invalid={Boolean(descriptionError)}
-                                    disabledReason={submitting ? 'Creating space' : undefined}
+                                    disabledReason={disabledReason}
                                     onChange={(event: ChangeEvent<HTMLTextAreaElement>) =>
                                         setDescription(event.target.value)
                                     }
@@ -227,7 +165,7 @@ export function CreateSpaceDialog(): JSX.Element {
                                 <Button
                                     type="button"
                                     variant="outline"
-                                    disabledReason={submitting ? 'Creating space' : undefined}
+                                    disabledReason={disabledReason}
                                     data-attr="inbox-space-create-cancel"
                                 />
                             }
@@ -238,11 +176,7 @@ export function CreateSpaceDialog(): JSX.Element {
                             type="submit"
                             variant="primary"
                             loading={submitting}
-                            disabledReason={
-                                mode === 'existing' && !collectionsPending && adoptableCollections.length === 0
-                                    ? 'No available collections to use'
-                                    : undefined
-                            }
+                            disabledReason={submitDisabledReason}
                             data-attr="inbox-space-create-submit"
                         >
                             Create space

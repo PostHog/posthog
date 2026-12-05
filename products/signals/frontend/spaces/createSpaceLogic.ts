@@ -9,10 +9,11 @@ import { fileSystemList } from '~/generated/core/api'
 import type { FileSystemApi, FileSystemListParams } from '~/generated/core/api.schemas'
 
 import { signalsSpacesCreate } from 'products/signals/frontend/generated/api'
-import type { SpaceApi } from 'products/signals/frontend/generated/api.schemas'
+import type { SpaceApi, SpaceCreateApi } from 'products/signals/frontend/generated/api.schemas'
 
 import { isSelfDrivingSpacesEnabled } from './selfDrivingSpaces'
 import { filterAdoptableCollections, parseSpaceApiError, type SpaceErrorField } from './spaceErrors'
+import { parseNextPageOffsetParams } from './spacePagination'
 import { captureSpaceCreateOpened, captureSpaceCreated } from './spacesAnalytics'
 import { spacesListLogic } from './spacesListLogic'
 import { inboxSpaceUrl } from './spaceUrls'
@@ -25,24 +26,48 @@ function parseNextFileSystemParams(
     next: string | null | undefined,
     fallbackOffset: number
 ): Pick<FileSystemListParams, 'limit' | 'offset'> | null {
-    if (!next) {
-        return null
-    }
-    try {
-        const parsed = new URL(next, 'http://localhost')
-        const rawOffset = parsed.searchParams.get('offset')
-        const rawLimit = parsed.searchParams.get('limit')
-        const offset = rawOffset !== null ? Number(rawOffset) : fallbackOffset
-        const limit = rawLimit !== null ? Number(rawLimit) : COLLECTIONS_FETCH_LIMIT
-        if (!Number.isFinite(offset) || offset < 0) {
-            return null
+    return parseNextPageOffsetParams(next, { fallbackOffset, defaultLimit: COLLECTIONS_FETCH_LIMIT })
+}
+
+type PreparedCreateSpace =
+    | { ok: false; field: SpaceErrorField; message: string }
+    | {
+          ok: true
+          mode: CreateSpaceMode
+          payload: SpaceCreateApi
+          hasDescription: boolean
+          fallbackFieldForStatus: (status: number | null) => SpaceErrorField | null
+      }
+
+function prepareCreateSpaceSubmission(params: {
+    mode: CreateSpaceMode
+    name: string
+    selectedCollectionId: string | null
+    description: string
+}): PreparedCreateSpace {
+    const description = params.description.trim()
+    if (params.mode === 'new') {
+        const name = params.name.trim()
+        if (!name) {
+            return { ok: false, field: 'name', message: 'Give the space a name.' }
         }
         return {
-            offset,
-            limit: Number.isFinite(limit) && limit > 0 ? limit : COLLECTIONS_FETCH_LIMIT,
+            ok: true,
+            mode: 'new',
+            payload: { name, ...(description ? { description } : {}) },
+            hasDescription: description.length > 0,
+            fallbackFieldForStatus: (status) => (status === 400 || status === 409 ? 'name' : null),
         }
-    } catch {
-        return null
+    }
+    if (!params.selectedCollectionId) {
+        return { ok: false, field: 'collection_id', message: 'Choose a collection.' }
+    }
+    return {
+        ok: true,
+        mode: 'existing',
+        payload: { collection_id: params.selectedCollectionId, ...(description ? { description } : {}) },
+        hasDescription: description.length > 0,
+        fallbackFieldForStatus: (status) => (status === 400 ? 'collection_id' : null),
     }
 }
 
@@ -399,47 +424,25 @@ export const createSpaceLogic = kea<createSpaceLogicType>([
                     actions.createSpaceFailed(null, 'Spaces are not enabled for this project.')
                     return
                 }
-
-                const description = values.description.trim()
-                if (values.mode === 'new') {
-                    const name = values.name.trim()
-                    if (!name) {
-                        actions.createSpaceFailed('name', 'Give the space a name.')
-                        return
-                    }
-                    cache.submitting = true
-                    try {
-                        const space = await signalsSpacesCreate(String(values.currentTeamId), {
-                            name,
-                            ...(description ? { description } : {}),
-                        })
-                        captureSpaceCreated(space.id, 'new', description.length > 0)
-                        actions.createSpaceSucceeded(space)
-                    } catch (error) {
-                        const parsed = parseSpaceApiError(error, 'Could not create the space. Try again.')
-                        const field = parsed.field ?? (parsed.status === 400 || parsed.status === 409 ? 'name' : null)
-                        actions.createSpaceFailed(field, parsed.message)
-                    } finally {
-                        cache.submitting = false
-                    }
+                const prepared = prepareCreateSpaceSubmission({
+                    mode: values.mode,
+                    name: values.name,
+                    selectedCollectionId: values.selectedCollectionId,
+                    description: values.description,
+                })
+                if (!prepared.ok) {
+                    actions.createSpaceFailed(prepared.field, prepared.message)
                     return
                 }
 
-                if (!values.selectedCollectionId) {
-                    actions.createSpaceFailed('collection_id', 'Choose a collection.')
-                    return
-                }
                 cache.submitting = true
                 try {
-                    const space = await signalsSpacesCreate(String(values.currentTeamId), {
-                        collection_id: values.selectedCollectionId,
-                        ...(description ? { description } : {}),
-                    })
-                    captureSpaceCreated(space.id, 'existing', description.length > 0)
+                    const space = await signalsSpacesCreate(String(values.currentTeamId), prepared.payload)
+                    captureSpaceCreated(space.id, prepared.mode, prepared.hasDescription)
                     actions.createSpaceSucceeded(space)
                 } catch (error) {
                     const parsed = parseSpaceApiError(error, 'Could not create the space. Try again.')
-                    const field = parsed.field ?? (parsed.status === 400 ? 'collection_id' : null)
+                    const field = parsed.field ?? prepared.fallbackFieldForStatus(parsed.status)
                     actions.createSpaceFailed(field, parsed.message)
                 } finally {
                     cache.submitting = false

@@ -38,7 +38,7 @@ import type { SignalScoutConfigApi as SignalScoutConfig } from 'products/signals
 import type { SignalReportMetricSnapshotsApi } from 'products/signals/frontend/generated/api.schemas'
 
 import { isSelfDrivingSpacesEnabled } from '../spaces/selfDrivingSpaces'
-import { isSpaceId, isSpaceSection, type SpaceSection } from '../spaces/spaceTypes'
+import { isSpaceId, isSpaceSection, type SpaceId, type SpaceSection } from '../spaces/spaceTypes'
 import {
     INBOX_SPACE_ROUTE,
     INBOX_SPACE_SECTION_ROUTE,
@@ -252,6 +252,107 @@ function withoutSpaceUrlPush(cache: Record<string, any>, fn: () => void): void {
     }
 }
 
+function closeAllInboxSurfaces(
+    actions: inboxSceneLogicType['actions'],
+    values: inboxSceneLogicType['values'],
+    cache: Record<string, any>
+): void {
+    if (values.selectedReportId !== null) {
+        actions.setSelectedReportId(null)
+    }
+    if (values.selectedScoutSkillName !== null) {
+        actions.setSelectedScoutSkillName(null)
+    }
+    if (values.selectedSpaceId !== null) {
+        withoutSpaceUrlPush(cache, () => actions.setSelectedSpace(null))
+    }
+    if (values.isScratchpadOpen) {
+        actions.setScratchpadOpen(false)
+    }
+    if (values.isFindingsOpen) {
+        actions.setFindingsOpen(false)
+    }
+    if (values.isRunsOpen) {
+        actions.setRunsOpen(false)
+    }
+    if (values.isTriageOpen) {
+        actions.setTriageOpen(false)
+    }
+}
+
+function reconcileDisabledSpacesRoute(
+    actions: inboxSceneLogicType['actions'],
+    values: inboxSceneLogicType['values'],
+    cache: Record<string, any>,
+    spacesRoute: ReturnType<typeof parseSpacesPathname>,
+    searchParams: Record<string, any>,
+    hashParams: Record<string, any>
+): void {
+    if (spacesRoute !== null) {
+        router.actions.replace(urls.inbox('reports'), searchParams, hashParams)
+    }
+    if (values.selectedSpaceId !== null) {
+        withoutSpaceUrlPush(cache, () => actions.setSelectedSpace(null))
+    }
+    if (values.activeTabState === 'spaces') {
+        withoutSpaceUrlPush(cache, () => actions.setActiveTab('reports'))
+    }
+}
+
+type ResolvedSpaceRouteTarget =
+    | { kind: 'invalid_id' }
+    | { kind: 'redirect_overview'; spaceId: SpaceId }
+    | { kind: 'select'; spaceId: SpaceId; section: SpaceSection }
+
+function resolveSpaceRouteTarget(spaceId: string | undefined, section: string | undefined): ResolvedSpaceRouteTarget {
+    if (!isSpaceId(spaceId)) {
+        return { kind: 'invalid_id' }
+    }
+    if (section !== undefined && (!isSpaceSection(section) || section === 'overview')) {
+        return { kind: 'redirect_overview', spaceId }
+    }
+    const targetSection: SpaceSection = section !== undefined && isSpaceSection(section) ? section : 'overview'
+    return { kind: 'select', spaceId, section: targetSection }
+}
+
+function applySpaceRouteTarget(
+    actions: inboxSceneLogicType['actions'],
+    values: inboxSceneLogicType['values'],
+    target: ResolvedSpaceRouteTarget,
+    searchParams: Record<string, any>,
+    hashParams: Record<string, any>,
+    onInvalidId?: () => void
+): void {
+    if (target.kind === 'invalid_id') {
+        onInvalidId?.()
+        router.actions.replace(inboxSpacesUrl(), searchParams, hashParams)
+        return
+    }
+    if (target.kind === 'redirect_overview') {
+        router.actions.replace(inboxSpaceUrl(target.spaceId, 'overview'), searchParams, hashParams)
+        return
+    }
+    if (values.selectedSpaceId !== target.spaceId || values.selectedSpaceSection !== target.section) {
+        actions.setSelectedSpace(target.spaceId, target.section)
+    }
+}
+
+function reconcileSpaceDetailRoute(
+    actions: inboxSceneLogicType['actions'],
+    values: inboxSceneLogicType['values'],
+    cache: Record<string, any>,
+    spacesRoute: Extract<NonNullable<ReturnType<typeof parseSpacesPathname>>, { kind: 'detail' }>,
+    searchParams: Record<string, any>,
+    hashParams: Record<string, any>
+): void {
+    const target = resolveSpaceRouteTarget(spacesRoute.spaceId, spacesRoute.section)
+    applySpaceRouteTarget(actions, values, target, searchParams, hashParams, () => {
+        if (values.selectedSpaceId !== null) {
+            withoutSpaceUrlPush(cache, () => actions.setSelectedSpace(null))
+        }
+    })
+}
+
 function reconcileSpacesRoute(
     actions: inboxSceneLogicType['actions'],
     values: inboxSceneLogicType['values'],
@@ -261,15 +362,7 @@ function reconcileSpacesRoute(
     const spacesRoute = parseSpacesPathname(location.pathname)
 
     if (!values.spacesEnabled) {
-        if (spacesRoute !== null) {
-            router.actions.replace(urls.inbox('reports'), searchParams, hashParams)
-        }
-        if (values.selectedSpaceId !== null) {
-            withoutSpaceUrlPush(cache, () => actions.setSelectedSpace(null))
-        }
-        if (values.activeTabState === 'spaces') {
-            withoutSpaceUrlPush(cache, () => actions.setActiveTab('reports'))
-        }
+        reconcileDisabledSpacesRoute(actions, values, cache, spacesRoute, searchParams, hashParams)
         return
     }
 
@@ -280,54 +373,18 @@ function reconcileSpacesRoute(
     if (spacesRoute.kind === 'list') {
         markInboxListVisited()
         consumeScoutTemplateHash(actions, hashParams)
-        if (values.selectedReportId !== null) {
-            actions.setSelectedReportId(null)
-        }
-        if (values.selectedScoutSkillName !== null) {
-            actions.setSelectedScoutSkillName(null)
-        }
-        if (values.selectedSpaceId !== null) {
-            withoutSpaceUrlPush(cache, () => actions.setSelectedSpace(null))
-        }
-        if (values.isScratchpadOpen) {
-            actions.setScratchpadOpen(false)
-        }
-        if (values.isFindingsOpen) {
-            actions.setFindingsOpen(false)
-        }
-        if (values.isRunsOpen) {
-            actions.setRunsOpen(false)
-        }
-        if (values.isTriageOpen) {
-            actions.setTriageOpen(false)
-        }
+        closeAllInboxSurfaces(actions, values, cache)
         if (values.activeTab !== 'spaces') {
             actions.setActiveTab('spaces')
         }
         return
     }
 
-    if (!isSpaceId(spacesRoute.spaceId)) {
-        if (values.selectedSpaceId !== null) {
-            withoutSpaceUrlPush(cache, () => actions.setSelectedSpace(null))
-        }
-        router.actions.replace(inboxSpacesUrl(), searchParams, hashParams)
-        return
-    }
+    reconcileSpaceDetailRoute(actions, values, cache, spacesRoute, searchParams, hashParams)
+}
 
-    if (
-        spacesRoute.section !== undefined &&
-        (!isSpaceSection(spacesRoute.section) || spacesRoute.section === 'overview')
-    ) {
-        router.actions.replace(inboxSpaceUrl(spacesRoute.spaceId, 'overview'), searchParams, hashParams)
-        return
-    }
-
-    const targetSection: SpaceSection =
-        spacesRoute.section && isSpaceSection(spacesRoute.section) ? spacesRoute.section : 'overview'
-    if (values.selectedSpaceId !== spacesRoute.spaceId || values.selectedSpaceSection !== targetSection) {
-        actions.setSelectedSpace(spacesRoute.spaceId, targetSection)
-    }
+function isDedicatedInboxTabRoute(tab: string | undefined, reportId: string | undefined): boolean {
+    return tab === 'scouts' || tab === 'spaces' || (tab === 'reports' && reportId === 'triage')
 }
 
 /**
@@ -1752,27 +1809,7 @@ export const inboxSceneLogic = kea<inboxSceneLogicType>([
 
     urlToAction(({ actions, values, cache }) => {
         const closeAllSurfaces = (): void => {
-            if (values.selectedReportId !== null) {
-                actions.setSelectedReportId(null)
-            }
-            if (values.selectedScoutSkillName !== null) {
-                actions.setSelectedScoutSkillName(null)
-            }
-            if (values.selectedSpaceId !== null) {
-                withoutSpaceUrlPush(cache, () => actions.setSelectedSpace(null))
-            }
-            if (values.isScratchpadOpen) {
-                actions.setScratchpadOpen(false)
-            }
-            if (values.isFindingsOpen) {
-                actions.setFindingsOpen(false)
-            }
-            if (values.isRunsOpen) {
-                actions.setRunsOpen(false)
-            }
-            if (values.isTriageOpen) {
-                actions.setTriageOpen(false)
-            }
+            closeAllInboxSurfaces(actions, values, cache)
         }
         const restoreReportsFallback = (): void => {
             withoutSpaceUrlPush(cache, () => {
@@ -1781,6 +1818,23 @@ export const inboxSceneLogic = kea<inboxSceneLogicType>([
                     actions.setActiveTab('reports')
                 }
             })
+        }
+        const handleSpaceRoute = (
+            spaceId: string | undefined,
+            section: string | undefined,
+            searchParams: Record<string, any>,
+            hashParams: Record<string, any>
+        ): void => {
+            if (!values.receivedFeatureFlags) {
+                restoreReportsFallback()
+                return
+            }
+            if (!values.spacesEnabled) {
+                router.actions.replace(urls.inbox('reports'), searchParams, hashParams)
+                return
+            }
+            const target = resolveSpaceRouteTarget(spaceId, section)
+            applySpaceRouteTarget(actions, values, target, searchParams, hashParams)
         }
         return {
             [urls.inboxScratchpad()]: () => {
@@ -1870,46 +1924,14 @@ export const inboxSceneLogic = kea<inboxSceneLogicType>([
                 cache.scoutsTabOpenedInAutomate = tab === 'scouts' && values.scoutsInAutomate
             },
             [INBOX_SPACE_ROUTE]: ({ spaceId }: { spaceId?: string }, searchParams, hashParams) => {
-                if (!values.receivedFeatureFlags) {
-                    restoreReportsFallback()
-                    return
-                }
-                if (!values.spacesEnabled) {
-                    router.actions.replace(urls.inbox('reports'), searchParams, hashParams)
-                    return
-                }
-                if (!isSpaceId(spaceId)) {
-                    router.actions.replace(inboxSpacesUrl(), searchParams, hashParams)
-                    return
-                }
-                if (values.selectedSpaceId !== spaceId || values.selectedSpaceSection !== 'overview') {
-                    actions.setSelectedSpace(spaceId, 'overview')
-                }
+                handleSpaceRoute(spaceId, undefined, searchParams, hashParams)
             },
             [INBOX_SPACE_SECTION_ROUTE]: (
                 { spaceId, section }: { spaceId?: string; section?: string },
                 searchParams,
                 hashParams
             ) => {
-                if (!values.receivedFeatureFlags) {
-                    restoreReportsFallback()
-                    return
-                }
-                if (!values.spacesEnabled) {
-                    router.actions.replace(urls.inbox('reports'), searchParams, hashParams)
-                    return
-                }
-                if (!isSpaceId(spaceId)) {
-                    router.actions.replace(inboxSpacesUrl(), searchParams, hashParams)
-                    return
-                }
-                if (!isSpaceSection(section) || section === 'overview') {
-                    router.actions.replace(inboxSpaceUrl(spaceId, 'overview'), searchParams, hashParams)
-                    return
-                }
-                if (values.selectedSpaceId !== spaceId || values.selectedSpaceSection !== section) {
-                    actions.setSelectedSpace(spaceId, section)
-                }
+                handleSpaceRoute(spaceId, section, searchParams, hashParams)
             },
             [urls.inboxScout(':skillName')]: (
                 { skillName }: { skillName?: string },
@@ -1964,7 +1986,7 @@ export const inboxSceneLogic = kea<inboxSceneLogicType>([
             ) => {
                 // This pattern also matches `/inbox/scouts/<skillName>`, `/inbox/spaces/<spaceId>`, and
                 // `/inbox/reports/triage`; their own handlers own those paths.
-                if (tab === 'scouts' || tab === 'spaces' || (tab === 'reports' && reportId === 'triage')) {
+                if (isDedicatedInboxTabRoute(tab, reportId)) {
                     return
                 }
                 if (!reportId) {

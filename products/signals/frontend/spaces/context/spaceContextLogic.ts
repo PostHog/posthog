@@ -27,7 +27,7 @@ import {
     SpaceMemoryKindEnumApi,
 } from 'products/signals/frontend/generated/api.schemas'
 
-import { isSelfDrivingSpacesEnabled } from '../selfDrivingSpaces'
+import { canLoadSpaceResource, createSpacesReloadListeners, isSelfDrivingSpacesEnabled } from '../selfDrivingSpaces'
 import { parseSpaceApiError } from '../spaceErrors'
 import { spaceLogic } from '../spaceLogic'
 import { isSpaceId, type SpaceId } from '../spaceTypes'
@@ -420,6 +420,34 @@ export const spaceContextLogic: LogicWrapper<spaceContextLogicType> = kea<spaceC
             }
         }
 
+        const isMemoryLoadStale = (
+            disposables: typeof cache.disposables,
+            requestContext: ReturnType<typeof getContext>,
+            generation: number
+        ): boolean =>
+            disposables.isDisposed ||
+            getContext() !== requestContext ||
+            Number(cache.memoryGeneration ?? 0) !== generation
+
+        const resolveNextMemoryParams = (): SignalsSpacesMemoryListParams | null => {
+            const nextParams = values.memoryState?.nextParams
+            if (
+                cache.loadingMoreMemory ||
+                !nextParams ||
+                !canLoadSpaceResource(values.spacesEnabled, values.currentTeamId, props.spaceId)
+            ) {
+                return null
+            }
+            return nextParams
+        }
+
+        const nextLoadMoreToken = (): { generation: number; loadMoreToken: number } => {
+            const generation = Number(cache.memoryGeneration ?? 0)
+            const loadMoreToken = Number(cache.loadMoreToken ?? 0) + 1
+            cache.loadMoreToken = loadMoreToken
+            return { generation, loadMoreToken }
+        }
+
         return {
             loadContextFailure: ({ errorObject }) => {
                 revalidateSpaceOnNotFound(errorObject)
@@ -433,18 +461,11 @@ export const spaceContextLogic: LogicWrapper<spaceContextLogicType> = kea<spaceC
                 }
             },
             loadMoreMemory: async ({ source }) => {
-                const nextParams = values.memoryState?.nextParams
-                if (
-                    cache.loadingMoreMemory ||
-                    !nextParams ||
-                    !values.spacesEnabled ||
-                    !values.currentTeamId ||
-                    !isSpaceId(props.spaceId)
-                ) {
+                const nextParams = resolveNextMemoryParams()
+                if (!nextParams) {
                     return
                 }
-                const generation: number = cache.memoryGeneration ?? 0
-                const loadMoreToken: number = (cache.loadMoreToken = (cache.loadMoreToken ?? 0) + 1)
+                const { generation, loadMoreToken } = nextLoadMoreToken()
                 const requestContext = getContext()
                 const disposables = cache.disposables
                 const requestedOffset = nextParams.offset ?? values.memoryState?.entries.length ?? 0
@@ -452,22 +473,14 @@ export const spaceContextLogic: LogicWrapper<spaceContextLogicType> = kea<spaceC
                 actions.loadMoreMemoryStarted(source)
                 try {
                     const page = await signalsSpacesMemoryList(String(values.currentTeamId), props.spaceId, nextParams)
-                    if (
-                        disposables.isDisposed ||
-                        getContext() !== requestContext ||
-                        (cache.memoryGeneration ?? 0) !== generation
-                    ) {
+                    if (isMemoryLoadStale(disposables, requestContext, generation)) {
                         return
                     }
                     actions.loadMoreMemorySuccess(page, requestedOffset)
                     const loadedCount = values.memoryEntries?.length ?? 0
                     captureSpaceContextMemoryMoreLoaded(props.spaceId, loadedCount, page.count)
                 } catch (error) {
-                    if (
-                        disposables.isDisposed ||
-                        getContext() !== requestContext ||
-                        (cache.memoryGeneration ?? 0) !== generation
-                    ) {
+                    if (isMemoryLoadStale(disposables, requestContext, generation)) {
                         return
                     }
                     revalidateSpaceOnNotFound(error)
@@ -479,17 +492,12 @@ export const spaceContextLogic: LogicWrapper<spaceContextLogicType> = kea<spaceC
                     }
                 }
             },
-            [teamLogic.actionTypes.loadCurrentTeamSuccess]: () => {
-                syncInitialLoads()
-            },
-            [featureFlagLogic.actionTypes.setFeatureFlags]: () => {
-                syncInitialLoads()
-            },
+            ...createSpacesReloadListeners(syncInitialLoads),
         }
     }),
 
     afterMount(({ actions, values, props }) => {
-        if (values.spacesEnabled && values.currentTeamId && isSpaceId(props.spaceId)) {
+        if (canLoadSpaceResource(values.spacesEnabled, values.currentTeamId, props.spaceId)) {
             actions.loadContext()
             actions.loadMemory()
         }

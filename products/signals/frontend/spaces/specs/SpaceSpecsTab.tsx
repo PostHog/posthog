@@ -1,6 +1,6 @@
 import { useActions, useValues } from 'kea'
 
-import { IconDocument, IconLock, IconPlus } from '@posthog/icons'
+import { IconPlus } from '@posthog/icons'
 import {
     Button,
     Callout,
@@ -8,21 +8,11 @@ import {
     CalloutContent,
     CalloutDescription,
     CalloutIcon,
-    CardGroup,
     DropdownMenu,
     DropdownMenuCheckboxItem,
     DropdownMenuContent,
-    Empty,
-    EmptyContent,
-    EmptyDescription,
-    EmptyHeader,
-    EmptyMedia,
-    EmptyTitle,
     FilterClearItem,
     FilterMenuTrigger,
-    Heading,
-    Skeleton,
-    Text,
     ToggleGroup,
     ToggleGroupItem,
 } from '@posthog/quill'
@@ -31,12 +21,22 @@ import { useSelfDrivingSpacesEnabled } from '../selfDrivingSpaces'
 import type { SpaceId } from '../spaceTypes'
 import { CreateSpecDialog } from './CreateSpecDialog'
 import { SpaceSpecDrawer } from './SpaceSpecDrawer'
-import { SpaceSpecRow } from './SpaceSpecRow'
+import { SpaceSpecsBody } from './SpaceSpecsBody'
 import { spaceSpecsLogic } from './spaceSpecsLogic'
 import type { SpaceSpecViewFilter } from './specUtils'
 
 export interface SpaceSpecsTabProps {
     spaceId: SpaceId
+}
+
+function specsRefreshErrorMessage(specsForbidden: boolean, specsErrorStatus: number | null): string {
+    if (specsForbidden) {
+        return 'You don’t have access to refresh specs in this space.'
+    }
+    if (specsErrorStatus === 404) {
+        return 'Space not found. This space may have been deleted or belongs to another project.'
+    }
+    return 'Couldn’t refresh specs. Check your connection and try again.'
 }
 
 export function SpaceSpecsTab({ spaceId }: SpaceSpecsTabProps): JSX.Element | null {
@@ -77,6 +77,8 @@ export function SpaceSpecsTab({ spaceId }: SpaceSpecsTabProps): JSX.Element | nu
             setViewFilter(picked as SpaceSpecViewFilter)
         }
     }
+
+    const canRetryRefresh = !specsForbidden && specsErrorStatus !== 404
 
     return (
         <div
@@ -145,14 +147,10 @@ export function SpaceSpecsTab({ spaceId }: SpaceSpecsTabProps): JSX.Element | nu
                     <CalloutIcon />
                     <CalloutContent>
                         <CalloutDescription>
-                            {specsForbidden
-                                ? 'You don’t have access to refresh specs in this space.'
-                                : specsErrorStatus === 404
-                                  ? 'Space not found. This space may have been deleted or belongs to another project.'
-                                  : 'Couldn’t refresh specs. Check your connection and try again.'}
+                            {specsRefreshErrorMessage(specsForbidden, specsErrorStatus)}
                         </CalloutDescription>
                     </CalloutContent>
-                    {!specsForbidden && specsErrorStatus !== 404 && (
+                    {canRetryRefresh && (
                         <CalloutActions>
                             <Button
                                 type="button"
@@ -169,172 +167,25 @@ export function SpaceSpecsTab({ spaceId }: SpaceSpecsTabProps): JSX.Element | nu
                 </Callout>
             )}
 
-            {specsLoading && !specsLoaded ? (
-                <div
-                    className="flex flex-col gap-2"
-                    aria-busy="true"
-                    aria-label="Loading specs"
-                    data-attr="inbox-space-specs-loading"
-                >
-                    {[0, 1, 2, 3].map((row) => (
-                        <Skeleton key={row} className="h-16 w-full rounded-md" />
-                    ))}
-                </div>
-            ) : specsUnavailable && !specsLoaded ? (
-                specsForbidden ? (
-                    <Empty className="py-12" data-attr="inbox-space-specs-forbidden">
-                        <EmptyHeader>
-                            <EmptyMedia variant="icon">
-                                <IconLock />
-                            </EmptyMedia>
-                            <EmptyTitle>You do not have access to these specs</EmptyTitle>
-                            <EmptyDescription>
-                                Ask a project admin for access to view specs in this space.
-                            </EmptyDescription>
-                        </EmptyHeader>
-                    </Empty>
-                ) : specsErrorStatus === 404 ? (
-                    <Empty className="py-12" data-attr="inbox-space-specs-not-found">
-                        <EmptyHeader>
-                            <EmptyTitle>Space not found</EmptyTitle>
-                            <EmptyDescription>
-                                This space may have been deleted or belongs to another project.
-                            </EmptyDescription>
-                        </EmptyHeader>
-                    </Empty>
-                ) : (
-                    <Empty className="py-12" data-attr="inbox-space-specs-error">
-                        <EmptyHeader>
-                            <EmptyTitle>Specs didn’t load</EmptyTitle>
-                            <EmptyDescription>Check your connection and try again.</EmptyDescription>
-                        </EmptyHeader>
-                        <EmptyContent>
-                            <Button
-                                type="button"
-                                variant="outline"
-                                loading={specsResponseLoading}
-                                onClick={() => loadSpecs()}
-                                data-attr="inbox-space-specs-retry"
-                            >
-                                Try again
-                            </Button>
-                        </EmptyContent>
-                    </Empty>
-                )
-            ) : specs.length === 0 ? (
-                <Empty className="py-12" data-attr="inbox-space-specs-empty">
-                    <EmptyHeader>
-                        <EmptyMedia variant="icon">
-                            <IconDocument />
-                        </EmptyMedia>
-                        <EmptyTitle>No specs yet</EmptyTitle>
-                        <EmptyDescription>
-                            Write a spec to describe something to build in this space, or accept one proposed by a
-                            scout.
-                        </EmptyDescription>
-                    </EmptyHeader>
-                    <EmptyContent>
-                        <Button
-                            type="button"
-                            variant="primary"
-                            onClick={() => openCreateDialog('empty_state')}
-                            data-attr="inbox-space-specs-new-empty"
-                        >
-                            <IconPlus />
-                            New spec
-                        </Button>
-                    </EmptyContent>
-                </Empty>
-            ) : groupedSpecs.length === 0 ? (
-                viewFilter === 'needs_you' ? (
-                    <Empty className="py-12" data-attr="inbox-space-specs-empty-needs-you">
-                        <EmptyHeader>
-                            <EmptyTitle>Nothing waiting on you</EmptyTitle>
-                            <EmptyDescription>
-                                Proposed specs from scouts will appear here for you to accept or dismiss.
-                            </EmptyDescription>
-                        </EmptyHeader>
-                        <EmptyContent>
-                            <Button
-                                type="button"
-                                variant="outline"
-                                onClick={() => setViewFilter('all')}
-                                data-attr="inbox-space-specs-show-all"
-                            >
-                                Show all specs
-                            </Button>
-                        </EmptyContent>
-                    </Empty>
-                ) : (
-                    <Empty className="py-12" data-attr="inbox-space-specs-empty-active">
-                        <EmptyHeader>
-                            <EmptyTitle>No active specs</EmptyTitle>
-                            <EmptyDescription>
-                                Every spec in this space is dismissed. Show dismissed specs or write a new one.
-                            </EmptyDescription>
-                        </EmptyHeader>
-                        <EmptyContent className="flex flex-wrap items-center justify-center gap-2">
-                            <Button
-                                type="button"
-                                variant="outline"
-                                onClick={() => setShowDismissed(true)}
-                                data-attr="inbox-space-specs-show-dismissed"
-                            >
-                                Show dismissed
-                            </Button>
-                            <Button
-                                type="button"
-                                variant="primary"
-                                onClick={() => openCreateDialog('empty_state')}
-                                data-attr="inbox-space-specs-new-empty"
-                            >
-                                <IconPlus />
-                                New spec
-                            </Button>
-                        </EmptyContent>
-                    </Empty>
-                )
-            ) : (
-                <div className="flex flex-col gap-5" data-attr="inbox-space-specs-groups">
-                    {groupedSpecs.map((group) => (
-                        <section
-                            key={group.state}
-                            className="flex flex-col gap-2"
-                            aria-labelledby={`space-specs-group-${group.state}`}
-                            data-attr={`inbox-space-specs-group-${group.state}`}
-                        >
-                            <div className="flex items-center gap-2">
-                                <Heading
-                                    size="sm"
-                                    render={<h2 id={`space-specs-group-${group.state}`} className="m-0" />}
-                                >
-                                    {group.label}
-                                </Heading>
-                                <Text size="xs" variant="muted" render={<span className="tabular-nums" />}>
-                                    {group.specs.length}
-                                </Text>
-                            </div>
-                            <CardGroup>
-                                {group.specs.map((spec) => (
-                                    <SpaceSpecRow
-                                        key={spec.id}
-                                        spec={spec}
-                                        updating={Boolean(
-                                            Object.prototype.hasOwnProperty.call(updatingSpecIds, spec.id) &&
-                                            updatingSpecIds[spec.id]
-                                        )}
-                                        onOpen={(specId) => openSpec(specId, 'row')}
-                                        onTransitionState={(specId, nextState) =>
-                                            transitionSpecState(specId, nextState, 'row')
-                                        }
-                                        onCopyPrompt={(targetSpec) => copySpecPrompt(targetSpec, 'row')}
-                                    />
-                                ))}
-                            </CardGroup>
-                        </section>
-                    ))}
-                </div>
-            )}
+            <SpaceSpecsBody
+                specsCount={specs.length}
+                specsLoaded={specsLoaded}
+                specsLoading={specsLoading}
+                specsResponseLoading={specsResponseLoading}
+                specsUnavailable={specsUnavailable}
+                specsForbidden={specsForbidden}
+                specsErrorStatus={specsErrorStatus}
+                groupedSpecs={groupedSpecs}
+                viewFilter={viewFilter}
+                updatingSpecIds={updatingSpecIds}
+                onRetry={() => loadSpecs()}
+                onShowAll={() => setViewFilter('all')}
+                onShowDismissed={() => setShowDismissed(true)}
+                onOpenCreate={() => openCreateDialog('empty_state')}
+                onOpenSpec={(specId) => openSpec(specId, 'row')}
+                onTransitionState={(specId, nextState) => transitionSpecState(specId, nextState, 'row')}
+                onCopyPrompt={(targetSpec) => copySpecPrompt(targetSpec, 'row')}
+            />
 
             <SpaceSpecDrawer spaceId={spaceId} />
             <CreateSpecDialog spaceId={spaceId} />

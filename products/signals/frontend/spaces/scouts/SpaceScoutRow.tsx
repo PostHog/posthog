@@ -17,25 +17,13 @@ import {
 
 import { TZLabel } from 'lib/components/TZLabel'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
-import { shortTimeZone } from 'lib/utils/timezones'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import type { SignalScoutConfigApi } from 'products/signals/frontend/generated/api.schemas'
 
-import { scoutCadenceLabel, scoutCadenceNamesClockTime } from '../../inbox/utils/scoutGroups'
-import {
-    deriveRunOutcome,
-    scoutDisplayName,
-    type ScoutRollup,
-    scoutRunOutcomeLabel,
-} from '../../inbox/utils/scoutRunsWindow'
-import {
-    scoutEmptyRunHistoryLabel,
-    scoutRowStatus,
-    type ScoutRunHistoryState,
-    scoutRunOutcomeToneClass,
-} from './spaceScoutsUtils'
+import type { ScoutRollup } from '../../inbox/utils/scoutRunsWindow'
+import { deriveSpaceScoutRowViewModel, type ScoutRunHistoryState, scoutRunOutcomeToneClass } from './spaceScoutsUtils'
 
 export interface SpaceScoutRowProps {
     scout: SignalScoutConfigApi
@@ -53,17 +41,17 @@ export function SpaceScoutRow({
     onRequestDetach,
 }: SpaceScoutRowProps): JSX.Element {
     const { currentTeam } = useValues(teamLogic)
-    const now = new Date()
-    const name = scoutDisplayName(scout)
-    const status = scoutRowStatus(scout, rollup, now)
-    const cadence = scoutCadenceLabel(scout)
-    const timezone = currentTeam?.timezone
-    const timezoneLabel = scoutCadenceNamesClockTime(scout) && timezone ? (shortTimeZone(timezone) ?? timezone) : null
-    const latestRun = rollup?.latestRun ?? null
-    const lastRunAt = latestRun ? (latestRun.started_at ?? latestRun.completed_at ?? latestRun.created_at) : null
-    const lastRunOutcome = latestRun ? deriveRunOutcome(latestRun, now) : null
-    const lastRunOutcomeText = latestRun ? scoutRunOutcomeLabel(latestRun, now) : null
-    const emptyRunHistoryLabel = latestRun ? null : scoutEmptyRunHistoryLabel(runHistoryState)
+    const {
+        name,
+        status,
+        cadence,
+        timezoneLabel,
+        hasLatestRun,
+        lastRunAt,
+        lastRunOutcome,
+        lastRunOutcomeText,
+        emptyRunHistoryLabel,
+    } = deriveSpaceScoutRowViewModel(scout, rollup, runHistoryState, currentTeam?.timezone, new Date())
     const scoutUrl = urls.inboxScout(scout.skill_name)
 
     return (
@@ -95,7 +83,7 @@ export function SpaceScoutRow({
                             <span>{cadence}</span>
                             {timezoneLabel && <span>{` (${timezoneLabel})`}</span>}
                         </span>
-                        {latestRun ? (
+                        {hasLatestRun ? (
                             <>
                                 {lastRunAt && (
                                     <span

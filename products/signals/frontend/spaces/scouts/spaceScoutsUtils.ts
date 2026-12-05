@@ -1,13 +1,21 @@
 import { isSystemScoutName } from 'lib/constants'
+import { shortTimeZone } from 'lib/utils/timezones'
 
 import type { SignalScoutConfigApi, SpaceApi } from 'products/signals/frontend/generated/api.schemas'
 
-import { compareScoutsByName, scoutGroup } from '../../inbox/utils/scoutGroups'
 import {
+    compareScoutsByName,
+    scoutCadenceLabel,
+    scoutCadenceNamesClockTime,
+    scoutGroup,
+} from '../../inbox/utils/scoutGroups'
+import {
+    deriveRunOutcome,
     runStripEmptyLabel,
     scoutDisplayName,
     type ScoutRollup,
     type ScoutRunOutcome,
+    scoutRunOutcomeLabel,
 } from '../../inbox/utils/scoutRunsWindow'
 import type { SpaceId } from '../spaceTypes'
 
@@ -168,4 +176,132 @@ export function scoutRunOutcomeToneClass(outcome: ScoutRunOutcome): string {
         case 'unknown':
             return 'text-muted-foreground'
     }
+}
+
+export interface SpaceScoutRowViewModel {
+    name: string
+    status: ScoutRowStatus
+    cadence: string
+    timezoneLabel: string | null
+    hasLatestRun: boolean
+    lastRunAt: string | null
+    lastRunOutcome: ScoutRunOutcome | null
+    lastRunOutcomeText: string | null
+    emptyRunHistoryLabel: string | null
+}
+
+function latestRunSummary(
+    latestRun: NonNullable<ScoutRollup['latestRun']> | null,
+    runHistoryState: ScoutRunHistoryState,
+    now: Date
+): Pick<
+    SpaceScoutRowViewModel,
+    'hasLatestRun' | 'lastRunAt' | 'lastRunOutcome' | 'lastRunOutcomeText' | 'emptyRunHistoryLabel'
+> {
+    if (!latestRun) {
+        return {
+            hasLatestRun: false,
+            lastRunAt: null,
+            lastRunOutcome: null,
+            lastRunOutcomeText: null,
+            emptyRunHistoryLabel: scoutEmptyRunHistoryLabel(runHistoryState),
+        }
+    }
+    return {
+        hasLatestRun: true,
+        lastRunAt: latestRun.started_at ?? latestRun.completed_at ?? latestRun.created_at,
+        lastRunOutcome: deriveRunOutcome(latestRun, now),
+        lastRunOutcomeText: scoutRunOutcomeLabel(latestRun, now),
+        emptyRunHistoryLabel: null,
+    }
+}
+
+export function deriveSpaceScoutRowViewModel(
+    scout: SignalScoutConfigApi,
+    rollup: ScoutRollup | undefined,
+    runHistoryState: ScoutRunHistoryState,
+    timezone: string | undefined,
+    now: Date
+): SpaceScoutRowViewModel {
+    const timezoneLabel = scoutCadenceNamesClockTime(scout) && timezone ? (shortTimeZone(timezone) ?? timezone) : null
+    return {
+        name: scoutDisplayName(scout),
+        status: scoutRowStatus(scout, rollup, now),
+        cadence: scoutCadenceLabel(scout),
+        timezoneLabel,
+        ...latestRunSummary(rollup?.latestRun ?? null, runHistoryState, now),
+    }
+}
+
+export type SpaceScoutsTabState = 'loading' | 'error' | 'empty' | 'list'
+
+export function resolveSpaceScoutsTabState(params: {
+    scouts: readonly SignalScoutConfigApi[] | null
+    sortedScoutsCount: number
+    scoutsLoading: boolean
+    scoutsResolving: boolean
+    scoutsStale: boolean
+    scoutsUnavailable: boolean
+}): SpaceScoutsTabState {
+    const waitingForInitialOrStaleRefresh =
+        params.scoutsLoading && (params.scouts === null || (params.scoutsStale && params.sortedScoutsCount === 0))
+    if (params.scoutsResolving || waitingForInitialOrStaleRefresh) {
+        return 'loading'
+    }
+    if (params.scoutsUnavailable) {
+        return 'error'
+    }
+    return params.sortedScoutsCount === 0 ? 'empty' : 'list'
+}
+
+function areAddDialogSpacesPending(params: {
+    currentTeamId: number | null
+    spacesLoaded: boolean
+    spacesLoading: boolean
+    spacesResponseLoading: boolean
+    spacesUnavailable: boolean
+}): boolean {
+    if (params.spacesResponseLoading) {
+        return true
+    }
+    return !params.spacesLoaded && !params.spacesUnavailable && (params.currentTeamId === null || params.spacesLoading)
+}
+
+export function computeAddDialogLoading(params: {
+    addDialogOpen: boolean
+    spacesEnabled: boolean
+    currentTeamId: number | null
+    allProjectScouts: readonly SignalScoutConfigApi[] | null
+    allProjectScoutsLoading: boolean
+    allProjectScoutsUnavailable: boolean
+    spacesLoaded: boolean
+    spacesLoading: boolean
+    spacesResponseLoading: boolean
+    spacesUnavailable: boolean
+    unknownSpaceRefreshNeeded: boolean
+}): boolean {
+    if (!params.addDialogOpen || !params.spacesEnabled) {
+        return false
+    }
+    const scoutsPending =
+        params.allProjectScoutsLoading || (params.allProjectScouts === null && !params.allProjectScoutsUnavailable)
+    return scoutsPending || areAddDialogSpacesPending(params) || params.unknownSpaceRefreshNeeded
+}
+
+export function summarizeSelectedScoutsForAdd(
+    visibleProjectScouts: readonly SignalScoutConfigApi[],
+    scoutIds: readonly string[],
+    currentSpaceId: SpaceId,
+    spacesById: ReadonlyMap<string, SpaceApi>
+): { singleScoutName: string | null; movedCount: number; movedFromSpaceIds: Set<SpaceId> } {
+    const selectedScouts = visibleProjectScouts.filter((scout) => scoutIds.includes(scout.id))
+    const singleScoutName =
+        scoutIds.length === 1 && selectedScouts.length === 1 ? scoutDisplayName(selectedScouts[0]) : null
+    const movedScouts = selectedScouts.filter(
+        (scout) => resolveScoutSpace(scout.space_id, spacesById) !== null && scout.space_id !== currentSpaceId
+    )
+    const movedFromSpaceIds = new Set<SpaceId>(
+        movedScouts.map((scout) => scout.space_id).filter((id): id is SpaceId => Boolean(id))
+    )
+    return { singleScoutName, movedCount: movedScouts.length, movedFromSpaceIds }
 }

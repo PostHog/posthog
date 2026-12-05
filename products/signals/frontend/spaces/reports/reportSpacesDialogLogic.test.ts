@@ -1,6 +1,7 @@
 import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 /* oxlint-disable react-hooks/rules-of-hooks -- useMocks is a test helper, not a React hook */
+import { kea, listeners } from 'kea'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
@@ -75,15 +76,124 @@ function makeReport(spaceIds: string[] = [], id: string = REPORT_ID): SignalRepo
 describe('reportSpacesDialogLogic', () => {
     let logic: ReturnType<typeof reportSpacesDialogLogic.build> | null = null
 
+    const cleanupFns: Array<() => void> = []
+
     beforeEach(() => {
         initKeaTests()
         featureFlagLogic.mount()
     })
 
     afterEach(() => {
+        while (cleanupFns.length > 0) {
+            cleanupFns.pop()?.()
+        }
         logic?.unmount()
         logic = null
     })
+
+    const mountSyncedLogics = async (): Promise<{
+        listLogic: ReturnType<typeof spacesListLogic.build>
+        spaceALogic: ReturnType<typeof spaceLogic.build>
+        spaceAReportsLogic: ReturnType<typeof reportListLogic.build>
+        inboxListLogic: ReturnType<typeof reportListLogic.build>
+        detailLogic: ReturnType<typeof inboxReportDetailLogic.build>
+        dialogLogic: ReturnType<typeof reportSpacesDialogLogic.build>
+        unmountAll: () => void
+    }> => {
+        featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+        const listLogic = spacesListLogic()
+        listLogic.mount()
+        const spaceALogic = spaceLogic({ spaceId: SPACE_A })
+        spaceALogic.mount()
+        const spaceAReportsLogic = reportListLogic(spaceReportsListLogicProps(SPACE_A))
+        spaceAReportsLogic.mount()
+        const inboxListLogic = reportListLogic(sectionListLogicProps('needs-decision'))
+        inboxListLogic.mount()
+        const detailLogic = inboxReportDetailLogic({ reportId: REPORT_ID, report: makeReport([SPACE_A]) })
+        detailLogic.mount()
+        const dialogLogic = reportSpacesDialogLogic()
+        dialogLogic.mount()
+        logic = dialogLogic
+
+        let unmounted = false
+        const unmountAll = (): void => {
+            if (unmounted) {
+                return
+            }
+            unmounted = true
+            listLogic.unmount()
+            spaceALogic.unmount()
+            spaceAReportsLogic.unmount()
+            inboxListLogic.unmount()
+            detailLogic.unmount()
+        }
+        cleanupFns.push(unmountAll)
+
+        try {
+            await expectLogic(spaceAReportsLogic, () =>
+                spaceAReportsLogic.actions.ensureLoaded()
+            ).toFinishAllListeners()
+            await expectLogic(inboxListLogic, () => inboxListLogic.actions.ensureLoaded()).toFinishAllListeners()
+            await expectLogic(spaceALogic).toFinishAllListeners()
+            await expectLogic(listLogic).toFinishAllListeners()
+        } catch (error) {
+            unmountAll()
+            throw error
+        }
+
+        return {
+            listLogic,
+            spaceALogic,
+            spaceAReportsLogic,
+            inboxListLogic,
+            detailLogic,
+            dialogLogic,
+            unmountAll,
+        }
+    }
+
+    const setupDeferredPostReportTest = (): {
+        postAStarted: Promise<void>
+        getResolvePostA: () => ((value: [number, any]) => void) | null
+        inboxListLogic: ReturnType<typeof reportListLogic.build>
+    } => {
+        let resolvePostA: ((value: [number, any]) => void) | null = null
+        let notifyPostAStarted: (() => void) | null = null
+        const postAStarted = new Promise<void>((resolve) => {
+            notifyPostAStarted = resolve
+        })
+
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/reports/available_reviewers': {},
+                '/api/projects/:team_id/signals/reports/': () => [
+                    200,
+                    {
+                        count: 2,
+                        next: null,
+                        previous: null,
+                        results: [makeReport([SPACE_A], REPORT_ID), makeReport([SPACE_C], REPORT_B_ID)],
+                    },
+                ],
+            },
+            post: {
+                '/api/projects/:team_id/signals/reports/source_metadata/': () => [200, { reports: [] }],
+                '/api/projects/:team_id/signals/spaces/:id/reports/': () =>
+                    new Promise((resolve) => {
+                        resolvePostA = resolve
+                        notifyPostAStarted?.()
+                    }),
+            },
+            delete: {
+                '/api/projects/:team_id/signals/spaces/:id/reports/:report_id/': () => [204, null],
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+
+        const inboxListLogic = reportListLogic(sectionListLogicProps('needs-decision'))
+        inboxListLogic.mount()
+        return { postAStarted, getResolvePostA: () => resolvePostA, inboxListLogic }
+    }
 
     it('computes added and removed spaces accurately', () => {
         expect(diffReportSpaces([SPACE_A, SPACE_B], [SPACE_B, SPACE_C])).toEqual({
@@ -203,43 +313,24 @@ describe('reportSpacesDialogLogic', () => {
                 },
             },
         })
-        featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
-
-        const listLogic = spacesListLogic()
-        listLogic.mount()
-        const spaceALogic = spaceLogic({ spaceId: SPACE_A })
-        spaceALogic.mount()
-        const spaceAReportsLogic = reportListLogic(spaceReportsListLogicProps(SPACE_A))
-        spaceAReportsLogic.mount()
-        const inboxListLogic = reportListLogic(sectionListLogicProps('needs-decision'))
-        inboxListLogic.mount()
-        const detailLogic = inboxReportDetailLogic({ reportId: REPORT_ID, report: makeReport([SPACE_A]) })
-        detailLogic.mount()
-        logic = reportSpacesDialogLogic()
-        logic.mount()
+        const { listLogic, spaceALogic, spaceAReportsLogic, inboxListLogic, detailLogic, dialogLogic, unmountAll } =
+            await mountSyncedLogics()
 
         try {
-            await expectLogic(spaceAReportsLogic, () =>
-                spaceAReportsLogic.actions.ensureLoaded()
-            ).toFinishAllListeners()
-            await expectLogic(inboxListLogic, () => inboxListLogic.actions.ensureLoaded()).toFinishAllListeners()
-            await expectLogic(spaceALogic).toFinishAllListeners()
-            await expectLogic(listLogic).toFinishAllListeners()
-
             const reloadsBefore = spaceAReloads
             const listReloadsBefore = spacesListReloads
 
-            logic.actions.openDialog(makeReport([SPACE_A]), 'report_page')
-            expect(logic.values.isOpen).toBe(true)
-            expect(logic.values.selectedSpaceIds).toEqual([SPACE_A])
-            expect(logic.values.hasChanges).toBe(false)
+            dialogLogic.actions.openDialog(makeReport([SPACE_A]), 'report_page')
+            expect(dialogLogic.values.isOpen).toBe(true)
+            expect(dialogLogic.values.selectedSpaceIds).toEqual([SPACE_A])
+            expect(dialogLogic.values.hasChanges).toBe(false)
 
             // Uncheck SPACE_A and check SPACE_B.
-            logic.actions.toggleSpace(SPACE_A)
-            logic.actions.toggleSpace(SPACE_B)
-            expect(logic.values.hasChanges).toBe(true)
+            dialogLogic.actions.toggleSpace(SPACE_A)
+            dialogLogic.actions.toggleSpace(SPACE_B)
+            expect(dialogLogic.values.hasChanges).toBe(true)
 
-            await expectLogic(logic, () => logic!.actions.saveReportSpaces())
+            await expectLogic(dialogLogic, () => dialogLogic.actions.saveReportSpaces())
                 .toDispatchActions(['saveReportSpacesSucceeded'])
                 .toFinishAllListeners()
             await expectLogic(spaceAReportsLogic).toFinishAllListeners()
@@ -248,18 +339,14 @@ describe('reportSpacesDialogLogic', () => {
 
             expect(addedCalls).toEqual([{ spaceId: SPACE_B, reportIds: [REPORT_ID] }])
             expect(removedCalls).toEqual([{ spaceId: SPACE_A, reportId: REPORT_ID }])
-            expect(logic.values.isOpen).toBe(false)
+            expect(dialogLogic.values.isOpen).toBe(false)
             expect(spaceAReportsLogic.values.reports).toEqual([])
             expect(reportSpaceIds(inboxListLogic.values.reports[0])).toEqual([SPACE_B])
             expect(reportSpaceIds(detailLogic.values.report)).toEqual([SPACE_B])
             expect(spaceAReloads).toBeGreaterThan(reloadsBefore)
             expect(spacesListReloads).toBeGreaterThan(listReloadsBefore)
         } finally {
-            listLogic.unmount()
-            spaceALogic.unmount()
-            spaceAReportsLogic.unmount()
-            inboxListLogic.unmount()
-            detailLogic.unmount()
+            unmountAll()
         }
     })
 
@@ -448,36 +535,18 @@ describe('reportSpacesDialogLogic', () => {
                 },
             },
         })
-        featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
-
-        const listLogic = spacesListLogic()
-        listLogic.mount()
-        const spaceALogic = spaceLogic({ spaceId: SPACE_A })
-        spaceALogic.mount()
-        const spaceAReportsLogic = reportListLogic(spaceReportsListLogicProps(SPACE_A))
-        spaceAReportsLogic.mount()
-        const inboxListLogic = reportListLogic(sectionListLogicProps('needs-decision'))
-        inboxListLogic.mount()
-        const detailLogic = inboxReportDetailLogic({ reportId: REPORT_ID, report: makeReport([SPACE_A]) })
-        detailLogic.mount()
-        logic = reportSpacesDialogLogic()
-        logic.mount()
+        const { listLogic, spaceALogic, spaceAReportsLogic, inboxListLogic, detailLogic, dialogLogic, unmountAll } =
+            await mountSyncedLogics()
 
         try {
-            await expectLogic(spaceAReportsLogic, () =>
-                spaceAReportsLogic.actions.ensureLoaded()
-            ).toFinishAllListeners()
-            await expectLogic(inboxListLogic, () => inboxListLogic.actions.ensureLoaded()).toFinishAllListeners()
-            await expectLogic(spaceALogic).toFinishAllListeners()
-            await expectLogic(listLogic).toFinishAllListeners()
             const reloadsBefore = spaceAReloads
             const listReloadsBefore = spacesListReloads
 
-            logic.actions.openDialog(makeReport([SPACE_A]), 'space_row')
-            logic.actions.toggleSpace(SPACE_A)
-            logic.actions.toggleSpace(SPACE_B)
+            dialogLogic.actions.openDialog(makeReport([SPACE_A]), 'space_row')
+            dialogLogic.actions.toggleSpace(SPACE_A)
+            dialogLogic.actions.toggleSpace(SPACE_B)
 
-            await expectLogic(logic, () => logic!.actions.saveReportSpaces())
+            await expectLogic(dialogLogic, () => dialogLogic.actions.saveReportSpaces())
                 .toDispatchActions(['saveReportSpacesFailed'])
                 .toFinishAllListeners()
             await expectLogic(spaceAReportsLogic).toFinishAllListeners()
@@ -485,8 +554,8 @@ describe('reportSpacesDialogLogic', () => {
             await expectLogic(listLogic).toFinishAllListeners()
 
             // Fresh memberships [SPACE_C] become the new baseline, with only the failed add (SPACE_B) re-applied.
-            expect(logic.values.initialSpaceIds).toEqual([SPACE_C])
-            expect(logic.values.selectedSpaceIds).toEqual([SPACE_C, SPACE_B])
+            expect(dialogLogic.values.initialSpaceIds).toEqual([SPACE_C])
+            expect(dialogLogic.values.selectedSpaceIds).toEqual([SPACE_C, SPACE_B])
             expect(spaceAReportsLogic.values.reports).toEqual([])
             expect(reportSpaceIds(detailLogic.values.report)).toEqual([SPACE_C])
             expect(reportSpaceIds(inboxListLogic.values.reports[0])).toEqual([SPACE_C])
@@ -497,21 +566,17 @@ describe('reportSpacesDialogLogic', () => {
             expect(postAttempts).toBe(1)
 
             // Retrying only replays POST for SPACE_B, never deletes SPACE_A or SPACE_C, and preserves SPACE_C locally.
-            await expectLogic(logic, () => logic!.actions.saveReportSpaces())
+            await expectLogic(dialogLogic, () => dialogLogic.actions.saveReportSpaces())
                 .toDispatchActions(['saveReportSpacesSucceeded'])
                 .toFinishAllListeners()
 
             expect(deletedSpaceIds).toEqual([SPACE_A])
             expect(postAttempts).toBe(2)
-            expect(logic.values.isOpen).toBe(false)
+            expect(dialogLogic.values.isOpen).toBe(false)
             expect(reportSpaceIds(detailLogic.values.report)).toEqual([SPACE_C, SPACE_B])
             expect(reportSpaceIds(inboxListLogic.values.reports[0])).toEqual([SPACE_C, SPACE_B])
         } finally {
-            listLogic.unmount()
-            spaceALogic.unmount()
-            spaceAReportsLogic.unmount()
-            inboxListLogic.unmount()
-            detailLogic.unmount()
+            unmountAll()
         }
     })
 
@@ -581,41 +646,7 @@ describe('reportSpacesDialogLogic', () => {
     ])(
         'ignores a stale save completion when an earlier dialog save %s after another report dialog opens, while reconciling committed writes',
         async (_label, postStatus) => {
-            let resolvePostA: ((value: [number, any]) => void) | null = null
-            let notifyPostAStarted: (() => void) | null = null
-            const postAStarted = new Promise<void>((resolve) => {
-                notifyPostAStarted = resolve
-            })
-
-            useMocks({
-                get: {
-                    '/api/projects/:team_id/signals/reports/available_reviewers': {},
-                    '/api/projects/:team_id/signals/reports/': () => [
-                        200,
-                        {
-                            count: 2,
-                            next: null,
-                            previous: null,
-                            results: [makeReport([SPACE_A], REPORT_ID), makeReport([SPACE_C], REPORT_B_ID)],
-                        },
-                    ],
-                },
-                post: {
-                    '/api/projects/:team_id/signals/reports/source_metadata/': () => [200, { reports: [] }],
-                    '/api/projects/:team_id/signals/spaces/:id/reports/': () =>
-                        new Promise((resolve) => {
-                            resolvePostA = resolve
-                            notifyPostAStarted?.()
-                        }),
-                },
-                delete: {
-                    '/api/projects/:team_id/signals/spaces/:id/reports/:report_id/': () => [204, null],
-                },
-            })
-            featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
-
-            const inboxListLogic = reportListLogic(sectionListLogicProps('needs-decision'))
-            inboxListLogic.mount()
+            const { postAStarted, getResolvePostA, inboxListLogic } = setupDeferredPostReportTest()
             logic = reportSpacesDialogLogic()
             logic.mount()
 
@@ -628,6 +659,7 @@ describe('reportSpacesDialogLogic', () => {
                 logic.actions.toggleSpace(SPACE_B)
                 logic.actions.saveReportSpaces()
                 await postAStarted
+                const resolvePostA = getResolvePostA()
                 expect(resolvePostA).not.toBeNull()
 
                 // User navigates back and opens dialog for report B while report A's save is still pending.
@@ -819,6 +851,86 @@ describe('reportSpacesDialogLogic', () => {
         expect(postReportIds).toEqual([REPORT_B_ID, REPORT_ID])
     })
 
+    it('keeps a retry lock held when a save fails and a failure listener retries the same report', async () => {
+        let postAttempts = 0
+        let resolveRetryPost: ((value: [number, any]) => void) | null = null
+        let notifyRetryPostStarted: (() => void) | null = null
+        const retryPostStarted = new Promise<void>((resolve) => {
+            notifyRetryPostStarted = resolve
+        })
+
+        useMocks({
+            post: {
+                '/api/projects/:team_id/signals/spaces/:id/reports/': () => {
+                    postAttempts += 1
+                    if (postAttempts === 1) {
+                        return [500, { detail: 'First save failed' }]
+                    }
+                    return new Promise((resolve) => {
+                        resolveRetryPost = resolve
+                        notifyRetryPostStarted?.()
+                    })
+                },
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
+
+        logic = reportSpacesDialogLogic()
+        logic.mount()
+
+        let retried = false
+        let writeFinishedCount = 0
+        const retryObserverLogic = kea([
+            listeners({
+                [reportSpacesDialogLogic.actionTypes.reportMembershipWriteFinished]: ({
+                    reportId,
+                }: {
+                    reportId: string
+                }) => {
+                    if (reportId === REPORT_ID) {
+                        writeFinishedCount += 1
+                    }
+                },
+                [reportSpacesDialogLogic.actionTypes.saveReportSpacesFailed]: () => {
+                    if (!retried) {
+                        retried = true
+                        logic!.actions.saveReportSpaces()
+                    }
+                },
+            }),
+        ])
+        const observer = retryObserverLogic()
+        observer.mount()
+
+        try {
+            logic.actions.openDialog(makeReport([], REPORT_ID), 'inbox_row')
+            logic.actions.toggleSpace(SPACE_B)
+            logic.actions.saveReportSpaces()
+
+            await retryPostStarted
+            await Promise.resolve()
+            await Promise.resolve()
+
+            expect(resolveRetryPost).not.toBeNull()
+            expect(postAttempts).toBe(2)
+            expect(writeFinishedCount).toBe(1)
+            expect(logic.values.pendingReportIds).toEqual([REPORT_ID])
+            expect(logic.values.saving).toBe(true)
+
+            logic.actions.saveReportSpaces()
+            expect(postAttempts).toBe(2)
+
+            resolveRetryPost!([200, makeSpace(SPACE_B, 'Billing', 1)])
+            await expectLogic(logic).toDispatchActions(['saveReportSpacesSucceeded']).toFinishAllListeners()
+
+            expect(writeFinishedCount).toBe(2)
+            expect(logic.values.pendingReportIds).toEqual([])
+            expect(logic.values.isOpen).toBe(false)
+        } finally {
+            observer.unmount()
+        }
+    })
+
     it('applies failed save results as a delta to the current dialog baseline instead of restoring the pre-request snapshot', async () => {
         let resolvePost: ((value: [number, any]) => void) | null = null
         let notifyPostStarted: (() => void) | null = null
@@ -917,41 +1029,7 @@ describe('reportSpacesDialogLogic', () => {
     ])(
         'keeps dialog generations unique across remounts when mount 1 save %s, without touching mount 2 or throwing while unmounted',
         async (_label, postStatus) => {
-            let resolvePostA: ((value: [number, any]) => void) | null = null
-            let notifyPostAStarted: (() => void) | null = null
-            const postAStarted = new Promise<void>((resolve) => {
-                notifyPostAStarted = resolve
-            })
-
-            useMocks({
-                get: {
-                    '/api/projects/:team_id/signals/reports/available_reviewers': {},
-                    '/api/projects/:team_id/signals/reports/': () => [
-                        200,
-                        {
-                            count: 2,
-                            next: null,
-                            previous: null,
-                            results: [makeReport([SPACE_A], REPORT_ID), makeReport([SPACE_C], REPORT_B_ID)],
-                        },
-                    ],
-                },
-                post: {
-                    '/api/projects/:team_id/signals/reports/source_metadata/': () => [200, { reports: [] }],
-                    '/api/projects/:team_id/signals/spaces/:id/reports/': () =>
-                        new Promise((resolve) => {
-                            resolvePostA = resolve
-                            notifyPostAStarted?.()
-                        }),
-                },
-                delete: {
-                    '/api/projects/:team_id/signals/spaces/:id/reports/:report_id/': () => [204, null],
-                },
-            })
-            featureFlagLogic.actions.setFeatureFlags([], FLAGS_ON)
-
-            const inboxListLogic = reportListLogic(sectionListLogicProps('needs-decision'))
-            inboxListLogic.mount()
+            const { postAStarted, getResolvePostA, inboxListLogic } = setupDeferredPostReportTest()
             let mount1: ReturnType<typeof reportSpacesDialogLogic.build> | null = reportSpacesDialogLogic()
             mount1.mount()
 
@@ -965,6 +1043,7 @@ describe('reportSpacesDialogLogic', () => {
                 mount1.actions.toggleSpace(SPACE_B)
                 mount1.actions.saveReportSpaces()
                 await postAStarted
+                const resolvePostA = getResolvePostA()
                 expect(resolvePostA).not.toBeNull()
 
                 // Unmount mount 1 completely, then remount and open the first dialog on mount 2 for report B.

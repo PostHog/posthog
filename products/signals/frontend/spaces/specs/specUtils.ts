@@ -1,7 +1,9 @@
 import {
+    type PaginatedSpaceSpecListApi,
     type SignalReportStatusEnumApi,
     SignalSpaceSpecStateEnumApi,
     type SpaceSpecApi,
+    type SpaceSpecDetailApi,
 } from 'products/signals/frontend/generated/api.schemas'
 
 import type { SpaceId } from '../spaceTypes'
@@ -162,4 +164,59 @@ export function specTransitionToastTitle(nextState: SignalSpaceSpecStateEnumApi)
         default:
             return 'Spec updated'
     }
+}
+
+export function upsertSpecInResponse(
+    state: PaginatedSpaceSpecListApi | null,
+    spec: SpaceSpecApi
+): PaginatedSpaceSpecListApi | null {
+    if (!state) {
+        return null
+    }
+    const exists = state.results.some((candidate) => candidate.id === spec.id)
+    const results = exists
+        ? state.results.map((candidate) => (candidate.id === spec.id ? spec : candidate))
+        : [spec, ...state.results]
+    return { ...state, count: exists ? state.count : state.count + 1, results }
+}
+
+export function applyInFlightSpecMutations(
+    mergedById: Map<string, SpaceSpecApi>,
+    serverCount: number,
+    mutatedSpecs: Map<string, { seq: number; spec: SpaceSpecApi }> | undefined,
+    requestSeq: number
+): number {
+    if (!mutatedSpecs) {
+        return serverCount
+    }
+    let nextCount = serverCount
+    for (const [specId, entry] of mutatedSpecs.entries()) {
+        if (entry.seq > requestSeq) {
+            if (!mergedById.has(specId)) {
+                nextCount += 1
+            }
+            mergedById.set(specId, entry.spec)
+        }
+    }
+    return nextCount
+}
+
+export function findSpecById(
+    specs: readonly SpaceSpecApi[],
+    localSpecsById: Record<string, SpaceSpecApi>,
+    currentSpecDetail: SpaceSpecDetailApi | null,
+    specId: string
+): SpaceSpecApi | null {
+    const listed = specs.find((candidate) => candidate.id === specId)
+    if (listed) {
+        return listed
+    }
+    if (Object.prototype.hasOwnProperty.call(localSpecsById, specId)) {
+        return localSpecsById[specId]
+    }
+    return currentSpecDetail?.id === specId ? currentSpecDetail : null
+}
+
+export function isSpecUpdating(updatingSpecIds: Record<string, boolean>, specId: string | undefined): boolean {
+    return Boolean(specId && Object.prototype.hasOwnProperty.call(updatingSpecIds, specId) && updatingSpecIds[specId])
 }

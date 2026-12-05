@@ -238,6 +238,49 @@ function InboxRunsPanel(): JSX.Element {
     return <RunsTab runs={signalRuns} loading={signalRunsLoading} />
 }
 
+function resolveActiveSpaceId(params: {
+    spacesEnabled: boolean
+    isTriageOpen: boolean
+    isFindingsOpen: boolean
+    isScratchpadOpen: boolean
+    isRunsOpen: boolean
+    selectedScoutSkillName: string | null
+    selectedReportId: string | null
+    selectedSpaceId: string | null
+}): string | null {
+    const blockedByOtherSurface =
+        params.isTriageOpen ||
+        params.isFindingsOpen ||
+        params.isScratchpadOpen ||
+        params.isRunsOpen ||
+        Boolean(params.selectedScoutSkillName) ||
+        Boolean(params.selectedReportId)
+    if (!params.spacesEnabled || blockedByOtherSurface) {
+        return null
+    }
+    return isSpaceId(params.selectedSpaceId ?? undefined) ? params.selectedSpaceId : null
+}
+
+function hasOpenInboxDetail(params: {
+    selectedReportId: string | null
+    selectedScoutSkillName: string | null
+    activeSpaceId: string | null
+    isScratchpadOpen: boolean
+    isFindingsOpen: boolean
+    isRunsOpen: boolean
+    isTriageOpen: boolean
+}): boolean {
+    return (
+        !!params.selectedReportId ||
+        !!params.selectedScoutSkillName ||
+        !!params.activeSpaceId ||
+        params.isScratchpadOpen ||
+        params.isFindingsOpen ||
+        params.isRunsOpen ||
+        params.isTriageOpen
+    )
+}
+
 export function InboxScene(): JSX.Element {
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const quillUi = useSelfDrivingQuillUi()
@@ -267,30 +310,30 @@ export function InboxScene(): JSX.Element {
     const backOverride =
         typeof rawBack === 'string' && rawBack.startsWith('/') && !rawBack.startsWith('//') ? rawBack : null
 
-    const activeSpaceId =
-        spacesEnabled &&
-        !isTriageOpen &&
-        !isFindingsOpen &&
-        !isScratchpadOpen &&
-        !isRunsOpen &&
-        !selectedScoutSkillName &&
-        !selectedReportId &&
-        isSpaceId(selectedSpaceId ?? undefined)
-            ? selectedSpaceId
-            : null
+    const activeSpaceId = resolveActiveSpaceId({
+        spacesEnabled,
+        isTriageOpen,
+        isFindingsOpen,
+        isScratchpadOpen,
+        isRunsOpen,
+        selectedScoutSkillName,
+        selectedReportId,
+        selectedSpaceId,
+    })
 
     // Full-width surfaces (report, scout, space, the scout panels, runs, triage mode) render over the list,
     // but the list view stays *mounted* (just hidden) rather than being unmounted. That keeps
     // `reportListLogic` and the scroll container alive, so clicking "back" lands on the same scroll
     // position with the same loaded pages — instead of remounting and resetting to the first page.
-    const showDetail =
-        !!selectedReportId ||
-        !!selectedScoutSkillName ||
-        !!activeSpaceId ||
-        isScratchpadOpen ||
-        isFindingsOpen ||
-        isRunsOpen ||
-        isTriageOpen
+    const showDetail = hasOpenInboxDetail({
+        selectedReportId,
+        selectedScoutSkillName,
+        activeSpaceId,
+        isScratchpadOpen,
+        isFindingsOpen,
+        isRunsOpen,
+        isTriageOpen,
+    })
 
     // `t` opens triage mode from the report list. Not while a surface covers the list, not while
     // the inbox is locked behind onboarding.

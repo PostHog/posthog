@@ -10,6 +10,7 @@ import {
 import { teamLogic } from 'scenes/teamLogic'
 
 import { isSelfDrivingQuillUi } from '../inbox/utils/selfDrivingQuillUi'
+import { isSpaceId } from './spaceTypes'
 
 export const SPACES_LABEL = 'Spaces'
 
@@ -54,4 +55,15 @@ export function isSpacesGateAndTeamActive(
         return false
     }
     return true
+}
+
+export function canLoadSpaceResource(spacesEnabled: boolean, currentTeamId: number | null, spaceId: string): boolean {
+    return spacesEnabled && Boolean(currentTeamId) && isSpaceId(spaceId)
+}
+
+export function createSpacesReloadListeners(syncInitialLoads: () => void): Record<string, () => void> {
+    return {
+        [teamLogic.actionTypes.loadCurrentTeamSuccess]: syncInitialLoads,
+        [featureFlagLogic.actionTypes.setFeatureFlags]: syncInitialLoads,
+    }
 }

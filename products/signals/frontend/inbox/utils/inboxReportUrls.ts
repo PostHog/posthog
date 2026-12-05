@@ -45,29 +45,41 @@ function isSpacesBackLabelEnabled(): boolean {
     }
 }
 
+function spacesBackLabel(path: string, spacesEnabled?: boolean): string | null {
+    const spacesBase = urls.inbox('spaces')
+    const isSpacesList = path === spacesBase
+    const isSpaceDetail = path.startsWith(`${spacesBase}/`)
+    if (!isSpacesList && !isSpaceDetail) {
+        return null
+    }
+    const showSpacesLabel = spacesEnabled ?? isSpacesBackLabelEnabled()
+    if (!showSpacesLabel) {
+        return 'Back'
+    }
+    return isSpacesList ? INBOX_TAB_LABEL.spaces : 'Space'
+}
+
 /** The report header's back button label for a `?back=` path, named for where it goes. */
 export function inboxReportBackLabel(backUrl: string, spacesEnabled?: boolean): string {
     if (backUrl.startsWith(urls.inboxTriage())) {
         return 'Triage'
     }
     const path = backUrl.split(/[?#]/)[0]
-    const showSpacesLabel = spacesEnabled ?? isSpacesBackLabelEnabled()
+    const spacesLabel = spacesBackLabel(path, spacesEnabled)
+    if (spacesLabel !== null) {
+        return spacesLabel
+    }
     switch (path) {
         case urls.inbox('monitoring'):
             return INBOX_TAB_LABEL.monitoring
         case urls.inbox('scouts'):
             return INBOX_TAB_LABEL.scouts
-        case urls.inbox('spaces'):
-            return showSpacesLabel ? INBOX_TAB_LABEL.spaces : 'Back'
         case urls.inboxFindings():
             return 'Findings'
         case urls.inboxRuns():
             return 'Runs'
         case urls.inboxScratchpad():
             return 'Scratchpad'
-    }
-    if (showSpacesLabel && path.startsWith(`${urls.inbox('spaces')}/`)) {
-        return 'Space'
     }
     return path.startsWith(`${urls.inbox('scouts')}/`) ? 'Scout' : 'Back'
 }

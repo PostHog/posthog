@@ -597,42 +597,47 @@ describe('Self-driving spaces gating and routing', () => {
         }
     )
 
+    const mountTimedOutSpaceSpecDeepLink = async (timing: 'afterMount' | 'beforeMount'): Promise<string[]> => {
+        if (timing === 'beforeMount') {
+            appLogic.mount()
+            appLogic.actions.ignoreFeatureFlags()
+        }
+
+        const locations = recordHistoryLocations()
+        router.actions.push(inboxSpaceSpecUrl(SPACE_UUID, SPEC_UUID))
+        logic = inboxSceneLogic()
+        logic.mount()
+        render(<InboxScene />)
+
+        if (timing === 'afterMount') {
+            appLogic.actions.ignoreFeatureFlags()
+        }
+
+        await waitFor(() => {
+            expect(screen.getByText('Self-driving inbox')).toBeInTheDocument()
+        })
+        expect(locations).toEqual([`/inbox/spaces/${SPACE_UUID}/specs`])
+        expect(router.values.searchParams.spec).toBe(SPEC_UUID)
+        expect(spaceListRequests + spaceRetrieveIds.length + spaceSetupRequests).toBe(0)
+        return locations
+    }
+
     it.each<['afterMount' | 'beforeMount']>([['afterMount'], ['beforeMount']])(
         'loads the spaces deep link with section and ?spec= intact when flags arrive on after a timeout (%s)',
         async (timing) => {
-            if (timing === 'beforeMount') {
-                appLogic.mount()
-                appLogic.actions.ignoreFeatureFlags()
-            }
-
-            const locations = recordHistoryLocations()
-            router.actions.push(inboxSpaceSpecUrl(SPACE_UUID, SPEC_UUID))
-            logic = inboxSceneLogic()
-            logic.mount()
-            render(<InboxScene />)
-
-            if (timing === 'afterMount') {
-                appLogic.actions.ignoreFeatureFlags()
-            }
-
-            await waitFor(() => {
-                expect(screen.getByText('Self-driving inbox')).toBeInTheDocument()
-            })
-            expect(locations).toEqual([`/inbox/spaces/${SPACE_UUID}/specs`])
-            expect(router.values.searchParams.spec).toBe(SPEC_UUID)
-            expect(spaceListRequests + spaceRetrieveIds.length + spaceSetupRequests).toBe(0)
+            const locations = await mountTimedOutSpaceSpecDeepLink(timing)
 
             featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
 
             await waitFor(() => {
                 expect(document.querySelector('[data-attr="inbox-space-page"]')).toBeInTheDocument()
             })
-            await expectLogic(logic).toFinishAllListeners()
+            await expectLogic(logic!).toFinishAllListeners()
             expect(locations).toEqual([`/inbox/spaces/${SPACE_UUID}/specs`])
             expect(router.values.location.pathname.endsWith(`/inbox/spaces/${SPACE_UUID}/specs`)).toBe(true)
             expect(router.values.searchParams.spec).toBe(SPEC_UUID)
-            expect(logic.values.selectedSpaceId).toBe(SPACE_UUID)
-            expect(logic.values.selectedSpaceSection).toBe('specs')
+            expect(logic!.values.selectedSpaceId).toBe(SPACE_UUID)
+            expect(logic!.values.selectedSpaceSection).toBe('specs')
             expect(spaceRetrieveIds).toEqual([SPACE_UUID])
         }
     )
@@ -640,36 +645,16 @@ describe('Self-driving spaces gating and routing', () => {
     it.each<['afterMount' | 'beforeMount']>([['afterMount'], ['beforeMount']])(
         'redirects a timed-out spaces deep link to Inbox only when flags arrive off (%s)',
         async (timing) => {
-            if (timing === 'beforeMount') {
-                appLogic.mount()
-                appLogic.actions.ignoreFeatureFlags()
-            }
-
-            const locations = recordHistoryLocations()
-            router.actions.push(inboxSpaceSpecUrl(SPACE_UUID, SPEC_UUID))
-            logic = inboxSceneLogic()
-            logic.mount()
-            render(<InboxScene />)
-
-            if (timing === 'afterMount') {
-                appLogic.actions.ignoreFeatureFlags()
-            }
-
-            await waitFor(() => {
-                expect(screen.getByText('Self-driving inbox')).toBeInTheDocument()
-            })
-            expect(locations).toEqual([`/inbox/spaces/${SPACE_UUID}/specs`])
-            expect(router.values.searchParams.spec).toBe(SPEC_UUID)
-            expect(spaceListRequests + spaceRetrieveIds.length + spaceSetupRequests).toBe(0)
+            await mountTimedOutSpaceSpecDeepLink(timing)
 
             featureFlagLogic.actions.setFeatureFlags([], DISABLED_FLAG_COMBINATIONS[0][1])
 
             await waitFor(() => {
                 expect(router.values.location.pathname.endsWith(urls.inbox('reports'))).toBe(true)
             })
-            await expectLogic(logic).toFinishAllListeners()
-            expect(logic.values.activeTab).toBe('reports')
-            expect(logic.values.selectedSpaceId).toBeNull()
+            await expectLogic(logic!).toFinishAllListeners()
+            expect(logic!.values.activeTab).toBe('reports')
+            expect(logic!.values.selectedSpaceId).toBeNull()
             expect(spaceListRequests).toBe(0)
             expect(spaceRetrieveIds).toEqual([])
             expect(spaceSetupRequests).toBe(0)
@@ -928,4 +913,44 @@ describe('Self-driving spaces gating and routing', () => {
             expect(pageRender.container.querySelector('[data-attr="inbox-space-refresh-error"]')).not.toBeNull()
         })
     })
+
+    it.each<[string, number, string]>([
+        ['fails with 500', 500, 'This space didn’t load'],
+        ['returns 404', 404, 'Space not found'],
+    ])(
+        'keeps the Spaces back link mounted and focused when the initial SpacePage load %s',
+        async (_label, status, heading) => {
+            let resolveSpace!: (value: [number, Record<string, any>]) => void
+            let notifySpaceStarted!: () => void
+            const spaceStarted = new Promise<void>((resolve) => {
+                notifySpaceStarted = resolve
+            })
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/signals/spaces/:id/': () =>
+                        new Promise<[number, Record<string, any>]>((resolve) => {
+                            resolveSpace = resolve
+                            notifySpaceStarted()
+                        }),
+                },
+            })
+            featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+
+            const { container } = render(<SpacePage spaceId={SPACE_UUID} />)
+            await spaceStarted
+            const backLinkBefore = container.querySelector<HTMLElement>('[data-attr="inbox-space-back"]')
+            expect(backLinkBefore).not.toBeNull()
+            backLinkBefore!.focus()
+            expect(document.activeElement).toBe(backLinkBefore)
+
+            resolveSpace([status, { detail: 'Unavailable' }])
+
+            await waitFor(() => {
+                expect(screen.getByText(heading)).toBeInTheDocument()
+            })
+            const backLinkAfter = container.querySelector<HTMLElement>('[data-attr="inbox-space-back"]')
+            expect(backLinkAfter).toBe(backLinkBefore)
+            expect(document.activeElement).toBe(backLinkBefore)
+        }
+    )
 })
