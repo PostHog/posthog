@@ -1509,6 +1509,35 @@ def build_signal_project_profile(team_id: int) -> None:
     refresh_project_profile_surfaces(team_id=team_id)
 
 
+# A team in use already gets about one build per hour, so 100 builds per 10-minute run add a
+# bounded load. A bump warms N active teams in about N / 100 runs.
+_PROFILE_WARM_BATCH_SIZE = 100
+
+
+@shared_task(
+    name="products.signals.backend.tasks.warm_signal_project_profiles",
+    ignore_result=True,
+    max_retries=0,
+)
+@skip_team_scope_audit
+def warm_signal_project_profiles() -> None:
+    """Every 10 minutes: queue a profile build for each active team with no profile on the current schema.
+
+    After an `INVENTORY_SOURCE_VERSION` bump, a read-only caller gets a 404 until a build writes a
+    current row. This builds the row before that first read. Rows on an older schema are never
+    served, because a bump can remove data for redaction. When every active team is current, it
+    queues nothing.
+    """
+    # The `tools` package imports this module through `slack_delivery_queue`.
+    from products.signals.backend.scout_harness.tools.profile import teams_missing_current_profile  # noqa: PLC0415
+
+    team_ids = teams_missing_current_profile(limit=_PROFILE_WARM_BATCH_SIZE)
+    for team_id in team_ids:
+        enqueue_project_profile_build(team_id)
+    if team_ids:
+        logger.info("signals project profiles warmed", teams=len(team_ids))
+
+
 @shared_task(
     name="products.signals.backend.tasks.refresh_signal_scout_background_bands",
     ignore_result=True,
