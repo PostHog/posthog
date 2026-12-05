@@ -22,6 +22,7 @@ NOW = datetime(2026, 11, 20, 12, 30, tzinfo=UTC)
 TRIGGER = {"id": "trigger_node", "name": "trigger", "type": "trigger", "config": {"type": "event"}}
 EMAIL_STEP = {"id": "email", "name": "email", "type": "function_email", "config": {}}
 PUSH_STEP = {"id": "push", "name": "push", "type": "function_push", "config": {}}
+SMS_STEP = {"id": "sms", "name": "sms", "type": "function_sms", "config": {}}
 
 
 @time_machine.travel(NOW, tick=False)
@@ -102,6 +103,7 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
             steps=[{**EMAIL_STEP, "config": {"template_uuid": "0193a1b2-0000-7000-8000-00000000abcd"}}],
         )
         mixed = self._flow("Onboarding", steps=[EMAIL_STEP, PUSH_STEP])
+        self._flow("Reminder", steps=[SMS_STEP])
         automation = self._flow("Tag users", steps=[])
         self._metric(batch_job_id, "email_sent", 100)
         self._metric(broadcast.id, "email_sent", 5)
@@ -118,6 +120,7 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
             "password-reset": ("transactional", 7, ["email"]),
             "Receipt": ("transactional", 0, ["email"]),
             "Onboarding": ("workflow", 3, ["email", "push"]),
+            "Reminder": ("workflow", 0, ["sms"]),
         }
         assert rows["password-reset"]["is_code_send"] is True
         assert rows["password-reset"]["code_email_id"] == str(code_email_id)
@@ -126,7 +129,7 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
         assert body["totals"]["push_sent"] == 2
         assert sum(body["series"]["sent"]) == 117
         assert body["highlights"]["top_volume"]["name"] == "Launch"
-        assert len(body["filter_options"]) == 4
+        assert len(body["filter_options"]) == 5
 
     def test_a_workflow_the_member_cannot_view_counts_nowhere(self) -> None:
         visible = self._flow("Visible")

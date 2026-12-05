@@ -48,7 +48,7 @@ MESSAGE_KIND_BY_WORKFLOW_KIND: Final[Mapping[WorkflowKind, MessagingOverviewKind
     WorkflowKind.TRANSACTIONAL_PUSH: MessagingOverviewKind.TRANSACTIONAL,
 }
 MESSAGING_KINDS: Final = tuple(MESSAGE_KIND_BY_WORKFLOW_KIND)
-REPORTED_CHANNELS: Final = (MessageChannel.EMAIL, MessageChannel.PUSH)
+REPORTED_CHANNELS: Final = tuple(MessageChannel)
 
 METRIC_BY_FIELD: Final[Mapping[str, str]] = {
     "email_sent": "email_sent",
