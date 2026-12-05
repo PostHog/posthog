@@ -45,6 +45,7 @@ from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.async_deletion.async_deletion import AsyncDeletion, DeletionType
 from posthog.models.event.new_events_schema import use_new_events_schema
 from posthog.models.file_system.file_system import FileSystem
+from posthog.models.instance_setting import override_instance_config
 from posthog.models.person.util import get_person_by_id
 from posthog.models.property import BehavioralPropertyType, Property
 from posthog.models.team.team import Team
@@ -10246,6 +10247,50 @@ class TestCohortRealtimeSwitch(APIBaseTest):
         assert (response.status_code, response.json()["code"]) == (400, code)
         assert set(enabled.values_list("id", flat=True)) == enabled_before
         assert self._limit_events(report_user_action) == ([limit_event] if limit_event else [])
+
+    @parameterized.expand(
+        [
+            (
+                "never_joined",
+                True,
+                "This project hasn't joined the real-time cohorts beta. A project member can join from Feature "
+                "previews in PostHog, or with a personal API key or OAuth token that has the cohort:write scope.",
+            ),
+            (
+                "join_running",
+                True,
+                "Real-time cohorts are being set up for this project. Try again in a few minutes.",
+            ),
+            ("turning_on_while_the_join_is_closed", True, "Real-time cohorts aren't available for this project."),
+            (
+                "turning_off_in_a_project_that_never_joined",
+                False,
+                "Real-time cohorts aren't available for this project.",
+            ),
+        ]
+    )
+    @override_settings(
+        REALTIME_COHORT_TEAM_ALLOWLIST="none",
+        BEHAVIORAL_BACKFILL_MERGE_GATE_ATTESTED=True,
+        BEHAVIORAL_BACKFILL_DURABILITY_ATTESTED=True,
+        BEHAVIORAL_BACKFILL_PERSON_SIZING_ATTESTED=True,
+        BEHAVIORAL_BACKFILL_PERSON_TTL_ATTESTED=True,
+        BEHAVIORAL_BACKFILL_PERSON_TOPIC_BYTES_BUDGET=1_000_000,
+    )
+    def test_switching_in_a_project_that_has_not_joined_says_what_to_do(
+        self, name: str, enabled: bool, detail: str
+    ) -> None:
+        self.enterContext(
+            override_instance_config("REALTIME_COHORT_JOIN_OPEN", name != "turning_on_while_the_join_is_closed")
+        )
+        RealtimeCohortTeamAccess.objects.filter(team=self.team).delete()
+        if name == "join_running":
+            assert self.client.post(f"/api/projects/{self.team.id}/realtime_cohorts/join/").status_code == 200
+
+        response = self._switch(self._cohort(_REALTIME_PAGEVIEW_LEAF, enabled=not enabled), enabled)
+
+        assert (response.status_code, response.json()["code"]) == (400, "realtime_unavailable")
+        assert response.json()["detail"] == detail
 
     @parameterized.expand(
         [
