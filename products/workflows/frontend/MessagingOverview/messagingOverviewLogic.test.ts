@@ -115,7 +115,7 @@ describe('messagingOverviewLogic', () => {
         ],
         [
             'only well-formed message ids, once each, and a page the endpoint accepts',
-            `/messaging?messages=${FLOW_1},cut-off-id,${FLOW_1}&page=1e300`,
+            `/messaging?messages=${FLOW_1},cut-off-id,${FLOW_1.toUpperCase()}&page=1e300`,
             { date_from: '7d', tab: 'all', limit: '25', offset: '0', workflow_ids: FLOW_1 },
         ],
         [
@@ -167,21 +167,16 @@ describe('messagingOverviewLogic', () => {
         expect(logic.values.overview?.date_from).toEqual('30d')
     })
 
-    it('drops a saved message that no longer exists from the filter and the URL', async () => {
-        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.EMAIL_MESSAGING_HOME], {
-            [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]: true,
-        })
-        router.actions.push(`/messaging?messages=${ARCHIVED_FLOW}`)
-        logic = messagingOverviewLogic()
-        logic.mount()
-
-        await expectLogic(logic).toDispatchActions(['loadOverviewSuccess', 'setWorkflowIds'])
+    it('drops a saved message that no longer exists from the filter, replacing the URL', async () => {
+        await open(`/messaging?messages=${ARCHIVED_FLOW}`, [FEATURE_FLAGS.EMAIL_MESSAGING_HOME])
 
         expect(requests).toEqual([
             { date_from: '7d', tab: 'all', limit: '25', offset: '0', workflow_ids: ARCHIVED_FLOW },
+            { date_from: '7d', tab: 'all', limit: '25', offset: '0' },
         ])
         expect(logic.values.params.workflowIds).toBeNull()
         expect(router.values.searchParams).toEqual({})
+        expect(router.values.lastMethod).toEqual('REPLACE')
     })
 
     it.each([

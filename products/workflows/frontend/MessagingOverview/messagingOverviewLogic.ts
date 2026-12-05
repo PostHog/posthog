@@ -46,7 +46,7 @@ export function paramsFromSearchParams(searchParams: Record<string, any>): Messa
     const tab = MESSAGING_TABS.find((value) => value === searchParams.tab) ?? 'all'
     const ids =
         typeof searchParams.messages === 'string'
-            ? [...new Set(searchParams.messages.split(',').filter(isUUIDLike))]
+            ? [...new Set(searchParams.messages.toLowerCase().split(',').filter(isUUIDLike))]
             : []
     const page = Number(searchParams.page)
     return {
@@ -108,6 +108,9 @@ export interface messagingOverviewLogicActions {
     checkAccess: () => {
         value: true
     }
+    dropUnknownWorkflowIds: (workflowIds: string[] | null) => {
+        workflowIds: string[] | null
+    }
     loadOverview: (_: void) => void
     loadOverviewFailure: (
         error: string,
@@ -168,6 +171,7 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
         setTab: (tab: MessagingTab) => ({ tab }),
         setPage: (page: number) => ({ page }),
         setParamsFromUrl: (params: MessagingOverviewParams) => ({ params }),
+        dropUnknownWorkflowIds: (workflowIds: string[] | null) => ({ workflowIds }),
         checkAccess: true,
     }),
     loaders(({ values }) => ({
@@ -202,6 +206,7 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
                 setTab: (state, { tab }) => ({ ...state, tab, page: 1 }),
                 setPage: (state, { page }) => ({ ...state, page }),
                 setParamsFromUrl: (_, { params }) => params,
+                dropUnknownWorkflowIds: (state, { workflowIds }) => ({ ...state, workflowIds, page: 1 }),
             },
         ],
         overviewFailed: [
@@ -260,7 +265,7 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
             const known = new Set(overview.filter_options.map((option) => option.workflow_id))
             const kept = workflowIds.filter((id) => known.has(id))
             if (kept.length < workflowIds.length) {
-                actions.setWorkflowIds(kept.length > 0 ? kept : null)
+                actions.dropUnknownWorkflowIds(kept.length > 0 ? kept : null)
             }
         },
         setDateRange: () => actions.loadOverview(),
@@ -271,15 +276,24 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
         setTab: () => actions.loadOverview(),
         setPage: () => actions.loadOverview(),
         setParamsFromUrl: () => actions.loadOverview(),
+        dropUnknownWorkflowIds: () => actions.loadOverview(),
     })),
     actionToUrl(({ values }) => {
-        const toUrl = (): [string, Record<string, string | number>, Record<string, any>, { replace: boolean }] => [
+        const toUrl = (
+            replace = false
+        ): [string, Record<string, string | number>, Record<string, any>, { replace: boolean }] => [
             urls.messaging(),
             searchParamsFromParams(values.params),
             router.values.hashParams,
-            { replace: false },
+            { replace },
         ]
-        return { setDateRange: toUrl, setWorkflowIds: toUrl, setTab: toUrl, setPage: toUrl }
+        return {
+            setDateRange: () => toUrl(),
+            setWorkflowIds: () => toUrl(),
+            setTab: () => toUrl(),
+            setPage: () => toUrl(),
+            dropUnknownWorkflowIds: () => toUrl(true),
+        }
     }),
     urlToAction(({ actions, values }) => ({
         [urls.messaging()]: (_, searchParams) => {

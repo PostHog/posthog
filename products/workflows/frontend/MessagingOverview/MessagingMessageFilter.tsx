@@ -9,7 +9,7 @@ import type { MessagingFilterOptionApi } from 'products/workflows/frontend/gener
 import { KIND_LABELS } from './messagingMetrics'
 import { messagingOverviewLogic, selectionLimitReason } from './messagingOverviewLogic'
 
-const MAX_SHOWN_OPTIONS = 100
+const OPTIONS_PAGE_SIZE = 100
 
 const PRESETS: { label: string; matches: (option: MessagingFilterOptionApi) => boolean }[] = [
     { label: 'Workflows', matches: (option) => option.kind === 'workflow' },
@@ -23,13 +23,14 @@ export function MessagingMessageFilter({ options }: { options: MessagingFilterOp
     const { params } = useValues(messagingOverviewLogic)
     const { setWorkflowIds } = useActions(messagingOverviewLogic)
     const [search, setSearch] = useState('')
+    const [shownCount, setShownCount] = useState(OPTIONS_PAGE_SIZE)
     const optionIds = options.map((option) => option.workflow_id)
     const selectedIds = params.workflowIds?.filter((id) => optionIds.includes(id)) ?? []
     const selected = new Set(selectedIds.length > 0 ? selectedIds : optionIds)
     const allSelected = selected.size === options.length
     const query = search.trim().toLowerCase()
     const matches = options.filter((option) => option.name.toLowerCase().includes(query))
-    const shown = matches.slice(0, MAX_SHOWN_OPTIONS)
+    const shown = matches.slice(0, shownCount)
 
     const toggle = (workflowId: string, checked: boolean): void => {
         const next = new Set(selected)
@@ -55,7 +56,10 @@ export function MessagingMessageFilter({ options }: { options: MessagingFilterOp
                         prefix={<IconSearch />}
                         placeholder="Search messages"
                         value={search}
-                        onChange={setSearch}
+                        onChange={(value) => {
+                            setSearch(value)
+                            setShownCount(OPTIONS_PAGE_SIZE)
+                        }}
                         autoFocus
                     />
                     <div className="flex flex-wrap gap-1">
@@ -117,8 +121,16 @@ export function MessagingMessageFilter({ options }: { options: MessagingFilterOp
                         ))}
                         {matches.length === 0 && <li className="p-1 text-xs text-tertiary">No message matches.</li>}
                         {matches.length > shown.length && (
-                            <li className="p-1 text-xs text-tertiary">
-                                Showing {shown.length} of {matches.length}. Search to find the rest.
+                            <li>
+                                <LemonButton
+                                    size="xsmall"
+                                    fullWidth
+                                    center
+                                    onClick={() => setShownCount(shownCount + OPTIONS_PAGE_SIZE)}
+                                    data-attr="messaging-overview-message-filter-more"
+                                >
+                                    Show more ({matches.length - shown.length} left)
+                                </LemonButton>
                             </li>
                         )}
                     </ul>
