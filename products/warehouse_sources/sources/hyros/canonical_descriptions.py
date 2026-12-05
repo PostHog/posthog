@@ -226,4 +226,37 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "path": "Source touches the conversion was attributed with, ordered by click date ascending.",
         },
     },
+    "LeadClicks": {
+        "description": "A click on a tracked source link, for each lead Hyros knows, ordered from oldest to newest per lead.",
+        "docs_url": "https://api-docs.hyros.com",
+        "columns": {
+            "id": "Identifier of the click.",
+            "leadId": "Identifier of the lead the click is attributed to.",
+            "email": "Email of the lead the click is attributed to.",
+            "date": "Date of the click, in the legacy `EEE MMM dd HH:mm:ss zzz yyyy` format instead of ISO 8601.",
+            "trackedUrl": "Tracked URL that was clicked.",
+            "page": "Page the click landed on.",
+            "previousUrl": "URL the visitor came from.",
+            "adspendType": "Type of ad spend the click belongs to.",
+            "sourceLinkName": "Name of the source link the click came through.",
+            "ip": "IP address of the click.",
+            "agent": "User agent of the click.",
+            "cartId": "Identifier of the cart linked to the click, when there is one.",
+            "deduplicationParams": "Parameters Hyros used to deduplicate the click.",
+            "adSpendId": "Identifier of the ad spend record the click belongs to.",
+            "parsedParameters": "Query parameters parsed from the tracked URL.",
+        },
+    },
+    "LeadJourneys": {
+        "description": "A lead with the chronological timeline of every event Hyros recorded for it.",
+        "docs_url": "https://api-docs.hyros.com",
+        "columns": {
+            "leadId": "Identifier of the lead, lifted from `lead.id`.",
+            "lead": "The lead the journey belongs to, with its current stage.",
+            "journey": (
+                "Events in the lead's timeline in chronological order: source-link clicks (`sl`), stage changes, "
+                "sales, calls, carts, subscription starts and ends, action tags, opt-ins, emails and email opens."
+            ),
+        },
+    },
 }

@@ -1,8 +1,8 @@
 import { z } from 'zod'
 
-import { Duration, durationMs } from '../duration'
+import { Duration, MAX_TIMER_MS, TerminationGrace, durationMs } from '../duration'
+import { FeedbackShares } from '../provider-edge/feedback'
 
-const MAX_TIMER_MS = 2 ** 31 - 1
 const MAX_SEED = 2 ** 32 - 1
 
 export const SeedOverride = z.number().int().min(0).max(MAX_SEED)
@@ -64,6 +64,27 @@ export const ValveEntry = z
     })
 export type ValveEntry = z.infer<typeof ValveEntry>
 
+// The kubelet's liveness probe: it polls /_health every period, and kills a role whose answers failed that many
+// times in a row. A role answers once its initial delay after each start has passed.
+const ProbeTimer = Duration.refine(
+    (duration) => durationMs(duration) <= MAX_TIMER_MS,
+    `at most ${MAX_TIMER_MS}ms, the longest a timer waits`
+)
+const ProbeInterval = ProbeTimer.refine(
+    (duration) => durationMs(duration) >= 1000,
+    'at least 1s, as the kubelet requires'
+)
+
+export const Liveness = z
+    .object({
+        period: ProbeInterval,
+        timeout: ProbeInterval,
+        failures: z.number().int().min(1),
+        initialDelay: ProbeTimer.default('0s'),
+    })
+    .strict()
+export type Liveness = z.infer<typeof Liveness>
+
 export const RampStep = z.object({ scale: z.number().positive(), for: Duration }).strict()
 export type RampStep = z.infer<typeof RampStep>
 
@@ -75,7 +96,18 @@ export const Card = z
         profile: z.string(),
         seed: z.number().int(),
         seedable: z.boolean().optional(),
-        setup: z.object({ teams: z.number().int().min(1) }).strict(),
+        setup: z
+            .object({
+                teams: z.number().int().min(1),
+                hogflows: z
+                    .object({
+                        count: z.number().int().min(1).max(1000),
+                        actionsBytes: z.number().int().min(1000).max(1_000_000),
+                    })
+                    .strict()
+                    .optional(),
+            })
+            .strict(),
         drive: z
             .object({
                 for: Duration,
@@ -116,6 +148,7 @@ export const Card = z
                 path: ['stopOnBreak'],
             }),
         valves: z.array(ValveEntry).default([]),
+        liveness: Liveness.optional(),
         convergeWithin: Duration,
         invariants: z.array(Named).min(1),
         measure: z.array(Named).default([]),
@@ -139,6 +172,14 @@ export const Card = z
             context.addIssue({
                 code: 'custom',
                 message: `declare each bar once on a stopOnBreak card; ${twice.name} is declared twice`,
+                path: ['bars'],
+            })
+        }
+        const judgedAfter = bars.find(({ name }) => name === 'pg_read_bytes_per_minute_under')
+        if (drive.stopOnBreak && judgedAfter) {
+            context.addIssue({
+                code: 'custom',
+                message: `${judgedAfter.name} is judged after the run, so a stopOnBreak card cannot stop on it`,
                 path: ['bars'],
             })
         }
@@ -228,11 +269,18 @@ export const Profile = z
         load: Load.optional(),
         host: Host.optional(),
         alerts: AlertsProfile.optional(),
+        feedback: FeedbackShares.optional(),
+        terminationGrace: TerminationGrace.optional(),
     })
     .strict()
     .refine(({ synthetic, backlog }) => !synthetic?.includes('backlog_padding') || backlog !== undefined, {
         path: ['synthetic'],
         message: 'backlog_padding requires a backlog',
+    })
+    .refine(({ feedback, replicas }) => feedback === undefined || (replicas['cdp-api'] ?? 1) === 1, {
+        path: ['feedback'],
+        message:
+            'the edge posts feedback to the first cdp-api replica only, so feedback shares need one cdp-api replica',
     })
     .refine(
         ({ synthetic, traffic }) =>

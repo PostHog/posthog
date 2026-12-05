@@ -115,7 +115,7 @@ def get_pr_lifecycle(
     repo: str,
     source_id: str | None = None,
     user_access_control: "UserAccessControl | None" = None,
-) -> PRLifecycle | None:
+) -> PRLifecycle:
     return logic.build_pr_lifecycle(
         curated=_authorized_source(team, source_id, user_access_control, repo=repo), pr_number=pr_number, repo=repo
     )
@@ -142,7 +142,7 @@ def get_workflow_run(
     source_id: str | None = None,
     repo: str | None = None,
     user_access_control: "UserAccessControl | None" = None,
-) -> WorkflowRunDetail | None:
+) -> WorkflowRunDetail:
     return logic.build_workflow_run(
         curated=_authorized_source(team, source_id, user_access_control, repo=repo), run_id=run_id, ci_engine=ci_engine
     )

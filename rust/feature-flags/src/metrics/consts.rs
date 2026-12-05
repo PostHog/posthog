@@ -330,6 +330,9 @@ pub const FLAG_REALTIME_COHORT_DB_QUERY_TIME: &str = "flags_realtime_cohort_db_q
 pub const FLAG_GROUP_QUERY_TIME: &str = "flags_group_query_time";
 pub const FLAG_GROUP_PROCESSING_TIME: &str = "flags_group_processing_time";
 pub const FLAG_DB_CONNECTION_TIME: &str = "flags_db_connection_time";
+// Wall time of the preparation join in `evaluate_flags_with_overrides`, in fractional ms.
+// docs/internal/feature-flags/database-interaction-patterns.md defines its labels.
+pub const FLAG_DB_PREP_DURATION_MS: &str = "flags_db_prep_duration_ms";
 
 // Flag request kludges (to see how often we have to massage our request data to be able to parse it)
 pub const FLAG_REQUEST_KLUDGE_COUNTER: &str = "flags_request_kludge_total";
@@ -369,6 +372,10 @@ pub const REMOTE_CONFIG_REQUESTS_COUNTER: &str = "flags_remote_config_requests_t
 // Labels: method (project_secret_api_key, secret_api_key, personal_api_key). The secret-vs-personal
 // split decides redact-vs-decrypt, so the mix is worth watching during the phase 2/3 cutover.
 pub const REMOTE_CONFIG_AUTH_COUNTER: &str = "flags_remote_config_auth_total";
+
+// Remote config access control denials for personal-key callers
+// Labels: check (flags = the project or feature flags in general, flag = the requested flag)
+pub const REMOTE_CONFIG_ACCESS_DENIED_COUNTER: &str = "flags_remote_config_access_denied_total";
 
 // Remote config ETag metrics
 // Labels: result (hit = 304, miss = 200 with stale etag, none = request sent no

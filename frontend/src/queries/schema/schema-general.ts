@@ -1924,6 +1924,10 @@ export type TrendsFilter = {
     legendPosition?: 'top' | 'bottom' | 'left' | 'right'
     /** @default false */
     showAlertThresholdLines?: boolean
+    /** How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot,
+     * or a line only for the badge being hovered.
+     * @default markers */
+    annotationsStyle?: 'markers' | 'lines' | 'hover'
     breakdown_histogram_bin_count?: number // TODO: fully move into BreakdownFilter
     // The aggregation-axis description below is duplicated, intentionally and divergently, on
     // `AssistantTrendsFilter` in schema-assistant-queries.ts. The assistant copy is deliberately
@@ -3869,6 +3873,8 @@ export type WebAnalyticsSampling = {
 export interface WebAnalyticsQueryModifiers {
     /** Serve web overview and stats table queries from the dimensional precompute tables when they hold ready data for the whole date range. Falls back to the normal path otherwise. */
     useDimensionalTables?: boolean
+    /** Serve the Page, Entry page and Exit page breakdowns from the dimensional tables by first picking the paths with the most views, then computing the metrics for those paths only. Unset, a per-project flag decides. */
+    useDimensionalTopKPaths?: boolean
 }
 
 interface WebAnalyticsQueryBase<R extends Record<string, any>> extends DataNode<R> {
@@ -4915,11 +4921,21 @@ export interface WebVitalsPathBreakdownQuery extends WebAnalyticsQueryBase<WebVi
     // This tuple represents a [good, poor] threshold, where values below good are good and values above poor are poor
     // Values in between the two values are the threshold for needs_improvements
     thresholds: [number, number]
+    /**
+     * Drop pages with fewer samples than this in the period, so a page with a handful of
+     * slow loads does not outrank a busy page with a real problem. No floor when omitted.
+     */
+    minSamples?: positive_integer
     /** Opt this specific query into the web vitals path breakdown precompute path. Requires the `web-analytics-precompute-toggle` PostHog feature flag to be on for the team's organization for the gate to pass. **/
     useWebAnalyticsPrecompute?: boolean
 }
 
-export type WebVitalsPathBreakdownResultItem = { path: string; value: number }
+export type WebVitalsPathBreakdownResultItem = {
+    path: string
+    value: number
+    /** Number of `$web_vitals` samples for this metric and page in the period. Unset when served from precomputed buckets. */
+    count?: integer
+}
 export type WebVitalsPathBreakdownResult = Record<WebVitalsMetricBand, WebVitalsPathBreakdownResultItem[]>
 
 // NOTE: The response is an array of results because pydantic requires it, but this will always have a single entry
@@ -7045,8 +7061,10 @@ export interface ExperimentQueryResponse {
  * leaves the object out.
  */
 export interface ExperimentWarehouseNativeRowsLeftOut {
-    /** Exposure rows whose variant is not one the flag serves, counted by the value seen. */
+    /** Exposure rows whose variant is not one the flag serves, counted by the value seen. At most the 50 most common values. */
     unknown_variants?: Record<string, integer>
+    /** Exposure rows whose variant is not one the flag serves, in total, including the values that `unknown_variants` leaves out. */
+    unknown_variant_rows?: integer
     /** Exposure rows with an empty entity_id. */
     empty_id?: integer
     /** Exposed entities with no row of the metric query that counted, by variant. */
@@ -7178,6 +7196,7 @@ export type ExperimentExposureHealthFindingCode =
     | 'unserved_variant_exposures'
     | 'events_billing_limit'
     | 'feature_flags_billing_limit'
+    | 'exposure_rows_left_out'
 
 export type ExperimentExposureHealthFindingSeverity = 'critical' | 'warning' | 'info'
 
@@ -7187,6 +7206,7 @@ export type ExperimentExposureHealthFindingActionKind =
     | 'adjust_distribution'
     | 'use_first_seen_variant'
     | 'move_start_date'
+    | 'show_setup_code'
 
 /** A problem that a health check found in the exposure answer. Same shape as the experiment's `health.findings`. */
 export interface ExperimentExposureHealthFinding {
@@ -7221,6 +7241,7 @@ export type ExperimentExposureHealthCheckKey =
     | 'unserved_variant_exposures'
     | 'events_billing_limit'
     | 'feature_flags_billing_limit'
+    | 'exposure_rows_left_out'
 
 export type ExperimentExposureHealthCheckStatus = 'passed' | 'finding' | 'not_applicable' | 'not_checked'
 
@@ -7237,6 +7258,9 @@ export type ExperimentExposureHealthValueKey =
     | 'kept_by_test_account_filter_percentage'
     | 'unserved_exposed_count'
     | 'unserved_exposed_percentage'
+    | 'left_out_row_count'
+    | 'unknown_variant_row_count'
+    | 'empty_id_row_count'
 
 export type ExperimentExposureHealthRuleSide = 'above' | 'below'
 
@@ -7280,6 +7304,8 @@ export interface ExperimentExposureHealthCheck {
     values?: Record<string, string | number | boolean | null>
     /** How the check decides, the same for every experiment. Null for a check without a numeric rule. Missing on an answer cached before the field existed. */
     rule?: ExperimentExposureHealthCheckRule | null
+    /** The end of the data that the check read, in UTC: the end of the exposures that the answer counts, or the time of the check for a check that reads only settings. Precomputed exposures of the current day end at the time of their last build. A cached answer keeps the time of its calculation. Null on an answer cached before the field existed. @format date-time */
+    as_of?: string | null
 }
 
 export interface ExperimentExposureQueryResponse {
@@ -9327,6 +9353,8 @@ export interface MarketingAnalyticsRecommendationsSource {
     performanceMaxSearchTermTable?: string
     /** Google Ads ad table, used to read the ad copy and landing pages of each ad group. */
     adTable?: string
+    /** Google Ads ad group table, used to tell which ad groups are paused or removed. */
+    adGroupTable?: string
     /** Google Ads keyword table, used to tell which searches are already keywords. */
     keywordTable?: string
     /** Google Ads daily campaign conversions split by conversion action. */
@@ -9372,6 +9400,7 @@ export type MarketingAnalyticsRecommendationRule =
     | 'spend_without_conversions'
     | 'striking_distance'
     | 'keyword_tracking'
+    | 'conversion_mismatch'
 
 export type MarketingAnalyticsRecommendationLevel = 'account' | 'campaign' | 'search_term'
 

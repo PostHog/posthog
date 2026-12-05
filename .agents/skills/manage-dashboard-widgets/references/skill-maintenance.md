@@ -18,7 +18,7 @@ One canonical home per topic — link elsewhere; do not copy tables or long pros
 | Registry entry shapes (code) | [architecture.md](architecture.md)                                                                                |
 | Update flow                  | [managing-existing-widgets.md](managing-existing-widgets.md) — [SKILL.md §3](../SKILL.md#3-update-a-shipped-type) |
 | Verify commands              | [SKILL.md §6 Verify](../SKILL.md#6-verify)                                                                        |
-| Human entry / nav            | [`products/dashboards/CONTRIBUTING.md`](../../../products/dashboards/CONTRIBUTING.md)                             |
+| Human entry / nav            | [`products/dashboards/CONTRIBUTING.md`](../../../../products/dashboards/CONTRIBUTING.md)                          |
 
 ## When this applies
 
@@ -80,7 +80,7 @@ Platform-only refactors with **no** behavior or agent-facing surface change may 
 | Header title link / drag `cancel` selector | [list-widget-patterns.md](list-widget-patterns.md); [layout-and-ux.md](layout-and-ux.md) § ⋯ menu parity                                                                                                         |
 | MCP tools or agent flows                   | [mcp.md](mcp.md)                                                                                                                                                                                                 |
 | New product area / UI reuse pattern        | [checklist-new-widget-type.md](checklist-new-widget-type.md) §4c                                                                                                                                                 |
-| Human contributor entry point              | [`products/dashboards/CONTRIBUTING.md`](../../../products/dashboards/CONTRIBUTING.md) registry table / Verify block                                                                                              |
+| Human contributor entry point              | [`products/dashboards/CONTRIBUTING.md`](../../../../products/dashboards/CONTRIBUTING.md) registry table / Verify block                                                                                           |
 
 Prefer **editing an existing reference** over adding a new file. Keep `SKILL.md` as the index — move detail into `references/`.
 

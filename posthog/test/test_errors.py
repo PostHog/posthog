@@ -18,10 +18,12 @@ from posthog.errors import (
     CHQueryErrorBadGet,
     CHQueryErrorCannotParseBool,
     CHQueryErrorCannotParseUuid,
+    CHQueryErrorInvalidBase64Decode,
     CHQueryErrorInvalidJoinOnExpression,
     CHQueryErrorMalformedCsvRow,
     CHQueryErrorNotImplemented,
     CHQueryErrorQueryWasCancelled,
+    CHQueryErrorS3FileChangedDuringRead,
     CHQueryErrorUnknownIdentifier,
     CHQueryErrorUnknownType,
     ExposedCHQueryError,
@@ -33,11 +35,21 @@ from posthog.errors import (
     error_code_from_type,
     internal_ch_error_user_message,
     look_up_clickhouse_error_code_meta,
+    sanitize_clickhouse_query_error,
     wrap_clickhouse_query_error,
 )
-from posthog.exceptions import ClickHouseQueryMemoryLimitExceeded
+from posthog.exceptions import ClickHouseQueryMemoryLimitExceeded, ClickHouseUDFTimeOut
 
 HTTP_CLIENT_URL = "https://clickhouse.example.com:8443"
+_TRUNCATED_PARQUET_READ = (
+    "Attempt to read after eof: (in file/uri example-bucket/dlt/team_1_stripe/subscription__query_a/"
+    "_ph_partition_key=2026-w14/part-00000-c000.snappy.parquet): While executing ParquetV3BlockInputFormat: "
+    "While executing ReadFromObjectStorage"
+)
+UDF_POOL_TIMEOUT = (
+    "User defined function 'aggregate_funnel_array_v13' failed. Command: 'v13/aggregate_funnel', Arguments: [3]. "
+    "Original error: Code: 159. DB::Exception: Pipe read timeout exceeded 10000 milliseconds. (TIMEOUT_EXCEEDED)"
+)
 
 
 def _http_client_response(code: int, detail: str, name: str) -> str:
@@ -94,6 +106,30 @@ class TestWrapClickhouseQueryError:
                 "Expected: Date[32] or DateTime[64], got: UInt8",
                 "The 2nd argument to `dateDiff` has type UInt8. Use a date or date-time value.",
             ),
+            (
+                "date_argument_with_type_parameters",
+                "A value of illegal type was provided as 2nd argument 'startdate' to function 'dateDiff'. "
+                "Expected: Date[32] or DateTime[64], got: Array(Date)",
+                "The 2nd argument to `dateDiff` has type Array. Use a date or date-time value.",
+            ),
+            (
+                "validated_argument",
+                "A value of illegal type was provided as 1st argument 'private_arg' to function 'trimBoth'. "
+                "Expected: String or FixedString, got: Date32",
+                "The 1st argument to `trim` has type Date32. Convert it to String or FixedString.",
+            ),
+            (
+                "validated_argument_with_unlisted_expected_type",
+                "A value of illegal type was provided as 1st argument 'private_arg' to function 'arrayStringConcat'. "
+                "Expected: Enum8('private' = 1), got: String",
+                "The 1st argument to `arrayStringConcat` has type String. Convert it to a type the function accepts.",
+            ),
+            (
+                "validated_argument_with_type_parameters",
+                "A value of illegal type was provided as 1st argument 'private_arg' to function 'trimBoth'. "
+                "Expected: String or FixedString, got: Array(String)",
+                "Check the argument types for `trim`. Cast each argument to a type the function accepts.",
+            ),
         ]
     )
     def test_argument_type_error_identifies_the_expression(self, _case: str, diagnostic: str, expected: str) -> None:
@@ -111,6 +147,10 @@ class TestWrapClickhouseQueryError:
         [
             ("Illegal type Secretthing of argument of function privateFn",),
             ("Unexpected argument: In scope SELECT 'Illegal type String of argument of function length'",),
+            (
+                "A value of illegal type was provided as 1st argument 'private_arg' to function 'privateFn'. "
+                "Expected: String, got: Int64",
+            ),
         ]
     )
     def test_unrecognized_type_and_function_use_fixed_guidance(self, diagnostic: str) -> None:
@@ -150,6 +190,35 @@ class TestWrapClickhouseQueryError:
         # PostHog's own bucket can deny too, so the denial still counts against the query SLO.
         assert classify_query_error(wrapped) == QueryErrorCategory.ERROR
         assert internal_ch_error_user_message(error_code_from_type(wrapped)) == S3_ACCESS_DENIED_MESSAGE
+
+    @parameterized.expand(
+        [
+            ("native_driver", ServerException(f"Code: 32. DB::Exception: {_TRUNCATED_PARQUET_READ}", code=32)),
+            ("http_client", _http_client_error(32, _TRUNCATED_PARQUET_READ, "ATTEMPT_TO_READ_AFTER_EOF")),
+        ]
+    )
+    def test_truncated_parquet_read_is_a_retryable_file_change(self, _name: str, raw: Exception) -> None:
+        wrapped = wrap_clickhouse_query_error(raw)
+
+        assert isinstance(wrapped, CHQueryErrorS3FileChangedDuringRead)
+        assert isinstance(wrapped, CH_TRANSIENT_ERRORS)
+        assert str(wrapped) == CHQueryErrorS3FileChangedDuringRead.public_message
+        assert "subscription__query_a" not in str(wrapped)
+        assert error_code_from_type(wrapped) == CHQueryErrorS3FileChangedDuringRead.public_code
+
+    def test_read_after_eof_while_parsing_a_value_is_not_a_file_change(self) -> None:
+        raw = ServerException(
+            "Code: 32. DB::Exception: Attempt to read after eof: Cannot parse IntervalDay from String, because value "
+            "is too short: In scope SELECT toIntervalDay(x) FROM s3('https://example-bucket.s3.amazonaws.com/"
+            "model__query_1/**.parquet', 'Parquet')",
+            code=32,
+        )
+
+        wrapped = wrap_clickhouse_query_error(raw)
+
+        assert not isinstance(wrapped, CHQueryErrorS3FileChangedDuringRead)
+        assert not isinstance(wrapped, CH_TRANSIENT_ERRORS)
+        assert error_code_from_type(wrapped) == "attempt_to_read_after_eof"
 
     def test_s3_list_denial_keeps_the_generic_s3_error(self) -> None:
         raw = ServerException(
@@ -452,6 +521,68 @@ class TestWrapClickhouseQueryError:
 
     @parameterized.expand(
         [
+            (
+                "native_client",
+                ServerException(
+                    "DB::Exception: Invalid base64Decode value (private-token-value), cannot be decoded: "
+                    "while executing 'FUNCTION base64Decode(private-property) -> base64Decode(private-property) "
+                    "String : 3'. Stack trace: private-stack-frame",
+                    code=117,
+                    nested=ServerException("private nested detail", code=1000),
+                ),
+            ),
+            (
+                "http_client",
+                _http_client_error(
+                    117,
+                    "Invalid base64Decode value (private-token-value), cannot be decoded: "
+                    "while executing 'FUNCTION base64Decode(private-property)'",
+                    "INCORRECT_DATA",
+                ),
+            ),
+        ]
+    )
+    def test_invalid_base64_decode_is_a_user_error_without_the_value(self, _name: str, raw: Exception) -> None:
+        wrapped = wrap_clickhouse_query_error(raw)
+
+        assert isinstance(wrapped, CHQueryErrorInvalidBase64Decode)
+        assert wrapped.message == (
+            "A value passed to `base64Decode` isn't valid base64. Check that it has `=` padding and only base64 "
+            "characters. For URL-safe base64, replace `-` with `+` and `_` with `/` first. To get an empty string "
+            "for invalid values instead, use `tryBase64Decode`."
+        )
+        assert "private" not in wrapped.message
+        assert wrapped.code == 117
+        assert wrapped.code_name == "invalid_base64_decode"
+        assert wrapped.nested is None
+        assert classify_query_error(raw) == QueryErrorCategory.USER_ERROR
+        assert classify_query_error(wrapped) == QueryErrorCategory.USER_ERROR
+
+    @parameterized.expand(
+        [
+            (
+                "function_name_in_query_context",
+                "DB::Exception: Cannot parse input: expected '\"' before: private-row-value: "
+                "while executing 'FUNCTION base64Decode(private-property)'",
+            ),
+            (
+                "phrase_in_a_query_literal",
+                "DB::Exception: Cannot parse input: expected '\"' before: private-row-value: "
+                "while executing 'FUNCTION concat('DB::Exception: Invalid base64Decode value (', private-property)'",
+            ),
+        ]
+    )
+    def test_incorrect_data_that_is_not_a_base64_failure_stays_internal(self, _name: str, message: str) -> None:
+        raw = ServerException(message, code=117)
+
+        wrapped = wrap_clickhouse_query_error(raw)
+
+        assert isinstance(wrapped, InternalCHQueryError)
+        assert not isinstance(wrapped, ExposedCHQueryError)
+        assert classify_query_error(raw) == QueryErrorCategory.ERROR
+
+    @parameterized.expand(
+        [
             # NETWORK_ERROR (210) is a genuine server-side fault and must not be exposed.
             (210, "NETWORK_ERROR"),
             # SYNTAX_ERROR (62) stays internal: HogQL validates syntax first, so a raw CH syntax error
@@ -610,6 +741,12 @@ class TestWrapClickhouseQueryError:
                 QueryErrorCategory.QUERY_PERFORMANCE_ERROR,
             ),
             (
+                "funnel_udf_timeout",
+                _http_client_error(754, UDF_POOL_TIMEOUT, "UDF_EXECUTION_FAILED"),
+                ClickHouseUDFTimeOut,
+                QueryErrorCategory.QUERY_PERFORMANCE_ERROR,
+            ),
+            (
                 "unknown_identifier",
                 _http_client_error(47, "Missing columns: 'privat_column'.", "UNKNOWN_IDENTIFIER"),
                 CHQueryErrorUnknownIdentifier,
@@ -626,6 +763,42 @@ class TestWrapClickhouseQueryError:
         assert classify_query_error(raw) == category
         assert classify_query_error(wrapped) == category
         assert HTTP_CLIENT_URL not in str(wrapped)
+
+    @parameterized.expand(
+        [
+            ("funnel_timeout", f"DB::Exception: {UDF_POOL_TIMEOUT}. (UDF_EXECUTION_FAILED)", True),
+            (
+                "funnel_timeout_name_only",
+                "DB::Exception: User defined function 'aggregate_funnel_v13' failed. (TIMEOUT_EXCEEDED)",
+                True,
+            ),
+            (
+                "funnel_script_error",
+                "DB::Exception: User defined function 'aggregate_funnel_v13' failed. Exit code 1. (UDF_EXECUTION_FAILED)",
+                False,
+            ),
+            (
+                "other_udf_timeout",
+                UDF_POOL_TIMEOUT.replace("aggregate_funnel_array_v13", "JSONDropKeysPool"),
+                False,
+            ),
+        ]
+    )
+    def test_only_a_funnel_udf_with_an_inner_timeout_is_a_timeout(
+        self, _name: str, raw_message: str, is_timeout: bool
+    ) -> None:
+        raw = ServerException(raw_message, code=754)
+        wrapped = wrap_clickhouse_query_error(raw)
+
+        if is_timeout:
+            assert type(wrapped) is ClickHouseUDFTimeOut
+            assert "date range" in str(wrapped)
+            expected = QueryErrorCategory.QUERY_PERFORMANCE_ERROR
+        else:
+            assert type(wrapped).__name__ == "CHQueryErrorUdfExecutionFailed"
+            expected = QueryErrorCategory.ERROR
+        assert classify_query_error(raw) == expected
+        assert classify_query_error(wrapped) == expected
 
     def test_http_client_cancel_reports_its_clickhouse_type_and_is_not_retried(self) -> None:
         raw = _http_client_error(394, "Query was cancelled.", "QUERY_WAS_CANCELLED")
@@ -645,3 +818,37 @@ class TestWrapClickhouseQueryError:
     def test_http_client_errors_without_a_code_pass_through(self, _name: str, raw: Exception) -> None:
         assert wrap_clickhouse_query_error(raw) is raw
         assert classify_query_error(raw) == QueryErrorCategory.ERROR
+
+    @parameterized.expand(
+        [
+            ("native_server_error", ServerException("Query failed near secret-id", code=62), 62),
+            (
+                "http_database_error",
+                _http_client_error(394, "Query failed near secret-id", "QUERY_WAS_CANCELLED"),
+                394,
+            ),
+            (
+                "http_stream_failure",
+                HttpClientStreamFailureError(
+                    f"Stream failure: Code: 159. DB::Exception: Timeout near secret-id (for url {HTTP_CLIENT_URL})"
+                ),
+                159,
+            ),
+            (
+                "http_without_code",
+                HttpClientDatabaseError(f"HTTP driver failed near secret-id (for url {HTTP_CLIENT_URL})"),
+                None,
+            ),
+            ("generic_exception", RuntimeError("secret-id"), None),
+        ]
+    )
+    def test_sanitize_clickhouse_query_error_strips_details_and_preserves_code(
+        self, _name: str, raw: Exception, expected_code: int | None
+    ) -> None:
+        sanitized = sanitize_clickhouse_query_error(raw)
+
+        assert type(sanitized) is InternalCHQueryError
+        assert sanitized.code == expected_code
+        assert sanitized.message == "ClickHouse query failed. Retry the operation."
+        assert "secret-id" not in str(sanitized)
+        assert HTTP_CLIENT_URL not in str(sanitized)

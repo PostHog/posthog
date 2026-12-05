@@ -2,13 +2,18 @@ import { ChildProcess, fork } from 'child_process'
 import { pathToFileURL } from 'url'
 
 import { FaultRule } from './faults'
-import { FaultHold, ProviderEdge, ProviderEdgeOptions, holdOf, startProviderEdge } from './index'
+import { FaultHold, ProviderEdge, ProviderEdgeOptions, holdOf, observedWithinMsOf, startProviderEdge } from './index'
+import type { ConfigurationSets } from './ses'
 
-export type EdgeProcessOptions = Pick<ProviderEdgeOptions, 'port' | 'trackingKeys' | 'caDir' | 'feedbackUrl'>
+export type EdgeProcessOptions = Pick<
+    ProviderEdgeOptions,
+    'port' | 'trackingKeys' | 'caDir' | 'feedbackUrl' | 'configurationSets'
+>
 
-export type EdgeProcess = Pick<ProviderEdge, 'url' | 'caCertPath' | 'pgProxyOf'> & {
+export type EdgeProcess = Pick<ProviderEdge, 'url' | 'caCertPath' | 'pgProxyOf' | 'pgReaderOf' | 'pgReadBytes'> & {
     hold(rule: FaultRule): Promise<FaultHold>
     clearFaults(): Promise<void>
+    setConfigurationSets(configurationSets: ConfigurationSets): Promise<void>
     close(): Promise<void>
     readonly pid: number | undefined
 }
@@ -20,6 +25,9 @@ type Call =
     | { op: 'remove'; faultId: string }
     | { op: 'clear' }
     | { op: 'pg-proxy'; upstream: string }
+    | { op: 'pg-reader'; upstream: string }
+    | { op: 'pg-read-bytes' }
+    | { op: 'configuration-sets'; configurationSets: ConfigurationSets }
 
 type Request = Call & { id: number }
 
@@ -56,6 +64,12 @@ async function serveEdge(options: EdgeProcessOptions): Promise<void> {
                 return edge.clearFaults()
             case 'pg-proxy':
                 return edge.pgProxyOf(call.upstream)
+            case 'pg-reader':
+                return edge.pgReaderOf(call.upstream)
+            case 'pg-read-bytes':
+                return edge.pgReadBytes()
+            case 'configuration-sets':
+                return edge.setConfigurationSets(call.configurationSets)
         }
     }
     process.on('message', (request: Request) => {
@@ -217,15 +231,21 @@ export async function startEdgeProcess(
         url,
         caCertPath,
         pgProxyOf: (upstream) => call<string>({ op: 'pg-proxy', upstream }),
+        pgReaderOf: (upstream) => call<string>({ op: 'pg-reader', upstream }),
+        pgReadBytes: () => call<{ at: number; bytes: number }>({ op: 'pg-read-bytes' }),
         hold: async (rule) => {
             const faultId = await call<string>({ op: 'add', rule })
-            return holdOf({
-                firstAppliedAt: () => call<number | undefined>({ op: 'applied', faultId }),
-                hits: () => call<string[]>({ op: 'hits', faultId }),
-                remove: () => call<void>({ op: 'remove', faultId }),
-            })
+            return holdOf(
+                {
+                    firstAppliedAt: () => call<number | undefined>({ op: 'applied', faultId }),
+                    hits: () => call<string[]>({ op: 'hits', faultId }),
+                    remove: () => call<void>({ op: 'remove', faultId }),
+                },
+                observedWithinMsOf(rule)
+            )
         },
         clearFaults: () => call<void>({ op: 'clear' }),
+        setConfigurationSets: (configurationSets) => call<void>({ op: 'configuration-sets', configurationSets }),
         close,
         pid: child.pid,
     }

@@ -6,6 +6,7 @@ import { PluginServerMode } from '~/common/config'
 import { getDefaultConfig, overrideConfigWithEnv } from '~/common/config/config'
 
 import { CdpRole, PROCESS_ENV_SETTINGS, Profile } from '../cards'
+import type { ConfigurationSets } from '../provider-edge/ses'
 import { ReplicaOf } from './identity'
 import { MARKER_KEY } from './processes'
 
@@ -37,7 +38,12 @@ export const MODES_WITHOUT_A_ROLE: Partial<Record<PluginServerMode, string>> = {
     [PluginServerMode.cdp_rerun_worker]: 'an operator runs it to rerun failed runs, and no card reruns',
     [PluginServerMode.cdp_dlq_replay]: 'an operator runs it to drain the events dead-letter topic',
     [PluginServerMode.cdp_hogflow_scheduler]: 'no card runs a scheduled workflow',
+    [PluginServerMode.cdp_api_transactional]:
+        'dedicated transactional API mode; scenarios still route sends through cdp-api until cutover',
 }
+
+// The role whose reads a card can route through the edge: the events consumer loads its workflows there.
+export const READS_THROUGH_EDGE: Role = 'cdp-processed-events'
 
 export const SES_WEBHOOKS_GROUP = 'cdp-ses-webhooks-consumer'
 
@@ -45,6 +51,9 @@ export const INTAKE_TRANSACTIONAL_EMAIL_GROUP = 'cdp-intake-transactional-email-
 
 export const INTAKE_WORKFLOW_WEBHOOK_GROUP = 'cdp-intake-workflow-webhook-consumer'
 export const INTAKE_GROUPS: readonly string[] = [INTAKE_TRANSACTIONAL_EMAIL_GROUP, INTAKE_WORKFLOW_WEBHOOK_GROUP]
+
+export const drainedGroupsOf = (groups: readonly ConsumerGroup[], postsSesFeedback: boolean): ConsumerGroup[] =>
+    groups.filter(({ group }) => INTAKE_GROUPS.includes(group) || (postsSesFeedback && group === SES_WEBHOOKS_GROUP))
 
 const INTAKE_ROLES: readonly Role[] = ['cdp-intake-transactional-email', 'cdp-intake-workflow-webhook']
 
@@ -62,8 +71,8 @@ export type Replicas = Profile['replicas']
 
 export type RoleId = ReplicaOf<Role>
 
-// cyclotronUrl is the database a role reaches through the edge's Postgres proxy, when it does.
-export type RoleSpec = RoleId & { port: number; env: NodeJS.ProcessEnv; cyclotronUrl?: string }
+// cyclotronUrl and readUrl are the databases a role reaches through the edge's Postgres proxies, when it does.
+export type RoleSpec = RoleId & { port: number; env: NodeJS.ProcessEnv; cyclotronUrl?: string; readUrl?: string }
 
 // The edge's proxy for each Cyclotron database, and the database a role reaches when nothing names one.
 export type ThroughEdge = { urls: Readonly<Record<string, string>>; fallback: string }
@@ -121,11 +130,13 @@ export function roleSpecs(
     settings: Profile['settings'] = {},
     sesValkey: { host: string; port: number } = SES_RATE_LIMITER_VALKEY,
     replicas: Replicas = {},
-    cyclotronThroughEdge?: ThroughEdge
+    routing: { cyclotron?: ThroughEdge; reader?: { proxy: string; upstream: string } } = {}
 ): RoleSpec[] {
+    const { cyclotron: cyclotronThroughEdge, reader: readerThroughEdge } = routing
     const {
         AWS_PROFILE: _profile,
         SCENARIO_POOLER_URLS: poolerUrls,
+        SCENARIO_WRITER_URL: _writer,
         CDP_RATE_LIMITER_REFILL_RATE: _refillRate,
         CDP_SES_RATE_LIMIT_REFILL_PER_SECOND: _sesRefill,
         CDP_SES_RATE_LIMIT_CAPACITY: _sesCapacity,
@@ -147,6 +158,7 @@ export function roleSpecs(
         AWS_ACCESS_KEY_ID: 'scenario',
         AWS_SECRET_ACCESS_KEY: 'scenario',
         PERSONHOG_ENABLED: 'true',
+        CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS: '*',
         ...settings,
     }
     const directOf = (index: number): string | undefined =>
@@ -171,10 +183,16 @@ export function roleSpecs(
             ...id,
             port: portOf(id),
             ...(through === undefined ? {} : { cyclotronUrl: through.cyclotronUrl }),
+            ...(readerThroughEdge === undefined || id.role !== READS_THROUGH_EDGE
+                ? {}
+                : { readUrl: readerThroughEdge.upstream }),
             env: {
                 ...(isIntake(id.role) ? { CDP_DLQ_ENABLED: 'true' } : {}),
                 ...configured,
                 ...(cyclotron === undefined ? {} : { CYCLOTRON_NODE_DATABASE_URL: cyclotron }),
+                ...(readerThroughEdge === undefined || id.role !== READS_THROUGH_EDGE
+                    ? {}
+                    : { DATABASE_READONLY_URL: readerThroughEdge.proxy }),
                 SES_ENDPOINT: edge.url,
                 HTTPS_PROXY: edge.url,
                 ...(edge.caCertPath ? { NODE_EXTRA_CA_CERTS: edge.caCertPath } : {}),
@@ -199,6 +217,14 @@ export function fetchRetriesOf({ env }: RoleSpec): number {
         throw new Error(`CDP_FETCH_RETRIES ${env.CDP_FETCH_RETRIES} is not a number of retries`)
     }
     return retries
+}
+
+export function configurationSetsOf(env: NodeJS.ProcessEnv): ConfigurationSets {
+    const config = overrideConfigWithEnv(getDefaultCdpConfig(), env)
+    return {
+        [config.SES_TRACKED_CONFIGURATION_SET]: { tracking: true },
+        [config.SES_UNTRACKED_CONFIGURATION_SET]: { tracking: false },
+    }
 }
 
 export function consumerGroupsOf(specs: RoleSpec[]): ConsumerGroup[] {

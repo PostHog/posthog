@@ -1,8 +1,9 @@
-import { Meta, StoryObj } from '@storybook/react'
-import { within } from '@testing-library/dom'
+import { Decorator, Meta, StoryObj } from '@storybook/react'
+import { waitFor, within } from '@testing-library/dom'
 import { BindLogic } from 'kea'
 
 import { FEATURE_FLAGS } from 'lib/constants'
+import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { urls } from 'scenes/urls'
 import { MarketingAnalyticsFilters } from 'scenes/web-analytics/tabs/marketing-analytics/frontend/components/MarketingAnalyticsFilters/MarketingAnalyticsFilters'
 import { MARKETING_ANALYTICS_DATA_COLLECTION_NODE_ID } from 'scenes/web-analytics/tabs/marketing-analytics/frontend/logic/marketingAnalyticsTilesLogic'
@@ -282,6 +283,27 @@ const RESULTS: MarketingAnalyticsRecommendation[] = [
         reason: "98% of the project's 4,310 Google Ads sessions in the selected dates have no utm_term, so PostHog conversion goals cannot be tied to the keyword that brought each visitor.",
         impactDirection: 'gain',
     }),
+    recommendation({
+        rule: 'conversion_mismatch',
+        level: 'account',
+        subject: 'Acme Ads',
+        action: 'Check which conversion actions Google Ads bids on',
+        reason: 'Google Ads counts 240 conversions in Generic search, Competitors, where your PostHog goals count 42. If these campaigns bid on conversions, smart bidding learns from the Google Ads count, so it can spend on clicks that never reach your goals.',
+        impactDirection: 'gain',
+        steps: [
+            {
+                text: 'In Google Ads, open Goals and select View all conversion actions.',
+                url: 'https://ads.google.com/aw/conversions',
+                linkText: 'Goals',
+            },
+            {
+                text: 'Check which actions the Action optimization column marks as primary, including in campaigns that use their own goals instead of the account defaults. Set steps that are not outcomes, such as page views or clicks, to secondary. Keep proxies you bid on deliberately and imported offline conversions. Changing primary actions restarts bid learning.',
+            },
+            {
+                text: 'For lead actions such as sign-ups, set Count to One, and check that no goal is counted twice, for example by both the Google tag and an imported GA4 event.',
+            },
+        ],
+    }),
 ]
 
 const QUERY_URL = '/api/environments/:team_id/query/MarketingAnalyticsRecommendationsQuery/'
@@ -357,10 +379,7 @@ const meta: Meta<typeof RecommendationsSection> = {
         mockDate: '2025-02-15T12:00:00Z',
         msw: { mocks: MOCKS },
         pageUrl: `${urls.marketingAnalyticsApp()}?tab=search-performance&date_from=-30d`,
-        featureFlags: [
-            FEATURE_FLAGS.MARKETING_ANALYTICS_ORGANIC_KEYWORDS,
-            FEATURE_FLAGS.MARKETING_ANALYTICS_RECOMMENDATIONS,
-        ],
+        featureFlags: [FEATURE_FLAGS.MARKETING_ANALYTICS_ORGANIC_KEYWORDS],
     },
 }
 export default meta
@@ -389,6 +408,42 @@ async function openRecommendations(canvasElement: HTMLElement): Promise<void> {
 export const Modal: Story = {
     play: async ({ canvasElement }) => {
         await openRecommendations(canvasElement)
+    },
+}
+
+const withQuillSurface: Decorator = (Story) => (
+    <QuillSurfaceContext.Provider value={true}>
+        <Story />
+    </QuillSurfaceContext.Provider>
+)
+
+const QUILL_FEATURE_FLAGS = [FEATURE_FLAGS.MARKETING_ANALYTICS_ORGANIC_KEYWORDS, FEATURE_FLAGS.TODAY_RAIL_NAV]
+
+export const SummaryQuill: Story = {
+    beforeEach: resetIntro,
+    decorators: [withQuillSurface],
+    parameters: {
+        featureFlags: QUILL_FEATURE_FLAGS,
+        testOptions: { waitForSelector: '[data-attr="marketing-recommendations-intro-open"]' },
+    },
+}
+
+export const ModalQuill: Story = {
+    beforeEach: resetIntro,
+    decorators: [withQuillSurface],
+    parameters: { featureFlags: QUILL_FEATURE_FLAGS },
+    play: async ({ canvasElement }) => {
+        const find = (selector: string): Promise<HTMLElement> =>
+            waitFor(() => {
+                const element = canvasElement.ownerDocument.querySelector<HTMLElement>(selector)
+                if (!element) {
+                    throw new Error(`Missing ${selector}`)
+                }
+                return element
+            })
+        await userEvent.click(await find('[data-attr="marketing-recommendations-open"]'))
+        // The intro popover is a dialog too, so wait for the rule list that only the modal has.
+        await find('[data-attr^="marketing-recommendations-group-"]')
     },
 }
 
@@ -436,7 +491,13 @@ const SOURCES_WITH_GAPS = [
         ['campaign', 'campaign_stats', 'customer', 'search_term_stats'],
         ['search_term_keyword_stats', 'ad', 'campaign_impression_share_stats']
     ),
-    SOURCES[1],
+    source(
+        'example-organic',
+        'GoogleSearchConsole',
+        'example_organic',
+        ['search_analytics_by_query'],
+        ['search_analytics_by_query_page', 'sites']
+    ),
 ]
 
 const MOCKS_WITH_GAPS: Mocks = {
@@ -475,6 +536,33 @@ export const MissingTables: Story = {
     },
 }
 
+const ADS_ONLY_MOCKS: Mocks = {
+    ...MOCKS,
+    get: {
+        ...MOCKS.get,
+        '/api/environments/:team_id/external_data_sources/': {
+            results: [SOURCES[0]],
+            count: 1,
+            next: null,
+            previous: null,
+        },
+    },
+}
+
+export const SearchConsoleNotConnected: Story = {
+    parameters: { msw: { mocks: ADS_ONLY_MOCKS } },
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        await userEvent.click(await canvas.findByText('Improve recommendations', { selector: 'button *' }))
+    },
+}
+
+export const SearchConsoleNotConnectedQuill: Story = {
+    ...SearchConsoleNotConnected,
+    decorators: [withQuillSurface],
+    parameters: { featureFlags: QUILL_FEATURE_FLAGS, msw: { mocks: ADS_ONLY_MOCKS } },
+}
+
 export const MissingTablesInModal: Story = {
     parameters: { msw: { mocks: MOCKS_WITH_GAPS } },
     play: async ({ canvasElement }) => {
@@ -486,12 +574,7 @@ export const MissingTablesInModal: Story = {
 
 export const PostHogConversionGapsInModal: Story = {
     parameters: {
-        featureFlags: [
-            FEATURE_FLAGS.MARKETING_ANALYTICS_ORGANIC_KEYWORDS,
-            FEATURE_FLAGS.MARKETING_ANALYTICS_RECOMMENDATIONS,
-            FEATURE_FLAGS.MARKETING_ANALYTICS_SETUP,
-            FEATURE_FLAGS.MARKETING_ANALYTICS_UTM_AUDIT,
-        ],
+        featureFlags: [FEATURE_FLAGS.MARKETING_ANALYTICS_ORGANIC_KEYWORDS, FEATURE_FLAGS.MARKETING_ANALYTICS_SETUP],
         msw: {
             mocks: {
                 ...MOCKS,

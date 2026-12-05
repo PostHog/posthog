@@ -1,1 +1,1 @@
-0052_advent_calendar_answer
+0056_drop_advent_calendar_tables

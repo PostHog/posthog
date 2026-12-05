@@ -308,6 +308,41 @@ COOLIFY_ENDPOINTS: dict[str, CoolifyEndpointConfig] = {
             child_response_actions=_IGNORE_404,
         ),
     ),
+    # Every server's Docker cleanup runs. Coolify returns only the 20 newest runs per server, so
+    # the table holds that window, not the full history. The servers listing this walks through
+    # carries log-drain keys, so keep it out of HTTP samples.
+    "docker_cleanup_executions": CoolifyEndpointConfig(
+        name="docker_cleanup_executions",
+        path="/servers/{server_uuid}/docker-cleanup/executions",
+        partition_key="created_at",
+        captures_http_samples=False,
+        fanout=DependentEndpointConfig(
+            parent_name="servers",
+            resolve_param="server_uuid",
+            resolve_field="uuid",
+            include_from_parent=["uuid"],
+            parent_field_renames={"uuid": "server_uuid"},
+            child_response_actions=_IGNORE_404,
+        ),
+    ),
+    "destinations": CoolifyEndpointConfig(
+        name="destinations",
+        path="/destinations",
+        partition_key="created_at",
+    ),
+    "tags": CoolifyEndpointConfig(
+        name="tags",
+        path="/tags",
+        partition_key="created_at",
+    ),
+    # One row per application, service, and standalone database with its image-scan status. The
+    # rows come from different models, so the resource type is part of the key.
+    "vulnerabilities": CoolifyEndpointConfig(
+        name="vulnerabilities",
+        path="/vulnerabilities",
+        data_selector="resources",
+        primary_keys=["type", "uuid"],
+    ),
     "teams": CoolifyEndpointConfig(
         name="teams",
         path="/teams",

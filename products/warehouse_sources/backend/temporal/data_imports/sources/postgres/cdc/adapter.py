@@ -12,7 +12,9 @@ import structlog
 from sshtunnel import BaseSSHTunnelForwarderError
 
 from products.warehouse_sources.backend.logic.source_inputs import SourceInputsStore
+from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.temporal.data_imports.cdc.errors import cdc_error_info
+from products.warehouse_sources.backend.temporal.data_imports.cdc.naming import cdc_qualified_table_name
 from products.warehouse_sources.backend.temporal.data_imports.cdc.types import CDCLag
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins import HostNotAllowedError
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.tls import tls_options
@@ -64,6 +66,15 @@ LAG_CHECK_CLIENT_DEADLINE_SECONDS = 30
 _retry_logger = structlog.get_logger(__name__)
 
 
+class ManagedPublicationMissingError(Exception):
+    """The PostHog-managed publication is gone from the source database while other CDC tables
+    still depend on it, so only Repair CDC can bring capture back without a silent gap."""
+
+    def __init__(self, publication_name: str) -> None:
+        super().__init__(f'Publication "{publication_name}" does not exist on your database.')
+        self.publication_name = publication_name
+
+
 def _customer_fixable_setup_message(exc: BaseException) -> str | None:
     """User-facing advice when a slot/publication setup failure is one the customer can fix on
     their own database, or None for anything else.
@@ -104,6 +115,13 @@ def _customer_fixable_setup_message(exc: BaseException) -> str | None:
             "Connect to the primary database, or switch these tables to Incremental sync, which "
             "needs only SELECT."
         )
+    if isinstance(exc, ManagedPublicationMissingError):
+        return (
+            f"Could not add this table to change data capture: {exc} "
+            "PostHog needs it to capture changes, so the other change data capture tables on this "
+            "source no longer receive changes. In the source's change data capture settings, click "
+            "Repair CDC to recreate it and re-sync those tables. Then turn this table on again."
+        )
     # ALTER PUBLICATION ADD TABLE raises this when the table was renamed or dropped on the
     # source database after PostHog last synced the schema — the customer's database, not ours.
     if isinstance(exc, psycopg.errors.UndefinedTable):
@@ -111,6 +129,16 @@ def _customer_fixable_setup_message(exc: BaseException) -> str | None:
             f"Could not add this table to change data capture: {exc} "
             "The table doesn't exist on your database — it may have been renamed or dropped "
             "since PostHog last synced the schema. Refresh the schema and try again."
+        )
+    # ALTER PUBLICATION ADD/DROP TABLE raises this when the publication itself is gone — the same
+    # condition the streaming path classifies as PUBLICATION_MISSING, but this call site (adding a
+    # table to the capture set) reaches psycopg directly rather than through classify_postgres_cdc_error.
+    if isinstance(exc, psycopg.errors.UndefinedObject) and "publication" in message:
+        return (
+            f"Could not add this table to change data capture: {exc} "
+            "The publication used for change data capture no longer exists on your database. "
+            "Recreate it (self-managed), or use Repair CDC (PostHog-managed) to recreate it, then "
+            "try again."
         )
     return None
 
@@ -206,7 +234,8 @@ class PostgresCDCAdapter:
         drop_slot_and_publication(conn, cdc_config.slot_name, cdc_config.publication_name)
 
     def stream_exists(self, conn: Any, source: ExternalDataSource) -> bool:
-        return slot_exists(conn, self.parse_cdc_config(source).slot_name)
+        with client_side_deadline(conn, LAG_CHECK_CLIENT_DEADLINE_SECONDS):
+            return slot_exists(conn, self.parse_cdc_config(source).slot_name)
 
     def get_lag(self, conn: Any, source: ExternalDataSource) -> CDCLag | None:
         # The connect timeout ends at the handshake, and a server that then stops answering would hold
@@ -428,7 +457,8 @@ class PostgresCDCAdapter:
         return status.get("slot_exists") is not False and status.get("publication_exists") is not False
 
     def add_table(self, source: ExternalDataSource, schema: str, table: str) -> None:
-        """ALTER PUBLICATION ADD TABLE. No-op for self-managed / no publication. Raises on failure."""
+        """ALTER PUBLICATION ADD TABLE. No-op for self-managed / no publication. Recreates a missing
+        managed publication when no other active CDC table depends on it. Raises on failure."""
         self._alter_publication_membership(source, schema, table, add=True)
 
     def remove_table(self, source: ExternalDataSource, schema: str, table: str) -> None:
@@ -451,10 +481,36 @@ class PostgresCDCAdapter:
         if publication_name is None:
             return
         with cdc_pg_connection(source) as conn:
-            if add:
-                add_table_to_publication(conn, publication_name, schema, table)
-            else:
+            if not add:
                 remove_table_from_publication(conn, publication_name, schema, table)
+                return
+            try:
+                add_table_to_publication(conn, publication_name, schema, table)
+            except psycopg.errors.UndefinedObject:
+                conn.rollback()
+                if publication_exists(conn, publication_name):
+                    raise
+                self._recreate_missing_publication(conn, source, publication_name, schema, table)
+
+    def _recreate_missing_publication(
+        self, conn: psycopg.Connection, source: ExternalDataSource, publication_name: str, schema: str, table: str
+    ) -> None:
+        # Another active CDC table lost its changes from the moment the publication was dropped.
+        # A silent recreate would hide that gap, and Repair CDC refuses to run once the publication
+        # exists again. So recreate only when no other table streams through the slot.
+        default_schema = self._resolve_schema(source)
+        new_table = f"{schema}.{table}"
+        active_cdc_schemas = ExternalDataSchema.objects.filter(
+            team_id=source.team_id,
+            source=source,
+            sync_type=ExternalDataSchema.SyncType.CDC,
+            should_sync=True,
+        ).exclude(deleted=True)
+        if any(cdc_qualified_table_name(s, default_schema) != new_table for s in active_cdc_schemas):
+            raise ManagedPublicationMissingError(publication_name)
+        create_publication(conn, publication_name, tables=[])
+        add_table_to_publication(conn, publication_name, schema, table)
+        logger.warning("Recreated missing CDC publication '%s' for source_id=%s", publication_name, source.id)
 
     def _managed_publication_name(self, source: ExternalDataSource) -> str | None:
         cdc_config = self.parse_cdc_config(source)

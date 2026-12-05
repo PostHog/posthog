@@ -21,31 +21,87 @@ type MessageAction = Extract<HogFlowAction, { type: MessageFunctionActionType }>
 // reason instead of collapsing suppression and opt-out into a single "opted out" message.
 export type RecipientSkipReason = 'suppressed' | 'opted_out'
 
-// One Lua script, so two concurrent sends to one person cannot both pass with one slot left. Each slot
-// is keyed on the step visit. The email queue and send retries run the same step visit again, so a
-// visit that already holds a slot passes. That run also moves the slot score to now, because the email
-// queue can delay the actual send by hours and the window must start when the email goes out.
-// A capped call returns the time in ms when the next slot frees up: the oldest slot that must leave
-// the window before the count drops below the cap. An allowed call returns 0.
+// One Lua script, so two concurrent sends to one person cannot both pass with one slot left.
+// KEYS[1] holds one entry per sent message, keyed on the step visit and scored by send time. A rerun of a visit
+// that holds a slot passes and moves its score to now, because the email queue can delay the send by hours.
+// KEYS[2] is the line of held sends, scored by hold deadline, so a new send cannot take a slot a held send waits for.
+// A capped call returns when this send's slot frees, in ms, and joins the line when that is before its deadline
+// (ARGV[5], 0 for none). It returns the time negated when the send must skip. An allowed call returns 0.
 const FREQUENCY_CAP_SCRIPT = `
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', tonumber(ARGV[1]) - tonumber(ARGV[2]))
-if not redis.call('ZSCORE', KEYS[1], ARGV[4]) then
-    local count = redis.call('ZCARD', KEYS[1])
-    if count >= tonumber(ARGV[3]) then
-        local freeing = redis.call('ZRANGE', KEYS[1], count - tonumber(ARGV[3]), count - tonumber(ARGV[3]), 'WITHSCORES')
-        return tonumber(freeing[2]) + tonumber(ARGV[2])
+local now, window, max, member, deadline =
+    tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3]), ARGV[4], tonumber(ARGV[5])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window)
+redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
+local function take_slot()
+    redis.call('ZREM', KEYS[2], member)
+    redis.call('ZADD', KEYS[1], now, member)
+    redis.call('PEXPIRE', KEYS[1], window)
+    return 0
+end
+if redis.call('ZSCORE', KEYS[1], member) then
+    return take_slot()
+end
+if deadline <= now then
+    deadline = 0
+end
+-- A bounded line keeps each call's work small on the shared Valkey, and a send past it skips.
+if deadline > 0 and not redis.call('ZSCORE', KEYS[2], member) and redis.call('ZCARD', KEYS[2]) >= 100 then
+    deadline = 0
+end
+if deadline > 0 and not redis.call('ZSCORE', KEYS[2], member) then
+    local score = deadline
+    while redis.call('ZCOUNT', KEYS[2], score, score) > 0 do
+        score = score + 1
+    end
+    redis.call('ZADD', KEYS[2], score, member)
+end
+local ahead = redis.call('ZRANK', KEYS[2], member) or redis.call('ZCARD', KEYS[2])
+local count = redis.call('ZCARD', KEYS[1])
+if count + ahead < max then
+    return take_slot()
+end
+local first = math.max(count - max, 0)
+local sent = redis.call('ZRANGE', KEYS[1], first, count - max + ahead, 'WITHSCORES')
+local times = {}
+for i = 2, #sent, 2 do
+    times[#times + 1] = tonumber(sent[i])
+end
+local held = ahead > 0 and redis.call('ZRANGE', KEYS[2], 0, ahead - 1, 'WITHSCORES') or {}
+local slot = now
+local taken = count
+for k = 0, ahead do
+    slot = now
+    if taken >= max then
+        slot = math.max(now, times[taken - max + 1 - first] + window)
+    end
+    -- A send ahead whose slot comes after its deadline skips, so it takes no slot.
+    if k == ahead or slot < tonumber(held[2 * k + 2]) then
+        times[#times + 1] = slot
+        taken = taken + 1
     end
 end
-redis.call('ZADD', KEYS[1], ARGV[1], ARGV[4])
-redis.call('PEXPIRE', KEYS[1], ARGV[2])
-return 0
+if deadline > 0 and slot < deadline and redis.call('ZSCORE', KEYS[2], member) then
+    local last = redis.call('ZRANGE', KEYS[2], -1, -1, 'WITHSCORES')
+    redis.call('PEXPIRE', KEYS[2], tonumber(last[2]) - now)
+    return slot
+end
+redis.call('ZREM', KEYS[2], member)
+return -slot
 `
+
+const RELEASE_HOLD_DEADLINE_MS = 2_000
+
+export type FrequencyCapLine = { key: string; member: string }
 
 export type FrequencyCapCheck =
     | { capped: false }
-    // nextSlotAt is when the person can get a marketing message again, in ms. holdHours is how long the
-    // team lets a capped message wait for that slot; null means skip it.
-    | { capped: true; nextSlotAt: number; holdHours: number | null }
+    // hold is null when the send must skip instead of waiting in line until nextSlotAt, in ms.
+    | { capped: true; nextSlotAt: number; hold: { deadlineAt: number; line: FrequencyCapLine } | null }
+
+export type FrequencyCapHoldOptions = {
+    canHold: boolean
+    deadlineAt?: string
+}
 
 // An email address names the same person in any case, so an opt-out recorded earlier in the run applies to every
 // spelling of it. Push distinct IDs and phone numbers match exactly.
@@ -66,7 +122,8 @@ export class RecipientPreferencesService {
     /** Reports whether the person is at the cap. When they are not, records this send against the cap. */
     public async checkFrequencyCap(
         invocation: CyclotronJobInvocationHogFunction,
-        action: HogFlowAction
+        action: HogFlowAction,
+        holdOptions: FrequencyCapHoldOptions = { canHold: false }
     ): Promise<FrequencyCapCheck> {
         const messageAction = this.asMessageAction(action)
         const frequencyCap = this.frequencyCap
@@ -84,6 +141,7 @@ export class RecipientPreferencesService {
             teamId: invocation.teamId,
             resolvePersonId: () => this.cappedPersonId(invocation, messageAction, frequencyCap.persons),
             dispatchKey: workflowStepDispatchKeyFromInvocation(invocation) ?? `${invocation.id}:${action.id}`,
+            holdOptions,
         })
     }
 
@@ -91,10 +149,12 @@ export class RecipientPreferencesService {
         teamId,
         resolvePersonId,
         dispatchKey,
+        holdOptions = { canHold: false },
     }: {
         teamId: number
         resolvePersonId: () => Promise<string | undefined>
         dispatchKey: string
+        holdOptions?: FrequencyCapHoldOptions
     }): Promise<FrequencyCapCheck> {
         if (!this.frequencyCap) {
             return { capped: false }
@@ -109,25 +169,59 @@ export class RecipientPreferencesService {
             if (!personId) {
                 return { capped: false }
             }
-            const nextSlotAt = await valkey.useClient(
+            const now = Date.now()
+            const deadlineAt =
+                holdOptions.canHold && hold_hours
+                    ? holdOptions.deadlineAt
+                        ? Date.parse(holdOptions.deadlineAt)
+                        : now + hold_hours * 60 * 60 * 1000
+                    : 0
+            const capKey = `@posthog/workflows-frequency-cap/${teamId}/${personId}`
+            const line: FrequencyCapLine = {
+                // The hash tag puts both keys of the script in one Valkey cluster slot.
+                key: `${capKey}/held{${capKey}}`,
+                member: dispatchKey,
+            }
+            const slot = await valkey.useClient(
                 { name: 'workflows-frequency-cap', failOpen: true },
                 (client) =>
                     client.eval(
                         FREQUENCY_CAP_SCRIPT,
-                        1,
-                        `@posthog/workflows-frequency-cap/${teamId}/${personId}`,
-                        Date.now(),
+                        2,
+                        capKey,
+                        line.key,
+                        now,
                         window_days * 24 * 60 * 60 * 1000,
                         max_messages,
-                        dispatchKey
+                        line.member,
+                        deadlineAt
                     ) as Promise<number>
             )
-            return nextSlotAt ? { capped: true, nextSlotAt, holdHours: hold_hours } : { capped: false }
+            if (!slot) {
+                return { capped: false }
+            }
+            return { capped: true, nextSlotAt: Math.abs(slot), hold: slot > 0 ? { deadlineAt, line } : null }
         } catch (error) {
             // Fail open: a config or Valkey pool error must never block a send. failOpen above only
             // covers errors inside the Valkey callback.
             logger.error(`Failed to check the frequency cap for team ${teamId}:`, error)
             return { capped: false }
+        }
+    }
+
+    /** Removes a held send from the line, so the sends behind it do not wait for a send that will not happen. */
+    public async releaseFrequencyCapHold(teamId: number, line: FrequencyCapLine): Promise<void> {
+        if (!this.frequencyCap) {
+            return
+        }
+        try {
+            await this.frequencyCap.valkey.useClient(
+                { name: 'workflows-frequency-cap', failOpen: true, deadlineMs: RELEASE_HOLD_DEADLINE_MS },
+                (client) => client.zrem(line.key, line.member)
+            )
+        } catch (error) {
+            // A failed release leaves the entry ahead of this person's other sends until its deadline.
+            logger.error(`Failed to release a frequency cap hold for team ${teamId}:`, error)
         }
     }
 

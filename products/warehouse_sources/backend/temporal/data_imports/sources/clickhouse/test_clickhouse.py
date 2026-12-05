@@ -38,6 +38,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.clickhouse
     _get_incremental_row_count,
     _get_partition_settings,
     _has_duplicate_primary_keys,
+    _is_retryable_connect_error,
     _parse_mv_target,
     _project_columns,
     _quote_identifier,
@@ -497,6 +498,17 @@ class TestClickHouseSourceRetryableErrors:
                 "cloudflare_tunnel_down",
                 "HTTP driver received HTTP status 530, server response: error code: 1033 (for url https://host:8443)",
             ),
+            (
+                # QUOTA_EXCEEDED (code 201): a server-side quota on the connecting user was
+                # exceeded. The quota clears on its own once its interval ends, so this must stay
+                # retryable rather than disable the schema (which would leave it off long after
+                # the quota had already cleared).
+                "quota_exceeded",
+                "Received ClickHouse exception, code: 201, server response: Code: 201. DB::Exception: Quota for "
+                "user `play` for 3600s has been exceeded: execution_time = 601.308620926/600. Interval will end "
+                "at 2026-11-26 04:30:52. Name of quota template: `explorer`. (QUOTA_EXCEEDED) "
+                "(version 26.12.1.396 (official build)) (for url https://play.clickhouse.com:443)",
+            ),
         ],
     )
     def test_bare_gateway_status_is_classified_as_retryable(self, source, _name, error_msg):
@@ -504,6 +516,17 @@ class TestClickHouseSourceRetryableErrors:
         # exception noise on every occurrence instead of silently retried.
         retryable = source.get_retryable_errors()
         assert any(pattern in error_msg for pattern in retryable)
+
+    def test_quota_exceeded_does_not_disable_the_schema(self, source):
+        # A quota-exceeded error must not also appear in get_non_retryable_errors, or
+        # `_handle_import_error` (which consults that dict first) would disable the schema
+        # even though the quota clears on its own.
+        error_msg = (
+            "Received ClickHouse exception, code: 201, server response: Code: 201. DB::Exception: Quota for "
+            "user `play` for 3600s has been exceeded: execution_time = 601.308620926/600. (QUOTA_EXCEEDED)"
+        )
+        non_retryable = source.get_non_retryable_errors()
+        assert not any(pattern in error_msg for pattern in non_retryable)
 
     def test_arrow_stream_flatbuffer_error_is_classified_as_retryable(self, source):
         # pyarrow raises `OSError("Invalid flatbuffers message.")` from its own IPC framing when
@@ -557,6 +580,34 @@ class TestGetClientTransientRetry:
                 self._connect()
         assert mock_get_client.call_count == 1
         mock_sleep.assert_not_called()
+
+    @parameterized.expand(
+        [
+            (
+                "tunnel_500",
+                "ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 500 Error'))",
+                True,
+            ),
+            (
+                "refused",
+                "ProxyError('Unable to connect to proxy', NewConnectionError(\"HTTPSConnection(host='p', port=3128): "
+                'Failed to establish a new connection: [Errno 111] Connection refused"))',
+                True,
+            ),
+            (
+                "reset",
+                "ProxyError('Unable to connect to proxy', ConnectionResetError(104, 'Connection reset by peer'))",
+                True,
+            ),
+            (
+                "proxy_auth",
+                "ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 407 Proxy Authentication Required'))",
+                False,
+            ),
+        ]
+    )
+    def test_egress_proxy_blips_redial_and_proxy_auth_does_not(self, _name, message, retryable):
+        assert _is_retryable_connect_error(f"Error HTTPSConnectionPool(host='h', port=8443): {message}") is retryable
 
     @parameterized.expand(
         [
@@ -903,14 +954,22 @@ class TestHasDuplicatePrimaryKeys:
     @parameterized.expand(
         [
             (
-                "remote_disconnected",
-                "Caused by ProxyError('Cannot connect to proxy.', "
-                "RemoteDisconnected('Remote end closed connection without response'))",
+                "proxy_dropped_connect",
+                "Caused by ProxyError('Unable to connect to proxy', EgressProxyTunnelDropped(\"Proxy dropped the "
+                "CONNECT: RemoteDisconnected('Remote end closed connection without response')\"))",
             ),
-            ("timeout", "Caused by ProxyError('Cannot connect to proxy.', TimeoutError('timed out'))"),
+            (
+                "timeout",
+                "Caused by ProxyError('Unable to connect to proxy', ConnectTimeoutError(None, 'Connection to 10.0.0.1 timed out. (connect timeout=10)'))",
+            ),
             (
                 "new_connection_error",
-                "Caused by ProxyError('Cannot connect to proxy.', NewConnectionError('could not connect'))",
+                "Caused by ProxyError('Unable to connect to proxy', NewConnectionError('could not connect'))",
+            ),
+            (
+                "proxy_unresolvable",
+                "Caused by ProxyError('Unable to connect to proxy', NameResolutionError(\"<HTTPConnection("
+                "host='proxy.example.com', port=4750)>: Failed to resolve 'proxy.example.com'\"))",
             ),
         ]
     )
@@ -1221,6 +1280,30 @@ class TestGetRowsBatching:
         assert sum(t.num_rows for t in yielded) == 150_000
         # First yield must have crossed the row target.
         assert yielded[0].num_rows >= YIELD_TARGET_ROWS
+
+    @parameterized.expand(
+        [
+            ("uint8", pa.uint8(), 200, pa.int16()),
+            ("uint16", pa.uint16(), 40_000, pa.int32()),
+            ("uint32", pa.uint32(), 3_000_000_000, pa.int64()),
+            ("uint64_has_no_wider_signed_type", pa.uint64(), 2**63 + 5, pa.uint64()),
+        ]
+    )
+    def test_widens_unsigned_integers_so_delta_can_store_later_values(self, _name, source_type, big, expected_type):
+        blocks = [
+            pa.RecordBatch.from_arrays(
+                [pa.array([1, 2], type=pa.int64()), pa.array([1, None], type=source_type)], names=["id", "n"]
+            ),
+            pa.RecordBatch.from_arrays(
+                [pa.array([3], type=pa.int64()), pa.array([big], type=source_type)], names=["id", "n"]
+            ),
+        ]
+
+        with patch.object(ch_module, "YIELD_TARGET_ROWS", 2):
+            yielded = self._run_get_rows(blocks)
+
+        assert [table.schema.field("n").type for table in yielded] == [expected_type, expected_type]
+        assert [table.column("n").to_pylist() for table in yielded] == [[1, None], [big]]
 
     def test_skips_empty_blocks(self):
         blocks = [self._block(0), self._block(50), self._block(0)]

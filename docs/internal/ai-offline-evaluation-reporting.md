@@ -3,6 +3,7 @@
 The evaluation harness in `products/posthog_ai/eval_harness/` uses Braintrust locally to execute and score cases. It never uploads results or traces to Braintrust.
 Suites under `products/posthog_ai/evals/` and the product-owned `products/*/evals/` trees also publish those results to PostHog's offline experiment API when a publishing credential is configured.
 The Signals pytest suites reuse the same publisher for their completed results.
+The MCP agent evals reuse it too: `python -m products.mcp_analytics.evals.offline_upload` uploads a graded run under a suite key named after its scenario file.
 Agent and judge trace capture remains available.
 Reporting does not run the agent or scorers again.
 Use `hogli evals` to run PostHog AI 2.0 suites. See the [eval harness guide](../../products/posthog_ai/eval_harness/README.md) for suite discovery and execution.
@@ -915,6 +916,25 @@ With a bounded date range, every chart uses that range, so the guide appears on 
 With all time, the charts share a range from the earliest loaded result across the selected scorers to the common end time, including versions outside the currently displayed one.
 The shared guide stays aligned on sparse charts, including charts with a single result.
 Short date ranges show time-of-day labels, and short period comparisons show elapsed durations instead of rounded days.
+
+Select 2 to 50 experiments in the experiments list and choose **Compare experiments** beside the search field to see their scores side by side.
+Scroll horizontally to see more runs. The measure column stays in view, and you can search the baseline picker by experiment name.
+Choose **Back to experiments** to adjust the selected runs. Comparisons with more than 20 scores show the scores in pages and keep the item counts and datasets on every page.
+If a run cannot load, the comparison lists it alongside the available results. Retry failed runs or choose an available baseline to compare score changes.
+Each row represents one pinned scorer version. **Shared scores only** shows the versions present in every selected run.
+Runs can have different item scorers and can omit the overall experiment score.
+Numeric means and boolean pass rates show the difference from the selected baseline for that version.
+Categorical item scorers show each category's share. When the version defines passing categories, the row also shows the pass rate and its change in percentage points. For a multi-select result, every selected category must belong to the passing set.
+Higher pass rates are better. For numeric means, the pinned passing rule determines whether an increase or decrease is better.
+Hover over a score bar or focus it with the keyboard to see the pinned passing rule. Numeric bars show whether the mean meets the threshold, boolean bars show how many scored items passed, and category bars show how many scored items include that category.
+Numeric item scorers without a passing rule show a neutral difference.
+Overall experiment scores can also be compared when both runs produced a result from the same formula version with a passing rule. Numeric formulas show the signed score difference in the direction defined by the rule. Boolean and categorical formulas show whether the run now passes, now fails, or kept the same verdict.
+The overall value shows its passing verdict separately from its change against the baseline. Distinct numeric results that round to the same label show their full precision.
+These are whole-run aggregates, so check the dataset revision and coverage when the runs contain different cases or numbers of trials.
+Experiment names, scorer names, and coverage counts open in a new tab so the comparison stays open.
+For runs linked to a hosted dataset revision, the dataset label also opens the dataset in a new tab.
+Select a scorer name for its pinned version's history, or a coverage count to inspect that scorer's items in the experiment.
+The comparison URL preserves the runs, baseline, and shared-score filter.
 
 An experiment shows whole-run scorer summaries and an item table with every observed scorer version.
 Scroll horizontally to reach additional scorer columns.

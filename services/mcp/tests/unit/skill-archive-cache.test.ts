@@ -1,12 +1,14 @@
 import { strToU8, zipSync } from 'fflate'
 import { describe, expect, it, vi } from 'vitest'
 
+import servedSkillsJson from '@/generated/served-skills.json'
 import { OmnibusSkillsCache } from '@/hono/cache/OmnibusSkillsCache'
 import type { RedisLike } from '@/hono/cache/RedisCache'
 import { hashBytes } from '@/hono/cache/SharedBlobCache'
 import { SkillArchiveCache, type SkillArchiveFetchResult } from '@/hono/cache/SkillArchiveCache'
 import { skillArchiveLastValidatedTimestampSeconds } from '@/hono/metrics'
 import { SkillCatalogService } from '@/hono/skill-catalog-service'
+import { isSkillServed } from '@/skills/served-skills'
 
 import { makeSharedBlobRedisStubs } from '../hono/helpers/shared-blob-redis-stubs'
 
@@ -387,6 +389,62 @@ describe('SkillCatalogService', () => {
         })
         await pinned.warmup()
         expect(pinned.getCatalog()?.listNames()).toEqual(['product'])
+    })
+
+    it('serves a context-mill skill only when its own header says it is for customers', async () => {
+        const listed = Object.entries(servedSkillsJson.skills) as [
+            string,
+            { feature_flag?: string; consumers?: string[] },
+        ][]
+        const [openSkill] = listed.find(([, entry]) => !entry.feature_flag && !entry.consumers)!
+        const [flaggedName, { feature_flag: productFlag }] = listed.find(
+            ([, entry]) => entry.feature_flag && !entry.consumers
+        )!
+        const skill = (name: string, metadata = ''): Uint8Array =>
+            strToU8(`---\nname: ${name}\ndescription: Sample.\n${metadata}---\n# ${name}`)
+        const redis = makeRedis()
+        const omnibus = new OmnibusSkillsCache(redis)
+        await omnibus.publish(
+            zipSync({
+                'instrument-logs/SKILL.md': skill('instrument-logs', 'metadata:\n  audience: customer\n'),
+                'instrument-metrics/SKILL.md': skill(
+                    'instrument-metrics',
+                    'metadata:\n  audience: customer\n  feature_flag: metrics\n'
+                ),
+                'instrument-draft/SKILL.md': skill('instrument-draft'),
+                'instrument-bad-flag/SKILL.md': skill(
+                    'instrument-bad-flag',
+                    'metadata:\n  audience: customer\n  feature_flag: []\n'
+                ),
+                // On the generated list with a flag, but missing from this product archive.
+                [`${flaggedName}/SKILL.md`]: skill(flaggedName, 'metadata:\n  audience: customer\n'),
+                'internal-runbook/SKILL.md': skill('internal-runbook', 'metadata:\n  audience: customer\n'),
+            })
+        )
+        const product = zipSync({
+            [`${openSkill}/SKILL.md`]: skill(openSkill),
+            'internal-runbook/SKILL.md': skill('internal-runbook'),
+        })
+        const service = new SkillCatalogService(redis, {
+            fetchArchive: async () => downloaded(product),
+            omnibusSkills: omnibus,
+        })
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+        await service.warmup()
+        warn.mockRestore()
+
+        const servedTo = (featureFlags: Record<string, boolean>): string[] =>
+            service
+                .getCatalog()!
+                .listNames()
+                .filter((name) => isSkillServed(name, { featureFlags }, service.getServedSkills()))
+        const sorted = (names: string[]): string[] => names.sort((left, right) => left.localeCompare(right))
+
+        expect(servedTo({ metrics: true, [productFlag!]: true })).toEqual(
+            sorted(['instrument-logs', 'instrument-metrics', openSkill])
+        )
+        expect(servedTo({})).toEqual(sorted(['instrument-logs', openSkill]))
     })
 
     it('loads a new pin at the same URL without reusing an older cached archive', async () => {

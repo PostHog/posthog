@@ -7,10 +7,19 @@ from threading import Event
 from posthog.schema import HogQLQueryResponse
 
 from posthog.hogql import ast
+from posthog.hogql.base_scan_fusion import BaseScanFusionRule
 from posthog.hogql.batch import BatchQueryResult
-from posthog.hogql.constants import LimitContext, get_max_limit_for_context
-from posthog.hogql.multi_query import ExecutionGroup, MultiQueryPlanner, SharingPlan, SharingQuery, SharingRule
+from posthog.hogql.constants import HogQLGlobalSettings, LimitContext, get_max_limit_for_context
+from posthog.hogql.multi_query import (
+    ExecutionGroup,
+    MultiQueryPlanner,
+    SharingPlan,
+    SharingQuery,
+    SharingRule,
+    uses_materialized_cte,
+)
 from posthog.hogql.query import HogQLQueryExecutor
+from posthog.hogql.shared_subquery import SharedSubqueryRule
 from posthog.hogql.sharing_rules import CountFusionRule, SameAggregationTopNRule
 from posthog.hogql.visitor import clone_expr
 
@@ -19,6 +28,8 @@ from posthog.dataclasses import frozen
 UNSUPPORTED_EXECUTOR_REASON = "This query type or connection does not support sharing."
 NO_SHARING_RULE_REASON = "No sharing rule supports this query shape or context."
 SHARED_EXECUTION_FAILED_REASON = "The shared query failed or returned an incomplete result."
+
+SHAREABLE_QUERY_TYPES = frozenset({"HogQLQuery", "TrendsQuery"})
 
 
 @frozen
@@ -66,7 +77,9 @@ class MultiQueryExecutor:
     def __init__(self, *, rules: Sequence[SharingRule] | None = None, cancelled: Event | None = None) -> None:
         self.cancelled = cancelled if cancelled is not None else Event()
         self._planner = MultiQueryPlanner(
-            rules if rules is not None else [SameAggregationTopNRule(), CountFusionRule()]
+            rules
+            if rules is not None
+            else [SameAggregationTopNRule(), CountFusionRule(), BaseScanFusionRule(), SharedSubqueryRule()]
         )
 
     @staticmethod
@@ -94,7 +107,7 @@ class MultiQueryExecutor:
         return query
 
     def prepare(self, executor: HogQLQueryExecutor, *, query_id: str, scope_key: str) -> SharingQuery | SeparateOutcome:
-        if executor.query_type != "HogQLQuery" or executor.connection_id or executor.send_raw_query:
+        if executor.query_type not in SHAREABLE_QUERY_TYPES or executor.connection_id or executor.send_raw_query:
             return SeparateOutcome(query_id=query_id, reason=UNSUPPORTED_EXECUTOR_REASON)
         original_query = clone_expr(executor.query) if isinstance(executor.query, ast.AST) else executor.query
         try:
@@ -119,6 +132,10 @@ class MultiQueryExecutor:
             settings.read_overflow_mode = "throw"
             settings.timeout_overflow_mode = "throw"
         query = clone_expr(group.query)
+        if uses_materialized_cte(query):
+            # ClickHouse ignores MATERIALIZED without this setting and computes the CTE once per reference.
+            settings = settings if settings is not None else HogQLGlobalSettings()
+            settings.enable_materialized_cte = True
         row_cap = get_max_limit_for_context(executor.limit_context or LimitContext.QUERY)
         # Without its own LIMIT the shared query would get the default page size and drop rows a member needs.
         if isinstance(query, ast.SelectQuery) and query.limit is None:

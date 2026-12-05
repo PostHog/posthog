@@ -115,6 +115,8 @@ def test_validate_credentials_rejects_non_numeric_property_id(bad_property_id):
         ("G-ABC123XYZ", "Measurement ID"),
         ("g-abc123xyz", "Measurement ID"),
         ("UA-12345678-1", "Universal Analytics"),
+        ("GTM-ABC1234", "Google Tag Manager container ID"),
+        ("gtm-abc1234", "Google Tag Manager container ID"),
     ],
 )
 def test_validate_credentials_names_common_wrong_ids(wrong_id, expected_substring):
@@ -270,6 +272,7 @@ def test_retryable_errors_cover_exhausted_conflict_retries():
         "('Connection broken: IncompleteRead(5398 bytes read, 4842 more expected)', IncompleteRead(...))",
         "(\"Connection broken: InvalidChunkLength(got length b'', 0 bytes read)\", InvalidChunkLength(...))",
         "(\"Connection broken: ConnectionResetError(104, 'Connection reset by peer')\", ConnectionResetError(104))",
+        "Response ended prematurely",
     ],
 )
 def test_retryable_errors_cover_connection_drops(error_msg):
@@ -277,7 +280,7 @@ def test_retryable_errors_cover_connection_drops(error_msg):
     # spent. The next Temporal retry restarts from the last saved chunk, so they must stay
     # classified as retryable and not page as a bug. The third is the wrapper urllib3 puts around a
     # connect that never succeeded, once the shared adapter's own retries are exhausted, and the last
-    # three are the truncated-body shapes `requests` raises as `ChunkedEncodingError`.
+    # four are the truncated-body shapes `requests` raises as `ChunkedEncodingError`.
     patterns = GoogleAnalyticsSource().get_retryable_errors()
     assert error_message_matches(error_msg, patterns)
 

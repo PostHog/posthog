@@ -1,8 +1,8 @@
 import type { ComponentType } from 'react'
 
-import type { ContentPanel, SavedPanel } from '../../dashboard/document/dashboardTypes'
 import type { MenuAction } from '../../menu/menuAction'
 import { parseOnce } from '../../schema/parseOnce'
+import { type ContentPanel, type SavedPanel } from './panelSchema'
 import { type PanelSpec, type PanelTypeSpec, definePanelSpec } from './panelSpec'
 
 export type AddTileOption<Config> = {
@@ -23,16 +23,22 @@ export type PanelComponentProps<Config = unknown> = {
     setConfig?: (config: Config) => void
 }
 
+export type PanelEditorProps<Config = unknown> = {
+    panel: ContentPanel<Config>
+    /** Saves a new config for this panel, as one undo step. */
+    setConfig: (config: Config) => void
+}
+
 export type PanelDefinition<Config, Type extends string = string> = PanelSpec<Config, Type> & {
     addTileOptions: AddTileOption<Config>[]
     Component: ComponentType<PanelComponentProps<Config>>
     /** Shows while `Component` suspends. Without it, the tile shows `PanelLoading`. */
     Loading?: ComponentType<{ panel: ContentPanel<Config> }>
-    /** Shown in place of `Component` while the host has no real data. Left out, the panel shows its content. */
-    SampleData?: ComponentType<{ panel: ContentPanel<Config> }>
     /** Controls in the tile's header, beside the title, such as an interval picker or an "Open as insight" button. */
     HeaderExtra?: ComponentType<{ panel: ContentPanel<Config> }>
     Footer?: ComponentType<{ panel: ContentPanel<Config> }>
+    /** Shown in the panel beside the dashboard that the tile's Edit button opens. Without it, the tile has no Edit button. */
+    Editor?: ComponentType<PanelEditorProps<Config>>
     /**
      * Receives the tile's own built-in actions and returns the list to show. Use it to add entries, such as a chart's
      * options, or to remove or disable built-in ones by `MenuAction.key`. It never sees where the tile sits, such as
@@ -52,9 +58,9 @@ export type PanelType<Type extends string = string> = PanelTypeSpec<Type> & {
     addTileOptions: { label: string; create: () => SavedPanel }[]
     Component: SavedComponent
     Loading?: SavedPart
-    SampleData?: SavedPart
     HeaderExtra?: SavedPart
     Footer?: SavedPart
+    Editor?: ComponentType<{ panel: SavedPanel; setConfig: (config: unknown) => void }>
     menuActions?: (
         actions: MenuAction[],
         context: PanelMenuContext<SavedPanel['config']> & { panel: SavedPanel }
@@ -83,7 +89,7 @@ export function definePanel<Config, const Type extends string>(
             const typed = checked(panel)
             return typed && <Part panel={typed} />
         }
-    const { menuActions, Component } = definition
+    const { menuActions, Component, Editor } = definition
     return {
         ...spec,
         addTileOptions: definition.addTileOptions,
@@ -92,9 +98,14 @@ export function definePanel<Config, const Type extends string>(
             return typed && <Component panel={typed} setConfig={setConfig} />
         },
         Loading: part(definition.Loading),
-        SampleData: part(definition.SampleData),
         HeaderExtra: part(definition.HeaderExtra),
         Footer: part(definition.Footer),
+        Editor:
+            Editor &&
+            function CheckedEditor({ panel, setConfig }) {
+                const typed = checked(panel)
+                return typed && <Editor panel={typed} setConfig={setConfig} />
+            },
         menuActions:
             menuActions &&
             ((actions, context) => {

@@ -1,11 +1,16 @@
+import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_USER } from 'lib/api.mock'
+
+import { waitFor } from '@testing-library/dom'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { organizationLogic } from 'scenes/organizationLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
+import type { AppContext } from '~/types'
 
 import type { CustomerSubmissionStateApi } from '../generated/api.schemas'
 import { UPLOAD_FAILED_EVENT, agentTranscriptSceneLogic } from './agentTranscriptSceneLogic'
@@ -172,6 +177,45 @@ describe('agentTranscriptSceneLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         expect(logic.values.submission).toEqual(expect.objectContaining({ status: 'submitted' }))
+    })
+
+    it('loads the submission when the organization arrives after the page opens', async () => {
+        const appContext = window.POSTHOG_APP_CONTEXT
+        window.POSTHOG_APP_CONTEXT = {
+            ...appContext,
+            current_user: { ...MOCK_DEFAULT_USER, organization: null },
+        } as unknown as AppContext
+        try {
+            let releaseOrganization = (): void => {}
+            const organizationResponse = new Promise<void>((resolve) => {
+                releaseOrganization = resolve
+            })
+            initKeaTests(false)
+            useMocks({
+                get: {
+                    [SUBMISSION_URL.replace(':organization_id', MOCK_DEFAULT_ORGANIZATION.id)]: () => [
+                        200,
+                        NOT_STARTED,
+                    ],
+                    '/api/organizations/@current/': async () => {
+                        await organizationResponse
+                        return [200, MOCK_DEFAULT_ORGANIZATION]
+                    },
+                },
+            })
+            organizationLogic.mount()
+
+            logic = agentTranscriptSceneLogic()
+            logic.mount()
+            expect(logic.values.submission).toBeNull()
+
+            releaseOrganization()
+
+            await waitFor(() => expect(logic.values.submission).toEqual(NOT_STARTED))
+            expect(logic.values.submissionLoadFailed).toBe(false)
+        } finally {
+            window.POSTHOG_APP_CONTEXT = appContext
+        }
     })
 
     it.each<[string, File, string]>([

@@ -1,15 +1,18 @@
 import { z } from 'zod'
 
-import type { CdpRole, Named, Step } from '../cards'
+import type { Named, Step } from '../cards'
 import type { Definition } from '../cards/definitions'
 import type { JournalEntry } from './judge'
 import {
     type DriveWindow,
     type HostSample,
     type MetricSample,
-    SCRAPE_GAP_MS,
+    NOT_THROUGH_READ_PROXY,
+    type ReadSample,
+    readBytesBetween,
     stepHostBusyShareOf,
 } from './measurements'
+import { WORKER_OF, p99Of, pickupsBetween } from './pickups'
 
 export type CpuPoint = { at: number; percent: number }
 
@@ -20,6 +23,7 @@ export type BarEvidence = {
     steps: readonly (Step & { offeredUnits?: number })[]
     writerCpu: WriterCpu
     host: readonly HostSample[]
+    reads?: readonly ReadSample[]
     hostCpuCeiling?: number
     settled?: ReadonlyMap<number, readonly BarResult[]>
 }
@@ -61,7 +65,6 @@ type BarDefinition = Definition & {
     read(evidence: BarEvidence, window: Window, params: unknown): Reading
 }
 
-const P99 = 0.99
 const MINUTE_MS = 60_000
 
 const WriterCpuParams = z.object({ percent: z.number().positive().max(100) }).strict()
@@ -69,11 +72,6 @@ const Queue = z.enum(['hogflow', 'email'])
 const PickupParams = z.object({ seconds: z.number().positive(), queues: z.array(Queue).min(1) }).strict()
 
 const CYCLOTRON_WRITER = 'db:cyclotron'
-
-const WORKER_OF = {
-    hogflow: 'cdp-cyclotron-worker-hogflow',
-    email: 'cdp-cyclotron-worker-email',
-} as const satisfies Record<z.infer<typeof Queue>, z.infer<typeof CdpRole>>
 
 const iso = (at: number): string => new Date(at).toISOString()
 
@@ -106,64 +104,6 @@ const writerCpuUnder: BarDefinition = {
         const value = Math.max(...readings.map((reading) => reading!.percent))
         return { value, passed: value < percent, part: CYCLOTRON_WRITER }
     },
-}
-
-type Buckets = Record<string, number>
-
-function add(
-    into: Record<string, Buckets>,
-    lateness: MetricSample['lateness'],
-    before: MetricSample['lateness']
-): void {
-    for (const [queue, buckets] of Object.entries(lateness)) {
-        const sum = (into[queue] ??= {})
-        for (const [le, count] of Object.entries(buckets)) {
-            sum[le] = (sum[le] ?? 0) + count - (before[queue]?.[le] ?? 0)
-        }
-    }
-}
-
-function pickupsBetween(
-    samples: readonly MetricSample[],
-    roles: readonly string[],
-    { from, to }: Pick<Window, 'from' | 'to'>
-): { picked: Record<string, Buckets> } | { unread: string } {
-    const picked: Record<string, Buckets> = {}
-    const unscraped = roles.find((role) => !samples.some((sample) => sample.role === role))
-    if (unscraped) {
-        return { unread: `no metrics from ${unscraped}` }
-    }
-    const workers = samples.filter(({ role }) => roles.includes(role))
-    for (const [worker, series] of Map.groupBy(workers, ({ role, replica }) => `${role}-${replica}`)) {
-        const sorted = [...series].sort((a, b) => a.at - b.at)
-        const first = sorted.findLastIndex(({ at }) => at <= from)
-        const inside = sorted.slice(Math.max(first, 0)).filter(({ at }) => at <= to)
-        const bounds = [...inside.map(({ at }) => at), to]
-        const gap = bounds.findIndex((at, i) => i > 0 && at - bounds[i - 1] > SCRAPE_GAP_MS)
-        if (first < 0 || gap > 0) {
-            return { unread: `no metrics from ${worker} after ${iso(first < 0 ? from : bounds[gap - 1])}` }
-        }
-        // A scrape interval that straddles the step's end counts in both steps, so late pickups at a step's tail
-        // never pass into the next step's larger volume unjudged.
-        const last = inside.at(-1)!
-        const next = sorted.find(({ at }) => at > to)
-        const covered = last.at < to && next && next.at - last.at <= SCRAPE_GAP_MS ? [...inside, next] : inside
-        covered.slice(1).forEach((sample, i) => {
-            const previous = covered[i]
-            add(picked, sample.lateness, sample.startedAt === previous.startedAt ? previous.lateness : {})
-        })
-    }
-    return { picked }
-}
-
-function p99Of(buckets: Buckets): { value: number; beyond: boolean } {
-    const total = buckets['+Inf'] ?? 0
-    const bounds = Object.keys(buckets)
-        .filter((le) => le !== '+Inf')
-        .map(Number)
-        .sort((a, b) => a - b)
-    const within = bounds.find((le) => (buckets[String(le)] ?? 0) >= P99 * total)
-    return within === undefined ? { value: bounds.at(-1) ?? 0, beyond: true } : { value: within, beyond: false }
 }
 
 const pickupP99Under: BarDefinition = {
@@ -211,7 +151,24 @@ const pickupP99Under: BarDefinition = {
     },
 }
 
-export const BARS: BarDefinition[] = [writerCpuUnder, pickupP99Under]
+const ReadBytesParams = z.object({ bytes: z.number().int().positive() }).strict()
+
+export const pgReadBytesPerMinuteUnder: BarDefinition = {
+    name: 'pg_read_bytes_per_minute_under',
+    params: ReadBytesParams,
+    limit: (params) => ReadBytesParams.parse(params).bytes,
+    unit: 'bytes/min',
+    read: ({ reads }, { from, to, last }, params) => {
+        const bytes = readBytesBetween(reads, from, to, last)
+        if (bytes === undefined) {
+            return { unsourced: NOT_THROUGH_READ_PROXY }
+        }
+        const value = Math.round((bytes / (to - from)) * MINUTE_MS)
+        return { value, passed: value <= ReadBytesParams.parse(params).bytes, part: 'db:reader' }
+    },
+}
+
+export const BARS: BarDefinition[] = [writerCpuUnder, pickupP99Under, pgReadBytesPerMinuteUnder]
 
 export const offeredPerSecond = (journal: readonly JournalEntry[], { from, to }: Pick<Window, 'from' | 'to'>): number =>
     journal.filter(

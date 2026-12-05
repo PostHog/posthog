@@ -7,12 +7,12 @@ use common_kafka::kafka_producer::KafkaProduceError;
 use common_redis::CustomRedisError;
 use common_types::ClickHouseEvent;
 use posthog_symbol_data::SymbolDataError;
-use rdkafka::error::KafkaError;
+use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::metric_consts::EVENT_PROCESSING_FAILURES;
+use crate::metric_consts::{EVENT_PROCESSING_FAILURES, SHED_EVENTS};
 
 #[derive(Debug, Error)]
 pub enum ResolveError {
@@ -59,18 +59,102 @@ pub enum UnhandledError {
     Poison(String),
     #[error("Resolution incomplete ({code}): {message}")]
     ResolutionIncomplete { code: &'static str, message: String },
+    /// The team slot cap or the main-lane budget refused the event before it took its Linking
+    /// connection. It created no issue and produced nothing, so Node can retry it.
+    #[error("Shed ({code}): {message}")]
+    Shed {
+        code: &'static str,
+        message: &'static str,
+    },
+    #[error("The issue disappeared while linking the exception")]
+    IssueDisappeared,
+    #[error(transparent)]
+    Shared(#[from] Arc<UnhandledError>),
     #[error("Unhandled error: {0}")]
     Other(String),
 }
 
 impl UnhandledError {
+    fn unshared(&self) -> &Self {
+        let mut error = self;
+        while let Self::Shared(inner) = error {
+            error = inner.as_ref();
+        }
+        error
+    }
+
+    pub(crate) fn is_issue_disappeared(&self) -> bool {
+        matches!(self.unshared(), Self::IssueDisappeared)
+    }
+
     /// True when the failure stays with its event and does not fail the batch.
     pub fn is_item_failure(&self) -> bool {
         matches!(
-            self,
-            Self::Poison(_) | Self::SerdeError(_) | Self::ResolutionIncomplete { .. }
+            self.unshared(),
+            Self::Poison(_)
+                | Self::SerdeError(_)
+                | Self::ResolutionIncomplete { .. }
+                | Self::IssueDisappeared
+                | Self::Shed { .. }
         )
     }
+
+    pub(crate) fn is_shed(&self) -> bool {
+        matches!(self.unshared(), Self::Shed { .. })
+    }
+
+    /// True when a dependency could not be reached or could not take the work. The events are
+    /// not at fault then, so the caller retries the whole request later instead of the events.
+    pub fn is_dependency_unavailable(&self) -> bool {
+        match self.unshared() {
+            Self::SqlxError(err) => is_postgres_unavailable(err),
+            Self::RedisError(err) => is_redis_unavailable(err),
+            Self::KafkaProduceError(KafkaProduceError::KafkaProduceCanceled) => true,
+            Self::KafkaProduceError(KafkaProduceError::KafkaProduceError { error })
+            | Self::KafkaError(error) => is_kafka_unavailable(error),
+            _ => false,
+        }
+    }
+}
+
+fn is_postgres_unavailable(err: &sqlx::Error) -> bool {
+    match err {
+        sqlx::Error::PoolTimedOut
+        | sqlx::Error::PoolClosed
+        | sqlx::Error::Io(_)
+        | sqlx::Error::Tls(_)
+        | sqlx::Error::WorkerCrashed => true,
+        // SQLSTATE classes 08 (connection exception) and 53 (insufficient resources), and 57P
+        // (the server is shutting down or starting up). An event cannot cause any of them.
+        sqlx::Error::Database(err) => err.code().is_some_and(|code| {
+            code.starts_with("08") || code.starts_with("53") || code.starts_with("57P")
+        }),
+        _ => false,
+    }
+}
+
+fn is_redis_unavailable(err: &CustomRedisError) -> bool {
+    match err {
+        CustomRedisError::Timeout => true,
+        CustomRedisError::Redis(err) => {
+            err.is_io_error() || err.is_connection_refusal() || err.is_connection_dropped()
+        }
+        _ => false,
+    }
+}
+
+fn is_kafka_unavailable(err: &KafkaError) -> bool {
+    matches!(
+        err.rdkafka_error_code(),
+        Some(
+            RDKafkaErrorCode::QueueFull
+                | RDKafkaErrorCode::MessageTimedOut
+                | RDKafkaErrorCode::AllBrokersDown
+                | RDKafkaErrorCode::BrokerTransportFailure
+                | RDKafkaErrorCode::RequestTimedOut
+                | RDKafkaErrorCode::NetworkException
+        )
+    )
 }
 
 // These are errors that occur during frame resolution. This excludes e.g. network errors,
@@ -261,6 +345,16 @@ pub enum EventError {
     },
 }
 
+impl EventError {
+    pub fn shed(code: &'static str, message: &str) -> Self {
+        Self::ProcessingFailed {
+            code,
+            message: message.to_string(),
+            retriable: true,
+        }
+    }
+}
+
 /// A failure that can come from a dependency still fails the batch, as the response contract requires.
 pub fn contain_failure<T>(
     operator: &'static str,
@@ -269,9 +363,14 @@ pub fn contain_failure<T>(
     match result {
         Ok(value) => Ok(Ok(value)),
         Err(err) if err.is_item_failure() => {
+            if let UnhandledError::Shed { code, message } = err.unshared() {
+                metrics::counter!(SHED_EVENTS, "stage" => operator, "code" => *code).increment(1);
+                return Ok(Err(EventError::shed(code, message)));
+            }
             metrics::counter!(EVENT_PROCESSING_FAILURES, "operator" => operator).increment(1);
-            let (code, retriable) = match &err {
+            let (code, retriable) = match err.unshared() {
                 UnhandledError::ResolutionIncomplete { code, .. } => (*code, true),
+                UnhandledError::IssueDisappeared => ("issue_disappeared", true),
                 _ => (codes::INVALID_INPUT, false),
             };
             if retriable {
@@ -465,6 +564,126 @@ impl From<UnhandledError> for PipelineFailure {
         PipelineFailure {
             index: 0,
             error: Arc::new(error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+    use std::fmt;
+    use std::io;
+
+    use sqlx::error::{DatabaseError, ErrorKind};
+
+    use super::*;
+
+    #[derive(Debug)]
+    struct PostgresError(&'static str);
+
+    impl fmt::Display for PostgresError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "postgres error {}", self.0)
+        }
+    }
+
+    impl std::error::Error for PostgresError {}
+
+    impl DatabaseError for PostgresError {
+        fn message(&self) -> &str {
+            "postgres error"
+        }
+
+        fn code(&self) -> Option<Cow<'_, str>> {
+            Some(Cow::Borrowed(self.0))
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> ErrorKind {
+            ErrorKind::Other
+        }
+    }
+
+    fn postgres(code: &'static str) -> UnhandledError {
+        UnhandledError::SqlxError(sqlx::Error::Database(Box::new(PostgresError(code))))
+    }
+
+    fn kafka(code: RDKafkaErrorCode) -> UnhandledError {
+        UnhandledError::KafkaProduceError(KafkaProduceError::KafkaProduceError {
+            error: KafkaError::MessageProduction(code),
+        })
+    }
+
+    fn redis_io(kind: io::ErrorKind) -> UnhandledError {
+        UnhandledError::RedisError(CustomRedisError::from(redis::RedisError::from(
+            io::Error::from(kind),
+        )))
+    }
+
+    #[test]
+    fn only_a_dependency_that_cannot_be_reached_is_unavailable() {
+        let cases = [
+            (
+                "pool timed out",
+                UnhandledError::SqlxError(sqlx::Error::PoolTimedOut),
+                true,
+            ),
+            (
+                "pool closed",
+                UnhandledError::SqlxError(sqlx::Error::PoolClosed),
+                true,
+            ),
+            ("connection failure", postgres("08006"), true),
+            ("too many connections", postgres("53300"), true),
+            ("admin shutdown", postgres("57P01"), true),
+            ("a value postgres rejects", postgres("22021"), false),
+            ("unique violation", postgres("23505"), false),
+            (
+                "row not found",
+                UnhandledError::SqlxError(sqlx::Error::RowNotFound),
+                false,
+            ),
+            (
+                "redis timeout",
+                UnhandledError::RedisError(CustomRedisError::Timeout),
+                true,
+            ),
+            (
+                "redis connection refused",
+                redis_io(io::ErrorKind::ConnectionRefused),
+                true,
+            ),
+            (
+                "redis parse error",
+                UnhandledError::RedisError(CustomRedisError::ParseError("bad".to_string())),
+                false,
+            ),
+            (
+                "kafka produce timeout",
+                UnhandledError::KafkaProduceError(KafkaProduceError::KafkaProduceCanceled),
+                true,
+            ),
+            ("kafka queue full", kafka(RDKafkaErrorCode::QueueFull), true),
+            (
+                "kafka message too large",
+                kafka(RDKafkaErrorCode::MessageSizeTooLarge),
+                false,
+            ),
+            ("other", UnhandledError::Other("boom".to_string()), false),
+        ];
+        for (name, err, unavailable) in cases {
+            assert_eq!(err.is_dependency_unavailable(), unavailable, "{name}");
         }
     }
 }

@@ -43,16 +43,16 @@ jobs:
         steps:
             - name: Checkout repository
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: tools/phrocs
                   sparse-checkout-cone-mode: false
 
             - name: Set up Go
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-go@v6.4.0
+              uses: actions/setup-go@v6.5.0
               with:
-                  go-version: '1.26.10'
+                  go-version: '1.26.11'
                   cache: true
                   cache-dependency-path: tools/phrocs/go.sum
 
@@ -103,7 +103,7 @@ jobs:
             - name: Upload checksums for the Homebrew job
               if: github.event_name == 'workflow_dispatch'
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/upload-artifact@v7.0.1
+              uses: actions/upload-artifact@v7.0.2
               with:
                   name: phrocs-checksums
                   path: tools/phrocs/dist/checksums.txt
@@ -121,7 +121,7 @@ jobs:
         steps:
             - name: Checkout formula template
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: tools/phrocs/Formula/phrocs.rb
                   sparse-checkout-cone-mode: false
@@ -136,7 +136,7 @@ jobs:
             - name: Generate Homebrew tap token
               id: app-token
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/create-github-app-token@v3.1.1
+              uses: actions/create-github-app-token@v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_HOMEBREW_TAP_RELEASER_APP_ID }}
                   private-key: ${{ secrets.GH_APP_HOMEBREW_TAP_RELEASER_PRIVATE_KEY }}
@@ -162,7 +162,7 @@ jobs:
 
             - name: Checkout Homebrew tap
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   repository: PostHog/homebrew-tap
                   token: ${{ steps.app-token.outputs.token }}
@@ -172,7 +172,7 @@ jobs:
 
             - name: Commit Homebrew formula update
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: planetscale/ghcommit-action@v0.2.20
+              uses: planetscale/ghcommit-action@v0.2.22
               with:
                   commit_message: 'chore: update phrocs formula to ${{ inputs.version }}'
                   repo: PostHog/homebrew-tap

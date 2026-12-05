@@ -243,8 +243,13 @@ ENDPOINTS_CONFIG: dict[str, CourierEndpointConfig] = {
             include_from_parent=["id"],
             parent_field_renames={"id": "template_id"},
             # A template deleted between the listing and this fetch 404s; skip that parent rather
-            # than failing the whole fan-out.
-            child_response_actions=[{"status_code": 404, "action": "ignore"}],
+            # than failing the whole fan-out. The /notifications listing also returns legacy
+            # (pre-CDS) templates alongside the "nt_"-prefixed ones, and this endpoint 422s on a
+            # legacy template id instead of 404ing, so that parent is skipped the same way.
+            child_response_actions=[
+                {"status_code": 404, "action": "ignore"},
+                {"status_code": 422, "action": "ignore"},
+            ],
         ),
     ),
     # Saved automation templates (the workflow product Journeys supersede, still running). No

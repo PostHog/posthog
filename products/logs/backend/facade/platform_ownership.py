@@ -49,6 +49,7 @@ def on_created(
     grouping: Grouping | None = None,
     labels: dict[str, str] | None = None,
     annotations: dict[str, str] | None = None,
+    send_resolved: bool | None = None,
 ) -> bool:
     """Hands a new alert to the platform, with its copy grouped by `grouping` and carrying `labels` and `annotations`,
     unless its team keeps its alerts on logs. False when the alert stays with logs.
@@ -59,16 +60,20 @@ def on_created(
     """
     alert = _alert(team_id, alert_id)
     return alert is not None and platform_ownership.on_created(
-        alert, at, grouping=grouping, labels=labels, annotations=annotations
+        alert, at, grouping=grouping, labels=labels, annotations=annotations, send_resolved=send_resolved
     )
 
 
 def refuse_platform_only_settings(
-    *, grouping: Grouping | None, labels: dict[str, str] | None, annotations: dict[str, str] | None
+    *,
+    grouping: Grouping | None,
+    labels: dict[str, str] | None,
+    annotations: dict[str, str] | None,
+    send_resolved: bool | None,
 ) -> None:
-    """Raises `InvalidPlatformAlertEdit` for a grouping other than single, labels or annotations on an
-    edit of an alert the logs stack owns. Only an alert the platform owns can take them."""
-    platform_ownership.refuse_platform_only_settings(grouping, labels, annotations)
+    """Raises `InvalidPlatformAlertEdit` for a grouping other than single, labels, annotations or a resolve
+    turned off on an edit of an alert the logs stack owns. Only an alert the platform owns can take them."""
+    platform_ownership.refuse_platform_only_settings(grouping, labels, annotations, send_resolved)
 
 
 def creates_native_alert(team_id: int) -> bool:

@@ -196,6 +196,7 @@ class Integration(models.Model):
         APPLE_PUSH = "apns"
         AWS_REDSHIFT = "aws-redshift"
         AWS_S3 = "aws-s3"
+        AWS_WAREHOUSE_SOURCES = "aws-warehouse-sources"
         AZURE_BLOB = "azure-blob"
         BING_ADS = "bing-ads"
         CLICKUP = "clickup"
@@ -208,6 +209,7 @@ class Integration(models.Model):
         FIREBASE = "firebase"
         GITHUB = "github"
         GITLAB = "gitlab"
+        GOOGLE_ADMOB = "google-admob"
         GOOGLE_ADS = "google-ads"
         GOOGLE_ANALYTICS = "google-analytics"
         GOOGLE_CALENDAR = "google-calendar"
@@ -225,6 +227,7 @@ class Integration(models.Model):
         LINKEDIN_ADS = "linkedin-ads"
         META_ADS = "meta-ads"
         MOTHERDUCK = "motherduck"
+        NOTION = "notion"
         PARDOT = "pardot"
         PINTEREST_ADS = "pinterest-ads"
         POSTGRESQL = "postgresql"
@@ -335,6 +338,8 @@ class Integration(models.Model):
             return common.dot_get(self.config, "account.name", self.integration_id)
         if self.kind == "databricks":
             return self.integration_id or "unknown ID"
+        if self.kind == Integration.IntegrationKind.AWS_WAREHOUSE_SOURCES:
+            return f"{self.integration_id or 'unknown ID'} (AWS role '{self.config.get('aws_role_arn')}')"
         if self.kind == Integration.IntegrationKind.AWS_S3:
             name = self.integration_id or "unknown ID"
 
