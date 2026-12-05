@@ -1,4 +1,6 @@
+import json
 from collections.abc import Iterable
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, Optional, cast
 from urllib.parse import quote
@@ -70,14 +72,15 @@ _PARENT_DATA_MAPS = {"entities": _encode_entity_tag}
 
 
 def validate_credentials(api_key: str, schema_name: Optional[str] = None) -> tuple[bool, str | None]:
-    """Probe List Entities with `pageSize=1` — the cheapest authenticated call.
+    """Probe the catalog unless the audit log table needs its own permission check.
 
     Accepts a 403 at source-create (a key may legitimately lack scope for some resources, which
     the user can still deselect); a 403 for a specific schema is surfaced as a permission error.
     """
+    path = "/audit-logs" if schema_name == "audit_logs" else "/catalog"
     try:
         response = make_tracked_session(redact_values=(api_key,)).get(
-            f"{CORTEX_BASE_URL}/catalog",
+            f"{CORTEX_BASE_URL}{path}",
             headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
             params={"page": 0, "pageSize": 1},
             timeout=REQUEST_TIMEOUT_SECONDS,
@@ -129,10 +132,17 @@ def _normalize_dependency(item: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
+def _serialize_custom_data_value(item: dict[str, Any]) -> dict[str, Any]:
+    # Values can have different JSON types in the same column.
+    item["value"] = json.dumps(item["value"])
+    return item
+
+
 _FANOUT_FLATTENERS = {
     "scorecard_scores": _flatten_scorecard_score,
     "relationships": _flatten_relationship,
     "dependencies": _normalize_dependency,
+    "custom_data": _serialize_custom_data_value,
 }
 
 
@@ -187,7 +197,10 @@ def cortex_source(
             build_dependent_resource(
                 endpoint_configs=CORTEX_ENDPOINTS,
                 child_endpoint=endpoint,
-                fanout=config.fanout,
+                fanout=replace(
+                    config.fanout,
+                    parent_params={"pageSize": parent_config.page_size, **config.fanout.parent_params},
+                ),
                 client_config=client_config,
                 path_format_values={},
                 team_id=team_id,
@@ -197,7 +210,8 @@ def cortex_source(
                 incremental_field=incremental_field,
                 incremental_config_factory=_incremental_window,
                 parent_data_map=_PARENT_DATA_MAPS.get(config.fanout.parent_name),
-                page_size_param="pageSize",
+                page_size_param=None,
+                child_params_extra={"pageSize": config.page_size} if config.paginated else None,
                 parent_endpoint_extra={
                     "paginator": _list_paginator(parent_config),
                     "data_selector": parent_config.data_selector,

@@ -302,12 +302,20 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     # network blip mid-handshake — and recovers on reconnect. Never the unsupported-SSL signal,
     # which is the distinct "server does not support SSL" message.
     "ssl syscall error",
+    # The plain-TCP form of the same socket-level drop: libpq reports a reset while it opens the
+    # connection as "connection to server at ... failed: Connection reset by peer". A pooler,
+    # firewall or load balancer that resets one connection lets the next one through. The retry is
+    # bounded, so a firewall that resets every connection still fails once the attempts run out.
+    "connection reset by peer",
     "no connection to the server",
     "terminating connection due to",
     # psycopg's own message when libpq finds the socket already gone (PGconn.socket
     # raises this from inside a wait, e.g. the commit at the end of get_connection).
     # Same transient dead-socket class as the libpq drops above — recover by reconnecting.
     "the connection is lost",
+    # A pooler (seen with Odyssey) reports that its socket to us is already closed. This is the
+    # same transient dead-socket class as "the connection is lost", so recover by reconnecting.
+    "connection socket closed",
     # Supabase's Supavisor pooler reports a transient failure to reach the upstream backend (TCP
     # timeout while the backend is briefly unreachable — failover, idle cull, restart) as a
     # ConnectionFailure (SQLSTATE 08006, an OperationalError) carrying the Erlang-tuple reason
@@ -455,6 +463,15 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     # backoff succeeds once the provider brings a member back up. Match the stable phrase
     # and exclude the volatile branch id.
     "no running members available for branch",
+    # A bare TCP RST, at connect time ("... failed: Connection reset by peer") or mid-stream
+    # ("could not receive data from server: Connection reset by peer"). Unlike libpq's bare
+    # "Connection refused" (nothing listening) or "Connection timed out" (no response at all) —
+    # both permanent wrong-host/port or firewall conditions that stay non-retryable, see source.py
+    # — a reset means something on the path actively killed an otherwise-reachable connection: a
+    # stateful firewall or load balancer idle-culling it, a backend's listen queue momentarily
+    # full, or the server restarting mid-handshake. Same transient class as the other drops above;
+    # a fresh connect recovers once whatever reset the connection clears.
+    "connection reset by peer",
 )
 
 # Supavisor (Supabase's connection pooler) doesn't surface a dropped upstream connection with a
@@ -534,6 +551,9 @@ _CONNECTION_LIMIT_ERROR_SUBSTRINGS = (
     "max clients reached in session mode",
     "max client connections reached",
     "no more connections allowed (max_client_conn)",
+    # Odyssey's per-user pool limit: "too many active clients for user (pool_size for user <u>
+    # reached <n>)". Match the stable phrase and leave out the volatile user and pool_size number.
+    "too many active clients for user",
 )
 
 # Exception types that can carry a connection-dropped error. ProtocolViolation is
