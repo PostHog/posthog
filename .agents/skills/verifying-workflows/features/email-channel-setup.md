@@ -1,3 +1,12 @@
+---
+covers:
+  channels:
+    - email
+  scenes:
+    - Workflows
+    - WorkflowsEmailDomain
+---
+
 # Email channel setup
 
 The user verifies a sending domain and adds senders, in a wizard or from the Channels tab.

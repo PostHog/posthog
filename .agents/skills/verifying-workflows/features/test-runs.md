@@ -1,3 +1,11 @@
+---
+covers:
+  api_routes:
+    - hog_flows
+  scenes:
+    - Workflow
+---
+
 # Test runs
 
 The user opens the editor's Test tab, picks a person and clicks "Run test". For an email step, the panel offers "Confirm email test" and "Send email", then shows "Test results" and "Go to next step".

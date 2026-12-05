@@ -11,6 +11,10 @@ Every feature file has these three sections, in this order:
 2. **How to get to it**: UI routes and buttons, API endpoints, MCP tools, flags.
 3. **Gotchas**: what fails locally and why.
 
+Each file opens with front matter whose `covers` key lists, by their names in the code, the trigger types, step types (`action_types`), channels, API routes and scenes it documents.
+A surface can sit in more than one file.
+`scripts/check_feature_map.py` runs in CI: it fails when the code has a surface that no file lists, or a file lists one the code no longer has.
+
 ## Index
 
 | Feature                                       | File                                                     |

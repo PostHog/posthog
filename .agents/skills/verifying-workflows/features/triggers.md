@@ -1,3 +1,18 @@
+---
+covers:
+  trigger_types:
+    - event
+    - webhook
+    - manual
+    - tracking_pixel
+    - schedule
+    - api
+    - cohort
+    - data-warehouse-table
+    - internal-event
+    - data-warehouse-view
+---
+
 # Triggers
 
 The user picks what starts a workflow in the trigger step ("Trigger type").

@@ -1,3 +1,12 @@
+---
+covers:
+  api_routes:
+    - messaging_templates
+  scenes:
+    - Workflows
+    - WorkflowsLibraryTemplate
+---
+
 # Email templates
 
 The user keeps reusable email templates and edits them in a designer.
