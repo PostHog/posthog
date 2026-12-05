@@ -32,7 +32,7 @@ from posthog.scopes.checks import scopes_not_covered
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
-from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.notebooks.backend.models import KernelRuntime, Notebook, NotebookNodeRun
 from products.notebooks.backend.sql_v2 import _find_running_runtime
 from products.notebooks.backend.sql_v2_concurrency import release_run_slots, renew_run_slots
@@ -185,7 +185,7 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[
         .first()
     )
     if row is None:
-        return frozenset()
+        raise PermissionDenied("The notebook run is no longer available.")
     (
         snapshot,
         key_id,
@@ -205,14 +205,22 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[
         or (not members_can_use_keys and _organization_bars_member_key(organization_id, user_id))
     ):
         raise PermissionDenied("The API key that started this run is no longer valid for it.")
-    if user_id is not None and not authorization.check(
-        resource=Resource.project(team_id), action=Action.VIEW, subject=Subject(user_id=user_id)
-    ):
-        raise PermissionDenied("The user who started this run no longer has access to this project.")
+    if user_id is not None and not _user_may_run_queries(team_id, user_id):
+        raise PermissionDenied("The user who started this run no longer has access to query this project.")
     denied = set(snapshot or ())
     if key_id is not None:
         denied |= credential_denied_read_scopes(key_scopes)
     return frozenset(denied)
+
+
+def _user_may_run_queries(team_id: int, user_id: int) -> bool:
+    """The project and query access the run endpoints require of the user, checked again for a running run."""
+    subject = Subject(user_id=user_id)
+    return authorization.check(
+        resource=Resource.project(team_id), action=Action.VIEW, subject=subject
+    ) and authorization.check(
+        resource=Resource(type=ResourceType.QUERY, project_id=team_id), action=Action.VIEW, subject=subject
+    )
 
 
 def _key_lacks_run_scopes(key_scopes: list[str]) -> bool:
