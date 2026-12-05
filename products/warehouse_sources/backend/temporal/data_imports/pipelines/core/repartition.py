@@ -61,6 +61,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.par
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.repartition_stream import (
     PartitionedFileWriter,
+    PartitionLimitExceededError,
     SourceReader,
     StreamBudget,
     TempTableCommitter,
@@ -148,6 +149,22 @@ class RepartitionTooLargeForBudgetError(Exception):
     `RepartitionUnpartitionableError`: the flag is cleared and the cooldown engaged, so the table is
     measured again on a later cycle rather than re-streamed on every sync.
     """
+
+
+class RepartitionPartitionLimitError(Exception):
+    """The rewritten table breaks a partition limit, so the rewrite is discarded before the swap.
+
+    Terminal: a retry rewrites the same rows into the same partitions. The limits apply to a customer's
+    rewrite, whose scheme the size estimate can only approximate.
+    """
+
+
+class RepartitionTooManyPartitionsError(RepartitionPartitionLimitError):
+    """The rewrite would write more partitions than its limit allows."""
+
+
+class RepartitionPartitionTooLargeError(RepartitionPartitionLimitError):
+    """A partition of the rewritten table is over the size budget."""
 
 
 class RepartitionBudgetExceededError(Exception):
@@ -651,6 +668,8 @@ def select_repartition_target(
     schema: ExternalDataSchema,
     partition_bytes: dict[str | None, int],
     target_partition_bytes: int,
+    *,
+    allow_hour_tier: bool = True,
 ) -> tuple[RepartitionTarget | None, str]:
     """Pick the next finer partition scheme, returning (target, reason).
 
@@ -661,7 +680,8 @@ def select_repartition_target(
     reason explains why (reported in metrics so a skipped table is diagnosable): `within_budget`,
     `datetime_at_finest_tier` (only when there is no primary key distinct from the partition key to
     hash — otherwise a datetime table out of tiers falls back to md5), `numerical_cannot_shrink`,
-    `numerical_no_size`, or `unpartitionable_no_keys`. A chosen target carries reason `selected`.
+    `numerical_no_size`, `unpartitionable_no_keys`, or `hour_tier_needs_oom` (the next datetime tier is
+    `hour` and the caller passed `allow_hour_tier=False`). A chosen target carries reason `selected`.
     """
     if not partition_bytes:
         return None, "no_partitions"
@@ -721,11 +741,14 @@ def select_repartition_target(
                 partition_mode="md5",
                 partition_count=max(1, math.ceil(total_bytes / target_partition_bytes)),
             ), "selected"
+        next_format = DATETIME_FORMAT_TIERS[current_index + 1]
+        if next_format == "hour" and not allow_hour_tier:
+            return None, "hour_tier_needs_oom"
         return RepartitionTarget(
             partition_keys=keys,
             trigger_reason="",
             partition_mode="datetime",
-            partition_format=DATETIME_FORMAT_TIERS[current_index + 1],
+            partition_format=next_format,
         ), "selected"
 
     # Unpartitioned but over budget: attempt to enable partitioning via auto-detection. Needs keys.
@@ -828,7 +851,7 @@ def simulate_datetime_coarsening(
     return dict(merged)
 
 
-def _simulate_modulo_coarsening(partition_bytes: dict[str | None, int], new_count: int) -> dict[str | None, int] | None:
+def simulate_modulo_coarsening(partition_bytes: dict[str | None, int], new_count: int) -> dict[str | None, int] | None:
     """Bytes per bucket after reducing an md5 scheme to `new_count` buckets.
 
     Exact only because `new_count` divides the current count: a row in bucket `h % N` lands in
@@ -842,7 +865,7 @@ def _simulate_modulo_coarsening(partition_bytes: dict[str | None, int], new_coun
     return dict(merged)
 
 
-def _simulate_numerical_coarsening(
+def simulate_numerical_coarsening(
     partition_bytes: dict[str | None, int], multiplier: int
 ) -> dict[str | None, int] | None:
     """Bytes per bucket after growing a numerical partition size by `multiplier`.
@@ -872,6 +895,7 @@ def select_coarsen_target(
     *,
     min_md5_count: int = 1,
     preferred_md5_count: int | None = None,
+    min_reduction_factor: int = COARSEN_MIN_REDUCTION_FACTOR,
 ) -> tuple[RepartitionTarget | None, str]:
     """Pick the coarsest partition scheme whose largest partition still fits `target_partition_bytes`.
 
@@ -902,7 +926,7 @@ def select_coarsen_target(
         return (
             simulated is not None
             and max(simulated.values()) <= target_partition_bytes
-            and len(simulated) * COARSEN_MIN_REDUCTION_FACTOR <= current_count
+            and len(simulated) * min_reduction_factor <= current_count
         )
 
     if mode == "datetime":
@@ -944,7 +968,7 @@ def select_coarsen_target(
         if not allowed:
             return None, "md5_at_partition_floor"
         fitting = [
-            new_count for new_count in allowed if acceptable(_simulate_modulo_coarsening(partition_bytes, new_count))
+            new_count for new_count in allowed if acceptable(simulate_modulo_coarsening(partition_bytes, new_count))
         ]
         if not fitting:
             return None, "no_coarser_layout_fits"
@@ -966,7 +990,7 @@ def select_coarsen_target(
             return None, "numerical_no_size"
         multiplier = 2 ** math.floor(math.log2(max(current_count, 1))) if current_count > 1 else 1
         while multiplier >= 2:
-            if acceptable(_simulate_numerical_coarsening(partition_bytes, multiplier)):
+            if acceptable(simulate_numerical_coarsening(partition_bytes, multiplier)):
                 return RepartitionTarget(
                     partition_keys=keys,
                     trigger_reason="",
@@ -1030,6 +1054,7 @@ async def _rewrite_into_temp(
     should_stop: Callable[[], bool] | None = None,
     stop_grace_seconds: float = STOP_GRACE_SECONDS,
     pause_at_file_end: Callable[[], bool] | None = None,
+    max_partitions: int | None = None,
 ) -> tuple[int, RepartitionTarget]:
     """Stream the live table into a temp table under the new partition scheme.
 
@@ -1057,6 +1082,9 @@ async def _rewrite_into_temp(
     Once it returns True the rewrite commits at the next source-file boundary, saves a checkpoint and
     raises `RepartitionStoppedError`. A source file that is still not finished `stop_grace_seconds`
     later is abandoned with the other uncommitted rows, and the next attempt reads it again.
+
+    `max_partitions` stops the rewrite with `RepartitionTooManyPartitionsError` as soon as it would
+    write one partition more, counting the partitions a resumed temp already holds.
     """
     budget = budget or rewrite_budget()
     await logger.ainfo(
@@ -1227,11 +1255,16 @@ async def _rewrite_into_temp(
         prepared = await run_io(prepare, combined)
         if writer is None:
             file_schema = await run_io(committer.open_or_create, prepared.schema)
+            existing_partition_dirs = (
+                await run_io(committer.partition_dirs) if max_partitions is not None and copied_files else frozenset()
+            )
             writer = PartitionedFileWriter(
                 filesystem=storage_filesystem(temp_uri, storage_options),
                 schema=file_schema,
                 budget=budget,
                 configuration=table_configuration,
+                max_partitions=max_partitions,
+                existing_partition_dirs=existing_partition_dirs,
             )
         await run_io(writer.write, prepared)
         # Feeds the workload reporter bound by the repartition activity; no-op everywhere else.
@@ -1326,6 +1359,8 @@ async def _rewrite_into_temp(
                 await logger.awarning("repartition: could not clean up uncommitted files", exc_info=True)
         if isinstance(error, UnsupportedSourceTableError):
             raise RepartitionUnpartitionableError(str(error)) from error
+        if isinstance(error, PartitionLimitExceededError):
+            raise RepartitionTooManyPartitionsError(str(error)) from error
         raise
     finally:
         try:
@@ -1416,6 +1451,8 @@ async def repartition_table_in_place(
     deadline: float | None = None,
     should_stop: Callable[[], bool] | None = None,
     rewrite_slice_seconds: float | None = None,
+    max_partitions: int | None = None,
+    max_partition_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Rewrite the schema's Delta table under `target`'s finer partition scheme, in place, from S3.
 
@@ -1446,6 +1483,11 @@ async def repartition_table_in_place(
     `rewrite_slice_seconds` pauses the rewrite that long after it starts streaming, at the end of its
     open source file, so the sync can import between two parts of a long rewrite. It never stops the
     swap, because a staged swap holds the import until it lands.
+
+    `max_partitions` and `max_partition_bytes` limit the rewritten table. The rewrite stops at the
+    partition that goes over `max_partitions`, and the finished temp table is measured against both
+    limits before the swap. A table over a limit raises a `RepartitionPartitionLimitError` (terminal)
+    after its temp table is deleted, and live is not touched.
     """
     live_uri = await table_ref.get_table_uri()
     storage_options = table_ref.get_storage_options()
@@ -1722,6 +1764,7 @@ async def repartition_table_in_place(
                 copied_files=copied,
                 should_stop=should_stop,
                 pause_at_file_end=lambda: slice_ends_at is not None and time.monotonic() >= slice_ends_at,
+                max_partitions=max_partitions,
             )
         except RepartitionBudgetExceededError as e:
             # Only a checkpoint this attempt could build on marks a restart. One the resume path
@@ -1759,6 +1802,9 @@ async def repartition_table_in_place(
                         "held_at": datetime.now(UTC).isoformat(),
                     },
                 )
+            raise
+        except RepartitionPartitionLimitError:
+            await _discard_rejected_temp(table_ref, schema, temp_uri, claim_token, logger)
             raise
         except (RepartitionSupersededError, RepartitionUnpartitionableError, RepartitionStoppedError):
             raise
@@ -1798,6 +1844,20 @@ async def repartition_table_in_place(
                 f"repartition row-count mismatch: temp={new_row_count} live={old_row_count} "
                 f"(schema_id={schema.id}) — refusing to swap"
             )
+
+        # Before the swap marker, so a swap that resumes from the marker never needs this check: only a
+        # temp table that passed it gets a marker. A resumed rewrite comes through here like a fresh one.
+        if max_partitions is not None or max_partition_bytes is not None:
+            try:
+                await _check_partition_limits(
+                    temp_uri,
+                    storage_options,
+                    max_partitions=max_partitions,
+                    max_partition_bytes=max_partition_bytes,
+                )
+            except RepartitionPartitionLimitError:
+                await _discard_rejected_temp(table_ref, schema, temp_uri, claim_token, logger)
+                raise
 
         # Marker makes the swap idempotent: temp stays the source of truth until it's confirmed live.
         # It carries the resolved scheme as well, because from the moment the swap starts the schema
@@ -1859,6 +1919,47 @@ async def repartition_table_in_place(
         "partition_size_before": before["partition_size"],
         "partition_size_after": resolved.partition_size,
     }
+
+
+async def _check_partition_limits(
+    temp_uri: str,
+    storage_options: dict[str, str],
+    *,
+    max_partitions: int | None,
+    max_partition_bytes: int | None,
+) -> None:
+    """Raise a `RepartitionPartitionLimitError` when the temp table breaks a limit. Reads the log only."""
+    temp = await asyncio.to_thread(deltalake.DeltaTable, temp_uri, storage_options=storage_options)
+    partition_bytes = await asyncio.to_thread(measure_partition_bytes, temp)
+    if max_partitions is not None and len(partition_bytes) > max_partitions:
+        raise RepartitionTooManyPartitionsError(
+            f"the rewritten table has {len(partition_bytes)} partitions, over the limit of {max_partitions}"
+        )
+    largest = max(partition_bytes.values(), default=0)
+    if max_partition_bytes is not None and largest > max_partition_bytes:
+        raise RepartitionPartitionTooLargeError(
+            f"the largest partition of the rewritten table holds {largest} bytes, over the "
+            f"{max_partition_bytes} byte budget"
+        )
+
+
+async def _discard_rejected_temp(
+    table_ref: DeltaTableRef,
+    schema: ExternalDataSchema,
+    temp_uri: str,
+    claim_token: str | None,
+    logger: FilteringBoundLogger,
+) -> None:
+    # Best effort, so the limit error still reaches the caller. The activity then deletes the temp table
+    # that the rewrite checkpoint names, which covers a delete that failed here.
+    try:
+        await purge_abandoned_rewrite_temp(table_ref, schema, temp_uri, logger, claim_token=claim_token)
+    except Exception:
+        await logger.awarning(
+            f"repartition: could not delete the temp table of a rejected rewrite schema_id={schema.id}",
+            schema_id=str(schema.id),
+            exc_info=True,
+        )
 
 
 def _save_swap_phase(schema: ExternalDataSchema, claim_token: str | None, temp_uri: str, phase: str) -> None:

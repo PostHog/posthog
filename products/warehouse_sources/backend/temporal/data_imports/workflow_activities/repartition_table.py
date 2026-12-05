@@ -52,6 +52,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.del
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.repartition import (
     RepartitionAttemptsExhausted,
     RepartitionBudgetExceededError,
+    RepartitionPartitionLimitError,
     RepartitionSchemePersistError,
     RepartitionSliceEndedError,
     RepartitionStoppedError,
@@ -65,6 +66,8 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.rep
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.repartition_controller import (
     MAX_REPARTITION_ATTEMPTS,
+    MAX_USER_REWRITE_PARTITIONS,
+    OPERATOR_TRIGGERS,
     base_event_props,
     capture_repartition_event,
     is_automatic_split_of_append_table,
@@ -73,6 +76,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.rep
     maybe_flag_for_repartition,
     needs_pre_extraction_detection,
     pre_extraction_measurement_is_redundant,
+    split_budget_bytes,
     target_partition_bytes,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.metrics import (
@@ -194,7 +198,7 @@ def _rewrite_slice_seconds(
     No slice for an operator target, because the operator wants that rewrite done first. No slice
     when the schema holds its imports for the rewrite, because the import would not run anyway.
     """
-    if trigger_reason == "admin" or (pending or {}).get("slice_disabled"):
+    if trigger_reason in OPERATOR_TRIGGERS or (pending or {}).get("slice_disabled"):
         return None
     interval = schema.sync_frequency_interval
     if interval is None:
@@ -581,6 +585,10 @@ def _maybe_repartition_table(inputs: RepartitionActivityInputs, logger: Filterin
         )
     )
 
+    # A customer's scheme passed only an estimate of its partitions when it was staged, so its rewrite checks
+    # the result before the swap. Staff and the controller choose schemes that need no such check.
+    user_rewrite = trigger_reason == "user"
+
     start = time.monotonic()
     try:
         # HeartbeaterSync heartbeats on a background thread while the (possibly long) rewrite streams,
@@ -614,6 +622,8 @@ def _maybe_repartition_table(inputs: RepartitionActivityInputs, logger: Filterin
                 deadline=deadline,
                 should_stop=lambda: shutdown_monitor.is_worker_shutdown() or _activity_cancelled(),
                 rewrite_slice_seconds=rewrite_slice_seconds,
+                max_partitions=MAX_USER_REWRITE_PARTITIONS if user_rewrite else None,
+                max_partition_bytes=split_budget_bytes(schema) if user_rewrite else None,
             )
     except RepartitionSliceEndedError as e:
         logger.info(
@@ -677,6 +687,13 @@ def _maybe_repartition_table(inputs: RepartitionActivityInputs, logger: Filterin
             ),
         ).inc()
         return
+    except RepartitionPartitionLimitError as e:
+        DELTA_REPARTITION_TOTAL.labels(
+            outcome=_handle_partition_limit(
+                inputs, schema, table_ref, trigger_reason, e, claim_token, logger, charged_attempts
+            ),
+        ).inc()
+        return
     except (RepartitionUnpartitionableError, RepartitionTooLargeForBudgetError) as e:
         # Terminal: the table can't be partitioned on its keys, or one activity budget can't cover it
         # and its checkpoint can't be resumed. Clear the flag AND engage the cooldown —
@@ -728,7 +745,7 @@ def _maybe_repartition_table(inputs: RepartitionActivityInputs, logger: Filterin
             # shouldn't trip an issue there; the log line, the transient metric, and the skipped
             # event's reason="transient_infra_error" already carry the visibility.
             DELTA_REPARTITION_TOTAL.labels(outcome="transient").inc()
-            if trigger_reason == "admin":
+            if trigger_reason in OPERATOR_TRIGGERS:
                 # An operator staged this rewrite precisely because syncing on the old layout is
                 # pathological (e.g. a badly over-partitioned table merging one commit per partition
                 # for hours). Deferring to the next sync would run that crawl first, so re-raise
@@ -928,6 +945,49 @@ def _purge_abandoned_temp(
             capture_exception(e)
         logger.warning("repartition: could not delete the temp table of an abandoned rewrite", exc_info=True)
     return False
+
+
+def _handle_partition_limit(
+    inputs: RepartitionActivityInputs,
+    schema: ExternalDataSchema,
+    table_ref: DeltaTableRef,
+    trigger_reason: str,
+    error: RepartitionPartitionLimitError,
+    claim_token: str,
+    logger: FilteringBoundLogger,
+    charged_attempts: int | None = None,
+) -> str:
+    """Record a customer's rewrite that broke a partition limit, and drop its target. Returns the metric outcome.
+
+    Terminal: a retry writes the same partitions again. The rewrite deleted its temp table and did not swap,
+    so the table keeps its old layout. The cooldown starts as after any finished rewrite, which also limits
+    how often a customer can start a rewrite that fails this way. Not sent to error tracking, because the
+    customer's choice caused it.
+    """
+    schema.refresh_from_db(fields=["sync_type_config"])
+    claim = schema.repartition_claim
+    if not (claim and claim.get("token") == claim_token):
+        logger.info("repartition: superseded (claim changed under us), standing down without recording failure")
+        _refund_attempt(schema, charged_attempts, logger)
+        _capture_stood_down(schema, inputs, trigger_reason, "superseded", logger)
+        return "superseded"
+    logger.warning(f"repartition: the rewritten table breaks a partition limit, discarded without a swap: {error}")
+    # Covers a temp table that the rewrite could not delete. The checkpoint names it.
+    _purge_abandoned_temp(schema, table_ref, claim_token, logger)
+    schema.clear_repartition_pending()
+    schema.clear_repartition_rewrite()
+    schema.stamp_last_repartition_at()
+    props = base_event_props(schema, schema.source, inputs.job_id)
+    props.update(
+        {
+            "trigger_reason": trigger_reason,
+            "final": True,
+            "error_type": type(error).__name__,
+            "error_message": str(error)[:1000],
+        }
+    )
+    capture_repartition_event("warehouse_repartition_failed", props)
+    return "failed"
 
 
 def _capture_stood_down(

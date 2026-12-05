@@ -128,6 +128,7 @@ async function loadSnapshotTools(): Promise<Tool<ZodObjectAny>[]> {
         'mcp-session-recording-console-logs': true,
         'anomalies-search': true,
         'warehouse-multi-destination': true,
+        'warehouse-partitioning-controls': true,
         'dwh-custom-source-ai-builder': true,
         'feature-flag-rules-v2-mcp': true,
         'feature-flag-delete-in-projects': true,

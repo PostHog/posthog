@@ -23,6 +23,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.del
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.repartition import (
     RepartitionBudgetExceededError,
+    RepartitionPartitionTooLargeError,
     RepartitionSchemePersistError,
     RepartitionSliceEndedError,
     RepartitionStoppedError,
@@ -30,8 +31,10 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.rep
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.repartition_controller import (
     MAX_REPARTITION_ATTEMPTS,
+    MAX_USER_REWRITE_PARTITIONS,
     partition_measurement_holds,
     repartition_activity_has_work,
+    split_budget_bytes,
 )
 from products.warehouse_sources.backend.temporal.data_imports.workflow_activities.repartition_table import (
     RepartitionActivityInputs,
@@ -157,6 +160,51 @@ class TestRepartitionActivityDeltaFolder:
         assert await_args is not None
         assert await_args.kwargs["table_ref"] is mock_helper_cls.return_value
         assert mock_job_model.objects.get.call_args.kwargs == {"id": JOB_ID}
+
+
+class TestUserRewriteLimits:
+    @pytest.mark.parametrize(
+        "trigger_reason, limited",
+        [("user", True), ("admin", False), ("proactive_threshold", False), ("oom_history", False)],
+    )
+    @patch(f"{MODULE}.capture_repartition_event")
+    @patch(f"{MODULE}.HeartbeaterSync")
+    @patch(f"{MODULE}.repartition_table_in_place", new_callable=AsyncMock)
+    @patch(f"{MODULE}.DeltaTableRef")
+    @patch(f"{MODULE}.ExternalDataJob")
+    @patch(f"{MODULE}.ExternalDataSchema")
+    def test_only_a_customers_rewrite_is_limited(
+        self,
+        mock_schema_model: MagicMock,
+        _mock_job_model: MagicMock,
+        _mock_helper_cls: MagicMock,
+        mock_repartition: AsyncMock,
+        _mock_heartbeater: MagicMock,
+        _mock_capture: MagicMock,
+        trigger_reason: str,
+        limited: bool,
+    ) -> None:
+        schema = _schema(
+            name="contacts", s3_folder_name="contacts", pending={**PENDING_TARGET, "trigger_reason": trigger_reason}
+        )
+        mock_schema_model.objects.select_related.return_value.get.return_value = schema
+        mock_repartition.return_value = {"outcome": "completed"}
+
+        _maybe_repartition_table(
+            RepartitionActivityInputs(team_id=TEAM_ID, schema_id=SCHEMA_ID, job_id=JOB_ID, source_id=SOURCE_ID),
+            MagicMock(),
+        )
+
+        assert mock_repartition.await_args is not None
+        kwargs = mock_repartition.await_args.kwargs
+        if limited:
+            assert (kwargs["max_partitions"], kwargs["max_partition_bytes"]) == (
+                MAX_USER_REWRITE_PARTITIONS,
+                split_budget_bytes(schema),
+            )
+            assert isinstance(kwargs["max_partition_bytes"], int) and kwargs["max_partition_bytes"] > 0
+        else:
+            assert (kwargs["max_partitions"], kwargs["max_partition_bytes"]) == (None, None)
 
 
 class TestJobContextBinding:
@@ -1873,8 +1921,14 @@ class TestAbandonedTempCleanup:
             (0, RepartitionTooLargeForBudgetError("one budget cannot cover the table")),
             (MAX_REPARTITION_ATTEMPTS - 1, ValueError("rewrite failed")),
             (MAX_REPARTITION_ATTEMPTS, None),
+            (0, RepartitionPartitionTooLargeError("a partition is over the budget")),
         ],
-        ids=["too_large_for_budget", "failed_on_the_last_attempt", "attempts_spent_before_the_rewrite"],
+        ids=[
+            "too_large_for_budget",
+            "failed_on_the_last_attempt",
+            "attempts_spent_before_the_rewrite",
+            "over_a_partition_limit",
+        ],
     )
     @patch(f"{MODULE}.capture_exception")
     @patch(f"{MODULE}.purge_abandoned_rewrite_temp", new_callable=AsyncMock)
