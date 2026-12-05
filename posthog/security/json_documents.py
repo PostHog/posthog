@@ -126,6 +126,11 @@ class _DeadlineHTTPSConnection(HTTPSConnection):
     def _new_conn(self) -> socket.socket:
         return _track_new_socket(super()._new_conn())
 
+    def connect(self) -> None:
+        super().connect()
+        # Wrapping in TLS detaches the socket `_new_conn` returned, so the deadline watches its replacement.
+        _track_new_socket(self.sock)
+
 
 class _DeadlineHTTPConnectionPool(urllib3.HTTPConnectionPool):
     ConnectionCls = _DeadlineHTTPConnection
