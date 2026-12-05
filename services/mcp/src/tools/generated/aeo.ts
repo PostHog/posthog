@@ -6,6 +6,30 @@ import * as orvalSchemas from '@/generated/aeo/api'
 import { withPostHogUrl, type WithPostHogUrl } from '@/tools/tool-utils'
 import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
 
+const AeoBrandsCompetitorCandidatesSchema = () => {
+    const AeoBrandsCompetitorCandidatesQueryParams = orvalSchemas.AeoBrandsCompetitorCandidatesQueryParams()
+    return AeoBrandsCompetitorCandidatesQueryParams
+}
+
+const aeoBrandsCompetitorCandidates = (): ToolBase<
+    ReturnType<typeof AeoBrandsCompetitorCandidatesSchema>,
+    Schemas.AEOCompetitorCandidate[]
+> => ({
+    name: 'aeo-brands-competitor-candidates',
+    schema: AeoBrandsCompetitorCandidatesSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof AeoBrandsCompetitorCandidatesSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.AEOCompetitorCandidate[]>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/aeo_brands/competitor_candidates/`,
+            query: {
+                limit: params.limit,
+            },
+        })
+        return result
+    },
+})
+
 const AeoBrandsCreateSchema = () => {
     const AeoBrandsCreateBody = orvalSchemas.AeoBrandsCreateBody()
     return AeoBrandsCreateBody
@@ -33,6 +57,34 @@ const aeoBrandsCreate = (): ToolBase<ReturnType<typeof AeoBrandsCreateSchema>, S
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/aeo_brands/`,
             body,
+        })
+        return result
+    },
+})
+
+const AeoBrandsDetailGetSchema = () => {
+    const AeoBrandsDetailParams = orvalSchemas.AeoBrandsDetailParams()
+    const AeoBrandsDetailQueryParams = orvalSchemas.AeoBrandsDetailQueryParams()
+    return AeoBrandsDetailParams.omit({ project_id: true })
+        .extend(AeoBrandsDetailQueryParams.shape)
+        .extend({ id: AeoBrandsDetailParams.shape['id'].describe('The brand id (a UUID), from `aeo-brands-list`.') })
+}
+
+const aeoBrandsDetailGet = (): ToolBase<ReturnType<typeof AeoBrandsDetailGetSchema>, Schemas.AEOBrandDetail> => ({
+    name: 'aeo-brands-detail-get',
+    schema: AeoBrandsDetailGetSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof AeoBrandsDetailGetSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.AEOBrandDetail>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/aeo_brands/${encodeURIComponent(String(params.id))}/detail/`,
+            query: {
+                branded: params.branded,
+                date_from: params.date_from,
+                date_to: params.date_to,
+                engine: params.engine,
+                topic: params.topic,
+            },
         })
         return result
     },
@@ -496,6 +548,36 @@ const aeoPromptsGet = (): ToolBase<ReturnType<typeof AeoPromptsGetSchema>, WithP
     },
 })
 
+const AeoPromptsHeadToHeadPromptsGetSchema = () => {
+    const AeoPromptsHeadToHeadPromptsQueryParams = orvalSchemas.AeoPromptsHeadToHeadPromptsQueryParams()
+    return AeoPromptsHeadToHeadPromptsQueryParams
+}
+
+const aeoPromptsHeadToHeadPromptsGet = (): ToolBase<
+    ReturnType<typeof AeoPromptsHeadToHeadPromptsGetSchema>,
+    Schemas.AEOPromptSetHeadToHeadPrompts
+> => ({
+    name: 'aeo-prompts-head-to-head-prompts-get',
+    schema: AeoPromptsHeadToHeadPromptsGetSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof AeoPromptsHeadToHeadPromptsGetSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.AEOPromptSetHeadToHeadPrompts>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/aeo_prompts/head_to_head_prompts/`,
+            query: {
+                brand: params.brand,
+                branded: params.branded,
+                current_prompts: params.current_prompts,
+                date_from: params.date_from,
+                date_to: params.date_to,
+                engine: params.engine,
+                topic: params.topic,
+            },
+        })
+        return result
+    },
+})
+
 const AeoPromptsImportSchema = () => {
     const AeoPromptsBulkImportBody = orvalSchemas.AeoPromptsBulkImportBody()
     return AeoPromptsBulkImportBody
@@ -563,6 +645,31 @@ const aeoPromptsList = (): ToolBase<
     },
 })
 
+const AeoPromptsMoversGetSchema = () => {
+    const AeoPromptsMoversQueryParams = orvalSchemas.AeoPromptsMoversQueryParams()
+    return AeoPromptsMoversQueryParams
+}
+
+const aeoPromptsMoversGet = (): ToolBase<ReturnType<typeof AeoPromptsMoversGetSchema>, Schemas.AEOPromptSetMovers> => ({
+    name: 'aeo-prompts-movers-get',
+    schema: AeoPromptsMoversGetSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof AeoPromptsMoversGetSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.AEOPromptSetMovers>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/aeo_prompts/movers/`,
+            query: {
+                branded: params.branded,
+                date_from: params.date_from,
+                date_to: params.date_to,
+                engine: params.engine,
+                topic: params.topic,
+            },
+        })
+        return result
+    },
+})
+
 const AeoPromptsOverviewGetSchema = () => {
     const AeoPromptsOverviewQueryParams = orvalSchemas.AeoPromptsOverviewQueryParams()
     return AeoPromptsOverviewQueryParams
@@ -614,6 +721,35 @@ const aeoPromptsRankingsGet = (): ToolBase<
                 date_from: params.date_from,
                 date_to: params.date_to,
                 engine: params.engine,
+                topic: params.topic,
+            },
+        })
+        return result
+    },
+})
+
+const AeoPromptsSearchDetailGetSchema = () => {
+    const AeoPromptsSearchDetailQueryParams = orvalSchemas.AeoPromptsSearchDetailQueryParams()
+    return AeoPromptsSearchDetailQueryParams
+}
+
+const aeoPromptsSearchDetailGet = (): ToolBase<
+    ReturnType<typeof AeoPromptsSearchDetailGetSchema>,
+    Schemas.AEOPromptSetSearchDetail
+> => ({
+    name: 'aeo-prompts-search-detail-get',
+    schema: AeoPromptsSearchDetailGetSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof AeoPromptsSearchDetailGetSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.AEOPromptSetSearchDetail>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/aeo_prompts/search_detail/`,
+            query: {
+                branded: params.branded,
+                date_from: params.date_from,
+                date_to: params.date_to,
+                engine: params.engine,
+                search: params.search,
                 topic: params.topic,
             },
         })
@@ -724,6 +860,37 @@ const aeoPromptsSuggestionGet = (): ToolBase<
         const result = await context.api.request<Schemas.AEOPromptSuggestionJob>({
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/aeo_prompts/suggest/${encodeURIComponent(String(params.job_id))}/`,
+        })
+        return result
+    },
+})
+
+const AeoPromptsTopicBrandPromptsGetSchema = () => {
+    const AeoPromptsTopicBrandPromptsQueryParams = orvalSchemas.AeoPromptsTopicBrandPromptsQueryParams()
+    return AeoPromptsTopicBrandPromptsQueryParams
+}
+
+const aeoPromptsTopicBrandPromptsGet = (): ToolBase<
+    ReturnType<typeof AeoPromptsTopicBrandPromptsGetSchema>,
+    Schemas.AEOPromptSetTopicBrandPrompts
+> => ({
+    name: 'aeo-prompts-topic-brand-prompts-get',
+    schema: AeoPromptsTopicBrandPromptsGetSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof AeoPromptsTopicBrandPromptsGetSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.AEOPromptSetTopicBrandPrompts>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/aeo_prompts/topic_brand_prompts/`,
+            query: {
+                brand: params.brand,
+                brand_topic: params.brand_topic,
+                branded: params.branded,
+                current_prompts: params.current_prompts,
+                date_from: params.date_from,
+                date_to: params.date_to,
+                engine: params.engine,
+                topic: params.topic,
+            },
         })
         return result
     },
@@ -1027,7 +1194,9 @@ const aeoSetupStopChecks = (): ToolBase<ReturnType<typeof AeoSetupStopChecksSche
 })
 
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
+    'aeo-brands-competitor-candidates': aeoBrandsCompetitorCandidates,
     'aeo-brands-create': aeoBrandsCreate,
+    'aeo-brands-detail-get': aeoBrandsDetailGet,
     'aeo-brands-get': aeoBrandsGet,
     'aeo-brands-list': aeoBrandsList,
     'aeo-brands-update': aeoBrandsUpdate,
@@ -1047,14 +1216,18 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'aeo-prompts-citations-list': aeoPromptsCitationsList,
     'aeo-prompts-create-dashboard': aeoPromptsCreateDashboard,
     'aeo-prompts-get': aeoPromptsGet,
+    'aeo-prompts-head-to-head-prompts-get': aeoPromptsHeadToHeadPromptsGet,
     'aeo-prompts-import': aeoPromptsImport,
     'aeo-prompts-list': aeoPromptsList,
+    'aeo-prompts-movers-get': aeoPromptsMoversGet,
     'aeo-prompts-overview-get': aeoPromptsOverviewGet,
     'aeo-prompts-rankings-get': aeoPromptsRankingsGet,
+    'aeo-prompts-search-detail-get': aeoPromptsSearchDetailGet,
     'aeo-prompts-set-topic': aeoPromptsSetTopic,
     'aeo-prompts-stats-get': aeoPromptsStatsGet,
     'aeo-prompts-suggest': aeoPromptsSuggest,
     'aeo-prompts-suggestion-get': aeoPromptsSuggestionGet,
+    'aeo-prompts-topic-brand-prompts-get': aeoPromptsTopicBrandPromptsGet,
     'aeo-prompts-topics-list': aeoPromptsTopicsList,
     'aeo-prompts-topics-merge': aeoPromptsTopicsMerge,
     'aeo-prompts-topics-remove': aeoPromptsTopicsRemove,
