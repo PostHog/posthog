@@ -14,6 +14,7 @@ import json
 import time
 from urllib.parse import urlparse
 
+import urllib3
 import requests
 
 from posthog.security.pinned_requests import SSRFBlockedError, pinned_session
@@ -70,15 +71,23 @@ def fetch_json_document(
     if error:
         raise JSONDocumentRejectedError(error)
 
+    def refuse_redirect(response: requests.Response, *args: object, **kwargs: object) -> None:
+        # Requests reads a redirect's whole body to prepare `Response.next`, even with redirects off, before
+        # `get` returns. A response hook runs first, so the body is never read.
+        if response.is_redirect or response.is_permanent_redirect:
+            response.close()
+            raise JSONDocumentFetchError(f"{what} endpoint returned a redirect, and redirects are not allowed")
+
     try:
         with pinned_session(url) as session:
             try:
                 response = session.get(
                     url,
                     timeout=timeout_seconds,
-                    headers={"Accept": "application/json", "User-Agent": user_agent},
+                    headers={"Accept": "application/json", "Accept-Encoding": "identity", "User-Agent": user_agent},
                     stream=True,
                     allow_redirects=False,
+                    hooks={"response": [refuse_redirect]},
                 )
             except requests.RequestException as e:
                 # The exception text can carry the pinned IP and connection internals, so the message names
@@ -121,17 +130,26 @@ def _read_body(response: requests.Response, *, what: str, max_size: int, timeout
         content_length = 0
     if content_length > max_size:
         raise JSONDocumentRejectedError(f"{what} exceeds {max_size} byte limit")
+    # Decoding a compressed body reads until it has output, which a slow server can stretch past the deadline.
+    if response.headers.get("Content-Encoding", "identity").strip().lower() not in ("", "identity"):
+        raise JSONDocumentRejectedError(f"{what} must not be compressed")
 
     # The per-read timeout alone lets a server that sends one byte just inside it keep the connection open
     # indefinitely. `read1` returns after a single socket read, so the deadline is checked as bytes arrive.
     deadline = time.monotonic() + timeout_seconds * 2
     chunks: list[bytes] = []
     bytes_read = 0
-    while chunk := response.raw.read1(4096, decode_content=True):
-        bytes_read += len(chunk)
-        if bytes_read > max_size:
-            raise JSONDocumentRejectedError(f"{what} exceeds {max_size} byte limit")
-        chunks.append(chunk)
-        if time.monotonic() > deadline:
-            raise JSONDocumentFetchError(f"{what} fetch exceeded total time limit")
+    try:
+        while chunk := response.raw.read1(4096, decode_content=False):
+            bytes_read += len(chunk)
+            if bytes_read > max_size:
+                raise JSONDocumentRejectedError(f"{what} exceeds {max_size} byte limit")
+            chunks.append(chunk)
+            if time.monotonic() > deadline:
+                raise JSONDocumentFetchError(f"{what} fetch exceeded total time limit")
+    # Reading `raw` directly skips the wrapping that turns urllib3's errors into requests' own.
+    except (urllib3.exceptions.HTTPError, OSError) as e:
+        if isinstance(e, urllib3.exceptions.ReadTimeoutError):
+            raise JSONDocumentFetchError(f"{what} fetch timed out after {timeout_seconds:g} seconds") from e
+        raise JSONDocumentFetchError(f"{what} fetch failed while reading the response") from e
     return b"".join(chunks)
