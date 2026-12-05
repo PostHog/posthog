@@ -8467,6 +8467,11 @@ const schema87 = {
         math_group_type_index: { enum: [0, 1, 2, 3, 4], type: 'number' },
         math_hogql: { type: 'string' },
         math_multiplier: { type: 'number' },
+        math_percentile: {
+            description:
+                'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.',
+            type: 'number',
+        },
         math_property: { type: 'string' },
         math_property_revenue_currency: { $ref: '#/definitions/RevenueCurrencyPropertyConfig' },
         math_property_type: { type: 'string' },
@@ -8509,7 +8514,10 @@ const schema90 = {
     type: 'string',
 }
 const schema91 = { enum: ['total', 'first_time_for_user', 'first_time_for_user_with_filters'], type: 'string' }
-const schema92 = { enum: ['avg', 'sum', 'min', 'max', 'median', 'p75', 'p90', 'p95', 'p99'], type: 'string' }
+const schema92 = {
+    enum: ['avg', 'sum', 'min', 'max', 'median', 'p75', 'p90', 'p95', 'p99', 'custom_percentile'],
+    type: 'string',
+}
 const schema93 = {
     enum: [
         'avg_count_per_actor',
@@ -8520,6 +8528,7 @@ const schema93 = {
         'p90_count_per_actor',
         'p95_count_per_actor',
         'p99_count_per_actor',
+        'custom_percentile_count_per_actor',
     ],
     type: 'string',
 }
@@ -8639,7 +8648,8 @@ function validate93(data, { instancePath = '', parentData, parentDataProperty, r
                     data === 'p75' ||
                     data === 'p90' ||
                     data === 'p95' ||
-                    data === 'p99'
+                    data === 'p99' ||
+                    data === 'custom_percentile'
                 )
             ) {
                 const err5 = {
@@ -8684,7 +8694,8 @@ function validate93(data, { instancePath = '', parentData, parentDataProperty, r
                         data === 'p75_count_per_actor' ||
                         data === 'p90_count_per_actor' ||
                         data === 'p95_count_per_actor' ||
-                        data === 'p99_count_per_actor'
+                        data === 'p99_count_per_actor' ||
+                        data === 'custom_percentile_count_per_actor'
                     )
                 ) {
                     const err7 = {
@@ -9582,16 +9593,17 @@ function validate91(data, { instancePath = '', parentData, parentDataProperty, r
                                                         var valid0 = true
                                                     }
                                                     if (valid0) {
-                                                        if (data.math_property !== undefined) {
+                                                        if (data.math_percentile !== undefined) {
+                                                            let data10 = data.math_percentile
                                                             const _errs21 = errors
-                                                            if (typeof data.math_property !== 'string') {
+                                                            if (!(typeof data10 == 'number' && isFinite(data10))) {
                                                                 validate91.errors = [
                                                                     {
-                                                                        instancePath: instancePath + '/math_property',
-                                                                        schemaPath: '#/properties/math_property/type',
+                                                                        instancePath: instancePath + '/math_percentile',
+                                                                        schemaPath: '#/properties/math_percentile/type',
                                                                         keyword: 'type',
-                                                                        params: { type: 'string' },
-                                                                        message: 'must be string',
+                                                                        params: { type: 'number' },
+                                                                        message: 'must be number',
                                                                     },
                                                                 ]
                                                                 return false
@@ -9601,61 +9613,66 @@ function validate91(data, { instancePath = '', parentData, parentDataProperty, r
                                                             var valid0 = true
                                                         }
                                                         if (valid0) {
-                                                            if (data.math_property_revenue_currency !== undefined) {
+                                                            if (data.math_property !== undefined) {
                                                                 const _errs23 = errors
-                                                                if (
-                                                                    !validate95(data.math_property_revenue_currency, {
-                                                                        instancePath:
-                                                                            instancePath +
-                                                                            '/math_property_revenue_currency',
-                                                                        parentData: data,
-                                                                        parentDataProperty:
-                                                                            'math_property_revenue_currency',
-                                                                        rootData,
-                                                                    })
-                                                                ) {
-                                                                    vErrors =
-                                                                        vErrors === null
-                                                                            ? validate95.errors
-                                                                            : vErrors.concat(validate95.errors)
-                                                                    errors = vErrors.length
+                                                                if (typeof data.math_property !== 'string') {
+                                                                    validate91.errors = [
+                                                                        {
+                                                                            instancePath:
+                                                                                instancePath + '/math_property',
+                                                                            schemaPath:
+                                                                                '#/properties/math_property/type',
+                                                                            keyword: 'type',
+                                                                            params: { type: 'string' },
+                                                                            message: 'must be string',
+                                                                        },
+                                                                    ]
+                                                                    return false
                                                                 }
                                                                 var valid0 = _errs23 === errors
                                                             } else {
                                                                 var valid0 = true
                                                             }
                                                             if (valid0) {
-                                                                if (data.math_property_type !== undefined) {
-                                                                    const _errs24 = errors
-                                                                    if (typeof data.math_property_type !== 'string') {
-                                                                        validate91.errors = [
+                                                                if (data.math_property_revenue_currency !== undefined) {
+                                                                    const _errs25 = errors
+                                                                    if (
+                                                                        !validate95(
+                                                                            data.math_property_revenue_currency,
                                                                             {
                                                                                 instancePath:
                                                                                     instancePath +
-                                                                                    '/math_property_type',
-                                                                                schemaPath:
-                                                                                    '#/properties/math_property_type/type',
-                                                                                keyword: 'type',
-                                                                                params: { type: 'string' },
-                                                                                message: 'must be string',
-                                                                            },
-                                                                        ]
-                                                                        return false
+                                                                                    '/math_property_revenue_currency',
+                                                                                parentData: data,
+                                                                                parentDataProperty:
+                                                                                    'math_property_revenue_currency',
+                                                                                rootData,
+                                                                            }
+                                                                        )
+                                                                    ) {
+                                                                        vErrors =
+                                                                            vErrors === null
+                                                                                ? validate95.errors
+                                                                                : vErrors.concat(validate95.errors)
+                                                                        errors = vErrors.length
                                                                     }
-                                                                    var valid0 = _errs24 === errors
+                                                                    var valid0 = _errs25 === errors
                                                                 } else {
                                                                     var valid0 = true
                                                                 }
                                                                 if (valid0) {
-                                                                    if (data.name !== undefined) {
+                                                                    if (data.math_property_type !== undefined) {
                                                                         const _errs26 = errors
-                                                                        if (typeof data.name !== 'string') {
+                                                                        if (
+                                                                            typeof data.math_property_type !== 'string'
+                                                                        ) {
                                                                             validate91.errors = [
                                                                                 {
                                                                                     instancePath:
-                                                                                        instancePath + '/name',
+                                                                                        instancePath +
+                                                                                        '/math_property_type',
                                                                                     schemaPath:
-                                                                                        '#/properties/name/type',
+                                                                                        '#/properties/math_property_type/type',
                                                                                     keyword: 'type',
                                                                                     params: { type: 'string' },
                                                                                     message: 'must be string',
@@ -9668,22 +9685,18 @@ function validate91(data, { instancePath = '', parentData, parentDataProperty, r
                                                                         var valid0 = true
                                                                     }
                                                                     if (valid0) {
-                                                                        if (data.optionalInFunnel !== undefined) {
+                                                                        if (data.name !== undefined) {
                                                                             const _errs28 = errors
-                                                                            if (
-                                                                                typeof data.optionalInFunnel !==
-                                                                                'boolean'
-                                                                            ) {
+                                                                            if (typeof data.name !== 'string') {
                                                                                 validate91.errors = [
                                                                                     {
                                                                                         instancePath:
-                                                                                            instancePath +
-                                                                                            '/optionalInFunnel',
+                                                                                            instancePath + '/name',
                                                                                         schemaPath:
-                                                                                            '#/properties/optionalInFunnel/type',
+                                                                                            '#/properties/name/type',
                                                                                         keyword: 'type',
-                                                                                        params: { type: 'boolean' },
-                                                                                        message: 'must be boolean',
+                                                                                        params: { type: 'string' },
+                                                                                        message: 'must be string',
                                                                                     },
                                                                                 ]
                                                                                 return false
@@ -9693,112 +9706,72 @@ function validate91(data, { instancePath = '', parentData, parentDataProperty, r
                                                                             var valid0 = true
                                                                         }
                                                                         if (valid0) {
-                                                                            if (data.orderBy !== undefined) {
-                                                                                let data15 = data.orderBy
+                                                                            if (data.optionalInFunnel !== undefined) {
                                                                                 const _errs30 = errors
-                                                                                if (errors === _errs30) {
-                                                                                    if (Array.isArray(data15)) {
-                                                                                        var valid3 = true
-                                                                                        const len1 = data15.length
-                                                                                        for (
-                                                                                            let i1 = 0;
-                                                                                            i1 < len1;
-                                                                                            i1++
-                                                                                        ) {
-                                                                                            const _errs32 = errors
-                                                                                            if (
-                                                                                                typeof data15[i1] !==
-                                                                                                'string'
-                                                                                            ) {
-                                                                                                validate91.errors = [
-                                                                                                    {
-                                                                                                        instancePath:
-                                                                                                            instancePath +
-                                                                                                            '/orderBy/' +
-                                                                                                            i1,
-                                                                                                        schemaPath:
-                                                                                                            '#/properties/orderBy/items/type',
-                                                                                                        keyword: 'type',
-                                                                                                        params: {
-                                                                                                            type: 'string',
-                                                                                                        },
-                                                                                                        message:
-                                                                                                            'must be string',
-                                                                                                    },
-                                                                                                ]
-                                                                                                return false
-                                                                                            }
-                                                                                            var valid3 =
-                                                                                                _errs32 === errors
-                                                                                            if (!valid3) {
-                                                                                                break
-                                                                                            }
-                                                                                        }
-                                                                                    } else {
-                                                                                        validate91.errors = [
-                                                                                            {
-                                                                                                instancePath:
-                                                                                                    instancePath +
-                                                                                                    '/orderBy',
-                                                                                                schemaPath:
-                                                                                                    '#/properties/orderBy/type',
-                                                                                                keyword: 'type',
-                                                                                                params: {
-                                                                                                    type: 'array',
-                                                                                                },
-                                                                                                message:
-                                                                                                    'must be array',
-                                                                                            },
-                                                                                        ]
-                                                                                        return false
-                                                                                    }
+                                                                                if (
+                                                                                    typeof data.optionalInFunnel !==
+                                                                                    'boolean'
+                                                                                ) {
+                                                                                    validate91.errors = [
+                                                                                        {
+                                                                                            instancePath:
+                                                                                                instancePath +
+                                                                                                '/optionalInFunnel',
+                                                                                            schemaPath:
+                                                                                                '#/properties/optionalInFunnel/type',
+                                                                                            keyword: 'type',
+                                                                                            params: { type: 'boolean' },
+                                                                                            message: 'must be boolean',
+                                                                                        },
+                                                                                    ]
+                                                                                    return false
                                                                                 }
                                                                                 var valid0 = _errs30 === errors
                                                                             } else {
                                                                                 var valid0 = true
                                                                             }
                                                                             if (valid0) {
-                                                                                if (data.properties !== undefined) {
-                                                                                    let data17 = data.properties
-                                                                                    const _errs34 = errors
-                                                                                    if (errors === _errs34) {
-                                                                                        if (Array.isArray(data17)) {
-                                                                                            var valid4 = true
-                                                                                            const len2 = data17.length
+                                                                                if (data.orderBy !== undefined) {
+                                                                                    let data16 = data.orderBy
+                                                                                    const _errs32 = errors
+                                                                                    if (errors === _errs32) {
+                                                                                        if (Array.isArray(data16)) {
+                                                                                            var valid3 = true
+                                                                                            const len1 = data16.length
                                                                                             for (
-                                                                                                let i2 = 0;
-                                                                                                i2 < len2;
-                                                                                                i2++
+                                                                                                let i1 = 0;
+                                                                                                i1 < len1;
+                                                                                                i1++
                                                                                             ) {
-                                                                                                const _errs36 = errors
+                                                                                                const _errs34 = errors
                                                                                                 if (
-                                                                                                    !validate11(
-                                                                                                        data17[i2],
-                                                                                                        {
-                                                                                                            instancePath:
-                                                                                                                instancePath +
-                                                                                                                '/properties/' +
-                                                                                                                i2,
-                                                                                                            parentData:
-                                                                                                                data17,
-                                                                                                            parentDataProperty:
-                                                                                                                i2,
-                                                                                                            rootData,
-                                                                                                        }
-                                                                                                    )
+                                                                                                    typeof data16[
+                                                                                                        i1
+                                                                                                    ] !== 'string'
                                                                                                 ) {
-                                                                                                    vErrors =
-                                                                                                        vErrors === null
-                                                                                                            ? validate11.errors
-                                                                                                            : vErrors.concat(
-                                                                                                                  validate11.errors
-                                                                                                              )
-                                                                                                    errors =
-                                                                                                        vErrors.length
+                                                                                                    validate91.errors =
+                                                                                                        [
+                                                                                                            {
+                                                                                                                instancePath:
+                                                                                                                    instancePath +
+                                                                                                                    '/orderBy/' +
+                                                                                                                    i1,
+                                                                                                                schemaPath:
+                                                                                                                    '#/properties/orderBy/items/type',
+                                                                                                                keyword:
+                                                                                                                    'type',
+                                                                                                                params: {
+                                                                                                                    type: 'string',
+                                                                                                                },
+                                                                                                                message:
+                                                                                                                    'must be string',
+                                                                                                            },
+                                                                                                        ]
+                                                                                                    return false
                                                                                                 }
-                                                                                                var valid4 =
-                                                                                                    _errs36 === errors
-                                                                                                if (!valid4) {
+                                                                                                var valid3 =
+                                                                                                    _errs34 === errors
+                                                                                                if (!valid3) {
                                                                                                     break
                                                                                                 }
                                                                                             }
@@ -9807,9 +9780,9 @@ function validate91(data, { instancePath = '', parentData, parentDataProperty, r
                                                                                                 {
                                                                                                     instancePath:
                                                                                                         instancePath +
-                                                                                                        '/properties',
+                                                                                                        '/orderBy',
                                                                                                     schemaPath:
-                                                                                                        '#/properties/properties/type',
+                                                                                                        '#/properties/orderBy/type',
                                                                                                     keyword: 'type',
                                                                                                     params: {
                                                                                                         type: 'array',
@@ -9821,69 +9794,111 @@ function validate91(data, { instancePath = '', parentData, parentDataProperty, r
                                                                                             return false
                                                                                         }
                                                                                     }
-                                                                                    var valid0 = _errs34 === errors
+                                                                                    var valid0 = _errs32 === errors
                                                                                 } else {
                                                                                     var valid0 = true
                                                                                 }
                                                                                 if (valid0) {
-                                                                                    if (data.response !== undefined) {
-                                                                                        let data19 = data.response
-                                                                                        const _errs37 = errors
-                                                                                        if (
-                                                                                            !(
-                                                                                                data19 &&
-                                                                                                typeof data19 ==
-                                                                                                    'object' &&
-                                                                                                !Array.isArray(data19)
-                                                                                            )
-                                                                                        ) {
-                                                                                            validate91.errors = [
-                                                                                                {
-                                                                                                    instancePath:
-                                                                                                        instancePath +
-                                                                                                        '/response',
-                                                                                                    schemaPath:
-                                                                                                        '#/properties/response/type',
-                                                                                                    keyword: 'type',
-                                                                                                    params: {
-                                                                                                        type: 'object',
+                                                                                    if (data.properties !== undefined) {
+                                                                                        let data18 = data.properties
+                                                                                        const _errs36 = errors
+                                                                                        if (errors === _errs36) {
+                                                                                            if (Array.isArray(data18)) {
+                                                                                                var valid4 = true
+                                                                                                const len2 =
+                                                                                                    data18.length
+                                                                                                for (
+                                                                                                    let i2 = 0;
+                                                                                                    i2 < len2;
+                                                                                                    i2++
+                                                                                                ) {
+                                                                                                    const _errs38 =
+                                                                                                        errors
+                                                                                                    if (
+                                                                                                        !validate11(
+                                                                                                            data18[i2],
+                                                                                                            {
+                                                                                                                instancePath:
+                                                                                                                    instancePath +
+                                                                                                                    '/properties/' +
+                                                                                                                    i2,
+                                                                                                                parentData:
+                                                                                                                    data18,
+                                                                                                                parentDataProperty:
+                                                                                                                    i2,
+                                                                                                                rootData,
+                                                                                                            }
+                                                                                                        )
+                                                                                                    ) {
+                                                                                                        vErrors =
+                                                                                                            vErrors ===
+                                                                                                            null
+                                                                                                                ? validate11.errors
+                                                                                                                : vErrors.concat(
+                                                                                                                      validate11.errors
+                                                                                                                  )
+                                                                                                        errors =
+                                                                                                            vErrors.length
+                                                                                                    }
+                                                                                                    var valid4 =
+                                                                                                        _errs38 ===
+                                                                                                        errors
+                                                                                                    if (!valid4) {
+                                                                                                        break
+                                                                                                    }
+                                                                                                }
+                                                                                            } else {
+                                                                                                validate91.errors = [
+                                                                                                    {
+                                                                                                        instancePath:
+                                                                                                            instancePath +
+                                                                                                            '/properties',
+                                                                                                        schemaPath:
+                                                                                                            '#/properties/properties/type',
+                                                                                                        keyword: 'type',
+                                                                                                        params: {
+                                                                                                            type: 'array',
+                                                                                                        },
+                                                                                                        message:
+                                                                                                            'must be array',
                                                                                                     },
-                                                                                                    message:
-                                                                                                        'must be object',
-                                                                                                },
-                                                                                            ]
-                                                                                            return false
+                                                                                                ]
+                                                                                                return false
+                                                                                            }
                                                                                         }
-                                                                                        var valid0 = _errs37 === errors
+                                                                                        var valid0 = _errs36 === errors
                                                                                     } else {
                                                                                         var valid0 = true
                                                                                     }
                                                                                     if (valid0) {
                                                                                         if (
-                                                                                            data.version !== undefined
+                                                                                            data.response !== undefined
                                                                                         ) {
-                                                                                            let data20 = data.version
+                                                                                            let data20 = data.response
                                                                                             const _errs39 = errors
                                                                                             if (
                                                                                                 !(
+                                                                                                    data20 &&
                                                                                                     typeof data20 ==
-                                                                                                        'number' &&
-                                                                                                    isFinite(data20)
+                                                                                                        'object' &&
+                                                                                                    !Array.isArray(
+                                                                                                        data20
+                                                                                                    )
                                                                                                 )
                                                                                             ) {
                                                                                                 validate91.errors = [
                                                                                                     {
                                                                                                         instancePath:
                                                                                                             instancePath +
-                                                                                                            '/version',
+                                                                                                            '/response',
                                                                                                         schemaPath:
-                                                                                                            '#/properties/version/type',
+                                                                                                            '#/properties/response/type',
                                                                                                         keyword: 'type',
                                                                                                         params: {
-                                                                                                            type: 'number',
+                                                                                                            type: 'object',
                                                                                                         },
                                                                                                         message:
-                                                                                                            'must be number',
+                                                                                                            'must be object',
                                                                                                     },
                                                                                                 ]
                                                                                                 return false
@@ -9892,6 +9907,46 @@ function validate91(data, { instancePath = '', parentData, parentDataProperty, r
                                                                                                 _errs39 === errors
                                                                                         } else {
                                                                                             var valid0 = true
+                                                                                        }
+                                                                                        if (valid0) {
+                                                                                            if (
+                                                                                                data.version !==
+                                                                                                undefined
+                                                                                            ) {
+                                                                                                let data21 =
+                                                                                                    data.version
+                                                                                                const _errs41 = errors
+                                                                                                if (
+                                                                                                    !(
+                                                                                                        typeof data21 ==
+                                                                                                            'number' &&
+                                                                                                        isFinite(data21)
+                                                                                                    )
+                                                                                                ) {
+                                                                                                    validate91.errors =
+                                                                                                        [
+                                                                                                            {
+                                                                                                                instancePath:
+                                                                                                                    instancePath +
+                                                                                                                    '/version',
+                                                                                                                schemaPath:
+                                                                                                                    '#/properties/version/type',
+                                                                                                                keyword:
+                                                                                                                    'type',
+                                                                                                                params: {
+                                                                                                                    type: 'number',
+                                                                                                                },
+                                                                                                                message:
+                                                                                                                    'must be number',
+                                                                                                            },
+                                                                                                        ]
+                                                                                                    return false
+                                                                                                }
+                                                                                                var valid0 =
+                                                                                                    _errs41 === errors
+                                                                                            } else {
+                                                                                                var valid0 = true
+                                                                                            }
                                                                                         }
                                                                                     }
                                                                                 }
@@ -9944,6 +9999,11 @@ const schema100 = {
         math_group_type_index: { enum: [0, 1, 2, 3, 4], type: 'number' },
         math_hogql: { type: 'string' },
         math_multiplier: { type: 'number' },
+        math_percentile: {
+            description:
+                'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.',
+            type: 'number',
+        },
         math_property: { type: 'string' },
         math_property_revenue_currency: { $ref: '#/definitions/RevenueCurrencyPropertyConfig' },
         math_property_type: { type: 'string' },
@@ -10211,16 +10271,17 @@ function validate99(data, { instancePath = '', parentData, parentDataProperty, r
                                                     var valid0 = true
                                                 }
                                                 if (valid0) {
-                                                    if (data.math_property !== undefined) {
+                                                    if (data.math_percentile !== undefined) {
+                                                        let data9 = data.math_percentile
                                                         const _errs19 = errors
-                                                        if (typeof data.math_property !== 'string') {
+                                                        if (!(typeof data9 == 'number' && isFinite(data9))) {
                                                             validate99.errors = [
                                                                 {
-                                                                    instancePath: instancePath + '/math_property',
-                                                                    schemaPath: '#/properties/math_property/type',
+                                                                    instancePath: instancePath + '/math_percentile',
+                                                                    schemaPath: '#/properties/math_percentile/type',
                                                                     keyword: 'type',
-                                                                    params: { type: 'string' },
-                                                                    message: 'must be string',
+                                                                    params: { type: 'number' },
+                                                                    message: 'must be number',
                                                                 },
                                                             ]
                                                             return false
@@ -10230,58 +10291,59 @@ function validate99(data, { instancePath = '', parentData, parentDataProperty, r
                                                         var valid0 = true
                                                     }
                                                     if (valid0) {
-                                                        if (data.math_property_revenue_currency !== undefined) {
+                                                        if (data.math_property !== undefined) {
                                                             const _errs21 = errors
-                                                            if (
-                                                                !validate95(data.math_property_revenue_currency, {
-                                                                    instancePath:
-                                                                        instancePath +
-                                                                        '/math_property_revenue_currency',
-                                                                    parentData: data,
-                                                                    parentDataProperty:
-                                                                        'math_property_revenue_currency',
-                                                                    rootData,
-                                                                })
-                                                            ) {
-                                                                vErrors =
-                                                                    vErrors === null
-                                                                        ? validate95.errors
-                                                                        : vErrors.concat(validate95.errors)
-                                                                errors = vErrors.length
+                                                            if (typeof data.math_property !== 'string') {
+                                                                validate99.errors = [
+                                                                    {
+                                                                        instancePath: instancePath + '/math_property',
+                                                                        schemaPath: '#/properties/math_property/type',
+                                                                        keyword: 'type',
+                                                                        params: { type: 'string' },
+                                                                        message: 'must be string',
+                                                                    },
+                                                                ]
+                                                                return false
                                                             }
                                                             var valid0 = _errs21 === errors
                                                         } else {
                                                             var valid0 = true
                                                         }
                                                         if (valid0) {
-                                                            if (data.math_property_type !== undefined) {
-                                                                const _errs22 = errors
-                                                                if (typeof data.math_property_type !== 'string') {
-                                                                    validate99.errors = [
-                                                                        {
-                                                                            instancePath:
-                                                                                instancePath + '/math_property_type',
-                                                                            schemaPath:
-                                                                                '#/properties/math_property_type/type',
-                                                                            keyword: 'type',
-                                                                            params: { type: 'string' },
-                                                                            message: 'must be string',
-                                                                        },
-                                                                    ]
-                                                                    return false
+                                                            if (data.math_property_revenue_currency !== undefined) {
+                                                                const _errs23 = errors
+                                                                if (
+                                                                    !validate95(data.math_property_revenue_currency, {
+                                                                        instancePath:
+                                                                            instancePath +
+                                                                            '/math_property_revenue_currency',
+                                                                        parentData: data,
+                                                                        parentDataProperty:
+                                                                            'math_property_revenue_currency',
+                                                                        rootData,
+                                                                    })
+                                                                ) {
+                                                                    vErrors =
+                                                                        vErrors === null
+                                                                            ? validate95.errors
+                                                                            : vErrors.concat(validate95.errors)
+                                                                    errors = vErrors.length
                                                                 }
-                                                                var valid0 = _errs22 === errors
+                                                                var valid0 = _errs23 === errors
                                                             } else {
                                                                 var valid0 = true
                                                             }
                                                             if (valid0) {
-                                                                if (data.name !== undefined) {
+                                                                if (data.math_property_type !== undefined) {
                                                                     const _errs24 = errors
-                                                                    if (typeof data.name !== 'string') {
+                                                                    if (typeof data.math_property_type !== 'string') {
                                                                         validate99.errors = [
                                                                             {
-                                                                                instancePath: instancePath + '/name',
-                                                                                schemaPath: '#/properties/name/type',
+                                                                                instancePath:
+                                                                                    instancePath +
+                                                                                    '/math_property_type',
+                                                                                schemaPath:
+                                                                                    '#/properties/math_property_type/type',
                                                                                 keyword: 'type',
                                                                                 params: { type: 'string' },
                                                                                 message: 'must be string',
@@ -10294,21 +10356,18 @@ function validate99(data, { instancePath = '', parentData, parentDataProperty, r
                                                                     var valid0 = true
                                                                 }
                                                                 if (valid0) {
-                                                                    if (data.optionalInFunnel !== undefined) {
+                                                                    if (data.name !== undefined) {
                                                                         const _errs26 = errors
-                                                                        if (
-                                                                            typeof data.optionalInFunnel !== 'boolean'
-                                                                        ) {
+                                                                        if (typeof data.name !== 'string') {
                                                                             validate99.errors = [
                                                                                 {
                                                                                     instancePath:
-                                                                                        instancePath +
-                                                                                        '/optionalInFunnel',
+                                                                                        instancePath + '/name',
                                                                                     schemaPath:
-                                                                                        '#/properties/optionalInFunnel/type',
+                                                                                        '#/properties/name/type',
                                                                                     keyword: 'type',
-                                                                                    params: { type: 'boolean' },
-                                                                                    message: 'must be boolean',
+                                                                                    params: { type: 'string' },
+                                                                                    message: 'must be string',
                                                                                 },
                                                                             ]
                                                                             return false
@@ -10318,111 +10377,121 @@ function validate99(data, { instancePath = '', parentData, parentDataProperty, r
                                                                         var valid0 = true
                                                                     }
                                                                     if (valid0) {
-                                                                        if (data.properties !== undefined) {
-                                                                            let data14 = data.properties
+                                                                        if (data.optionalInFunnel !== undefined) {
                                                                             const _errs28 = errors
-                                                                            if (errors === _errs28) {
-                                                                                if (Array.isArray(data14)) {
-                                                                                    var valid3 = true
-                                                                                    const len1 = data14.length
-                                                                                    for (let i1 = 0; i1 < len1; i1++) {
-                                                                                        const _errs30 = errors
-                                                                                        if (
-                                                                                            !validate11(data14[i1], {
-                                                                                                instancePath:
-                                                                                                    instancePath +
-                                                                                                    '/properties/' +
-                                                                                                    i1,
-                                                                                                parentData: data14,
-                                                                                                parentDataProperty: i1,
-                                                                                                rootData,
-                                                                                            })
-                                                                                        ) {
-                                                                                            vErrors =
-                                                                                                vErrors === null
-                                                                                                    ? validate11.errors
-                                                                                                    : vErrors.concat(
-                                                                                                          validate11.errors
-                                                                                                      )
-                                                                                            errors = vErrors.length
-                                                                                        }
-                                                                                        var valid3 = _errs30 === errors
-                                                                                        if (!valid3) {
-                                                                                            break
-                                                                                        }
-                                                                                    }
-                                                                                } else {
-                                                                                    validate99.errors = [
-                                                                                        {
-                                                                                            instancePath:
-                                                                                                instancePath +
-                                                                                                '/properties',
-                                                                                            schemaPath:
-                                                                                                '#/properties/properties/type',
-                                                                                            keyword: 'type',
-                                                                                            params: { type: 'array' },
-                                                                                            message: 'must be array',
-                                                                                        },
-                                                                                    ]
-                                                                                    return false
-                                                                                }
+                                                                            if (
+                                                                                typeof data.optionalInFunnel !==
+                                                                                'boolean'
+                                                                            ) {
+                                                                                validate99.errors = [
+                                                                                    {
+                                                                                        instancePath:
+                                                                                            instancePath +
+                                                                                            '/optionalInFunnel',
+                                                                                        schemaPath:
+                                                                                            '#/properties/optionalInFunnel/type',
+                                                                                        keyword: 'type',
+                                                                                        params: { type: 'boolean' },
+                                                                                        message: 'must be boolean',
+                                                                                    },
+                                                                                ]
+                                                                                return false
                                                                             }
                                                                             var valid0 = _errs28 === errors
                                                                         } else {
                                                                             var valid0 = true
                                                                         }
                                                                         if (valid0) {
-                                                                            if (data.response !== undefined) {
-                                                                                let data16 = data.response
-                                                                                const _errs31 = errors
-                                                                                if (
-                                                                                    !(
-                                                                                        data16 &&
-                                                                                        typeof data16 == 'object' &&
-                                                                                        !Array.isArray(data16)
-                                                                                    )
-                                                                                ) {
-                                                                                    validate99.errors = [
-                                                                                        {
-                                                                                            instancePath:
-                                                                                                instancePath +
-                                                                                                '/response',
-                                                                                            schemaPath:
-                                                                                                '#/properties/response/type',
-                                                                                            keyword: 'type',
-                                                                                            params: { type: 'object' },
-                                                                                            message: 'must be object',
-                                                                                        },
-                                                                                    ]
-                                                                                    return false
+                                                                            if (data.properties !== undefined) {
+                                                                                let data15 = data.properties
+                                                                                const _errs30 = errors
+                                                                                if (errors === _errs30) {
+                                                                                    if (Array.isArray(data15)) {
+                                                                                        var valid3 = true
+                                                                                        const len1 = data15.length
+                                                                                        for (
+                                                                                            let i1 = 0;
+                                                                                            i1 < len1;
+                                                                                            i1++
+                                                                                        ) {
+                                                                                            const _errs32 = errors
+                                                                                            if (
+                                                                                                !validate11(
+                                                                                                    data15[i1],
+                                                                                                    {
+                                                                                                        instancePath:
+                                                                                                            instancePath +
+                                                                                                            '/properties/' +
+                                                                                                            i1,
+                                                                                                        parentData:
+                                                                                                            data15,
+                                                                                                        parentDataProperty:
+                                                                                                            i1,
+                                                                                                        rootData,
+                                                                                                    }
+                                                                                                )
+                                                                                            ) {
+                                                                                                vErrors =
+                                                                                                    vErrors === null
+                                                                                                        ? validate11.errors
+                                                                                                        : vErrors.concat(
+                                                                                                              validate11.errors
+                                                                                                          )
+                                                                                                errors = vErrors.length
+                                                                                            }
+                                                                                            var valid3 =
+                                                                                                _errs32 === errors
+                                                                                            if (!valid3) {
+                                                                                                break
+                                                                                            }
+                                                                                        }
+                                                                                    } else {
+                                                                                        validate99.errors = [
+                                                                                            {
+                                                                                                instancePath:
+                                                                                                    instancePath +
+                                                                                                    '/properties',
+                                                                                                schemaPath:
+                                                                                                    '#/properties/properties/type',
+                                                                                                keyword: 'type',
+                                                                                                params: {
+                                                                                                    type: 'array',
+                                                                                                },
+                                                                                                message:
+                                                                                                    'must be array',
+                                                                                            },
+                                                                                        ]
+                                                                                        return false
+                                                                                    }
                                                                                 }
-                                                                                var valid0 = _errs31 === errors
+                                                                                var valid0 = _errs30 === errors
                                                                             } else {
                                                                                 var valid0 = true
                                                                             }
                                                                             if (valid0) {
-                                                                                if (data.version !== undefined) {
-                                                                                    let data17 = data.version
+                                                                                if (data.response !== undefined) {
+                                                                                    let data17 = data.response
                                                                                     const _errs33 = errors
                                                                                     if (
                                                                                         !(
-                                                                                            typeof data17 == 'number' &&
-                                                                                            isFinite(data17)
+                                                                                            data17 &&
+                                                                                            typeof data17 == 'object' &&
+                                                                                            !Array.isArray(data17)
                                                                                         )
                                                                                     ) {
                                                                                         validate99.errors = [
                                                                                             {
                                                                                                 instancePath:
                                                                                                     instancePath +
-                                                                                                    '/version',
+                                                                                                    '/response',
                                                                                                 schemaPath:
-                                                                                                    '#/properties/version/type',
+                                                                                                    '#/properties/response/type',
                                                                                                 keyword: 'type',
                                                                                                 params: {
-                                                                                                    type: 'number',
+                                                                                                    type: 'object',
                                                                                                 },
                                                                                                 message:
-                                                                                                    'must be number',
+                                                                                                    'must be object',
                                                                                             },
                                                                                         ]
                                                                                         return false
@@ -10430,6 +10499,39 @@ function validate99(data, { instancePath = '', parentData, parentDataProperty, r
                                                                                     var valid0 = _errs33 === errors
                                                                                 } else {
                                                                                     var valid0 = true
+                                                                                }
+                                                                                if (valid0) {
+                                                                                    if (data.version !== undefined) {
+                                                                                        let data18 = data.version
+                                                                                        const _errs35 = errors
+                                                                                        if (
+                                                                                            !(
+                                                                                                typeof data18 ==
+                                                                                                    'number' &&
+                                                                                                isFinite(data18)
+                                                                                            )
+                                                                                        ) {
+                                                                                            validate99.errors = [
+                                                                                                {
+                                                                                                    instancePath:
+                                                                                                        instancePath +
+                                                                                                        '/version',
+                                                                                                    schemaPath:
+                                                                                                        '#/properties/version/type',
+                                                                                                    keyword: 'type',
+                                                                                                    params: {
+                                                                                                        type: 'number',
+                                                                                                    },
+                                                                                                    message:
+                                                                                                        'must be number',
+                                                                                                },
+                                                                                            ]
+                                                                                            return false
+                                                                                        }
+                                                                                        var valid0 = _errs35 === errors
+                                                                                    } else {
+                                                                                        var valid0 = true
+                                                                                    }
                                                                                 }
                                                                             }
                                                                         }
@@ -10481,6 +10583,11 @@ const schema102 = {
         math_group_type_index: { enum: [0, 1, 2, 3, 4], type: 'number' },
         math_hogql: { type: 'string' },
         math_multiplier: { type: 'number' },
+        math_percentile: {
+            description:
+                'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.',
+            type: 'number',
+        },
         math_property: { type: 'string' },
         math_property_revenue_currency: { $ref: '#/definitions/RevenueCurrencyPropertyConfig' },
         math_property_type: { type: 'string' },
@@ -10778,16 +10885,17 @@ function validate105(data, { instancePath = '', parentData, parentDataProperty, 
                                                         var valid0 = true
                                                     }
                                                     if (valid0) {
-                                                        if (data.math_property !== undefined) {
+                                                        if (data.math_percentile !== undefined) {
+                                                            let data10 = data.math_percentile
                                                             const _errs20 = errors
-                                                            if (typeof data.math_property !== 'string') {
+                                                            if (!(typeof data10 == 'number' && isFinite(data10))) {
                                                                 validate105.errors = [
                                                                     {
-                                                                        instancePath: instancePath + '/math_property',
-                                                                        schemaPath: '#/properties/math_property/type',
+                                                                        instancePath: instancePath + '/math_percentile',
+                                                                        schemaPath: '#/properties/math_percentile/type',
                                                                         keyword: 'type',
-                                                                        params: { type: 'string' },
-                                                                        message: 'must be string',
+                                                                        params: { type: 'number' },
+                                                                        message: 'must be number',
                                                                     },
                                                                 ]
                                                                 return false
@@ -10797,61 +10905,66 @@ function validate105(data, { instancePath = '', parentData, parentDataProperty, 
                                                             var valid0 = true
                                                         }
                                                         if (valid0) {
-                                                            if (data.math_property_revenue_currency !== undefined) {
+                                                            if (data.math_property !== undefined) {
                                                                 const _errs22 = errors
-                                                                if (
-                                                                    !validate95(data.math_property_revenue_currency, {
-                                                                        instancePath:
-                                                                            instancePath +
-                                                                            '/math_property_revenue_currency',
-                                                                        parentData: data,
-                                                                        parentDataProperty:
-                                                                            'math_property_revenue_currency',
-                                                                        rootData,
-                                                                    })
-                                                                ) {
-                                                                    vErrors =
-                                                                        vErrors === null
-                                                                            ? validate95.errors
-                                                                            : vErrors.concat(validate95.errors)
-                                                                    errors = vErrors.length
+                                                                if (typeof data.math_property !== 'string') {
+                                                                    validate105.errors = [
+                                                                        {
+                                                                            instancePath:
+                                                                                instancePath + '/math_property',
+                                                                            schemaPath:
+                                                                                '#/properties/math_property/type',
+                                                                            keyword: 'type',
+                                                                            params: { type: 'string' },
+                                                                            message: 'must be string',
+                                                                        },
+                                                                    ]
+                                                                    return false
                                                                 }
                                                                 var valid0 = _errs22 === errors
                                                             } else {
                                                                 var valid0 = true
                                                             }
                                                             if (valid0) {
-                                                                if (data.math_property_type !== undefined) {
-                                                                    const _errs23 = errors
-                                                                    if (typeof data.math_property_type !== 'string') {
-                                                                        validate105.errors = [
+                                                                if (data.math_property_revenue_currency !== undefined) {
+                                                                    const _errs24 = errors
+                                                                    if (
+                                                                        !validate95(
+                                                                            data.math_property_revenue_currency,
                                                                             {
                                                                                 instancePath:
                                                                                     instancePath +
-                                                                                    '/math_property_type',
-                                                                                schemaPath:
-                                                                                    '#/properties/math_property_type/type',
-                                                                                keyword: 'type',
-                                                                                params: { type: 'string' },
-                                                                                message: 'must be string',
-                                                                            },
-                                                                        ]
-                                                                        return false
+                                                                                    '/math_property_revenue_currency',
+                                                                                parentData: data,
+                                                                                parentDataProperty:
+                                                                                    'math_property_revenue_currency',
+                                                                                rootData,
+                                                                            }
+                                                                        )
+                                                                    ) {
+                                                                        vErrors =
+                                                                            vErrors === null
+                                                                                ? validate95.errors
+                                                                                : vErrors.concat(validate95.errors)
+                                                                        errors = vErrors.length
                                                                     }
-                                                                    var valid0 = _errs23 === errors
+                                                                    var valid0 = _errs24 === errors
                                                                 } else {
                                                                     var valid0 = true
                                                                 }
                                                                 if (valid0) {
-                                                                    if (data.name !== undefined) {
+                                                                    if (data.math_property_type !== undefined) {
                                                                         const _errs25 = errors
-                                                                        if (typeof data.name !== 'string') {
+                                                                        if (
+                                                                            typeof data.math_property_type !== 'string'
+                                                                        ) {
                                                                             validate105.errors = [
                                                                                 {
                                                                                     instancePath:
-                                                                                        instancePath + '/name',
+                                                                                        instancePath +
+                                                                                        '/math_property_type',
                                                                                     schemaPath:
-                                                                                        '#/properties/name/type',
+                                                                                        '#/properties/math_property_type/type',
                                                                                     keyword: 'type',
                                                                                     params: { type: 'string' },
                                                                                     message: 'must be string',
@@ -10864,22 +10977,18 @@ function validate105(data, { instancePath = '', parentData, parentDataProperty, 
                                                                         var valid0 = true
                                                                     }
                                                                     if (valid0) {
-                                                                        if (data.optionalInFunnel !== undefined) {
+                                                                        if (data.name !== undefined) {
                                                                             const _errs27 = errors
-                                                                            if (
-                                                                                typeof data.optionalInFunnel !==
-                                                                                'boolean'
-                                                                            ) {
+                                                                            if (typeof data.name !== 'string') {
                                                                                 validate105.errors = [
                                                                                     {
                                                                                         instancePath:
-                                                                                            instancePath +
-                                                                                            '/optionalInFunnel',
+                                                                                            instancePath + '/name',
                                                                                         schemaPath:
-                                                                                            '#/properties/optionalInFunnel/type',
+                                                                                            '#/properties/name/type',
                                                                                         keyword: 'type',
-                                                                                        params: { type: 'boolean' },
-                                                                                        message: 'must be boolean',
+                                                                                        params: { type: 'string' },
+                                                                                        message: 'must be string',
                                                                                     },
                                                                                 ]
                                                                                 return false
@@ -10889,124 +10998,123 @@ function validate105(data, { instancePath = '', parentData, parentDataProperty, 
                                                                             var valid0 = true
                                                                         }
                                                                         if (valid0) {
-                                                                            if (data.properties !== undefined) {
-                                                                                let data15 = data.properties
+                                                                            if (data.optionalInFunnel !== undefined) {
                                                                                 const _errs29 = errors
-                                                                                if (errors === _errs29) {
-                                                                                    if (Array.isArray(data15)) {
-                                                                                        var valid2 = true
-                                                                                        const len1 = data15.length
-                                                                                        for (
-                                                                                            let i1 = 0;
-                                                                                            i1 < len1;
-                                                                                            i1++
-                                                                                        ) {
-                                                                                            const _errs31 = errors
-                                                                                            if (
-                                                                                                !validate11(
-                                                                                                    data15[i1],
-                                                                                                    {
-                                                                                                        instancePath:
-                                                                                                            instancePath +
-                                                                                                            '/properties/' +
-                                                                                                            i1,
-                                                                                                        parentData:
-                                                                                                            data15,
-                                                                                                        parentDataProperty:
-                                                                                                            i1,
-                                                                                                        rootData,
-                                                                                                    }
-                                                                                                )
-                                                                                            ) {
-                                                                                                vErrors =
-                                                                                                    vErrors === null
-                                                                                                        ? validate11.errors
-                                                                                                        : vErrors.concat(
-                                                                                                              validate11.errors
-                                                                                                          )
-                                                                                                errors = vErrors.length
-                                                                                            }
-                                                                                            var valid2 =
-                                                                                                _errs31 === errors
-                                                                                            if (!valid2) {
-                                                                                                break
-                                                                                            }
-                                                                                        }
-                                                                                    } else {
-                                                                                        validate105.errors = [
-                                                                                            {
-                                                                                                instancePath:
-                                                                                                    instancePath +
-                                                                                                    '/properties',
-                                                                                                schemaPath:
-                                                                                                    '#/properties/properties/type',
-                                                                                                keyword: 'type',
-                                                                                                params: {
-                                                                                                    type: 'array',
-                                                                                                },
-                                                                                                message:
-                                                                                                    'must be array',
-                                                                                            },
-                                                                                        ]
-                                                                                        return false
-                                                                                    }
+                                                                                if (
+                                                                                    typeof data.optionalInFunnel !==
+                                                                                    'boolean'
+                                                                                ) {
+                                                                                    validate105.errors = [
+                                                                                        {
+                                                                                            instancePath:
+                                                                                                instancePath +
+                                                                                                '/optionalInFunnel',
+                                                                                            schemaPath:
+                                                                                                '#/properties/optionalInFunnel/type',
+                                                                                            keyword: 'type',
+                                                                                            params: { type: 'boolean' },
+                                                                                            message: 'must be boolean',
+                                                                                        },
+                                                                                    ]
+                                                                                    return false
                                                                                 }
                                                                                 var valid0 = _errs29 === errors
                                                                             } else {
                                                                                 var valid0 = true
                                                                             }
                                                                             if (valid0) {
-                                                                                if (data.response !== undefined) {
-                                                                                    let data17 = data.response
-                                                                                    const _errs32 = errors
-                                                                                    if (
-                                                                                        !(
-                                                                                            data17 &&
-                                                                                            typeof data17 == 'object' &&
-                                                                                            !Array.isArray(data17)
-                                                                                        )
-                                                                                    ) {
-                                                                                        validate105.errors = [
-                                                                                            {
-                                                                                                instancePath:
-                                                                                                    instancePath +
-                                                                                                    '/response',
-                                                                                                schemaPath:
-                                                                                                    '#/properties/response/type',
-                                                                                                keyword: 'type',
-                                                                                                params: {
-                                                                                                    type: 'object',
+                                                                                if (data.properties !== undefined) {
+                                                                                    let data16 = data.properties
+                                                                                    const _errs31 = errors
+                                                                                    if (errors === _errs31) {
+                                                                                        if (Array.isArray(data16)) {
+                                                                                            var valid2 = true
+                                                                                            const len1 = data16.length
+                                                                                            for (
+                                                                                                let i1 = 0;
+                                                                                                i1 < len1;
+                                                                                                i1++
+                                                                                            ) {
+                                                                                                const _errs33 = errors
+                                                                                                if (
+                                                                                                    !validate11(
+                                                                                                        data16[i1],
+                                                                                                        {
+                                                                                                            instancePath:
+                                                                                                                instancePath +
+                                                                                                                '/properties/' +
+                                                                                                                i1,
+                                                                                                            parentData:
+                                                                                                                data16,
+                                                                                                            parentDataProperty:
+                                                                                                                i1,
+                                                                                                            rootData,
+                                                                                                        }
+                                                                                                    )
+                                                                                                ) {
+                                                                                                    vErrors =
+                                                                                                        vErrors === null
+                                                                                                            ? validate11.errors
+                                                                                                            : vErrors.concat(
+                                                                                                                  validate11.errors
+                                                                                                              )
+                                                                                                    errors =
+                                                                                                        vErrors.length
+                                                                                                }
+                                                                                                var valid2 =
+                                                                                                    _errs33 === errors
+                                                                                                if (!valid2) {
+                                                                                                    break
+                                                                                                }
+                                                                                            }
+                                                                                        } else {
+                                                                                            validate105.errors = [
+                                                                                                {
+                                                                                                    instancePath:
+                                                                                                        instancePath +
+                                                                                                        '/properties',
+                                                                                                    schemaPath:
+                                                                                                        '#/properties/properties/type',
+                                                                                                    keyword: 'type',
+                                                                                                    params: {
+                                                                                                        type: 'array',
+                                                                                                    },
+                                                                                                    message:
+                                                                                                        'must be array',
                                                                                                 },
-                                                                                                message:
-                                                                                                    'must be object',
-                                                                                            },
-                                                                                        ]
-                                                                                        return false
+                                                                                            ]
+                                                                                            return false
+                                                                                        }
                                                                                     }
-                                                                                    var valid0 = _errs32 === errors
+                                                                                    var valid0 = _errs31 === errors
                                                                                 } else {
                                                                                     var valid0 = true
                                                                                 }
                                                                                 if (valid0) {
-                                                                                    if (data.table_name !== undefined) {
+                                                                                    if (data.response !== undefined) {
+                                                                                        let data18 = data.response
                                                                                         const _errs34 = errors
                                                                                         if (
-                                                                                            typeof data.table_name !==
-                                                                                            'string'
+                                                                                            !(
+                                                                                                data18 &&
+                                                                                                typeof data18 ==
+                                                                                                    'object' &&
+                                                                                                !Array.isArray(data18)
+                                                                                            )
                                                                                         ) {
                                                                                             validate105.errors = [
                                                                                                 {
                                                                                                     instancePath:
                                                                                                         instancePath +
-                                                                                                        '/table_name',
+                                                                                                        '/response',
                                                                                                     schemaPath:
-                                                                                                        '#/properties/table_name/type',
+                                                                                                        '#/properties/response/type',
                                                                                                     keyword: 'type',
                                                                                                     params: {
-                                                                                                        type: 'string',
+                                                                                                        type: 'object',
                                                                                                     },
                                                                                                     message:
-                                                                                                        'must be string',
+                                                                                                        'must be object',
                                                                                                 },
                                                                                             ]
                                                                                             return false
@@ -11017,21 +11125,21 @@ function validate105(data, { instancePath = '', parentData, parentDataProperty, 
                                                                                     }
                                                                                     if (valid0) {
                                                                                         if (
-                                                                                            data.timestamp_field !==
+                                                                                            data.table_name !==
                                                                                             undefined
                                                                                         ) {
                                                                                             const _errs36 = errors
                                                                                             if (
-                                                                                                typeof data.timestamp_field !==
+                                                                                                typeof data.table_name !==
                                                                                                 'string'
                                                                                             ) {
                                                                                                 validate105.errors = [
                                                                                                     {
                                                                                                         instancePath:
                                                                                                             instancePath +
-                                                                                                            '/timestamp_field',
+                                                                                                            '/table_name',
                                                                                                         schemaPath:
-                                                                                                            '#/properties/timestamp_field/type',
+                                                                                                            '#/properties/table_name/type',
                                                                                                         keyword: 'type',
                                                                                                         params: {
                                                                                                             type: 'string',
@@ -11049,34 +11157,29 @@ function validate105(data, { instancePath = '', parentData, parentDataProperty, 
                                                                                         }
                                                                                         if (valid0) {
                                                                                             if (
-                                                                                                data.version !==
+                                                                                                data.timestamp_field !==
                                                                                                 undefined
                                                                                             ) {
-                                                                                                let data20 =
-                                                                                                    data.version
                                                                                                 const _errs38 = errors
                                                                                                 if (
-                                                                                                    !(
-                                                                                                        typeof data20 ==
-                                                                                                            'number' &&
-                                                                                                        isFinite(data20)
-                                                                                                    )
+                                                                                                    typeof data.timestamp_field !==
+                                                                                                    'string'
                                                                                                 ) {
                                                                                                     validate105.errors =
                                                                                                         [
                                                                                                             {
                                                                                                                 instancePath:
                                                                                                                     instancePath +
-                                                                                                                    '/version',
+                                                                                                                    '/timestamp_field',
                                                                                                                 schemaPath:
-                                                                                                                    '#/properties/version/type',
+                                                                                                                    '#/properties/timestamp_field/type',
                                                                                                                 keyword:
                                                                                                                     'type',
                                                                                                                 params: {
-                                                                                                                    type: 'number',
+                                                                                                                    type: 'string',
                                                                                                                 },
                                                                                                                 message:
-                                                                                                                    'must be number',
+                                                                                                                    'must be string',
                                                                                                             },
                                                                                                         ]
                                                                                                     return false
@@ -11085,6 +11188,50 @@ function validate105(data, { instancePath = '', parentData, parentDataProperty, 
                                                                                                     _errs38 === errors
                                                                                             } else {
                                                                                                 var valid0 = true
+                                                                                            }
+                                                                                            if (valid0) {
+                                                                                                if (
+                                                                                                    data.version !==
+                                                                                                    undefined
+                                                                                                ) {
+                                                                                                    let data21 =
+                                                                                                        data.version
+                                                                                                    const _errs40 =
+                                                                                                        errors
+                                                                                                    if (
+                                                                                                        !(
+                                                                                                            typeof data21 ==
+                                                                                                                'number' &&
+                                                                                                            isFinite(
+                                                                                                                data21
+                                                                                                            )
+                                                                                                        )
+                                                                                                    ) {
+                                                                                                        validate105.errors =
+                                                                                                            [
+                                                                                                                {
+                                                                                                                    instancePath:
+                                                                                                                        instancePath +
+                                                                                                                        '/version',
+                                                                                                                    schemaPath:
+                                                                                                                        '#/properties/version/type',
+                                                                                                                    keyword:
+                                                                                                                        'type',
+                                                                                                                    params: {
+                                                                                                                        type: 'number',
+                                                                                                                    },
+                                                                                                                    message:
+                                                                                                                        'must be number',
+                                                                                                                },
+                                                                                                            ]
+                                                                                                        return false
+                                                                                                    }
+                                                                                                    var valid0 =
+                                                                                                        _errs40 ===
+                                                                                                        errors
+                                                                                                } else {
+                                                                                                    var valid0 = true
+                                                                                                }
                                                                                             }
                                                                                         }
                                                                                     }

@@ -3,6 +3,7 @@ import { MakeLogicType, connect, kea, path, selectors } from 'kea'
 import { groupsAccessLogic } from 'lib/introductions/groupsAccessLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
+import { MathSettingsValues, isCustomPercentileMath } from 'lib/utils/mathSettings'
 
 import { groupsModel } from '~/models/groupsModel'
 import type { Noun } from '~/models/groupsModel'
@@ -346,6 +347,20 @@ export const PROPERTY_MATH_DEFINITIONS: Record<PropertyMathType, MathDefinition>
         ),
         category: MathCategory.PropertyValue,
     },
+    [PropertyMathType.CustomPercentile]: {
+        name: 'Custom percentile',
+        shortName: 'custom percentile',
+        description: (
+            <>
+                Event property at a percentile you choose, from 0 to 100.
+                <br />
+                <br />
+                For example 100 events captured with property <code>amount</code> equal to 101..200, result in 180 at
+                the 80th percentile.
+            </>
+        ),
+        category: MathCategory.PropertyValue,
+    },
 }
 
 export const HOGQL_MATH_DEFINITIONS: Record<HogQLMathType, MathDefinition> = {
@@ -406,6 +421,25 @@ export const COUNT_PER_ACTOR_MATH_DEFINITIONS: Record<CountPerActorMathType, Mat
         description: <>Event count per actor 99th percentile.</>,
         category: MathCategory.EventCountPerActor,
     },
+    [CountPerActorMathType.CustomPercentile]: {
+        name: 'Custom percentile',
+        shortName: 'custom percentile',
+        description: <>Event count per actor at a percentile you choose, from 0 to 100.</>,
+        category: MathCategory.EventCountPerActor,
+    },
+}
+
+/** The percentile a custom percentile series starts at, before the user enters their own. */
+export const DEFAULT_CUSTOM_PERCENTILE = 80
+
+/** The settings a series needs once `math` is picked: its current values, or the defaults when it has none.
+ * Math types that don't use a setting get undefined for it, so switching away clears it. */
+export function mathSettingsForSelection(math: string | undefined, current: MathSettingsValues): MathSettingsValues {
+    return {
+        math_percentile: isCustomPercentileMath(math)
+            ? (current.math_percentile ?? DEFAULT_CUSTOM_PERCENTILE)
+            : undefined,
+    }
 }
 
 /** Deserialize a math selector value.

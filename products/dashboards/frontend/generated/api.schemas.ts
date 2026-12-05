@@ -2371,6 +2371,7 @@ export const PropertyMathTypeApi = {
     P90: 'p90',
     P95: 'p95',
     P99: 'p99',
+    CustomPercentile: 'custom_percentile',
 } as const
 
 export type CountPerActorMathTypeApi = (typeof CountPerActorMathTypeApi)[keyof typeof CountPerActorMathTypeApi]
@@ -2384,6 +2385,7 @@ export const CountPerActorMathTypeApi = {
     P90CountPerActor: 'p90_count_per_actor',
     P95CountPerActor: 'p95_count_per_actor',
     P99CountPerActor: 'p99_count_per_actor',
+    CustomPercentileCountPerActor: 'custom_percentile_count_per_actor',
 } as const
 
 export type GroupMathTypeApi = (typeof GroupMathTypeApi)[keyof typeof GroupMathTypeApi]
@@ -2638,6 +2640,8 @@ export interface DataWarehouseNodeApi {
     math_group_type_index?: MathGroupTypeIndexApi | null
     math_hogql?: string | null
     math_multiplier?: number | null
+    /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+    math_percentile?: number | null
     math_property?: string | null
     math_property_revenue_currency?: RevenueCurrencyPropertyConfigApi | null
     math_property_type?: string | null
@@ -3243,6 +3247,8 @@ export interface EventsNodeApi {
     math_group_type_index?: MathGroupTypeIndexApi | null
     math_hogql?: string | null
     math_multiplier?: number | null
+    /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+    math_percentile?: number | null
     math_property?: string | null
     math_property_revenue_currency?: RevenueCurrencyPropertyConfigApi | null
     math_property_type?: string | null
@@ -3332,6 +3338,8 @@ export interface ActionsNodeApi {
     math_group_type_index?: MathGroupTypeIndexApi | null
     math_hogql?: string | null
     math_multiplier?: number | null
+    /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+    math_percentile?: number | null
     math_property?: string | null
     math_property_revenue_currency?: RevenueCurrencyPropertyConfigApi | null
     math_property_type?: string | null
@@ -3419,6 +3427,8 @@ export interface GroupNodeApi {
     math_group_type_index?: MathGroupTypeIndexApi | null
     math_hogql?: string | null
     math_multiplier?: number | null
+    /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+    math_percentile?: number | null
     math_property?: string | null
     math_property_revenue_currency?: RevenueCurrencyPropertyConfigApi | null
     math_property_type?: string | null
@@ -3903,6 +3913,8 @@ export interface FunnelExclusionEventsNodeApi {
     math_group_type_index?: MathGroupTypeIndexApi | null
     math_hogql?: string | null
     math_multiplier?: number | null
+    /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+    math_percentile?: number | null
     math_property?: string | null
     math_property_revenue_currency?: RevenueCurrencyPropertyConfigApi | null
     math_property_type?: string | null
@@ -3994,6 +4006,8 @@ export interface FunnelExclusionActionsNodeApi {
     math_group_type_index?: MathGroupTypeIndexApi | null
     math_hogql?: string | null
     math_multiplier?: number | null
+    /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+    math_percentile?: number | null
     math_property?: string | null
     math_property_revenue_currency?: RevenueCurrencyPropertyConfigApi | null
     math_property_type?: string | null
@@ -4201,6 +4215,8 @@ export interface FunnelsDataWarehouseNodeApi {
     math_group_type_index?: MathGroupTypeIndexApi | null
     math_hogql?: string | null
     math_multiplier?: number | null
+    /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+    math_percentile?: number | null
     math_property?: string | null
     math_property_revenue_currency?: RevenueCurrencyPropertyConfigApi | null
     math_property_type?: string | null
@@ -5116,6 +5132,8 @@ export interface LifecycleDataWarehouseNodeApi {
     math_group_type_index?: MathGroupTypeIndexApi | null
     math_hogql?: string | null
     math_multiplier?: number | null
+    /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+    math_percentile?: number | null
     math_property?: string | null
     math_property_revenue_currency?: RevenueCurrencyPropertyConfigApi | null
     math_property_type?: string | null
@@ -7307,6 +7325,8 @@ export interface ExperimentDataWarehouseNodeApi {
     math_group_type_index?: MathGroupTypeIndexApi | null
     math_hogql?: string | null
     math_multiplier?: number | null
+    /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+    math_percentile?: number | null
     math_property?: string | null
     math_property_revenue_currency?: RevenueCurrencyPropertyConfigApi | null
     math_property_type?: string | null
@@ -8653,6 +8673,8 @@ export interface ConversionGoalFilter1Api {
     math_group_type_index?: MathGroupTypeIndexApi | null
     math_hogql?: string | null
     math_multiplier?: number | null
+    /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+    math_percentile?: number | null
     math_property?: string | null
     math_property_revenue_currency?: RevenueCurrencyPropertyConfigApi | null
     math_property_type?: string | null
@@ -8753,6 +8775,8 @@ export interface ConversionGoalFilter2Api {
     math_group_type_index?: MathGroupTypeIndexApi | null
     math_hogql?: string | null
     math_multiplier?: number | null
+    /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+    math_percentile?: number | null
     math_property?: string | null
     math_property_revenue_currency?: RevenueCurrencyPropertyConfigApi | null
     math_property_type?: string | null
@@ -8854,6 +8878,8 @@ export interface ConversionGoalFilter3Api {
     math_group_type_index?: MathGroupTypeIndexApi | null
     math_hogql?: string | null
     math_multiplier?: number | null
+    /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
+    math_percentile?: number | null
     math_property?: string | null
     math_property_revenue_currency?: RevenueCurrencyPropertyConfigApi | null
     math_property_type?: string | null

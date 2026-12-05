@@ -831,6 +831,7 @@ export const OrganizationsProjectsCreateBody = () => zod
                                                 'p90',
                                                 'p95',
                                                 'p99',
+                                                'custom_percentile',
                                             ]),
                                             zod.enum([
                                                 'avg_count_per_actor',
@@ -841,6 +842,7 @@ export const OrganizationsProjectsCreateBody = () => zod
                                                 'p90_count_per_actor',
                                                 'p95_count_per_actor',
                                                 'p99_count_per_actor',
+                                                'custom_percentile_count_per_actor',
                                             ]),
                                             zod.enum([
                                                 'unique_group',
@@ -877,6 +879,12 @@ export const OrganizationsProjectsCreateBody = () => zod
                                         .optional(),
                                     math_hogql: zod.union([zod.string(), zod.null()]).optional(),
                                     math_multiplier: zod.union([zod.number(), zod.null()]).optional(),
+                                    math_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.'
+                                        ),
                                     math_property: zod.union([zod.string(), zod.null()]).optional(),
                                     math_property_revenue_currency: zod
                                         .union([
@@ -1490,6 +1498,7 @@ export const OrganizationsProjectsCreateBody = () => zod
                                                 'p90',
                                                 'p95',
                                                 'p99',
+                                                'custom_percentile',
                                             ]),
                                             zod.enum([
                                                 'avg_count_per_actor',
@@ -1500,6 +1509,7 @@ export const OrganizationsProjectsCreateBody = () => zod
                                                 'p90_count_per_actor',
                                                 'p95_count_per_actor',
                                                 'p99_count_per_actor',
+                                                'custom_percentile_count_per_actor',
                                             ]),
                                             zod.enum([
                                                 'unique_group',
@@ -1536,6 +1546,12 @@ export const OrganizationsProjectsCreateBody = () => zod
                                         .optional(),
                                     math_hogql: zod.union([zod.string(), zod.null()]).optional(),
                                     math_multiplier: zod.union([zod.number(), zod.null()]).optional(),
+                                    math_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.'
+                                        ),
                                     math_property: zod.union([zod.string(), zod.null()]).optional(),
                                     math_property_revenue_currency: zod
                                         .union([
@@ -2148,6 +2164,7 @@ export const OrganizationsProjectsCreateBody = () => zod
                                                 'p90',
                                                 'p95',
                                                 'p99',
+                                                'custom_percentile',
                                             ]),
                                             zod.enum([
                                                 'avg_count_per_actor',
@@ -2158,6 +2175,7 @@ export const OrganizationsProjectsCreateBody = () => zod
                                                 'p90_count_per_actor',
                                                 'p95_count_per_actor',
                                                 'p99_count_per_actor',
+                                                'custom_percentile_count_per_actor',
                                             ]),
                                             zod.enum([
                                                 'unique_group',
@@ -2194,6 +2212,12 @@ export const OrganizationsProjectsCreateBody = () => zod
                                         .optional(),
                                     math_hogql: zod.union([zod.string(), zod.null()]).optional(),
                                     math_multiplier: zod.union([zod.number(), zod.null()]).optional(),
+                                    math_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.'
+                                        ),
                                     math_property: zod.union([zod.string(), zod.null()]).optional(),
                                     math_property_revenue_currency: zod
                                         .union([
@@ -3809,6 +3833,7 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                                 'p90',
                                                 'p95',
                                                 'p99',
+                                                'custom_percentile',
                                             ]),
                                             zod.enum([
                                                 'avg_count_per_actor',
@@ -3819,6 +3844,7 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                                 'p90_count_per_actor',
                                                 'p95_count_per_actor',
                                                 'p99_count_per_actor',
+                                                'custom_percentile_count_per_actor',
                                             ]),
                                             zod.enum([
                                                 'unique_group',
@@ -3855,6 +3881,12 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                         .optional(),
                                     math_hogql: zod.union([zod.string(), zod.null()]).optional(),
                                     math_multiplier: zod.union([zod.number(), zod.null()]).optional(),
+                                    math_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.'
+                                        ),
                                     math_property: zod.union([zod.string(), zod.null()]).optional(),
                                     math_property_revenue_currency: zod
                                         .union([
@@ -4468,6 +4500,7 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                                 'p90',
                                                 'p95',
                                                 'p99',
+                                                'custom_percentile',
                                             ]),
                                             zod.enum([
                                                 'avg_count_per_actor',
@@ -4478,6 +4511,7 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                                 'p90_count_per_actor',
                                                 'p95_count_per_actor',
                                                 'p99_count_per_actor',
+                                                'custom_percentile_count_per_actor',
                                             ]),
                                             zod.enum([
                                                 'unique_group',
@@ -4514,6 +4548,12 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                         .optional(),
                                     math_hogql: zod.union([zod.string(), zod.null()]).optional(),
                                     math_multiplier: zod.union([zod.number(), zod.null()]).optional(),
+                                    math_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.'
+                                        ),
                                     math_property: zod.union([zod.string(), zod.null()]).optional(),
                                     math_property_revenue_currency: zod
                                         .union([
@@ -5126,6 +5166,7 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                                 'p90',
                                                 'p95',
                                                 'p99',
+                                                'custom_percentile',
                                             ]),
                                             zod.enum([
                                                 'avg_count_per_actor',
@@ -5136,6 +5177,7 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                                 'p90_count_per_actor',
                                                 'p95_count_per_actor',
                                                 'p99_count_per_actor',
+                                                'custom_percentile_count_per_actor',
                                             ]),
                                             zod.enum([
                                                 'unique_group',
@@ -5172,6 +5214,12 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                                         .optional(),
                                     math_hogql: zod.union([zod.string(), zod.null()]).optional(),
                                     math_multiplier: zod.union([zod.number(), zod.null()]).optional(),
+                                    math_percentile: zod
+                                        .union([zod.number(), zod.null()])
+                                        .optional()
+                                        .describe(
+                                            'Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types.'
+                                        ),
                                     math_property: zod.union([zod.string(), zod.null()]).optional(),
                                     math_property_revenue_currency: zod
                                         .union([

@@ -102,6 +102,7 @@ from products.product_analytics.backend.hogql_queries.trends.series_with_extras 
 from products.product_analytics.backend.hogql_queries.trends.trend_validation_rules import (
     DisallowDaysOfWeekWithSmoothing,
     DisallowUnsupportedPropertyMathForHistogramBreakdown,
+    RequirePercentileForCustomPercentileMath,
     RequirePropertyForPropertyMath,
     ValidateDataWarehouseBreakdown,
 )
@@ -186,7 +187,14 @@ def _event_count_series(
 ) -> EventsNode | ActionsNode | DataWarehouseNode | GroupNode:
     # The ranking counts the events that each series matches, whatever the series computes from them. A count has
     # the same unit in every series, so the sum across series is meaningful even for revenue divided by orders.
-    no_math = {"math_property", "math_property_type", "math_hogql", "math_group_type_index", "math_multiplier"}
+    no_math = {
+        "math_property",
+        "math_property_type",
+        "math_hogql",
+        "math_group_type_index",
+        "math_multiplier",
+        "math_percentile",
+    }
     update: dict[str, Any] = {"math": "total"}
     update.update({field: None for field in no_math if field in type(series).model_fields})
     if is_groups_math(series) and not isinstance(series, DataWarehouseNode):
@@ -359,6 +367,7 @@ class TrendsQueryRunner(AnalyticsQueryRunner[TrendsQueryResponse]):
             ValidateDataWarehouseBreakdown(),
             DisallowUnsupportedPropertyMathForHistogramBreakdown(),
             RequirePropertyForPropertyMath(),
+            RequirePercentileForCustomPercentileMath(),
             DisallowDaysOfWeekWithSmoothing(),
         )
 

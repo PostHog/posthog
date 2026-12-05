@@ -34,6 +34,7 @@ type SeriesMath = Pick<
     | 'math_hogql'
     | 'math_group_type_index'
     | 'math_multiplier'
+    | 'math_percentile'
 >
 
 function allowedMath(seriesMath: SeriesMath, mathAvailability: MathAvailability): SeriesMath {
@@ -65,6 +66,7 @@ function cleanSeriesNode(node: SeriesNode, mathAvailability: MathAvailability, i
         math_hogql,
         math_group_type_index,
         math_multiplier,
+        math_percentile,
         optionalInFunnel,
         name,
         custom_name,
@@ -86,6 +88,7 @@ function cleanSeriesNode(node: SeriesNode, mathAvailability: MathAvailability, i
                 math_hogql,
                 math_group_type_index,
                 math_multiplier,
+                math_percentile,
             },
             mathAvailability
         ),
