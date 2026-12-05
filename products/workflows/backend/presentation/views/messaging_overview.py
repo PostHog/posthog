@@ -163,8 +163,6 @@ class MessagingHealthSerializer(serializers.Serializer):
     )
     max_bounce_rate = serializers.FloatField(help_text="The hard bounce rate at which sending is at risk.")
     max_complaint_rate = serializers.FloatField(help_text="The complaint rate at which sending is at risk.")
-    rejected = serializers.IntegerField(allow_null=True, help_text="Not recorded yet. Always null.")
-    rejected_rate = serializers.FloatField(allow_null=True, help_text="Not recorded yet. Always null.")
     email_sending_paused = serializers.BooleanField(
         allow_null=True,
         help_text="Whether the project's email sending is paused. Null without project-wide workflow access.",

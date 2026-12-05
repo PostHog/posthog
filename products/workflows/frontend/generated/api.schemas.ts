@@ -2474,16 +2474,6 @@ export interface MessagingHealthApi {
     /** The complaint rate at which sending is at risk. */
     max_complaint_rate: number
     /**
-     * Not recorded yet. Always null.
-     * @nullable
-     */
-    rejected: number | null
-    /**
-     * Not recorded yet. Always null.
-     * @nullable
-     */
-    rejected_rate: number | null
-    /**
      * Whether the project's email sending is paused. Null without project-wide workflow access.
      * @nullable
      */

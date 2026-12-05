@@ -169,8 +169,6 @@ class EmailHealth:
     failure_rate: float | None
     max_bounce_rate: float
     max_complaint_rate: float
-    rejected: int | None
-    rejected_rate: float | None
     email_sending_paused: bool | None
     sending_allowance: SendingAllowance | None
 
@@ -633,8 +631,6 @@ def _email_health(
         failure_rate=failure_rate,
         max_bounce_rate=max_bounce_rate,
         max_complaint_rate=max_complaint_rate,
-        rejected=None,
-        rejected_rate=None,
         email_sending_paused=sending_paused,
         sending_allowance=SendingAllowance(
             tier=allowance.tier,
