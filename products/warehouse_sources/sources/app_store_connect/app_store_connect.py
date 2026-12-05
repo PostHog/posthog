@@ -80,6 +80,8 @@ MAX_APPS_LISTED_IN_ERROR = 10
 _PEM_HEADER = "-----BEGIN PRIVATE KEY-----"
 _PEM_FOOTER = "-----END PRIVATE KEY-----"
 _NON_ALNUM = re.compile(r"[^0-9a-z]+")
+# An App Store link ends its path in "id<Apple ID>", and people paste the link for the ID.
+_APP_STORE_LINK_ID = re.compile(r"(?:^|/)id(\d+)(?:[/?#]|$)")
 
 
 class AppStoreConnectAuthError(Exception):
@@ -674,7 +676,12 @@ def parse_app_ids(raw: str | None) -> frozenset[str]:
     has always done. The generator types a text input as ``str``, so the field arrives as one
     string and is split with the same converter every other multi-value source field uses.
     """
-    return frozenset(str_to_optional_list(raw) or ())
+    return frozenset(_app_id_from_store_link(value) for value in str_to_optional_list(raw) or ())
+
+
+def _app_id_from_store_link(value: str) -> str:
+    match = _APP_STORE_LINK_ID.search(value)
+    return match.group(1) if match else value
 
 
 def list_apps(
