@@ -22,7 +22,7 @@ from products.tasks.backend.logic.stream.redis_stream import (
 from products.tasks.backend.metrics import observe_ended_run_tokens_revoked_at_cleanup
 from products.tasks.backend.models import SandboxSession, TaskRun
 from products.tasks.backend.redis import run_uses_dedicated_stream
-from products.tasks.backend.run_token_fencing import FenceOutcome, fence_ended_runs, fence_run_without_workflow
+from products.tasks.backend.run_token_fencing import fence_ended_runs, fence_run_without_workflow
 from products.tasks.backend.temporal.metrics import increment_sandbox_exit_status, sandbox_runtime_label
 from products.tasks.backend.temporal.observability import log_activity_execution
 from products.tasks.backend.temporal.process_task.ai_gateway_token import revoke_scoped_token_hashes
@@ -59,14 +59,13 @@ def publish_run_stream_completion(run_id: str, *, stream_generation: str | None 
 
 def revoke_ended_run_gateway_tokens(run_id: UUID, *, workflow_gone: bool = False) -> None:
     try:
-        fenced_tokens = (
+        revoked_tokens = (
             fence_run_without_workflow(revoke_scoped_token_hashes, run_id)
             if workflow_gone
             else fence_ended_runs(revoke_scoped_token_hashes, run_id=run_id)
         )
-        for fenced in fenced_tokens:
-            if fenced.outcome == FenceOutcome.REVOKED:
-                observe_ended_run_tokens_revoked_at_cleanup(profile=fenced.profile, count=fenced.count)
+        for revoked in revoked_tokens:
+            observe_ended_run_tokens_revoked_at_cleanup(profile=revoked.profile, count=revoked.count)
     except Exception:
         logger.warning("cleanup_sandbox_gateway_token_revoke_failed", extra={"run_id": str(run_id)}, exc_info=True)
 

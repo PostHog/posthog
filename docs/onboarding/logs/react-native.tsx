@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { getReactNativeSteps as getReactNativeStepsPA } from '../product-analytics/react-native'
 import { StepDefinition } from '../steps'
@@ -6,7 +9,7 @@ import { StepDefinition } from '../steps'
 export const getReactNativeSteps = (ctx: OnboardingComponentsContext): StepDefinition[] => {
     const { CodeBlock, Markdown, dedent } = ctx
 
-    const installSteps = getReactNativeStepsPA(ctx, { minVersion: '4.44.0' })
+    const installSteps = getReactNativeStepsPA(ctx)
 
     const sendLogStep: StepDefinition = {
         title: 'Send a log',

@@ -110,6 +110,17 @@ export interface DeviceGrantDetailsApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -153,6 +164,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -1048,6 +1064,7 @@ export type ProjectCreateRequestApiConversationsSettings = { [key: string]: unkn
 /**
  * * `30d` - 30 Days
  * * `90d` - 90 Days
+ * * `6m` - 6 Months
  * * `1y` - 1 Year
  * * `5y` - 5 Years
  */
@@ -1057,6 +1074,7 @@ export type SessionRecordingRetentionPeriodEnumApi =
 export const SessionRecordingRetentionPeriodEnumApi = {
     '30d': '30d',
     '90d': '90d',
+    '6m': '6m',
     '1y': '1y',
     '5y': '5y',
 } as const
@@ -2945,10 +2963,11 @@ export interface ProjectCreateRequestApi {
     session_recording_trigger_match_type_config?: string | null
     /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
     session_recording_trigger_groups?: unknown
-    /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+    /** How long to keep new session recordings. Availability depends on plan.
      *
      * * `30d` - 30 Days
      * * `90d` - 90 Days
+     * * `6m` - 6 Months
      * * `1y` - 1 Year
      * * `5y` - 5 Years */
     session_recording_retention_period?: SessionRecordingRetentionPeriodEnumApi
@@ -3225,18 +3244,18 @@ export const RealtimeCohortsAccessEnumApi = {
 } as const
 
 export interface TeamRealtimeCohortsApi {
-    /** `serving` when the request's user sees realtime cohorts in this project: whether feature flags can target each cohort, and the control to turn realtime on and off for it. `off` otherwise.
+    /** `serving` when the request's user sees real-time cohorts in this project: whether feature flags can target each cohort, and the control to turn real-time on and off for it. `off` otherwise.
      *
      * * `off` - Off
      * * `serving` - Serving */
     access: RealtimeCohortsAccessEnumApi
     /**
-     * How many cohorts in this project have realtime on. Null when `access` is `off`.
+     * How many cohorts in this project have real-time on. Null when `access` is `off`.
      * @nullable
      */
     cohorts_used: number | null
     /**
-     * How many cohorts in this project the plan allows to have realtime on. Null when `access` is `off`, or when the plan sets no limit.
+     * How many cohorts in this project the plan allows to have real-time on. Null when `access` is `off`, or when the plan sets no limit.
      * @nullable
      */
     max_cohorts: number | null
@@ -3988,10 +4007,11 @@ export interface ProjectBackwardCompatApi {
     session_recording_trigger_match_type_config?: string | null
     /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
     session_recording_trigger_groups?: unknown
-    /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+    /** How long to keep new session recordings. Availability depends on plan.
      *
      * * `30d` - 30 Days
      * * `90d` - 90 Days
+     * * `6m` - 6 Months
      * * `1y` - 1 Year
      * * `5y` - 5 Years */
     session_recording_retention_period?: SessionRecordingRetentionPeriodEnumApi
@@ -4089,7 +4109,7 @@ export interface ProjectBackwardCompatApi {
      */
     readonly user_access_level: string | null
     readonly managed_viewsets: ProjectBackwardCompatApiManagedViewsets
-    /** Realtime cohorts as the request's user sees them in this project. */
+    /** Real-time cohorts as the request's user sees them in this project. */
     readonly realtime_cohorts: TeamRealtimeCohortsApi
     /** Error tracking AI features available to this project. Its error tracking settings show a switch for each one. Empty when the project has none. */
     readonly available_error_tracking_ai_features: readonly ErrorTrackingAIFeatureEnumApi[]
@@ -4887,10 +4907,11 @@ export interface PatchedProjectBackwardCompatApi {
     session_recording_trigger_match_type_config?: string | null
     /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
     session_recording_trigger_groups?: unknown
-    /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+    /** How long to keep new session recordings. Availability depends on plan.
      *
      * * `30d` - 30 Days
      * * `90d` - 90 Days
+     * * `6m` - 6 Months
      * * `1y` - 1 Year
      * * `5y` - 5 Years */
     session_recording_retention_period?: SessionRecordingRetentionPeriodEnumApi
@@ -4988,7 +5009,7 @@ export interface PatchedProjectBackwardCompatApi {
      */
     readonly user_access_level?: string | null
     readonly managed_viewsets?: PatchedProjectBackwardCompatApiManagedViewsets
-    /** Realtime cohorts as the request's user sees them in this project. */
+    /** Real-time cohorts as the request's user sees them in this project. */
     readonly realtime_cohorts?: TeamRealtimeCohortsApi
     /** Error tracking AI features available to this project. Its error tracking settings show a switch for each one. Empty when the project has none. */
     readonly available_error_tracking_ai_features?: readonly ErrorTrackingAIFeatureEnumApi[]
@@ -5173,6 +5194,154 @@ export interface PatchedServiceAccountWriteApi {
      * @maxLength 150
      */
     name?: string
+}
+
+export interface ServiceAccountAPIKeyApi {
+    /** Identifier of the API key. */
+    readonly id: string
+    /** Name given to the API key. */
+    readonly label: string
+    /**
+     * Masked hint identifying the key, never its secret.
+     * @nullable
+     */
+    readonly mask_value: string | null
+    /**
+     * What the key is used for.
+     * @nullable
+     */
+    readonly description: string | null
+    /**
+     * When the key was last rotated.
+     * @nullable
+     */
+    readonly last_rolled_at: string | null
+    /** API scopes granted to the key. */
+    readonly scopes: readonly string[]
+    /**
+     * Project IDs the key is restricted to. Empty or null means no project restriction.
+     * @nullable
+     */
+    readonly scoped_teams: readonly number[] | null
+    /**
+     * Organization IDs the key is restricted to. Empty or null means no organization restriction.
+     * @nullable
+     */
+    readonly scoped_organizations: readonly string[] | null
+    /** When the key was created. */
+    readonly created_at: string
+    /**
+     * When the key last authenticated a request.
+     * @nullable
+     */
+    readonly last_used_at: string | null
+    /**
+     * When the key expires. Null means it never expires.
+     * @nullable
+     */
+    readonly expires_at: string | null
+}
+
+export interface ServiceAccountAPIKeyCreateApi {
+    /**
+     * Name given to the API key.
+     * @maxLength 40
+     */
+    label: string
+    /**
+     * What the key is used for.
+     * @maxLength 1000
+     * @nullable
+     */
+    description?: string | null
+    /** API scopes granted to the key. Use '*' for all scopes. */
+    scopes: string[]
+    /** Project IDs to restrict the key to within this organization. Empty means all projects the account can access. */
+    scoped_teams?: number[]
+    /**
+     * When the key stops working. Null means the key never expires.
+     * @nullable
+     */
+    expires_at?: string | null
+}
+
+export interface ServiceAccountAPIKeyCreatedApi {
+    /** Identifier of the API key. */
+    readonly id: string
+    /** Name given to the API key. */
+    readonly label: string
+    /**
+     * Masked hint identifying the key, never its secret.
+     * @nullable
+     */
+    readonly mask_value: string | null
+    /**
+     * What the key is used for.
+     * @nullable
+     */
+    readonly description: string | null
+    /**
+     * When the key was last rotated.
+     * @nullable
+     */
+    readonly last_rolled_at: string | null
+    /** API scopes granted to the key. */
+    readonly scopes: readonly string[]
+    /**
+     * Project IDs the key is restricted to. Empty or null means no project restriction.
+     * @nullable
+     */
+    readonly scoped_teams: readonly number[] | null
+    /**
+     * Organization IDs the key is restricted to. Empty or null means no organization restriction.
+     * @nullable
+     */
+    readonly scoped_organizations: readonly string[] | null
+    /** When the key was created. */
+    readonly created_at: string
+    /**
+     * When the key last authenticated a request.
+     * @nullable
+     */
+    readonly last_used_at: string | null
+    /**
+     * When the key expires. Null means it never expires.
+     * @nullable
+     */
+    readonly expires_at: string | null
+    /** Secret key value, returned only when the key is created or rolled. */
+    readonly value: string
+}
+
+export interface PatchedServiceAccountAPIKeyWriteApi {
+    /**
+     * Name given to the API key.
+     * @maxLength 40
+     */
+    label?: string
+    /**
+     * What the key is used for.
+     * @maxLength 1000
+     * @nullable
+     */
+    description?: string | null
+    /** API scopes granted to the key. Use '*' for all scopes. */
+    scopes?: string[]
+    /** Project IDs to restrict the key to within this organization. Empty means all projects the account can access. */
+    scoped_teams?: number[]
+    /**
+     * When the key stops working. Null means the key never expires.
+     * @nullable
+     */
+    expires_at?: string | null
+}
+
+export interface PersonalAPIKeyRollApi {
+    /**
+     * When the rolled key stops working. Null means the key never expires. Omit it to keep the key's current expiry.
+     * @nullable
+     */
+    expires_at?: string | null
 }
 
 export interface SharePasswordApi {
@@ -5575,6 +5744,8 @@ export interface PatchedFileSystemApi {
 export interface FileSystemMoveRequestApi {
     /** Full new path for the entry, including its own name as the last segment, such as 'Experiments/Q4/Weekly signups'. Missing parent folders are created. Escape a '/' inside a name as '\/'. */
     new_path: string
+    /** Set to true to rename a folder without merging. When another folder already has the new path, the move returns 409 with the code 'folder_exists' and changes nothing. By default, the moved folder merges into the folder at the new path. */
+    reject_merge?: boolean
 }
 
 export interface FileSystemHomeFolderApi {
@@ -7079,6 +7250,11 @@ export interface UserApi {
     readonly uuid: string
     /** @nullable */
     readonly distinct_id: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -7197,6 +7373,11 @@ export interface PatchedUserApi {
     readonly uuid?: string
     /** @nullable */
     readonly distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type?: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -7590,6 +7771,13 @@ export interface UserGitHubLinkStartRequestApi {
     team_id?: number | null
     /** Optional client hint (e.g. posthog_code) for return routing after OAuth. */
     connect_from?: string
+    /** Sign in with GitHub and link the installations the account can already access, instead of opening GitHub's install page. That page never returns to PostHog for an account that already has the App installed. When the account can access no installation, the flow continues to the install page. */
+    discover?: boolean
+    /**
+     * Relative path on this site to return to after linking. Only used with `discover`.
+     * @maxLength 2048
+     */
+    next?: string
 }
 
 export interface UserGitHubLinkStartResponseApi {

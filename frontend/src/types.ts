@@ -51,6 +51,7 @@ import type {
     TeamFeatureFlagPolicyConfigApi,
     TeamRealtimeCohortsApi,
     TeamWorkflowsConfigApi,
+    UserTypeEnumApi,
 } from '~/generated/core/api.schemas'
 import { RootAssistantMessage } from '~/queries/schema/schema-assistant-messages'
 import type {
@@ -359,7 +360,6 @@ export enum AccessControlResourceType {
     Endpoint = 'endpoint',
     Workflow = 'hog_flow',
     EarlyAccessFeature = 'early_access_feature',
-    ProductTour = 'product_tour',
     Experiment = 'experiment',
     ExperimentHoldout = 'experiment_holdout',
     ExperimentSavedMetric = 'experiment_saved_metric',
@@ -379,7 +379,7 @@ export enum AccessControlResourceType {
 }
 
 interface UserBaseType {
-    readonly type?: 'human' | 'service_account'
+    readonly type?: UserTypeEnumApi
     uuid: string
     distinct_id: string
     first_name: string
@@ -708,15 +708,6 @@ export interface OrganizationMemberType extends BaseMemberType {
     is_2fa_enabled: boolean
 }
 
-export interface OrganizationMemberScopedApiKeysResponse {
-    has_keys: boolean
-    has_keys_active_last_week: boolean
-    keys: {
-        name: string
-        last_used_at: string | null
-    }[]
-}
-
 /**
  * This interface is only used in the frontend for fusing organization member data.
  */
@@ -800,7 +791,7 @@ export interface TeamSurveyConfigType {
 
 export type SessionRecordingMaskingLevel = 'normal' | 'total-privacy' | 'free-love'
 
-export type SessionRecordingRetentionPeriod = 'legacy' | '30d' | '90d' | '1y' | '5y'
+export type SessionRecordingRetentionPeriod = 'legacy' | '30d' | '90d' | '6m' | '1y' | '5y'
 
 export interface SessionRecordingMaskingConfig {
     maskAllInputs?: boolean
@@ -5111,6 +5102,8 @@ export interface AppContext {
     oauth_ema_issuer_consent?: OAuthEmaIssuerConsent
     /** Set when `/authorize` would issue a code without consent but the sign-in is too old: the page asks for a re-auth, then reloads. */
     oauth_reauthentication_required?: boolean
+    /** Set when the consent page shows the setup step: the server found the person eligible (`posthog/api/oauth/connect_setup_step.py`) and their organization is in the `test` arm of `oauth-connect-setup-step`. */
+    oauth_connect_setup_step?: boolean
     /** Set on `/toolbar_oauth/error` after the server refuses a toolbar sign-in request. */
     toolbar_oauth_error?: ToolbarOAuthErrorContext
     /** The user's configured homepage for the current team, bootstrapped so navigation can honor it on first paint. */
@@ -5502,6 +5495,7 @@ export const INTEGRATION_KINDS = [
     's3-compatible',
     'snowflake',
     'motherduck',
+    'notion',
     'youtube-analytics',
     'twitter-ads',
 ] as const
@@ -6443,6 +6437,10 @@ export type SchemaIncrementalFieldsResponse = {
     xmin_available?: boolean
     /** Whether the organization can keep a history table for an incremental table. */
     incremental_history_available?: boolean
+    /** Why this table's destinations can't take a history table, or null when they can. */
+    incremental_history_unavailable_reason?: string | null
+    /** Why this table's destinations can't take a history table on its own, or null when they can. */
+    history_only_unavailable_reason?: string | null
 }
 
 // numeric is snowflake specific and objectid is mongodb specific
@@ -6479,6 +6477,8 @@ export interface ExternalDataSourceSyncSchema {
     cdc_available?: boolean | null
     xmin_available?: boolean
     incremental_history_available?: boolean
+    incremental_history_unavailable_reason?: string | null
+    history_only_unavailable_reason?: string | null
     cdc_table_mode?: 'consolidated' | 'cdc_only' | 'both'
     supports_webhooks: boolean
     /** True when the resource has no API list endpoint and can only be populated via webhooks
@@ -7231,6 +7231,7 @@ export type CyclotronJobInputSchemaType = {
         | 'task_model'
         | 'task_repository'
         | 'task_mcp_installations'
+        | 'task_sandbox_environment'
         | 'signals_scout'
         | 'posthog_survey'
         | 'replay_vision_scan'
@@ -7302,6 +7303,8 @@ export interface CyclotronJobFiltersType {
     actions?: CyclotronJobFilterActions[]
     properties?: CyclotronJobFilterPropertyFilter[]
     filter_test_accounts?: boolean
+    /** Log transformations only: wrapped as `{type, values: [innerGroup]}`. */
+    filter_group?: UniversalFiltersGroup
     bytecode?: any[]
     bytecode_error?: string
 }

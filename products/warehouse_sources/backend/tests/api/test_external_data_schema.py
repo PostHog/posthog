@@ -269,6 +269,8 @@ class TestExternalDataSchema(APIBaseTest):
             "cdc_available": None,
             "xmin_available": None,
             "incremental_history_available": history_available,
+            "incremental_history_unavailable_reason": None,
+            "history_only_unavailable_reason": None,
             "full_refresh_available": True,
             "supports_webhooks": False,
             "webhook_only": False,
@@ -537,6 +539,8 @@ class TestExternalDataSchema(APIBaseTest):
             "cdc_available": None,
             "xmin_available": True,
             "incremental_history_available": False,
+            "incremental_history_unavailable_reason": None,
+            "history_only_unavailable_reason": None,
             "full_refresh_available": True,
             "supports_webhooks": False,
             "webhook_only": False,
@@ -2314,8 +2318,7 @@ class TestExternalDataSchema(APIBaseTest):
             mock.patch(f"{service}.sync_connect"),
             mock.patch(f"{service}.schedule_exists", return_value=True),
             mock.patch(f"{service}.update_schedule") as temporal_update,
-            mock.patch(f"{service}.pause_schedule"),
-            mock.patch(f"{service}.unpause_schedule"),
+            mock.patch(f"{service}.set_schedule_paused"),
             mock.patch(f"{service}.trigger_schedule") as temporal_trigger,
         ):
             response = self.client.patch(
@@ -2392,7 +2395,7 @@ class TestExternalDataSchema(APIBaseTest):
             mock.patch(f"{service}.sync_connect"),
             mock.patch(f"{service}.schedule_exists", return_value=True),
             mock.patch(f"{service}.update_schedule"),
-            mock.patch(f"{service}.pause_schedule"),
+            mock.patch(f"{service}.set_schedule_paused"),
             mock.patch(f"{service}.trigger_schedule"),
             mock.patch(f"{reconcile}.async_connect", new=mock.AsyncMock(return_value=data_modeling_temporal)),
             mock.patch(f"{reconcile}.a_create_schedule", new=mock.AsyncMock()) as create_tier_schedule,
@@ -2433,7 +2436,7 @@ class TestExternalDataSchema(APIBaseTest):
             mock.patch(f"{service}.sync_connect"),
             mock.patch(f"{service}.schedule_exists", return_value=True),
             mock.patch(f"{service}.update_schedule") as temporal_update,
-            mock.patch(f"{service}.unpause_schedule"),
+            mock.patch(f"{service}.set_schedule_paused"),
             mock.patch(f"{service}.trigger_schedule", side_effect=error),
         ):
             response = self.client.patch(

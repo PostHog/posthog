@@ -3,7 +3,6 @@ import hashlib
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from datetime import timedelta
-from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
@@ -16,11 +15,10 @@ import structlog
 from posthog.dataclasses import frozen
 
 from products.tasks.backend.models import TaskRun
-from products.tasks.backend.stale_runs import NO_PROFILE, SweepMode, modes_for
+from products.tasks.backend.stale_runs import NO_PROFILE
 
 logger = structlog.get_logger(__name__)
 
-FENCING_FLAG = "tasks-ended-run-fencing"
 TOKEN_HASHES_STATE_KEY = "gateway_token_hashes"
 REVOKE_PENDING_STATE_KEY = "gateway_token_revoke_pending"
 ENDED_WITHIN = timedelta(hours=1)
@@ -30,23 +28,16 @@ _ENDED_STATUSES = (TaskRun.Status.COMPLETED, TaskRun.Status.FAILED, TaskRun.Stat
 _TOKEN_HASH = re.compile(r"[0-9a-f]{64}")
 
 
-class FenceOutcome(StrEnum):
-    REVOKED = "revoked"
-    WOULD_REVOKE = "would_revoke"
-
-
 @frozen
 class EndedRunTokens:
     run_id: UUID
-    team_id: int
     profile: str | None
     token_hashes: tuple[str, ...]
 
 
 @frozen
-class FencedTokens:
+class RevokedTokens:
     profile: str
-    outcome: FenceOutcome
     count: int
 
 
@@ -91,11 +82,11 @@ def _cloud_runs_with_tokens(runs: QuerySet[TaskRun]) -> list[EndedRunTokens]:
     stored_tokens = (
         runs.filter(environment=TaskRun.Environment.CLOUD, state__has_key=TOKEN_HASHES_STATE_KEY)
         .order_by()
-        .values_list("id", "team_id", "task__profile", f"state__{TOKEN_HASHES_STATE_KEY}")
+        .values_list("id", "task__profile", f"state__{TOKEN_HASHES_STATE_KEY}")
     )
     return [
-        EndedRunTokens(run_id=run_id, team_id=team_id, profile=profile, token_hashes=token_hashes)
-        for run_id, team_id, profile, stored in stored_tokens
+        EndedRunTokens(run_id=run_id, profile=profile, token_hashes=token_hashes)
+        for run_id, profile, stored in stored_tokens
         if (token_hashes := _stored_hashes(stored))
     ]
 
@@ -118,27 +109,17 @@ def _batches(runs: list[EndedRunTokens]) -> list[list[tuple[EndedRunTokens, str]
     return [hashes[start : start + MAX_HASHES_PER_REVOKE] for start in range(0, len(hashes), MAX_HASHES_PER_REVOKE)]
 
 
-def fence_ended_runs(revoke: Callable[[list[str]], bool], *, run_id: UUID | None = None) -> list[FencedTokens]:
+def fence_ended_runs(revoke: Callable[[list[str]], bool], *, run_id: UUID | None = None) -> list[RevokedTokens]:
     return _fence(revoke, ended_runs_with_tokens(run_id))
 
 
-def fence_run_without_workflow(revoke: Callable[[list[str]], bool], run_id: UUID) -> list[FencedTokens]:
+def fence_run_without_workflow(revoke: Callable[[list[str]], bool], run_id: UUID) -> list[RevokedTokens]:
     return _fence(revoke, _cloud_runs_with_tokens(TaskRun.objects.filter(id=run_id)))
 
 
-def _fence(revoke: Callable[[list[str]], bool], runs: list[EndedRunTokens]) -> list[FencedTokens]:
-    if not runs:
-        return []
-    modes = modes_for(FENCING_FLAG, {(run.team_id, run.profile) for run in runs})
-    counts: Counter[tuple[str, FenceOutcome]] = Counter()
-    enforced: list[EndedRunTokens] = []
-    for run in runs:
-        mode = modes.get((run.team_id, run.profile), SweepMode.OFF)
-        if mode == SweepMode.ENFORCE:
-            enforced.append(run)
-        elif mode == SweepMode.SHADOW:
-            counts[(run.profile or NO_PROFILE, FenceOutcome.WOULD_REVOKE)] += len(run.token_hashes)
-    for batch in _batches(enforced):
+def _fence(revoke: Callable[[list[str]], bool], runs: list[EndedRunTokens]) -> list[RevokedTokens]:
+    counts: Counter[str] = Counter()
+    for batch in _batches(runs):
         if not revoke([token_hash for _, token_hash in batch]):
             logger.warning("task_run_fencing_revoke_failed", hashes=len(batch))
             for run_id in {run.run_id for run, _ in batch}:
@@ -147,7 +128,7 @@ def _fence(revoke: Callable[[list[str]], bool], runs: list[EndedRunTokens]) -> l
         revoked: defaultdict[UUID, list[str]] = defaultdict(list)
         for run, token_hash in batch:
             revoked[run.run_id].append(token_hash)
-            counts[(run.profile or NO_PROFILE, FenceOutcome.REVOKED)] += 1
+            counts[run.profile or NO_PROFILE] += 1
         for run_id, token_hashes in revoked.items():
             _forget_run_gateway_tokens(run_id, token_hashes)
-    return [FencedTokens(profile=profile, outcome=outcome, count=count) for (profile, outcome), count in counts.items()]
+    return [RevokedTokens(profile=profile, count=count) for profile, count in counts.items()]

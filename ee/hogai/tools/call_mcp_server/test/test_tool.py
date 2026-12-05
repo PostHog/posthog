@@ -487,6 +487,14 @@ class TestGetInstallations(TestCallMCPServerTool):
         self.assertEqual(_get_installations(self.team, self.user), [])
         self.assertEqual(len(_get_installations(self.team, owner)), 1)
 
+    def test_hides_teammates_shared_installation_once_owner_is_deactivated(self):
+        owner = self._create_teammate()
+        self._install_shared_server(owner)
+        owner.is_active = False
+        owner.save()
+
+        self.assertEqual(_get_installations(self.team, self.user), [])
+
     def test_personal_wins_over_shared_for_same_url(self):
         owner = self._create_teammate()
         self._install_shared_server(owner, url="https://mcp.linear.app/mcp")

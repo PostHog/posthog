@@ -62,13 +62,7 @@ export function WatchPanel({ stacked = false }: { stacked?: boolean }): JSX.Elem
     if (watchPanelCollapsed) {
         return (
             <>
-                <RecordingTitleBlock
-                    compact
-                    stacked={stacked}
-                    hideProperties={feed}
-                    actions={actions}
-                    trailingActions={toggle}
-                />
+                <RecordingTitleBlock compact stacked={stacked} actions={actions} trailingActions={toggle} />
                 {overviewHintShown && <OverviewHint anchor={collapseToggleEl} />}
             </>
         )

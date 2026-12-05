@@ -298,10 +298,6 @@ def test_cleanup_sandbox_revokes_gateway_tokens_only_for_an_ended_run(
         state={"gateway_token_hashes": [token_hash]},
     )
     mocker.patch.object(Sandbox, "get_by_id", return_value=mocker.Mock(id="sandbox-123"))
-    mocker.patch(
-        "products.tasks.backend.stale_runs.posthoganalytics.get_feature_flag_payload",
-        return_value={test_task_run.task.profile or "none": "enforce"},
-    )
 
     with responses.RequestsMock(assert_all_requests_are_fired=False) as gateway:
         gateway.post("https://ai-gateway.example.com/v1/tokens/revoke", **gateway_answer)

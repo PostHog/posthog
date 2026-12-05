@@ -44,9 +44,9 @@
     "@tanstack/router-plugin": "catalog:",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
-    "@vitejs/plugin-react": "^4.2.1",
+    "@vitejs/plugin-react": "catalog:",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
-    "vite": "^6.0.7"
+    "vite": "catalog:"
   }
 }

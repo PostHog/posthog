@@ -1,8 +1,11 @@
 import time
 import dataclasses
+from collections.abc import Callable
 from typing import cast
 
-from django.db.models import Q, QuerySet
+from django.db.models import Model, Q, QuerySet
+from django.http import HttpRequest
+from django.http.response import HttpResponseBase
 
 import structlog
 from django_scim import constants
@@ -20,6 +23,12 @@ from scim2_filter_parser.transpilers.django_q_object import get_query
 
 from posthog.api.scim.auth import SCIMBearerTokenAuthentication
 from posthog.api.scim.group import PostHogSCIMGroup
+from posthog.api.scim.metrics import (
+    SCIM_REQUEST_DURATION_SECONDS,
+    SCIM_REQUEST_LOG_DURATION_SECONDS,
+    observe_scim_timing,
+    time_scim_phase,
+)
 from posthog.api.scim.user import PostHogSCIMUser, SCIMUserConflict
 from posthog.api.scim.utils import (
     detect_identity_provider,
@@ -41,6 +50,7 @@ from products.access_control.backend.models.role import Role
 logger = structlog.get_logger(__name__)
 
 MAX_ITEMS_PER_PAGE = 200
+SCIM_TIMED_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
 
 
 class SCIMPaginationError(Exception):
@@ -83,12 +93,11 @@ def _parse_scim_pagination(request: Request) -> ScimPagination:
     return ScimPagination(start_index=start_index, count=count)
 
 
-def _build_scim_list_response(
-    queryset: QuerySet,
+def _build_scim_list_response[Resource: Model](
+    queryset: QuerySet[Resource],
     *,
     pagination: ScimPagination,
-    adapter_cls: type[PostHogSCIMUser] | type[PostHogSCIMGroup],
-    config: IdentityProviderConfig,
+    serialize_page: Callable[[QuerySet[Resource]], list[dict]],
 ) -> dict:
     total_results = queryset.count()
 
@@ -96,8 +105,7 @@ def _build_scim_list_response(
         resources: list[dict] = []
     else:
         offset = pagination.start_index - 1
-        page = queryset[offset : offset + pagination.count]
-        resources = [adapter_cls(obj, config).to_dict() for obj in page]
+        resources = serialize_page(queryset[offset : offset + pagination.count])
 
     return {
         "schemas": [constants.SchemaURI.LIST_RESPONSE],
@@ -200,7 +208,7 @@ class SCIMBaseView(APIView):
     renderer_classes = [SCIMJSONRenderer, JSONRenderer]
     parser_classes = [SCIMJSONParser, JSONParser]
 
-    def dispatch(self, request, *args, **kwargs):
+    def dispatch(self, request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
         start = time.monotonic()
         response = super().dispatch(request, *args, **kwargs)
         duration_ms = int((time.monotonic() - start) * 1000)
@@ -235,19 +243,34 @@ class SCIMBaseView(APIView):
 
         if config is not None:
             try:
-                SCIMRequestLog.objects.create(
-                    identity_provider_config=config,
-                    request_method=drf_request.method or "",
-                    request_path=drf_request.get_full_path(),
-                    request_headers=mask_headers(dict(drf_request.headers)),
-                    request_body=masked_body,
-                    response_status=response.status_code,
-                    response_body=response.data if hasattr(response, "data") else None,
-                    identity_provider=idp,
-                    duration_ms=duration_ms,
-                )
+                with time_scim_phase(SCIM_REQUEST_LOG_DURATION_SECONDS):
+                    SCIMRequestLog.objects.create(
+                        identity_provider_config=config,
+                        request_method=drf_request.method or "",
+                        request_path=drf_request.get_full_path(),
+                        request_headers=mask_headers(dict(drf_request.headers)),
+                        request_body=masked_body,
+                        response_status=response.status_code,
+                        response_body=response.data if hasattr(response, "data") else None,
+                        identity_provider=idp,
+                        duration_ms=duration_ms,
+                    )
             except Exception:
                 logger.exception("scim_request_log_save_failed")
+
+        def observe_request_duration(rendered: HttpResponseBase) -> None:
+            observe_scim_timing(
+                SCIM_REQUEST_DURATION_SECONDS,
+                start,
+                endpoint=type(self).__name__,
+                method=request.method if request.method in SCIM_TIMED_METHODS else "OTHER",
+                status=rendered.status_code,
+            )
+
+        if isinstance(response, Response):
+            response.add_post_render_callback(observe_request_duration)
+        else:
+            observe_request_duration(response)
 
         return response
 
@@ -345,7 +368,11 @@ class SCIMUsersView(SCIMBaseView):
             queryset = PostHogSCIMUser.get_queryset_for_organization(config)
 
         return Response(
-            _build_scim_list_response(queryset, pagination=pagination, adapter_cls=PostHogSCIMUser, config=config)
+            _build_scim_list_response(
+                queryset,
+                pagination=pagination,
+                serialize_page=lambda page: [PostHogSCIMUser(user, config).to_dict() for user in page],
+            )
         )
 
     def post(self, request: Request, scim_slug: str | None = None) -> Response:
@@ -518,7 +545,11 @@ class SCIMGroupsView(SCIMBaseView):
             queryset = PostHogSCIMGroup.get_queryset_for_organization(config)
 
         return Response(
-            _build_scim_list_response(queryset, pagination=pagination, adapter_cls=PostHogSCIMGroup, config=config)
+            _build_scim_list_response(
+                queryset,
+                pagination=pagination,
+                serialize_page=lambda page: PostHogSCIMGroup.serialize_page(page, config),
+            )
         )
 
     def post(self, request: Request, scim_slug: str | None = None) -> Response:

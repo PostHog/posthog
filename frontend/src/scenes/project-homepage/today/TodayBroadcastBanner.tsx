@@ -40,7 +40,8 @@ export function TodayBroadcastBanner({ broadcast }: { broadcast: BroadcastPayloa
             <ItemMedia variant={Hoggie ? 'default' : 'icon'} className="self-start">
                 {Hoggie ? <Hoggie className="h-12 w-auto" aria-hidden="true" /> : <IconMegaphone />}
             </ItemMedia>
-            <ItemContent className="min-w-0">
+            {/* flex-1 has a zero basis, so the actions would never wrap and would squeeze the text to one word per line on mobile. */}
+            <ItemContent className="min-w-0 flex-[1_1_12rem]">
                 <ItemTitle>{broadcast.title}</ItemTitle>
                 {broadcast.html ? (
                     // ItemDescription renders a <p>, which cannot hold the paragraphs and lists of an HTML body.
@@ -49,7 +50,7 @@ export function TodayBroadcastBanner({ broadcast }: { broadcast: BroadcastPayloa
                     <ItemDescription className="line-clamp-none">{broadcast.text}</ItemDescription>
                 )}
             </ItemContent>
-            <ItemActions>
+            <ItemActions className="flex-wrap">
                 {broadcast.ctas?.map((cta, index) => {
                     const external = isExternalLink(cta.href)
                     return (

@@ -5,12 +5,13 @@ from types import SimpleNamespace
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
+import requests_mock
 from owners_yaml import TeamTestCensus
 
 from posthog.models.team import Team
 
 from products.engineering_analytics.backend.logic.census import CENSUS_EVENT, collect_repo_census, emit_census_events
-from products.engineering_analytics.backend.tasks.tasks import emit_test_ownership_census
+from products.engineering_analytics.backend.tasks.tasks import emit_team_test_census, emit_test_ownership_census
 from products.engineering_analytics.backend.tests._github_fixtures import create_github_source, enroll_team
 
 
@@ -24,22 +25,7 @@ def _tarball(files: dict[str, bytes]) -> bytes:
     return buffer.getvalue()
 
 
-class _RawBody(io.BytesIO):
-    decode_content = False
-
-
-class _FakeTarballResponse:
-    status_code = 200
-    headers: dict[str, str] = {}
-
-    def __init__(self, body: bytes) -> None:
-        self.raw = _RawBody(body)
-
-    def raise_for_status(self) -> None:
-        pass
-
-    def close(self) -> None:
-        pass
+_CONSUME = "posthog.egress.github.transport.consume_github_installation_sync"
 
 
 def test_collect_repo_census_strips_the_tarball_prefix_and_ignores_traversal_members() -> None:
@@ -53,16 +39,15 @@ def test_collect_repo_census_strips_the_tarball_prefix_and_ignores_traversal_mem
             "PostHog-posthog-abc123/../escape/test_evil.py": b"",
         }
     )
-    with patch(
-        "products.engineering_analytics.backend.logic.census.github_request",
-        return_value=_FakeTarballResponse(body),
-    ):
-        rows = collect_repo_census("PostHog/posthog", "token")
+    with requests_mock.Mocker() as http, patch(_CONSUME, return_value=True) as consume:
+        http.get("https://api.github.com/repos/PostHog/posthog/tarball", content=body)
+        rows = collect_repo_census("PostHog/posthog", "token", installation_id="12345")
 
     assert [(r.owner_team, r.pytest_file_count, r.jest_file_count) for r in rows] == [
         ("team-a", 1, 1),
         ("unowned", 1, 0),
     ]
+    assert [call.args[0] for call in consume.call_args_list] == ["12345"]
 
 
 def test_emit_census_events_captures_the_contract_layer_4_reads() -> None:
@@ -100,3 +85,29 @@ class TestCensusFanOut(BaseTest):
         emit_test_ownership_census()
 
         assert [call.kwargs["team_id"] for call in mock_delay.call_args_list] == [self.team.id]
+
+    def test_a_shed_tarball_skips_that_repository_and_counts_the_others(self) -> None:
+        installations = {"PostHog/shed": "111", "PostHog/granted": "222"}
+        sources = [SimpleNamespace(repo=repo, synced=True) for repo in installations]
+        body = _tarball({"PostHog-granted-abc123/products/a/test_api.py": b""})
+
+        with (
+            requests_mock.Mocker() as http,
+            patch(_CONSUME, side_effect=lambda scope, **_: scope == "222"),
+            patch("products.engineering_analytics.backend.tasks.tasks.list_github_sources", return_value=sources),
+            patch(
+                "products.engineering_analytics.backend.tasks.tasks.GitHubIntegration.first_for_team_repository",
+                side_effect=lambda team_id, repo, **_: SimpleNamespace(
+                    installation_access_token="token", github_installation_id=installations[repo]
+                ),
+            ),
+            patch("products.engineering_analytics.backend.logic.census.capture_batch_internal") as capture,
+        ):
+            shed = http.get("https://api.github.com/repos/PostHog/shed/tarball", content=body)
+            http.get("https://api.github.com/repos/PostHog/granted/tarball", content=body)
+            emit_team_test_census(team_id=self.team.id)
+
+        assert not shed.called
+        assert [
+            [event["properties"]["repository"] for event in call.kwargs["events"]] for call in capture.call_args_list
+        ] == [["PostHog/granted"]]

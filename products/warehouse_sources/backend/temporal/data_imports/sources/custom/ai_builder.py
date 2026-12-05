@@ -28,8 +28,10 @@ import structlog
 from anthropic import Anthropic
 
 from posthog.llm.gateway_client import Product, build_anthropic_client, team_distinct_id
+from posthog.security.oob_domains import OOB_DOMAIN_REFUSAL
 
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.http import make_tracked_session
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.http.transport import OutOfBandDomainError
 from products.warehouse_sources.backend.temporal.data_imports.sources.custom.source import (
     MAX_MANIFEST_RESOURCES,
     CustomSource,
@@ -165,6 +167,11 @@ def fetch_docs_text(url: str) -> str:
                 raw += chunk
                 if len(raw) >= DOCS_FETCH_MAX_BYTES:
                     break
+    except OutOfBandDomainError as exc:
+        # Deliberately not a RequestException (see its docstring), so it falls outside the branch
+        # below. It's already logged with host/domain detail where it's raised; here it's just a
+        # request the user made with a docs URL PostHog won't connect to, not a PostHog failure.
+        raise DocsFetchError(f"{OOB_DOMAIN_REFUSAL} Or {_CONFIGURE_MANUALLY}.") from exc
     except requests.RequestException as exc:
         # `str(exc)` embeds the URL, which can carry a token in its query string or userinfo, so the
         # log gets the class and the status only.

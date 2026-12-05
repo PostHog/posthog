@@ -302,7 +302,11 @@ class HogQLCohortQuery:
             raise ValueError("HogQLCohortQuery requires either a cohort or properties")
 
     def get_query_executor(
-        self, *, user: Optional[User] = None, bypass_warehouse_access_control: bool = False
+        self,
+        *,
+        user: Optional[User] = None,
+        bypass_warehouse_access_control: bool = False,
+        bypass_property_access_control: bool = False,
     ) -> HogQLQueryExecutor:
         return HogQLQueryExecutor(
             query_type="HogQLCohortQuery",
@@ -312,7 +316,12 @@ class HogQLCohortQuery:
             limit_context=LimitContext.COHORT_CALCULATION,
             settings=HogQLGlobalSettings(),
             user=user,
-            bypass_warehouse_access_control=bypass_warehouse_access_control,
+            context=HogQLContext(
+                team_id=self.team.pk,
+                user=user,
+                bypass_warehouse_access_control=bypass_warehouse_access_control,
+                restricted_properties=set() if bypass_property_access_control else None,
+            ),
         )
 
     def get_query(self) -> SelectQuery | SelectSetQuery:
@@ -828,7 +837,9 @@ def batch_flag_call_reads(cohort: Cohort, team: Team) -> FlagCallReads:
     It compiles the cohort the way the batch calculation does, so it follows the rewrite's rules and its fallback to
     events when a field doesn't resolve on flag_evaluations. It raises whatever the compile raises.
     """
-    executor = HogQLCohortQuery(cohort=cohort, team=team).get_query_executor(bypass_warehouse_access_control=True)
+    executor = HogQLCohortQuery(cohort=cohort, team=team).get_query_executor(
+        bypass_warehouse_access_control=True, bypass_property_access_control=True
+    )
     _, context = executor.generate_clickhouse_sql()
     prepared = executor.clickhouse_prepared_ast
     return FlagCallReads(
