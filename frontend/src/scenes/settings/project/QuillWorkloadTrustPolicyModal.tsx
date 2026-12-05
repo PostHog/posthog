@@ -39,6 +39,7 @@ export function QuillWorkloadTrustPolicyModal({
     onClose,
     setup,
     hasUnsavedInput,
+    saveDisabledReason,
     isSubmitting,
     onSubmit,
     providers,
@@ -55,6 +56,8 @@ export function QuillWorkloadTrustPolicyModal({
     /** Set once a new policy is saved, to show how to set up the job instead of the form. */
     setup: { provider: WorkloadProviderApi; jobSettings: WorkloadJobSettingsApi } | null
     hasUnsavedInput: boolean
+    /** Why the policy can't be saved yet, or undefined when it can. */
+    saveDisabledReason: string | undefined
     isSubmitting: boolean
     onSubmit: () => void
     providers: WorkloadProviderApi[]
@@ -65,6 +68,85 @@ export function QuillWorkloadTrustPolicyModal({
     onScopeSearchTermChange: (searchTerm: string) => void
     scopeRows: JSX.Element[]
 }): JSX.Element {
+    const policyFields = (
+        <>
+            {isCustomIssuer ? (
+                <KeaField name="issuer" noStyle>
+                    {({ id, value, onChange, error }) => (
+                        <Field data-invalid={error ? true : undefined}>
+                            <FieldLabel htmlFor={id}>Issuer URL</FieldLabel>
+                            <Input
+                                id={id}
+                                value={value ?? ''}
+                                onChange={(event) => onChange(event.target.value)}
+                                placeholder="https://auth.example.com"
+                                data-attr="workload-trust-policy-issuer"
+                            />
+                            <FieldDescription>{issuerHelp}</FieldDescription>
+                            {error && <FieldError>{error}</FieldError>}
+                        </Field>
+                    )}
+                </KeaField>
+            ) : null}
+            <WorkloadSubjectFields />
+            {showConditions ? (
+                <KeaField name="conditions" noStyle>
+                    {({ error }) => (
+                        <Field data-invalid={error ? true : undefined}>
+                            <Label>{isCustomIssuer ? 'Required claims' : 'Which runs can get a token'}</Label>
+                            <FieldDescription>A token matches only when it meets every condition.</FieldDescription>
+                            <WorkloadConditionRows />
+                            {error && <FieldError>{error}</FieldError>}
+                        </Field>
+                    )}
+                </KeaField>
+            ) : null}
+            <KeaField name="name" noStyle>
+                {({ id, value, onChange, error }) => (
+                    <Field data-invalid={error ? true : undefined}>
+                        <FieldLabel htmlFor={id}>Name</FieldLabel>
+                        <Input
+                            id={id}
+                            value={value ?? ''}
+                            onChange={(event) => onChange(event.target.value)}
+                            placeholder="Production deploys"
+                            maxLength={200}
+                        />
+                        {error && <FieldError>{error}</FieldError>}
+                    </Field>
+                )}
+            </KeaField>
+            <KeaField name="scopes" noStyle>
+                {({ error }) => (
+                    <Field data-invalid={error ? true : undefined}>
+                        <Label>Scopes</Label>
+                        <FieldDescription>
+                            Every token from this policy gets these scopes. Scopes that would let a token outlive itself
+                            aren't available.
+                        </FieldDescription>
+                        <Input
+                            type="search"
+                            placeholder="Search scopes"
+                            aria-label="Search scopes"
+                            value={scopeSearchTerm}
+                            onChange={(event) => onScopeSearchTermChange(event.target.value)}
+                        />
+                        <div className="flex flex-col gap-2">
+                            {scopeRows.length === 0 ? (
+                                <Text size="xs" variant="muted" render={<p className="m-0" />}>
+                                    No scopes match your search.
+                                </Text>
+                            ) : (
+                                scopeRows
+                            )}
+                        </div>
+                        {error && <FieldError>{error}</FieldError>}
+                    </Field>
+                )}
+            </KeaField>
+        </>
+    )
+
     return (
         <Dialog
             open={isOpen}
@@ -146,85 +228,16 @@ export function QuillWorkloadTrustPolicyModal({
                                     )}
                                 </KeaField>
                                 {isCustomIssuer ? (
-                                    <PayGateMini feature={AvailableFeature.CUSTOM_OIDC_ISSUERS}>
-                                        <KeaField name="issuer" noStyle>
-                                            {({ id, value, onChange, error }) => (
-                                                <Field data-invalid={error ? true : undefined}>
-                                                    <FieldLabel htmlFor={id}>Issuer URL</FieldLabel>
-                                                    <Input
-                                                        id={id}
-                                                        value={value ?? ''}
-                                                        onChange={(event) => onChange(event.target.value)}
-                                                        placeholder="https://auth.example.com"
-                                                        data-attr="workload-trust-policy-issuer"
-                                                    />
-                                                    <FieldDescription>{issuerHelp}</FieldDescription>
-                                                    {error && <FieldError>{error}</FieldError>}
-                                                </Field>
-                                            )}
-                                        </KeaField>
+                                    <PayGateMini
+                                        feature={AvailableFeature.CUSTOM_OIDC_ISSUERS}
+                                        featureDetail="workload-trust-policy"
+                                        className="flex flex-col gap-4"
+                                    >
+                                        {policyFields}
                                     </PayGateMini>
-                                ) : null}
-                                <WorkloadSubjectFields />
-                                {showConditions ? (
-                                    <KeaField name="conditions" noStyle>
-                                        {({ error }) => (
-                                            <Field data-invalid={error ? true : undefined}>
-                                                <Label>
-                                                    {isCustomIssuer ? 'Required claims' : 'Which runs can get a token'}
-                                                </Label>
-                                                <FieldDescription>
-                                                    A token matches only when it meets every condition.
-                                                </FieldDescription>
-                                                <WorkloadConditionRows />
-                                                {error && <FieldError>{error}</FieldError>}
-                                            </Field>
-                                        )}
-                                    </KeaField>
-                                ) : null}
-                                <KeaField name="name" noStyle>
-                                    {({ id, value, onChange, error }) => (
-                                        <Field data-invalid={error ? true : undefined}>
-                                            <FieldLabel htmlFor={id}>Name</FieldLabel>
-                                            <Input
-                                                id={id}
-                                                value={value ?? ''}
-                                                onChange={(event) => onChange(event.target.value)}
-                                                placeholder="Production deploys"
-                                                maxLength={200}
-                                            />
-                                            {error && <FieldError>{error}</FieldError>}
-                                        </Field>
-                                    )}
-                                </KeaField>
-                                <KeaField name="scopes" noStyle>
-                                    {({ error }) => (
-                                        <Field data-invalid={error ? true : undefined}>
-                                            <Label>Scopes</Label>
-                                            <FieldDescription>
-                                                Every token from this policy gets these scopes. Scopes that would let a
-                                                token outlive itself aren't available.
-                                            </FieldDescription>
-                                            <Input
-                                                type="search"
-                                                placeholder="Search scopes"
-                                                aria-label="Search scopes"
-                                                value={scopeSearchTerm}
-                                                onChange={(event) => onScopeSearchTermChange(event.target.value)}
-                                            />
-                                            <div className="flex flex-col gap-2">
-                                                {scopeRows.length === 0 ? (
-                                                    <Text size="xs" variant="muted" render={<p className="m-0" />}>
-                                                        No scopes match your search.
-                                                    </Text>
-                                                ) : (
-                                                    scopeRows
-                                                )}
-                                            </div>
-                                            {error && <FieldError>{error}</FieldError>}
-                                        </Field>
-                                    )}
-                                </KeaField>
+                                ) : (
+                                    policyFields
+                                )}
                             </Form>
                         </DialogBody>
                         <DialogFooter>
@@ -234,7 +247,7 @@ export function QuillWorkloadTrustPolicyModal({
                             <Button
                                 variant="primary"
                                 loading={isSubmitting}
-                                disabledReason={!hasUnsavedInput ? 'No changes to save' : undefined}
+                                disabledReason={saveDisabledReason}
                                 onClick={onSubmit}
                                 data-attr="workload-trust-policy-save"
                             >

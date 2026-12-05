@@ -4,6 +4,7 @@ import { Form } from 'kea-forms'
 import { LemonButton, LemonInput, LemonModal, LemonSelect } from '@posthog/lemon-ui'
 
 import { PayGateMini } from 'lib/components/PayGateMini/PayGateMini'
+import { payGateMiniLogic } from 'lib/components/PayGateMini/payGateMiniLogic'
 import { ScopeAccessRow } from 'lib/components/ScopeAccessRow/ScopeAccessRow'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonField } from 'lib/lemon-ui/LemonField'
@@ -36,10 +37,17 @@ export function WorkloadTrustPolicyModal(): JSX.Element {
     const { setEditingPolicyId, submitEditingPolicy, setScopeLevel, setScopeSearchTerm } =
         useActions(workloadTrustPoliciesLogic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const { isGated } = useValues(payGateMiniLogic({ feature: AvailableFeature.CUSTOM_OIDC_ISSUERS }))
+    const customIssuerGated = isCustomIssuer && isGated
 
     const isNew = editingPolicyId === 'new'
     const showConditions = !!editingProvider?.condition_claims.length || !!editingProvider?.free_condition_claims
     const close = (): void => setEditingPolicyId(null)
+    const saveDisabledReason = customIssuerGated
+        ? "Custom OIDC issuers aren't included in your plan"
+        : !editingPolicyChanged
+          ? 'No changes to save'
+          : undefined
     const renderScopeRow = ({ key, label, disabledActions }: (typeof scopeRows)[number]): JSX.Element => (
         <ScopeAccessRow
             key={key}
@@ -69,6 +77,7 @@ export function WorkloadTrustPolicyModal(): JSX.Element {
                         : null
                 }
                 hasUnsavedInput={editingPolicyChanged}
+                saveDisabledReason={saveDisabledReason}
                 isSubmitting={isEditingPolicySubmitting}
                 onSubmit={submitEditingPolicy}
                 providers={providerOptions}
@@ -100,6 +109,54 @@ export function WorkloadTrustPolicyModal(): JSX.Element {
         )
     }
 
+    const policyFields = (
+        <>
+            {isCustomIssuer ? (
+                <LemonField name="issuer" label="Issuer URL" help={issuerHelp}>
+                    <LemonInput placeholder="https://auth.example.com" data-attr="workload-trust-policy-issuer" />
+                </LemonField>
+            ) : null}
+            <WorkloadSubjectFields />
+            {showConditions ? (
+                <LemonField
+                    name="conditions"
+                    label={isCustomIssuer ? 'Required claims' : 'Which runs can get a token'}
+                    help="A token matches only when it meets every condition."
+                >
+                    {() => <WorkloadConditionRows />}
+                </LemonField>
+            ) : null}
+            <LemonField name="name" label="Name">
+                <LemonInput placeholder="Production deploys" maxLength={200} />
+            </LemonField>
+            <LemonField
+                name="scopes"
+                label="Scopes"
+                help="Every token from this policy gets these scopes. Scopes that would let a token outlive itself aren't available."
+            >
+                {() => (
+                    <div className="w-full">
+                        <LemonInput
+                            type="search"
+                            placeholder="Search scopes"
+                            value={scopeSearchTerm}
+                            onChange={setScopeSearchTerm}
+                            className="mb-2"
+                            size="small"
+                        />
+                        <div className="max-h-[40vh] overflow-y-auto deprecated-space-y-2">
+                            {scopeRows.length === 0 ? (
+                                <div className="text-secondary text-sm py-2">No scopes match your search.</div>
+                            ) : (
+                                scopeRows.map(renderScopeRow)
+                            )}
+                        </div>
+                    </div>
+                )}
+            </LemonField>
+        </>
+    )
+
     return (
         <Form logic={workloadTrustPoliciesLogic} formKey="editingPolicy">
             <LemonModal
@@ -117,7 +174,7 @@ export function WorkloadTrustPolicyModal(): JSX.Element {
                             type="primary"
                             htmlType="submit"
                             loading={isEditingPolicySubmitting}
-                            disabledReason={!editingPolicyChanged ? 'No changes to save' : undefined}
+                            disabledReason={saveDisabledReason}
                             onClick={submitEditingPolicy}
                             data-attr="workload-trust-policy-save"
                         >
@@ -141,53 +198,16 @@ export function WorkloadTrustPolicyModal(): JSX.Element {
                         />
                     </LemonField>
                     {isCustomIssuer ? (
-                        <PayGateMini feature={AvailableFeature.CUSTOM_OIDC_ISSUERS}>
-                            <LemonField name="issuer" label="Issuer URL" help={issuerHelp}>
-                                <LemonInput
-                                    placeholder="https://auth.example.com"
-                                    data-attr="workload-trust-policy-issuer"
-                                />
-                            </LemonField>
-                        </PayGateMini>
-                    ) : null}
-                    <WorkloadSubjectFields />
-                    {showConditions ? (
-                        <LemonField
-                            name="conditions"
-                            label={isCustomIssuer ? 'Required claims' : 'Which runs can get a token'}
-                            help="A token matches only when it meets every condition."
+                        <PayGateMini
+                            feature={AvailableFeature.CUSTOM_OIDC_ISSUERS}
+                            featureDetail="workload-trust-policy"
+                            className="deprecated-space-y-4"
                         >
-                            {() => <WorkloadConditionRows />}
-                        </LemonField>
-                    ) : null}
-                    <LemonField name="name" label="Name">
-                        <LemonInput placeholder="Production deploys" maxLength={200} />
-                    </LemonField>
-                    <LemonField
-                        name="scopes"
-                        label="Scopes"
-                        help="Every token from this policy gets these scopes. Scopes that would let a token outlive itself aren't available."
-                    >
-                        {() => (
-                            <div className="w-full">
-                                <LemonInput
-                                    type="search"
-                                    placeholder="Search scopes"
-                                    value={scopeSearchTerm}
-                                    onChange={setScopeSearchTerm}
-                                    className="mb-2"
-                                    size="small"
-                                />
-                                <div className="max-h-[40vh] overflow-y-auto deprecated-space-y-2">
-                                    {scopeRows.length === 0 ? (
-                                        <div className="text-secondary text-sm py-2">No scopes match your search.</div>
-                                    ) : (
-                                        scopeRows.map(renderScopeRow)
-                                    )}
-                                </div>
-                            </div>
-                        )}
-                    </LemonField>
+                            {policyFields}
+                        </PayGateMini>
+                    ) : (
+                        policyFields
+                    )}
                 </div>
             </LemonModal>
         </Form>
