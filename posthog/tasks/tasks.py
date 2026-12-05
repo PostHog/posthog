@@ -1424,6 +1424,9 @@ def _queue_delete_team_recordings(team_ids: list[int], deleted_by: str) -> None:
 # last_called_at only moves forward, so a call that both sources read at the switch changes nothing.
 FEATURE_FLAG_LAST_CALLED_SYNC_KEY = "posthog:feature_flag_last_called_sync:last_timestamp"
 
+_CallRow = tuple[int, str, datetime.datetime | None, int]
+_MergedCalls = dict[tuple[int, str], tuple[datetime.datetime | None, int]]
+
 
 @frozen
 class _TimeWindow:
@@ -1433,7 +1436,7 @@ class _TimeWindow:
 
 @frozen
 class _ChunkReads:
-    merged_results: dict[tuple[int, str], tuple[datetime.datetime | None, int]]
+    merged_results: _MergedCalls
     clickhouse_results: int
     limit_hit: bool
     chunk_failures: int
@@ -1506,6 +1509,22 @@ def _last_called_query(source: str) -> str:
     from posthog.models.flag_evaluations.sql import FLAG_EVALUATIONS_TABLE
 
     # ORDER BY ensures the most recent rows survive if LIMIT truncates results.
+    if source == "flag_evaluations":
+        return f"""
+            SELECT
+                team_id,
+                flag_key,
+                max(timestamp) as last_called_at,
+                count() as call_count
+            FROM {FLAG_EVALUATIONS_TABLE}
+            PREWHERE inserted_at > %(last_sync_timestamp)s
+              AND inserted_at <= %(current_sync_timestamp)s
+            WHERE flag_key != ''
+              AND timestamp <= %(current_sync_timestamp)s
+            GROUP BY team_id, flag_key
+            ORDER BY last_called_at DESC
+            LIMIT %(limit)s
+        """
     # Celery forces Workload.OFFLINE, so this query lands on
     # CLICKHOUSE_OFFLINE_CLUSTER_HOST. There, `events_recent` and
     # `distributed_events_recent` are both Distributed proxies over the same
@@ -1516,7 +1535,7 @@ def _last_called_query(source: str) -> str:
     # `posthog/models/event/sql.py` defines the two identically, so dev and CI cannot
     # tell them apart and no test covers the difference. Check the live offline host
     # rather than this repo before changing the table.
-    events_query = """
+    return """
         SELECT
             team_id,
             JSONExtractString(properties, '$feature_flag') as flag_key,
@@ -1532,25 +1551,9 @@ def _last_called_query(source: str) -> str:
         ORDER BY last_called_at DESC
         LIMIT %(limit)s
     """
-    flag_evaluations_query = f"""
-        SELECT
-            team_id,
-            flag_key,
-            max(timestamp) as last_called_at,
-            count() as call_count
-        FROM {FLAG_EVALUATIONS_TABLE}
-        PREWHERE inserted_at > %(last_sync_timestamp)s
-          AND inserted_at <= %(current_sync_timestamp)s
-        WHERE flag_key != ''
-          AND timestamp <= %(current_sync_timestamp)s
-        GROUP BY team_id, flag_key
-        ORDER BY last_called_at DESC
-        LIMIT %(limit)s
-    """
-    return flag_evaluations_query if source == "flag_evaluations" else events_query
 
 
-def _query_chunk(query: str, chunk: _TimeWindow) -> list[tuple[int, str, datetime.datetime | None, int]]:
+def _query_chunk(query: str, chunk: _TimeWindow) -> list[_CallRow]:
     from posthog.clickhouse.client import sync_execute
 
     return sync_execute(
@@ -1572,8 +1575,8 @@ def _query_chunk(query: str, chunk: _TimeWindow) -> list[tuple[int, str, datetim
 
 
 def _merge_chunk_rows(
-    merged_results: dict[tuple[int, str], tuple[datetime.datetime | None, int]],
-    rows: list[tuple[int, str, datetime.datetime | None, int]],
+    merged_results: _MergedCalls,
+    rows: list[_CallRow],
 ) -> None:
     for team_id, flag_key, ts, count in rows:
         key = (team_id, flag_key)
@@ -1591,9 +1594,7 @@ def _merge_chunk_rows(
 
 
 def _read_chunks(query: str, chunks: list[_TimeWindow], window_start: datetime.datetime) -> _ChunkReads:
-    # Query ClickHouse in chunks to avoid exceeding max_bytes_to_read.
-    # Merge results across chunks: keep max timestamp per (team_id, flag_key) and sum counts.
-    merged_results: dict[tuple[int, str], tuple[datetime.datetime | None, int]] = {}
+    merged_results: _MergedCalls = {}
     total_clickhouse_results = 0
     limit_hit = False
     chunk_failures = 0
@@ -1645,7 +1646,7 @@ def _read_chunks(query: str, chunks: list[_TimeWindow], window_start: datetime.d
                 limit_hit = True
             _merge_chunk_rows(merged_results, chunk_result)
 
-    reads = _ChunkReads(
+    return _ChunkReads(
         merged_results=merged_results,
         clickhouse_results=total_clickhouse_results,
         limit_hit=limit_hit,
@@ -1653,11 +1654,9 @@ def _read_chunks(query: str, chunks: list[_TimeWindow], window_start: datetime.d
         first_chunk_error=first_chunk_error,
         checkpoint=checkpoint_timestamp,
     )
-    _report_chunk_reads(reads, window_start=window_start, chunks_total=len(chunks))
-    return reads
 
 
-def _report_chunk_reads(reads: _ChunkReads, *, window_start: datetime.datetime, chunks_total: int) -> None:
+def _report_chunk_reads_or_raise(reads: _ChunkReads, *, window_start: datetime.datetime, chunks_total: int) -> None:
     if reads.limit_hit:
         FEATURE_FLAG_LAST_CALLED_AT_SYNC_LIMIT_HIT_COUNTER.inc()
 
@@ -1680,16 +1679,16 @@ def _report_chunk_reads(reads: _ChunkReads, *, window_start: datetime.datetime, 
 
 
 def _flag_last_called_updates(
-    merged_results: dict[tuple[int, str], tuple[datetime.datetime | None, int]],
+    merged_results: _MergedCalls,
 ) -> dict[tuple[int, str], datetime.datetime]:
     # Skip flag keys containing NUL bytes: Postgres can't store them, so they can never
     # match a real FeatureFlag.key, and passing one into the key__in query raises
     # psycopg.DataError.
-    flag_updates: dict[tuple[int, str], datetime.datetime] = {}
-    for (team_id, flag_key), (ts, _count) in merged_results.items():
-        if ts is not None and "\x00" not in flag_key:
-            flag_updates[(team_id, flag_key)] = ts
-    return flag_updates
+    return {
+        (team_id, flag_key): ts
+        for (team_id, flag_key), (ts, _count) in merged_results.items()
+        if ts is not None and "\x00" not in flag_key
+    }
 
 
 def _update_flags_last_called_at(flag_updates: dict[tuple[int, str], datetime.datetime]) -> int:
@@ -1845,6 +1844,7 @@ def sync_feature_flag_last_called(self: PushGatewayTask) -> None:
             window, datetime.timedelta(minutes=settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_CHUNK_MINUTES)
         )
         reads = _read_chunks(_last_called_query(source), chunks, window.start)
+        _report_chunk_reads_or_raise(reads, window_start=window.start, chunks_total=len(chunks))
 
         if not reads.merged_results:
             # Advance the checkpoint even when no results, so the next run starts from the
