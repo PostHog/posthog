@@ -30,6 +30,7 @@ class Session:
     """
 
     principal: Callable[[], Any] | None = None
+    fresh: bool = False
     users: dict[int, User | None] = field(default_factory=dict)
     access: dict[PrincipalKey, UserAccessControl] = field(default_factory=dict)
     # Rules that a view loaded for an organization without a team, by principal and organization id.
@@ -64,13 +65,15 @@ def current() -> Session | None:
 
 
 @contextmanager
-def scope(principal: Callable[[], Any] | None = None) -> Iterator[Session]:
+def scope(principal: Callable[[], Any] | None = None, *, fresh: bool = False) -> Iterator[Session]:
     """Open a session until the block exits. A block without a principal reuses a session that is already open."""
     active = _current.get()
-    if active is not None and principal is None:
+    if active is not None and principal is None and not fresh:
         yield active
         return
-    opened = Session(principal=principal)
+    if fresh and principal is None and active is not None:
+        principal = active.principal
+    opened = Session(principal=principal, fresh=fresh)
     token = _current.set(opened)
     try:
         yield opened

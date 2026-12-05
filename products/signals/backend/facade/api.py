@@ -32,6 +32,10 @@ from posthog.sync import database_sync_to_async, database_sync_to_async_pool
 from posthog.temporal.common.client import async_connect
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.consistency import fresh_authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.signals.backend.activity_logging import log_source_configs_disabled
 from products.signals.backend.activity_summary import (
     read as activity_summary_read,
@@ -1949,7 +1953,11 @@ def scout_creation_available(*, team_id: int, user_id: int) -> bool:
     requested_team_access = UserAccessControl(user=user, team=team)
     if not requested_team_access.has_project_access:
         return False
-    if not requested_team_access.check_access_level_for_resource("llm_skill", "editor"):
+    if not authorization.check(
+        resource=Resource(type=ResourceType.LLM_SKILL, project_id=team.id),
+        action=Action.EDIT,
+        subject=Subject(user_id=user.pk),
+    ):
         return False
     canonical_team = team.parent_team or team
     if not team_is_enrolled(canonical_team.id):
@@ -1982,9 +1990,6 @@ def enable_scout_for_product(
         SCOUT_GRANTABLE_WRITE_SCOPES,
     )
 
-    from products.access_control.backend.facade.user_access_control import (  # noqa: PLC0415 — keeps access control off the facade's import path
-        UserAccessControl,
-    )
     from products.signals.backend.scout_harness.config_registry import (  # noqa: PLC0415 — keeps the scout registry off the facade's import path
         enabled_scout_count,
     )
@@ -2004,7 +2009,11 @@ def enable_scout_for_product(
     if team.organization.is_ai_data_processing_approved is not True:
         return False
     scopes = sorted(set(write_scopes) & SCOUT_GRANTABLE_WRITE_SCOPES)
-    if not UserAccessControl(user=acting_user, team=team).check_access_level_for_resource("llm_skill", "editor"):
+    if not authorization.check(
+        resource=Resource(type=ResourceType.LLM_SKILL, project_id=team.id),
+        action=Action.EDIT,
+        subject=Subject(user_id=acting_user.pk),
+    ):
         return False
 
     sync_canonical_skills(team, withheld_skill_names=canonical_skill_names() - {skill_name})
@@ -2055,20 +2064,15 @@ def _may_grant_scout_scopes(
     *, team: "Team", skill_name: str, config: SignalScoutConfig | None, acting_user: "User"
 ) -> bool:
     """Whether this person may give a scout write access, given that its runs act as the person `resolve_scout_acting_user_id` names."""
-    from posthog.models.organization import (
-        OrganizationMembership,  # noqa: PLC0415 — keeps the membership model off the facade's import path
-    )
-    from posthog.user_permissions import (
-        UserPermissions,  # noqa: PLC0415 — keeps the permission resolver off the facade's import path
-    )
-
     from products.signals.backend.scout_harness.skill_loader import (  # noqa: PLC0415 — keeps the skill loader off the facade's import path
         resolve_scout_acting_user_id,
     )
 
-    level = UserPermissions(user=acting_user, team=team).current_team.effective_membership_level
-    if level is not None and level >= OrganizationMembership.Level.ADMIN:
-        return True
+    with fresh_authorization():
+        if authorization.check(
+            resource=Resource.project(team.id), action=Action.EDIT, subject=Subject(user_id=acting_user.pk)
+        ):
+            return True
     acting_user_id = resolve_scout_acting_user_id(team, skill_name, config)
     # A new config records the requester as its enabler, so without a skill author its runs act as them.
     if config is None and acting_user_id is None:
@@ -2103,7 +2107,11 @@ def scout_enable_refusal_for_product(
         return None
     if team.organization.is_ai_data_processing_approved is not True:
         return ScoutEnableRefusal.AI_NOT_APPROVED
-    if not UserAccessControl(user=acting_user, team=team).check_access_level_for_resource("llm_skill", "editor"):
+    if not authorization.check(
+        resource=Resource(type=ResourceType.LLM_SKILL, project_id=team.id),
+        action=Action.EDIT,
+        subject=Subject(user_id=acting_user.pk),
+    ):
         return ScoutEnableRefusal.NO_SKILL_ACCESS
     if enabled_scout_count(team.id, exclude_skill=skill_name) >= max_enabled_scouts_for_team(team.id):
         return ScoutEnableRefusal.AT_LIMIT

@@ -407,10 +407,8 @@ class TestScoutTrialLaunch(APIBaseTest):
             self.client.get(base.replace("/projects/2/", f"/projects/{other_team.id}/") + f"{action}/").status_code
             == 404
         )
-        with patch(
-            "products.signals.backend.scout_harness.trial_inspection.UserAccessControl.check_access_level_for_object",
-            return_value=False,
-        ):
+        with patch("products.signals.backend.scout_harness.trial_inspection.authorization") as authorization:
+            authorization.check.return_value = False
             assert self.client.get(f"{base}{action}/").status_code == 403
 
     @parameterized.expand(

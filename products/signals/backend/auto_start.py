@@ -20,8 +20,10 @@ from posthog.event_usage import groups
 from posthog.models import Team, User
 from posthog.sync import database_sync_to_async
 from posthog.temporal.oauth import McpScopePreset, grants_scratchpad_write
-from posthog.user_permissions import UserPermissions
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action
 from products.signals.backend.agent_instructions import SignalAgentRole, resolve_custom_image_id
 from products.signals.backend.agent_runtime import STEP_IMPLEMENTATION, resolve_agent_runtime
 from products.signals.backend.artefact_attribution import ArtefactAttribution
@@ -1037,7 +1039,9 @@ def start_requested_implementation(
 ) -> str:
     team = Team.objects.select_related("organization").get(id=request.team_id)
     user = User.objects.filter(id=request.user_id, is_active=True, organization__id=team.organization_id).first()
-    if user is None or UserPermissions(user=user, team=team).current_team.effective_membership_level is None:
+    if user is None or not authorization.check(
+        resource=Resource.project(team.id), action=Action.VIEW, subject=Subject(user_id=user.pk)
+    ):
         raise RequestedImplementationUnavailable("The requested user cannot access the report's project")
 
     report = SignalReport.objects.filter(id=request.report_id, team_id=request.team_id).first()

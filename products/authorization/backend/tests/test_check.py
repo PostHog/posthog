@@ -35,6 +35,7 @@ from products.access_control.backend.facade.user_access_control import (
     model_to_resource,
 )
 from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.consistency import fresh_authorization
 from products.authorization.backend.facade.contracts import CheckRequest, Context, Parent, Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.authorization.backend.logic import session
@@ -365,6 +366,35 @@ class TestCheckMatchesCurrentRules(BaseTest):
             after = authorization.check(resource=resource, action=Action.EDIT, subject=subject)
 
         assert (before, after) == (True, False)
+
+    @parameterized.expand([("organization",), ("project",)])
+    def test_fresh_authorization_observes_a_membership_downgrade(self, scope: str) -> None:
+        membership = OrganizationMembership.objects.get(organization=self.organization, user=self.other_user)
+        membership.level = OrganizationMembership.Level.ADMIN
+        membership.save(update_fields=["level"])
+        self._rule("project", "none", str(self.team.id))
+        resource = (
+            Resource.organization(self.organization.id) if scope == "organization" else Resource.project(self.team.id)
+        )
+        subject = Subject(user_id=self.other_user.pk)
+        cached_membership = (
+            patch(
+                "products.authorization.backend.logic.legacy.get_cached_organization_membership",
+                return_value=membership,
+            )
+            if scope == "organization"
+            else nullcontext()
+        )
+
+        with cached_membership, authorization.authorization_session():
+            assert authorization.check(resource=resource, action=Action.EDIT, subject=subject)
+            OrganizationMembership.objects.filter(pk=membership.pk).update(level=OrganizationMembership.Level.MEMBER)
+            assert authorization.check(resource=resource, action=Action.EDIT, subject=subject)
+
+            with fresh_authorization():
+                assert not authorization.check(resource=resource, action=Action.EDIT, subject=subject)
+
+            assert authorization.check(resource=resource, action=Action.EDIT, subject=subject)
 
     def test_rolled_back_grant_is_not_kept(self) -> None:
         self._rule("dashboard", "none", str(self.dashboard.id))

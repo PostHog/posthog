@@ -194,8 +194,9 @@ class TodayViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
 
     def _project_owner_access(self, request: Request) -> bool:
         credential = get_authenticator_user_credential(request.successful_authenticator)
+        user_id = request.user.pk if isinstance(request.user, User) else None
         return has_canonical_team_access(
-            self.team, self.user_permissions, credential.scoped_teams if credential is not None else None
+            self.team, user_id, credential.scoped_teams if credential is not None else None
         )
 
     def _check_report_access(self, user: User) -> None:
