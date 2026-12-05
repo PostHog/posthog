@@ -25,7 +25,6 @@ from posthog.settings import EE_AVAILABLE
 from posthog.workload_identity.trust_policy import WorkloadTrustPolicyRequestViewSet, WorkloadTrustPolicyViewSet
 
 from products.session_replay.backend.api.session_recording_api import SessionRecordingViewSet
-from products.session_replay.backend.api.session_recording_playlist_api import SessionRecordingPlaylistViewSet
 
 from ee.api.quota_limits import QuotaLimitsViewSet
 from ee.api.vercel import vercel_installation, vercel_product, vercel_proxy, vercel_resource
@@ -459,13 +458,6 @@ legacy_project_session_recordings_router = projects_router.register(
     r"session_recordings",
     SessionRecordingViewSet,
     "project_session_recordings",
-    ["team_id"],
-)
-
-projects_router.register(
-    r"session_recording_playlists",
-    SessionRecordingPlaylistViewSet,
-    "project_session_recording_playlist",
     ["team_id"],
 )
 
