@@ -35,7 +35,9 @@ def isolated_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_send_posts_wellformed_feedback_event(isolated_config: None) -> None:
     with patch("hogli.telemetry.requests.post") as post:
         post.return_value.raise_for_status.return_value = None
-        post.return_value.json.return_value = {"results": {}}
+        post.return_value.json.side_effect = lambda: {
+            "results": {post.call_args.kwargs["json"]["batch"][0]["uuid"]: {"result": "ok"}}
+        }
         ok, err = feedback._send("reset was slow", "bug", {"environment": "local", "is_agent": True})
 
     assert ok and err == ""
@@ -82,6 +84,9 @@ def test_opt_out_uses_ephemeral_distinct_id(tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setenv("POSTHOG_TELEMETRY_API_KEY", "phc_test")
     with patch("hogli.telemetry.requests.post") as post:
         post.return_value.raise_for_status.return_value = None
+        post.return_value.json.side_effect = lambda: {
+            "results": {post.call_args.kwargs["json"]["batch"][0]["uuid"]: {"result": "ok"}}
+        }
         ok, _ = feedback._send("hi", None, {})
 
     assert ok
@@ -168,3 +173,23 @@ def test_endpoint_host_precedence(
         gm.return_value.config = {"telemetry": telemetry_cfg}
         host, _ = feedback._endpoint()
     assert host == expected
+
+
+@pytest.mark.parametrize(
+    "reply, expected",
+    [
+        ({"results": {}}, "unconfirmed (no result for the event)"),
+        (ValueError("not json"), "unconfirmed (unreadable response)"),
+    ],
+)
+def test_send_reports_an_event_capture_did_not_confirm(isolated_config: None, reply: object, expected: str) -> None:
+    with patch("hogli.telemetry.requests.post") as post:
+        post.return_value.raise_for_status.return_value = None
+        if isinstance(reply, Exception):
+            post.return_value.json.side_effect = reply
+        else:
+            post.return_value.json.return_value = reply
+        ok, err = feedback._send("reset was slow", None, {})
+
+    assert not ok
+    assert err == f"capture did not store it: {expected}"

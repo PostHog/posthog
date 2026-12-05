@@ -123,7 +123,7 @@ def _send(message: str, category: str | None, context: dict[str, Any]) -> tuple[
         resp.raise_for_status()
     except Exception as exc:
         return False, str(exc)
-    if rejected := telemetry.not_stored(resp):
+    if rejected := telemetry.not_stored(resp, [entry["uuid"]]):
         return False, f"capture did not store it: {rejected[0]}"
     return True, ""
 

@@ -255,7 +255,7 @@ class TelemetryClient:
         _debug(f"POST {self._host}{_CAPTURE_PATH} ({len(batch)} events)", {"batch": batch})
         try:
             resp = post_events(self._host, self._api_key, batch, timeout=5)
-            _debug(f"POST -> {resp.status_code}, not stored: {not_stored(resp) or 'none'}")
+            _debug(f"POST -> {resp.status_code}, not stored: {not_stored(resp, [e['uuid'] for e in batch]) or 'none'}")
         except Exception as exc:
             _debug(f"POST failed: {exc}")
 
@@ -278,15 +278,20 @@ def post_events(host: str, api_key: str, events: list[dict[str, Any]], timeout: 
     )
 
 
-def not_stored(response: requests.Response) -> list[str]:
-    """The `drop` and `retry` results in a capture v1 response, as `result (details)`. `warning` events are stored."""
+def not_stored(response: requests.Response, uuids: list[str]) -> list[str]:
+    """The sent events capture did not confirm, as `result (details)`. Capture answers with one result per event."""
     try:
-        results = response.json()["results"].values()
-        return [
-            f"{r['result']} ({r.get('details') or 'no details'})" for r in results if r["result"] in ("drop", "retry")
-        ]
+        results = response.json()["results"]
+        outcomes = [results.get(event_uuid) for event_uuid in uuids]
     except (ValueError, KeyError, TypeError, AttributeError):
-        return []
+        return ["unconfirmed (unreadable response)"] * len(uuids)
+    rejected = []
+    for outcome in outcomes:
+        if not isinstance(outcome, dict):
+            rejected.append("unconfirmed (no result for the event)")
+        elif outcome.get("result") not in ("ok", "warning"):
+            rejected.append(f"{outcome.get('result')} ({outcome.get('details') or 'no details'})")
+    return rejected
 
 
 # ---------------------------------------------------------------------------
