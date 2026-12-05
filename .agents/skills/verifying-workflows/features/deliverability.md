@@ -1,8 +1,10 @@
 ---
 covers:
   api_routes:
-    - hog_flows
-    - workflow_sending_rules
+    - projects:hog_flows
+    - projects:workflow_sending_rules
+  webhooks:
+    - ses-events
   scenes:
     - Workflows
 ---

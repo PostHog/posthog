@@ -6,7 +6,7 @@ covers:
     - firebase
     - apns
   api_routes:
-    - push_token_imports
+    - projects:push_token_imports
   scenes:
     - Workflows
 ---

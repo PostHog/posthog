@@ -31,9 +31,10 @@ Every feature file has these four sections, in this order:
 3. **Driving it with control**: the tested recipe, or "Unproven" and where to start.
 4. **Gotchas**: what fails locally and why.
 
-Each file opens with front matter whose `covers` key lists, by their names in the code, the trigger types, step types (`action_types`), channels, API routes and scenes it documents.
+Each file opens with front matter whose `covers` key lists, by their names in the code, the trigger types, step types (`action_types`), channels, API routes (the router, then the prefix, such as `projects:hog_flows`), webhook paths and scenes it documents.
 A surface can sit in more than one file.
 `scripts/check_feature_map.py` runs in CI: it fails when the code has a surface that no file lists, or a file lists one the code no longer has.
+It also fails when it cannot read a declaration, instead of skipping it.
 
 ## Index
 

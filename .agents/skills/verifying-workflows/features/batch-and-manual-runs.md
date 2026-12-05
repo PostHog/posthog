@@ -3,7 +3,7 @@ covers:
   trigger_types:
     - batch
   api_routes:
-    - hog_flows
+    - projects:hog_flows
 ---
 
 # Batch and manual runs

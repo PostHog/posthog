@@ -123,5 +123,5 @@ Run it after every failed attempt too, so the next `launch` finds the ports free
 
 - `scripts/control`: runs `control_workflows.py` inside Flox, so `hogli` and the repository's Python are on the path.
 - `scripts/control_workflows.py`: the CLI behind `control`; `SANDBOX_ENV`, the ports and the payloads live here.
-- `scripts/check_feature_map.py`: compares the `covers` front matter of the feature files with the trigger types, step types, channels, API routes and scenes in the code. CI runs it.
+- `scripts/check_feature_map.py`: compares the `covers` front matter of the feature files with the trigger types, step types, channels, API routes, webhook paths and scenes in the code. CI runs it.
 - `scripts/ses_standin.py`: answers SES `SendEmail` and relays to maildev over SMTP, or in `drop` mode accepts and relays nothing. It also answers `GetTenant` with an enabled tenant, and counts only a read of the run's tenant as the sync. `GET /_standin/health` and `POST /_standin/mode` drive it; the second needs the run's token, and `control delivery` wraps it. It answers only calls signed with the run's SES key id, 16 at a time, and keeps at most 1000 sends.

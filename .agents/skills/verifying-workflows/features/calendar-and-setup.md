@@ -1,9 +1,9 @@
 ---
 covers:
   api_routes:
-    - hog_flows
-    - workflow_setup
-    - workflow_data_suggestions
+    - projects:hog_flows
+    - projects:workflow_setup
+    - projects:workflow_data_suggestions
   scenes:
     - Workflows
 ---

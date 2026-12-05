@@ -1,9 +1,9 @@
 ---
 covers:
   api_routes:
-    - hog_flows
-    - broadcast_audience_suggestions
-    - workflow_people_imports
+    - projects:hog_flows
+    - projects:broadcast_audience_suggestions
+    - projects:workflow_people_imports
   scenes:
     - Broadcasts
     - Broadcast

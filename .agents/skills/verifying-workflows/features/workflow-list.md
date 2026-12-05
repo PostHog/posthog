@@ -1,10 +1,10 @@
 ---
 covers:
   api_routes:
-    - hog_flows
-    - hog_flow_templates
-    - public_hog_flow_templates
-    - workflow_imports
+    - projects:hog_flows
+    - projects:hog_flow_templates
+    - root:public_hog_flow_templates
+    - projects:workflow_imports
   scenes:
     - Workflows
 ---
