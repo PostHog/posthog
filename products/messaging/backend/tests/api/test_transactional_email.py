@@ -30,6 +30,7 @@ from posthog.kafka_client.topics import KAFKA_EMAIL_STATUS
 from posthog.models import OrganizationMembership, ProjectSecretAPIKey, Team, User
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.integration import Integration
+from posthog.models.integration.email import EmailIntegration
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.personal_api_key import PersonalAPIKey, hash_key_value
 from posthog.models.utils import generate_random_token_personal, generate_random_token_secret
@@ -2898,6 +2899,116 @@ class TestTransactionalEmail(APIBaseTest):
         assert response.json()["code"] == expected_code
         template.refresh_from_db()
         assert template.transactional_hog_flow_id is None
+
+    def _test_sender_template(self, sender: dict[str, str] | None = None, sensitive: bool = False) -> MessageTemplate:
+        email: dict[str, Any] = {"subject": "Welcome", "html": "<p>Hi</p>"}
+        if sender is not None:
+            email["from"] = sender
+        template = self._template({"email": email})
+        template.sensitive = sensitive
+        template.save()
+        return template
+
+    def _email_step(self, hog_flow_id: Any) -> dict:
+        return next(a for a in HogFlow.objects.get(id=hog_flow_id).actions if a["id"] == "transactional_email")
+
+    @parameterized.expand(
+        [
+            ("test_sender", None, True),
+            ("sandbox_flag_off", "flag_off", False),
+            ("organization_blocked", "blocked", False),
+            ("sensitive_template", "sensitive", False),
+            ("named_unverified_sender", "named", False),
+        ]
+    )
+    @override_settings(WORKFLOWS_SANDBOX_EMAIL_RUNTIME_ENABLED=True)
+    def test_makes_a_template_transactional_on_the_test_sender_only_when_it_may_use_it(
+        self, mock_post, flag, _capture, _name, case, on_test_sender
+    ):
+        unverified = self._without_a_verified_sender(unverified_sender=True)
+        assert unverified is not None
+        if case == "flag_off":
+            flag.side_effect = lambda key, *args, **kwargs: key != SANDBOX_SENDER_FLAG
+        elif case == "blocked":
+            block_sandbox_sender_for_test(organization_id=self.organization.id)
+        template = self._test_sender_template(
+            {"email": "hello@example.org", "name": "Example"}, sensitive=case == "sensitive"
+        )
+        body = {"from_integration_id": unverified.id} if case == "named" else {}
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/messaging_templates/{template.id}/make_transactional/", body, format="json"
+        )
+
+        if not on_test_sender:
+            assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+            assert response.json()["code"] == "sender_unavailable"
+            template.refresh_from_db()
+            assert template.transactional_hog_flow_id is None
+            return
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["sends_from_test_sender"] is True
+        assert response.json()["content"]["email"]["from"] == {"email": "hello@example.org", "name": "Example"}
+        step = self._email_step(response.json()["transactional_hog_flow_id"])
+        assert step["type"] == "email_sandbox"
+        assert len(self._sandbox_senders()) == 1
+        assert step["config"]["inputs"]["email"]["value"]["subject"] == "Welcome"
+        listed = self.client.get(f"/api/projects/{self.team.id}/messaging_templates/?transactional=true").json()
+        assert {row["id"]: row["sends_from_test_sender"] for row in listed["results"]} == {
+            str(self.template.id): False,
+            str(template.id): True,
+        }
+        with self.captureOnCommitCallbacks(execute=True):
+            saved = self.client.patch(
+                f"/api/projects/{self.team.id}/messaging_templates/{template.id}/",
+                {"content": {"email": {**response.json()["content"]["email"], "subject": "Welcome aboard"}}},
+                format="json",
+            )
+        assert saved.status_code == status.HTTP_200_OK, saved.json()
+        assert saved.json()["content"]["email"]["from"] == {"email": "hello@example.org", "name": "Example"}
+        step = self._email_step(response.json()["transactional_hog_flow_id"])
+        assert (step["type"], step["config"]["inputs"]["email"]["value"]["subject"]) == (
+            "email_sandbox",
+            "Welcome aboard",
+        )
+
+    @override_settings(WORKFLOWS_SANDBOX_EMAIL_RUNTIME_ENABLED=True)
+    @patch("posthog.models.integration.email.reload_integrations_on_workers")
+    def test_verifying_a_domain_moves_test_sender_emails_onto_it(self, _reload, mock_post, _flag, _capture):
+        self._without_a_verified_sender(unverified_sender=False)
+        templates = {
+            "welcome": self._test_sender_template({"email": "hello@example.org", "name": "Example"}),
+            "billing": self._test_sender_template({"email": "billing@example.org"}),
+            "no_address": self._test_sender_template(),
+            "other_domain": self._test_sender_template({"email": "hello@example.net"}),
+        }
+        for template in templates.values():
+            make_transactional(self.team.id, template.id, user_id=self.user.id, from_integration_id=None)
+        sender = Integration.objects.create(
+            team=self.team,
+            kind="email",
+            integration_id="hello@example.org",
+            config={"email": "hello@example.org", "domain": "example.org", "provider": "maildev", "verified": False},
+        )
+
+        EmailIntegration(sender).verify()
+
+        moved = {}
+        for name, template in templates.items():
+            template.refresh_from_db()
+            step = self._email_step(template.transactional_hog_flow_id)
+            from_value = step["config"]["inputs"]["email"]["value"].get("from")
+            moved[name] = (step["type"], from_value, template.content["email"].get("from", {}).get("integrationId"))
+        assert moved == {
+            "welcome": (
+                "function_email",
+                {"integrationId": sender.id, "email": "hello@example.org", "name": "Example"},
+                sender.id,
+            ),
+            "billing": ("function_email", {"integrationId": sender.id, "email": "billing@example.org"}, sender.id),
+            "no_address": ("function_email", {"integrationId": sender.id}, sender.id),
+            "other_domain": ("email_sandbox", None, None),
+        }
 
     @patch("products.workflows.backend.models.hog_flow.hog_flow.reload_hog_flows_on_workers")
     def test_saving_a_transactional_template_writes_a_new_workflow_version(self, reload, mock_post, _flag, _capture):

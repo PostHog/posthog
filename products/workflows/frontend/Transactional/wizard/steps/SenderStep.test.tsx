@@ -112,7 +112,7 @@ describe('the transactional email wizard without a verified sender', () => {
                 ] as IntegrationType[]),
         ],
     ])(
-        'writes the email on the PostHog test sender and saves it without a sender or going live%s',
+        'writes the email on the PostHog test sender and makes it transactional without a sender%s',
         async (_, duringSave) => {
             await openSenderStep()
             logic.actions.updateEmail({ from: { integrationId: UNVERIFIED_SENDER.id } })
@@ -121,18 +121,14 @@ describe('the transactional email wizard without a verified sender', () => {
             expect(nextButton()).not.toHaveAttribute('aria-disabled', 'true')
             fireEvent.click(nextButton())
 
-            expect(
-                await screen.findByText(
-                    'After you verify a sending domain, make this email transactional on its API tab.'
-                )
-            ).toBeVisible()
+            expect(await screen.findByText('Once you verify a sending domain, this email moves to it.')).toBeVisible()
             expect(screen.queryByText('No email senders yet')).not.toBeInTheDocument()
 
             // The email editor is a third-party iframe, so the content arrives as the editor would report it.
             logic.actions.updateEmail({ subject: 'Reset your password', html: '<p>Reset it here.</p>' })
             await waitFor(() => expect(nextButton()).not.toHaveAttribute('aria-disabled', 'true'))
             fireEvent.click(nextButton())
-            fireEvent.click(await screen.findByText('Save email'))
+            fireEvent.click(await screen.findByText('Create transactional email'))
             duringSave()
 
             await waitFor(() =>
@@ -146,7 +142,7 @@ describe('the transactional email wizard without a verified sender', () => {
                 html: '<p>Reset it here.</p>',
             })
             expect(createdTemplates[0].content.email.from).toEqual({})
-            expect(makeTransactionalCalls).toBe(0)
+            expect(makeTransactionalCalls).toBe(1)
         }
     )
 

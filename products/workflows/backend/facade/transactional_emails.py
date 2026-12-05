@@ -17,6 +17,8 @@ from products.workflows.backend.services.transactional_email_workflows import (
     get_code_email_workflows,
     resolve_transactional_email_sender,
     sending_domain_setup,
+    transactional_test_sender_available,
+    transactional_workflows_on_test_sender,
     update_code_email_labels,
     update_transactional_email_workflow,
 )
@@ -36,6 +38,8 @@ __all__ = [
     "get_code_email_workflows",
     "resolve_transactional_email_sender",
     "sending_domain_setup",
+    "transactional_test_sender_available",
+    "transactional_workflows_on_test_sender",
     "update_code_email_labels",
     "update_transactional_email_workflow",
 ]

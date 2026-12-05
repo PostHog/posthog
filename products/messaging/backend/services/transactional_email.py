@@ -108,6 +108,8 @@ from products.workflows.backend.facade.transactional_emails import (
     create_transactional_email_workflow,
     resolve_transactional_email_sender,
     sending_domain_setup,
+    transactional_test_sender_available,
+    transactional_workflows_on_test_sender,
     update_transactional_email_workflow,
 )
 from products.workflows.backend.facade.transactional_push import (
@@ -149,6 +151,13 @@ SANDBOX_FALLBACKS = Counter(
     "the sandbox sender; replays are not counted), recipient_not_member (the pipeline refused the recipient, who is "
     "not a member of the organization), or fields_unsupported (refused before the request because the sandbox sender "
     "cannot send a field the request set).",
+    labelnames=["outcome"],
+)
+TEMPLATE_TEST_SENDER_SENDS = Counter(
+    "messaging_transactional_template_test_sender_sends_total",
+    "Sends of transactional templates that are on the PostHog test sender, by outcome: sent (the pipeline queued a "
+    "first send; replays are not counted) or recipient_not_member (the pipeline refused the recipient, who is not a "
+    "member of the organization).",
     labelnames=["outcome"],
 )
 
@@ -528,24 +537,45 @@ def make_transactional(
         email = template.content["email"]
         sender = _template_sender(email)
         try:
-            # The template keeps the sender it is made transactional with, so the editor shows it and later
-            # saves send from it.
-            sender_id = resolve_transactional_email_sender(team_id, from_integration_id or sender.get("integrationId"))
-            sender = {**sender, "integrationId": sender_id}
-            # A custom address set for one sender can't send from a sender on another domain.
-            if address_error := sender_address_error(team_id, sender):
-                raise TemplateNotSendable(address_error)
+            sender_id = _sender_or_test_sender(team_id, template, from_integration_id, sender)
+            if sender_id is None:
+                # The address and name stay, so the template moves to a sender for them once one is verified.
+                sender = {key: value for key, value in sender.items() if key not in ("integrationId", "integrationIds")}
+            else:
+                # The template keeps the sender it is made transactional with, so the editor shows it and later
+                # saves send from it.
+                sender = {**sender, "integrationId": sender_id}
+                # A custom address set for one sender can't send from a sender on another domain.
+                if address_error := sender_address_error(team_id, sender):
+                    raise TemplateNotSendable(address_error)
             template.content = {**template.content, "email": {**email, "from": sender}}
             hog_flow_id = create_transactional_email_workflow(
-                team_id=team_id, user_id=user_id, content=_content(template)
+                team_id=team_id, user_id=user_id, content=_content(template), on_test_sender=sender_id is None
             )
         except TransactionalEmailSenderUnavailable as e:
             raise SenderUnavailable(
                 "No verified email sender. Verify a sending domain or pass from_integration_id."
             ) from e
+        if sender_id is None:
+            logger.info("transactional_email_on_test_sender", team_id=team_id, template_id=str(template_id))
         template.transactional_hog_flow_id = hog_flow_id
         template.save(update_fields=["content", "transactional_hog_flow_id", "updated_at"])
     return hog_flow_id
+
+
+def _sender_or_test_sender(
+    team_id: int, template: MessageTemplate, from_integration_id: int | None, sender: dict[str, Any]
+) -> int | None:
+    """The verified sender to make the template transactional with, or None for the PostHog test sender. A caller
+    that names a sender gets that sender or an error, never the test sender."""
+    try:
+        return resolve_transactional_email_sender(team_id, from_integration_id or sender.get("integrationId"))
+    except TransactionalEmailSenderUnavailable:
+        if from_integration_id is not None or not transactional_test_sender_available(
+            Team.objects.get(id=team_id), sensitive=template.sensitive
+        ):
+            raise
+        return None
 
 
 def _create_push_workflow(team_id: int, template: MessageTemplate, *, user_id: int | None) -> UUID:
@@ -595,28 +625,31 @@ def check_transactional_update(template_id: UUID, team_id: int, fields: dict[str
     )
 
 
-def sync_transactional_workflow(team_id: int, template_id: UUID, *, user_id: int | None) -> None:
-    """Write the template's current content as a new version of its workflow, if it has one."""
+def sync_transactional_workflow(team_id: int, template_id: UUID, *, user_id: int | None) -> int | None:
+    """Write the template's current content as a new version of its workflow, if it has one. Return the verified
+    sender an email workflow sends from, or None when it has none, such as on the PostHog test sender."""
     template = MessageTemplate.objects.get(team_id=team_id, id=template_id)
     if not template.transactional_hog_flow_id or template.deleted:
-        return
+        return None
     hog_flow_id = template.transactional_hog_flow_id
     if not _workflow_exists(team_id, hog_flow_id):
         # Someone deleted the workflow. The template stops being transactional and can be made so again.
         MessageTemplate.objects.filter(team_id=team_id, id=template_id).update(transactional_hog_flow_id=None)
-        return
+        return None
     try:
         if template.type == "push":
             update_transactional_push_workflow(
                 team_id=team_id, user_id=user_id, hog_flow_id=hog_flow_id, content=_push_content(template)
             )
-        else:
-            update_transactional_email_workflow(
-                team_id=team_id,
-                user_id=user_id,
-                hog_flow_id=hog_flow_id,
-                content=_content(template),
-            )
+            return None
+        sender_id = update_transactional_email_workflow(
+            team_id=team_id,
+            user_id=user_id,
+            hog_flow_id=hog_flow_id,
+            content=_content(template),
+        )
+        _keep_template_sender(template, sender_id)
+        return sender_id
     except WorkflowNotFound:
         # Deleted between the check above and the update.
         MessageTemplate.objects.filter(team_id=team_id, id=template_id).update(transactional_hog_flow_id=None)
@@ -628,6 +661,42 @@ def sync_transactional_workflow(team_id: int, template_id: UUID, *, user_id: int
         raise TemplateNotSendable("A push channel of this template no longer exists. Choose another one.") from e
     except TransactionalEmailSenderUnavailable as e:
         raise SenderUnavailable("No verified email sender. Verify a sending domain first.") from e
+    return None
+
+
+def _keep_template_sender(template: MessageTemplate, sender_id: int | None) -> None:
+    # An email that moved off the PostHog test sender shows its new sender in the editor.
+    email = template.content["email"]
+    if sender_id is None or _template_sender(email).get("integrationId") == sender_id:
+        return
+    content = {**template.content, "email": {**email, "from": {**_template_sender(email), "integrationId": sender_id}}}
+    MessageTemplate.objects.filter(team_id=template.team_id, id=template.id).update(content=content)
+
+
+def move_test_sender_emails(team_id: int) -> int:
+    """Move each transactional email on the PostHog test sender to a verified sender for its address, where one
+    exists. Return how many moved."""
+    flow_ids = transactional_workflows_on_test_sender(team_id=team_id)
+    if not flow_ids:
+        return 0
+    template_ids = MessageTemplate.objects.filter(
+        team_id=team_id, deleted=False, transactional_hog_flow_id__in=flow_ids
+    ).values_list("id", flat=True)
+    moved = 0
+    for template_id in template_ids:
+        try:
+            if sync_transactional_workflow(team_id, template_id, user_id=None) is not None:
+                moved += 1
+        except Exception as e:
+            logger.warning(
+                "transactional_email_test_sender_move_failed",
+                team_id=team_id,
+                template_id=str(template_id),
+                error=type(e).__name__,
+            )
+    if moved:
+        logger.info("transactional_emails_moved_off_test_sender", team_id=team_id, moved=moved)
+    return moved
 
 
 class TransactionalTemplate(Protocol):
@@ -1107,8 +1176,10 @@ def _queue(
             "large images and files instead of embedding them."
         )
     if response.status_code != 202:
-        if sandbox_warning is not None and refusal_code == "sandbox_recipient_not_member":
-            SANDBOX_FALLBACKS.labels(outcome="recipient_not_member").inc()
+        if refusal_code == "sandbox_recipient_not_member":
+            (SANDBOX_FALLBACKS if sandbox_warning is not None else TEMPLATE_TEST_SENDER_SENDS).labels(
+                outcome="recipient_not_member"
+            ).inc()
         unknown_field = _send_field_an_older_pipeline_refused(refusal_code) if response.status_code == 400 else None
         if unknown_field is not None:
             logger.warning(
@@ -1142,6 +1213,11 @@ def _queue(
     replayed = bool(answer.get("replayed", False))
     if sandbox_warning is not None and not replayed:
         SANDBOX_FALLBACKS.labels(outcome="sandbox").inc()
+    elif sent_from_sandbox:
+        # A template on the PostHog test sender. The caller sees the same warning as a code send that fell back.
+        if not replayed:
+            TEMPLATE_TEST_SENDER_SENDS.labels(outcome="sent").inc()
+        sandbox_warning = _sandbox_sender_warning(team_id, ())
     return QueuedEmail(
         message_id=str(answer["invocation_id"]),
         replayed=replayed,

@@ -149,6 +149,7 @@ from products.workflows.backend.facade.api import (
     get_enforced_email_sending_daily_cap,
     max_email_sending_tier,
 )
+from products.workflows.backend.facade.transactional_emails import transactional_workflows_on_test_sender
 from products.workflows.backend.facade.workflows import get_workflow_ref
 
 if TYPE_CHECKING:
@@ -218,16 +219,19 @@ class EmailTemplateSenderSerializer(serializers.Serializer):
         fields = super().get_fields()
         # Keys match the workflow email step, which a transactional template's sender is copied into.
         fields["integrationId"] = serializers.IntegerField(
+            required=False,
             help_text="ID of the project's email sender integration that sends this email. Transactional sends "
-            "need a verified sender."
+            "need a verified sender. Leave out on a transactional template that sends from the PostHog test "
+            "sender: it keeps `email` and `name`, and moves to a verified sender for that address once one exists.",
         )
         return fields
 
     def validate(self, data: dict[str, Any]) -> dict[str, Any]:
-        # A partial update doesn't enforce required nested fields, so the sender is checked here.
         integration_id = data.get("integrationId")
         if integration_id is None:
-            raise serializers.ValidationError({"integrationId": "Choose an email sender."})
+            if not data.get("email"):
+                raise serializers.ValidationError({"integrationId": "Choose an email sender."})
+            return data
         try:
             IntegrationManager.email.credentials.get(self.context["team_id"], integration_id)
         except IntegrationNotFound:
@@ -243,8 +247,11 @@ def _without_legacy_sender(email: Any, *, reading: bool) -> Any:
     if not isinstance(email, dict) or "from" not in email:
         return email
     sender = email["from"]
-    # A write that names a sender but no integration is rejected later, so only reads drop it.
-    is_legacy = not isinstance(sender, dict) or not (sender.get("integrationId") if reading else any(sender.values()))
+    # A write that names a sender but no integration or address is rejected later, so only reads drop it. A template
+    # on the PostHog test sender keeps the address it moves to, with no integration yet.
+    is_legacy = not isinstance(sender, dict) or not (
+        (sender.get("integrationId") or sender.get("email")) if reading else any(sender.values())
+    )
     return {key: value for key, value in email.items() if key != "from"} if is_legacy else email
 
 
@@ -478,6 +485,12 @@ class MessageTemplateSerializer(serializers.Serializer):
         allow_null=True,
         help_text="The workflow that sends this template over the transactional email or push API. Null until the "
         "template is made transactional. Each content save writes a new version of it.",
+    )
+    sends_from_test_sender = serializers.BooleanField(
+        read_only=True,
+        help_text="Whether the transactional email sends from the PostHog test sender, which only delivers to members "
+        "of the organization. A template goes on it when it's made transactional before the project has a verified "
+        "sender, and moves to a verified sender for its address once one exists.",
     )
     draft_content = MessageTemplateContentSerializer(
         required=False,
@@ -1598,11 +1611,18 @@ class MessageTemplatesViewSet(
     ) -> list[SimpleNamespace]:
         creator_ids = {template.created_by_id for template in templates if template.created_by_id}
         creators = {user.id: user for user in User.objects.filter(id__in=creator_ids)} if creator_ids else {}
+        on_test_sender = transactional_workflows_on_test_sender(
+            team_id=self.team_id,
+            workflow_ids=[
+                template.transactional_hog_flow_id for template in templates if template.transactional_hog_flow_id
+            ],
+        )
         return [
             SimpleNamespace(
                 **{field.name: getattr(template, field.name) for field in dataclass_fields(template)}
                 | {
                     "has_draft": template.has_draft,
+                    "sends_from_test_sender": template.transactional_hog_flow_id in on_test_sender,
                     "created_by": creators.get(template.created_by_id) if template.created_by_id else None,
                     "message_category": template.message_category_id,
                 }

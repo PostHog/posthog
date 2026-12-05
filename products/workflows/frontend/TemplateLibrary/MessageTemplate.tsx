@@ -24,6 +24,7 @@ import { useAttachedLogic } from 'lib/logic/scenes/useAttachedLogic'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { cn } from 'lib/utils/css-classes'
 import { uuid } from 'lib/utils/dom'
+import { senderFrom } from 'scenes/hog-functions/email-templater/emailSenderFields'
 import { EmailTemplater, TemplatePickerModal } from 'scenes/hog-functions/email-templater/EmailTemplater'
 import { emailTemplaterLogic, saveWithLatestEmailEdit } from 'scenes/hog-functions/email-templater/emailTemplaterLogic'
 import { AI_FIRST_COMPOSER_OVERRIDE } from 'scenes/max/aiFirstCreate/aiFirstMode'
@@ -54,7 +55,9 @@ import { newTemplateAgentLogic } from './newTemplateAgentLogic'
 import { QuillMessageTemplateActions } from './QuillMessageTemplateActions'
 import { SendTestEmailModal } from './SendTestEmailModal'
 import { NEW_TEMPLATE_AGENT_HEADLINES } from './templateAgentContext'
+import { TemplateTestSenderChoiceProvider } from './TemplateTestSenderChoiceProvider'
 import { templateWorkflowDisabledReason } from './templateWorkflowDisabledReason'
+import { TestSenderBanner } from './TestSenderBanner'
 import { TransactionalEmailApiExample } from './TransactionalEmailApiExample'
 
 export const scene: SceneExport<MessageTemplateSceneLogicProps> = {
@@ -213,23 +216,29 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
             {(messageLoading || templateLoading) && !isSyncingExternalEdit ? (
                 <Spinner className="text-lg" />
             ) : (
-                <EmailTemplater
-                    emailKey={`${visitId}:${props.id}`}
-                    value={template?.content.email}
-                    onChange={(value) => setTemplateValue('content.email', value)}
-                    onChangeTemplating={(templating) => setTemplateValue('content.email.templating', templating)}
-                    type={
-                        template?.transactional_hog_flow_id
-                            ? 'native_email_transactional_template'
-                            : 'native_email_template'
-                    }
-                    variables={
-                        template?.transactional_hog_flow_id
-                            ? transactionalEditorGlobals(variablesInEmail(template.content.email))
-                            : undefined
-                    }
-                    layout="inline"
-                />
+                <TemplateTestSenderChoiceProvider
+                    onTestSender={!!originalTemplate.sends_from_test_sender}
+                    from={template?.content.email ? senderFrom(template.content.email) : undefined}
+                    onChangeFrom={(from) => setTemplateValue('content.email.from', from)}
+                >
+                    <EmailTemplater
+                        emailKey={`${visitId}:${props.id}`}
+                        value={template?.content.email}
+                        onChange={(value) => setTemplateValue('content.email', value)}
+                        onChangeTemplating={(templating) => setTemplateValue('content.email.templating', templating)}
+                        type={
+                            template?.transactional_hog_flow_id
+                                ? 'native_email_transactional_template'
+                                : 'native_email_template'
+                        }
+                        variables={
+                            template?.transactional_hog_flow_id
+                                ? transactionalEditorGlobals(variablesInEmail(template.content.email))
+                                : undefined
+                        }
+                        layout="inline"
+                    />
+                </TemplateTestSenderChoiceProvider>
             )}
         </div>
     )
@@ -631,6 +640,10 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
                             </div>
                         </div>
                     </LemonBanner>
+                )}
+
+                {showTransactional && transactionalHogFlowId && originalTemplate.sends_from_test_sender && (
+                    <TestSenderBanner />
                 )}
 
                 {!showTransactional ? (

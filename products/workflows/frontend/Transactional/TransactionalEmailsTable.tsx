@@ -3,7 +3,7 @@ import posthog from 'posthog-js'
 import { useState } from 'react'
 
 import { IconCode, IconLetter, IconLock } from '@posthog/icons'
-import { LemonInput, LemonSelect, LemonTag, Link } from '@posthog/lemon-ui'
+import { LemonInput, LemonSelect, LemonTag, Link, Tooltip } from '@posthog/lemon-ui'
 
 import { AppMetricsSparkline } from 'lib/components/AppMetrics/AppMetricsSparkline'
 import { MemberSelect } from 'lib/components/MemberSelect'
@@ -178,6 +178,17 @@ export function TransactionalEmailsTable(): JSX.Element {
                                                 <LemonTag type="warning" size="small">
                                                     Unpublished changes
                                                 </LemonTag>
+                                            )}
+                                            {row.template.sends_from_test_sender && (
+                                                <Tooltip title="Emails only reach members of your organization until you verify a sending domain.">
+                                                    <LemonTag
+                                                        type="caution"
+                                                        size="small"
+                                                        data-attr="transactional-test-sender-tag"
+                                                    >
+                                                        Test sender
+                                                    </LemonTag>
+                                                </Tooltip>
                                             )}
                                         </span>
                                     }

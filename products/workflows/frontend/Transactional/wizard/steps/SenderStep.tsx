@@ -68,8 +68,8 @@ function SenderStepContent({ onAddSender }: { onAddSender: () => void }): JSX.El
                     'data-attr': 'transactional-email-wizard-setup-sender',
                 }}
             >
-                This email uses the PostHog test sender until you verify a sending domain. Save it now, and make it
-                transactional once your domain is verified.
+                This email uses the PostHog test sender until you verify a sending domain. Until then, it only reaches
+                members of your organization.
             </LemonBanner>
         )
     }

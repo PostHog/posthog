@@ -427,7 +427,7 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
     }),
     listeners(({ actions, values }) => ({
         createTransactionalEmail: async () => {
-            // A sender that verifies during the editor flush must not turn a test-sender save into a live workflow.
+            // A sender that verifies during the editor flush must not change what this save checks and sends.
             const { sendsFromTestSender } = values
             if (!(await latestEmailEditSaved())) {
                 actions.setStep('content')
@@ -466,12 +466,7 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
                 sensitive,
                 ...(sensitive ? { click_tracking_enabled: clickTrackingEnabled } : {}),
             }
-            if (sendsFromTestSender) {
-                posthog.capture('transactional email saved', createdProperties)
-                lemonToast.success('Email saved. Verify a sending domain, then make it transactional on its API tab.')
-            } else {
-                await makeTransactional(teamId, templateId, createdProperties)
-            }
+            await makeTransactional(teamId, templateId, { ...createdProperties, test_sender: sendsFromTestSender })
             actions.createTransactionalEmailFinished(true)
             router.actions.replace(urls.transactionalTemplate(templateId))
         },

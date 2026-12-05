@@ -371,8 +371,9 @@ export const MessagingTemplatesCreateBody = () => zod.strictObject({
                                     ),
                                 integrationId: zod
                                     .number()
+                                    .optional()
                                     .describe(
-                                        "ID of the project's email sender integration that sends this email. Transactional sends need a verified sender."
+                                        "ID of the project's email sender integration that sends this email. Transactional sends need a verified sender. Leave out on a transactional template that sends from the PostHog test sender: it keeps `email` and `name`, and moves to a verified sender for that address once one exists."
                                     ),
                             })
                             .optional()
@@ -599,8 +600,9 @@ export const MessagingTemplatesPartialUpdateBody = () => zod.strictObject({
                                     ),
                                 integrationId: zod
                                     .number()
+                                    .optional()
                                     .describe(
-                                        "ID of the project's email sender integration that sends this email. Transactional sends need a verified sender."
+                                        "ID of the project's email sender integration that sends this email. Transactional sends need a verified sender. Leave out on a transactional template that sends from the PostHog test sender: it keeps `email` and `name`, and moves to a verified sender for that address once one exists."
                                     ),
                             })
                             .optional()
