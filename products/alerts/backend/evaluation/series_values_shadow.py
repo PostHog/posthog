@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 import structlog
 import posthoganalytics
+from clickhouse_driver.errors import ServerException
 from temporalio.exceptions import CancelledError
 
 from posthog.schema import TrendsQuery
@@ -15,8 +16,14 @@ from posthog.hogql.constants import HogQLGlobalSettings
 
 from posthog.caching.insight_result import InsightResult
 from posthog.dataclasses import frozen
-from posthog.errors import CHQueryErrorQueryWasCancelled, QueryErrorCategory, classify_query_error
+from posthog.errors import (
+    CHQueryErrorQueryWasCancelled,
+    QueryErrorCategory,
+    classify_query_error,
+    look_up_clickhouse_error_code_meta,
+)
 from posthog.event_usage import groups
+from posthog.exceptions import ClickHouseQueryTimeOut
 from posthog.exceptions_capture import capture_exception
 from posthog.hogql_queries.apply_dashboard_filters import dashboard_filter_from_dict
 from posthog.models.team import Team
@@ -149,7 +156,9 @@ class ShadowComparisonRequest:
         """
         live = self.calculation_result.result
         try:
-            if self.outcome.mode == "served":
+            if self.outcome.mode == "served" and (
+                self.outcome.reason is None or not series_values_shadow_enabled(self.alert.team)
+            ):
                 self._record_without_query(ShadowComparison(outcome="served"), live_duration_ms)
                 return None
             if self.outcome.mode == "live":
@@ -185,12 +194,17 @@ class ShadowComparisonRequest:
             live_cached=self.calculation_result.is_cached,
             live_duration_ms=live_duration_ms,
             not_served_reason=self._not_served_reason,
+            partly_served=self._partly_served,
         )
 
     @property
     def _not_served_reason(self) -> str | None:
         reason = self.outcome.reason
-        return reason.value if self.outcome.mode == "shadow" and reason is not None else None
+        return reason.value if self.outcome.mode != "live" and reason is not None else None
+
+    @property
+    def _partly_served(self) -> bool:
+        return self.outcome.mode == "served" and self.outcome.reason is not None
 
     def _request(self, series: dict[str, Any], live_duration_ms: int | None) -> SeriesValuesShadowRequest:
         return SeriesValuesShadowRequest(
@@ -205,6 +219,7 @@ class ShadowComparisonRequest:
             live_cached=self.calculation_result.is_cached,
             live_duration_ms=live_duration_ms,
             not_served_reason=self._not_served_reason,
+            partly_served=self._partly_served,
         )
 
 
@@ -229,6 +244,8 @@ def compare_after_check(
     except Exception as err:
         if classify_query_error(err) == QueryErrorCategory.RATE_LIMITED:
             comparison = ShadowComparison(outcome="unavailable", reason="capacity")
+        elif _timed_out(err):
+            comparison = ShadowComparison(outcome="unavailable", reason="query_timed_out")
         else:
             _capture(err, team.pk, request.alert_id)
             comparison = ShadowComparison(outcome="error", reason=type(err).__name__)
@@ -243,6 +260,7 @@ def compare_after_check(
         live_cached=request.live_cached,
         live_duration_ms=request.live_duration_ms,
         not_served_reason=request.not_served_reason,
+        partly_served=request.partly_served,
     )
 
 
@@ -257,7 +275,16 @@ def _compare_in(
             precomputed = precomputed_series_values(runner, wait_timeout_seconds=SHADOW_BUILD_BUDGET_SECONDS)
     except QuerySlotFull:
         return ShadowComparison(outcome="unavailable", reason="no_query_slot")
-    return compare_precomputed_values(precomputed, [{"days": request.live_days, "data": request.live_values}])
+    comparison = compare_precomputed_values(precomputed, [{"days": request.live_days, "data": request.live_values}])
+    if request.partly_served and comparison.outcome in ("match", "mismatch", "partial"):
+        return ShadowComparison(outcome="served", freshly_built=comparison.freshly_built, features=comparison.features)
+    return comparison
+
+
+def _timed_out(err: Exception) -> bool:
+    if isinstance(err, ClickHouseQueryTimeOut):
+        return True
+    return isinstance(err, ServerException) and look_up_clickhouse_error_code_meta(err).name == "TIMEOUT_EXCEEDED"
 
 
 def _capture(err: Exception, team_id: int, alert_id: str) -> None:
@@ -347,6 +374,7 @@ def _record(
     live_cached: bool | None = None,
     live_duration_ms: int | None = None,
     not_served_reason: str | None = None,
+    partly_served: bool = False,
 ) -> None:
     try:
         posthoganalytics.capture(
@@ -372,6 +400,7 @@ def _record(
                 "live_cached": live_cached,
                 "live_duration_ms": live_duration_ms,
                 "not_served_reason": not_served_reason,
+                "partly_served": partly_served,
             },
             groups=groups(team.organization, team),
         )

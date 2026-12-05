@@ -17,7 +17,6 @@ import requests
 import structlog
 import django_filters
 from django_filters.rest_framework import DjangoFilterBackend
-from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import (
     OpenApiParameter,
     OpenApiResponse,
@@ -41,8 +40,8 @@ from posthog.models.user import User
 from posthog.permissions import is_scout_sandbox_request
 from posthog.rate_limit import ReplayVisionSearchBurstRateThrottle, ReplayVisionSearchSustainedRateThrottle
 from posthog.renderers import ServerSentEventRenderer
-from posthog.session_recordings.models.session_recording import SessionRecording
 
+from products.authorization.backend.facade.contracts import Subject
 from products.exports.backend.facade.api import get_export_asset_content_response
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend.api.access import require_recording_access
@@ -113,6 +112,7 @@ from products.replay_vision.backend.search import (
 )
 from products.replay_vision.backend.semantic_clusters import ClusterKind, cluster_members
 from products.replay_vision.backend.temporal.types import ScannerResult, ScannerSnapshot
+from products.session_replay.backend.facade import api as session_replay_api
 from products.signals.backend.facade.api import get_reports_for_signal_source_slice
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.profiles import get_task_profile
@@ -708,15 +708,23 @@ class _ObservationOrderByFilter(OrderByFilter):
         return self._order_nulls_last(qs, "_order_verdict", descending)
 
 
+# Retired filter names, each mapped to the name that replaced it. A filterset ignores unknown params, so a
+# client still sending only the old name would get unfiltered results without this check. Frontend bundles
+# from the deploy that added the new names send both, so the old name is ignored when its replacement is present.
+_RETIRED_FILTER_NAMES = {"watch_group": "highlight_group", "watch_category": "highlight_category"}
+
+
+def _refuse_retired_filters(request: Request) -> None:
+    for retired, replacement in _RETIRED_FILTER_NAMES.items():
+        if retired in request.query_params and replacement not in request.query_params:
+            raise ValidationError({retired: f"`{retired}` is no longer supported. Use `{replacement}` instead."})
+
+
 class _TeamAwareFilterBackend(DjangoFilterBackend):
     """Passes the viewset's team into the filterset so date bounds can use the project timezone."""
 
     def get_filterset_kwargs(self, request: Request, queryset: QuerySet, view: Any) -> dict[str, Any]:
         return {**super().get_filterset_kwargs(request, queryset, view), "team": getattr(view, "team", None)}
-
-
-# Old filter names, each mapped to the name that replaced it. When a request sends both, the new name wins.
-_DEPRECATED_FILTER_NAMES = {"watch_group": "highlight_group", "watch_category": "highlight_category"}
 
 
 class ReplayObservationFilter(django_filters.FilterSet):
@@ -790,14 +798,6 @@ class ReplayObservationFilter(django_filters.FilterSet):
             "failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`."
         ),
     )
-    watch_group = django_filters.UUIDFilter(
-        method="_filter_highlight_group",
-        help_text="Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.",
-    )
-    watch_category = django_filters.CharFilter(
-        method="_filter_highlight_category",
-        help_text="Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.",
-    )
     theme = django_filters.UUIDFilter(
         method="_filter_theme",
         help_text=(
@@ -855,10 +855,6 @@ class ReplayObservationFilter(django_filters.FilterSet):
     def __init__(self, *args: Any, team: Team | None = None, **kwargs: Any) -> None:
         self._team = team
         super().__init__(*args, **kwargs)
-        # Dropping the superseded filter skips its validation too, so a bad old value next to a good new one passes.
-        for deprecated, replacement in _DEPRECATED_FILTER_NAMES.items():
-            if self.data.get(replacement):
-                del self.filters[deprecated]
 
     @property
     def _timezone_info(self) -> ZoneInfo:
@@ -881,7 +877,6 @@ class ReplayObservationFilter(django_filters.FilterSet):
                 OpenApiParameter.QUERY,
                 required=False,
                 description=str(field.extra.get("help_text", "")),
-                deprecated=name in _DEPRECATED_FILTER_NAMES,
             )
             for name, field in cls.declared_filters.items()
             if name != "order_by"
@@ -980,9 +975,9 @@ class ReplayObservationFilter(django_filters.FilterSet):
         return queryset.filter(id__in=members.values("observation_id"))
 
     def _filter_highlight_category(
-        self, queryset: QuerySet[ReplayObservation], name: str, value: str
+        self, queryset: QuerySet[ReplayObservation], _name: str, value: str
     ) -> QuerySet[ReplayObservation]:
-        categories = validate_csv_choices(value, frozenset(ISSUE_CATEGORIES), name)
+        categories = validate_csv_choices(value, frozenset(ISSUE_CATEGORIES), "highlight_category")
         if not categories:
             return queryset
         if self._team is None:
@@ -1004,20 +999,6 @@ class ReplayObservationFilter(django_filters.FilterSet):
         # `->>` reads a missing key and a JSON null alike as SQL NULL, so both count as unattributed.
         return queryset.alias(_variant=KeyTextTransform("experiment_variant", "scanner_result")).filter(q)
 
-
-# The list endpoint's filters are discovered from the filterset, which has no way to flag one as deprecated.
-_DEPRECATED_LIST_PARAMETERS = [
-    OpenApiParameter(
-        name,
-        OpenApiTypes.UUID if isinstance(field, django_filters.UUIDFilter) else str,
-        OpenApiParameter.QUERY,
-        required=False,
-        description=str(field.extra.get("help_text", "")),
-        deprecated=True,
-    )
-    for name, field in ReplayObservationFilter.declared_filters.items()
-    if name in _DEPRECATED_FILTER_NAMES
-]
 
 # OrderingFilter renders as an array by default, which the MCP client serializes as a JSON-bracketed
 # string the filter rejects. Declare it as a single-value string enum so it serializes as ?order_by=field.
@@ -1091,7 +1072,7 @@ def _observation_task_content(observation: ReplayObservation, scanner: ReplaySca
 
 
 @extend_schema_view(
-    list=extend_schema(parameters=[_ORDER_BY_PARAMETER, *_DEPRECATED_LIST_PARAMETERS]),
+    list=extend_schema(parameters=[_ORDER_BY_PARAMETER]),
     retrieve=extend_schema(
         parameters=[*ReplayObservationFilter.schema_parameters(), _ORDER_BY_PARAMETER],
         description=(
@@ -1124,6 +1105,8 @@ class ReplayObservationViewSet(
         super().initial(request, *args, **kwargs)
         if self.action in {"retry"}:
             refuse_scout_scanner_scan(is_scout_sandbox_request(request))
+        if self.action in {"list", "retrieve", "stats"}:
+            _refuse_retired_filters(request)
 
     def _scanner_for_url(self) -> ReplayScanner:
         # Per-request cache so `stats` doesn't re-run the RBAC + scanner-lookup roundtrip.
@@ -1423,12 +1406,14 @@ class ReplayObservationViewSet(
         # Object-level access to the recording itself, which the export content endpoint used to apply to
         # these bytes before they moved here. A missing row falls back to the resource-level check
         # `_scanner_for_url` already ran.
-        recording = SessionRecording.objects.filter(
-            team_id=observation.team_id, session_id=observation.session_id
-        ).first()
-        if recording is not None and not self.user_access_control.check_access_level_for_object(
-            recording, required_level="viewer"
-        ):
+        recording_access = session_replay_api.recording_viewer_access(
+            observation.team_id,
+            [observation.session_id],
+            Subject(user_id=self.user_access_control.user.pk)
+            if isinstance(self.user_access_control.user, User) and self.user_access_control.user.pk is not None
+            else None,
+        )
+        if recording_access.get(observation.session_id) is False:
             raise NotFound()
         # Served from here, not through the export content endpoint: that one authorizes a recording
         # export by the recording alone, which would let a reader denied this scanner fetch its frames.
@@ -1691,9 +1676,7 @@ def _csv_values(raw: str | None) -> list[str] | None:
                 OpenApiParameter.QUERY,
                 required=True,
                 description="Session recording id to return observations for.",
-            ),
-            # This list runs no filterset, so it drops the deprecated filters the base list declares.
-            *[OpenApiParameter(name, exclude=True) for name in _DEPRECATED_FILTER_NAMES],
+            )
         ]
     ),
 )

@@ -27,6 +27,7 @@ import type {
     AEOPromptBulkSetTopicRequestApi,
     AEOPromptCheckApi,
     AEOPromptImportResultApi,
+    AEOPromptSetHeadToHeadPromptsApi,
     AEOPromptSetMoversApi,
     AEOPromptSetOverviewApi,
     AEOPromptSetRankingsApi,
@@ -55,6 +56,7 @@ import type {
     AeoKeywordsReportParams,
     AeoPromptsChecksParams,
     AeoPromptsCitationsParams,
+    AeoPromptsHeadToHeadPromptsParams,
     AeoPromptsListParams,
     AeoPromptsMoversParams,
     AeoPromptsOverviewParams,
@@ -792,6 +794,37 @@ export const aeoPromptsCreateDashboard = async (
     return apiMutator<AEOVisibilityDashboardApi>(getAeoPromptsCreateDashboardUrl(projectId), {
         ...options,
         method: 'POST',
+    })
+}
+
+export const getAeoPromptsHeadToHeadPromptsUrl = (projectId: string, params: AeoPromptsHeadToHeadPromptsParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/aeo_prompts/head_to_head_prompts/?${stringifiedParams}`
+        : `/api/projects/${projectId}/aeo_prompts/head_to_head_prompts/`
+}
+
+/**
+ * Lists the prompts of one topic from 'date_from' to 'date_to' (default the last 30 days) in the project's timezone whose answers name both the project's brand and one competitor, each with how many of those shared answers name the project first. It is the detail behind one topic of a competitor's 'head_to_head' in the rankings: pass that ranking's 'date_from', 'date_to', 'branded', 'engine' and 'current_prompts' values, the topic in 'topic' and the competitor's domain in 'brand'.
+ * @summary Compare the project with one competitor across a topic's prompts
+ */
+export const aeoPromptsHeadToHeadPrompts = async (
+    projectId: string,
+    params: AeoPromptsHeadToHeadPromptsParams,
+    options?: RequestInit
+): Promise<AEOPromptSetHeadToHeadPromptsApi> => {
+    return apiMutator<AEOPromptSetHeadToHeadPromptsApi>(getAeoPromptsHeadToHeadPromptsUrl(projectId, params), {
+        ...options,
+        method: 'GET',
     })
 }
 

@@ -16,6 +16,7 @@ from products.warehouse_sources.sources.sdk import (
     SinglePagePaginator,
     SourceInputs,
 )
+from products.warehouse_sources.sources.sdk.internals import source_items_are_framework_output
 from products.warehouse_sources.sources.sdk.testing import DriveResult, ScriptedResponse, SourceDriver
 from products.warehouse_sources.sources.zendesk._config import ZendeskSourceConfig
 from products.warehouse_sources.sources.zendesk.settings import (
@@ -651,6 +652,10 @@ class TestZendeskResume:
         )
         assert first.raised is not None
         assert first.response is not None and first.response.supports_resume is True
+        # A walk that fills no chunk commits its checkpoint only through the timed write, and the
+        # pipeline makes that write only for the framework resource itself.
+        assert first.response.flushes_held_rows_on_a_timer is True
+        assert source_items_are_framework_output(first.response.items())
         assert first.final_state is not None
 
         resumed = self._drive(

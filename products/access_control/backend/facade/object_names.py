@@ -53,7 +53,7 @@ _MODELS_NOT_IN_ENTITY_MAP: dict[str, _ResourceDisplayModel] = {
         app_label="warehouse_sources", model_name="externaldatasource", name_field="source_type"
     ),
     "session_recording": _ResourceDisplayModel(
-        app_label="posthog", model_name="sessionrecording", name_field="session_id"
+        app_label="replay", model_name="sessionrecording", name_field="session_id"
     ),
     "ticket": _ResourceDisplayModel(app_label="conversations", model_name="ticket", name_field="ticket_number"),
 }

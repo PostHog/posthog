@@ -3,6 +3,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
+import time_machine
 from posthog.test.base import APIBaseTest, BaseTest
 from unittest.mock import AsyncMock, patch
 
@@ -69,39 +70,76 @@ class TestScoutSpendInWindow(BaseTest):
 
     @parameterized.expand(
         [
-            ("under_limit", "week", [(300, timedelta(days=1))], Decimal("3"), False),
-            ("at_limit", "week", [(300, timedelta(days=1)), (200, timedelta(days=6))], Decimal("5"), True),
+            ("under_limit", "week", [(300, timedelta(days=1))], Decimal("3"), False, None),
+            (
+                "at_limit",
+                "week",
+                [(300, timedelta(days=1)), (200, timedelta(days=6))],
+                Decimal("5"),
+                True,
+                timedelta(days=1),
+            ),
+            (
+                "over_limit_until_two_runs_leave",
+                "week",
+                [
+                    (100, timedelta(days=6)),
+                    (None, timedelta(days=5, hours=12)),
+                    (200, timedelta(days=5)),
+                    (400, timedelta(days=1)),
+                ],
+                Decimal("7"),
+                True,
+                timedelta(days=2),
+            ),
             (
                 "spend_left_the_window",
                 "day",
                 [(300, timedelta(hours=2)), (400, timedelta(days=2))],
                 Decimal("3"),
                 False,
+                None,
             ),
-            ("month_window", "month", [(400, timedelta(days=29)), (900, timedelta(days=31))], Decimal("4"), False),
+            (
+                "month_window",
+                "month",
+                [(400, timedelta(days=29)), (900, timedelta(days=31))],
+                Decimal("4"),
+                False,
+                None,
+            ),
             (
                 "null_spend_counts_as_zero",
                 "week",
                 [(None, timedelta(hours=1)), (499, timedelta(hours=1))],
                 Decimal("4.99"),
                 False,
+                None,
             ),
         ]
     )
     def test_window_spend_decides_the_gate(
-        self, _name: str, window: str, runs: list[tuple[int | None, timedelta]], spend_usd: Decimal, reached: bool
+        self,
+        _name: str,
+        window: str,
+        runs: list[tuple[int | None, timedelta]],
+        spend_usd: Decimal,
+        reached: bool,
+        resumes_in: timedelta | None,
     ) -> None:
-        config = self._config("signals-scout-errors", window)
-        for cents, age in runs:
-            _record_run(config, cents=cents, age=age)
-        # A private trial run never counts, however much it spent.
-        _record_run(config, cents=10_000, age=timedelta(hours=1), trial=True)
+        with time_machine.travel(timezone.now(), tick=False):
+            config = self._config("signals-scout-errors", window)
+            for cents, age in runs:
+                _record_run(config, cents=cents, age=age)
+            # A private trial run never counts, however much it spent.
+            _record_run(config, cents=10_000, age=timedelta(hours=1), trial=True)
 
-        state = spend_limit_states([config])[config.pk]
-        rejection = check_scout_spend_limit(config)
+            state = spend_limit_states([config], include_resumes_at=True)[config.pk]
+            rejection = check_scout_spend_limit(config)
 
-        assert (state.spend_in_window_usd, state.reached) == (spend_usd, reached)
-        assert (rejection.reason if rejection else None) == ("scout_spend_limit_reached" if reached else None)
+            assert (state.spend_in_window_usd, state.reached) == (spend_usd, reached)
+            assert state.resumes_at == (timezone.now() + resumes_in if resumes_in else None)
+            assert (rejection.reason if rejection else None) == ("scout_spend_limit_reached" if reached else None)
 
     def test_configs_with_different_windows_share_one_query_and_unlimited_ones_run_none(self) -> None:
         daily = self._config("signals-scout-errors", "day")
@@ -116,6 +154,11 @@ class TestScoutSpendInWindow(BaseTest):
             states = spend_limit_states([daily, weekly, unlimited])
         with self.assertNumQueries(0):
             assert check_scout_spend_limit(unlimited) is None
+        # The resume time costs a query only when some scout is at its limit.
+        with self.assertNumQueries(2):
+            spend_limit_states([daily, unlimited], include_resumes_at=True)
+        with self.assertNumQueries(3):
+            spend_limit_states([daily, weekly, unlimited], include_resumes_at=True)
 
         assert {pk: state.spend_in_window_usd for pk, state in states.items()} == {
             daily.pk: Decimal("2"),
@@ -237,9 +280,14 @@ class TestScoutSpendLimitAPI(APIBaseTest):
         dispatched = self.client.post(run_url)
 
         assert (at_limit["spend_in_window_usd"], at_limit["spend_limit_reached"]) == (5.0, True)
+        assert at_limit["spend_limit_resumes_at"] is not None
         assert refused.status_code == status.HTTP_429_TOO_MANY_REQUESTS, refused.json()
         assert "spend limit" in refused.json()["detail"]
-        assert (raised["spend_limit_usd"], raised["spend_limit_reached"]) == (10.0, False)
+        assert (raised["spend_limit_usd"], raised["spend_limit_reached"], raised["spend_limit_resumes_at"]) == (
+            10.0,
+            False,
+            None,
+        )
         assert dispatched.status_code == status.HTTP_202_ACCEPTED, dispatched.json()
 
 
