@@ -15,12 +15,15 @@ import { todayShellLogic } from '~/layout/today/todayShellLogic'
 export function QuillFooterButton({
     label,
     tooltip,
+    pressed,
     onClick,
     dataAttr,
     children,
 }: {
     label: string
     tooltip?: string
+    /** Set for a toggle, so assistive tech announces whether it is on. Leave unset for a plain action. */
+    pressed?: boolean
     onClick: () => void
     dataAttr?: string
     children: ReactNode
@@ -35,6 +38,7 @@ export function QuillFooterButton({
                         variant="default"
                         size={todayRailEnabled && phoneLayout ? 'icon-sm' : 'icon-xs'}
                         aria-label={label}
+                        aria-pressed={pressed}
                         onClick={onClick}
                         data-attr={dataAttr}
                         className="text-muted-foreground hover:text-foreground"
