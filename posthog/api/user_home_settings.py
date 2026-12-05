@@ -170,19 +170,19 @@ class UserHomeSettingsViewSet(UserSettingsViewSet):
         ):
             pinned_tabs.primary_dashboard_id = primary_dashboard_id
             pinned_tabs.primary_dashboard_is_personal = True
-            pinned_tabs.save()
+            pinned_tabs.save(update_fields=["primary_dashboard", "primary_dashboard_is_personal", "updated_at"])
 
         if tabs_payload is not None:
             sanitized_tabs, tabs_changed = self._sanitize_tabs(tabs_payload)
             if tabs_changed or sanitized_tabs != pinned_tabs.tabs:
                 pinned_tabs.tabs = sanitized_tabs
-                pinned_tabs.save()
+                pinned_tabs.save(update_fields=["tabs", "updated_at"])
 
         if homepage_provided:
             sanitized_homepage, homepage_changed = self._sanitize_tab(homepage_payload)
             if homepage_changed or sanitized_homepage != pinned_tabs.homepage:
                 pinned_tabs.homepage = sanitized_homepage
-                pinned_tabs.save()
+                pinned_tabs.save(update_fields=["homepage", "updated_at"])
 
         return self._get_response(instance)
 
@@ -195,19 +195,29 @@ class UserHomeSettingsViewSet(UserSettingsViewSet):
         tabs, changed = self._sanitize_tabs(tabs_raw)
         if changed:
             pinned_tabs.tabs = tabs
-            pinned_tabs.save()
+            pinned_tabs.save(update_fields=["tabs", "updated_at"])
 
         homepage, homepage_changed = self._sanitize_tab(pinned_tabs.homepage)
         if homepage_changed or homepage != pinned_tabs.homepage:
             pinned_tabs.homepage = homepage
-            pinned_tabs.save()
+            pinned_tabs.save(update_fields=["homepage", "updated_at"])
+
+        primary_dashboard_id = pinned_tabs.primary_dashboard_id
+        primary_dashboard_is_personal = pinned_tabs.primary_dashboard_is_personal
+        # A pick the user can no longer view, such as a deleted dashboard, falls back to the project's dashboard.
+        if (
+            primary_dashboard_is_personal
+            and primary_dashboard_id is not None
+            and viewable_dashboard_ref(primary_dashboard_id, team=team, user=instance) is None
+        ):
+            primary_dashboard_id, primary_dashboard_is_personal = None, False
 
         return Response(
             {
                 "tabs": tabs,
                 "homepage": homepage,
-                "primary_dashboard": pinned_tabs.primary_dashboard_id,
-                "primary_dashboard_is_personal": pinned_tabs.primary_dashboard_is_personal,
+                "primary_dashboard": primary_dashboard_id,
+                "primary_dashboard_is_personal": primary_dashboard_is_personal,
             }
         )
 

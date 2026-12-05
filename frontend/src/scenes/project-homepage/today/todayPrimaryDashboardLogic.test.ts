@@ -99,6 +99,31 @@ describe('todayPrimaryDashboardLogic', () => {
         expect(teamLogic.values.currentTeam?.primary_dashboard).toBe(7)
     })
 
+    it('keeps a pick saved while the first load is still in flight', async () => {
+        let releaseLoad = (): void => {}
+        const loadReleased = new Promise<void>((resolve) => {
+            releaseLoad = resolve
+        })
+        useMocks({
+            get: {
+                '/api/user_home_settings/@me/': async () => {
+                    await loadReleased
+                    return [200, { tabs: [], homepage: null, ...homeSettings }]
+                },
+            },
+        })
+        teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, primary_dashboard: 7 })
+        const logic = todayPrimaryDashboardLogic()
+        logic.mount()
+
+        logic.actions.setPrimaryDashboard(9, 'edit')
+        await expectLogic(logic).toDispatchActions(['savePersonalPrimaryDashboardSuccess'])
+        releaseLoad()
+        await expectLogic(logic).toDispatchActions(['loadHomeSettingsSuccess'])
+
+        expect(logic.values.primaryDashboardId).toBe(9)
+    })
+
     it.each([
         { name: 'loads the name and description for the row', status: 200, expected: 'Growth' },
         { name: 'leaves the row out when the dashboard is gone', status: 404, expected: null },

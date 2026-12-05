@@ -1,5 +1,4 @@
 from django.db import models
-from django.db.models import Q
 
 from posthog.models.utils import RootTeamMixin, UUIDTModel
 
@@ -18,9 +17,11 @@ class UserHomeSettings(UUIDTModel, RootTeamMixin):
     tabs = models.JSONField(default=list, blank=True)
     homepage = models.JSONField(default=dict, blank=True, null=True)
     # The dashboard on this user's Today page. Without a constraint, adding the column takes no lock on posthog_dashboard.
+    # A deleted dashboard leaves its id behind, and readers treat a pick they cannot view as no pick, so the user
+    # falls back to the project's dashboard however the dashboard went away.
     primary_dashboard = models.ForeignKey(
         "dashboards.Dashboard",
-        on_delete=models.SET_NULL,
+        on_delete=models.DO_NOTHING,
         null=True,
         blank=True,
         related_name="+",
@@ -36,12 +37,5 @@ class UserHomeSettings(UUIDTModel, RootTeamMixin):
             models.UniqueConstraint(
                 fields=["team", "user"],
                 name="posthog_unique_user_home_settings",
-            )
-        ]
-        indexes = [
-            models.Index(
-                fields=["primary_dashboard"],
-                name="posthog_uhs_primary_dash_idx",
-                condition=Q(primary_dashboard__isnull=False),
             )
         ]

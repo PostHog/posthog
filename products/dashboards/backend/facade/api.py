@@ -121,7 +121,10 @@ def home_dashboard_insights(*, team: "Team", user: User, limit: int) -> Dashboar
     dashboard_id: int | None
     if match:
         dashboard_id = int(match.group(1))
-    elif settings.get("primary_dashboard_is_personal"):
+    elif settings.get("primary_dashboard_is_personal") and (
+        settings["primary_dashboard_id"] is None
+        or viewable_dashboard_ref(settings["primary_dashboard_id"], team=team, user=user) is not None
+    ):
         dashboard_id = settings["primary_dashboard_id"]
     else:
         dashboard_id = team.primary_dashboard_id
@@ -168,11 +171,15 @@ def viewable_dashboard_ref(dashboard_id: int, *, team: "Team", user: User) -> Da
     """The dashboard as a ref when it is live in this team and the user may view it, else None.
 
     Object-level access rules can hide one dashboard from a user who has team-wide dashboard access.
+    Those rules fall back to the default level in a project the user was denied, so project access is checked first.
     """
     dashboard = Dashboard.objects.filter(team_id=team.id, pk=dashboard_id).first()
     if dashboard is None:
         return None
-    if UserAccessControl(user=user, team=team).check_access_level_for_object(dashboard, "viewer") is False:
+    access = UserAccessControl(user=user, team=team)
+    if not access.has_project_access:
+        return None
+    if access.check_access_level_for_object(dashboard, "viewer") is False:
         return None
     return DashboardRef(id=dashboard.id, name=dashboard.name)
 
