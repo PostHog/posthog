@@ -10,6 +10,7 @@ from rest_framework import status
 
 from posthog.models import Team
 from posthog.models.integration import Integration
+from posthog.models.organization import OrganizationMembership
 
 from products.messaging.backend.models.message_category import MessageCategory
 from products.messaging.backend.models.optout_sync_config import OptOutSyncConfig
@@ -320,6 +321,8 @@ class TestOptOutSyncConfigAPI(APIBaseTest):
         super().setUp()
         OptOutSyncConfig.objects.filter(team=self.team).delete()
         Integration.objects.filter(team=self.team, kind="customerio-app").delete()
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
 
     def _url(self, action: str) -> str:
         return f"/api/environments/{self.team.id}/messaging_categories/{action}/"
@@ -439,6 +442,50 @@ class TestOptOutSyncConfigAPI(APIBaseTest):
         mock_service_class.assert_called_once_with(
             team_id=self.team.id, api_key="stored_key", created_by_id=self.user.id
         )
+
+    @parameterized.expand(
+        [
+            ("import_from_customerio", "post", {"app_api_key": "app-key"}),
+            ("save_webhook_config", "post", {"webhook_signing_secret": "member-secret", "webhook_enabled": True}),
+            ("save_track_config", "post", {"site_id": "member-site", "api_key": "member-key", "track_enabled": True}),
+            ("remove_customerio_app_config", "delete", None),
+            ("remove_webhook_config", "delete", None),
+            ("remove_track_config", "delete", None),
+        ]
+    )
+    @patch("products.messaging.backend.services.customerio_config.CustomerIOImportService")
+    def test_customerio_credentials_need_an_organization_admin(self, action, method, payload, mock_service_class):
+        mock_service_class.return_value.import_api_data.return_value = {"status": "completed", "errors": []}
+        integrations = {
+            kind: Integration.objects.create(team=self.team, kind=kind, sensitive_config={"key": f"admin-{kind}"})
+            for kind in ("customerio-app", "customerio-webhook", "customerio-track")
+        }
+        stored = OptOutSyncConfig.objects.create(
+            team=self.team,
+            app_integration=integrations["customerio-app"],
+            webhook_integration=integrations["customerio-webhook"],
+            webhook_enabled=True,
+            track_integration=integrations["customerio-track"],
+            track_enabled=True,
+        )
+        before = (
+            sorted(Integration.objects.filter(team=self.team).values_list("kind", "sensitive_config")),
+            stored.webhook_enabled,
+            stored.track_enabled,
+        )
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+
+        response = getattr(self.client, method)(self._url(action), payload, format="json")
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        stored.refresh_from_db()
+        after = (
+            sorted(Integration.objects.filter(team=self.team).values_list("kind", "sensitive_config")),
+            stored.webhook_enabled,
+            stored.track_enabled,
+        )
+        assert after == before
 
     def test_import_from_customerio_fails_without_key(self):
         response = self.client.post(

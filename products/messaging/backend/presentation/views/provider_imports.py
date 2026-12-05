@@ -17,7 +17,12 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict
-from posthog.permissions import REQUIRED_LEVEL_ACTIONS, TeamMemberStrictManagementPermission, get_authenticator_scopes
+from posthog.permissions import (
+    REQUIRED_LEVEL_ACTIONS,
+    OrganizationAdminWritePermissions,
+    TeamMemberStrictManagementPermission,
+    get_authenticator_scopes,
+)
 from posthog.scopes.checks import scopes_not_covered
 
 from products.authorization.backend.facade import api as authorization
@@ -290,6 +295,9 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             400: OpenApiResponse(
                 description="The provider or a step is unknown, or the API key is missing or rejected."
             ),
+            403: OpenApiResponse(
+                description="The caller lacks a permission this import needs, such as organization admin for a provider that keeps its API key."
+            ),
             409: OpenApiResponse(description="An import from this provider is running, or a different key is stored."),
             503: OpenApiResponse(description="The provider did not respond while checking the API key."),
         },
@@ -299,6 +307,16 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         self._require_project_access("editor")
 
         data = request.validated_data
+        provider = next((provider for provider in self._providers() if provider.key == data["provider"]), None)
+        if (
+            provider is not None
+            and provider.retains_credentials
+            and not OrganizationAdminWritePermissions().has_permission(request, self)
+        ):
+            raise PermissionDenied(
+                f"Only organization admins can import from {provider.label}, because the import keeps your "
+                f"{provider.label} API key. Ask an admin in your organization to run it."
+            )
         if {"automations", "transactional"} & set(data["steps"]):
             # Both create workflows, so they need the property access that editing a workflow needs.
             permission = CDPPropertyAccessPermission()
@@ -350,7 +368,6 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 resource=Resource(type=ResourceType.INTEGRATION, project_id=self.team.id), action=Action.EDIT
             ):
                 raise PermissionDenied("You need edit access to integrations to add sending domains.")
-        provider = next((provider for provider in self._providers() if provider.key == data["provider"]), None)
         if provider is None:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
         if unknown := sorted(set(data["steps"]) - {step.key for step in provider.steps}):
