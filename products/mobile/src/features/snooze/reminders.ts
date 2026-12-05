@@ -3,6 +3,8 @@ import { Platform } from 'react-native'
 
 import { getNotificationPreferences, type NotificationPreferences } from '@/api/notificationPreferences'
 
+import { useSnoozeStore, waitForSnoozes } from './snoozeStore'
+
 export interface SnoozeReminder {
     reportId: string
     projectId: number
@@ -18,18 +20,31 @@ export function snoozeRemindersEnabled(preferences: NotificationPreferences): bo
     return preferences.mobile_push_enabled && preferences.mobile_push_snooze_enabled
 }
 
-export async function cancelScheduledSnoozeReminders(isCurrent: () => boolean = () => true): Promise<void> {
+/**
+ * Cancels the scheduled reminders of `account`, the account whose preferences turned reminders off. Another account's
+ * reminders stay. A reminder with no recorded owner is cancelled too: an app version before multi-account scheduled
+ * it, or the active account is still recording it.
+ */
+export async function cancelScheduledSnoozeReminders(
+    account: string,
+    isCurrent: () => boolean = () => true
+): Promise<void> {
     reminderGeneration += 1
     if (Platform.OS === 'web') {
         return
     }
-    const scheduled = await Notifications.getAllScheduledNotificationsAsync()
+    const [scheduled] = await Promise.all([Notifications.getAllScheduledNotificationsAsync(), waitForSnoozes()])
     if (!isCurrent()) {
         return
     }
+    const owners = useSnoozeStore.getState().reminderOwners
     await Promise.all(
         scheduled
             .filter((notification) => notification.content.data?.notificationKind === 'snooze_reminder')
+            .filter((notification) => {
+                const owner = owners[notification.identifier]
+                return !owner || owner.account === account
+            })
             .map((notification) => Notifications.cancelScheduledNotificationAsync(notification.identifier))
     )
 }
@@ -77,6 +92,22 @@ export async function scheduleSnoozeReminder(
         return undefined
     }
     return identifier
+}
+
+/**
+ * `unknown`: no reminder of this app version has this identifier, such as a remote push. `removed`: the reminder's
+ * account left the device.
+ */
+export type ReminderAccount = { kind: 'unknown' } | { kind: 'removed' } | { kind: 'account'; key: string }
+
+/** The account that scheduled the reminder with this notification identifier, from the app's own record. */
+export async function reminderAccount(notificationId: string): Promise<ReminderAccount> {
+    await waitForSnoozes()
+    const owner = useSnoozeStore.getState().reminderOwners[notificationId]
+    if (!owner) {
+        return { kind: 'unknown' }
+    }
+    return owner.account === null ? { kind: 'removed' } : { kind: 'account', key: owner.account }
 }
 
 export async function cancelSnoozeReminder(notificationId: string | undefined): Promise<void> {

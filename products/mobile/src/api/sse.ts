@@ -1,4 +1,5 @@
 import { abortError } from '@/lib/abort'
+import { releaseStream } from './client'
 import { requestWithDeadline } from './transport'
 
 /** One server-sent event. `event` defaults to `message` when the frame names none. */
@@ -87,6 +88,19 @@ export function createSseParser(onEvent: (event: SseEvent) => void): SseParser {
 }
 
 export async function readSse(
+    response: Response,
+    onEvent: (event: SseEvent) => void,
+    signal?: AbortSignal,
+    inactivityTimeoutMs?: number
+): Promise<void> {
+    try {
+        await consumeSse(response, onEvent, signal, inactivityTimeoutMs)
+    } finally {
+        releaseStream(response)
+    }
+}
+
+async function consumeSse(
     response: Response,
     onEvent: (event: SseEvent) => void,
     signal?: AbortSignal,

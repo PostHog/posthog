@@ -259,6 +259,16 @@ describe('bounded offline read cache', () => {
         expect(await store.load(other)).toHaveLength(1)
     })
 
+    it("keeps another account's queued write when an account is removed", async () => {
+        const store = new ReadCacheStore(memoryStorage())
+        const other = { ...scope, account: 'account-2' }
+        const entries = () => [{ key, data: aggregate, updatedAt: Date.now() }]
+        const waiting = store.save(other, entries, () => true)
+        const clearing = store.clearAccount(scope.account)
+        await Promise.all([waiting, clearing])
+        expect(await store.load(other)).toHaveLength(1)
+    })
+
     it('bounds age, count and encoded size and rejects host/project mismatches', async () => {
         const now = Date.now()
         const entries = Array.from({ length: 30 }, (_, index) => ({ key, updatedAt: now - index, data: aggregate }))

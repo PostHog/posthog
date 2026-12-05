@@ -1,6 +1,7 @@
 import * as Notifications from 'expo-notifications'
 import { apiJson } from '@/api/client'
 import { cancelScheduledSnoozeReminders, scheduleSnoozeReminder } from './reminders'
+import { useSnoozeStore } from './snoozeStore'
 
 jest.mock('@/api/client', () => ({ apiJson: jest.fn() }))
 jest.mock('expo-notifications', () => ({
@@ -16,6 +17,7 @@ describe('snooze reminders', () => {
     beforeEach(() => {
         jest.clearAllMocks()
         jest.mocked(apiJson).mockResolvedValue({ notification_settings: {} })
+        useSnoozeStore.setState({ accounts: {}, legacy: null, reminderOwners: {} })
     })
     test('schedules a reminder with report routing and a distinct notification kind', async () => {
         await expect(scheduleSnoozeReminder(reminder)).resolves.toBe('reminder-1')
@@ -35,7 +37,13 @@ describe('snooze reminders', () => {
             expect(Notifications.scheduleNotificationAsync).not.toHaveBeenCalled()
         }
     )
-    test('cancels only snooze reminders, including one that finishes scheduling after cancellation', async () => {
+    test('cancels only the active account snooze reminders, including one that finishes scheduling after cancellation', async () => {
+        useSnoozeStore.setState({
+            reminderOwners: {
+                'existing-snooze': { account: 'example-account', until: reminder.until },
+                'other-account-snooze': { account: 'other-account', until: reminder.until },
+            },
+        })
         let finish!: (id: string) => void
         let started!: () => void
         const scheduling = new Promise<void>((resolve) => {
@@ -65,6 +73,19 @@ describe('snooze reminders', () => {
                 },
             },
             {
+                identifier: 'other-account-snooze',
+                trigger: null,
+                content: {
+                    title: null,
+                    subtitle: null,
+                    body: null,
+                    categoryIdentifier: null,
+                    sound: null,
+                    threadIdentifier: null,
+                    data: { notificationKind: 'snooze_reminder' },
+                },
+            },
+            {
                 identifier: 'unrelated',
                 trigger: null,
                 content: {
@@ -78,7 +99,7 @@ describe('snooze reminders', () => {
                 },
             },
         ])
-        await cancelScheduledSnoozeReminders()
+        await cancelScheduledSnoozeReminders('example-account')
         finish('in-flight-snooze')
         await expect(pending).resolves.toBeUndefined()
         expect(jest.mocked(Notifications.cancelScheduledNotificationAsync).mock.calls).toEqual([

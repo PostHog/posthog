@@ -24,7 +24,7 @@ import {
     liveExperimentsSource,
 } from '@/api/experiments'
 import { type ProjectScope, retryUnlessMissing } from '@/api/reports'
-import { addSessionEndTask } from '@/auth/authStore'
+import { addAccountRemovedTask, useAuthStore } from '@/auth/authStore'
 import { useProjectScope } from '@/auth/useProjectScope'
 import { type DataMode, useDataMode } from '@/demo/demoMode'
 import { demoExperimentsSource } from '@/demo/experiments'
@@ -70,11 +70,13 @@ export interface ExperimentsContext {
 export function useExperimentsContext(): ExperimentsContext {
     const mode = useDataMode()
     const projectScope = useProjectScope()
+    const account = useAuthStore((state) => state.activeAccountKey)
     const access = useFeatureAccess('experiments')
     const demo = mode === 'demo'
     const scope = demo ? null : projectScope
     const ready = demo || (mode === 'live' && scope !== null && access.state === 'ok')
-    const dataScope = demo ? 'demo' : scope ? `${scope.host}|${scope.projectId}` : 'none'
+    // Starts with the account, so two accounts on one project keep their own last seen headlines.
+    const dataScope = demo ? 'demo' : scope ? `${account ?? ''}|${scope.host}|${scope.projectId}` : 'none'
     // The live calls name the same project as the query keys, so a read in flight across a project switch can only
     // land under the old project's keys.
     const source = useMemo(() => (demo ? demoExperimentsSource : liveExperimentsSource(scope)), [demo, scope])
@@ -227,7 +229,8 @@ interface LastSeenState {
     /** `{data scope}|{experiment id}` to the headline key the person last saw. */
     seen: Record<string, string>
     mark: (key: string, headline: string) => void
-    clear: () => void
+    /** Drops the entries whose data scope starts with this account key. */
+    removeAccount: (account: string) => void
 }
 
 /** Old entries drop first, so the saved map stays small on a phone that sees many projects. */
@@ -246,18 +249,26 @@ const useLastSeenStore = create<LastSeenState>()(
                     const entries = Object.entries(rest).slice(-(LAST_SEEN_LIMIT - 1))
                     return { seen: { ...Object.fromEntries(entries), [key]: headline } }
                 }),
-            clear: () => set({ seen: {} }),
+            removeAccount: (account) =>
+                set((state) => ({
+                    seen: Object.fromEntries(
+                        Object.entries(state.seen).filter(([key]) => !key.startsWith(`${account}|`))
+                    ),
+                })),
         }),
         {
             name: 'experiments-last-seen:v1',
+            version: 1,
             storage: createJSONStorage(() => AsyncStorage),
             partialize: (state) => ({ seen: state.seen }),
+            // Version 0 keys named no account, so no account removal could find them.
+            migrate: () => ({ seen: {} }),
         }
     )
 )
 
-// The map holds result summaries of the signed-in account's experiments, so it goes with the session.
-addSessionEndTask(() => useLastSeenStore.getState().clear())
+// The map holds result summaries of each account's experiments. A switch keeps them; the account's removal drops them.
+addAccountRemovedTask((account) => useLastSeenStore.getState().removeAccount(account.key))
 
 export interface LastSeenHeadlines {
     /** The headline key last seen on this device, or null for an experiment never seen here. */
