@@ -13,9 +13,10 @@ export type RebuildableInputsSource = {
 }
 
 // The compiled filter fields change when the compiler changes, not when the user edits the mapping.
-const COMPILED_FILTER_KEYS = new Set(['bytecode', 'bytecode_sig', 'transpiled', 'bytecode_error', 'bytecode_contract'])
-// Pods from before signatures counted `bytecode_sig` in the fingerprint of the jobs they queued.
-const PRE_SIGNATURE_COMPILED_FILTER_KEYS = new Set(['bytecode', 'transpiled', 'bytecode_error', 'bytecode_contract'])
+// `bytecode_sig` stays in the written fingerprint, because pods from before signatures hash it too and may run our jobs.
+const COMPILED_FILTER_KEYS = new Set(['bytecode', 'transpiled', 'bytecode_error', 'bytecode_contract'])
+// Signing a mapping after its job was queued adds `bytecode_sig`, and that must not orphan the job.
+const COMPILED_AND_SIGNATURE_KEYS = new Set([...COMPILED_FILTER_KEYS, 'bytecode_sig'])
 
 const stableJson = (value: unknown): string => {
     if (Array.isArray(value)) {
@@ -80,7 +81,7 @@ export const findRebuildMapping = (
     const { index, fingerprint } = source.mapping
     const matchesFingerprint = (mapping: HogFunctionMappingType): boolean =>
         mappingFingerprint(mapping) === fingerprint ||
-        mappingFingerprint(mapping, PRE_SIGNATURE_COMPILED_FILTER_KEYS) === fingerprint
+        mappingFingerprint(mapping, COMPILED_AND_SIGNATURE_KEYS) === fingerprint
     const atIndex = mappings[index]
     if (atIndex && matchesFingerprint(atIndex)) {
         return atIndex
