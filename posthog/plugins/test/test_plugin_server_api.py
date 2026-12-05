@@ -1,11 +1,14 @@
 import json
+import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from time import monotonic
 
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
 
+import jwt
 import requests
 from parameterized import parameterized
 
@@ -15,6 +18,7 @@ from posthog.plugins.plugin_server_api import (
     WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_PURPOSE,
     create_hog_flow_manual_invocation,
     get_hog_function_status,
+    internal_requests,
     prepare_transactional_email_attachment_uploads,
     send_accepted_transactional_email,
     send_transactional_email,
@@ -130,6 +134,19 @@ CODE_SEND = {
 }
 
 
+def _is_a_code_send_cdp_api_accepts(path: str, authorization: str, body: bytes) -> bool:
+    try:
+        claims = WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_PURPOSE.verify(authorization.removeprefix("Bearer "))
+        sent = json.loads(body)
+    except (jwt.PyJWTError, ValueError):
+        return False
+    return (
+        path == f"/api/projects/{claims['team_id']}/hog_flows/{claims.get('hog_flow_id')}/transactional_email/send"
+        and claims.get("kind") == "code_send"
+        and sent == CODE_SEND
+    )
+
+
 def _start_cdp_api(
     received: list[str],
     connections: list[int],
@@ -148,20 +165,24 @@ def _start_cdp_api(
             self.rfile.readline()
 
         def do_GET(self) -> None:
+            received.append(f"GET {self.path}")
             if "/api/messaging/validate_preferences_token/" in self.path:
                 self._answer(400, {"error": "Invalid or expired token"})
             else:
                 self._answer(200, {})
 
         def do_POST(self) -> None:
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if not _is_a_code_send_cdp_api_accepts(self.path, self.headers.get("Authorization", ""), body):
+                self._answer(400, {"error": "Invalid send"})
+                return
+            received.append(f"POST {self.path}")
+            if loses_the_answer_to_a_write:
+                self.close_connection = True
+                return
             self._answer(202, {})
 
         def _answer(self, status: int, body: dict) -> None:
-            self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            received.append(f"{self.command} {self.path}")
-            if self.command == "POST" and loses_the_answer_to_a_write:
-                self.close_connection = True
-                return
             content = json.dumps(body).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -237,3 +258,20 @@ class TestCdpApiConnections(SimpleTestCase):
                 send_accepted_transactional_email(7, hog_flow_id, CODE_SEND)
 
         self.assertEqual(received, [f"POST /api/projects/7/hog_flows/{hog_flow_id}/transactional_email/send"])
+
+    def test_a_read_that_cannot_connect_is_tried_once(self):
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(0)
+        self.addCleanup(listener.close)
+        for _ in range(3):
+            queued = socket.socket()
+            queued.setblocking(False)
+            queued.connect_ex(listener.getsockname())
+            self.addCleanup(queued.close)
+
+        started = monotonic()
+        with self.assertRaises(requests.ConnectTimeout):
+            internal_requests.get(f"http://127.0.0.1:{listener.getsockname()[1]}/status", timeout=0.5)
+
+        self.assertLess(monotonic() - started, 0.9)

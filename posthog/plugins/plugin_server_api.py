@@ -32,6 +32,8 @@ class _PooledReadsFreshWrites(HTTPAdapter):
             return self._connection_per_call.send(request, *args, **kwargs)
         try:
             return super().send(request, *args, **kwargs)
+        except requests.ConnectTimeout:
+            raise
         except requests.ConnectionError:
             return self._connection_per_call.send(request, *args, **kwargs)
 
