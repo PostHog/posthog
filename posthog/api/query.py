@@ -46,6 +46,7 @@ from posthog.hogql.database.database import (
     PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX,
     PRODUCT_RESOURCE_TABLES,
     SHARED_LINK_QUERY_STATUS_LABEL_PREFIX,
+    credential_denied_scopes,
     readable_product_resources,
 )
 from posthog.hogql.errors import ExposedHogQLError, ResolutionError
@@ -93,6 +94,7 @@ from posthog.permissions import get_authenticator_scopes, scopes_caller_lacks, s
 from posthog.query_scan import slot as query_scan_slot
 from posthog.query_scan.flag import QueryScanMode, get_query_scan_flag
 from posthog.query_scan.serve import analysis_with_prompt
+from posthog.query_status_access import assert_query_status_readable, request_credential_denied_scopes
 from posthog.rate_limit import (
     AIBurstRateThrottle,
     AISustainedRateThrottle,
@@ -394,6 +396,13 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
     )
     @monitor(feature=MonitoringFeature.QUERY, endpoint="query", method="POST")
     def create(self, request: Request, *args, **kwargs) -> Response:
+        # The user's own access decides the rest; a scoped key also needs each product table's read scope.
+        # Viewsets on TeamAndOrgViewSetMixin already set this; product viewsets borrow `create` without it.
+        with credential_denied_scopes(request_credential_denied_scopes(request)):
+            # Product viewsets borrow `QueryViewSet.create` unbound, so `self` may not be a QueryViewSet.
+            return QueryViewSet._create(cast(QueryViewSet, self), request, *args, **kwargs)
+
+    def _create(self, request: Request, *args, **kwargs) -> Response:
         self._validate_query_kind(request, kwargs.get("query_kind"))
         start_time = perf_counter()
         with tracer.start_as_current_span("posthog.query.upgrade"):
@@ -559,12 +568,12 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
         responses={200: QueryStatusResponse},
     )
     @monitor(feature=MonitoringFeature.QUERY, endpoint="query", method="GET")
-    def retrieve(self, request: Request, pk=None, *args, **kwargs) -> JsonResponse:
+    def retrieve(self, request: Request, pk: str | None = None, *args, **kwargs) -> JsonResponse:
         show_progress: bool = request.query_params.get("show_progress", False) == "true"
         show_progress = (
             show_progress or request.query_params.get("showProgress", False) == "true"
         )  # TODO: Remove this once we have a consistent naming convention
-        query_status = get_query_status(team_id=self.team.pk, query_id=pk, show_progress=show_progress)
+        query_status = get_query_status(team_id=self.team.pk, query_id=cast(str, pk), show_progress=show_progress)
         held_scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
         required_scopes = get_activity_query_status_scopes(query_status.labels or [])
         if (
@@ -604,6 +613,9 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
                     raise PermissionDenied(str(error)) from error
         self._enforce_derived_metric_source_access(request, query_status.labels or [])
         self._enforce_tracing_access(request, query_status.labels or [])
+        assert_query_status_readable(
+            query_status, self.team, None if request.user.is_anonymous else request.user, request
+        )
         self._enforce_product_table_access(request, query_status)
         if managed_warehouse_query_labels.MANAGED_TRINO_RAW_QUERY_STATUS_LABEL in (query_status.labels or []):
             try:

@@ -5,10 +5,12 @@ import copy
 import time
 import pickle
 import threading
+import contextlib
 import dataclasses
 import pickletools
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextvars import ContextVar, Token
 from datetime import UTC, datetime
 from functools import cache, lru_cache, partial
 from types import MappingProxyType
@@ -268,7 +270,8 @@ class HogQLDatabaseSources:
     direct_connection_metadata: dict[str, Any] | None
     # Access-control decision, computed from a warmed UserAccessControl so build does no AC queries.
     user_access_control: Optional[UserAccessControl]
-    denied_system_table_names: set[str]  # node names under the "system" node to remove during build
+    # Node names to remove during build: bare names under "system", qualified names (`posthog.x`) elsewhere
+    denied_system_table_names: set[str]
     group_types: list[dict[str, Any]]
     mcp_custom_harness_rules: Sequence[CustomHarnessRule]
     saved_queries: list[DataWarehouseSavedQuery]
@@ -868,6 +871,116 @@ def _scoped_system_tables() -> Mapping[str, PostgresTable | ScopedLazyTable]:
 
 
 @cache
+def access_controlled_posthog_tables() -> Mapping[str, APIScopeObject]:
+    """`posthog.<name>` table -> the resource that gates it, for ClickHouse tables holding one product's data.
+
+    Unlike scoped system tables, these only deny a user whose access to the resource is none, and stay
+    readable without a user: product query runners and alerts run without one, and their own API
+    permissions gate the request. Synthetic and shared-link principals read them only when their scopes
+    cover the resource. Same process-static invariant as _scoped_system_tables.
+    """
+    posthog_node = build_database_root_node().children["posthog"]
+    return MappingProxyType(
+        {
+            f"posthog.{name}": access_scope
+            for name, table_node in posthog_node.children.items()
+            if (access_scope := getattr(table_node.table, "access_scope", None)) is not None
+        }
+    )
+
+
+@cache
+def _access_controlled_posthog_table_types() -> Mapping[type, APIScopeObject]:
+    posthog_node = build_database_root_node().children["posthog"]
+    return MappingProxyType(
+        {
+            type(table_node.table): access_scope
+            for table_node in posthog_node.children.values()
+            if (access_scope := getattr(table_node.table, "access_scope", None)) is not None
+        }
+    )
+
+
+# Marks an async query status whose run read a table gated on this resource.
+READ_SCOPE_QUERY_STATUS_LABEL_PREFIX = "read-scope:"
+# On every status a worker that records read scopes completes, so a status without it predates them.
+READ_SCOPES_RECORDED_QUERY_STATUS_LABEL = "read-scopes-recorded"
+
+_read_posthog_table_scopes: ContextVar[set[str] | None] = ContextVar("read_posthog_table_scopes", default=None)
+
+
+@contextlib.contextmanager
+def read_posthog_table_scopes() -> Iterator[set[str]]:
+    """Collects the resources gating every `posthog.*` table that queries resolve inside this scope.
+
+    The set is mutated in place, so reads in nested runners and in threads started with a copied
+    context (run_in_parallel_threads) reach it. A nested scope joins the outer one.
+    """
+    current = _read_posthog_table_scopes.get()
+    if current is not None:
+        yield current
+        return
+    scopes: set[str] = set()
+    token = _read_posthog_table_scopes.set(scopes)
+    try:
+        yield scopes
+    finally:
+        _read_posthog_table_scopes.reset(token)
+
+
+def record_posthog_table_read(table: Table) -> None:
+    """Called where a query references a table, so building the schema or its joins records nothing."""
+    # A cached result is checked against these on read, because its cache key may not show the table.
+    if scope := _access_controlled_posthog_table_types().get(type(table)):
+        record_read_scopes([scope])
+
+
+def record_read_scopes(scopes: Collection[str]) -> None:
+    """Adds scopes to the active collector, such as those a served cached result was computed from."""
+    read_scopes = _read_posthog_table_scopes.get()
+    if read_scopes is not None:
+        read_scopes.update(scopes)
+
+
+_credential_denied_scopes: ContextVar[frozenset[str]] = ContextVar("credential_denied_scopes", default=frozenset())
+
+
+@contextlib.contextmanager
+def credential_denied_scopes(scopes: Collection[str]) -> Iterator[None]:
+    """Resources whose `posthog.*` tables the request's credential, such as a scoped personal API key, may not
+    read, whatever its user may. Access decisions for a real user made inside this scope deny them too."""
+    token = _credential_denied_scopes.set(frozenset(scopes))
+    try:
+        yield
+    finally:
+        _credential_denied_scopes.reset(token)
+
+
+def current_credential_denied_scopes() -> frozenset[str]:
+    return _credential_denied_scopes.get()
+
+
+def set_credential_denied_scopes(scopes: Collection[str]) -> Token[frozenset[str]]:
+    """The token form of `credential_denied_scopes`, for a request lifecycle that sets and resets in different hooks."""
+    return _credential_denied_scopes.set(frozenset(scopes))
+
+
+def reset_credential_denied_scopes(token: Token[frozenset[str]]) -> None:
+    _credential_denied_scopes.reset(token)
+
+
+def denied_posthog_table_scopes(
+    team: Team,
+    user: Optional[User | SyntheticUser | SharedLinkUser],
+    user_access_control: Optional[UserAccessControl] = None,
+) -> set[str]:
+    """The resources gating `posthog.*` tables that this principal may not read, decided as create_for decides."""
+    # The `posthog.*` tables need no entitlement, so the organization's entitlements are not read.
+    _, denied = _compute_system_table_access_decision(team, user, user_access_control, unentitled=())
+    return {scope for name, scope in access_controlled_posthog_tables().items() if name in denied}
+
+
+@cache
 def _system_table_required_features() -> Mapping[str, str]:
     """Table name -> required AvailableFeature for system tables behind a billing entitlement.
 
@@ -947,6 +1060,11 @@ def _compute_system_table_access_decision(
     # have cannot be granted by a role.
     unentitled = set(unentitled) if unentitled is not None else _unentitled_system_tables(team)
 
+    # The request credential's denials hold for every principal, including a userless worker run it enqueued.
+    credential_denied = {
+        name for name, scope in access_controlled_posthog_tables().items() if scope in _credential_denied_scopes.get()
+    }
+
     # Anonymous or synthetic principal: keep only access-controlled tables its scopes cover (none for shared link / team token).
     if user is None or isinstance(user, SyntheticUser | SharedLinkUser):
         readable_scopes = user.readable_system_table_access_scopes() if user is not None else set()
@@ -955,28 +1073,42 @@ def _compute_system_table_access_decision(
         }
         if user is None:
             denied_by_access_control.difference_update(allowed_system_table_names)
-        return None, unentitled | denied_by_access_control
+        else:
+            # A shared link runs HogQL its creator wrote, so exempting it would let a member denied the
+            # resource read the table through their own share.
+            denied_by_access_control |= {
+                name for name, scope in access_controlled_posthog_tables().items() if scope not in readable_scopes
+            }
+        return None, unentitled | denied_by_access_control | credential_denied
 
     user_access_control = user_access_control or UserAccessControl(user=user, team=team)
 
     org_membership = user_access_control._organization_membership
     if org_membership and org_membership.effective_level >= OrganizationMembership.Level.ADMIN:
-        return user_access_control, unentitled
+        return user_access_control, unentitled | credential_denied
 
     # Resources the user holds object-level grants on despite having no resource-level access. REST
     # serves those routes and narrows the rows to the grants; the printer guard does the same, so the
     # table stays queryable here instead of disappearing (see build_access_control_guard).
     allowlisted_scopes = user_access_control.allowlisted_resource_ids_by_scope
 
-    denied: set[str] = set(unentitled)
-    for name, table in scoped_tables.items():
-        access_scope = cast(APIScopeObject, table.access_scope)
+    # `posthog.*` tables carry no object ids, so an object grant never keeps them.
+    gated_tables = [
+        *(
+            (name, cast(APIScopeObject, table.access_scope), table.access_control_id is not None)
+            for name, table in scoped_tables.items()
+        ),
+        *((name, access_scope, False) for name, access_scope in access_controlled_posthog_tables().items()),
+    ]
+
+    denied: set[str] = unentitled | credential_denied
+    for name, access_scope, narrowable_to_grants in gated_tables:
         access = user_access_control.access_level_for_resource(access_scope)
         if access and access.access_level != NO_ACCESS_LEVEL:
             continue  # User has access, keep it
         # Keep the table only when the guard can actually narrow its rows to the grant, so a table
         # whose ids don't key those grants (resource_level_access_only) still fails closed.
-        if access_scope in allowlisted_scopes and table.access_control_id is not None:
+        if access_scope in allowlisted_scopes and narrowable_to_grants:
             continue
         denied.add(name)
 
@@ -990,7 +1122,8 @@ def system_table_denials(
     *,
     unentitled: Collection[str] | None = None,
 ) -> frozenset[str]:
-    """The bare names of the ``system.*`` tables this user may not read.
+    """The tables this user may not read: bare names for ``system.*`` tables, qualified names
+    (``posthog.trace_spans``) for product tables under ``posthog.``.
 
     Runs the access-control and entitlement checks that ``create_for`` would run, and nothing else,
     so a caller that only needs the answer does not pay for a whole database build. Pass
@@ -1771,17 +1904,18 @@ class Database(BaseModel):
             self.authorization_user_id = user_access_control.user.pk
             self.authorization_team_id = user_access_control.team.pk if user_access_control.team is not None else None
 
-        # Record only denials we actually applied, so a database with no "system" node denies nothing.
+        # Record only denials we actually applied, so a database without the namespace node denies nothing.
+        # Bare names live under "system"; qualified ones (`posthog.trace_spans`) name their namespace.
         removed: set[str] = set()
-        if denied_system_table_names:
-            system_node = self.tables.children.get("system")
-            if system_node is not None and hasattr(system_node, "children"):
-                for name in denied_system_table_names:
-                    if name in system_node.children:
-                        del system_node.children[name]
-                        removed.add(name)
+        for name in denied_system_table_names:
+            namespace, _, table_name = name.rpartition(".")
+            namespace = namespace or "system"
+            namespace_node = self.tables.children.get(namespace)
+            if namespace_node is not None and table_name in namespace_node.children:
+                del namespace_node.children[table_name]
+                removed.add(f"{namespace}.{table_name}")
 
-        self._denied_tables = {f"system.{name}" for name in removed}
+        self._denied_tables = removed
         self._apply_product_table_access(user_access_control)
 
     def _apply_product_table_access(self, user_access_control: Optional[UserAccessControl]) -> None:

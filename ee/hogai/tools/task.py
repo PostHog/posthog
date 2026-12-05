@@ -123,6 +123,8 @@ class TaskTool(MaxTool):
         # level that cycle only resolved by import-order luck; the lazy API router removed that luck (the
         # agent core is no longer pre-imported at django.setup), so the first MCP-tools request in a fresh
         # worker hit the half-initialized cycle. Importing both lazily here breaks it.
+        from posthog.hogql.database.database import current_credential_denied_scopes  # noqa: PLC0415
+
         from posthog.temporal.ai.chat_agent import ChatAgentWorkflow, ChatAgentWorkflowInputs  # noqa: PLC0415
 
         from ee.hogai.tools.subagent_executor import SubagentExecutor  # noqa: PLC0415
@@ -152,6 +154,7 @@ class TaskTool(MaxTool):
             agent_mode=agent_mode,
             use_checkpointer=False,
             is_agent_billable=is_agent_billable,
+            credential_denied_scopes=sorted(current_credential_denied_scopes()),
         )
 
         executor = SubagentExecutor(
