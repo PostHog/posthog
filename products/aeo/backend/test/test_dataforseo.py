@@ -12,7 +12,7 @@ import requests
 import responses
 from parameterized import parameterized
 
-from posthog.egress.dataforseo.transport import DATAFORSEO_API_URL
+from posthog.egress.dataforseo.transport import DATAFORSEO_API_URL, DataForSEOEgressBudgetExhausted
 from posthog.models.organization import Organization
 from posthog.models.team import Team
 
@@ -129,17 +129,37 @@ def dataforseo_account() -> Iterator[None]:
 def test_post_live_reads_dataforseo_statuses(
     _name: str, answers: list[dict[str, Any]], expected: LiveResult | None, calls: int
 ) -> None:
-    with responses.RequestsMock() as dataforseo:
+    with (
+        responses.RequestsMock() as dataforseo,
+        patch("products.aeo.backend.dataforseo.DATAFORSEO_BACKOFF") as backoff,
+    ):
         for answer in answers:
             dataforseo.add(responses.POST, URL, **answer)
 
         live = post_live(PATH, {"keyword": "q"}, _ThreadSessions(trust_env=False), team_id=str(uuid.uuid4()))
 
         assert len(dataforseo.calls) == calls
+    # Every worker waits out each throttled answer, longer on each attempt, before the next one goes out.
+    assert [call.args[0] for call in backoff.pause.call_args_list] == [10 * 2**attempt for attempt in range(calls - 1)]
     if expected is None:
         assert live.result is None and live.error is not None and live.error.startswith("ReadTimeout")
     else:
         assert live == expected
+
+
+def test_post_live_retries_a_call_the_egress_budget_shed_then_gives_up() -> None:
+    with (
+        patch(
+            "products.aeo.backend.dataforseo.dataforseo_request",
+            side_effect=DataForSEOEgressBudgetExhausted("spent"),
+        ) as request,
+        patch("products.aeo.backend.dataforseo.DATAFORSEO_BACKOFF") as backoff,
+    ):
+        live = post_live(PATH, {"keyword": "q"}, _ThreadSessions(trust_env=False), team_id=str(uuid.uuid4()))
+
+    assert request.call_count == 3
+    assert [call.args[0] for call in backoff.pause.call_args_list] == [10, 20]
+    assert live == LiveResult(error="egress_budget_exhausted: PostHog's DataForSEO budget is spent")
 
 
 @override_settings(AEO_DATAFORSEO_TEAM_DAILY_CALLS=1)
@@ -303,3 +323,18 @@ def test_outside_the_flag_a_dataforseo_engine_is_not_listed_and_cannot_be_turned
     alpha_engines = {*ENDPOINTS, GEMINI_NO_SEARCH}
     assert not listed & alpha_engines
     assert {engine: inside[engine] for engine in alpha_engines} == dict.fromkeys(alpha_engines, False)
+
+
+def test_a_flag_that_cannot_be_read_hides_the_dataforseo_engines(team: Team) -> None:
+    with patch("products.aeo.backend.engine_settings.feature_enabled_or_false", side_effect=Exception("down")):
+        listed = {setting.engine for setting in list_engine_settings(team.id)}
+
+    assert not listed & set(ENDPOINTS)
+
+
+def test_the_flag_is_read_for_the_project_and_its_organization(team: Team) -> None:
+    with _in_flag(True) as flag:
+        list_engine_settings(team.id)
+
+    assert flag.call_args.args == ("aeo-dataforseo-engines", str(team.uuid))
+    assert flag.call_args.kwargs["groups"] == {"organization": str(team.organization_id), "project": str(team.id)}
