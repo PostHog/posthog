@@ -252,7 +252,7 @@ export const surveyNotificationsListLogic = kea<surveyNotificationsListLogicType
                     : allNotifications.filter((notification) => {
                           const linkedIds = getSurveyIdsFromNotificationFilters(notification.filters)
                           if (linkedIds.length === 0) {
-                              return false
+                              return true
                           }
                           return linkedIds.some((surveyId) => knownSurveyIds.has(surveyId))
                       })
