@@ -1366,7 +1366,35 @@ how the agent found and checked its sources, and the final answer for what it to
 
 
 # render-ui shows a chart after the written analysis, so the text before it is still the answer.
-_PRESENTATION_TOOLS = frozenset({"render-ui", "show_actions", "task_summary_update"})
+# AskUserQuestion shows the user a question, and finish shows the user a closing report, so the text of both is part
+# of the answer.
+_ASK_TOOL = "AskUserQuestion"
+_FINISH_TOOL = "finish"
+_PRESENTATION_TOOLS = frozenset({"render-ui", "show_actions", "task_summary_update", _ASK_TOOL, _FINISH_TOOL})
+
+
+def _tool_name(block: dict[str, Any]) -> str:
+    return str(block.get("name") or "").rsplit("__", 1)[-1]
+
+
+def _shown_text(block: dict[str, Any]) -> str:
+    if block.get("type") == "text":
+        return str(block.get("text") or "")
+    if block.get("type") != "tool_use":
+        return ""
+    tool_input = block.get("input") or {}
+    if _tool_name(block) == _FINISH_TOOL:
+        return str(tool_input.get("report") or "")
+    if _tool_name(block) != _ASK_TOOL:
+        return ""
+    questions = tool_input.get("questions")
+    lines: list[str] = []
+    for question in questions if isinstance(questions, list) else []:
+        if not isinstance(question, dict):
+            continue
+        options = [str(option.get("label")) for option in question.get("options") or [] if isinstance(option, dict)]
+        lines.append(" ".join([str(question.get("question") or ""), *(f"[{label}]" for label in options)]))
+    return "\n".join(lines)
 
 
 def final_answer(output: dict[str, Any] | None) -> str:
@@ -1389,11 +1417,10 @@ def final_answer(output: dict[str, Any] | None) -> str:
         work = [
             index
             for index, block in enumerate(blocks)
-            if block.get("type") == "tool_use"
-            and str(block.get("name") or "").rsplit("__", 1)[-1] not in _PRESENTATION_TOOLS
+            if block.get("type") == "tool_use" and _tool_name(block) not in _PRESENTATION_TOOLS
         ]
         after_work = blocks[work[-1] + 1 :] if work else blocks
-        text = "\n".join(block["text"] for block in after_work if block.get("type") == "text" and block.get("text"))
+        text = "\n".join(shown for shown in map(_shown_text, after_work) if shown)
         if text:
             texts.append(text)
         if work:

@@ -1192,8 +1192,17 @@ def _answer_log(steps: list[tuple[str, str]]) -> str:
         if kind == "text":
             updates.append({"sessionUpdate": "agent_message", "content": {"type": "text", "text": value}})
             continue
-        call = {"toolCallId": f"call-{index}", "_meta": {"claudeCode": {"toolName": value}}}
-        updates.append(call | {"sessionUpdate": "tool_call", "status": "pending", "rawInput": {"query": _WAU_QUERY}})
+        if kind == "ask":
+            tool_name, raw_input = (
+                "AskUserQuestion",
+                {"questions": [{"question": value, "options": [{"label": "All"}]}]},
+            )
+        elif kind == "finish":
+            tool_name, raw_input = "mcp__posthog-code-tools__finish", {"status": "completed", "report": value}
+        else:
+            tool_name, raw_input = value, {"query": _WAU_QUERY}
+        call = {"toolCallId": f"call-{index}", "_meta": {"claudeCode": {"toolName": tool_name}}}
+        updates.append(call | {"sessionUpdate": "tool_call", "status": "pending", "rawInput": raw_input})
         updates.append(call | {"sessionUpdate": "tool_call_update", "status": "completed", "rawOutput": "ok"})
     return "\n".join(_session_update(sequence, update) for sequence, update in enumerate(updates, start=1))
 
@@ -1220,6 +1229,31 @@ def _answer_log(steps: list[tuple[str, str]]) -> str:
                 ("text", "The chart above shows the spike."),
             ],
             ["Signups spiked from the campaign.", "The chart above shows the spike."],
+            [],
+        ),
+        (
+            "question_through_the_ask_tool",
+            [
+                ("tool", "execute-sql"),
+                ("text", "Signups spiked from the campaign."),
+                ("ask", "Which campaign should I check next?"),
+                ("text", "You picked no campaign."),
+            ],
+            [
+                "Signups spiked from the campaign.",
+                "Which campaign should I check next? [All]",
+                "You picked no campaign.",
+            ],
+            [],
+        ),
+        (
+            "report_in_finish",
+            [
+                ("tool", "execute-sql"),
+                ("text", "Signups spiked from the campaign."),
+                ("finish", "The spike came from the campaign."),
+            ],
+            ["Signups spiked from the campaign.", "The spike came from the campaign."],
             [],
         ),
         (
