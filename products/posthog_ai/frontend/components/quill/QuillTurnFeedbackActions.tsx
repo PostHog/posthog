@@ -45,24 +45,22 @@ export function QuillTurnFeedbackActions({
                         dataAttr="posthog-ai-turn-copy"
                     />
                 )}
-                {rating !== 'bad' && (
-                    <QuillFooterButton
-                        label="Good answer"
-                        dataAttr="posthog-ai-turn-rating-good"
-                        onClick={() => submitRating('good')}
-                    >
-                        {rating === 'good' ? <IconThumbsUpFilled /> : <IconThumbsUp />}
-                    </QuillFooterButton>
-                )}
-                {rating !== 'good' && (
-                    <QuillFooterButton
-                        label="Bad answer"
-                        dataAttr="posthog-ai-turn-rating-bad"
-                        onClick={() => submitRating('bad')}
-                    >
-                        {rating === 'bad' ? <IconThumbsDownFilled /> : <IconThumbsDown />}
-                    </QuillFooterButton>
-                )}
+                <QuillFooterButton
+                    label={rating === 'good' ? 'Remove rating' : 'Good answer'}
+                    pressed={rating === 'good'}
+                    dataAttr="posthog-ai-turn-rating-good"
+                    onClick={() => submitRating('good')}
+                >
+                    {rating === 'good' ? <IconThumbsUpFilled /> : <IconThumbsUp />}
+                </QuillFooterButton>
+                <QuillFooterButton
+                    label={rating === 'bad' ? 'Remove rating' : 'Bad answer'}
+                    pressed={rating === 'bad'}
+                    dataAttr="posthog-ai-turn-rating-bad"
+                    onClick={() => submitRating('bad')}
+                >
+                    {rating === 'bad' ? <IconThumbsDownFilled /> : <IconThumbsDown />}
+                </QuillFooterButton>
             </ChatMessageFooter>
             {feedbackInputStatus !== 'hidden' && (
                 <div className="flex max-w-4/5 flex-col gap-2 rounded-lg border border-border p-3">

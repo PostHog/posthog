@@ -49,26 +49,24 @@ function LemonTurnFeedbackActions({
                         onClick={() => void copyToClipboard(stripMarkdown(turnText))}
                     />
                 )}
-                {rating !== 'bad' && (
-                    <LemonButton
-                        icon={rating === 'good' ? <IconThumbsUpFilled /> : <IconThumbsUp />}
-                        type="tertiary"
-                        size="xsmall"
-                        tooltip="Good answer"
-                        data-attr="posthog-ai-turn-rating-good"
-                        onClick={() => submitRating('good')}
-                    />
-                )}
-                {rating !== 'good' && (
-                    <LemonButton
-                        icon={rating === 'bad' ? <IconThumbsDownFilled /> : <IconThumbsDown />}
-                        type="tertiary"
-                        size="xsmall"
-                        tooltip="Bad answer"
-                        data-attr="posthog-ai-turn-rating-bad"
-                        onClick={() => submitRating('bad')}
-                    />
-                )}
+                <LemonButton
+                    icon={rating === 'good' ? <IconThumbsUpFilled /> : <IconThumbsUp />}
+                    type="tertiary"
+                    size="xsmall"
+                    tooltip={rating === 'good' ? 'Remove rating' : 'Good answer'}
+                    aria-pressed={rating === 'good'}
+                    data-attr="posthog-ai-turn-rating-good"
+                    onClick={() => submitRating('good')}
+                />
+                <LemonButton
+                    icon={rating === 'bad' ? <IconThumbsDownFilled /> : <IconThumbsDown />}
+                    type="tertiary"
+                    size="xsmall"
+                    tooltip={rating === 'bad' ? 'Remove rating' : 'Bad answer'}
+                    aria-pressed={rating === 'bad'}
+                    data-attr="posthog-ai-turn-rating-bad"
+                    onClick={() => submitRating('bad')}
+                />
                 {timestamp !== undefined && (
                     <TZLabel
                         time={new Date(timestamp).toISOString()}

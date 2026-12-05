@@ -8,7 +8,12 @@ import { userLogic } from 'scenes/userLogic'
 
 import { Region } from '~/types'
 
-import { type MessageRatingOrNull, messageRatingsLogic } from 'products/posthog_ai/frontend/api/logics'
+import {
+    type MessageRating,
+    type MessageRatingOrNull,
+    messageRatingsLogic,
+    nextRating,
+} from 'products/posthog_ai/frontend/api/logics'
 
 import { maxThreadLogic } from '../maxThreadLogic'
 import { useTraceId } from '../TraceIdContext'
@@ -20,7 +25,7 @@ import { useTraceId } from '../TraceIdContext'
 export function useAnswerRating(): {
     traceId: string | null
     rating: MessageRatingOrNull
-    submitRating: (newRating: 'good' | 'bad') => void
+    submitRating: (clicked: MessageRating) => void
     feedback: string
     setFeedback: (feedback: string) => void
     feedbackInputStatus: 'hidden' | 'pending' | 'submitted'
@@ -30,7 +35,7 @@ export function useAnswerRating(): {
 } {
     const { traceId: logicTraceId } = useValues(maxThreadLogic)
     const { ratingForKey } = useValues(messageRatingsLogic)
-    const { setRating } = useActions(messageRatingsLogic)
+    const { setRating, clearRating } = useActions(messageRatingsLogic)
     const { user } = useValues(userLogic)
     const { isDev, preflight } = useValues(preflightLogic)
     const contextTraceId = useTraceId()
@@ -42,15 +47,26 @@ export function useAnswerRating(): {
     const [feedback, setFeedback] = useState<string>('')
     const [feedbackInputStatus, setFeedbackInputStatus] = useState<'hidden' | 'pending' | 'submitted'>('hidden')
 
-    function submitRating(newRating: 'good' | 'bad'): void {
-        if (rating || !traceId) {
-            return // Already rated
+    function submitRating(clicked: MessageRating): void {
+        if (!traceId) {
+            return
         }
-        setRating({ key: traceId, rating: newRating })
-        posthog.captureTraceMetric(traceId, 'quality', newRating)
-        if (newRating === 'bad') {
-            setFeedbackInputStatus('pending')
+        const newRating = nextRating(rating, clicked)
+        if (newRating) {
+            setRating({ key: traceId, rating: newRating })
+        } else {
+            clearRating({ key: traceId })
         }
+        // `captureTraceMetric` can't send `previous_rating`, so this sends the same `$ai_metric` shape directly.
+        posthog.capture('$ai_metric', {
+            $ai_trace_id: traceId,
+            $ai_metric_name: 'quality',
+            $ai_metric_value: newRating ?? 'none',
+            previous_rating: rating ?? 'none',
+        })
+        // Text already submitted stays sent. Only the unsent draft is dropped.
+        setFeedback('')
+        setFeedbackInputStatus(newRating === 'bad' ? 'pending' : 'hidden')
     }
 
     function submitFeedback(): void {
