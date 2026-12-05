@@ -611,6 +611,9 @@ def _breaching_keys(
 
 def _present_keys(check: PlatformAlertCheckInput, steps: Sequence[Sequence[_Sample]]) -> list[frozenset[str]]:
     """For each earlier step, newest first, the groups that had any series, with a number or not."""
+    # The single group's key is always empty, so skip copying every series' labels at every step.
+    if check.grouping.mode == GroupingMode.SINGLE:
+        return [frozenset({""}) if step else frozenset() for step in steps]
     return [frozenset(_group_of(check, sample)[0] for sample in step) for step in steps]
 
 
