@@ -1,9 +1,13 @@
 import re
 import json
+import uuid
+import hashlib
 import http.client
 from datetime import timedelta
 from time import monotonic
 from typing import Any, Optional, Union
+
+from django.conf import settings
 
 import requests
 import structlog
@@ -453,6 +457,86 @@ def send_transactional_email(
         headers={"Authorization": f"Bearer {_mint_transactional_email_jwt(team_id, hog_flow_id=hog_flow_id)}"},
         timeout=timeout,
     )
+
+
+WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE = ScopedServiceJwtPurpose(
+    audience=PosthogJwtAudience.WORKFLOWS_SEND_TRANSACTIONAL_PUSH,
+    settings_name="WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRETS",
+    default_ttl=timedelta(minutes=2),
+)
+
+
+def _mint_transactional_push_jwt(team_id: int, hog_flow_id: str, distinct_id: str, body: bytes) -> str:
+    """A token for one push request to one person. The CDP service accepts each `jti` once, so a retry needs a new
+    token."""
+    if not WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE.enabled():
+        raise RuntimeError("WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET is not configured, cannot send push")
+    return WORKFLOWS_TRANSACTIONAL_PUSH_JWT_PURPOSE.mint(
+        {
+            "team_id": team_id,
+            "hog_flow_id": hog_flow_id,
+            # A hash, because a long non-ASCII distinct ID makes the token too large for the CDP service's headers.
+            "distinct_id_sha256": hashlib.sha256(distinct_id.encode()).hexdigest(),
+            # So whoever holds the token can't send another message with it.
+            "body_sha256": hashlib.sha256(body).hexdigest(),
+            "jti": uuid.uuid4().hex,
+        }
+    )
+
+
+class TransactionalPushDeadlineExceeded(requests.Timeout):
+    pass
+
+
+TRANSACTIONAL_PUSH_CONNECT_TIMEOUT_SECONDS = 2
+TRANSACTIONAL_PUSH_MAX_RESPONSE_BYTES = 64 * 1024
+
+
+def send_transactional_push(team_id: int, hog_flow_id: str, payload: dict, *, deadline: float) -> requests.Response:
+    """Run a transactional push's workflow once. `payload` carries the recipient's distinct_id and the template
+    variables. 202 means queued, 429 means the team is over its quota. Gives up at `deadline`, a `monotonic()` time,
+    even while the CDP service is still sending its answer."""
+    if not settings.CDP_TRANSACTIONAL_PUSH_API_URL:
+        raise RuntimeError("CDP_TRANSACTIONAL_PUSH_API_URL is not configured, cannot send push")
+    body = json.dumps(payload, ensure_ascii=False).encode()
+    token = _mint_transactional_push_jwt(team_id, hog_flow_id, payload["distinct_id"], body)
+
+    def remaining() -> float:
+        left = deadline - monotonic()
+        if left <= 0:
+            raise TransactionalPushDeadlineExceeded("The push request ran past its deadline")
+        return left
+
+    left = remaining()
+    response = internal_requests.post(
+        settings.CDP_TRANSACTIONAL_PUSH_API_URL + f"/api/projects/{team_id}/hog_flows/{hog_flow_id}/transactional_push",
+        data=body,
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept-Encoding": "identity"},
+        timeout=(min(TRANSACTIONAL_PUSH_CONNECT_TIMEOUT_SECONDS, left), left),
+        stream=True,
+        allow_redirects=False,
+    )
+    if getattr(response, "_content", None) is False:
+        chunks: list[bytes] = []
+        total = 0
+        try:
+            _set_response_socket_timeout(response, remaining())
+            for chunk in _iter_response_chunks(response):
+                total += len(chunk)
+                if total > TRANSACTIONAL_PUSH_MAX_RESPONSE_BYTES:
+                    raise requests.ConnectionError("The push answer is larger than expected")
+                chunks.append(chunk)
+                _set_response_socket_timeout(response, remaining())
+            response._content = b"".join(chunks)
+        except (TimeoutError, OSError, http.client.HTTPException) as e:
+            if monotonic() >= deadline:
+                raise TransactionalPushDeadlineExceeded("The push request ran past its deadline") from e
+            if isinstance(e, TimeoutError):
+                raise requests.ReadTimeout(str(e)) from e
+            raise requests.ConnectionError(str(e)) from e
+        finally:
+            response.close()
+    return response
 
 
 def send_accepted_transactional_email(
