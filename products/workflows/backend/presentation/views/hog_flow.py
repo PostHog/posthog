@@ -4727,7 +4727,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
                     {"actions": "Transactional messages ignore opt-outs. Choose a transactional category."}
                 )
 
-    def validate(self, data):
+    def validate(self, data: dict[str, Any]) -> dict[str, Any]:
         instance = cast(Optional[WorkflowEditState], self.instance)
         is_draft = self.context.get("is_draft")
 
