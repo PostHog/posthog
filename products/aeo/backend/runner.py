@@ -333,8 +333,8 @@ def _weekly_due(
             prompt_id__in=candidates,
             engine__in=[engine.name for engine in weekly_engines],
             created_at__gte=checked_before,
-            check_failed=False,
         )
+        .filter(_COUNTS_AS_CHECKED)
         .values_list("prompt_id", "engine")
     )
     due = {
@@ -342,6 +342,15 @@ def _weekly_due(
         for prompt_id in candidates
     }
     return {prompt_id: engines for prompt_id, engines in due.items() if engines}
+
+
+# A failed check the engine billed for, such as a DataForSEO result without an answer, still counts as the day's
+# check: a retry would bill again, and every dispatch of the day would retry it. A free failure is retried.
+_COUNTS_AS_CHECKED = Q(check_failed=False) | Q(cost_usd__gt=0)
+
+
+def _counts_as_checked(fields: dict[str, Any]) -> bool:
+    return not fields["check_failed"] or (fields["cost_usd"] or 0) > 0
 
 
 def _drop_queued(pool: ThreadPoolExecutor, pending: set[Future[_T]]) -> set[Future[_T]]:
@@ -376,7 +385,7 @@ def _record_prompt_checks(
     # A prompt every daily engine failed on was not really checked, so leave it first in line for the
     # next run. Weekly answers count only when no daily engine runs, because the next run skips their engines.
     answered = any(
-        not fields["check_failed"] and (fields["engine"] in daily_names or not daily_names)
+        _counts_as_checked(fields) and (fields["engine"] in daily_names or not daily_names)
         for fields in fields_per_engine
     )
     try:
@@ -429,8 +438,8 @@ def _record_prompt_checks(
                         prompt_id=prompt.id,
                         engine__in=weekly_names,
                         created_at__gte=checked_before,
-                        check_failed=False,
                     )
+                    .filter(_COUNTS_AS_CHECKED)
                     .values_list("engine", flat=True)
                 )
                 fields_per_engine = [fields for fields in fields_per_engine if fields["engine"] not in recorded]
