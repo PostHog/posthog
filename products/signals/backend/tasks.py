@@ -585,6 +585,16 @@ def sweep_stuck_research_reports() -> None:
 
 @shared_task(ignore_result=True, soft_time_limit=270, time_limit=300)
 @skip_team_scope_audit
+def sweep_deferred_research_reports() -> None:
+    from products.signals.backend.research_recovery import (
+        start_deferred_research_reports,  # noqa: PLC0415 — keeps the temporal deps off the import path
+    )
+
+    start_deferred_research_reports()
+
+
+@shared_task(ignore_result=True, soft_time_limit=270, time_limit=300)
+@skip_team_scope_audit
 def sweep_inactive_reports() -> None:
     close_inactive_reports(deadline=time.monotonic() + 240)
 

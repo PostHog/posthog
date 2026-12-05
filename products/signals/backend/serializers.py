@@ -171,6 +171,7 @@ from .models import (
     SignalUserAutonomyConfig,
     effective_autostart_priority,
 )
+from .pacing import UNPACED, DailyPacingGate, daily_pacing_gate
 from .personal_ranking.list_sort import PersonalListOrder, PersonalRowNote
 from .pull_request_label import DEFAULT_PULL_REQUEST_LABEL
 from .ranking.inbox_sort import inbox_merge_key
@@ -1129,6 +1130,20 @@ class SignalTeamConfigSerializer(serializers.ModelSerializer):
         )
     )
 
+    daily_spend_allowance_credits = serializers.SerializerMethodField(
+        help_text=(
+            "Today's share of what is left of the organization's monthly self-driving spending limit, in "
+            "credits (1 credit is 1 US cent). Null when daily spend pacing does not apply: it is off, the "
+            "organization has no spending limit, or pacing is not available to the organization."
+        )
+    )
+    daily_spend_pacing_limited = serializers.SerializerMethodField(
+        help_text=(
+            "Whether the organization's self-driving spend today reached today's allowance, so new report "
+            "research waits for the next day and scout runs skip. Always false when pacing does not apply."
+        )
+    )
+
     def to_representation(self, instance: SignalTeamConfig) -> dict[str, object]:
         representation = dict(super().to_representation(instance))
         for field in STEERING_FIELDS.values():
@@ -1212,6 +1227,21 @@ class SignalTeamConfigSerializer(serializers.ModelSerializer):
             return False
         return self._reports_today_count(obj) >= obj.max_reports_per_day
 
+    _pacing_gate: DailyPacingGate | None = None
+
+    def _daily_pacing_gate(self, obj: SignalTeamConfig) -> DailyPacingGate:
+        if self._pacing_gate is None:
+            self._pacing_gate = daily_pacing_gate(obj.team) if obj.pace_daily_spend else UNPACED
+        return self._pacing_gate
+
+    @extend_schema_field(serializers.IntegerField(min_value=0, allow_null=True))
+    def get_daily_spend_allowance_credits(self, obj: SignalTeamConfig) -> int | None:
+        return self._daily_pacing_gate(obj).allowance_credits
+
+    @extend_schema_field(serializers.BooleanField())
+    def get_daily_spend_pacing_limited(self, obj: SignalTeamConfig) -> bool:
+        return self._daily_pacing_gate(obj).limited
+
     class Meta:
         model = SignalTeamConfig
         fields = [
@@ -1231,6 +1261,7 @@ class SignalTeamConfigSerializer(serializers.ModelSerializer):
             "issue_tracking_integration",
             "issue_tracking_config",
             "max_reports_per_day",
+            "pace_daily_spend",
             "default_open_pull_request_ready",
             "github_issue_writeback_enabled",
             "pull_request_label_enabled",
@@ -1241,6 +1272,8 @@ class SignalTeamConfigSerializer(serializers.ModelSerializer):
             "anomaly_scoring_available",
             "reports_generated_today",
             "daily_report_limit_reached",
+            "daily_spend_allowance_credits",
+            "daily_spend_pacing_limited",
             "created_at",
             "updated_at",
         ]
@@ -1249,10 +1282,20 @@ class SignalTeamConfigSerializer(serializers.ModelSerializer):
             "anomaly_scoring_available",
             "reports_generated_today",
             "daily_report_limit_reached",
+            "daily_spend_allowance_credits",
+            "daily_spend_pacing_limited",
             "created_at",
             "updated_at",
         ]
         extra_kwargs = {
+            "pace_daily_spend": {
+                "help_text": (
+                    "Spread the organization's monthly self-driving spending limit across the billing period. "
+                    "Each day gets an equal share of what is left. Once the organization's spend today reaches "
+                    "it, new report research waits for the next day and scout runs skip. Signals are still "
+                    "collected, and work already underway finishes."
+                )
+            },
             "autostart_enabled": {
                 "help_text": (
                     "Master switch for autonomous inbox PRs. Null (never set) leaves autostart on; set "

@@ -59,6 +59,7 @@ from products.signals.backend.models import (
     SignalSpend,
     SignalTeamConfig,
 )
+from products.signals.backend.pacing import DailyPacingGate
 from products.signals.backend.quota import SelfDrivingQuotaGate
 from products.signals.backend.report_charts import ReportChart
 from products.signals.backend.report_metrics import (
@@ -4797,6 +4798,46 @@ async def test_activity_skips_run_attributed_to_the_limit_that_fired(
         notify_quota.assert_called_once_with(ateam)
     else:
         notify_quota.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
+@pytest.mark.parametrize("is_trial", [False, True])
+async def test_activity_skips_run_when_daily_spend_pacing_binds(ateam, is_trial):
+    fake_arun = AsyncMock(
+        return_value=RunResult(
+            run_id="abc",
+            task_run_id="def",
+            status="completed",
+            last_message="ok",
+            runtime_s=1.5,
+            skill_name="signals-scout-errors",
+            skill_version=2,
+        )
+    )
+    with (
+        patch(
+            "products.signals.backend.temporal.agentic.scout_scheduler.self_driving_quota_gate",
+            return_value=SelfDrivingQuotaGate(limited=False, enforced=False),
+        ),
+        patch(
+            "products.signals.backend.temporal.agentic.scout_scheduler.daily_pacing_gate",
+            return_value=DailyPacingGate(limited=True, allowance_credits=100, spent_today_credits=120),
+        ),
+        patch("products.signals.backend.scout_harness.runner.arun_signals_scout", fake_arun),
+    ):
+        output = await ActivityEnvironment().run(
+            run_signals_scout_activity,
+            RunSignalsScoutInput(
+                team_id=ateam.id,
+                skill_name="signals-scout-errors",
+                trial_launch_id=str(uuid7()) if is_trial else None,
+            ),
+        )
+
+    # Trial launches spend the trial grant, which pacing does not count.
+    assert output.skip_reason == (None if is_trial else "daily_spend_pacing")
+    assert fake_arun.called is is_trial
 
 
 @pytest.mark.asyncio

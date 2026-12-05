@@ -1085,6 +1085,8 @@ export interface SignalTeamConfigApi {
      * @nullable
      */
     max_reports_per_day?: number | null
+    /** Spread the organization's monthly self-driving spending limit across the billing period. Each day gets an equal share of what is left. Once the organization's spend today reaches it, new report research waits for the next day and scout runs skip. Signals are still collected, and work already underway finishes. */
+    pace_daily_spend?: boolean
     /** Whether self-driving pull requests open ready for review instead of draft, so the full CI matrix starts when the pull request is created. False by default. A reviewer's own github_open_pull_request_ready overrides this for reports that suggest them as reviewer. */
     default_open_pull_request_ready?: boolean
     /** Whether self-driving comments back on a GitHub issue that raised a report, linking to the report so everybody watching the issue knows it is being researched. The comment is public on the issue thread and carries a link only, never report content. False by default. Needs a GitHub integration that can reach the issue's repository. */
@@ -1119,6 +1121,14 @@ export interface SignalTeamConfigApi {
     readonly reports_generated_today: number
     /** Whether the team hit its daily report limit, pausing new report generation until local midnight. Always false when max_reports_per_day is null. */
     readonly daily_report_limit_reached: boolean
+    /**
+     * Today's share of what is left of the organization's monthly self-driving spending limit, in credits (1 credit is 1 US cent). Null when daily spend pacing does not apply: it is off, the organization has no spending limit, or pacing is not available to the organization.
+     * @minimum 0
+     * @nullable
+     */
+    readonly daily_spend_allowance_credits: number | null
+    /** Whether the organization's self-driving spend today reached today's allowance, so new report research waits for the next day and scout runs skip. Always false when pacing does not apply. */
+    readonly daily_spend_pacing_limited: boolean
     readonly created_at: string
     readonly updated_at: string
 }

@@ -30,6 +30,7 @@ from products.cdp.backend.workflow_step_resume import WorkflowStepResumeStatus, 
 from products.signals.backend.constants import FIRST_REPORT_SCOUT
 from products.signals.backend.daily_limit import capture_signal_report_daily_limit_paused, daily_report_limit_gate
 from products.signals.backend.models import SignalScoutConfig
+from products.signals.backend.pacing import capture_signal_report_daily_pacing_paused, daily_pacing_gate
 from products.signals.backend.quota import (
     capture_signal_report_quota_paused,
     notify_scout_quota_paused,
@@ -414,6 +415,26 @@ async def _run_signals_scout(input: RunSignalsScoutInput) -> RunSignalsScoutOutp
             skill_version=input.skill_version or 0,
             skip_reason="daily_report_limit",
         )
+    # Trial launches spend the trial grant, which pacing does not count.
+    if input.trial_launch_id is None:
+        pacing_gate = await database_sync_to_async(daily_pacing_gate, thread_sensitive=False)(team)
+        if pacing_gate.limited:
+            capture_signal_report_daily_pacing_paused(team, report_id=None, stage="scout_run", gate=pacing_gate)
+            logger.info(
+                "signals_scout: skipping run, organization used today's spend allowance",
+                team_id=input.team_id,
+                skill_name=input.skill_name,
+            )
+            metrics.increment_scout_run("daily_spend_pacing")
+            return RunSignalsScoutOutput(
+                run_id=None,
+                task_run_id=None,
+                status=None,
+                runtime_s=0.0,
+                skill_name=input.skill_name,
+                skill_version=input.skill_version or 0,
+                skip_reason="daily_spend_pacing",
+            )
     # The coordinator and the off-schedule gates read the scout's spend limit when they plan the
     # run. The run can start later, after a start delay or a queue, so the limit is read again here.
     if await database_sync_to_async(_scout_at_spend_limit, thread_sensitive=False)(input.team_id, input.skill_name):

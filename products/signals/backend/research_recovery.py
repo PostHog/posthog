@@ -3,14 +3,18 @@ import asyncio
 from datetime import datetime, timedelta
 from uuid import UUID
 
+from django.conf import settings
 from django.utils import timezone
 
 import structlog
 from asgiref.sync import async_to_sync
 from prometheus_client import Counter
 from temporalio.client import WorkflowExecutionStatus
+from temporalio.common import WorkflowIDReusePolicy
+from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from posthog.models import Team
 from posthog.temporal.common.client import async_connect
 
 from products.signals.backend.models import SignalReport
@@ -20,12 +24,13 @@ from products.signals.backend.monitor_pr import (
     is_pr_monitoring_attempt,
     monitor_pr_workflow_id,
 )
+from products.signals.backend.pacing import daily_pacing_gate
 from products.signals.backend.temporal.summary import (
     SignalReportSummaryWorkflow,
     revert_report_to_candidate,
     summary_execution_timeout,
 )
-from products.signals.backend.temporal.types import RESEARCH_DEBOUNCE_SECONDS
+from products.signals.backend.temporal.types import RESEARCH_DEBOUNCE_SECONDS, SignalReportSummaryWorkflowInputs
 
 logger = structlog.get_logger(__name__)
 
@@ -36,6 +41,16 @@ STUCK_RESEARCH_BATCH_SIZE = 100
 STUCK_RESEARCH_LOOKUP_CONCURRENCY = 10
 STUCK_RESEARCH_LOOKUP_TIMEOUT = 80
 STUCK_RESEARCH_SWEEP_TIMEOUT = 110
+
+DEFERRED_RESEARCH_TEAM_BATCH_SIZE = 200
+# Low, because every research run started in one pass passes the pacing gate before any of them has
+# spent, so each pass can overshoot the day's allowance by up to this many runs per team.
+DEFERRED_RESEARCH_STARTS_PER_TEAM = 5
+
+DEFERRED_RESEARCH_REPORTS_STARTED = Counter(
+    "signals_deferred_research_reports_started_total",
+    "CANDIDATE reports whose research daily spend pacing deferred, started again by the sweep.",
+)
 
 STUCK_RESEARCH_REPORTS_RECOVERED = Counter(
     "signals_stuck_research_reports_recovered_total",
@@ -156,3 +171,85 @@ async def _research_workflow_statuses(
     except TimeoutError:
         logger.warning("signals.research.stuck_report_lookup_timed_out")
     return statuses
+
+
+def start_deferred_research_reports() -> int:
+    """Start research that daily spend pacing deferred, for teams whose allowance has room again.
+
+    Returns how many runs started. A team that turned pacing off, or lost the flag, is no longer
+    limited, so its deferred research starts too. The marker is cleared before the start and restored
+    if the start fails, so a run that defers again sets a fresh marker rather than losing it.
+    """
+    deferred = SignalReport.objects.filter(status=SignalReport.Status.CANDIDATE, research_deferred_at__isnull=False)
+    team_ids = list(
+        deferred.order_by("team_id").values_list("team_id", flat=True).distinct()[:DEFERRED_RESEARCH_TEAM_BATCH_SIZE]
+    )
+    to_start: list[SignalReportSummaryWorkflowInputs] = []
+    for team in Team.objects.select_related("organization").filter(id__in=team_ids):
+        if daily_pacing_gate(team).limited:
+            continue
+        rows = (
+            deferred.filter(team_id=team.id)
+            .order_by("research_deferred_at")
+            .values_list("id", "triggering_signal_id")[:DEFERRED_RESEARCH_STARTS_PER_TEAM]
+        )
+        to_start.extend(
+            SignalReportSummaryWorkflowInputs(
+                team_id=team.id,
+                report_id=str(report_id),
+                signal_id=str(signal_id) if signal_id else None,
+            )
+            for report_id, signal_id in rows
+        )
+    if not to_start:
+        return 0
+    deferred_at = dict(
+        SignalReport.objects.filter(id__in=[inputs.report_id for inputs in to_start]).values_list(
+            "id", "research_deferred_at"
+        )
+    )
+    SignalReport.objects.filter(id__in=deferred_at.keys()).update(research_deferred_at=None)
+    failed = async_to_sync(_start_research_workflows)(to_start)
+    for inputs in failed:
+        SignalReport.objects.filter(
+            id=inputs.report_id, status=SignalReport.Status.CANDIDATE, research_deferred_at__isnull=True
+        ).update(research_deferred_at=deferred_at[UUID(inputs.report_id)])
+    started = len(to_start) - len(failed)
+    DEFERRED_RESEARCH_REPORTS_STARTED.inc(started)
+    return started
+
+
+async def _start_research_workflows(
+    to_start: list[SignalReportSummaryWorkflowInputs],
+) -> list[SignalReportSummaryWorkflowInputs]:
+    """Start a research run per report and return the ones that could not start.
+
+    A report whose research workflow already runs counts as started: that run reads the report as it is.
+    """
+    failed: list[SignalReportSummaryWorkflowInputs] = []
+    try:
+        client = await async_connect()
+    except Exception:
+        logger.warning("signals.research.deferred_start_connect_failed", exc_info=True)
+        return to_start
+    for inputs in to_start:
+        try:
+            await client.start_workflow(
+                SignalReportSummaryWorkflow.run,
+                inputs,
+                id=SignalReportSummaryWorkflow.workflow_id_for(inputs.team_id, inputs.report_id),
+                task_queue=settings.VIDEO_EXPORT_TASK_QUEUE,
+                id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
+                execution_timeout=summary_execution_timeout(),
+            )
+        except WorkflowAlreadyStartedError:
+            pass
+        except Exception:
+            logger.warning(
+                "signals.research.deferred_start_failed",
+                team_id=inputs.team_id,
+                report_id=inputs.report_id,
+                exc_info=True,
+            )
+            failed.append(inputs)
+    return failed
