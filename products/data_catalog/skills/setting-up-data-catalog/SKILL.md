@@ -168,6 +168,7 @@ Use `source_insight_short_id` for everything that comes from an insight.
 Use a `HogQLQuery` definition for a notebook cell or a canvas query.
 Read 5 cuts each cell at 600 characters. Before you save a notebook cell, read its full `code` with
 `posthog:notebooks-get`. Skip the cell when its `depends_on` list is not empty.
+When the full cell computes something other than what the shortlist showed, show the change and ask again.
 If a create fails, report it and continue with the next measure.
 
 Leave every metric `proposed`. Do not start an approval during setup.
