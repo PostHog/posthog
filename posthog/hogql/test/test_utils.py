@@ -714,6 +714,8 @@ class TestIsIntegerTimezone(SimpleTestCase):
             ("sydney_ambiguous", "Australia/Sydney", datetime(2026, 4, 5, 2, 30, tzinfo=UTC), True),
             ("sydney_nonexistent", "Australia/Sydney", datetime(2026, 10, 4, 2, 30, tzinfo=UTC), True),
             ("adelaide_ambiguous", "Australia/Adelaide", datetime(2026, 4, 5, 2, 30, tzinfo=UTC), False),
+            ("lord_howe_daylight_time_utc_plus_11", "Australia/Lord_Howe", datetime(2026, 1, 15, tzinfo=UTC), False),
+            ("lord_howe_standard_time_utc_plus_1030", "Australia/Lord_Howe", datetime(2026, 7, 15, tzinfo=UTC), False),
         ]
     )
     def test_is_integer_timezone(self, _name: str, timezone: str, instant: datetime | None, expected: bool) -> None:
