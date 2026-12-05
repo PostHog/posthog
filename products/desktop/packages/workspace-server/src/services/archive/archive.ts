@@ -1,4 +1,3 @@
-import path from "node:path";
 import {
   ROOT_LOGGER,
   type RootLogger,
@@ -50,7 +49,10 @@ import {
   captureWorktreeCheckpoint,
   restoreWorktreeFromCheckpoint,
 } from "../worktree-checkpoint/worktree-checkpoint";
-import { deriveWorktreePath as deriveWorktreePathFromBase } from "../worktree-path/worktree-path";
+import {
+  deriveWorktreePath as deriveWorktreePathFromBase,
+  getManagedWorktreeContainer,
+} from "../worktree-path/worktree-path";
 import { getCurrentBranchName } from "../worktree-query/worktree-query";
 import { recoverArchiveDetailsFromLogs } from "./archive-recovery";
 import { ARCHIVE_FILE_WATCHER, ARCHIVE_SESSION_CANCELLER } from "./identifiers";
@@ -330,8 +332,10 @@ export class ArchiveService {
                 logger: this.log,
               });
               await manager.deleteWorktree(worktreePath);
-              const parentDir = path.dirname(worktreePath);
-              await forceRemove(parentDir);
+              await this.removeManagedWorktreeContainer(
+                folderPath,
+                worktreePath,
+              );
             } catch (error) {
               this.log.warn(
                 `Failed to remove worktree at ${worktreePath}; archiving anyway (on-disk worktree may need manual cleanup)`,
@@ -485,8 +489,10 @@ export class ArchiveService {
                 restoredWorktreeName,
               );
               await manager.deleteWorktree(worktreePath);
-              const parentDir = path.dirname(worktreePath);
-              await forceRemove(parentDir);
+              await this.removeManagedWorktreeContainer(
+                folderPath,
+                worktreePath,
+              );
             }
           },
         );
@@ -753,6 +759,18 @@ export class ArchiveService {
     worktreeName: string | null,
   ): string {
     return `Unknown task (${branchName ?? worktreeName ?? taskId.slice(0, 8)})`;
+  }
+
+  private async removeManagedWorktreeContainer(
+    folderPath: string,
+    worktreePath: string,
+  ): Promise<void> {
+    const container = getManagedWorktreeContainer(
+      this.workspaceSettings.getWorktreeLocation(),
+      folderPath,
+      worktreePath,
+    );
+    if (container) await forceRemove(container);
   }
 
   private deriveWorktreePath(folderPath: string, worktreeName: string): string {

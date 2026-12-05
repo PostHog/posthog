@@ -519,6 +519,44 @@ describe("ArchiveService integration", () => {
         expect(await pathExists(legacyPath)).toBe(false);
       }));
 
+    it("archive of an adopted sibling worktree keeps the parent folder", () =>
+      withTestContext({}, async (ctx) => {
+        const codeDir = await fs.mkdtemp(path.join(os.tmpdir(), "code-"));
+        try {
+          const mainRepoPath = path.join(codeDir, "repo");
+          const siblingPath = path.join(codeDir, "repo.feature");
+          const sentinelPath = path.join(codeDir, "other-repo", "keep.txt");
+          await fs.mkdir(mainRepoPath);
+          initializeGitRepo(mainRepoPath);
+          execFileSync("git", ["worktree", "add", siblingPath, "--detach"], {
+            cwd: mainRepoPath,
+            stdio: "pipe",
+          });
+          await fs.mkdir(path.dirname(sentinelPath));
+          await fs.writeFile(sentinelPath, "unrelated");
+
+          const repo = ctx.repositoryRepo.create({ path: mainRepoPath });
+          const workspace = ctx.workspaceRepo.create({
+            taskId: TASK_ID,
+            repositoryId: repo.id,
+            mode: "worktree",
+          });
+          ctx.worktreeRepo.create({
+            workspaceId: workspace.id,
+            name: "repo.feature",
+            path: siblingPath,
+          });
+
+          await ctx.service.archiveTask(ctx.archiveInput());
+
+          expect(await pathExists(siblingPath)).toBe(false);
+          expect(await pathExists(path.join(mainRepoPath, ".git"))).toBe(true);
+          expect(await fs.readFile(sentinelPath, "utf8")).toBe("unrelated");
+        } finally {
+          await fs.rm(codeDir, { recursive: true, force: true });
+        }
+      }));
+
     it("archive succeeds when worktree was deleted externally", () =>
       withTestContext({}, async (ctx) => {
         const { worktreePath } = await ctx.setupWorktree("detached");
