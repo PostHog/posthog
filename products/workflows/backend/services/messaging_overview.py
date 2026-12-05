@@ -246,12 +246,12 @@ def resolve_window(
 ) -> OverviewWindow:
     now = now.astimezone(UTC)
     current_hour_end = _floor_hour(now) + timedelta(hours=1)
-    retention_start = current_hour_end - MAX_RANGE
+    retention_start = _floor_day(now) - timedelta(days=APP_METRICS2_TTL_DAYS - 1)
     if date_from is not None:
-        start = _floor_hour(date_from.astimezone(UTC))
-        end = min(_ceil_hour((date_to or now).astimezone(UTC)), current_hour_end)
-        if end <= start:
+        date_to = min((date_to or now).astimezone(UTC), now)
+        if date_to <= date_from:
             raise OverviewRangeError("date_to must be after date_from.")
+        start, end = _floor_hour(date_from.astimezone(UTC)), _ceil_hour(date_to)
         if start < retention_start:
             raise OverviewRangeError(f"date_from can be at most {APP_METRICS2_TTL_DAYS} days ago.")
         interval: Interval = "hour" if end - start <= HOURLY_UP_TO else "day"
@@ -346,9 +346,9 @@ class _Flow:
 def _sees_every_flow(team_id: int, viewer_user_id: int | None) -> bool:
     if viewer_user_id is None:
         return True
-    flows = HogFlow.objects.filter(team_id=team_id).exclude(status=HogFlow.State.ARCHIVED)
+    flows = HogFlow.objects.filter(team_id=team_id)
     visible = filter_visible_project_objects(flows, team_id=team_id, include_all_if_admin=False, user_id=viewer_user_id)
-    return visible.count() == flows.count()
+    return not flows.exclude(pk__in=visible.values("pk")).exists()
 
 
 def _visible_messaging_flows(team_id: int, viewer_user_id: int | None) -> list[_Flow]:
@@ -419,6 +419,7 @@ def _sources_by_flow(team_id: int, workflow_ids: Sequence[str], window: Overview
         team_id=team_id,
         hog_flow_id__in=workflow_ids,
         created_at__gte=window.end - MAX_RANGE,
+        created_at__lt=window.end,
     ).values_list("id", "hog_flow_id"):
         sources[str(hog_flow_id)].append(str(batch_job_id))
     return {workflow_id: tuple(ids) for workflow_id, ids in sources.items()}
