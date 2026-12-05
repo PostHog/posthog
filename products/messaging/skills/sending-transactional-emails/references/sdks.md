@@ -13,7 +13,7 @@ The **Scheduled send** and **Batch** lines give the version that each needs, whi
 - **Result:** `{ data, error }`. It doesn't throw on an API error. `data.id` is the message ID, and `error.code` is the error code.
 - **Status:** `posthog.emails.get(messageId)` returns `{ data, error }`.
 - **Scheduled send:** `scheduledAt` on either form, a `Date` or an ISO 8601 string with an offset, in `6.6.0` or later. `data.scheduledAt` is the confirmed time, or `null` when the email goes out now.
-- **Batch:** `posthog.emails.batch({ templateId, templateData }, [{ to, distinctId, templateData, idempotencyKey }])`, in `6.7.0` or later. It returns `{ data, error }`: `data.results` holds each recipient, and an `error` for the whole batch carries `error.results`.
+- **Batch:** no `posthog-node` release has a batch method yet. Send a batch with `POST /api/messaging/send/email_batch/` over HTTP, as the skill's batch section says.
 
 ## Python
 
