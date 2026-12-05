@@ -83,13 +83,14 @@ It is exercised locally via management commands, and it is also used by the prod
   show previous actionability, priority, title, and summary as context
   the agent confirms still-correct findings/assessments (via the `*Update` wrapper schemas) instead of regenerating them — `ReportResearchOutput` splits its findings/assessments into `old_artefacts` (confirmed unchanged, already persisted) and `new_artefacts` (produced this run), and the caller activity persists the new ones, except a decision a person holds: a person's actionability stands (the activity returns it as the run's choice, so the workflow moves the report on it), and a priority a person changed mid-run is kept; read the report's effective state via the `effective_*` accessors
 
-When a signal matches a resolved or fixed-dismissed report, the grouping pipeline can create a new report for the recurrence.
+When a signal matches a resolved report, or a report dismissed for a reason other than `wontfix_*`, the grouping pipeline can create a new report for the recurrence.
 It writes a directed `recurrence_of` report link from the new report to its parent.
 The caller activity prefers this link and supports legacy `related_to` links for resolved parents only.
-The parent must be resolved or dismissed as fixed. The activity excludes parents whose latest safety judgment rejects their content.
+The parent must be resolved or dismissed as fixed, or dismissed for a reason that leaves the issue open (not `wrong_repo`, whose successor researches another repository). The activity excludes parents whose latest safety judgment rejects their content.
 It reads that judgment from the writer database to avoid replica lag.
 The activity passes `resolved_report_title` and `resolved_report_summary` to a `## Previously closed report` prompt block.
 The agent uses this context to assess regression, a new part of the same issue, or a separate issue.
+A dismissed parent also passes its dismissal reason and note, escaped as untrusted data, and the prompt tells the agent not to reuse an analysis the dismissal rejected.
 
 In production, the `update` path is triggered automatically when a `ready` report is re-promoted after accumulating enough new signals. The caller activity (`temporal/agentic/report.py`) reconstructs the previous `ReportResearchOutput` from stored artefacts and the report's title/summary fields, then passes it to `run_multi_turn_research()`.
 
@@ -142,7 +143,7 @@ A figure with no event or action query behind it, such as a database statistic, 
 
 **`unit` is one word.** A non-currency unit is one lowercase word, such as `users`, `sessions`, `failure`, `ms`, or `s`. A `%` unit is redundant. Revenue uses an uppercase ISO currency code such as `USD`.
 
-The caller activity passes `has_business_knowledge=True` when the team's business knowledge product is both feature-flagged on and has at least one READY source (via `products.business_knowledge.backend.logic.is_available_for_team`). When true, the research prompt includes a `## Business knowledge` block that instructs the agent to search the team's curated knowledge base via MCP tools.
+The caller activity passes `has_business_knowledge=True` when the team's business knowledge has at least one READY source (via `products.business_knowledge.backend.logic.is_available_for_team`). When true, the research prompt includes a `## Business knowledge` block that instructs the agent to search the team's curated knowledge base via MCP tools.
 
 ### Tags
 

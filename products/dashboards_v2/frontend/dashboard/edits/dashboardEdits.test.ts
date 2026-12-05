@@ -1,7 +1,8 @@
 import { dropIntoGrid, stackTiles } from '../../grid/layout/gridTiles'
 import { type SizeOf, type PanelSize } from '../../panels/core/panelSpec'
 import { type Dashboard, type Tile, gridTabs, isSection } from '../document/dashboardTypes'
-import { findTile } from '../document/tileTree'
+import { allTiles, findTile } from '../document/tileTree'
+import { MAX_SECTION_DEPTH, isDashboardDocument } from '../document/validateDashboard'
 import { applyEdit, settleDashboard, withFolds, withoutTiles } from './dashboardEdits'
 
 const SIZES: Record<string, PanelSize> = {
@@ -77,6 +78,28 @@ describe('dashboardEdits', () => {
         expect(allPlaces(applyEdit(nested, edit, sizeOf))).toEqual(expected)
     })
 
+    it('refuses a section nested deeper than a dashboard can be loaded with', () => {
+        const deepest = Array.from({ length: MAX_SECTION_DEPTH - 1 }, (_, depth) => `s${depth}`).reduceRight<Tile[]>(
+            (tiles, id) => [section(id, 0, 0, 24, tiles)],
+            []
+        )
+        const board = dashboard(deepest)
+        const panel = { type: 'section' as const, title: 'Deeper', tiles: [] }
+        const full = applyEdit(board, { edit: 'addTile', grid: `s${MAX_SECTION_DEPTH - 2}`, panel }, sizeOf)
+        const added = allTiles(full).find((tile) => !allTiles(board).some((other) => other.id === tile.id))
+
+        expect(isDashboardDocument(full)).toBe(true)
+        expect(applyEdit(full, { edit: 'addTile', grid: added!.id, panel }, sizeOf)).toBe(full)
+    })
+
+    it('leaves a tile where it is when dropped on a grid narrower than its minimum width', () => {
+        const chart: Tile = { id: 'chart', place: { x: 0, y: 0, w: 6, h: 8 }, panel: { type: 'line', config: {} } }
+        const board = dashboard([chart, section('narrow', 12, 0, 3, [])])
+        const edit = { edit: 'moveTile' as const, id: 'chart', grid: 'narrow', x: 0, y: 0 }
+
+        expect(allPlaces(applyEdit(board, edit, sizeOf))).toEqual(allPlaces(board))
+    })
+
     it('keeps fields of a place it does not know when it settles the grid', () => {
         const pinned = { ...text('a', 0, 3, 6, 8), place: { x: 0, y: 3, w: 6, h: 8, pinned: true } }
 
@@ -89,6 +112,14 @@ describe('dashboardEdits', () => {
 
         expect(findTile(board, 'a')?.panel).toMatchObject({ parts })
         expect(findTile(board, 'below')?.panel).not.toHaveProperty('parts')
+    })
+
+    it('sets the color theme and drops the key when it goes back to the default', () => {
+        const themed = applyEdit(dashboard([]), { edit: 'setColorTheme', themeId: 'ocean' }, sizeOf)
+        const cleared = applyEdit(themed, { edit: 'setColorTheme', themeId: null }, sizeOf)
+
+        expect(themed.colorTheme).toBe('ocean')
+        expect(cleared).not.toHaveProperty('colorTheme')
     })
 
     it('previews a section moved into a narrower grid with the height and children it is saved with', () => {
@@ -190,6 +221,19 @@ describe('dashboardEdits', () => {
         expect(findTile(view(later), 'group')!.place.h).toEqual(expected)
     })
 
+    it.each([
+        { name: 'an open section a row for a description below its title', mode: 'below', collapsed: false, rows: 12 },
+        { name: 'a closed section a row for a description below its title', mode: 'below', collapsed: true, rows: 4 },
+        { name: 'no row for a description in an icon', mode: 'icon', collapsed: true, rows: 3 },
+    ] as const)('gives $name', ({ mode, collapsed, rows }) => {
+        const saved = section('group', 0, 0, 24, [text('inside', 0, 0, 24, 8)])
+        const panel = { ...saved.panel, collapsed, description: 'What it groups', appearance: { description: mode } }
+
+        const board = dashboard([{ ...saved, panel } as Tile])
+
+        expect(findTile(board, 'group')!.place.h).toEqual(rows)
+    })
+
     it('scales the tiles in a section made narrower, nested sections included, keeping each at its minimum width', () => {
         const board = dashboard([
             section('s', 0, 0, 24, [
@@ -252,6 +296,51 @@ describe('dashboardEdits', () => {
             { type: 'markdown', config: { text: 'new' }, ref: 'panel1' },
             { type: 'markdown', config: { text: 'new' }, ref: 'panel1' },
         ])
+    })
+
+    it('puts an independent copy under a duplicated tile, and moves what was below it down', () => {
+        const board = dashboard([
+            section('s', 0, 0, 24, [text('a', 0, 0, 8, 8), text('below', 0, 8, 8, 4), text('beside', 8, 8, 8, 4)]),
+        ])
+        const shared = applyEdit(board, { edit: 'addToGrid', id: 'a', grid: 'second' }, sizeOf)
+        const duplicated = applyEdit(shared, { edit: 'duplicateTile', id: 'a' }, sizeOf)
+        const copy = allTiles(duplicated).find((tile) => !allTiles(shared).some((old) => old.id === tile.id))!
+        const edited = applyEdit(duplicated, { edit: 'setPanelConfig', id: copy.id, config: { text: 'new' } }, sizeOf)
+
+        expect(places(gridTabs(edited)[0].tiles, 'first').slice(1)).toEqual([
+            'a@s: 0,0,8,8',
+            'below@s: 0,16,8,4',
+            'beside@s: 8,0,8,4',
+            `${copy.id}@s: 0,8,8,8`,
+        ])
+        expect([findTile(edited, 'a'), findTile(edited, copy.id)].map((tile) => tile?.panel)).toEqual([
+            { type: 'markdown', config: { text: 'a' }, ref: 'panel1' },
+            { type: 'markdown', config: { text: 'new' } },
+        ])
+    })
+
+    it('copies a duplicated section with its tiles under new ids', () => {
+        const board = dashboard([section('s', 0, 0, 24, [section('inner', 0, 0, 12, [text('a', 0, 0, 6, 8)])])])
+        const duplicated = applyEdit(board, { edit: 'duplicateTile', id: 's' }, sizeOf)
+        const ids = allTiles(duplicated).map((tile) => tile.id)
+
+        expect(new Set(ids).size).toBe(6)
+        expect(allPlaces(duplicated).map((place) => place.split(': ')[1])).toEqual([
+            '0,0,24,14',
+            '0,0,12,11',
+            '0,0,6,8',
+            '0,14,24,14',
+            '0,0,12,11',
+            '0,0,6,8',
+        ])
+    })
+
+    it('leaves the named tiles out of a duplicated section', () => {
+        const board = dashboard([section('s', 0, 0, 24, [text('a', 0, 0, 8, 8), text('b', 8, 0, 8, 8)])])
+        const duplicated = applyEdit(board, { edit: 'duplicateTile', id: 's', without: ['a'] }, sizeOf)
+        const copy = gridTabs(duplicated)[0].tiles[1]
+
+        expect(isSection(copy) && copy.panel.tiles.map((tile) => tile.panel)).toEqual([findTile(board, 'b')?.panel])
     })
 
     it('keeps the last tab with tiles when only link tabs would be left', () => {
@@ -331,5 +420,19 @@ describe('dashboardEdits', () => {
 
         expect(moved.tabs.map((tab) => tab.id)).toEqual(expected)
         expect(allPlaces(moved).sort()).toEqual(allPlaces(board).sort())
+    })
+    it.each([
+        { name: 'locks a value', value: ['Chrome'], expected: { locked: true, value: ['Chrome'] } },
+        { name: 'unlocks', value: undefined, expected: {} },
+    ])('$name on one filter and leaves the others', ({ value, expected }) => {
+        const other = { id: 'b', type: 'select', config: {}, locked: true, value: ['Safari'] }
+        const board = {
+            ...dashboard([]),
+            filters: [{ id: 'a', type: 'select', config: {}, locked: true, value: ['Edge'] }, other],
+        }
+
+        const edited = applyEdit(board, { edit: 'setFilterLocked', id: 'a', value }, sizeOf)
+
+        expect(edited.filters).toEqual([{ id: 'a', type: 'select', config: {}, ...expected }, other])
     })
 })

@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import field
@@ -62,12 +62,12 @@ _ACCOUNT_COMMUNICATION_LAZY_FIELDS = frozenset({"email_threads", "support_ticket
 
 # Scopes a system table's rows depend on beyond its own `access_scope`, because its visibility rules
 # read another access-controlled table, or because it declares no scope of its own.
-# `system.activity_logs` limits Canvas rows to the canvases in `system.canvases` (see
-# activity_log_visibility.py), so its rows follow the caller's Canvas grants: without partitioning
-# on `canvas` too, two users with identical activity-log access but different Canvas grants share
-# one cache key, and the narrower one is served the wider one's Canvas rows.
+# `system.activity_logs` limits Canvas rows to the canvases in `system.canvases`, and v2 board rows to
+# `system._dashboard_v2_boards` (see activity_log_visibility.py), so its rows follow the caller's Canvas
+# and dashboard grants: without partitioning on both too, two users with identical activity-log access
+# but different grants share one cache key, and the narrower one is served the wider one's rows.
 _TRANSITIVE_SYSTEM_TABLE_SCOPES: dict[str, frozenset[str]] = {
-    "system.activity_logs": frozenset({"canvas"}),
+    "system.activity_logs": frozenset({"canvas", "dashboard"}),
     # These predicates resolve scoped parents at execution, after a cache hit would return.
     # Keep row filtering on the parent so its creator exemption also applies to junction rows.
     "system._account_tagged_items": frozenset({"account"}),
@@ -86,6 +86,12 @@ _TRANSITIVE_SYSTEM_TABLE_SCOPES: dict[str, frozenset[str]] = {
     "system._insight_alert_rows": frozenset({"insight"}),
     "system._platform_insight_alerts": frozenset({"insight"}),
     "system._platform_insight_alert_instances": frozenset({"insight"}),
+    "system.alert_checks": frozenset({"insight"}),
+    # A ClickHouse table with no scope of its own, which reads only the checks of `system._platform_insight_alerts`.
+    "system._platform_insight_alert_events": frozenset({"alert", "insight"}),
+    "system.alert_investigations": frozenset({"insight"}),
+    "system._insight_alert_investigation_rows": frozenset({"insight"}),
+    "system._alert_investigation_notebooks": frozenset({"insight"}),
 }
 
 
@@ -214,6 +220,47 @@ def shared_warehouse_lookups() -> Iterator[None]:
         yield
     finally:
         _shared_catalogs.reset(token)
+
+
+def preload_warehouse_lookups(team_id: int, hogql_queries: Iterable[str]) -> None:
+    """Look up every name the given queries read, and every name the views they read go on to read, in
+    one round trip per level of view nesting. Does nothing outside `shared_warehouse_lookups`.
+
+    The shared catalog otherwise looks a name up the first time a query reads it, so a dashboard whose
+    tiles read different views and tables still spends a round trip per tile."""
+    # Deferred to break the query_runner -> this module -> hogql import cycle.
+    from posthog.hogql.database.schema.system import access_controlled_system_tables  # noqa: PLC0415
+    from posthog.hogql.metadata import get_table_names  # noqa: PLC0415
+    from posthog.hogql.parser import parse_select  # noqa: PLC0415
+
+    shared = _shared_catalogs.get()
+    if shared is None:
+        return
+    catalog = shared.setdefault(team_id, _WarehouseCatalog(team_id=team_id))
+    system_names = {f"system.{name}" for name in access_controlled_system_tables()}
+
+    def names_read_by(sql_queries: Iterable[object]) -> set[str]:
+        names: set[str] = set()
+        for sql in sql_queries:
+            if not isinstance(sql, str):
+                continue
+            try:
+                names |= set(get_table_names(parse_select(sql)))
+            # Broad on purpose: the parser can raise ValueError or RecursionError, and this runs outside the
+            # per-tile error handling. The tile's own fingerprint reports the failure as an error tile.
+            except Exception:
+                continue
+        return names - system_names
+
+    names = names_read_by(hogql_queries)
+    if names:
+        catalog.has_table(names)
+    walked: set[str] = set()
+    while names:
+        views = [(name, query) for name, query in catalog.get_views(names) if name not in walked]
+        walked |= {name for name, _ in views}
+        names = names_read_by(query.get("query") if isinstance(query, dict) else None for _, query in views)
+        names -= catalog.looked_up_names
 
 
 def _catalog_for_fingerprint(team_id: int) -> _WarehouseCatalog:

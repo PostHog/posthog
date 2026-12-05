@@ -155,6 +155,7 @@ export type RecommendationsEntryPoint = 'button' | 'intro'
 
 export type RecommendationsAction =
     | 'connect_google_ads'
+    | 'connect_search_console'
     | 'manage_source'
     | 'view_instructions'
     | 'open_step_link'
@@ -179,14 +180,6 @@ export type RecommendationsActionLocation =
 export const SETUP_ABSORBED_TABS: Partial<Record<MarketingAnalyticsTab, SetupSection>> = {
     [MarketingAnalyticsTab.INTEGRATION_HEALTH]: SetupSection.INTEGRATION_HEALTH,
 }
-
-const EXTENDED_DRILL_DOWN_LEVELS = new Set<MarketingAnalyticsDrillDownLevel>([
-    MarketingAnalyticsDrillDownLevel.Medium,
-    MarketingAnalyticsDrillDownLevel.Content,
-    MarketingAnalyticsDrillDownLevel.Term,
-    MarketingAnalyticsDrillDownLevel.AdGroup,
-    MarketingAnalyticsDrillDownLevel.Ad,
-])
 
 export enum MarketingSourceStatus {
     Warning = 'Warning',
@@ -362,7 +355,6 @@ export interface marketingAnalyticsLogicValues {
     dataWarehouseTables: DatabaseSchemaDataWarehouseTable[] // sourceManagementLogic
     database: Required<DatabaseSchemaQueryResponse> | null // sourceManagementLogic
     baseCurrency: CurrencyCode // teamLogic
-    _drillDownLevel: MarketingAnalyticsDrillDownLevel
     _integrationFilter: IntegrationFilter
     activeTab: MarketingAnalyticsTab
     allAvailableSources: {
@@ -751,10 +743,6 @@ export interface marketingAnalyticsLogicMeta {
         ) => number
         includeConversionGoals: (canToggleConversionGoals: boolean, showConversionGoals: boolean) => boolean
         integrationFilter: (_integrationFilter: IntegrationFilter) => IntegrationFilter
-        drillDownLevel: (
-            _drillDownLevel: MarketingAnalyticsDrillDownLevel,
-            featureFlags: FeatureFlagsSet
-        ) => MarketingAnalyticsDrillDownLevel
         validSourcesMap: (sources_map: Record<string, SourceMap>) => {
             [x: string]: SourceMap
         } | null
@@ -1228,9 +1216,10 @@ export const marketingAnalyticsLogic = kea<marketingAnalyticsLogicType>([
                             : state,
                 },
             ],
-            _drillDownLevel: [
+            drillDownLevel: [
                 MarketingAnalyticsDrillDownLevel.Campaign as MarketingAnalyticsDrillDownLevel,
-                persistConfig,
+                // pinned: localStorage key from when this reducer was named `_drillDownLevel`.
+                { ...persistConfig, storageKey: 'scenes.webAnalytics.marketingAnalyticsLogic._drillDownLevel' },
                 {
                     setDrillDownLevel: (_, { level }) => level,
                     syncFromUrl: (state, { params }) =>
@@ -1278,18 +1267,6 @@ export const marketingAnalyticsLogic = kea<marketingAnalyticsLogicType>([
         integrationFilter: [
             (s) => [s._integrationFilter],
             (stored: IntegrationFilter): IntegrationFilter => sanitizeIntegrationFilter(stored),
-        ],
-        drillDownLevel: [
-            (s) => [s._drillDownLevel, s.featureFlags],
-            (level: MarketingAnalyticsDrillDownLevel, featureFlags: Record<string, boolean | string>) => {
-                if (
-                    EXTENDED_DRILL_DOWN_LEVELS.has(level) &&
-                    !featureFlags[FEATURE_FLAGS.MARKETING_ANALYTICS_EXTENDED_DRILL_DOWN]
-                ) {
-                    return MarketingAnalyticsDrillDownLevel.Campaign
-                }
-                return level
-            },
         ],
         validSourcesMap: [
             (s) => [s.sources_map],

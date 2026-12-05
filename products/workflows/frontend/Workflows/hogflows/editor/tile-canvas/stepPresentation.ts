@@ -2,6 +2,7 @@ import { prettifyScoutSkillName } from '@posthog/agent-contracts/scout-names'
 
 import { parseDelayExpression, parseDelayOffset } from '../../steps/stepDelayLogic'
 import type { HogFlowAction, HogFlowEdge } from '../../types'
+import { abTestArmLabel } from '../../workflowBranches'
 import {
     ActionOf,
     asRecord,
@@ -52,7 +53,7 @@ export type StepPresentation =
     | { kind: 'ticket-message'; message?: string; isNote: boolean }
     | { kind: 'ticket-update'; status?: string; priority?: string; tags: string[] }
     | { kind: 'person'; properties: [key: string, value: string][] }
-    | { kind: 'branch'; split: 'condition' | 'random'; key?: string; paths: BranchPath[] }
+    | { kind: 'branch'; split: 'condition' | 'random' | 'ab'; key?: string; paths: BranchPath[] }
     | { kind: 'wait'; wait: WaitPresentation }
     | { kind: 'window'; window: TimeWindowPresentation }
     | { kind: 'fields' }
@@ -96,6 +97,22 @@ function conditionalSplit(action: ActionOf<'conditional_branch'>): StepPresentat
             })),
             { name: 'No match', rule: 'Everyone else', edge: { type: 'continue' } },
         ],
+    }
+}
+
+function abTestSplit(action: ActionOf<'ab_test'>): StepPresentation {
+    return {
+        kind: 'branch',
+        split: 'ab',
+        paths: (action.config.arms ?? []).map((arm, index) => ({
+            name: abTestArmLabel(action, index),
+            rule:
+                index === 1 && action.config.arms[1].holdout
+                    ? `${arm.weight}% of people, sent nothing`
+                    : `${arm.weight}% of people`,
+            edge: branchEdge(index),
+            share: arm.weight,
+        })),
     }
 }
 
@@ -292,6 +309,8 @@ export function stepPresentation(action: HogFlowAction): StepPresentation {
             return conditionalSplit(action)
         case 'random_cohort_branch':
             return randomSplit(action)
+        case 'ab_test':
+            return abTestSplit(action)
         case 'delay':
             return { kind: 'wait', wait: delayWait(action) }
         case 'wait_until_condition':

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Any
 from uuid import UUID
 
 from django.db.models import Q
@@ -7,6 +8,7 @@ from django.db.models import Q
 from posthog.models import Team, User
 
 from products.mcp_store.backend.facade.api import (
+    eligible_credential_owners,
     is_posthog_connection,
     resolve_member_tool_states,
     resolve_member_unlisted_tool_state,
@@ -38,8 +40,9 @@ def _get_installations(team: Team, user: User) -> list[dict]:
     entirely — a teammate can't fix someone else's credential, while an
     unready personal row still surfaces so Max can walk the user through
     reauth. A teammate's connection that holds a PostHog credential is hidden
-    too, because that credential reaches beyond this project."""
-    rows = [
+    too, because that credential reaches beyond this project, and so is one whose
+    owner no longer has access to the project."""
+    rows: list[dict[str, Any]] = [
         dict(row)
         for row in MCPServerInstallation.objects.filter(team=team, is_enabled=True)
         .filter(Q(scope="shared") | Q(user=user))
@@ -58,10 +61,16 @@ def _get_installations(team: Team, user: User) -> list[dict]:
             "user_id",
         )
     ]
+    eligible_sharer_ids = eligible_credential_owners(
+        {row["user_id"] for row in rows if row["user_id"] != user.id}, team.id
+    )
     rows = [
         row
         for row in rows
-        if row["user_id"] == user.id or not is_posthog_connection(str(row["url"]), _row_bearer_token(row))
+        if row["user_id"] == user.id
+        or (
+            row["user_id"] in eligible_sharer_ids and not is_posthog_connection(str(row["url"]), _row_bearer_token(row))
+        )
     ]
     ready_shared_by_url = {row["url"]: row for row in rows if row["scope"] == "shared" and _is_row_ready(row)}
     results: list[dict] = []
@@ -119,17 +128,6 @@ def _get_unlisted_tool_state(
     installation_id: str, team_id: int, gateway_server_id: UUID | None, user: User, tool_name: str
 ) -> str:
     return resolve_member_unlisted_tool_state(installation_id, team_id, gateway_server_id, user.id, tool_name)
-
-
-def _mark_needs_reauth_sync(installation_id: str) -> None:
-    try:
-        inst = MCPServerInstallation.objects.get(id=installation_id)
-    except MCPServerInstallation.DoesNotExist:
-        return
-    sensitive = inst.sensitive_configuration or {}
-    sensitive["needs_reauth"] = True
-    inst.sensitive_configuration = sensitive
-    inst.save(update_fields=["sensitive_configuration", "updated_at"])
 
 
 def _refresh_token_sync(installation: dict) -> dict:

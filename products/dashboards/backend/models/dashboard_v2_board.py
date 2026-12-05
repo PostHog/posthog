@@ -3,6 +3,7 @@ from django.db import models
 from django.db.models import Q
 from django.utils import timezone
 
+from posthog.models.activity_logging.model_activity import ModelActivityMixin
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 from posthog.models.utils import UUIDModel
 from posthog.utils import generate_short_id
@@ -10,7 +11,7 @@ from posthog.utils import generate_short_id
 from products.dashboards.backend.facade.enums import BoardManagedBy
 
 
-class DashboardV2Board(TeamScopedRootMixin, UUIDModel):
+class DashboardV2Board(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
     """A `dashboard-v2` board: one row holds the whole document in `spec`, as a notebook holds its content.
 
     The document never names a project; the row's team does. `title`, `tags` and `folder` repeat values from the
@@ -57,3 +58,24 @@ class DashboardV2Board(TeamScopedRootMixin, UUIDModel):
 
     def __str__(self) -> str:
         return self.title
+
+
+class DashboardV2BoardVersion(TeamScopedRootMixin, UUIDModel):
+    """One saved document of a board. Rows are append-only: a restore saves an old document as a new version."""
+
+    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
+    # db_index=False: the unique constraint below leads with board_id.
+    board = models.ForeignKey(DashboardV2Board, on_delete=models.CASCADE, related_name="versions", db_index=False)
+    version = models.PositiveIntegerField()
+    spec = models.JSONField()
+    message = models.TextField(blank=True, default="")
+    created_by = models.ForeignKey(
+        "posthog.User", on_delete=models.SET_NULL, null=True, blank=True, db_constraint=False, related_name="+"
+    )
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = "dashboards_v2_board_version"
+        constraints = [
+            models.UniqueConstraint(fields=["board", "version"], name="dashboards_v2_board_version_unique"),
+        ]

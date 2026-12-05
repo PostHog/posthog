@@ -17,7 +17,7 @@ import { WarehouseWebhooksService } from './warehouse/warehouse-webhooks.service
  */
 export interface ResultSink {
     flush(): Promise<void>
-    stop(): Promise<void>
+    stop(maxWaitMs?: number): Promise<void>
 }
 
 /**
@@ -87,7 +87,7 @@ export class InvocationResultsService {
         await this.flush()
     }
 
-    async stop(): Promise<void> {
-        await Promise.all(this.sinks.map((sink) => sink.stop()))
+    async stop(maxWaitMs?: number): Promise<void> {
+        await Promise.all(this.sinks.map((sink) => sink.stop(maxWaitMs)))
     }
 }

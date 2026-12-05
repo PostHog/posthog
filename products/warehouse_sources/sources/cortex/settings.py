@@ -20,12 +20,11 @@ class CortexEndpointConfig:
     path: str
     # jsonpath selector into the response body for the list of rows.
     data_selector: str
-    primary_key: list[str]
-    # Every top-level list endpoint uses 0-indexed page/pageSize pagination; `teams` returns its
-    # full collection in one response with no page/pageSize params documented.
+    primary_key: list[str] | None
+    # Cortex uses zero-based page numbers for endpoints that accept page and pageSize.
     paginated: bool = True
     # jsonpath to the response's `totalPages` field, used to terminate pagination without an
-    # extra trailing empty-page request. Endpoints that don't expose it stop on a short page.
+    # extra trailing empty-page request. Endpoints without it stop on an empty page.
     total_path: str | None = None
     page_size: int = DEFAULT_PAGE_SIZE
     # Stable creation-time field to partition by. Left None for endpoints with no such field
@@ -43,9 +42,12 @@ class CortexEndpointConfig:
     # end of the run; committing per batch would skip history for parents not yet visited.
     sort_mode: SortMode = "asc"
     fanout: DependentEndpointConfig | None = None
+    should_sync_default: bool = True
 
 
-def _entity_fanout(resolve_param: str, parent_field_renames: dict[str, str]) -> DependentEndpointConfig:
+def _entity_fanout(
+    resolve_param: str, parent_field_renames: dict[str, str], *, skip_missing: bool = False
+) -> DependentEndpointConfig:
     """Fan out over the catalog, binding each entity to a per-entity child path.
 
     Resolves on `tag_encoded` rather than `tag`: Cortex entity tags may contain forward slashes,
@@ -57,6 +59,7 @@ def _entity_fanout(resolve_param: str, parent_field_renames: dict[str, str]) -> 
         resolve_field="tag_encoded",
         include_from_parent=list(parent_field_renames),
         parent_field_renames=parent_field_renames,
+        child_response_actions=[{"status_code": 404, "action": "ignore"}] if skip_missing else [],
     )
 
 
@@ -220,6 +223,42 @@ CORTEX_ENDPOINTS: dict[str, CortexEndpointConfig] = {
         primary_key=["entity_id", "tag"],
         total_path="totalPages",
         fanout=_entity_fanout("tagOrId", {"tag": "entity_tag", "id": "entity_id"}),
+    ),
+    "packages": CortexEndpointConfig(
+        name="packages",
+        path="/catalog/{tagOrId}/packages",
+        data_selector="$",
+        primary_key=["entity_id", "id"],
+        paginated=False,
+        fanout=_entity_fanout("tagOrId", {"tag": "entity_tag", "id": "entity_id"}, skip_missing=True),
+        should_sync_default=False,
+    ),
+    "audit_logs": CortexEndpointConfig(
+        name="audit_logs",
+        path="/audit-logs",
+        data_selector="logs",
+        # Cortex supplies no event ID, so merging overlapping time windows could collapse distinct entries.
+        primary_key=None,
+        total_path="totalPages",
+        partition_key="timestamp",
+        should_sync_default=False,
+    ),
+    "custom_data": CortexEndpointConfig(
+        name="custom_data",
+        path="/catalog/{tagOrId}/custom-data",
+        data_selector="$",
+        primary_key=["entity_id", "key"],
+        fanout=_entity_fanout("tagOrId", {"tag": "entity_tag", "id": "entity_id"}, skip_missing=True),
+        should_sync_default=False,
+    ),
+    "current_on_call": CortexEndpointConfig(
+        name="current_on_call",
+        path="/catalog/{tagOrId}/integrations/oncall/current",
+        data_selector="$[*].current[*]",
+        primary_key=None,
+        paginated=False,
+        fanout=_entity_fanout("tagOrId", {"tag": "entity_tag", "id": "entity_id"}, skip_missing=True),
+        should_sync_default=False,
     ),
 }
 

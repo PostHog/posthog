@@ -11,6 +11,7 @@ from requests import HTTPError, Session
 from structlog.types import FilteringBoundLogger
 
 from products.warehouse_sources.sources.chess_com.settings import (
+    CLUBS,
     GAMES,
     LEADERBOARDS,
     PLAYERS,
@@ -299,6 +300,28 @@ def _team_match_rows(team_id: int, username: str, body: dict[str, Any]) -> list[
     return rows
 
 
+def _club_rows(team_id: int, username: str, body: dict[str, Any]) -> list[dict[str, Any]]:
+    rows = []
+    seen: set[str] = set()
+    for club in body.get("clubs") or []:
+        ref = club.get("@id") or club.get("url")
+        slug = ref.rstrip("/").rsplit("/", 1)[-1] if ref else None
+        if not slug or slug in seen:
+            continue
+        seen.add(slug)
+        rows.append(
+            {
+                "player_key": opaque_key(team_id, username),
+                # The clubs list links to the club's web page, while a team match links to its API URL.
+                # Keyed by the API URL, so a club joins to the club_key of the team_matches table.
+                "club_key": opaque_key(team_id, f"{CHESS_COM_API_URL}/club/{slug}"),
+                "joined_at": _timestamp(club.get("joined")),
+                "last_activity_at": _timestamp(club.get("last_activity")),
+            }
+        )
+    return rows
+
+
 def _per_player(
     session: Session, team_id: int, usernames: list[str], path: str, build_rows: RowsBuilder
 ) -> Iterator[list[dict[str, Any]]]:
@@ -359,6 +382,8 @@ def chess_com_source(
             yield from _per_player(session, team_id, usernames, "/tournaments", _tournament_rows)
         elif endpoint == TEAM_MATCHES:
             yield from _per_player(session, team_id, usernames, "/matches", _team_match_rows)
+        elif endpoint == CLUBS:
+            yield from _per_player(session, team_id, usernames, "/clubs", _club_rows)
         elif endpoint == LEADERBOARDS:
             yield from _leaderboards(session, team_id)
 

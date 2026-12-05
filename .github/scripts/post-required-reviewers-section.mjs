@@ -106,7 +106,7 @@ export function buildRequiredReviewersSection(reviews, { baseRef, teamSlugs, org
     }
     const names = reviews.map((review) => describeReviewer(review.reviewer, teamSlugs, org))
     const lines = [
-        `The \`${markdownCell(baseRef)}\` branch ruleset requires these approvals because this PR changes files it protects. The expanded merge box shows whether each one is given. The reviewer list shows no code-owner shield for them, and stamphog cannot give them.`,
+        `The \`${markdownCell(baseRef)}\` branch ruleset requires these approvals because this PR changes files it protects. The expanded merge box shows whether each one is given. Stamphog cannot give them.`,
         '',
     ]
     reviews.forEach((review, index) => {

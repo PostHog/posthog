@@ -285,9 +285,28 @@ class TestFirstPromoterTransport:
                 ],
                 [{"source": "youtube.com", "period": "2026-01", "clicks_count": 3}],
             ),
+            (
+                # The URLs report documents only whole-window totals per URL, so each URL is one
+                # row; undocumented `sub_data` buckets must not multiply it.
+                "reports_urls",
+                TRAFFIC_SOURCES_REPORT_COLUMNS,
+                [
+                    {
+                        "url": "https://example.com/pricing",
+                        "id": "https://example.com/pricing",
+                        "data": {"clicks_count": 9, "customers_count": 2},
+                        "sub_data": [{"period": "2026-01", "data": {"clicks_count": 9}}],
+                    },
+                    {"url": "https://example.com/", "id": "https://example.com/", "data": None},
+                ],
+                [
+                    {"url": "https://example.com/pricing", "clicks_count": 9, "customers_count": 2},
+                    {"url": "https://example.com/"},
+                ],
+            ),
         ]
     )
-    def test_report_is_one_windowed_request_flattened_to_one_row_per_period(
+    def test_report_is_one_windowed_request_flattened_to_rows(
         self,
         endpoint: str,
         expected_columns: tuple[str, ...],

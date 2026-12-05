@@ -17,6 +17,7 @@ from products.warehouse_sources.sources.sdk import (
     Endpoint,
     EndpointResource,
     IncrementalConfig,
+    JSONResponsePaginator,
     PageNumberPaginator,
     RESTAPIConfig,
     ResumableSourceManager,
@@ -105,10 +106,16 @@ def _cloudsmith_incremental_window(cursor_path: str) -> IncrementalConfig:
     }
 
 
-def _drop_fields(fields: tuple[str, ...]) -> Callable[[dict[str, Any]], dict[str, Any]]:
+def _row_mapper(config: CloudsmithEndpointConfig) -> Optional[Callable[[dict[str, Any]], dict[str, Any]]]:
+    if not config.strip_fields and not config.nested_id_fields:
+        return None
+
     def _mapper(row: dict[str, Any]) -> dict[str, Any]:
-        for name in fields:
+        for name in config.strip_fields:
             row.pop(name, None)
+        for column, (key, nested_field) in config.nested_id_fields.items():
+            nested = row.get(key)
+            row[column] = nested.get(nested_field) if isinstance(nested, dict) else None
         return row
 
     return _mapper
@@ -125,6 +132,10 @@ def _client_config(api_key: str) -> ClientConfig:
         # IP addresses and webhook targets ride in these bodies, and the name-based scrubber can't
         # recognise them. Traffic is still metered and logged, with the API key redacted.
         "session": make_tracked_session(redact_values=(api_key,), capture=False),
+        # Cursor endpoints follow the `next` URL from the response body, and a resumed run follows
+        # a saved one. Pin both to the HTTPS API origin so the key is never sent anywhere else.
+        "allowed_hosts": [],
+        "allow_redirects": False,
     }
 
 
@@ -159,7 +170,11 @@ def validate_credentials(api_key: str, workspace: str, schema_name: Optional[str
 
 
 def _paginator(config: CloudsmithEndpointConfig) -> BasePaginator:
-    return CloudsmithPaginator(page_size=config.page_size) if config.paginated else SinglePagePaginator()
+    if not config.paginated:
+        return SinglePagePaginator()
+    if config.cursor_paginated:
+        return JSONResponsePaginator(next_url_path="next")
+    return CloudsmithPaginator(page_size=config.page_size)
 
 
 def _endpoint(
@@ -195,8 +210,9 @@ def get_resource(config: CloudsmithEndpointConfig, workspace: str) -> EndpointRe
         "endpoint": endpoint_config,
         "table_format": "delta",
     }
-    if config.strip_fields:
-        resource["data_map"] = _drop_fields(config.strip_fields)
+    row_mapper = _row_mapper(config)
+    if row_mapper is not None:
+        resource["data_map"] = row_mapper
     return resource
 
 
@@ -321,6 +337,9 @@ def cloudsmith_source(
 
     if endpoint_config.fanout is not None:
         parent_config = CLOUDSMITH_ENDPOINTS[endpoint_config.fanout.parent_name]
+        child_endpoint_extra: Endpoint = {"paginator": _paginator(endpoint_config), "data_selector_required": True}
+        if endpoint_config.data_selector:
+            child_endpoint_extra["data_selector"] = endpoint_config.data_selector
         dependent_resource: Any = build_dependent_resource(
             endpoint_configs=CLOUDSMITH_ENDPOINTS,
             child_endpoint=endpoint,
@@ -333,21 +352,21 @@ def cloudsmith_source(
             should_use_incremental_field=should_use_incremental_field,
             incremental_field=incremental_field,
             incremental_config_factory=_cloudsmith_incremental_window,
-            page_size_param="page_size",
+            # An unpaginated child takes no page size; its parent's page size then rides in
+            # the fan-out's parent params.
+            page_size_param="page_size" if endpoint_config.paginated else None,
             parent_endpoint_extra={
                 "paginator": CloudsmithPaginator(page_size=parent_config.page_size),
                 "data_selector_required": True,
             },
-            child_endpoint_extra={
-                "paginator": CloudsmithPaginator(page_size=endpoint_config.page_size),
-                "data_selector_required": True,
-            },
+            child_endpoint_extra=child_endpoint_extra,
             child_params_extra=dict(endpoint_config.params) if endpoint_config.params else None,
             resume_hook=save_checkpoint,
             initial_paginator_state=initial_paginator_state,
         )
-        if endpoint_config.strip_fields:
-            dependent_resource = dependent_resource.add_map(_drop_fields(endpoint_config.strip_fields))
+        row_mapper = _row_mapper(endpoint_config)
+        if row_mapper is not None:
+            dependent_resource = dependent_resource.add_map(row_mapper)
         items = cast(Iterable[Any], dependent_resource)
         return _make_source_response(endpoint_config, lambda: items)
 

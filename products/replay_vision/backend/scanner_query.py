@@ -25,10 +25,10 @@ from posthog.hogql.visitor import TraversingVisitor
 
 from posthog.dataclasses import frozen
 from posthog.models.team import Team
-from posthog.session_recordings.queries.sub_queries.events_subquery import ReplayFiltersEventsSubQuery
 
 from products.actions.backend.facade.api import existing_action_ids, readable_action_ids
 from products.cohorts.backend.models.cohort import Cohort
+from products.session_replay.backend.queries.sub_queries.events_subquery import ReplayFiltersEventsSubQuery
 
 if TYPE_CHECKING:
     from products.access_control.backend.facade.user_access_control import UserAccessControl
@@ -41,6 +41,18 @@ RESULT_FIELDS = ("response",)
 REPLAY_LIST_ONLY_FIELDS = ("comment_text", "hide_viewed_recordings")
 # Copied into every observation's snapshot, so the write boundary caps it.
 MAX_QUERY_BYTES = 50_000
+
+# Query keys that narrow which sessions a scanner matches. Date keys are schedule-controlled
+# and stripped on save, so they never count as user-chosen filters.
+SCANNER_QUERY_FILTER_KEYS = (
+    "events",
+    "actions",
+    "properties",
+    "console_log_filters",
+    "having_predicates",
+    "duration",
+    "distinct_ids",
+)
 
 _FILTER_LISTS = ("properties", "events", "actions")
 

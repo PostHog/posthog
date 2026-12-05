@@ -33,6 +33,12 @@ from .constants import MAX_FILE_DECOMPRESSED_BYTES, MAX_FILE_SIZE_BYTES
 
 logger = structlog.get_logger(__name__)
 
+# Parser library exception text can embed object reprs from the parse, so it
+# goes to the server log and the uploader gets a fixed message.
+PDF_UNREADABLE_MESSAGE = "Couldn't read this PDF. Check that it opens in a PDF viewer, then upload it again."
+DOCX_UNREADABLE_MESSAGE = "Couldn't read this DOCX file. Check that it opens in Word, then upload it again."
+CSV_UNPARSEABLE_MESSAGE = "Couldn't parse this CSV. Check that it's a valid CSV file, then upload it again."
+
 
 class FileParseError(Exception):
     """User-safe error from file parsing."""
@@ -179,10 +185,11 @@ def _parse_pdf(data: bytes, filename: str) -> ParsedFile:
     try:
         reader = PdfReader(io.BytesIO(data))
     except PdfReadError as exc:
-        raise FileParseError(f"Could not read PDF: {exc}")
+        logger.warning("pdf_reader_error", error=str(exc), exc_info=True)
+        raise FileParseError(PDF_UNREADABLE_MESSAGE)
     except Exception as exc:
         logger.warning("pdf_reader_unexpected_error", error=str(exc), exc_info=True)
-        raise FileParseError(f"Could not read PDF: {exc}")
+        raise FileParseError(PDF_UNREADABLE_MESSAGE)
 
     if reader.is_encrypted:
         raise EncryptedPDFError("Encrypted PDFs are not supported. Remove the password and re-upload.")
@@ -191,7 +198,7 @@ def _parse_pdf(data: bytes, filename: str) -> ParsedFile:
         page_count = len(reader.pages)
     except Exception as exc:
         logger.warning("pdf_page_count_error", error=str(exc), exc_info=True)
-        raise FileParseError(f"Could not read PDF: {exc}")
+        raise FileParseError(PDF_UNREADABLE_MESSAGE)
 
     if page_count > MAX_PDF_PAGES:
         raise FileTooLargeError(
@@ -199,14 +206,18 @@ def _parse_pdf(data: bytes, filename: str) -> ParsedFile:
         )
 
     pages: list[str] = []
-    for i, page in enumerate(reader.pages):
-        try:
-            text = page.extract_text() or ""
-        except Exception:
-            logger.warning("pdf_page_extract_error", page=i, exc_info=True)
-            continue
-        if text.strip():
-            pages.append(f"[Page {i + 1}]\n{text.strip()}")
+    try:
+        for i, page in enumerate(reader.pages):
+            try:
+                text = page.extract_text() or ""
+            except Exception:
+                logger.warning("pdf_page_extract_error", page=i, exc_info=True)
+                continue
+            if text.strip():
+                pages.append(f"[Page {i + 1}]\n{text.strip()}")
+    except Exception as exc:
+        logger.warning("pdf_page_iter_error", error=str(exc), exc_info=True)
+        raise FileParseError(PDF_UNREADABLE_MESSAGE)
 
     content = "\n\n".join(pages)
     if not content.strip():
@@ -223,32 +234,35 @@ def _parse_pdf(data: bytes, filename: str) -> ParsedFile:
 def _parse_docx(data: bytes, filename: str) -> ParsedFile:
     try:
         doc = Document(io.BytesIO(data))
-    except PackageNotFoundError as exc:
-        raise FileParseError(f"Could not read DOCX: {exc}")
-    except (KeyError, ValueError, zipfile.BadZipFile) as exc:
-        raise FileParseError(f"Could not read DOCX: {exc}")
+    except (PackageNotFoundError, KeyError, ValueError, zipfile.BadZipFile) as exc:
+        logger.warning("docx_reader_error", error=str(exc), exc_info=True)
+        raise FileParseError(DOCX_UNREADABLE_MESSAGE)
 
     parts: list[str] = []
-    for block in doc.iter_inner_content():
-        if isinstance(block, DocxTable):
-            for row in block.rows:
-                cells = [cell.text.strip() for cell in row.cells]
-                if any(cells):
-                    parts.append(" | ".join(cells))
-        else:
-            text = block.text.strip()
-            if not text:
-                continue
-            style_name = (block.style.name or "").lower() if block.style else ""
-            if "heading" in style_name:
-                level = 1
-                for ch in style_name:
-                    if ch.isdigit():
-                        level = int(ch)
-                        break
-                parts.append(f"{'#' * level} {text}")
+    try:
+        for block in doc.iter_inner_content():
+            if isinstance(block, DocxTable):
+                for row in block.rows:
+                    cells = [cell.text.strip() for cell in row.cells]
+                    if any(cells):
+                        parts.append(" | ".join(cells))
             else:
-                parts.append(text)
+                text = block.text.strip()
+                if not text:
+                    continue
+                style_name = (block.style.name or "").lower() if block.style else ""
+                if "heading" in style_name:
+                    level = 1
+                    for ch in style_name:
+                        if ch.isdigit():
+                            level = int(ch)
+                            break
+                    parts.append(f"{'#' * level} {text}")
+                else:
+                    parts.append(text)
+    except Exception as exc:
+        logger.warning("docx_content_error", error=str(exc), exc_info=True)
+        raise FileParseError(DOCX_UNREADABLE_MESSAGE)
 
     content = "\n\n".join(parts)
     if not content.strip():
@@ -309,7 +323,8 @@ def _parse_csv(data: bytes, filename: str) -> ParsedFile:
                 rows.append("\n".join(line_parts))
                 data_row_count += 1
     except csv.Error as exc:
-        raise FileParseError(f"Could not parse CSV: {exc}")
+        logger.warning("csv_parse_error", error=str(exc), exc_info=True)
+        raise FileParseError(CSV_UNPARSEABLE_MESSAGE)
 
     content = "\n\n".join(rows)
     if not content.strip():

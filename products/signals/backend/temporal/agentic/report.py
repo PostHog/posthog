@@ -27,6 +27,9 @@ from products.business_knowledge.backend.logic import is_available_for_team
 from products.signals.backend.agent_instructions import SignalAgentRole, resolve_custom_image_id
 from products.signals.backend.agent_runtime import STEP_RESEARCH, resolve_agent_runtime
 from products.signals.backend.artefact_schemas import (
+    DISMISSAL_REASON_WRONG_REPO,
+    FIXED_DISMISSAL_REASONS,
+    REOPENABLE_DISMISSAL_REASONS,
     ArtefactContent,
     NoteArtefact,
     RelatedTo,
@@ -40,7 +43,7 @@ from products.signals.backend.enums import ReportLinkKind, SignalSourceProduct, 
 from products.signals.backend.implementation_authorization import ImplementationAuthorization
 from products.signals.backend.models import ArtefactAttribution, SignalReport, SignalReportArtefact, SignalReportCheck
 from products.signals.backend.receivers import _is_safety_suppressed
-from products.signals.backend.recurrence import fixed_dismissal_at
+from products.signals.backend.recurrence import latest_dismissal
 from products.signals.backend.repo_corrections import SCOUT_REPOSITORY_CONTENT_NEEDLE, WRONG_REPO_CONTENT_NEEDLE
 from products.signals.backend.report_charts import ReportChart, chart_batch_error
 from products.signals.backend.report_check_research import check_versions
@@ -410,16 +413,26 @@ async def _load_recurrence_report_context(team_id: int, report_id: str) -> Recur
                 summary=candidate.summary,
                 status="closed" if candidate_status == SignalReport.Status.CLOSED else "resolved",
             )
+        if str(candidate.id) not in recurrence_ids:
+            continue
+        if candidate.status_before_suppression == SignalReport.Status.CLOSED:
+            return RecurrenceReportContext(title=candidate.title, summary=candidate.summary, status="closed")
         # Only an archived candidate costs the dismissal read, and the newest match wins, so the
         # loop stops at the first one rather than reading every link.
-        if str(candidate.id) in recurrence_ids and (
-            candidate.status_before_suppression == SignalReport.Status.CLOSED
-            or await database_sync_to_async(fixed_dismissal_at, thread_sensitive=False)(candidate) is not None
-        ):
+        dismissal = await database_sync_to_async(latest_dismissal, thread_sensitive=False)(candidate)
+        if dismissal is None:
+            continue
+        if dismissal.reason in FIXED_DISMISSAL_REASONS:
+            return RecurrenceReportContext(title=candidate.title, summary=candidate.summary, status="resolved")
+        # A wrong-repo successor researches afresh in another repository, so its predecessor's
+        # findings are not context for it.
+        if dismissal.reason in REOPENABLE_DISMISSAL_REASONS - {DISMISSAL_REASON_WRONG_REPO}:
             return RecurrenceReportContext(
                 title=candidate.title,
                 summary=candidate.summary,
-                status="closed" if candidate.status_before_suppression == SignalReport.Status.CLOSED else "resolved",
+                status="dismissed",
+                dismissal_reason=dismissal.reason,
+                dismissal_note=dismissal.note,
             )
     return None
 
@@ -1246,9 +1259,9 @@ def _team_runs_scouts(team_id: int) -> bool:
 
 
 def _team_has_business_knowledge(team_id: int) -> bool:
-    """Flag + ready-sources check, evaluated fresh per run so a flag flip takes
-    effect immediately. Fail open to False — research must not die on a flag-service
-    hiccup; the agent just won't be told about the knowledge base this run."""
+    """Ready-sources check, evaluated fresh per run so a first finished ingest takes
+    effect immediately. Fail open to False — research must not die on a read
+    error; the agent just won't be told about the knowledge base this run."""
     try:
         team = Team.objects.get(id=team_id)
         return is_available_for_team(team)
@@ -1604,7 +1617,7 @@ async def _run_agentic_report(input: RunAgenticReportInput) -> RunAgenticReportO
             error=str(error),
             sandbox_error_type=error.error_type,
         )
-        if error.error_type == "RepositoryAccessError" or (
+        if error.error_type in {"RepositoryAccessError", "CredentialUnavailableError"} or (
             error.error_type == "RepositoryCloneError" and "GitHub rejected the repository credentials" in str(error)
         ):
             raise temporalio.exceptions.ApplicationError(

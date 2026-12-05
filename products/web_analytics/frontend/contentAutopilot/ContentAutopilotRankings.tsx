@@ -9,6 +9,7 @@ import type { Series, TimeSeriesLineChartConfig } from '@posthog/quill-charts'
 import { useChartTheme } from 'lib/charts/hooks'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { pluralize } from 'lib/utils/strings'
+import { urls } from 'scenes/urls'
 import { parseWebAnalyticsURL } from 'scenes/web-analytics/common'
 
 import type {
@@ -22,14 +23,20 @@ import { AiVisibilityBanner } from './AiVisibilityBanner'
 import { AiVisibilityCard } from './AiVisibilityCard'
 import { AiVisibilityTable } from './AiVisibilityTable'
 import { REPORT_TABLE_PAGE_SIZE } from './aiVisibilityTablePaging'
+import { contentAutopilotBrandDetailLogic } from './contentAutopilotBrandDetailLogic'
+import { ContentAutopilotBrandTopicMatrix } from './ContentAutopilotBrandTopicMatrix'
 import { ContentAutopilotCitationsLink } from './ContentAutopilotCitationsLink'
+import { ContentAutopilotHeadToHead } from './ContentAutopilotHeadToHead'
+import { contentAutopilotHeadToHeadModalLogic } from './contentAutopilotHeadToHeadModalLogic'
 import { ContentAutopilotKpiDelta } from './ContentAutopilotKpiDelta'
 import { contentAutopilotLogic } from './contentAutopilotLogic'
 import { ContentAutopilotPromptsDisabled } from './ContentAutopilotPromptsDisabled'
 import { contentAutopilotRankingsLogic } from './contentAutopilotRankingsLogic'
 import { ContentAutopilotRankingsSkeleton } from './ContentAutopilotRankingsSkeleton'
 import { ContentAutopilotRateBar } from './ContentAutopilotRateBar'
+import { ContentAutopilotSentimentShareBar } from './ContentAutopilotSentimentShareBar'
 import { ContentAutopilotSiteLabel } from './ContentAutopilotSiteLabel'
+import { contentAutopilotTopicBrandModalLogic } from './contentAutopilotTopicBrandModalLogic'
 import { formatShare, shareChange } from './shares'
 import { segmentPrompts, windowRange } from './utils'
 import { DAY_POINTS } from './visibilityChart'
@@ -77,10 +84,44 @@ const VisibilityChart = (): JSX.Element | null => {
     )
 }
 
+const TopicMatrix = (): JSX.Element | null => {
+    const { rankings, topicMatrix, matrixMetric, rankingsLoading } = useValues(contentAutopilotRankingsLogic)
+    const { setMatrixMetric } = useActions(contentAutopilotRankingsLogic)
+    const { openTopicBrand } = useActions(contentAutopilotTopicBrandModalLogic)
+    if (!rankings || !topicMatrix) {
+        return null
+    }
+    return (
+        <ContentAutopilotBrandTopicMatrix
+            matrix={topicMatrix}
+            metric={matrixMetric}
+            loading={rankingsLoading}
+            onMetricChange={setMatrixMetric}
+            onOpenCell={(cell) =>
+                openTopicBrand(
+                    {
+                        topic: cell.topic,
+                        domain: cell.domain,
+                        label: cell.label,
+                        dateFrom: rankings.window_from,
+                        dateTo: rankings.window_to,
+                        branded: rankings.branded,
+                        engine: rankings.engine,
+                        rankingsTopic: rankings.topic,
+                    },
+                    matrixMetric
+                )
+            }
+        />
+    )
+}
+
 export const ContentAutopilotRankings = (): JSX.Element => {
-    const { rankings, rankingsLoading, rankingsError } = useValues(contentAutopilotRankingsLogic)
-    const { loadRankings } = useActions(contentAutopilotRankingsLogic)
+    const { rankings, rankingsLoading, rankingsError, expandedCompetitor } = useValues(contentAutopilotRankingsLogic)
+    const { loadRankings, toggleCompetitor } = useActions(contentAutopilotRankingsLogic)
+    const { openHeadToHead } = useActions(contentAutopilotHeadToHeadModalLogic)
     const { setWorkspaceTab } = useActions(contentAutopilotLogic)
+    const { openBrandDetail } = useActions(contentAutopilotBrandDetailLogic)
 
     if (rankingsError === 'forbidden') {
         return <ContentAutopilotPromptsDisabled />
@@ -167,6 +208,45 @@ export const ContentAutopilotRankings = (): JSX.Element => {
                         dataSource={rankings.brands}
                         rowKey="domain"
                         rowStatus={(brand) => (brand.is_target ? 'highlighted' : null)}
+                        onRow={(brand) =>
+                            brand.head_to_head
+                                ? {
+                                      onClick: (event) => {
+                                          // The brand's own link and buttons keep their click.
+                                          if (!(event.target as HTMLElement).closest('a, button')) {
+                                              toggleCompetitor(brand.domain)
+                                          }
+                                      },
+                                  }
+                                : {}
+                        }
+                        expandable={{
+                            noIndent: true,
+                            rowExpandable: (brand) => brand.head_to_head !== null,
+                            isRowExpanded: (brand) => brand.domain === expandedCompetitor,
+                            onRowExpand: (brand) => toggleCompetitor(brand.domain),
+                            onRowCollapse: (brand) => toggleCompetitor(brand.domain),
+                            expandedRowRender: (brand) =>
+                                brand.head_to_head ? (
+                                    <ContentAutopilotHeadToHead
+                                        headToHead={brand.head_to_head}
+                                        ownName={rankings.brands.find((ranked) => ranked.is_target)?.name ?? 'You'}
+                                        name={rankings.competitors_confirmed ? brand.name : brand.domain}
+                                        domain={brand.domain}
+                                        onOpenTopic={(topic) =>
+                                            openHeadToHead({
+                                                domain: brand.domain,
+                                                name: rankings.competitors_confirmed ? brand.name : brand.domain,
+                                                topic,
+                                                dateFrom: rankings.window_from,
+                                                dateTo: rankings.window_to,
+                                                branded: rankings.branded,
+                                                engine: rankings.engine,
+                                            })
+                                        }
+                                    />
+                                ) : null,
+                        }}
                         columns={[
                             {
                                 title: '#',
@@ -184,26 +264,45 @@ export const ContentAutopilotRankings = (): JSX.Element => {
                                 className: FILL,
                                 render: (_, brand) => {
                                     const named = rankings.competitors_confirmed && !brand.is_target
+                                    const label = named ? brand.name : brand.domain
+                                    const brandId = brand.brand_id
                                     return (
                                         <ContentAutopilotSiteLabel
                                             domain={brand.domain}
                                             isTarget={brand.is_target}
                                             subtitle={named ? brand.domain : undefined}
                                         >
-                                            <ContentAutopilotCitationsLink
-                                                lookup={{
-                                                    kind: 'domain',
-                                                    value: brand.domain,
-                                                    dateFrom: rankings.window_from,
-                                                    dateTo: rankings.window_to,
-                                                    branded: rankings.branded,
-                                                }}
-                                                source="rankings-brands"
-                                                // Without padding, every name starts where the domain under it does.
-                                                className="px-0"
-                                            >
-                                                {named ? brand.name : brand.domain}
-                                            </ContentAutopilotCitationsLink>
+                                            {brandId ? (
+                                                <Button
+                                                    variant="link-foreground"
+                                                    size="sm"
+                                                    left
+                                                    nativeButton={false}
+                                                    render={
+                                                        <LinkPrimitive
+                                                            to={urls.webAnalyticsContentAutopilotBrand(brandId)}
+                                                            onClick={(event) => {
+                                                                if (
+                                                                    !event.metaKey &&
+                                                                    !event.ctrlKey &&
+                                                                    !event.shiftKey
+                                                                ) {
+                                                                    event.preventDefault()
+                                                                    openBrandDetail(brandId)
+                                                                }
+                                                            }}
+                                                        />
+                                                    }
+                                                    // Without padding, every name starts where the domain under it does.
+                                                    className="max-w-full min-w-0 shrink px-0"
+                                                    title={label}
+                                                    data-attr="content-autopilot-rankings-brand-open"
+                                                >
+                                                    <span className="truncate">{label}</span>
+                                                </Button>
+                                            ) : (
+                                                <span className="truncate">{label}</span>
+                                            )}
                                         </ContentAutopilotSiteLabel>
                                     )
                                 },
@@ -251,13 +350,14 @@ export const ContentAutopilotRankings = (): JSX.Element => {
                                 align: 'right',
                                 className: FROM_XL,
                                 tooltip:
-                                    'Share of the answers naming the brand that speak about it positively. Blank until those answers are scored.',
-                                render: (_, brand) => <ContentAutopilotRateBar rate={brand.positive_share} />,
+                                    'How the answers naming the brand speak about it: positive in green, neutral in gray and negative in red. The number is the positive share. Blank until those answers are scored.',
+                                render: (_, brand) => <ContentAutopilotSentimentShareBar brand={brand} />,
                             },
                         ]}
                     />
                 </AiVisibilityCard>
             </div>
+            <TopicMatrix />
             <div className="grid grid-cols-1 @3xl/rankings:grid-cols-2 gap-4">
                 <AiVisibilityCard title="Sites the engines cite most">
                     <AiVisibilityTable<AEORankedDomainApi>

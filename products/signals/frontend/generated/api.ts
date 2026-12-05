@@ -81,6 +81,7 @@ import type {
     ScoutCheckSummaryApi,
     ScoutEmissionReportLinkApi,
     ScoutMemberApi,
+    ScoutMessageApi,
     ScoutMetadataApi,
     ScoutNoteApi,
     ScoutNoteCreateRequestApi,
@@ -123,9 +124,11 @@ import type {
     SignalReportCheckReplacementApi,
     SignalReportClaimApi,
     SignalReportDeletionStatusApi,
+    SignalReportErrorTrackingIssueResponseApi,
     SignalReportFeedbackRequestApi,
     SignalReportFeedbackResponseApi,
     SignalReportFeedbackStateApi,
+    SignalReportForYouCountApi,
     SignalReportLeaveReviewersApi,
     SignalReportMergeRequestApi,
     SignalReportMergeResponseApi,
@@ -181,6 +184,7 @@ import type {
     SignalsReportPrReviewCommentsCreateParams,
     SignalsReportsAvailableReviewersRetrieve200,
     SignalsReportsAvailableReviewersRetrieveParams,
+    SignalsReportsForErrorTrackingIssueParams,
     SignalsReportsForMeRetrieveParams,
     SignalsReportsListParams,
     SignalsReportsPlanStepsDestroyParams,
@@ -196,6 +200,7 @@ import type {
     SignalsScoutConfigTrialResultParams,
     SignalsScoutConfigTrialSetupParams,
     SignalsScoutMembersListParams,
+    SignalsScoutMessagesListParams,
     SignalsScoutNotesListParams,
     SignalsScoutProjectProfileGetParams,
     SignalsScoutReportCheckListParams,
@@ -1844,6 +1849,43 @@ export const signalsReportsBulkClaim = async (
     })
 }
 
+export const getSignalsReportsForErrorTrackingIssueUrl = (
+    projectId: string,
+    params: SignalsReportsForErrorTrackingIssueParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/reports/for_error_tracking_issue/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/reports/for_error_tracking_issue/`
+}
+
+/**
+ * Ids of the inbox reports that reference an error tracking issue, most recently updated first, at most 10. Suppressed reports, deleted reports, and reports kept out of the inbox are left out.
+ * @summary List the inbox reports that reference an error tracking issue
+ */
+export const signalsReportsForErrorTrackingIssue = async (
+    projectId: string,
+    params: SignalsReportsForErrorTrackingIssueParams,
+    options?: RequestInit
+): Promise<SignalReportErrorTrackingIssueResponseApi> => {
+    return apiMutator<SignalReportErrorTrackingIssueResponseApi>(
+        getSignalsReportsForErrorTrackingIssueUrl(projectId, params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
+}
+
 export const getSignalsReportsForMeRetrieveUrl = (projectId: string, params?: SignalsReportsForMeRetrieveParams) => {
     const normalizedParams = new URLSearchParams()
 
@@ -1870,6 +1912,23 @@ export const signalsReportsForMeRetrieve = async (
     options?: RequestInit
 ): Promise<PersonalRankingApi> => {
     return apiMutator<PersonalRankingApi>(getSignalsReportsForMeRetrieveUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getSignalsReportsForYouCountRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/signals/reports/for_you_count/`
+}
+
+/**
+ * Count the reports in the requesting person's own inbox: the total a list request with `view=for_you` returns. The count is cached for each person for a few minutes, so a client can read it at the start of every session. Takes no parameters.
+ */
+export const signalsReportsForYouCountRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<SignalReportForYouCountApi> => {
+    return apiMutator<SignalReportForYouCountApi>(getSignalsReportsForYouCountRetrieveUrl(projectId), {
         ...options,
         method: 'GET',
     })
@@ -2204,7 +2263,7 @@ export const getSignalsScoutChatTasksCreateUrl = (projectId: string) => {
 }
 
 /**
- * Create and run a cloud task for one of the fixed scout chat templates (suggest a scout, fleet overview, recent signals). The prompt is server-owned; an `author_scout` chat can carry the user's request, which the server fences inside that prompt. The response carries the task id to navigate to.
+ * Create and run a cloud task for one of the fixed scout chat templates (suggest a scout, fleet overview, recent signals). The prompt is server-owned; an `author_scout` chat can carry the user's request, which the server fences inside that prompt, or the Slack channels picked in the Slack channel scout form. The response carries the task id to navigate to.
  * @summary Start a scout chat task
  */
 export const signalsScoutChatTasksCreate = async (
@@ -2804,6 +2863,37 @@ export const signalsScoutMembersList = async (
     })
 }
 
+export const getSignalsScoutMessagesListUrl = (projectId: string, params?: SignalsScoutMessagesListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/scout/messages/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/scout/messages/`
+}
+
+/**
+ * Return the messages this project's scouts asked to send through their routes, newest first, including dry runs and dropped messages, each with its Slack deliveries. Filter by `skill_name`, `route`, `status`, `run_id`, `report_id`, a half-open `date_from` / `date_to` window on `created_at`, or `text` in the title or body. Pass `date_to` (the `created_at` of the oldest message seen) to walk past the cap. Results capped at 200.
+ * @summary List scout messages
+ */
+export const signalsScoutMessagesList = async (
+    projectId: string,
+    params?: SignalsScoutMessagesListParams,
+    options?: RequestInit
+): Promise<ScoutMessageApi[]> => {
+    return apiMutator<ScoutMessageApi[]>(getSignalsScoutMessagesListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getSignalsScoutMetadataGetUrl = (projectId: string) => {
     return `/api/projects/${projectId}/signals/scout/metadata/current/`
 }
@@ -3022,7 +3112,7 @@ export const getSignalsScoutRunsListUrl = (projectId: string, params?: SignalsSc
 }
 
 /**
- * Return the most recent `SignalScoutRun` summaries for this project, newest first. Used by the headless scout to dedupe against work other runs already covered. ILIKE matches on `summary`. `date_from` / `date_to` are a half-open window on `created_at` (`>= date_from`, `< date_to`); pass `date_to` on subsequent calls to walk past the 100-row cap. Pass `emitted=true` to see only runs that surfaced at least one finding. Pass `skill_name` (optionally with `skill_version`) to scope to a single scout, or `exclude_skill_name` to leave one scout's runs out before `limit` applies. Results capped at 100.
+ * Return the most recent `SignalScoutRun` summaries for this project, newest first. Used by the headless scout to dedupe against work other runs already covered. ILIKE matches on `summary`. `date_from` / `date_to` are a half-open window on `created_at` (`>= date_from`, `< date_to`); pass `date_to` and `before_id` (the oldest run's `created_at` and `run_id`) on subsequent calls to walk past the 100-row cap. Pass `emitted=true` to see only runs that surfaced a finding or authored or edited a report, `touched_report=true` for only runs that authored or edited a report, and `status` for one run state. Pass `skill_name` (optionally with `skill_version`) to scope to a single scout, or `exclude_skill_name` to leave one scout's runs out before `limit` applies. Results capped at 100.
  * @summary Search recent agent runs
  */
 export const signalsScoutRunsList = async (
@@ -3332,7 +3422,7 @@ export const getSignalsScoutSendMessageUrl = (projectId: string, runId: string) 
 }
 
 /**
- * Ask to message a person or channel through one of the scout config's routes (`output_destinations.messages`). Name the route `key`, never a recipient. Outside a dry run the message must point at a report this run wrote or edited. Nothing is posted during the run: the message is queued and sent when the run ends, and a second call with the same route and `dedupe_key` replaces it. A scout sends at most 5 messages in any 24 hours, and a route and key sent in the last 30 days is refused as a duplicate.
+ * Ask to message a person or channel through one of the scout config's routes (`output_destinations.messages`). Name the route `key`, never a recipient. Outside a dry run the message must point at a report this run wrote or edited. Nothing is posted during the run: the message is queued and sent when the run ends, and a second call with the same route and `dedupe_key` replaces it. Each scout has its own limit on messages in any 24 hours, set on its config, and a route and key sent in the last 30 days is refused as a duplicate.
  * @summary Send a message through an owner-set route
  */
 export const signalsScoutSendMessage = async (
@@ -3479,7 +3569,7 @@ export const getSignalsScoutRunsRecentPerScoutUrl = (
 }
 
 /**
- * Return the most recent `per_scout_limit` runs of *every* configured scout on the project (default 25), newest-first across the fleet. The per-scout probe is the point: a fleet-wide time window has to serve hourly and weekly scouts from one result cap, so the busy scouts crowd out the sparse ones and a scout's visible history shrinks as the rest of the fleet gets busier. Probing each `skill_name` gives every scout the same depth of history whatever its schedule, and bounds the response at scouts x `per_scout_limit` rather than at the fleet's run rate. Only scouts that still have a config are covered, so runs left behind by a deleted or renamed scout are excluded. Runs older than the staleness guard are excluded too, so a scout that stopped running reads as stale instead of healthy — `max_age_days` (default 30) is that guard's floor, which each scout's own cadence extends. Use `list` instead when you want a literal time window or a text/emitted filter. Pass `skill_name` to probe one scout only. Strictly team-scoped.
+ * Return the most recent `per_scout_limit` runs of *every* configured scout on the project (default 100), newest-first across the fleet. The per-scout probe is the point: a fleet-wide time window has to serve hourly and weekly scouts from one result cap, so the busy scouts crowd out the sparse ones and a scout's visible history shrinks as the rest of the fleet gets busier. Probing each `skill_name` gives every scout the same depth of history whatever its schedule, and bounds the response at scouts x `per_scout_limit` rather than at the fleet's run rate. Only scouts that still have a config are covered, so runs left behind by a deleted or renamed scout are excluded. Runs older than the staleness guard are excluded too, so a scout that stopped running reads as stale instead of healthy — `max_age_days` (default 30) is that guard's floor, which each scout's own cadence extends. Use `list` instead when you want a literal time window or a text/emitted filter. Pass `skill_name` to probe one scout only. Strictly team-scoped.
  * @summary List each scout's most recent runs
  */
 export const signalsScoutRunsRecentPerScout = async (
@@ -3602,7 +3692,7 @@ export const getSignalsScoutScratchpadForgetUrl = (projectId: string) => {
 }
 
 /**
- * Delete an entry by key. Returns `deleted=false` if no row matched.
+ * Delete an entry by key. Returns `deleted=false` if no row matched. A memory upkeep scout run is refused, because it retires entries by expiry so their history stays readable.
  * @summary Forget a scratchpad entry by key
  */
 export const signalsScoutScratchpadForget = async (
@@ -3678,7 +3768,7 @@ export const getSignalsSlackChannelScoutsCreateUrl = (projectId: string) => {
 }
 
 /**
- * Create a scout that reads the messages of the given Slack channels from the data warehouse and files inbox reports about the problems and requests people raise there. A scheduled run is skipped when none of the channels has a new message.
+ * Create a scout that reads the messages of the given Slack channels from the data warehouse and files inbox reports about what its goal asks for: problems and requests by default, highlights, unanswered questions, or a custom focus. Pass `instructions` to set what it reports instead. The scout records the Slack source as its owner, and a scheduled run is skipped when none of the channels has a new message.
  * @summary Create a Slack channel scout
  */
 export const signalsSlackChannelScoutsCreate = async (
