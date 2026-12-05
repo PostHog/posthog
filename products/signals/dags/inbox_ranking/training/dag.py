@@ -807,9 +807,9 @@ def _auto_promote(
     interval_note = f"interval {auto.days}d from {auto.source}"
     recipe_switch = "not considered"
     try:
-        result, recipe_switch, promotion = _auto_promotion_choice(
-            client, bucket, prefix, partition_key, overrides, auto
-        )
+        outcome = _auto_promotion_choice(client, bucket, prefix, partition_key, overrides, auto)
+        result, recipe_switch = outcome.result, outcome.recipe_switch
+        promotion = outcome.write
         if promotion is not None:
             write_served_pointer(
                 context,
@@ -849,13 +849,26 @@ class _AutoPromotionWrite:
     promoted_at: datetime.datetime
 
 
+@frozen
+class _AutoPromotionOutcome:
+    # What the step does.
+    result: str
+    # What the recipe switch found, whether or not it switched.
+    recipe_switch: str
+    # The pointer write, or None when the step does not promote.
+    write: _AutoPromotionWrite | None
+
+
 def _auto_promotion_choice(
     client, bucket: str, prefix: str, partition_key: str, overrides: RankingOverrides, auto: AutoPromotionSettings
-) -> tuple[str, str, _AutoPromotionWrite | None]:
-    """What the step does, what the recipe switch found, and the pointer write when it promotes."""
+) -> _AutoPromotionOutcome:
     pointer = read_served_pointer(client, bucket, prefix)
     if pointer is None:
-        return f"no {SERVED_FILE}; the first promotion is inbox_ranking_promote_job", "not considered", None
+        return _AutoPromotionOutcome(
+            result=f"no {SERVED_FILE}; the first promotion is inbox_ranking_promote_job",
+            recipe_switch="not considered",
+            write=None,
+        )
     now = datetime.datetime.now(datetime.UTC)
     # A failed read for the switch must not also cost the day's promotion within the served recipe.
     try:
@@ -871,13 +884,15 @@ def _auto_promotion_choice(
     else:
         result = f"promoted {model_key(promotion.metadata['model_name'], promotion.metadata['model_version'])}"
     if promotion is None:
-        return result, recipe_switch, None
+        return _AutoPromotionOutcome(result=result, recipe_switch=recipe_switch, write=None)
     # The manual promote job does not share this asset's pool, so it can write served.json while
     # this step reads. Writing from the stale pointer would undo that person's choice, so the step
     # reads the pointer again and skips when it changed.
     if read_served_pointer(client, bucket, prefix) != pointer:
-        return f"not promoted: {SERVED_FILE} changed while the step ran", recipe_switch, None
-    return result, recipe_switch, promotion
+        return _AutoPromotionOutcome(
+            result=f"not promoted: {SERVED_FILE} changed while the step ran", recipe_switch=recipe_switch, write=None
+        )
+    return _AutoPromotionOutcome(result=result, recipe_switch=recipe_switch, write=promotion)
 
 
 def _within_recipe_choice(
