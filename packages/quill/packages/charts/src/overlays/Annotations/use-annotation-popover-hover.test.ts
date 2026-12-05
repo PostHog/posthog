@@ -1,6 +1,6 @@
 import { act, fireEvent, renderHook } from '@testing-library/react'
 
-import { useAnnotationPopoverHover } from './useAnnotationPopoverHover'
+import { useAnnotationPopoverHover } from './use-annotation-popover-hover'
 
 describe('useAnnotationPopoverHover', () => {
     beforeEach(() => jest.useFakeTimers())

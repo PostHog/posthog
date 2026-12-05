@@ -52,6 +52,7 @@ chart.referenceLines() // [{ label, position, color, orientation }, …]
 chart.valueLabels() // [{ text, color }, …]
 chart.valueBands() // [{ top, left, width, height, color }, …]
 chart.anomalyPoints() // [{ element, color }, …] (TimeSeriesLineChart)
+chart.annotationBadges() // HTMLElement[], the AnnotationsOverlay badges that hold annotations
 chart.legend() // legend container in the render scope, null when hidden
 chart.legendItems() // [{ label, secondaryLabel }, …] legend rows in the render scope, empty when hidden
 chart.syncedIndex() // label index of another chart's shared crosshair here, or null

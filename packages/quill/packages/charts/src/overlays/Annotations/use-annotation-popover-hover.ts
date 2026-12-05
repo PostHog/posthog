@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef } from 'react'
 import type { MutableRefObject } from 'react'
 
-import { isPointInSafeTriangle } from 'lib/ui/Menus/safeTriangle'
-import type { Point } from 'lib/ui/Menus/safeTriangle'
+import { isPointInSafeTriangle } from './safe-triangle'
+import type { Point } from './safe-triangle'
 
 const HOVER_STALL_MS = 400
 
