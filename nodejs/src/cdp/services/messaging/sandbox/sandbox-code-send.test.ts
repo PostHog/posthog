@@ -875,6 +875,7 @@ describe('a transactional email sent from code on the sandbox sender', () => {
                     subject: content.subject,
                 }),
             ])
+            expect(deliveryStatuses(res.body.invocation_id)).toEqual([{ status: 'sent', reason: 'untracked' }])
         })
 
         it('refuses a recipient outside the organization and records why', async () => {
