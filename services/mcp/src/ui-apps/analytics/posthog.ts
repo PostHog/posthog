@@ -15,6 +15,21 @@ const POSTHOG_HOST =
     (typeof __POSTHOG_MCP_APPS_ANALYTICS_BASE_URL__ !== 'undefined' && __POSTHOG_MCP_APPS_ANALYTICS_BASE_URL__) ||
     undefined
 
+// Browsers reject a keepalive request whose body is over 64 KiB. The client keeps a batch after a
+// network error, so it would retry an oversized keepalive batch without end.
+const KEEPALIVE_BODY_LIMIT_BYTES = 64 * 1024
+
+type FetchOptions = Parameters<PostHog['fetch']>[1]
+
+class UiAppPostHog extends PostHog {
+    fetch(url: string, options: FetchOptions): ReturnType<PostHog['fetch']> {
+        const keepalive =
+            typeof options.body === 'string' && new Blob([options.body]).size <= KEEPALIVE_BODY_LIMIT_BYTES
+        const requestOptions = { ...options, keepalive }
+        return super.fetch(url, requestOptions)
+    }
+}
+
 let client: PostHog | null = null
 let currentDistinctId: string | null = null
 
@@ -38,7 +53,12 @@ export function initPostHog(appName: string, appVersion: string): void {
     log('Initializing PostHog client', { token: POSTHOG_TOKEN, host: POSTHOG_HOST, appName, appVersion })
     try {
         // posthog-js-lite reads localStorage during construction, which can fail in a sandboxed iframe.
-        client = new PostHog(POSTHOG_TOKEN, { host: POSTHOG_HOST })
+        client = new UiAppPostHog(POSTHOG_TOKEN, {
+            host: POSTHOG_HOST,
+            // Gzip runs asynchronously. A compressed flush that starts on pagehide calls fetch() only after
+            // the host has removed the iframe, so the browser never sends it.
+            disableCompression: true,
+        })
     } catch (error) {
         log('PostHog client initialization failed', error)
         client = null
@@ -54,6 +74,24 @@ export function initPostHog(appName: string, appVersion: string): void {
     } catch (error) {
         log('PostHog register failed', error)
     }
+
+    flushWhenPageHides()
+}
+
+function flushWhenPageHides(): void {
+    if (typeof window === 'undefined' || typeof document === 'undefined') {
+        return
+    }
+
+    const flush = (): void => {
+        client?.flush().catch((error) => log('PostHog flush failed', error))
+    }
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') {
+            flush()
+        }
+    })
 }
 
 export function newId(): string {
