@@ -128,7 +128,7 @@ function QuillLogsAlertEventRow({ event }: { event: LogsAlertEventApi }): JSX.El
                     <dd className="m-0 font-mono">
                         {event.state_before} → {event.state_after}
                     </dd>
-                    {event.kind === LogsAlertEventKindEnumApi.Check ? (
+                    {event.kind === LogsAlertEventKindEnumApi.Check && event.threshold_breached !== null ? (
                         <>
                             <dt className="text-muted-foreground">Breached</dt>
                             <dd className="m-0 font-mono">{event.threshold_breached ? 'yes' : 'no'}</dd>

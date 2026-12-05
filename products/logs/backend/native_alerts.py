@@ -7,7 +7,7 @@ Each function takes ids and returns the platform's view, so the logs API present
 `LogsAlertConfiguration.from_platform_view` and never holds a row it could save.
 """
 
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import datetime
 from typing import Any, Final
 from uuid import UUID
@@ -41,6 +41,12 @@ def native_alert_view(*, team_id: int, alert_id: UUID, lock: bool = False) -> Pl
     a logs row, or a copy the platform owns whose logs row is gone. With `lock`, call it inside a
     transaction."""
     return _platform_view(team_id=team_id, alert_id=alert_id, lock=lock, rowless_only=True)
+
+
+def locked_alert_view(*, team_id: int, alert_id: UUID) -> PlatformAlertConfigurationView | None:
+    """The configuration the platform keeps for the alert, with or without a logs row, locked. Call it inside a
+    transaction."""
+    return _platform_view(team_id=team_id, alert_id=alert_id, lock=True, rowless_only=False)
 
 
 def _platform_view(
@@ -121,9 +127,12 @@ def update_native(
     send_resolved: bool | None,
     snooze_until: datetime | None,
     snooze_changed: bool,
+    authorize_locked: Callable[[Mapping[str, Any]], None] | None = None,
 ) -> PlatformAlertConfigurationView | None:
     """Writes a logs API edit onto the configuration the platform owns, and leaves any logs row as it was.
     `changes` holds the logs API's fields, only the ones the edit names. None when the alert is gone.
+    `authorize_locked` sees the stored values of the edited fields, its filters, its snooze and whether it is enabled, read
+    under the lock before the edit applies.
 
     Raises `InvalidPlatformAlertEdit` for an edit the platform's logs schema rejects.
     """
@@ -131,6 +140,11 @@ def update_native(
     if view is None:
         return None
     alert = LogsAlertConfiguration.from_platform_view(view, team_id=team_id, now=timezone.now())
+    if authorize_locked is not None:
+        authorize_locked(
+            {name: getattr(alert, name) for name in changes}
+            | {"enabled": alert.enabled, "filters": alert.filters, "snooze_until": alert.snooze_until}
+        )
     for field, value in changes.items():
         setattr(alert, field, value)
     return update_configuration(

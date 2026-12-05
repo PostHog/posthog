@@ -1,7 +1,7 @@
 import datetime as dt
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from functools import cached_property
+from functools import cached_property, partial
 from typing import Any, Final, Literal, TypedDict, cast, overload
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -14,7 +14,7 @@ from drf_spectacular.utils import extend_schema, extend_schema_field, extend_sch
 from pydantic import ValidationError as PydanticValidationError
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import APIException, NotFound, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 from rest_framework.fields import empty
 from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.request import Request
@@ -42,6 +42,7 @@ from posthog.permissions import (
 from posthog.queryset_paging import stable_queryset_ordering
 from posthog.utils import relative_date_parse
 
+from products.access_control.backend.facade import api as access_control_api
 from products.alerts.backend.facade.destinations import (
     configured_destination_template_ids,
     create_alert_destination_hog_functions,
@@ -140,12 +141,14 @@ from products.logs.backend.facade.api import (
     platform_check_rows,
     platform_control_rows,
     platform_control_timelines,
+    reads_pipeline_logs,
 )
 from products.logs.backend.facade.platform_ownership import (
     create_native,
     creates_native_alert,
     delete_alert,
     delete_native,
+    locked_alert_view,
     native_alert_keys,
     native_alert_view,
     native_alert_views,
@@ -499,6 +502,37 @@ class PlatformCopyBooleanField(serializers.BooleanField):
 
     def get_attribute(self, instance: LogsAlertConfiguration) -> bool:
         return True
+
+
+def pipeline_logs_hidden(*, team_id: int, user: object, filters: dict) -> bool:
+    if not reads_pipeline_logs(filters):
+        return False
+    return bool(
+        access_control_api.get_restricted_properties_with_group_type_index_for_team(
+            team_id=team_id, user=user if isinstance(user, User) else None
+        )
+    )
+
+
+def require_pipeline_log_access(*, team_id: int, user: object, filters: dict) -> None:
+    # Scheduled checks ignore property rules, so this is what keeps restricted members off pipeline logs.
+    if pipeline_logs_hidden(team_id=team_id, user=user, filters=filters):
+        raise PermissionDenied(
+            "Your property access permissions do not allow alerts on pipeline logs. "
+            "Pick the services this alert watches, without PostHog pipeline services."
+        )
+
+
+# What a member who cannot see pipeline logs may still change on an alert that reads them. Anything that
+# moves when or how a check decides would show the hidden counts through the alert's state.
+_NAME_AND_PAUSE_FIELDS = frozenset({"name", "enabled", "snooze_until"})
+# Each with the value the API shows for an alert the platform does not own.
+_PLATFORM_RUNTIME_FIELDS: dict[str, bool | None] = {
+    "grouping": None,
+    "labels": None,
+    "annotations": None,
+    "send_resolved": True,
+}
 
 
 class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
@@ -1008,6 +1042,57 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         # `to_representation` fills it from the platform for an alert the platform owns.
         return {}
 
+    def _require_pipeline_log_access(self, filters: dict) -> None:
+        request = self.context.get("request")
+        require_pipeline_log_access(
+            team_id=self.context["get_team"]().id, user=request.user if request is not None else None, filters=filters
+        )
+
+    def _changes_reads_or_recipients(self, attrs: dict, stored: Mapping[str, Any] | None) -> bool:
+        if stored is None or self.instance is None:
+            return True
+        runtime = None
+        for name, value in attrs.items():
+            if name in _NAME_AND_PAUSE_FIELDS:
+                continue
+            if name in _PLATFORM_RUNTIME_FIELDS:
+                # These live on the platform row. Compare both as the API shows them, since a client can leave
+                # out a setting that has a default.
+                runtime = runtime or _platform_runtime_of([self.instance]).get(self.instance.id)
+                stored_runtime = (
+                    self.fields[name].to_representation(getattr(runtime, name))
+                    if runtime is not None
+                    else _PLATFORM_RUNTIME_FIELDS[name]
+                )
+                sent = self.fields[name].to_representation(value) if value is not None else None
+                if (sent or None) != (stored_runtime or None):
+                    return True
+            elif value != stored.get(name):
+                return True
+        return False
+
+    def _starts_reading(self, attrs: dict, stored: Mapping[str, Any] | None) -> bool:
+        if stored is None:
+            return True
+        enabling = attrs.get("enabled", stored["enabled"]) and not stored["enabled"]
+        return enabling or self._ends_snooze_early(attrs, stored) or self._changes_reads_or_recipients(attrs, stored)
+
+    @staticmethod
+    def _ends_snooze_early(attrs: dict, stored: Mapping[str, Any]) -> bool:
+        # Ending a snooze early restarts the checks, like turning the alert on.
+        if "snooze_until" not in attrs:
+            return False
+        snoozed_until = stored.get("snooze_until")
+        if snoozed_until is None or snoozed_until <= timezone.now():
+            return False
+        return attrs["snooze_until"] is None or attrs["snooze_until"] < snoozed_until
+
+    def _require_access_to_locked(self, attrs: dict, locked: Mapping[str, Any]) -> None:
+        # validate() decided from a snapshot taken before the lock, which a concurrent edit can have moved.
+        if self._starts_reading(attrs, locked):
+            self._require_pipeline_log_access(attrs.get("filters", locked["filters"] or {}))
+            self._require_pipeline_log_access(locked["filters"] or {})
+
     def validate(self, attrs: dict) -> dict:
         filters = attrs.get("filters", getattr(self.instance, "filters", None) or {})
 
@@ -1019,6 +1104,17 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         # Drafts (enabled=false, no filters) are allowed; otherwise filter shape is required.
         if effective_enabled or filters:
             _validate_filters(filters)
+        # The threshold counts as reading, because moving it and watching the state shows the hidden counts.
+        self._reading_attrs = dict(attrs)
+        stored = (
+            None
+            if self.instance is None
+            else {name: getattr(self.instance, name, None) for name in {*attrs, "enabled", "filters"}}
+        )
+        if self._starts_reading(attrs, stored):
+            self._require_pipeline_log_access(filters)
+            if self.instance is not None:
+                self._require_pipeline_log_access(self.instance.filters or {})
 
         window = attrs.get("window_minutes", getattr(self.instance, "window_minutes", None))
         if window is not None and window not in ALLOWED_WINDOW_MINUTES:
@@ -1191,6 +1287,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
                 send_resolved=send_resolved,
                 snooze_until=cast(datetime | None, snooze_data) if snooze_changed else None,
                 snooze_changed=snooze_changed,
+                authorize_locked=partial(self._require_access_to_locked, self._reading_attrs),
             )
         )
         if updated is None:
@@ -1347,6 +1444,12 @@ class LogsAlertConfigurationDetailSerializer(LogsAlertConfigurationSerializer):
 
 
 class LogsAlertEventSerializer(serializers.ModelSerializer):
+    threshold_breached = serializers.BooleanField(
+        read_only=True,
+        allow_null=True,
+        help_text="Whether the check crossed the threshold. Null when the check's count is hidden from you.",
+    )
+
     class Meta:
         model = LogsAlertEvent
         fields = [
@@ -1688,6 +1791,8 @@ class _EventWindow(Sequence[LogsAlertEvent]):
 
     newest: Sequence[LogsAlertEvent]
     total: int
+    # The checks on record as having read no pipeline logs.
+    app_log_checks: frozenset[UUID] = frozenset()
 
     def __len__(self) -> int:
         return self.total
@@ -1768,14 +1873,16 @@ def _with_platform_history(
     logs_events = stable_queryset_ordering(logs_events)
     merged: list[LogsAlertEvent] = [*logs_events[:rows_needed]]
     total = logs_events.count()
+    app_log_checks: frozenset[UUID] = frozenset()
     if checks is not None:
         merged.extend(_as_logs_event(alert, row) for row in checks.rows)
         total += checks.total
+        app_log_checks = frozenset(row.id for row in checks.rows if not row.read_pipeline_logs)
     if changes is not None:
         merged.extend(_control_as_logs_event(alert, row) for row in changes.rows)
         total += changes.total
     merged.sort(key=lambda event: event.created_at, reverse=True)
-    return _EventWindow(newest=merged[:rows_needed], total=total)
+    return _EventWindow(newest=merged[:rows_needed], total=total, app_log_checks=app_log_checks)
 
 
 def _as_logs_event(alert: LogsAlertConfiguration, row: PlatformCheckRow) -> LogsAlertEvent:
@@ -1991,6 +2098,14 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         self.check_object_permissions(self.request, alert)
         return alert
 
+    def _require_pipeline_log_access(self, alert: LogsAlertConfiguration) -> None:
+        # The logs row of an alert the platform owns keeps its old filters, and only the platform's copy is
+        # locked against an edit through the platform API.
+        filters = alert.filters
+        if alert.platform_owned and (view := locked_alert_view(team_id=alert.team_id, alert_id=alert.id)):
+            filters = LogsAlertConfiguration.from_platform_view(view, team_id=alert.team_id, now=timezone.now()).filters
+        require_pipeline_log_access(team_id=alert.team_id, user=self.request.user, filters=filters or {})
+
     def _row_or_native(self, queryset: QuerySet, *, lock: bool) -> LogsAlertConfiguration | None:
         """The alert under the URL's id: its logs row, or the platform's alert with no logs row. With
         `lock`, call it inside a transaction."""
@@ -2040,6 +2155,7 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
         with transaction.atomic():
             alert = self._get_locked_alert()
+            self._require_pipeline_log_access(alert)
             configs = build_logs_destination_configs(alert_id=str(alert.id), alert_name=alert.name, data=data)
             try:
                 hog_function_ids = create_alert_destination_hog_functions(
@@ -2088,6 +2204,7 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
         with transaction.atomic():
             alert = self._get_locked_alert()
+            self._require_pipeline_log_access(alert)
             groups = list_alert_destination_groups(
                 team_id=self.team_id,
                 alert_id=str(alert.id),
@@ -2166,6 +2283,7 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         with transaction.atomic():
             alert = self._get_locked_alert()
+            self._require_pipeline_log_access(alert)
             try:
                 customized = customize_source_destination(
                     team_id=alert.team_id,
@@ -2206,6 +2324,7 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         with transaction.atomic():
             alert = self._get_locked_alert()
+            self._require_pipeline_log_access(alert)
             try:
                 reset = reset_source_destination(
                     team_id=alert.team_id,
@@ -2296,12 +2415,18 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             raise ValidationError({"offset": f"Offset plus limit must be at most {MAX_MERGED_EVENT_ROWS}."})
         history = _with_platform_history(alert, queryset, kind=kind, rows_needed=rows_needed)
         page = self.paginate_queryset(history)
-        if page is not None:
-            serializer = LogsAlertEventSerializer(page, many=True)
-            return self.get_paginated_response(serializer.data)
-
-        serializer = LogsAlertEventSerializer(history, many=True)
-        return Response(serializer.data)
+        rows = list(history if page is None else page)
+        data = LogsAlertEventSerializer(rows, many=True).data
+        # The checks count every log, so a member who cannot see pipeline logs gets the state changes without
+        # the counts, unless the check is on record as having read none. A check the logs stack made kept
+        # no record of what it read.
+        if pipeline_logs_hidden(team_id=alert.team_id, user=request.user, filters={}):
+            app_log_checks = history.app_log_checks if isinstance(history, _EventWindow) else frozenset()
+            for row, event in zip(rows, data):
+                if row.id not in app_log_checks:
+                    event["result_count"] = None
+                    event["threshold_breached"] = None
+        return Response(data) if page is None else self.get_paginated_response(data)
 
     @extend_schema(
         request=None,
@@ -2314,6 +2439,8 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             # The logs row first, then the platform copy: an edit takes the two locks in that order, and the
             # opposite order deadlocks against it.
             alert = self._get_locked_alert()
+            # A reset restarts the checks, like turning the alert on.
+            self._require_pipeline_log_access(alert)
             previous_failures = alert.consecutive_failures
             if alert.platform_owned:
                 # The platform skips a broken alert, so the reset has to reach its copy. Its state decides,
@@ -2409,6 +2536,7 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             alert=fake_alert,
             date_from=date_from_dt,
             date_to=date_to_dt,
+            user=request.user if isinstance(request.user, User) else None,
         ).execute_bucketed(interval_minutes=cadence_minutes, limit=MAX_SIMULATE_BUCKETS)
 
         cadence_buckets = _fill_empty_buckets(sparse_buckets, date_from_dt, date_to_dt, cadence_minutes)
