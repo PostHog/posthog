@@ -713,7 +713,7 @@ def move_test_sender_emails(team_id: int) -> int:
     ).values_list("id", "content")
     moved = 0
     for template_id, content in templates:
-        address = (_template_sender((content or {}).get("email") or {}).get("email") or "").strip()
+        address = _template_sender((content or {}).get("email") or {}).get("email") or ""
         # Only an email that can move is saved, so a verification doesn't write a version for every other one.
         if not _has_sender_for(team_id, address):
             continue
