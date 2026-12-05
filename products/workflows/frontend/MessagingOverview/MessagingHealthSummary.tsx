@@ -17,6 +17,7 @@ import { ATTENTION_REASON_LABELS } from './messagingMetrics'
 
 const PROJECT_REASON_LABELS: Record<MessagingAttentionReasonEnumApi, string> = {
     ...ATTENTION_REASON_LABELS,
+    email_sending_paused: 'Email sending is paused for this project.',
     workflow_email_paused: 'PostHog paused email for at least one workflow.',
 }
 

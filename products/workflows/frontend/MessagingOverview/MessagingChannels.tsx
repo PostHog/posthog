@@ -1,7 +1,7 @@
 import { useMountedLogic, useValues } from 'kea'
 
 import { IconCheckCircle, IconWarning } from '@posthog/icons'
-import { LemonButton, LemonSkeleton, LemonTag } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, LemonSkeleton, LemonTag, Link } from '@posthog/lemon-ui'
 
 import { urls } from 'scenes/urls'
 
@@ -24,7 +24,12 @@ function DnsTags({ status }: { status: EmailDomainStatusApi | null | undefined }
         <div className="flex flex-wrap gap-1">
             {DNS_RECORDS.map(({ label, kinds }) => {
                 const records = status.records.filter((record) => kinds.includes(record.kind))
-                const ok = records.length > 0 && records.every((record) => record.status === 'verified')
+                // The provider never verifies the apex SPF record, so a published one counts.
+                const ok =
+                    records.length > 0 &&
+                    records.every(
+                        (record) => record.status === 'verified' || (record.kind === 'spf' && record.status === 'found')
+                    )
                 return (
                     <LemonTag key={label} size="small" type={ok ? 'success' : 'warning'}>
                         {`${label} ${ok ? 'verified' : records.length === 0 ? 'not set up' : 'pending'}`}
@@ -38,6 +43,7 @@ function DnsTags({ status }: { status: EmailDomainStatusApi | null | undefined }
 export function MessagingChannels(): JSX.Element {
     useMountedLogic(messagingChannelsLogic)
     const {
+        integrations,
         integrationsLoading,
         domainGroupedEmailIntegrations,
         domainStatuses,
@@ -47,6 +53,17 @@ export function MessagingChannels(): JSX.Element {
 
     if (integrationsLoading && domainGroupedEmailIntegrations.length === 0) {
         return <LemonSkeleton className="h-32 w-full" />
+    }
+    if (integrations === null) {
+        return (
+            <div className="flex flex-col gap-3" data-attr="messaging-overview-channels">
+                <h3 className="m-0 text-sm font-semibold">Channels</h3>
+                <LemonBanner type="warning">
+                    Couldn't load your channels. Check them on the{' '}
+                    <Link to={urls.workflows('channels')}>channels page</Link>.
+                </LemonBanner>
+            </div>
+        )
     }
 
     return (

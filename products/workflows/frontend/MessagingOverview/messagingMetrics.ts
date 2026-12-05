@@ -14,7 +14,7 @@ export const KIND_LABELS: Record<MessagingOverviewKindEnumApi, string> = {
 }
 
 export const ATTENTION_REASON_LABELS: Record<MessagingAttentionReasonEnumApi, string> = {
-    email_sending_paused: 'Email sending is paused for this project.',
+    email_sending_paused: 'PostHog paused email for this message.',
     broadcast_failed: 'The broadcast failed to send.',
     bounce_rate_high: 'Too many emails bounce.',
     complaint_rate_high: 'Too many people mark the email as spam.',

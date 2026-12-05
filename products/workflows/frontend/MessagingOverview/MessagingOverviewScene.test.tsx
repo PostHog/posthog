@@ -101,6 +101,14 @@ const MAIL_DOMAIN_STATUS: EmailDomainStatusApi = {
             type: 'TXT',
             value: 'v=spf1 include:amazonses.com ~all',
             priority: null,
+            status: 'found',
+        },
+        {
+            kind: 'mail_from_spf',
+            hostname: 'bounce.mail.example.com',
+            type: 'TXT',
+            value: 'v=spf1 include:amazonses.com ~all',
+            priority: null,
             status: 'verified',
         },
         {
@@ -236,6 +244,7 @@ describe('MessagingOverviewScene', () => {
     let unmount: (() => void) | null
     let sendingStateWithheld: boolean
     let failuresLeft: number
+    let integrationsFail: boolean
 
     function open(url: string, flags: string[] = [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]): void {
         featureFlagLogic.actions.setFeatureFlags(flags, Object.fromEntries(flags.map((flag) => [flag, true])))
@@ -289,6 +298,7 @@ describe('MessagingOverviewScene', () => {
         unmount = null
         sendingStateWithheld = false
         failuresLeft = 0
+        integrationsFail = false
         const held = new Promise<void>((resolve) => {
             releaseHeld = resolve
         })
@@ -318,10 +328,10 @@ describe('MessagingOverviewScene', () => {
                     }
                     return [200, overview]
                 },
-                '/api/projects/:team_id/integrations/': () => [
-                    200,
-                    { count: INTEGRATIONS.length, next: null, previous: null, results: INTEGRATIONS },
-                ],
+                '/api/projects/:team_id/integrations/': () =>
+                    integrationsFail
+                        ? [500, { detail: 'Server error' }]
+                        : [200, { count: INTEGRATIONS.length, next: null, previous: null, results: INTEGRATIONS }],
                 '/api/projects/:team_id/integrations/:id/email/status/': ({ params }) =>
                     params.id === '11' ? [200, MAIL_DOMAIN_STATUS] : [500, { detail: 'Server error' }],
                 '/api/projects/:team_id/workflow_setup/status/': () => {
@@ -558,6 +568,19 @@ describe('MessagingOverviewScene', () => {
         fireEvent.click(element('messaging-overview-back-to-health'))
         expect(element('messaging-overview-health-card')).toHaveTextContent('Messaging health')
         expect(document.querySelector('[data-attr="messaging-overview-channels"]')).toBeNull()
+    })
+
+    it('says the channels could not load instead of showing none', async () => {
+        integrationsFail = true
+        open('/messaging')
+        await sentTotal('42')
+
+        fireEvent.click(element('messaging-overview-view-channels'))
+
+        await waitFor(() =>
+            expect(element('messaging-overview-channels')).toHaveTextContent("Couldn't load your channels.")
+        )
+        expect(element('messaging-overview-channels')).not.toHaveTextContent('No email domain yet')
     })
 
     it.each([
