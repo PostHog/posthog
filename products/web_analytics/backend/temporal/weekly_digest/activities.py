@@ -1,11 +1,11 @@
 import time
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from datetime import datetime, timedelta
 from itertools import batched
 
 from django.conf import settings
 from django.db import close_old_connections
-from django.db.models import Exists, OuterRef, QuerySet
+from django.db.models import Count, Exists, OuterRef, QuerySet
 from django.utils import timezone
 
 import structlog
@@ -30,7 +30,11 @@ from posthog.temporal.common.digest import OrgBatchPageResult, paginate_index, p
 from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.user_permissions import UserPermissions
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.web_analytics.backend import weekly_digest
+from products.web_analytics.backend.models import WebAnalyticsVisit
 from products.web_analytics.backend.recap import recap_url_for_team
 from products.web_analytics.backend.temporal.weekly_digest.types import (
     WA_DIGEST_EMAIL_UNAVAILABLE_TYPE,
@@ -46,6 +50,8 @@ logger = structlog.get_logger(__name__)
 
 _DIGEST_SETTING: NotificationSettingType = NotificationSetting.WEB_ANALYTICS_WEEKLY_DIGEST.value
 CAPACITY_RETRY_BUDGET_SECONDS = 600
+AUDIENCE_VISIT_LOOKBACK_DAYS = 90
+AUDIENCE_VISIT_USER_BATCH_SIZE = 500
 
 
 def _get_org_queryset_for_digest(input: WAWeeklyDigestInput) -> tuple[QuerySet[Organization], datetime | None]:
@@ -128,11 +134,23 @@ def _accessible_teams(
     user: User, org: Organization, membership: OrganizationMembership, teams: Iterable[Team]
 ) -> list[Team]:
     user_perms = UserPermissions(user)
-    return [
+    member_teams = [
         team
         for team in teams
         if user_perms.team(team).effective_membership_level_for_parent_membership(org, membership) is not None
     ]
+    subject = Subject(user_id=user.pk)
+    allowed = authorization.check(
+        [
+            CheckRequest(
+                resource=Resource(type=ResourceType.WEB_ANALYTICS, project_id=team.pk),
+                action=Action.VIEW,
+                subject=subject,
+            )
+            for team in member_teams
+        ]
+    )
+    return [team for team, team_allowed in zip(member_teams, allowed) if team_allowed]
 
 
 def _split_by_setting(
@@ -154,6 +172,7 @@ def _resolve_recipient(
     accessible_team_ids: list[int],
     teams_by_id: dict[int, Team],
     visitor_counts: dict[int, int] | None,
+    visit_days: dict[int, int],
     locks: dict[GovernedSetting, bool],
 ) -> _DigestRecipient | None:
     if not accessible_team_ids:
@@ -165,7 +184,13 @@ def _resolve_recipient(
             return None
         auto_selected_team_id = weekly_digest.choose_project_for_user(
             user,
-            {team_id: visitor_counts.get(team_id, 0) for team_id in accessible_team_ids},
+            {
+                team_id: visitor_counts.get(team_id, 0)
+                for team_id in accessible_team_ids
+                if locks.get(GovernedSetting(setting=weekly_digest.DIGEST_PROJECT_SETTING_KEY, scope_id=str(team_id)))
+                is not False
+            },
+            visit_days=visit_days,
             org_team_ids=teams_by_id.keys(),
         )
 
@@ -253,11 +278,37 @@ def _send_digest_email(
     return True
 
 
-def _is_user_flag_enabled(user: User, org_id: str, flag_key: str) -> bool:
+def _audience_visit_days(
+    memberships: Iterable[OrganizationMembership], team_ids: Collection[int]
+) -> dict[int, dict[int, int]]:
+    org_team_keys = {str(team_id) for team_id in team_ids}
+    active_users = [m.user for m in memberships if m.user.is_active]
+    audience: dict[int, dict[int, int]] = {
+        user.id: {}
+        for user in active_users
+        if org_team_keys
+        & ((user.partial_notification_settings or {}).get(weekly_digest.DIGEST_PROJECT_SETTING_KEY) or {}).keys()
+    }
+    visit_cutoff = timezone.now().date() - timedelta(days=AUDIENCE_VISIT_LOOKBACK_DAYS)
+    unselected_user_ids = [user.id for user in active_users if user.id not in audience]
+    for user_ids in batched(unselected_user_ids, AUDIENCE_VISIT_USER_BATCH_SIZE, strict=False):
+        visit_rows = (
+            WebAnalyticsVisit.objects.unscoped()
+            .filter(team_id__in=team_ids, user_id__in=user_ids, visit_date__gte=visit_cutoff)
+            .values("user_id", "team_id")
+            .annotate(visit_days=Count("id"))
+            .values_list("user_id", "team_id", "visit_days")
+        )
+        for user_id, team_id, visit_days in visit_rows:
+            audience.setdefault(user_id, {})[team_id] = visit_days
+    return audience
+
+
+def _is_user_recap_enabled(user: User, org_id: str) -> bool:
     try:
         return bool(
             posthoganalytics.feature_enabled(
-                flag_key,
+                "web-analytics-recap",
                 distinct_id=str(user.distinct_id),
                 groups={"organization": org_id},
                 only_evaluate_locally=False,
@@ -267,21 +318,13 @@ def _is_user_flag_enabled(user: User, org_id: str, flag_key: str) -> bool:
     except Exception as e:
         logger.warning(
             "wa digest: flag eval failed, treating user as not enabled",
-            flag_key=flag_key,
+            flag_key="web-analytics-recap",
             user_id=str(user.uuid),
             org_id=org_id,
             error=str(e),
         )
         capture_exception(e, {"user_id": str(user.uuid), "org_id": org_id})
         return False
-
-
-def _is_user_recap_enabled(user: User, org_id: str) -> bool:
-    return _is_user_flag_enabled(user, org_id, "web-analytics-recap")
-
-
-def _is_user_targeted_for_digest(user: User, org_id: str) -> bool:
-    return _is_user_flag_enabled(user, org_id, "web-analytics-weekly-digest")
 
 
 def _build_and_send_for_org(
@@ -298,15 +341,16 @@ def _build_and_send_for_org(
         counts.skipped_reason = "org_not_found"
         return counts
 
-    memberships = list(OrganizationMembership.objects.prefetch_related("user").filter(organization_id=org.id))
-    targeted_memberships = [m for m in memberships if _is_user_targeted_for_digest(m.user, str(org.id))]
-    if not targeted_memberships:
-        counts.skipped_reason = "no_targeted_memberships"
-        return counts
-
     teams_by_id = {team.id: team for team in Team.objects.filter(organization_id=org.id)}
     if not teams_by_id:
         counts.skipped_reason = "no_teams"
+        return counts
+
+    memberships = list(OrganizationMembership.objects.prefetch_related("user").filter(organization_id=org.id))
+    visit_days_by_user = _audience_visit_days(memberships, teams_by_id.keys())
+    targeted_memberships = [m for m in memberships if m.user_id in visit_days_by_user]
+    if not targeted_memberships:
+        counts.skipped_reason = "no_targeted_memberships"
         return counts
 
     locks_by_user = notification_locks_for_users([m.user_id for m in targeted_memberships], organization_id=org.id)
@@ -352,6 +396,7 @@ def _build_and_send_for_org(
             accessible_team_ids=accessible_team_ids_by_user[membership.user_id],
             teams_by_id=teams_by_id,
             visitor_counts=ranking_counts,
+            visit_days=visit_days_by_user[membership.user_id],
             locks=locks_by_user.get(membership.user_id, {}),
         )
         if recipient is None:

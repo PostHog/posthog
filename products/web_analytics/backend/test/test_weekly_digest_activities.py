@@ -1,5 +1,6 @@
 from datetime import timedelta
 
+import pytest
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
@@ -12,11 +13,14 @@ from posthog.clickhouse.client.execute import KillSwitchLevel
 from posthog.exceptions import ClickHouseAtCapacity
 from posthog.models import OrganizationMembership, Team, User
 from posthog.models.organization import Organization
+from posthog.models.organization_notification_lock import OrganizationMemberNotificationLock
+from posthog.test.project_access import enable_access_control
 
+from products.access_control.backend.models.access_control import AccessControl
+from products.web_analytics.backend.models import WebAnalyticsVisit
 from products.web_analytics.backend.temporal.weekly_digest.activities import (
     _build_and_send_for_org,
     _get_org_batch_page,
-    _is_user_targeted_for_digest,
     _run_wa_digest_batch,
     _send_test_digest,
 )
@@ -77,15 +81,17 @@ class _DigestTestBase(APIBaseTest):
         self.user.partial_notification_settings = {DIGEST_PROJECT_SETTING_KEY: {str(t.id): enabled for t in teams}}
         self.user.save()
 
+    def _visit(self, team: Team, user: User | None = None, days_ago: int = 0) -> None:
+        WebAnalyticsVisit.objects.unscoped().create(
+            team=team, user=user or self.user, visit_date=timezone.now().date() - timedelta(days=days_ago)
+        )
+
 
 class TestBuildAndSendForOrg(_DigestTestBase):
     def setUp(self):
         super().setUp()
         self.visitors: dict[int, int] = {self.team.id: 10}
-        self._patch(
-            "products.web_analytics.backend.temporal.weekly_digest.activities.posthoganalytics.feature_enabled",
-            return_value=True,
-        )
+        self._visit(self.team)
         self.mock_build_digest = self._patch(
             "products.web_analytics.backend.weekly_digest.build_team_digest",
             side_effect=lambda team, **_kwargs: _make_team_digest(team, visitors=self.visitors.get(team.id, 0)),
@@ -112,9 +118,31 @@ class TestBuildAndSendForOrg(_DigestTestBase):
         self.user.refresh_from_db()
         return (self.user.partial_notification_settings or {}).get(DIGEST_PROJECT_SETTING_KEY)
 
-    def test_first_run_enrolls_the_busiest_project_and_sends(self):
-        team_b = Team.objects.create(organization=self.organization, name="Team B")
-        self.visitors = {self.team.id: 10, team_b.id: 50}
+    @parameterized.expand(
+        [
+            ("the_most_visited_project_beats_a_busier_one", 0, False, "visited"),
+            ("equal_visits_fall_back_to_the_busiest_project", 1, False, "busiest"),
+            ("a_project_the_org_locked_off_is_never_chosen", 1, True, "visited"),
+        ]
+    )
+    def test_first_run_enrolls_one_project_and_sends(
+        self, _name: str, busiest_visit_days: int, busiest_locked_off: bool, expected: str
+    ):
+        busiest = Team.objects.create(organization=self.organization, name="Busiest")
+        self.visitors = {self.team.id: 10, busiest.id: 50}
+        for days_ago in range(busiest_visit_days):
+            self._visit(busiest, days_ago=days_ago)
+        if busiest_locked_off:
+            OrganizationMemberNotificationLock.objects.create(
+                organization=self.organization,
+                organization_membership=OrganizationMembership.objects.get(
+                    user=self.user, organization=self.organization
+                ),
+                setting=DIGEST_PROJECT_SETTING_KEY,
+                scope_id=str(busiest.id),
+                locked_value=False,
+            )
+        selected, other = (self.team, busiest) if expected == "visited" else (busiest, self.team)
 
         counts = _build_and_send_for_org(str(self.organization.id))
 
@@ -123,10 +151,10 @@ class TestBuildAndSendForOrg(_DigestTestBase):
         assert kwargs["subject"] == f"Web analytics weekly digest for {self.organization.name}"
         assert "_test_" not in kwargs["campaign_key"]
         self.mock_message.add_user_recipient.assert_called_once_with(self.user)
-        assert [s["team"].id for s in self._sections()] == [team_b.id]
-        assert kwargs["template_context"]["disabled_project_names"] == [self.team.name]
-        assert self._stored_selection() == {str(team_b.id): True}
-        assert self._built_team_ids() == {team_b.id}
+        assert [s["team"].id for s in self._sections()] == [selected.id]
+        assert kwargs["template_context"]["disabled_project_names"] == [other.name]
+        assert self._stored_selection() == {str(selected.id): True}
+        assert self._built_team_ids() == {selected.id}
 
     def test_ranking_leaves_out_test_accounts_the_project_filters(self):
         team_b = Team.objects.create(organization=self.organization, name="Team B")
@@ -210,6 +238,7 @@ class TestBuildAndSendForOrg(_DigestTestBase):
         OrganizationMembership.objects.create(
             organization=other_org, user=self.user, level=OrganizationMembership.Level.MEMBER
         )
+        self._visit(other_team)
         self.visitors = {self.team.id: 10, other_team.id: 20}
 
         _build_and_send_for_org(str(self.organization.id))
@@ -232,6 +261,33 @@ class TestBuildAndSendForOrg(_DigestTestBase):
         self.mock_email_class.assert_not_called()
         self.mock_build_digest.assert_not_called()
         assert self._stored_selection() == {str(self.team.id): False}
+
+    @parameterized.expand(
+        [
+            ("recent_visit", 90, False, False, True, 1),
+            ("visit_past_the_lookback", 91, False, False, True, 0),
+            ("visit_only_in_another_org", 0, True, False, True, 0),
+            ("selected_project_without_a_visit", None, False, True, True, 1),
+            ("no_visit_and_no_selection", None, False, False, True, 0),
+            ("inactive_user_with_a_recent_visit", 0, False, False, False, 0),
+        ]
+    )
+    def test_audience_is_selected_projects_or_recent_visitors(
+        self, _name, visit_days_ago, visit_in_other_org, selected, is_active, expected_sent
+    ):
+        WebAnalyticsVisit.objects.unscoped().filter(user=self.user).delete()
+        if visit_days_ago is not None:
+            other_team = Team.objects.create(organization=Organization.objects.create(name="Other org"))
+            self._visit(other_team if visit_in_other_org else self.team, days_ago=visit_days_ago)
+        if selected:
+            self._select_projects(self.team)
+        self.user.is_active = is_active
+        self.user.save()
+
+        counts = _build_and_send_for_org(str(self.organization.id))
+
+        assert counts.sent == expected_sent
+        assert counts.skipped_reason == (None if expected_sent else "no_targeted_memberships")
 
     def test_a_project_without_traffic_skips_the_runners(self):
         team_b = Team.objects.create(organization=self.organization, name="Team B")
@@ -301,6 +357,8 @@ class TestBuildAndSendForOrg(_DigestTestBase):
     def test_a_project_whose_section_fails_is_not_enrolled(self):
         team_b = Team.objects.create(organization=self.organization, name="Team B")
         self.visitors = {self.team.id: 10, team_b.id: 50}
+        for days_ago in range(2):
+            self._visit(team_b, days_ago=days_ago)
         other = User.objects.create_and_join(self.organization, "other@example.com", "testtest")
         other.partial_notification_settings = {DIGEST_PROJECT_SETTING_KEY: {str(self.team.id): True}}
         other.save()
@@ -334,6 +392,23 @@ class TestBuildAndSendForOrg(_DigestTestBase):
         counts = _build_and_send_for_org(str(self.organization.id))
 
         assert counts.sent == 0
+        self.mock_email_class.assert_not_called()
+
+    @pytest.mark.ee
+    def test_a_member_denied_web_analytics_on_a_project_does_not_get_it(self):
+        enable_access_control(self.organization)
+        membership = OrganizationMembership.objects.get(user=self.user, organization=self.organization)
+        membership.level = OrganizationMembership.Level.MEMBER
+        membership.save()
+        AccessControl.objects.create(
+            team=self.team, resource="web_analytics", access_level="none", organization_member=membership
+        )
+        self._select_projects(self.team)
+
+        counts = _build_and_send_for_org(str(self.organization.id))
+
+        assert counts.sent == 0
+        self.mock_build_digest.assert_not_called()
         self.mock_email_class.assert_not_called()
 
     def test_raises_when_no_team_section_can_be_built(self):
@@ -685,11 +760,10 @@ class TestRunWaDigestBatch(APIBaseTest):
             level=OrganizationMembership.Level.MEMBER,
         )
 
+        for user in (self.user, opted_out):
+            WebAnalyticsVisit.objects.unscoped().create(team=self.team, user=user, visit_date=timezone.now().date())
+
         with (
-            patch(
-                "products.web_analytics.backend.temporal.weekly_digest.activities.posthoganalytics.feature_enabled",
-                return_value=True,
-            ),
             patch(
                 "products.web_analytics.backend.weekly_digest.build_team_digest",
                 side_effect=lambda team, **_kwargs: _make_team_digest(team),
@@ -706,38 +780,3 @@ class TestRunWaDigestBatch(APIBaseTest):
         assert totals.orgs_processed == 1
         assert totals.emails_sent == 1
         assert totals.emails_skipped_optout == 1
-
-
-class TestIsUserTargetedForDigest(APIBaseTest):
-    def test_returns_true_when_flag_evaluates_true(self):
-        with patch(
-            "products.web_analytics.backend.temporal.weekly_digest.activities.posthoganalytics.feature_enabled",
-            return_value=True,
-        ) as mock_flag:
-            assert _is_user_targeted_for_digest(self.user, str(self.organization.id)) is True
-
-        kwargs = mock_flag.call_args.kwargs
-        assert kwargs["only_evaluate_locally"] is False
-        assert kwargs["groups"] == {"organization": str(self.organization.id)}
-        assert kwargs["distinct_id"] == str(self.user.distinct_id)
-
-    def test_returns_false_when_flag_evaluates_false(self):
-        with patch(
-            "products.web_analytics.backend.temporal.weekly_digest.activities.posthoganalytics.feature_enabled",
-            return_value=False,
-        ):
-            assert _is_user_targeted_for_digest(self.user, str(self.organization.id)) is False
-
-    def test_fails_closed_on_flag_service_error(self):
-        with patch(
-            "products.web_analytics.backend.temporal.weekly_digest.activities.posthoganalytics.feature_enabled",
-            side_effect=RuntimeError("decide endpoint timeout"),
-        ):
-            assert _is_user_targeted_for_digest(self.user, str(self.organization.id)) is False
-
-    def test_returns_false_when_flag_evaluator_returns_none(self):
-        with patch(
-            "products.web_analytics.backend.temporal.weekly_digest.activities.posthoganalytics.feature_enabled",
-            return_value=None,
-        ):
-            assert _is_user_targeted_for_digest(self.user, str(self.organization.id)) is False

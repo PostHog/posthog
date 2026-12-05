@@ -1,7 +1,10 @@
 from collections.abc import Callable, Collection
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from django.db import transaction
+
+if TYPE_CHECKING:
+    from _typeshed import SupportsRichComparison
 
 
 def _needs_selection(stored_settings: dict | None, setting_key: str, org_team_ids: Collection[int] | None) -> bool:
@@ -29,7 +32,7 @@ def pick_digest_project(
     user: Any,
     team_data: dict[int, Any],
     setting_key: str,
-    sort_key: Callable[[Any], float],
+    sort_key: Callable[[Any], "SupportsRichComparison"],
     org_team_ids: Collection[int] | None = None,
 ) -> int | None:
     if not team_data or not needs_digest_selection(user, setting_key, org_team_ids):
@@ -63,7 +66,7 @@ def auto_select_digest_project(
     user: Any,
     team_data: dict[int, Any],
     setting_key: str,
-    sort_key: Callable[[Any], float],
+    sort_key: Callable[[Any], "SupportsRichComparison"],
     persist: bool = True,
     org_team_ids: Collection[int] | None = None,
 ) -> bool:

@@ -1,5 +1,5 @@
 import time
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from datetime import datetime, timedelta
 from functools import partial
 from typing import TypeVar
@@ -652,13 +652,23 @@ def needs_project_selection(user: User, *, org_team_ids: Collection[int]) -> boo
     return needs_digest_selection(user, DIGEST_PROJECT_SETTING_KEY, org_team_ids)
 
 
-def choose_project_for_user(user: User, visitor_counts: dict[int, int], *, org_team_ids: Collection[int]) -> int | None:
-    """For users who have no WA digest project enabled in this organization, choose the project with the most visitors.
+def choose_project_for_user(
+    user: User,
+    visitor_counts: dict[int, int],
+    *,
+    visit_days: Mapping[int, int],
+    org_team_ids: Collection[int],
+) -> int | None:
+    """For users who have no WA digest project enabled in this organization, choose the project they opened web analytics in on the most days, then the one with the most visitors.
 
     The choice is applied to the loaded user only. `save_project_selection` stores it.
     """
     team_id = pick_digest_project(
-        user, visitor_counts, DIGEST_PROJECT_SETTING_KEY, sort_key=lambda visitors: visitors, org_team_ids=org_team_ids
+        user,
+        {team_id: (visit_days.get(team_id, 0), visitors) for team_id, visitors in visitor_counts.items()},
+        DIGEST_PROJECT_SETTING_KEY,
+        sort_key=lambda ranking: ranking,
+        org_team_ids=org_team_ids,
     )
     if team_id is not None:
         apply_digest_selection(user, DIGEST_PROJECT_SETTING_KEY, team_id)
