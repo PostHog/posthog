@@ -916,12 +916,16 @@ function showFlagCohortOutcome(
  * so a copy failure must not fail the save.
  */
 async function copyNewFlagToAdditionalProjects(
-    organizationId: string,
+    organizationId: string | null,
     flagKey: string,
-    fromProjectId: number,
-    targetProjectIds: number[],
+    fromProjectId: number | null,
+    selectedProjectIds: number[],
     teams: TeamBasicType[] | null | undefined
 ): Promise<void> {
+    const targetProjectIds = selectedProjectIds.filter((projectId) => projectId !== fromProjectId)
+    if (targetProjectIds.length === 0 || !organizationId || !fromProjectId) {
+        return
+    }
     const projectName = (projectId: number | null): string =>
         (projectId !== null && teams?.find((team) => team.id === projectId)?.name) || `Project ${projectId}`
 
@@ -1365,6 +1369,92 @@ function rebaseEditsOntoServerFlag(
 // working copy — or an unsaved edit would be folded into the baseline and read as clean.
 function toFeatureFlagBaseline(flag: FeatureFlagType | null): FeatureFlagType | null {
     return flag ? (indexToVariantKeyFeatureFlagPayloads(cleanFlag(flag)) as FeatureFlagType) : null
+}
+
+type LostSaveOutcome = 'landed' | 'not_landed' | 'lookup_failed'
+
+interface LostSaveLookup {
+    outcome: LostSaveOutcome
+    flag: FeatureFlagType | null
+}
+
+const LOST_SAVE_NOT_LANDED: LostSaveLookup = { outcome: 'not_landed', flag: null }
+const LOST_SAVE_LOOKUP_FAILED: LostSaveLookup = { outcome: 'lookup_failed', flag: null }
+
+const LOST_SAVE_LOOKUP_TIMEOUT_MS = 5000
+
+// Checks that every field and filter part the save changed from `baseline` holds the sent value in `stored`.
+// Fields that start with `_` are request options that the server does not store.
+function storedFlagHoldsEdits(
+    sent: Partial<FeatureFlagType>,
+    baseline: FeatureFlagType,
+    stored: FeatureFlagType
+): boolean {
+    const local = toFeatureFlagBaseline(sent as FeatureFlagType) as FeatureFlagType
+    const server = toFeatureFlagBaseline(stored) as FeatureFlagType
+    const holds = (localValue: unknown, baselineValue: unknown, serverValue: unknown): boolean =>
+        objectsEqual(localValue, baselineValue) || objectsEqual(serverValue, localValue)
+    const fields = Object.keys(local).filter(
+        (field) => field !== 'version' && field !== 'filters' && !field.startsWith('_')
+    ) as (keyof FeatureFlagType)[]
+    const [localFilters, baselineFilters, serverFilters] = [local, baseline, server].map(filtersRecord)
+    return (
+        fields.every((field) => holds(local[field], baseline[field], server[field])) &&
+        filterParts(localFilters, baselineFilters).every((keys) =>
+            keys.every((key) => holds(localFilters[key], baselineFilters[key], serverFilters[key]))
+        )
+    )
+}
+
+// A save whose response never arrived can still have been written. A retry of a written create fails on the
+// unique key. A retry of a written update can fail with a 409 that names the user's own save. A written update
+// sets `version` to the sent version plus one, sets `last_modified_by` to the caller, and changes `updated_at`.
+// A change to a flag this flag depends on also raises `version`, but it leaves the other two fields as they
+// were. The same user can also write the flag from another tab or through the API, so the stored flag must
+// also hold this save's edits. `knownFlagIdWithKey` is a flag that the key check found before the save, so
+// this save did not create it.
+async function findLostSave(
+    projectId: string,
+    sent: Partial<FeatureFlagType>,
+    baseline: FeatureFlagType,
+    userId: number | undefined,
+    knownFlagIdWithKey: number | null
+): Promise<LostSaveLookup> {
+    if (userId === undefined) {
+        return LOST_SAVE_LOOKUP_FAILED
+    }
+    try {
+        // The retry toast waits for this lookup, so a stalled request must not hold it back for long.
+        const options = { signal: AbortSignal.timeout(LOST_SAVE_LOOKUP_TIMEOUT_MS) }
+        const retrieve = async (id: number): Promise<FeatureFlagType> =>
+            (await featureFlagsRetrieve(projectId, id, options)) as unknown as FeatureFlagType
+        let stored: FeatureFlagType
+        if (sent.id) {
+            stored = await retrieve(sent.id)
+            const written =
+                stored.version === (sent.version ?? 0) + 1 &&
+                stored.last_modified_by?.id === userId &&
+                stored.updated_at !== sent.updated_at
+            if (!written) {
+                return LOST_SAVE_NOT_LANDED
+            }
+        } else {
+            if (!sent.key) {
+                return LOST_SAVE_LOOKUP_FAILED
+            }
+            const matches = await featureFlagsList(projectId, { key: sent.key }, options)
+            const created = matches.results?.find(
+                (flag) => flag.key === sent.key && flag.created_by?.id === userId && flag.id !== knownFlagIdWithKey
+            )
+            if (!created) {
+                return LOST_SAVE_NOT_LANDED
+            }
+            stored = await retrieve(created.id)
+        }
+        return storedFlagHoldsEdits(sent, baseline, stored) ? { outcome: 'landed', flag: stored } : LOST_SAVE_NOT_LANDED
+    } catch {
+        return LOST_SAVE_LOOKUP_FAILED
+    }
 }
 
 // Strip out sort_key from groups before saving. The sort_key is here for React to be able to
@@ -3889,18 +3979,13 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                         // stays true until the copies resolve. FeatureFlag.tsx swaps the form for
                         // a skeleton while that flag is set, which blocks a second submit through
                         // the copy phase.
-                        const alsoCreateIn = values.alsoCreateInProjects.filter(
-                            (projectId) => projectId !== values.currentProjectId
+                        await copyNewFlagToAdditionalProjects(
+                            values.currentOrganizationId,
+                            savedFlag.key,
+                            values.currentProjectId,
+                            values.alsoCreateInProjects,
+                            values.currentOrganization?.teams
                         )
-                        if (alsoCreateIn.length > 0 && values.currentOrganizationId && values.currentProjectId) {
-                            await copyNewFlagToAdditionalProjects(
-                                String(values.currentOrganizationId),
-                                savedFlag.key,
-                                values.currentProjectId,
-                                alsoCreateIn,
-                                values.currentOrganization?.teams
-                            )
-                        }
                     } else {
                         // Updating an existing flag - include version in preparedFlag
                         const cachedFlag = featureFlagsLogic
@@ -4786,7 +4871,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
             // Set all completed tasks at once to avoid conflicts
             globalSetupLogic.findMounted()?.actions.markTaskAsCompleted(completedTasks)
         },
-        saveFeatureFlagFailure: async ({ errorObject }) => {
+        saveFeatureFlagFailure: async ({ errorObject }, breakpoint) => {
             if (isRollbackReasonRequiredError(errorObject)) {
                 actions.askRollbackReason('save')
                 return
@@ -4865,11 +4950,44 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
             // initKea only toasts errors that carry a status, so a request that never reached the
             // server needs its own toast.
             if (errorObject?.status === undefined) {
-                posthog.capture('feature flag save failed', { reason: errorObject?.name ?? null })
+                const failedPayload: Partial<FeatureFlagType> = cache.lastSaveAttempt
+                const formBeforeLookup = values.featureFlag
+                // saveFeatureFlagSuccess clears the selected projects, so read them before it runs.
+                const selectedProjectIds = values.alsoCreateInProjects
+                const knownConflict = values.currentKeyConflict
+                const lostSave = await findLostSave(
+                    String(values.currentProjectId),
+                    failedPayload,
+                    values.originalFeatureFlag ?? (toFeatureFlagBaseline(NEW_FLAG) as FeatureFlagType),
+                    values.user?.id,
+                    knownConflict?.exact ? knownConflict.existingFlagId : null
+                )
+                // pinned: analytics event name.
+                posthog.capture('feature flag save failed', {
+                    reason: errorObject?.name ?? null,
+                    outcome: lostSave.outcome,
+                })
+                breakpoint()
+                // An edit made during the lookup is not in the stored flag. Adopting the stored flag would discard it.
+                if (lostSave.flag && values.featureFlag === formBeforeLookup) {
+                    actions.saveFeatureFlagSuccess(variantKeyToIndexFeatureFlagPayloads(lostSave.flag))
+                    refreshTreeItem('feature_flag', String(lostSave.flag.id))
+                    // The loader copies a new flag to other projects only after the create responds. The copy
+                    // catches its own errors. So a create that lost its response made no copies.
+                    if (!failedPayload.id) {
+                        await copyNewFlagToAdditionalProjects(
+                            values.currentOrganizationId,
+                            lostSave.flag.key,
+                            values.currentProjectId,
+                            selectedProjectIds,
+                            values.currentOrganization?.teams
+                        )
+                    }
+                    return
+                }
                 // A form save retries through the form, so edits made after this failure are saved too.
                 // Other saves (sidebar tags) are not in the working copy, so they resend their payload.
                 const isFormSave = values.isEditingFlag || props.id === 'new'
-                const failedPayload = cache.lastSaveAttempt
                 lemonToast.error("We couldn't save this feature flag. Your changes are still here.", {
                     button: {
                         label: 'Try again',
