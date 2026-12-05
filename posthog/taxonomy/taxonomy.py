@@ -567,6 +567,10 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
             "label": "Slack message received",
             "description": "Fires when a message is posted in a Slack channel PostHog is connected to.",
         },
+        "$workflows_ab_test_assigned": {
+            "label": "Workflow A/B test assigned",
+            "description": "Fires each time a person reaches an A/B test step in a workflow and takes the branch of their variant. `$feature/<flag key>` holds the variant, and `$workflow_action_id` names the step. It is the exposure event of the step's experiment.",
+        },
         # Descriptions here must stay in step with the matching workflow email metric definitions in
         # products/workflows/frontend/Workflows/workflowMetricsSummaryLogic.ts, since the two surfaces
         # count the same thing.
