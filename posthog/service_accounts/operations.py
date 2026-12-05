@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 from datetime import datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from django.db import transaction
 from django.db.models import QuerySet
@@ -94,3 +94,13 @@ def create_api_key(
         expires_at=expires_at,
         description=description,
     )
+
+
+def set_service_account_active(
+    organization: Organization, account_id: UUID, *, is_active: bool
+) -> OrganizationMembership:
+    with transaction.atomic():
+        membership = service_accounts(organization).select_for_update(of=("self", "user")).get(user__uuid=account_id)
+        membership.user.is_active = is_active
+        membership.user.save(update_fields=["is_active"])
+        return membership
