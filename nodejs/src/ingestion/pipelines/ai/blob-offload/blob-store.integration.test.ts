@@ -10,13 +10,8 @@ import { BlobStoreError, S3BlobStore } from './blob-store'
 
 jest.setTimeout(30000)
 
-// The dev stack's S3-compatible store: the SeaweedFS `objectstorage` service on
-// :19000, the same instance and bucket session replay v2 uses
-// (SESSION_RECORDING_V2_S3_*, whose defaults this connection config mirrors).
-// Locally run `docker compose -f docker-compose.dev.yml up objectstorage -d --wait`.
-// The shared `posthog` bucket is deliberate: SeaweedFS maps each bucket to a
-// collection with its own volume slots, and a dedicated test bucket per run
-// would use them up.
+// Mirrors the SESSION_RECORDING_V2_S3_* defaults, so it shares session replay's store and bucket.
+// SeaweedFS gives each bucket its own volume slots, and a test bucket per run would use them up.
 const ENDPOINT = 'http://localhost:19000'
 const BUCKET = 'posthog'
 // URL-significant characters on purpose (the percent-encoded CopySource was a
