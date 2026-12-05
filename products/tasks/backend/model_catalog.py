@@ -109,6 +109,7 @@ AGENT_MODEL_FAMILIES: frozenset[str] = frozenset(
         "claude-haiku",
         "claude-opus",
         "claude-sonnet",
+        "ergo",
         "gpt",
         "gpt-astra",
         "gpt-luna",
@@ -155,7 +156,7 @@ RESERVED_MODEL_PRODUCTS: dict[str, frozenset[str]] = {
     "claude-haiku-4-5": frozenset(PRODUCT_MODEL_FAMILIES),
 }
 
-MODEL_FAMILY_ACCESS_FLAGS: dict[str, str] = {}
+MODEL_FAMILY_ACCESS_FLAGS: dict[str, str] = {"ergo": "tasks-ergo"}
 
 OFFERED_VERSIONS_PER_FAMILY = 2
 
