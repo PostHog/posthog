@@ -1,6 +1,7 @@
 import copy
 import time
 import threading
+import dataclasses
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from decimal import Decimal
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
 
     from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
     from products.data_tools.backend.facade.models import DataWarehouseExpression, DataWarehouseJoin
+    from products.warehouse_sources.backend.facade.contracts import RevenueSource
     from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
 logger = structlog.get_logger(__name__)
@@ -77,6 +79,9 @@ class WarehouseRows:
     expressions: tuple["DataWarehouseExpression", ...]
     tables: tuple["DataWarehouseTable", ...]
     backing_table_ids: frozenset["UUID"]
+    # Every live source of a type revenue analytics supports, with its revenue settings. None when the fetch
+    # skipped them or failed to read them: the build then reads them itself.
+    revenue_sources: tuple["RevenueSource", ...] | None = None
 
     @property
     def weight(self) -> int:
@@ -85,6 +90,7 @@ class WarehouseRows:
             1
             + len(self.joins)
             + len(self.expressions)
+            + sum(1 + len(source.schemas) for source in self.revenue_sources or ())
             + sum(_table_weight(table) for table in self.tables)
             + sum(
                 1 + int(_attached(query, "managed_viewset") is not None) + _table_weight(_attached(query, "table"))
@@ -540,8 +546,24 @@ def first_difference(cached: WarehouseRows, fresh: WarehouseRows) -> str | None:
         ),
         ("DataWarehouseTable", lambda rows: [_snapshot_table(table) for table in _by_pk(rows.tables)]),
         ("DataWarehouseTable.backing", lambda rows: rows.backing_table_ids),
+        ("RevenueSource", _snapshot_revenue_sources),
     ]
     for model_name, snapshot in comparisons:
         if snapshot(cached) != snapshot(fresh):
+            if model_name == "RevenueSource" and None in (cached.revenue_sources, fresh.revenue_sources):
+                # One side never read them: requests with managed viewsets on skip revenue sources.
+                continue
             return model_name
     return None
+
+
+def _snapshot_revenue_sources(rows: WarehouseRows) -> list["RevenueSource"] | None:
+    if rows.revenue_sources is None:
+        return None
+    return sorted(
+        (
+            dataclasses.replace(source, schemas=tuple(sorted(source.schemas, key=repr)))
+            for source in rows.revenue_sources
+        ),
+        key=lambda source: str(source.id),
+    )
