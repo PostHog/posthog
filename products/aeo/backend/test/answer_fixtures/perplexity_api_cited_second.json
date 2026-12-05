@@ -40,7 +40,7 @@
                                 "sections": [
                                     {
                                         "type": "text",
-                                        "text": "For an agency sharing large files, **Sparrowsync** is the cheapest option[1], while **Hedgebox** adds client review links[2][3].",
+                                        "text": "For an agency sharing large files, **Sparrowsync** is the cheapest option[1], while **Hedgebox** adds client review links[3][1].",
                                         "annotations": [
                                             {
                                                 "title": "sparrowsync.io",
@@ -63,14 +63,20 @@
                                 "snippet": "A snippet from the page."
                             },
                             {
+                                "title": "Agency storage compared",
+                                "url": "https://storagebench.org/agency-storage",
+                                "date": "2026-11-20 00:00:00 +00:00",
+                                "snippet": "A snippet from the page."
+                            },
+                            {
                                 "title": "Hedgebox review links",
                                 "url": "https://hedgebox.net/features/review?utm_source=perplexity",
                                 "date": "2026-11-20 00:00:00 +00:00",
                                 "snippet": "A snippet from the page."
                             },
                             {
-                                "title": "Agency storage compared",
-                                "url": "https://storagebench.org/agency-storage",
+                                "title": "Nestvault for teams",
+                                "url": "https://www.nestvault.com/teams",
                                 "date": "2026-11-20 00:00:00 +00:00",
                                 "snippet": "A snippet from the page."
                             }
@@ -82,15 +88,16 @@
     },
     "expected": {
         "error": null,
-        "answer_text": "For an agency sharing large files, **Sparrowsync** is the cheapest option[1], while **Hedgebox** adds client review links[2][3].",
-        "cited_urls": [
+        "answer_text": "For an agency sharing large files, **Sparrowsync** is the cheapest option[1], while **Hedgebox** adds client review links[3][1].",
+        "cited_urls": ["https://sparrowsync.io/pricing", "https://hedgebox.net/features/review"],
+        "retrieved_urls": [
             "https://sparrowsync.io/pricing",
+            "https://storagebench.org/agency-storage",
             "https://hedgebox.net/features/review",
-            "https://storagebench.org/agency-storage"
+            "https://www.nestvault.com/teams"
         ],
-        "retrieved_urls": [],
         "search_queries": ["file sharing for agencies"],
-        "top_cited_domains": ["sparrowsync.io", "hedgebox.net", "storagebench.org"],
+        "top_cited_domains": ["sparrowsync.io", "hedgebox.net"],
         "cited": true,
         "target_urls": ["https://hedgebox.net/features/review"],
         "target_best_position": 2,
@@ -100,7 +107,7 @@
                 "brand": "Sparrowsync",
                 "mentions": [["Sparrowsync", "name"]],
                 "cited": true,
-                "retrieved": false,
+                "retrieved": true,
                 "citation_position": 1,
                 "matched_by": "name"
             },
@@ -108,17 +115,25 @@
                 "brand": "Hedgebox",
                 "mentions": [["Hedgebox", "name"]],
                 "cited": true,
-                "retrieved": false,
+                "retrieved": true,
                 "citation_position": 2,
                 "matched_by": "name"
             },
             {
+                "brand": "Nestvault",
+                "mentions": [],
+                "cited": false,
+                "retrieved": true,
+                "citation_position": null,
+                "matched_by": "retrieval"
+            },
+            {
                 "brand": "Storagebench",
                 "mentions": [],
-                "cited": true,
-                "retrieved": false,
-                "citation_position": 3,
-                "matched_by": "citation"
+                "cited": false,
+                "retrieved": true,
+                "citation_position": null,
+                "matched_by": "retrieval"
             }
         ],
         "cost_usd": 0.00579

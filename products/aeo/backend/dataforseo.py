@@ -315,9 +315,23 @@ def perplexity_task(prompt: str) -> dict[str, DataForSEOJSON]:
     }
 
 
+# Perplexity's numbered citation markers, "[1]" or "[2][5]", each the position of a page in its result list.
+_CITATION_MARKER = re.compile(r"\[(\d{1,3})\](?!\()")
+
+
+def _referenced_urls(text: str, results: list[str]) -> list[str]:
+    """The results the answer's markers point at, in the order the answer first cites them. An answer without
+    markers cites every result, the way it read them."""
+    markers = [int(match.group(1)) for match in _CITATION_MARKER.finditer(text)]
+    if not markers:
+        return results
+    return [results[number - 1] for number in markers if 0 < number <= len(results)]
+
+
 def parse_llm_responses(result: dict[str, Any]) -> ParsedAnswer:
-    """An LLM Responses result. Perplexity numbers its citations against `search_results`, so those are the cited
-    pages; the sections' `annotations` stand in when a result has none."""
+    """An LLM Responses result. Perplexity numbers its citations against `search_results`, so the pages the answer's
+    markers point at are cited and the whole list is what it retrieved. The sections' `annotations` stand in for the
+    list when a result has none."""
     texts: list[str] = []
     annotated: list[str] = []
     for item in result.get("items") or []:
@@ -327,10 +341,13 @@ def parse_llm_responses(result: dict[str, Any]) -> ParsedAnswer:
             if isinstance(section, dict) and section.get("type") == "text":
                 texts.append(str(section.get("text") or ""))
                 annotated.extend(source_urls(section.get("annotations")))
+    text = "".join(texts).strip()
+    results = source_urls(result.get("search_results")) or annotated
     queries = result.get("fan_out_queries")
     return ParsedAnswer(
-        answer_text="".join(texts).strip(),
-        cited_urls=_dedupe_urls(source_urls(result.get("search_results")) or annotated),
+        answer_text=text,
+        cited_urls=_dedupe_urls(_referenced_urls(text, results)),
+        retrieved_urls=_dedupe_urls(results),
         search_queries=[str(query) for query in queries if query] if isinstance(queries, list) else [],
     )
 
