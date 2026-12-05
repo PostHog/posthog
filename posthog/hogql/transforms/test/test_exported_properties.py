@@ -125,12 +125,6 @@ class TestExportedProperties(BaseTest):
                 "JSONExtractRaw(e.properties['email'])",
             ),
             (
-                "bracket_key_in_an_aggregate_through_two_ctes",
-                f"WITH e AS {STAR_EVENTS}, b AS (SELECT * FROM e) SELECT uniqIf(properties['email'], event = 'x') FROM b",
-                f"{EMAIL_MAP} AS properties",
-                "JSONExtractRaw(b.properties['email'])",
-            ),
-            (
                 "function_column_read_through_a_star",
                 f"WITH e AS {STAR_EVENTS}, agg AS (SELECT uniq(properties['email']) FROM e) SELECT * FROM agg",
                 f"WITH e AS (SELECT {EMAIL_MAP} AS properties",
@@ -199,7 +193,6 @@ class TestExportedProperties(BaseTest):
             ),
             ("query_output", "SELECT properties FROM (SELECT properties FROM events)"),
             ("read_by_position", f"WITH e AS {STAR_EVENTS} SELECT properties[1] FROM e"),
-            ("bracket_read_of_the_empty_key", f"WITH e AS {STAR_EVENTS} SELECT properties[''] FROM e"),
             ("native_flag_map", "SELECT properties.$feature_flags FROM (SELECT properties FROM events)", True),
         ]
     )

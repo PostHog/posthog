@@ -140,6 +140,9 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
         if node.order_by:
             for expr in node.order_by:
                 self.visit(expr)
+        if node.interpolate:
+            for expr in node.interpolate:
+                self.visit(expr)
         if node.limit:
             self.visit(node.limit)
         if node.offset:
@@ -521,10 +524,10 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
 
     def _is_key_read(self, property_type: ast.PropertyType) -> bool:
         """A `column.<key>` read, which `exported_properties` can serve from a map of the keys read. A read of the
-        JSON text itself or of a position needs the blob, and a read of the empty key is left on it."""
+        JSON text itself, or of a position, needs the blob."""
         if property_type.as_json or not property_type.chain:
             return False
-        return isinstance(property_type.chain[0], str) and bool(property_type.chain[0])
+        return isinstance(property_type.chain[0], str)
 
     def _collect_join_constraint_column_demands(self, from_clause: ast.JoinExpr) -> None:
         """Collect demands from JOIN constraints"""

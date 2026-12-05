@@ -712,12 +712,24 @@ class TestProjectionPushdown(BaseTest):
         base_cols = {self._col_name(col) for col in base_cte.select}
         assert base_cols == {"a", "b", "d"}, f"CTE dropped columns demanded by sibling branches: got {base_cols}"
 
-    def test_cte_column_read_only_inside_a_scalar_with_function_is_kept(self):
-        optimized = self._optimize(
-            "WITH base AS (SELECT * FROM (SELECT 1 AS a, 2 AS b, 3 AS d)), "
-            "toString((SELECT max(b) FROM base)) AS v "
-            "SELECT a, v FROM base"
-        )
+    @parameterized.expand(
+        [
+            (
+                "a_function_in_a_scalar_with",
+                "WITH base AS (SELECT * FROM (SELECT 1 AS a, 2 AS b, 3 AS d)), "
+                "toString((SELECT max(b) FROM base)) AS v "
+                "SELECT a, v FROM base",
+            ),
+            (
+                "an_interpolate_clause",
+                "WITH base AS (SELECT * FROM (SELECT 1 AS a, 2 AS b, 3 AS d)) "
+                "SELECT a, 0 AS v FROM base ORDER BY a WITH FILL FROM 0 TO 3 "
+                "INTERPOLATE (v AS (SELECT max(b) FROM base))",
+            ),
+        ]
+    )
+    def test_cte_column_read_only_inside(self, _name: str, query: str) -> None:
+        optimized = self._optimize(query)
 
         assert optimized.ctes is not None
         base_cte = optimized.ctes["base"].expr
