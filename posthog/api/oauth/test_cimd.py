@@ -1,6 +1,7 @@
 import json
 import base64
 import hashlib
+import itertools
 from datetime import timedelta
 from typing import cast
 from urllib.parse import urlencode
@@ -122,9 +123,9 @@ def _mock_response(metadata: dict | None = None, status_code: int = 200, headers
     resp.close = MagicMock()
     if metadata is not None:
         body = json.dumps(metadata).encode()
-        resp.iter_content = MagicMock(return_value=iter([body]))
+        resp.raw.read1 = MagicMock(side_effect=[body, b""])
     else:
-        resp.iter_content = MagicMock(return_value=iter([b""]))
+        resp.raw.read1 = MagicMock(side_effect=[b""])
     return resp
 
 
@@ -355,7 +356,7 @@ class TestFetchCimdMetadata(SimpleTestCase):
     @patch("posthog.api.oauth.cimd.requests.Session.get")
     def test_too_large(self, _name, content_length, mock_get, _url_mock):
         resp = _mock_response(_make_metadata())
-        resp.iter_content = MagicMock(return_value=iter([b"x" * 6000]))
+        resp.raw.read1 = MagicMock(side_effect=[b"x" * 6000, b""])
         resp.headers = {"Content-Length": content_length}
         mock_get.return_value = resp
 
@@ -363,11 +364,24 @@ class TestFetchCimdMetadata(SimpleTestCase):
             fetch_cimd_metadata(VALID_CIMD_URL)
         self.assertIn("limit", str(ctx.exception))
 
+    @patch("posthog.security.json_documents.time.monotonic")
+    @patch("posthog.api.oauth.cimd.requests.Session.get")
+    def test_a_server_that_sends_one_byte_at_a_time_hits_the_total_deadline(self, mock_get, mock_monotonic, _url_mock):
+        resp = _mock_response()
+        resp.raw.read1 = MagicMock(side_effect=[b"{", b" ", b" ", b"}", b""])
+        mock_get.return_value = resp
+        mock_monotonic.side_effect = itertools.count(0, 4)
+
+        with self.assertRaises(CIMDFetchError) as ctx:
+            fetch_cimd_metadata(VALID_CIMD_URL)
+
+        self.assertIn("total time limit", str(ctx.exception))
+
     @patch("posthog.api.oauth.cimd.requests.Session.get")
     def test_invalid_json(self, mock_get, _url_mock):
         resp = _mock_response()
         resp.status_code = 200
-        resp.iter_content = MagicMock(return_value=iter([b"not json"]))
+        resp.raw.read1 = MagicMock(side_effect=[b"not json", b""])
         resp.headers = {}
         mock_get.return_value = resp
         with self.assertRaises(CIMDValidationError):
@@ -925,7 +939,7 @@ class TestGetOrCreateCimdApplication(APIBaseTest):
         fetch_and_upsert_cimd_application(VALID_CIMD_URL)
 
         # Refresh twice with the same script payload — each call needs its own response because
-        # _mock_response's iter_content is a one-shot iterator. Re-escaping the raw metadata each
+        # _mock_response's body reads are one-shot. Re-escaping the raw metadata each
         # time must not compound (it escapes the metadata value, not the already-escaped app.name).
         for _ in range(2):
             mock_get.return_value = _mock_response(_make_metadata(client_name=payload), headers={})
