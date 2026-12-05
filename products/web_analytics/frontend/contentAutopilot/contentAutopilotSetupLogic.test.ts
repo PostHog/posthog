@@ -43,9 +43,23 @@ const CONTEXT: AEOSetupContextApi = {
     website_days: 7,
     first_run_checks: [],
     engines: [
-        { engine: 'claude-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
-        { engine: 'perplexity-web-search', mode: 'web_search', available: false, enabled: true, frequency: 'daily' },
-        { engine: 'exa-answer', mode: 'web_search', available: true, enabled: false, frequency: 'daily' },
+        {
+            engine: 'claude-web-search',
+            notice: null,
+            mode: 'web_search',
+            available: true,
+            enabled: true,
+            frequency: 'daily',
+        },
+        {
+            engine: 'perplexity-web-search',
+            notice: null,
+            mode: 'web_search',
+            available: false,
+            enabled: true,
+            frequency: 'daily',
+        },
+        { engine: 'exa-answer', notice: null, mode: 'web_search', available: true, enabled: false, frequency: 'daily' },
     ],
 }
 

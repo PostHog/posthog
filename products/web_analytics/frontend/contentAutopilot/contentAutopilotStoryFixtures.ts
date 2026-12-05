@@ -225,6 +225,7 @@ const answerFields = (
 })
 
 const EXAMPLE_CHECK: AEOPromptCheckApi = {
+    notice: null,
     id: '00000000-0000-4000-8000-000000000401',
     run_id: '00000000-0000-4000-8000-000000000501',
     engine: 'claude-web-search',
@@ -1194,12 +1195,47 @@ export const EXAMPLE_KEYWORD_MODIFIERS: AEOKeywordModifierReportApi = {
 }
 
 export const EXAMPLE_ENGINE_SETTINGS: AEOEngineSettingApi[] = [
-    { engine: 'claude-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
-    { engine: 'openai-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
-    { engine: 'perplexity-web-search', mode: 'web_search', available: false, enabled: true, frequency: 'daily' },
-    { engine: 'exa-answer', mode: 'web_search', available: true, enabled: false, frequency: 'daily' },
-    { engine: 'claude-no-search', mode: 'no_search', available: true, enabled: true, frequency: 'weekly' },
-    { engine: 'openai-no-search', mode: 'no_search', available: true, enabled: false, frequency: 'daily' },
+    {
+        engine: 'claude-web-search',
+        notice: null,
+        mode: 'web_search',
+        available: true,
+        enabled: true,
+        frequency: 'daily',
+    },
+    {
+        engine: 'openai-web-search',
+        notice: null,
+        mode: 'web_search',
+        available: true,
+        enabled: true,
+        frequency: 'daily',
+    },
+    {
+        engine: 'perplexity-web-search',
+        notice: null,
+        mode: 'web_search',
+        available: false,
+        enabled: true,
+        frequency: 'daily',
+    },
+    { engine: 'exa-answer', notice: null, mode: 'web_search', available: true, enabled: false, frequency: 'daily' },
+    {
+        engine: 'claude-no-search',
+        notice: null,
+        mode: 'no_search',
+        available: true,
+        enabled: true,
+        frequency: 'weekly',
+    },
+    {
+        engine: 'openai-no-search',
+        notice: null,
+        mode: 'no_search',
+        available: true,
+        enabled: false,
+        frequency: 'daily',
+    },
 ]
 
 // Rows the overview's two HogQL tiles read. Rates follow a fixed pattern, so every render draws the same chart.
@@ -1255,7 +1291,21 @@ export const EXAMPLE_SETUP_CONTEXT: AEOSetupContextApi = {
     website_days: 7,
     first_run_checks: [],
     engines: [
-        { engine: 'claude-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
-        { engine: 'openai-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
+        {
+            engine: 'claude-web-search',
+            notice: null,
+            mode: 'web_search',
+            available: true,
+            enabled: true,
+            frequency: 'daily',
+        },
+        {
+            engine: 'openai-web-search',
+            notice: null,
+            mode: 'web_search',
+            available: true,
+            enabled: true,
+            frequency: 'daily',
+        },
     ],
 }
