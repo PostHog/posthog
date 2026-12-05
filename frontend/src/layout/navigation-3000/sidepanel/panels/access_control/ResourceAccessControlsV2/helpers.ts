@@ -279,11 +279,14 @@ export function parseAccessDeepLink(searchParams: Record<string, any>): AccessDe
     if (access_tab === undefined && access_role_id === undefined && access_member_id === undefined) {
         return null
     }
-    const tab = ['roles', 'members', 'defaults'].includes(access_tab) ? (access_tab as AccessControlsTab) : null
+    const tab = ['roles', 'members', 'service_accounts', 'defaults'].includes(access_tab)
+        ? (access_tab as AccessControlsTab)
+        : null
     return {
         tab,
         roleId: tab === 'roles' && access_role_id ? String(access_role_id) : null,
-        memberId: tab === 'members' && access_member_id ? String(access_member_id) : null,
+        memberId:
+            (tab === 'members' || tab === 'service_accounts') && access_member_id ? String(access_member_id) : null,
         rest,
     }
 }

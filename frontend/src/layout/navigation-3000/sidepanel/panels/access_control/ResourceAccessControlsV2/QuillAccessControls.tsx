@@ -2,6 +2,8 @@ import { useActions, useValues } from 'kea'
 
 import { Tabs, TabsList, TabsTrigger, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+
 import { accessControlsLogic } from './accessControlsLogic'
 import { AccessControlTabContainer } from './AccessControlTabContainer'
 import { QuillAccessControlDefaultSettings } from './QuillAccessControlDefaultSettings'
@@ -24,6 +26,7 @@ export function QuillAccessControls({
     onEdit: (entry: AccessControlSettingsEntry) => void
 }): JSX.Element {
     const logic = accessControlsLogic({ projectId })
+    const serviceAccountsEnabled = useFeatureFlag('SERVICE_ACCOUNTS')
 
     const {
         activeTab,
@@ -63,6 +66,11 @@ export function QuillAccessControls({
                                 </Tooltip>
                             )}
                             <TabsTrigger value="members">Members</TabsTrigger>
+                            {serviceAccountsEnabled && (
+                                <TabsTrigger value="service_accounts" data-attr="access-control-service-accounts-tab">
+                                    Service accounts
+                                </TabsTrigger>
+                            )}
                         </TabsList>
                     </Tabs>
                     {tabsRightSlot}
