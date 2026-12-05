@@ -630,9 +630,14 @@ class TeamSerializer(serializers.ModelSerializer, UserPermissionsSerializerMixin
 
         return value
 
-    @staticmethod
-    def validate_modifiers(value: dict | None) -> dict | None:
-        return query_modifiers.validate_modifiers(value)
+    def validate_modifiers(self, value: dict | None) -> dict | None:
+        value = query_modifiers.validate_modifiers(value)
+        query_modifiers.validate_session_table_version(
+            value,
+            stored=self.instance.modifiers if self.instance else None,
+            team_id=self.instance.pk if self.instance else None,
+        )
+        return value
 
     def validate_proactive_tasks_enabled(self, value: bool | None) -> bool | None:
         if not value or settings.DEBUG:

@@ -1156,9 +1156,15 @@ class ProjectBackwardCompatSerializer(
     def validate_logs_settings(self, value: dict | None) -> dict | None:
         return TeamSerializer.validate_logs_settings(cast(TeamSerializer, self), value)
 
-    @staticmethod
-    def validate_modifiers(value: dict | None) -> dict | None:
-        return query_modifiers.validate_modifiers(value)
+    def validate_modifiers(self, value: dict | None) -> dict | None:
+        value = query_modifiers.validate_modifiers(value)
+        team = self.instance.passthrough_team if self.instance else None
+        query_modifiers.validate_session_table_version(
+            value,
+            stored=team.modifiers if team else None,
+            team_id=team.pk if team else None,
+        )
+        return value
 
     @staticmethod
     def validate_test_account_filters(value: object) -> list[dict[str, object]]:

@@ -8,11 +8,19 @@ from django.test import override_settings
 
 from parameterized import parameterized
 
-from posthog.schema import HogQLQueryModifiers, MaterializationMode, PersonsArgMaxVersion, PersonsOnEventsMode
+from posthog.schema import (
+    HogQLQueryModifiers,
+    MaterializationMode,
+    PersonsArgMaxVersion,
+    PersonsOnEventsMode,
+    SessionTableVersion,
+)
 
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.test.utils import json_dynamic_read_sql
+
+from posthog.run_mode import RunMode
 
 from products.cohorts.backend.models.cohort import Cohort
 
@@ -85,6 +93,32 @@ class TestModifiers(BaseTest):
         ):
             modifiers = create_default_modifiers_for_team(self.team, HogQLQueryModifiers(**{modifier: explicit}))
         assert getattr(modifiers, modifier) is expected
+
+    @parameterized.expand(
+        [
+            ("team pin, not allowed in US", RunMode.CLOUD_US, False, "team", SessionTableVersion.AUTO),
+            ("query modifier, not allowed in US", RunMode.CLOUD_US, False, "query", SessionTableVersion.AUTO),
+            ("team pin, allowed in EU", RunMode.CLOUD_EU, True, "team", SessionTableVersion.V1),
+            ("team pin, self-hosted", RunMode.HOBBY, False, "team", SessionTableVersion.V1),
+        ]
+    )
+    def test_session_table_v1_resolves_to_auto_outside_the_allowlist(
+        self, _name: str, mode: RunMode, allowed: bool, source: str, expected: SessionTableVersion
+    ) -> None:
+        if source == "team":
+            self.team.modifiers = {"sessionTableVersion": "v1"}
+            self.team.save()
+        query_modifiers = HogQLQueryModifiers(sessionTableVersion=SessionTableVersion.V1 if source == "query" else None)
+        team_ids = frozenset({self.team.pk} if allowed else {self.team.pk + 1})
+        allowlist = {RunMode.CLOUD_US: team_ids, RunMode.CLOUD_EU: team_ids}
+
+        with (
+            patch("posthog.hogql.modifiers.run_mode", return_value=mode),
+            patch.dict("posthog.hogql.modifiers.SESSIONS_V1_TEAM_IDS_BY_REGION", allowlist, clear=True),
+        ):
+            modifiers = create_default_modifiers_for_team(self.team, query_modifiers)
+
+        assert modifiers.sessionTableVersion == expected
 
     @override_settings(PERSON_ON_EVENTS_OVERRIDE=False, PERSON_ON_EVENTS_V2_OVERRIDE=False)
     def test_team_modifiers_override(self):

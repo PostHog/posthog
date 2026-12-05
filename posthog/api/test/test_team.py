@@ -48,6 +48,7 @@ from posthog.models.team import Team
 from posthog.models.uploaded_media import UploadedMedia
 from posthog.models.user import User
 from posthog.models.utils import generate_random_token_personal, hash_key_value
+from posthog.run_mode import RunMode
 from posthog.test.test_utils import create_group_type_mapping_without_created_at
 from posthog.test.warehouse_access import WAREHOUSE_ACCESS_CONTROL_FLAG, deny_warehouse_table_to_member
 from posthog.utils import get_context_for_template, get_instance_realm
@@ -1399,6 +1400,34 @@ def team_api_test_factory():
                 assert response.json()["modifiers"]["bounceRateDurationSeconds"] == value
             else:
                 assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+
+        @parameterized.expand(
+            [
+                ("environments", None, "v1", False, status.HTTP_400_BAD_REQUEST),
+                ("projects", None, "v1", False, status.HTTP_400_BAD_REQUEST),
+                ("environments", None, "v1", True, status.HTTP_200_OK),
+                ("projects", {"sessionTableVersion": "v1"}, "v1", False, status.HTTP_200_OK),
+                ("environments", None, "v2", False, status.HTTP_200_OK),
+            ]
+        )
+        def test_modifiers_session_table_version_v1_only_for_allowed_teams(
+            self, prefix: str, stored: dict | None, requested: str, allowed: bool, expected_status: int
+        ) -> None:
+            self.team.modifiers = stored
+            self.team.save()
+
+            allowlist = {RunMode.CLOUD_US: frozenset({self.team.pk} if allowed else {self.team.pk + 1})}
+            with (
+                patch("posthog.hogql.modifiers.run_mode", return_value=RunMode.CLOUD_US),
+                patch.dict("posthog.hogql.modifiers.SESSIONS_V1_TEAM_IDS_BY_REGION", allowlist, clear=True),
+            ):
+                response = self.client.patch(
+                    f"/api/{prefix}/{self.team.id}",
+                    {"modifiers": {"sessionTableVersion": requested}},
+                    format="json",
+                )
+
+            assert response.status_code == expected_status, response.json()
 
         def test_modifiers_rejects_nested_objects(self) -> None:
             response = self.client.patch(
