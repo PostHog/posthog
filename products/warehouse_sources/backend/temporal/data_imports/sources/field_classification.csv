@@ -456,6 +456,7 @@ Featurebase,api_key,,,,,featurebase
 Feishu,,,,,,feishu
 Fieldpulse,api_key,,,,,fieldpulse
 Fieldwire,,,,,,fieldwire
+FileMaker,host auth_method,,,,,file-maker
 FileUpload,,,,,file_format filename schema_name upload_id,file-upload
 Filevine,,,,,,filevine
 Fillout,api_key api_base_url,,,,,fillout
