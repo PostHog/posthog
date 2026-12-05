@@ -58,6 +58,8 @@ export const platformAlertsCreateBodyOneNameDefault = `Untitled alert`
 export const platformAlertsCreateBodyOneNameMax = 255
 
 export const platformAlertsCreateBodyOneEnabledDefault = true
+export const platformAlertsCreateBodyOneSourceConfigOneFiltersPropertiesMax = 20
+
 export const platformAlertsCreateBodyOneGroupingOneMaxInstancesDefault = 100
 export const platformAlertsCreateBodyOneGroupingOneMaxInstancesMax = 100
 
@@ -276,8 +278,11 @@ export const PlatformAlertsCreateBody = () => zod.union([
                         .object({
                             properties: zod
                                 .array(zod.record(zod.string(), zod.unknown()))
+                                .max(platformAlertsCreateBodyOneSourceConfigOneFiltersPropertiesMax)
                                 .optional()
-                                .describe('Property filters on the exception event. Every filter must match.'),
+                                .describe(
+                                    'Property filters on the exception event. Every filter must match. At most 20 filters.'
+                                ),
                         })
                         .optional()
                         .describe('The issues and exceptions the alert announces.'),
@@ -4913,6 +4918,8 @@ export const PlatformAlertsPartialUpdateParams = () => zod.object({
 
 export const platformAlertsPartialUpdateBodyOneNameMax = 255
 
+export const platformAlertsPartialUpdateBodyOneSourceConfigOneFiltersPropertiesMax = 20
+
 export const platformAlertsPartialUpdateBodyOneGroupingOneMaxInstancesDefault = 100
 export const platformAlertsPartialUpdateBodyOneGroupingOneMaxInstancesMax = 100
 
@@ -5112,8 +5119,11 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                         .object({
                             properties: zod
                                 .array(zod.record(zod.string(), zod.unknown()))
+                                .max(platformAlertsPartialUpdateBodyOneSourceConfigOneFiltersPropertiesMax)
                                 .optional()
-                                .describe('Property filters on the exception event. Every filter must match.'),
+                                .describe(
+                                    'Property filters on the exception event. Every filter must match. At most 20 filters.'
+                                ),
                         })
                         .optional()
                         .describe('The issues and exceptions the alert announces.'),

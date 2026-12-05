@@ -144,6 +144,29 @@ class TestValidateWarehouseTableUrlPattern(SimpleTestCase):
 
     @parameterized.expand(
         [
+            ("username", "https://reader@files.example.com/data.csv"),
+            ("password", "https://reader:password@files.example.com/data.csv"),
+            ("empty_userinfo", "https://@files.example.com/data.csv"),
+            ("encoded_slash", "https://files.example.com%2F/data.csv"),
+            ("encoded_slash_lowercase", "https://files.example.com%2f/data.csv"),
+            ("encoded_question_mark", "https://files.example.com%3F/data.csv"),
+            ("encoded_hash", "https://files.example.com%23/data.csv"),
+            ("encoded_at", "https://files.example.com%40/data.csv"),
+            ("encoded_separator", "https://files.example.com%2F@storage.googleapis.com/exports/data.csv"),
+        ]
+    )
+    def test_rejects_invalid_authority(self, _name: str, url_pattern: str) -> None:
+        with (
+            patch("posthog.security.url_validation.is_dev_mode", return_value=True),
+            patch("socket.getaddrinfo", side_effect=AssertionError("Unexpected DNS lookup")),
+        ):
+            is_valid, error_message = validate_warehouse_table_url_pattern(url_pattern)
+
+        assert not is_valid
+        assert error_message
+
+    @parameterized.expand(
+        [
             ("brace_expansion", "https://s3.us-east-1.amazonaws.com/{ph-warehouse,acme}/x.csv"),
             ("wildcard", "https://s3.us-east-1.amazonaws.com/ph-*/x.csv"),
         ]
@@ -164,6 +187,8 @@ class TestValidateWarehouseTableUrlPattern(SimpleTestCase):
             # Percent-encoding is fine in the object key, only the bucket segment of a path-style
             # URL rejects it.
             ("percent_encoding_in_the_key", "https://s3.us-east-1.amazonaws.com/acme-exports/my%20file.csv"),
+            ("encoded_separators_in_key", "https://files.example.com/exports/a%2Fb%3Fc%23d%40e.csv"),
+            ("at_in_key", "https://files.example.com/exports/reader@example.com.csv"),
         ]
     )
     def test_allows_a_customers_own_bucket(self, _name: str, url_pattern: str) -> None:

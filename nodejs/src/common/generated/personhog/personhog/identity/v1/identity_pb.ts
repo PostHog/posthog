@@ -491,8 +491,8 @@ export type MergePersonsRequest = Message<'personhog.identity.v1.MergePersonsReq
 
     /**
      * Per-source distinct-id count guard: a source person with more distinct
-     * ids than this is skipped (SKIPPED_MOVE_LIMIT) for the caller's
-     * merge-mode policy to handle. Required, at least 1; unlimited is not a
+     * ids than this is skipped (SKIPPED_MOVE_LIMIT) for the caller
+     * to handle. Required, at least 1; unlimited is not a
      * supported mode.
      *
      * @generated from field: optional int64 move_limit = 8;

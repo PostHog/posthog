@@ -1347,6 +1347,8 @@ class PlatformAlertConfigurationView:
     created_by_id: int | None = None
     first_enabled_at: datetime | None = None
     on_missing_data: OnMissingData = OnMissingData.RESOLVE
+    # When each declarative client last read or wrote the alert, keyed by `ManagedClient` value.
+    managed_via: dict[str, datetime] = field(default_factory=dict)
 
     @property
     def destination_alert_id(self) -> UUID:
@@ -1661,6 +1663,20 @@ class LegacyCopyExpectation:
 # One page of a source's platform-owned rows, ordered by id: `(team_id or None for every team,
 # after this id, limit)`.
 LegacyDriftSource = Callable[[int | None, UUID | None, int], Sequence[LegacyCopyExpectation]]
+
+
+@frozen
+class PlatformAlertFacetValue:
+    value: str
+    count: int
+
+
+@frozen
+class PlatformAlertFacets:
+    """How many alerts match each value the list filters on, counted over every alert the caller
+    can read and not narrowed by any filter."""
+
+    source_kinds: tuple[PlatformAlertFacetValue, ...]
 
 
 @frozen
@@ -2506,5 +2522,6 @@ MANAGED_READ_HEADER: Final = "X-PostHog-Managed-Read"
 MANAGED_VIA_HELP: Final = (
     "When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as "
     "`terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages "
-    "the alert. Empty when no such client has read or changed it."
+    "the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also "
+    "stamps an alert when a plan imports it, even if nobody applies that import."
 )
