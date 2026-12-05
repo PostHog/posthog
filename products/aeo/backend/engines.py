@@ -46,6 +46,7 @@ CLAUDE_WEB_SEARCH = "claude-web-search"
 OPENAI_WEB_SEARCH = "openai-web-search"
 CLAUDE_NO_SEARCH = "claude-no-search"
 OPENAI_NO_SEARCH = "openai-no-search"
+GEMINI_NO_SEARCH = "gemini-no-search"
 # Answered by DataForSEO from the assistant's consumer app or page (see dataforseo.py).
 CHATGPT_APP = "chatgpt-app"
 GOOGLE_AI_MODE = "google-ai-mode"
@@ -547,6 +548,18 @@ class ClaudeWebSearchEngine:
         return CitationCheck(engine=self.name, model=self.model, mode=self.mode, trace_id=trace_id, error=error)
 
 
+class GeminiNoSearchEngine(ClaudeWebSearchEngine):
+    """Gemini through the gateway's Anthropic-format /messages path, which the gateway translates to Gemini's
+    generateContent. It never searches: Google's search grounding terms forbid storing and analysing the results,
+    so the gateway does not offer the tool."""
+
+    def __init__(self, model: str | None = None, *, search: bool = False) -> None:
+        if search:
+            raise ValueError("Gemini through the gateway has no web search")
+        super().__init__(model or settings.AEO_GEMINI_MODEL, search=False)
+        self.name = GEMINI_NO_SEARCH
+
+
 def _post_gateway_responses(
     gateway: AIGatewayConfig,
     sessions: _ThreadSessions,
@@ -709,6 +722,15 @@ ENGINE_SPECS: tuple[EngineSpec, ...] = (
         default_enabled=False,
         build=lambda: OpenAIWebSearchEngine(search=False),
         is_configured=_gateway_configured,
+    ),
+    EngineSpec(
+        engine=GEMINI_NO_SEARCH,
+        mode=CheckMode.NO_SEARCH,
+        default_enabled=False,
+        build=GeminiNoSearchEngine,
+        is_configured=_gateway_configured,
+        # Part of the same closed alpha as the DataForSEO engines, though it runs on the gateway.
+        feature_flag=AEO_DATAFORSEO_ENGINES_FLAG,
     ),
     _dataforseo_spec(CHATGPT_APP),
     _dataforseo_spec(GOOGLE_AI_MODE),

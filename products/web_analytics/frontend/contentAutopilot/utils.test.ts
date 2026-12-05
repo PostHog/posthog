@@ -14,6 +14,7 @@ describe('utils', () => {
             ['chatgpt-app', 'OpenAI', AI_LAB_SHADES.OpenAI[MAIN_LAB_SHADE]],
             ['google-ai-mode', 'Google', AI_LAB_SHADES.Google[MAIN_LAB_SHADE]],
             ['gemini-google-search', 'Gemini', AI_LAB_SHADES.Google[MAIN_LAB_SHADE]],
+            ['gemini-no-search', 'Gemini', AI_LAB_SHADES.Google[MAIN_LAB_SHADE - 1]],
             ['perplexity-web-search', 'Perplexity', undefined],
             ['exa-answer', 'Unbranded model', undefined],
         ])('gives %s the %s mark and color %s', (engine, mark, color) => {

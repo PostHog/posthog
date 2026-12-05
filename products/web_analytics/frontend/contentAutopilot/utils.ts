@@ -19,6 +19,7 @@ export const ENGINE_LABELS: Record<string, string> = {
     'perplexity-web-search': 'Perplexity',
     'claude-no-search': 'Claude (no search)',
     'openai-no-search': 'ChatGPT (no search)',
+    'gemini-no-search': 'Gemini (no search)',
     'chatgpt-app': 'ChatGPT app',
     'google-ai-mode': 'Google AI Mode',
     'gemini-app': 'Gemini app',
@@ -35,7 +36,7 @@ export const unavailableEngineReason = (setting: { available: boolean }): string
     setting.available ? undefined : "This engine isn't set up for this project yet."
 
 /** Engines that answer from training data alone. They never cite, so their columns show mentions. */
-const NO_SEARCH_ENGINES = new Set(['claude-no-search', 'openai-no-search'])
+const NO_SEARCH_ENGINES = new Set(['claude-no-search', 'openai-no-search', 'gemini-no-search'])
 
 export const isNoSearchEngine = (engine: string): boolean => NO_SEARCH_ENGINES.has(engine)
 
