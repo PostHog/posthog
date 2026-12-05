@@ -1,9 +1,11 @@
 from datetime import timedelta
 
 import pytest
+import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
+from django.test import SimpleTestCase
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -14,13 +16,21 @@ from posthog.exceptions import ClickHouseAtCapacity
 from posthog.models import OrganizationMembership, Team, User
 from posthog.models.organization import Organization
 from posthog.models.organization_notification_lock import OrganizationMemberNotificationLock
+from posthog.redis import TEST_clear_clients, get_client
 from posthog.test.project_access import enable_access_control
+from posthog.token_bucket import BucketDecision, BucketUnavailable, TEST_reset_scripts
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.web_analytics.backend.models import WebAnalyticsVisit
 from products.web_analytics.backend.temporal.weekly_digest.activities import (
+    PACING_WAIT_SLICE_SECONDS,
+    PARITY_MAX_TEAMS,
+    ParityOutcome,
+    SendPacer,
     _build_and_send_for_org,
+    _check_parity,
     _get_org_batch_page,
+    _parity_sample,
     _run_wa_digest_batch,
     _send_test_digest,
 )
@@ -33,6 +43,7 @@ from products.web_analytics.backend.temporal.weekly_digest.types import (
     WAWeeklyDigestInput,
 )
 from products.web_analytics.backend.weekly_digest import DIGEST_PROJECT_SETTING_KEY, CapacityRetryBudget
+from products.web_analytics.backend.weekly_digest_batch import BatchDigestBuild, Ineligibility
 
 
 def _make_team_digest(team, visitors=10):
@@ -87,7 +98,7 @@ class _DigestTestBase(APIBaseTest):
         )
 
 
-class TestBuildAndSendForOrg(_DigestTestBase):
+class _OrgRunTestBase(_DigestTestBase):
     def setUp(self):
         super().setUp()
         self.visitors: dict[int, int] = {self.team.id: 10}
@@ -114,6 +125,8 @@ class TestBuildAndSendForOrg(_DigestTestBase):
     def _built_team_ids(self) -> set[int]:
         return {call.args[0].id for call in self.mock_build_digest.call_args_list}
 
+
+class TestBuildAndSendForOrg(_OrgRunTestBase):
     def _stored_selection(self) -> dict | None:
         self.user.refresh_from_db()
         return (self.user.partial_notification_settings or {}).get(DIGEST_PROJECT_SETTING_KEY)
@@ -377,19 +390,31 @@ class TestBuildAndSendForOrg(_DigestTestBase):
 
     @parameterized.expand(
         [
-            ("opted_out", lambda test: test._select_projects(test.team, enabled=False)),
-            ("left_the_org", lambda test: OrganizationMembership.objects.filter(user=test.user).delete()),
+            ("opted_out_during_the_build", "build", lambda test: test._select_projects(test.team, enabled=False)),
+            (
+                "left_the_org_during_the_build",
+                "build",
+                lambda test: OrganizationMembership.objects.filter(user=test.user).delete(),
+            ),
+            (
+                "left_the_org_while_waiting_for_the_pace",
+                "pacing",
+                lambda test: OrganizationMembership.objects.filter(user=test.user).delete(),
+            ),
         ]
     )
-    def test_a_change_made_during_the_build_is_honored_before_sending(self, _name: str, change) -> None:
+    def test_a_change_made_before_sending_is_honored(self, _name: str, during: str, change) -> None:
         self._select_projects(self.team)
 
         def build(team, **_kwargs):
-            change(self)
+            if during == "build":
+                change(self)
             return _make_team_digest(team)
 
         self.mock_build_digest.side_effect = build
-        counts = _build_and_send_for_org(str(self.organization.id))
+        pacer = MagicMock(spec=SendPacer)
+        pacer.wait.side_effect = lambda: change(self) if during == "pacing" else None
+        counts = _build_and_send_for_org(str(self.organization.id), pacer=pacer)
 
         assert counts.sent == 0
         self.mock_email_class.assert_not_called()
@@ -654,6 +679,20 @@ class TestGetOrgBatchPage(APIBaseTest):
         assert [oid for batch in second_page.batches for oid in batch] == ["3333"]
         assert second_page.cursor is None
 
+    @parameterized.expand([("runner_path", False, [2, 2, 1]), ("fast_path", True, [5])])
+    def test_the_fast_path_uses_its_own_batch_size(self, _name: str, use_batch_path: bool, expected: list[int]):
+        page = _get_org_batch_page(
+            OrgBatchPageInput(
+                workflow_input=WAWeeklyDigestInput(
+                    org_ids=["1", "2", "3", "4", "5"],
+                    batch_size=2,
+                    fast_path_batch_size=200,
+                    use_batch_path=use_batch_path,
+                )
+            )
+        )
+        assert [len(batch) for batch in page.batches] == expected
+
 
 class TestRunWaDigestBatch(APIBaseTest):
     def setUp(self):
@@ -780,3 +819,238 @@ class TestRunWaDigestBatch(APIBaseTest):
         assert totals.orgs_processed == 1
         assert totals.emails_sent == 1
         assert totals.emails_skipped_optout == 1
+        assert totals.teams_runner == 1
+
+
+class TestRunWaDigestBatchFast(_OrgRunTestBase):
+    def setUp(self):
+        super().setUp()
+        self.ineligible = Team.objects.create(organization=self.organization, name="Large project")
+        self.quiet = Team.objects.create(organization=self.organization, name="Quiet project")
+        self.visitors = {self.team.id: 10, self.ineligible.id: 50}
+        self._select_projects(self.team, self.ineligible, self.quiet)
+        self.batch_result = BatchDigestBuild(
+            digests={self.team.id: _make_team_digest(self.team, visitors=10)}, fallback_teams=[], failed_teams=[]
+        )
+        self._patch(
+            "products.web_analytics.backend.weekly_digest_batch.batch_eligibility",
+            side_effect=lambda team: None if team.id == self.team.id else Ineligibility.ABOVE_VOLUME_FLOOR,
+        )
+        self.mock_batched = self._patch(
+            "products.web_analytics.backend.weekly_digest_batch.build_team_digests_batched",
+            side_effect=lambda teams, retry_budget: self.batch_result,
+        )
+
+    def _run(self, org_ids: list[str] | None = None, emails_per_hour: int | None = None) -> DigestBatchResult:
+        return _run_wa_digest_batch(
+            DigestBatchInput(
+                org_ids=org_ids or [str(self.organization.id)],
+                use_batch_path=True,
+                parity_sample_rate=0,
+                emails_per_hour=emails_per_hour,
+            )
+        )
+
+    def test_each_project_takes_its_path_and_the_recipient_gets_every_section(self):
+        totals = self._run()
+
+        assert {t.id for t in self.mock_batched.call_args.args[0]} == {self.team.id}
+        assert isinstance(self.mock_batched.call_args.kwargs["retry_budget"], CapacityRetryBudget)
+        assert self._built_team_ids() == {self.ineligible.id}
+        assert {s["team"].id for s in self._sections()} == {self.team.id, self.ineligible.id, self.quiet.id}
+        assert (totals.teams_fast_path, totals.teams_runner, totals.teams_zero_traffic) == (1, 1, 1)
+        assert (totals.orgs_processed, totals.emails_sent) == (1, 1)
+
+    def test_a_project_the_batch_gives_back_is_built_by_the_runners(self):
+        self.batch_result = BatchDigestBuild(digests={}, fallback_teams=[self.team], failed_teams=[])
+
+        totals = self._run()
+
+        assert self._built_team_ids() == {self.team.id, self.ineligible.id}
+        assert self.team.id in {s["team"].id for s in self._sections()}
+        assert (totals.teams_fallback, totals.teams_runner, totals.teams_failed) == (1, 2, 0)
+
+    def test_a_project_whose_eligibility_check_fails_is_built_by_the_runners(self):
+        def eligibility(team):
+            if team.id == self.ineligible.id:
+                raise ValueError("invalid stored modifier")
+            return None
+
+        self._patch("products.web_analytics.backend.weekly_digest_batch.batch_eligibility", side_effect=eligibility)
+
+        totals = self._run()
+
+        assert self._built_team_ids() == {self.ineligible.id}
+        assert {s["team"].id for s in self._sections()} == {self.team.id, self.ineligible.id, self.quiet.id}
+        assert (totals.orgs_failed, totals.emails_sent) == (0, 1)
+
+    def test_a_failed_visitor_count_still_builds_and_sends_selected_projects(self):
+        self.mock_visitor_counts.side_effect = TimeoutError("Query timed out")
+
+        totals = self._run()
+
+        assert self._built_team_ids() == {self.ineligible.id, self.quiet.id}
+        assert {s["team"].id for s in self._sections()} == {self.team.id, self.ineligible.id, self.quiet.id}
+        assert (totals.orgs_failed, totals.emails_sent, totals.teams_zero_traffic) == (0, 1, 0)
+
+    def test_one_failing_org_does_not_stop_the_others(self):
+        totals = self._run([str(self.organization.id), "not-a-uuid"])
+
+        assert (totals.orgs_failed, totals.orgs_processed, totals.emails_sent) == (1, 1, 1)
+
+    @parameterized.expand([("runner_build_fails", "ineligible"), ("batch_build_fails", "team")])
+    def test_an_org_with_no_section_built_is_counted_failed(self, _name: str, only_team: str):
+        self._select_projects(getattr(self, only_team))
+        self.mock_build_digest.side_effect = TimeoutError("Query timed out")
+        self.batch_result = BatchDigestBuild(digests={}, fallback_teams=[], failed_teams=[self.team])
+
+        totals = self._run()
+
+        assert (totals.orgs_failed, totals.emails_sent) == (1, 0)
+        self.mock_email_class.assert_not_called()
+
+    def test_a_failing_runner_build_still_sends_the_batched_sections(self):
+        self._select_projects(self.team, self.ineligible)
+        self.mock_build_digest.side_effect = TimeoutError("Query timed out")
+
+        totals = self._run()
+
+        assert {s["team"].id for s in self._sections()} == {self.team.id}
+        assert (totals.orgs_failed, totals.emails_sent) == (0, 1)
+
+    def test_sends_wait_for_the_pace_instead_of_going_out_unpaced(self):
+        second = User.objects.create_and_join(self.organization, "second@example.com", "x")
+        second.partial_notification_settings = self.user.partial_notification_settings
+        second.save()
+        get_client().flushall()
+        self.enterContext(patch("products.web_analytics.backend.temporal.weekly_digest.activities.EMAIL_BURST", 1))
+
+        with (
+            time_machine.travel("2025-01-29T10:00:00Z", tick=False) as traveller,
+            patch(
+                "products.web_analytics.backend.temporal.weekly_digest.activities.time.sleep",
+                side_effect=lambda seconds: traveller.shift(seconds),
+            ) as sleep,
+        ):
+            totals = self._run(emails_per_hour=1)
+
+        assert totals.emails_sent == 2
+        assert sum(call.args[0] for call in sleep.call_args_list) == 3600
+
+    def test_visitors_are_counted_once_for_the_whole_batch(self):
+        other_org = Organization.objects.create(name="Other org")
+        other_team = Team.objects.create(organization=other_org, name="Other team")
+        OrganizationMembership.objects.create(
+            organization=other_org, user=self.user, level=OrganizationMembership.Level.MEMBER
+        )
+        settings = self.user.partial_notification_settings
+        assert settings is not None
+        settings[DIGEST_PROJECT_SETTING_KEY][str(other_team.id)] = True
+        self.user.save()
+
+        totals = self._run([str(self.organization.id), str(other_org.id)])
+
+        assert self.mock_visitor_counts.call_count == 1
+        assert totals.emails_sent == 2
+
+
+class TestParityCheck(APIBaseTest):
+    def _fast_digest(self, **changes) -> dict:
+        return {
+            **_make_team_digest(self.team, visitors=10),
+            "date_from": "2025-01-22",
+            "date_to": "2025-01-28",
+            "top_pages": [{"host": "", "path": "/", "visitors": 3, "change": None}],
+            **changes,
+        }
+
+    def _check(self, runner_digest: dict) -> ParityOutcome:
+        overview = {key: value for key, value in runner_digest.items() if key not in ("top_pages", "top_sources")}
+        with (
+            patch("products.web_analytics.backend.weekly_digest.get_overview_for_team", return_value=overview),
+            patch(
+                "products.web_analytics.backend.weekly_digest.get_top_pages", return_value=runner_digest["top_pages"]
+            ),
+            patch(
+                "products.web_analytics.backend.weekly_digest.get_top_sources",
+                return_value=runner_digest["top_sources"],
+            ),
+        ):
+            return _check_parity(self.team, self._fast_digest())
+
+    @parameterized.expand(
+        [
+            ("equal", {}, ParityOutcome.MATCHED),
+            (
+                "page_count_differs",
+                {"top_pages": [{"host": "", "path": "/", "visitors": 4, "change": None}]},
+                ParityOutcome.MISMATCHED,
+            ),
+            ("period_moved_between_builds", {"date_to": "2025-01-29"}, ParityOutcome.SKIPPED),
+        ]
+    )
+    def test_compares_the_fast_path_with_the_runners(self, _name: str, runner_changes: dict, expected: str):
+        assert self._check(self._fast_digest(**runner_changes)) == expected
+
+    def test_a_mismatch_logs_field_names_and_no_values(self):
+        with patch("products.web_analytics.backend.temporal.weekly_digest.activities.logger") as log:
+            self._check(self._fast_digest(top_pages=[{"host": "", "path": "/secret-token", "visitors": 4}]))
+
+        log.warning.assert_called_once_with(
+            "wa digest parity mismatch", team_id=self.team.pk, mismatched_fields=["top_pages"]
+        )
+
+    def test_a_failing_runner_is_an_error_not_a_failure(self):
+        with patch(
+            "products.web_analytics.backend.weekly_digest.get_overview_for_team",
+            side_effect=TimeoutError("Query timed out"),
+        ):
+            assert _check_parity(self.team, self._fast_digest()) == ParityOutcome.ERROR
+
+    def test_the_sample_is_stable_within_a_week_and_capped(self):
+        team_ids = range(1, 501)
+
+        first = _parity_sample(team_ids, 0.5, "2025-04")
+
+        assert first == _parity_sample(team_ids, 0.5, "2025-04")
+        assert first != _parity_sample(team_ids, 0.5, "2025-05")
+        assert len(first) == PARITY_MAX_TEAMS
+        assert _parity_sample(team_ids, 0, "2025-04") == []
+
+
+class TestSendPacer(SimpleTestCase):
+    def setUp(self):
+        super().setUp()
+        TEST_clear_clients()
+        TEST_reset_scripts()
+        get_client().flushall()
+        self.addCleanup(TEST_clear_clients)
+        self.addCleanup(TEST_reset_scripts)
+        self.enterContext(patch("products.web_analytics.backend.temporal.weekly_digest.activities.EMAIL_BURST", 1))
+
+    @parameterized.expand([("short_wait", 3600, [1]), ("long_wait_in_slices", 1, [60] * 60)])
+    def test_a_denied_send_waits_for_the_next_token(self, _name: str, per_hour: int, expected_sleeps: list[int]):
+        with time_machine.travel("2025-01-29T10:00:00Z", tick=False) as traveller:
+            pacer = SendPacer(per_hour=per_hour)
+            with patch(
+                "products.web_analytics.backend.temporal.weekly_digest.activities.time.sleep",
+                side_effect=lambda seconds: traveller.shift(seconds),
+            ) as sleep:
+                pacer.wait()
+                pacer.wait()
+
+        assert [call.args[0] for call in sleep.call_args_list] == expected_sleeps
+
+    def test_an_unavailable_bucket_waits_instead_of_sending_unpaced(self):
+        granted = BucketDecision(allowed=True, remaining=10, limit=500, retry_after=0, reset=1)
+        with (
+            patch(
+                "products.web_analytics.backend.temporal.weekly_digest.activities.consume",
+                side_effect=[BucketUnavailable(error="connection refused"), granted],
+            ) as consume,
+            patch("products.web_analytics.backend.temporal.weekly_digest.activities.time.sleep") as sleep,
+        ):
+            SendPacer(per_hour=3600).wait()
+
+        assert consume.call_count == 2
+        sleep.assert_called_once_with(PACING_WAIT_SLICE_SECONDS)
