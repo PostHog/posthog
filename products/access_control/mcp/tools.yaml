@@ -251,20 +251,20 @@ tools:
             destructive: false
             idempotent: true
         list: true
-        title: Resolve every member's access in the project
+        title: Resolve human member access in the project
         description: >
-            For every organization member, the access enforced in the project: to the project itself and to each tool
-            (dashboards, insights, feature flags, and so on). Per entry, `access_level` is the member's own stored rule
-            (null when none), `effective_access_level` is what is enforced, and `inherited_access` says where that level
-            comes from when it is not the member's own rule: `source_subject` is `role` or `default`, and `source` is
-            `org_admin` when the member is an organization admin with full access to everything. Pass `member_id` (an
-            `organization_membership_id`, from this tool or org-members-list) for one member. The checking-member-access
-            skill explains how the levels combine.
+            List members and their project and product permissions. Excludes service accounts. Each entry includes
+            project access and permissions for each product, such as dashboards, insights, and feature flags.
+            access_level is the member's assigned permission, or null if no rule is set. effective_access_level is the
+            permission actually enforced. inherited_access explains where inherited permissions come from, such as a
+            role, the project default, or organization admin access. Pass member_id to return one member, using
+            organization_membership_id from this response or id from org-members-list. See the checking-member-access
+            skill for how to interpret the results.
         agent_note: >
-            For a question about one object, for example a dashboard or a table, call
-            access-control-member-objects-list; for a person or event property, access-control-member-properties-list.
-            Rules a role sets on objects or properties are only on the role-objects and role-properties tools. Level
-            bounds per tool are on access-control-defaults-get.
+            For permissions on individual objects, use access-control-member-objects-list. For person or event
+            properties, use access-control-member-properties-list. These tools return the member's own rules; check the
+            corresponding role and default tools for rules inherited from those sources. Use access-control-defaults-get
+            to find the allowed permission levels.
         param_overrides:
             id:
                 description: |
@@ -273,7 +273,7 @@ tools:
                 fallback: projectId
             member_id:
                 description: |
-                    Optional. Narrow the result to one member, by organization membership id.
+                    Filter by organization membership ID.
         feature_entitlement: access_control
         response:
             exclude:
@@ -414,6 +414,46 @@ tools:
                 description: |
                     Optional. Narrow the result to one role, by role id.
         feature_entitlement: role_based_access
+        response:
+            exclude:
+                - project.minimum
+                - project.maximum
+                - resources.*.minimum
+                - resources.*.maximum
+    access-control-service-accounts-list:
+        operation: organizations_projects_access_control_service_accounts_retrieve
+        enabled: true
+        scopes:
+            - access_control:read
+        annotations:
+            readOnly: true
+            destructive: false
+            idempotent: true
+        list: true
+        title: Resolve service account access in the project
+        description: >
+            List service accounts and their project and product permissions. Each entry includes project access and
+            permissions for each product, such as dashboards, insights, and feature flags. access_level is the service
+            account's assigned permission, or null if no rule is set. effective_access_level is the permission actually
+            enforced. inherited_access explains where inherited permissions come from, such as a role, the project
+            default, or organization admin access. Pass member_id to return one service account, using
+            organization_membership_id from this response. See the checking-member-access skill for how to interpret the
+            results.
+        agent_note: >
+            For permissions on individual objects, use access-control-member-objects-list. For person or event
+            properties, use access-control-member-properties-list. These tools return the service account's own rules;
+            check the corresponding role and default tools for rules inherited from those sources. Use
+            access-control-defaults-get to find the allowed permission levels.
+        param_overrides:
+            id:
+                description: |
+                    Project id. If omitted, uses the active project.
+                optional: true
+                fallback: projectId
+            member_id:
+                description: |
+                    Filter by organization membership ID.
+        feature_entitlement: access_control
         response:
             exclude:
                 - project.minimum

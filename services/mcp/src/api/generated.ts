@@ -2992,9 +2992,26 @@ export namespace Schemas {
      */
     export type AccessControlMemberAccessResources = {[key: string]: SubjectAccessEntry};
 
+    /**
+     * * `human` - Human
+     * * `service_account` - Service account
+     */
+    export type UserTypeEnum = typeof UserTypeEnum[keyof typeof UserTypeEnum];
+
+
+    export const UserTypeEnum = {
+      Human: 'human',
+      ServiceAccount: 'service_account',
+    } as const;
+
     export interface AccessControlMemberUser {
       /** The user's UUID. */
       uuid: string;
+      /** Whether this is a human or service account.
+       *
+       * * `human` - Human
+       * * `service_account` - Service account */
+      type: UserTypeEnum;
       /** The user's first name. */
       first_name: string;
       /** The user's last name. */
@@ -3246,7 +3263,7 @@ export namespace Schemas {
       available_resource_levels: string[];
       /** Whether the caller may change access rules in this project. */
       can_edit: boolean;
-      /** One entry per organization member. */
+      /** One entry per member. Excludes service accounts. */
       results: AccessControlMemberAccess[];
     }
 
@@ -3600,6 +3617,17 @@ export namespace Schemas {
          * @nullable
          */
       access_level: string | null;
+    }
+
+    export interface AccessControlServiceAccountsResponse {
+      /** The project access levels, lowest first. */
+      available_project_levels: string[];
+      /** The resource access levels, lowest first. */
+      available_resource_levels: string[];
+      /** Whether the caller may change access rules in this project. */
+      can_edit: boolean;
+      /** One entry per service account. */
+      results: AccessControlMemberAccess[];
     }
 
     /**
@@ -4595,18 +4623,6 @@ export namespace Schemas {
       /** Plain-text email content. */
       readonly content: string;
     }
-
-    /**
-     * * `human` - Human
-     * * `service_account` - Service account
-     */
-    export type UserTypeEnum = typeof UserTypeEnum[keyof typeof UserTypeEnum];
-
-
-    export const UserTypeEnum = {
-      Human: 'human',
-      ServiceAccount: 'service_account',
-    } as const;
 
     /**
      * * `engineering` - Engineering
@@ -145403,7 +145419,7 @@ export namespace Schemas {
 
     export type OrganizationsProjectsAccessControlMembersRetrieveParams = {
     /**
-     * Narrow the list to one organization membership id.
+     * Filter by organization membership ID.
      */
     member_id?: string;
     };
@@ -145427,6 +145443,13 @@ export namespace Schemas {
      * Narrow the list to one role.
      */
     role_id?: string;
+    };
+
+    export type OrganizationsProjectsAccessControlServiceAccountsRetrieveParams = {
+    /**
+     * Filter by organization membership ID.
+     */
+    member_id?: string;
     };
 
     export type OrganizationsProjectsEvaluationContextSuggestionsDestroyParams = {

@@ -25,6 +25,7 @@ from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
 from posthog.api.documentation import OpenApiParameter, extend_schema
+from posthog.constants import UserType
 from posthog.models.organization import OrganizationMembership
 from posthog.models.scoping.manager import TeamScopedManager
 from posthog.models.team.team import Team
@@ -72,6 +73,7 @@ from .serializers import (
     AccessControlRoleRuleRequestSerializer,
     AccessControlRolesResponseSerializer,
     AccessControlRuleRequestSerializer,
+    AccessControlServiceAccountsResponseSerializer,
     AccessControlStoredRuleSerializer,
 )
 from .views import check_can_write_property_rules, check_can_write_role_rule
@@ -143,12 +145,13 @@ class _ObjectRuleValidationContext:
 class AccessControlSettingsViewSetMixin(_GenericViewSet):
     """Actions for the access control settings page, addressed as /api/projects/:id/... only."""
 
-    def dangerously_get_required_scopes(self, request, view) -> list[str] | None:
+    def dangerously_get_required_scopes(self, request: Request, view: GenericViewSet) -> list[str] | None:
         """GET settings endpoints require access_control:read; other actions defer along the MRO."""
         if request.method == "GET" and self.action in [
             "access_control_defaults",
             "access_control_roles",
             "access_control_members",
+            "access_control_service_accounts",
             "access_control_default_objects",
             "access_control_default_properties",
             "access_control_member_objects",
@@ -312,35 +315,61 @@ class AccessControlSettingsViewSetMixin(_GenericViewSet):
         return Response(AccessControlRolesResponseSerializer(payload).data)
 
     @extend_schema(
-        description="Every organization member's access in this project. For the project and for each resource type, "
-        "the response gives the member's own rule and the level that is enforced. It also says where the enforced "
-        "level comes from: the member's rule, a role's rule, the project default, or full access as an organization admin. Pass "
-        "`member_id` for one member.",
+        description="List members and their project and product permissions. Excludes service accounts. "
+        "Includes assigned permissions, effective access levels, and inherited access.",
         parameters=[
             OpenApiParameter(
                 name="member_id",
                 type=OpenApiTypes.UUID,
                 location=OpenApiParameter.QUERY,
                 required=False,
-                description="Narrow the list to one organization membership id.",
+                description="Filter by organization membership ID.",
             )
         ],
         responses={200: AccessControlMembersResponseSerializer},
         extensions=_SCHEMA_EXTENSIONS,
     )
     @action(methods=["GET"], detail=True, url_path="access_control_members")
-    def access_control_members(self, request: Request, *args, **kwargs):
+    def access_control_members(self, request: Request, *args: object, **kwargs: object) -> Response:
+        return Response(AccessControlMembersResponseSerializer(self._account_access(request, UserType.HUMAN)).data)
+
+    @extend_schema(
+        description="List service accounts and their project and product permissions. "
+        "Includes assigned permissions, effective access levels, and inherited access.",
+        parameters=[
+            OpenApiParameter(
+                name="member_id",
+                type=OpenApiTypes.UUID,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Filter by organization membership ID.",
+            )
+        ],
+        responses={200: AccessControlServiceAccountsResponseSerializer},
+        extensions=_SCHEMA_EXTENSIONS,
+    )
+    @action(methods=["GET"], detail=True, url_path="access_control_service_accounts")
+    def access_control_service_accounts(self, request: Request, *args: object, **kwargs: object) -> Response:
+        return Response(
+            AccessControlServiceAccountsResponseSerializer(self._account_access(request, UserType.SERVICE_ACCOUNT)).data
+        )
+
+    def _account_access(self, request: Request, user_type: UserType) -> dict[str, Any]:
         team = cast(Team, self.team)  # type: ignore
         user_access_control = cast(UserAccessControl, self.user_access_control)  # type: ignore
 
         memberships = (
-            OrganizationMembership.objects.filter(organization=team.organization, user__is_active=True)
+            OrganizationMembership.objects.filter(
+                organization=team.organization, user__is_active=True, user__type=user_type
+            )
             .select_related("user")
             .prefetch_related(Prefetch("role_memberships", queryset=RoleMembership.objects.valid_for_authorization()))
         )
         # An optional member_id narrows the walk to one member, so the detail panel doesn't pay for the whole list
         if request.query_params.get("member_id"):
             memberships = memberships.filter(id=self._get_membership(request, team).id)
+            if not memberships:
+                raise exceptions.NotFound()
 
         can_edit = user_access_control.check_can_modify_access_levels_for_object(
             team
@@ -372,6 +401,7 @@ class AccessControlSettingsViewSetMixin(_GenericViewSet):
                     "organization_membership_id": member.id,
                     "user": {
                         "uuid": user.uuid,
+                        "type": user.type,
                         "first_name": user.first_name,
                         "last_name": user.last_name,
                         "email": user.email,
@@ -391,7 +421,7 @@ class AccessControlSettingsViewSetMixin(_GenericViewSet):
             "can_edit": can_edit,
             "results": results,
         }
-        return Response(AccessControlMembersResponseSerializer(payload).data)
+        return payload
 
     def _get_membership(self, request: Request, team: Team) -> OrganizationMembership:
         member_id = request.query_params.get("member_id")
