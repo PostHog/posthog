@@ -285,9 +285,7 @@ export class Telemetry {
         }
         if (debug) {
             this.runtime.writeStderr(
-                result.sent
-                    ? `[debug] telemetry: sent ${batch.length} events\n`
-                    : `[debug] telemetry: not sent: ${result.error}\n`
+                result.sent ? `[debug] telemetry: sent ${batch.length} events\n` : '[debug] telemetry: not sent\n'
             )
         }
         return result.sent
