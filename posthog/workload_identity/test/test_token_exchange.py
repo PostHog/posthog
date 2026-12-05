@@ -707,6 +707,12 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
                 {"iat": int(time.time()), "exp": int(time.time()) + 3601},
                 "workload_token_invalid",
             ),
+            (
+                "more_claims_than_posthog_reads",
+                {},
+                {f"https://acme.example.com/claim-{index}": "x" for index in range(100)},
+                "workload_token_invalid",
+            ),
         ]
     )
     def test_exchange_refuses(

@@ -289,11 +289,15 @@ FREE_CONDITION_CLAIMS_MAX = 100
 
 
 def _free_condition_claims(token_claims: dict[str, Any]) -> dict[str, str]:
-    values = {
-        str(name): _claim_string(value)
-        for name, value in list(token_claims.items())[:FREE_CONDITION_CLAIMS_MAX]
-        if name not in RESERVED_CONDITION_CLAIMS
-    }
+    names = [name for name in token_claims if name not in RESERVED_CONDITION_CLAIMS]
+    # Refused rather than cut, because a cut could drop a claim a policy requires and match nothing silently.
+    if len(names) > FREE_CONDITION_CLAIMS_MAX:
+        raise WorkloadExchangeError(
+            WorkloadExchangeErrorCode.TOKEN_INVALID,
+            f"The OIDC token has {len(names)} claims, and PostHog reads at most {FREE_CONDITION_CLAIMS_MAX} from a "
+            "custom issuer's token.",
+        )
+    values = {str(name): _claim_string(token_claims[name]) for name in names}
     return {name: value for name, value in values.items() if value is not None}
 
 
