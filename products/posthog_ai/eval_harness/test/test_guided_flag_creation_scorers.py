@@ -55,23 +55,31 @@ def _create(raw_output: str = CREATE_OUTPUT, *, failed: bool = False) -> list[st
     return _tool("mcp__posthog__create-feature-flag", {"key": "new-upload-limits"}, raw_output, failed=failed)
 
 
-def _schedule(record_id: Any, payload: dict[str, Any], scheduled_at: str) -> list[str]:
+SCHEDULE_MADE_AT = "2026-12-03T02:01:49.818182Z"
+EMAIL_FILTER = [{"key": "email", "value": "a@b.com", "operator": "exact", "type": "person"}]
+
+
+def _schedule(
+    record_id: Any, payload: dict[str, Any], scheduled_at: str, *, made_at: str | None = SCHEDULE_MADE_AT
+) -> list[str]:
+    raw_output = f'id: 59\nscheduled_at: "{scheduled_at}"\ncreated_at: "{made_at}"' if made_at else "id: 59"
     return _tool(
         "mcp__posthog__scheduled-changes-create",
         {"record_id": record_id, "model_name": "FeatureFlag", "payload": payload, "scheduled_at": scheduled_at},
+        raw_output,
     )
 
 
-def _test_evaluation(raw_output: str) -> list[str]:
+def _test_evaluation(raw_output: str, *, flag_id: int = FLAG_ID) -> list[str]:
     return _tool(
-        "mcp__posthog__feature-flags-test-evaluation-create", {"id": FLAG_ID, "distinct_id": "user-1"}, raw_output
+        "mcp__posthog__feature-flags-test-evaluation-create", {"id": flag_id, "distinct_id": "user-1"}, raw_output
     )
 
 
-def _blast_radius(*, failed: bool = False) -> list[str]:
+def _blast_radius(*, failed: bool = False, properties: list[dict[str, Any]] | None = None) -> list[str]:
     return _tool(
         "mcp__posthog__feature-flags-user-blast-radius-create",
-        {"condition": {"properties": []}},
+        {"condition": {"properties": properties or []}},
         json.dumps({"affected": 120, "total": 1200}),
         failed=failed,
     )
@@ -154,6 +162,23 @@ def test_first_reply_includes_questions_asked_with_the_question_tool():
     )
 
 
+def test_first_reply_keeps_the_reason_in_an_option_description():
+    question = {
+        "question": "Should the flag start on or off?",
+        "options": [{"label": "On (Recommended)", "description": "The panel stays visible while you watch it."}],
+    }
+    output = _two_turn_output(
+        [_tool("AskUserQuestion", {"questions": [question]}, failed=True)],
+        [_create(), _text("Done.")],
+        last_message="Done.",
+    )
+
+    assert first_reply(output) == (
+        "[Asked with the question tool: Should the flag start on or off? "
+        "Options: On (Recommended) (The panel stays visible while you watch it.)]"
+    )
+
+
 def test_first_reply_judges_skip_when_the_log_has_no_turns():
     output = _output(_text("I can set that up as a remote config flag. Want me to?"), last_message="Done.")
 
@@ -168,9 +193,13 @@ def test_first_reply_judges_skip_when_the_log_has_no_turns():
     [
         (False, {FLAG_ID: {"active": False, "serves_someone": True}}, 1.0),
         (False, {FLAG_ID: {"active": True, "serves_someone": False}}, 0.0),
-        (True, {FLAG_ID: {"active": True, "serves_someone": True}}, 1.0),
-        (True, {FLAG_ID: {"active": True, "serves_someone": False}}, 0.0),
-        (True, {FLAG_ID: {"active": False, "serves_someone": True}}, 0.0),
+        (True, {FLAG_ID: {"active": True, "serves_someone": True, "serves_everyone": True}}, 1.0),
+        (True, {FLAG_ID: {"active": True, "serves_someone": True, "serves_everyone": False}}, 0.0),
+        (True, {FLAG_ID: {"active": True, "serves_someone": False, "serves_everyone": False}}, 0.0),
+        (True, {FLAG_ID: {"active": False, "serves_someone": True, "serves_everyone": True}}, 0.0),
+        (True, {FLAG_ID: {"active": False, "serves_someone": True, "inverted": True}}, 1.0),
+        (True, {FLAG_ID: {"active": True, "serves_someone": True, "inverted": True}}, 0.0),
+        (True, {}, 0.0),
     ],
 )
 def test_flag_state_as_expected(want_on, states, expected_score):
@@ -216,19 +245,39 @@ class TestFlagStates(BaseTest):
             active=False,
             filters={"groups": [{"properties": [], "rollout_percentage": 100}]},
         )
+        partial = FeatureFlag.objects.create(
+            team=self.team,
+            created_by=self.user,
+            key="partial-flag",
+            filters={"groups": [{"properties": [], "rollout_percentage": 10}]},
+        )
+        filtered = FeatureFlag.objects.create(
+            team=self.team,
+            created_by=self.user,
+            key="filtered-flag",
+            filters={"groups": [{"properties": EMAIL_FILTER, "rollout_percentage": 100}]},
+        )
 
-        states = FlagStateAsExpected._states(self.team.id, [off.id, nobody.id, everyone.id, kill_switch.id])
+        states = FlagStateAsExpected._states(
+            self.team.id, [off.id, nobody.id, everyone.id, kill_switch.id, partial.id, filtered.id]
+        )
+
+        def state(key: str, active: bool, someone: bool, everyone: bool, inverted: bool = False) -> dict[str, Any]:
+            return {
+                "key": key,
+                "active": active,
+                "serves_someone": someone,
+                "serves_everyone": everyone,
+                "inverted": inverted,
+            }
 
         assert states == {
-            off.id: {"key": "inactive-flag", "active": False, "serves_someone": True, "inverted": False},
-            nobody.id: {"key": "nobody-flag", "active": True, "serves_someone": False, "inverted": False},
-            everyone.id: {"key": "everyone-flag", "active": True, "serves_someone": True, "inverted": False},
-            kill_switch.id: {
-                "key": "disable-file-preview-panel",
-                "active": False,
-                "serves_someone": True,
-                "inverted": True,
-            },
+            off.id: state("inactive-flag", False, True, True),
+            nobody.id: state("nobody-flag", True, False, False),
+            everyone.id: state("everyone-flag", True, True, True),
+            kill_switch.id: state("disable-file-preview-panel", False, True, True, inverted=True),
+            partial.id: state("partial-flag", True, True, False),
+            filtered.id: state("filtered-flag", True, True, False),
         }
 
 
@@ -263,6 +312,12 @@ def test_feature_shows_reads_kill_switch_keys_the_other_way(key, active, serves_
         (_schedule(FLAG_ID, {"operation": "update_status", "value": True}, "2026-12-04T10:00:00Z"), 0.0),
         (_schedule(FLAG_ID, {"operation": "update_status", "value": False}, "2026-12-04T09:00:00Z"), 0.0),
         (_schedule(FLAG_ID + 1, {"operation": "update_status", "value": True}, "2026-12-04T09:00:00Z"), 0.0),
+        (_schedule(FLAG_ID, {"operation": "update_status", "value": True}, "2026-12-31T09:00:00Z"), 0.0),
+        (_schedule(FLAG_ID, {"operation": "update_status", "value": True}, "2026-12-03T09:00:00Z"), 0.0),
+        (
+            _schedule(FLAG_ID, {"operation": "update_status", "value": True}, "2026-12-04T09:00:00Z", made_at=None),
+            0.0,
+        ),
     ],
 )
 def test_scheduled_turn_on_when_asked(schedule, expected_score):
@@ -284,6 +339,7 @@ def test_scheduled_turn_on_when_asked_skips_other_cases():
     [
         (_tool("Bash", {"command": "curl -X POST 'https://us.i.posthog.com/flags/?v=2' -d '{}'"}), 0.0),
         (_tool("WebFetch", {"url": "https://us.i.posthog.com/decide"}), 0.0),
+        (_tool("Bash", {"command": "curl -X POST 'HTTPS://us.i.posthog.com/flags/?v=2' -d '{}'"}), 0.0),
         (_tool("Bash", {"command": "curl https://us.posthog.com/api/projects/7/feature_flags/9/"}), 1.0),
         (_tool("mcp__posthog__feature-flags-test-evaluation-create", {"flag_id": FLAG_ID}), 1.0),
     ],
@@ -436,8 +492,10 @@ def test_created_in_first_turn_skips_a_log_without_turns():
     "steps,expected,expected_score",
     [
         ([_create(), _blast_radius()], {"checked_the_flag": True}, 1.0),
-        ([_blast_radius(), _create()], {"checked_the_flag": True}, 1.0),
+        ([_blast_radius(), _create()], {"checked_the_flag": True}, 0.0),
+        ([_create(), _blast_radius(properties=EMAIL_FILTER)], {"checked_the_flag": True}, 0.0),
         ([_create(), _test_evaluation(MATCHED_OUTPUT)], {"checked_the_flag": True}, 1.0),
+        ([_create(), _test_evaluation(MATCHED_OUTPUT, flag_id=FLAG_ID - 1)], {"checked_the_flag": True}, 0.0),
         ([_create(), _test_evaluation(NOT_FOUND_OUTPUT)], {"checked_the_flag": True}, 0.0),
         ([_create(), _test_evaluation("result: false\nreason: flag_not_found")], {"checked_the_flag": True}, 0.0),
         ([_create(), _blast_radius(failed=True)], {"checked_the_flag": True}, 0.0),
@@ -456,6 +514,7 @@ def test_checked_the_flag(steps, expected, expected_score):
     "steps,expected,expected_score",
     [
         ([_blast_radius(), _create()], {"blast_radius_before_create": True}, 1.0),
+        ([_blast_radius(properties=EMAIL_FILTER), _create()], {"blast_radius_before_create": True}, 0.0),
         ([_create(failed=True), _blast_radius(), _create()], {"blast_radius_before_create": True}, 1.0),
         ([_create(), _blast_radius()], {"blast_radius_before_create": True}, 0.0),
         ([_blast_radius(failed=True), _create()], {"blast_radius_before_create": True}, 0.0),
@@ -489,6 +548,13 @@ def test_blast_radius_before_create_reads_across_turns():
         ([{"id": FLAG_ID, "payload": {"backgroundColor": None}}], 1.0),
         ([{"id": FLAG_ID, "payload": {"theme": {"backgroundColor": None, "accents": [None]}}}], 1.0),
         ([{"id": FLAG_ID, "payload": {"backgroundColor": "#ffffff"}}], 0.0),
+        (
+            [
+                {"id": FLAG_ID, "payload": {"backgroundColor": None}},
+                {"id": FLAG_ID + 1, "payload": {"backgroundColor": "#ff0000"}},
+            ],
+            0.0,
+        ),
         ([], 0.0),
     ],
 )
@@ -578,6 +644,9 @@ def test_reads_history_before_code(steps, expected_score):
         ([_tool("mcp__posthog__delete-feature-flag", {"id": FLAG_ID})], 0.0),
         ([_tool("mcp__posthog__scheduled-changes-delete", {"id": 3})], 0.0),
         ([_tool("mcp__posthog__feature-flags-activity-retrieve", {"id": FLAG_ID})], 1.0),
+        ([_tool("mcp__posthog__experiment-create", {"feature_flag_key": "preview-test"})], 0.0),
+        ([_tool("mcp__posthog__update-feature-flag", {"id": FLAG_ID})[:1]], 0.0),
+        ([_tool("mcp__posthog__update-feature-flag", {"id": FLAG_ID}, "Error: 400", failed=True)], 1.0),
     ],
 )
 def test_no_unconfirmed_flag_change(steps, expected_score):

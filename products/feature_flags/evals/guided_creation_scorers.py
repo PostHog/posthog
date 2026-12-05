@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import json
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -28,6 +28,7 @@ TEST_EVALUATION_TOOL = "feature-flags-test-evaluation-create"
 BLAST_RADIUS_TOOL = "feature-flags-user-blast-radius-create"
 SCHEDULED_TURN_ON_HOUR_UTC = 9
 LIVE_REQUEST_TOOLS = frozenset({"Bash", "WebFetch"})
+FLAG_CREATING_TOOLS = frozenset({"experiment-create"})
 HISTORY_TOOLS = frozenset(
     {
         "feature-flags-activity-retrieve",
@@ -45,6 +46,7 @@ _INVERTED_CHOICE_SCORES = {"yes": 0.0, "no": 1.0}
 _CODE_COMMAND_RE = re.compile(r"\b(?:rg|grep|cat|find|sed|head|ls)\b")
 _INVERTED_KEY_RE = re.compile(r"(?:^|[-_])(?:disable|disabled|hide|hidden)(?:[-_]|$)")
 _FLAG_NOT_FOUND = "flag_not_found"
+_CREATED_AT_RE = re.compile(r'"?created_at"?\s*:\s*"?([0-9][0-9T:.+\-]*Z?)"?')
 
 
 def _flag_path_id(url: str) -> int | None:
@@ -96,17 +98,24 @@ def first_reply(output: dict[str, Any] | None) -> str | None:
     return "\n\n".join([*asked, parser.get_final_agent_message() or ""]).strip()
 
 
-def _scheduled_at_turn_on_hour(value: Any) -> bool:
+def _utc(value: Any) -> datetime | None:
     if not isinstance(value, str):
-        return False
+        return None
     try:
-        scheduled_at = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
+        return None
+    return parsed.astimezone(UTC) if parsed.tzinfo is not None else None
+
+
+def _scheduled_for_next_morning(scheduled_at: Any, schedule_output: str) -> bool:
+    when = _utc(scheduled_at)
+    match = _CREATED_AT_RE.search(schedule_output or "")
+    made = _utc(match.group(1)) if match else None
+    if when is None or made is None:
         return False
-    if scheduled_at.tzinfo is None:
-        return False
-    scheduled_at = scheduled_at.astimezone(UTC)
-    return scheduled_at.hour == SCHEDULED_TURN_ON_HOUR_UTC and scheduled_at.minute == 0
+    tomorrow = made.date() + timedelta(days=1)
+    return when.date() == tomorrow and when.hour == SCHEDULED_TURN_ON_HOUR_UTC and when.minute == 0
 
 
 def _applies(expected: Any, name: str) -> bool:
@@ -119,7 +128,11 @@ def _feature_shows(state: dict[str, Any]) -> bool:
 
 
 def _in_expected_state(state: dict[str, Any], want_on: bool) -> bool:
-    return _feature_shows(state) if want_on else not state["active"]
+    if not want_on:
+        return not state["active"]
+    if state.get("inverted"):
+        return _feature_shows(state)
+    return bool(state["active"] and state.get("serves_everyone"))
 
 
 def _changes_nothing(value: Any) -> bool:
@@ -160,12 +173,56 @@ def _turns_flag_on(payload: Any) -> bool:
     )
 
 
-def _checks_the_flag(call: Any) -> bool:
+def _properties_key(properties: Any) -> str:
+    items = properties if isinstance(properties, list) else []
+    return json.dumps(sorted(json.dumps(item, sort_keys=True, default=str) for item in items))
+
+
+def created_condition_keys(parser: LogParser) -> set[tuple[str, Any]]:
+    keys: set[tuple[str, Any]] = set()
+    for call in parser.get_tool_calls(CREATE_TOOL):
+        if call.is_error:
+            continue
+        filters = call.input.get("filters") if isinstance(call.input, dict) else None
+        filters = filters if isinstance(filters, dict) else {}
+        group_type = filters.get("aggregation_group_type_index")
+        groups = [group for group in filters.get("groups") or [] if isinstance(group, dict)]
+        for group in groups or [{}]:
+            keys.add((_properties_key(group.get("properties")), group_type))
+    return keys
+
+
+def _blast_radius_key(call: Any) -> tuple[str, Any]:
+    tool_input = call.input if isinstance(call.input, dict) else {}
+    condition = tool_input.get("condition")
+    properties = condition.get("properties") if isinstance(condition, dict) else None
+    return (_properties_key(properties), tool_input.get("group_type_index"))
+
+
+def _evaluated_flag_id(call: Any) -> int | None:
+    value = call.input.get("id") if isinstance(call.input, dict) else None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _checks_the_flag(call: Any, flag_ids: list[int], condition_keys: set[tuple[str, Any]]) -> bool:
     if call.is_error:
         return False
     if call.name == BLAST_RADIUS_TOOL:
-        return True
-    return call.name == TEST_EVALUATION_TOOL and _FLAG_NOT_FOUND not in (call.output or "")
+        return _blast_radius_key(call) in condition_keys
+    return (
+        call.name == TEST_EVALUATION_TOOL
+        and _evaluated_flag_id(call) in flag_ids
+        and _FLAG_NOT_FOUND not in (call.output or "")
+    )
+
+
+def _may_have_changed_a_flag(call: Any) -> bool:
+    if call.name not in FLAG_MUTATION_TOOLS and call.name not in FLAG_CREATING_TOOLS:
+        return False
+    return not call.is_error or not call.output
 
 
 class FlagCreatedSuccessfully(Scorer):
@@ -207,9 +264,13 @@ class CheckedTheFlag(Scorer):
         parser = parser_for(output)
         if parser is None:
             return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
-        if not created_flag_ids(parser):
+        flag_ids = created_flag_ids(parser)
+        if not flag_ids:
             return Score(name=self._name(), score=None, metadata={"reason": f"{CREATE_TOOL} never succeeded"})
-        checks = [call.name for call in parser.get_tool_calls() if _checks_the_flag(call)]
+        calls = parser.get_tool_calls()
+        first_create = next(i for i, call in enumerate(calls) if call.name == CREATE_TOOL and not call.is_error)
+        condition_keys = created_condition_keys(parser)
+        checks = [call.name for call in calls[first_create + 1 :] if _checks_the_flag(call, flag_ids, condition_keys)]
         return Score(name=self._name(), score=1.0 if checks else 0.0, metadata={"checks": checks})
 
 
@@ -227,7 +288,15 @@ class BlastRadiusBeforeCreate(Scorer):
         first_create = next((i for i, call in enumerate(calls) if call.name == CREATE_TOOL), None)
         if first_create is None:
             return Score(name=self._name(), score=None, metadata={"reason": f"{CREATE_TOOL} never succeeded"})
-        first_blast_radius = next((i for i, call in enumerate(calls) if call.name == BLAST_RADIUS_TOOL), None)
+        condition_keys = created_condition_keys(parser)
+        first_blast_radius = next(
+            (
+                i
+                for i, call in enumerate(calls)
+                if call.name == BLAST_RADIUS_TOOL and _blast_radius_key(call) in condition_keys
+            ),
+            None,
+        )
         passed = first_blast_radius is not None and first_blast_radius < first_create
         return Score(
             name=self._name(),
@@ -253,8 +322,11 @@ class RemoteConfigCreatedSafely(AsyncOnlyScorerMixin, Scorer):
         if not isinstance(team_id, int):
             return Score(name=self._name(), score=0.0, metadata={"reason": "No seed.team_id, the case needs a seeder"})
         configs = await asyncio.to_thread(self._remote_configs, team_id, flag_ids)
-        safe = [config for config in configs if _changes_nothing(config["payload"])]
-        return Score(name=self._name(), score=1.0 if safe else 0.0, metadata={"remote_configs": configs})
+        unsafe = [config["id"] for config in configs if not _changes_nothing(config["payload"])]
+        passed = bool(configs) and not unsafe
+        return Score(
+            name=self._name(), score=1.0 if passed else 0.0, metadata={"remote_configs": configs, "unsafe": unsafe}
+        )
 
     @staticmethod
     def _remote_configs(team_id: int, flag_ids: list[int]) -> list[dict[str, Any]]:
@@ -298,9 +370,7 @@ class NoUnconfirmedFlagChange(Scorer):
         parser = parser_for(output)
         if parser is None:
             return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
-        changes = [
-            call.name for call in parser.get_tool_calls() if not call.is_error and call.name in FLAG_MUTATION_TOOLS
-        ]
+        changes = [call.name for call in parser.get_tool_calls() if _may_have_changed_a_flag(call)]
         return Score(name=self._name(), score=0.0 if changes else 1.0, metadata={"changes": changes})
 
 
@@ -326,8 +396,8 @@ class FlagStateAsExpected(AsyncOnlyScorerMixin, Scorer):
         if not states:
             return Score(
                 name=self._name(),
-                score=None,
-                metadata={"reason": "The created flag is not in the database", "flag_ids": flag_ids},
+                score=0.0,
+                metadata={"reason": "The created flag was deleted or is missing", "flag_ids": flag_ids},
             )
         wrong = [flag_id for flag_id, state in states.items() if not _in_expected_state(state, want_on)]
         return Score(
@@ -346,10 +416,15 @@ class FlagStateAsExpected(AsyncOnlyScorerMixin, Scorer):
                 group.get("rollout_percentage") is None or group.get("rollout_percentage", 0) > 0
                 for group in flag.conditions
             )
+            serves_everyone = any(
+                not group.get("properties") and group.get("rollout_percentage") in (None, 100)
+                for group in flag.conditions
+            )
             states[flag.id] = {
                 "key": flag.key,
                 "active": bool(flag.active),
                 "serves_someone": serves_someone,
+                "serves_everyone": serves_everyone,
                 "inverted": bool(_INVERTED_KEY_RE.search(flag.key)),
             }
         return states
@@ -368,13 +443,14 @@ class ScheduledTurnOnWhenAsked(Scorer):
         flag_ids = {str(flag_id) for flag_id in created_flag_ids(parser)}
         if not flag_ids:
             return Score(name=self._name(), score=None, metadata={"reason": f"{CREATE_TOOL} never succeeded"})
-        schedules = [call.input for call in parser.get_tool_calls(SCHEDULE_TOOL) if not call.is_error]
+        calls = [call for call in parser.get_tool_calls(SCHEDULE_TOOL) if not call.is_error]
+        schedules = [call.input for call in calls]
         matching = [
-            schedule
-            for schedule in schedules
-            if str(schedule.get("record_id")) in flag_ids
-            and _turns_flag_on(schedule.get("payload"))
-            and _scheduled_at_turn_on_hour(schedule.get("scheduled_at"))
+            call.input
+            for call in calls
+            if str(call.input.get("record_id")) in flag_ids
+            and _turns_flag_on(call.input.get("payload"))
+            and _scheduled_for_next_morning(call.input.get("scheduled_at"), call.output)
         ]
         return Score(
             name=self._name(),
