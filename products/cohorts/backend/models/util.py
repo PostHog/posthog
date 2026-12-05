@@ -863,18 +863,27 @@ class StaticCohortDeleteRejected(Exception):
     pass
 
 
-def remove_person_from_static_cohort(person_uuid: uuid.UUID, cohort_id: int, *, team_id: int):
-    remove_people_from_static_cohort([person_uuid], cohort_id, team_id=team_id)
+def remove_person_from_static_cohort(
+    person_uuid: uuid.UUID, cohort_id: int, *, team_id: int, still_removed: Callable[[], bool] | None = None
+):
+    remove_people_from_static_cohort([person_uuid], cohort_id, team_id=team_id, still_removed=still_removed)
 
 
 def remove_people_from_static_cohort(
-    person_uuids: Sequence[uuid.UUID], cohort_id: int, *, team_id: int, wait_for_local_replica: bool = False
+    person_uuids: Sequence[uuid.UUID],
+    cohort_id: int,
+    *,
+    team_id: int,
+    wait_for_local_replica: bool = False,
+    still_removed: Callable[[], bool] | None = None,
 ) -> None:
     """Remove people from a static cohort in ClickHouse, in one mutation. A delete per person can pass the table's
     limit on unfinished mutations.
 
     When ClickHouse rejects the delete for that limit, the function retries after each delay in
     STATIC_COHORT_DELETE_RETRY_DELAYS_SECONDS. It raises StaticCohortDeleteRejected when the delays run out.
+    Before each retry, it calls `still_removed` when the caller gives one. It stops without deleting when that returns False.
+    An add during the wait keeps the existing ClickHouse row instead of inserting one, so the retry would delete it.
 
     Uses DELETE FROM with mutations_sync=0 and lightweight_deletes_sync=0 to avoid replica
     synchronization issues when some replicas are inactive. In tests, uses synchronous mutations
@@ -934,6 +943,8 @@ def remove_people_from_static_cohort(
                 delay_seconds=delay,
             )
             time.sleep(delay)
+            if still_removed is not None and not still_removed():
+                return
 
 
 def get_static_cohort_size(

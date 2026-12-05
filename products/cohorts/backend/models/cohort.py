@@ -1327,7 +1327,12 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
 
             # Always attempt CH delete - it's idempotent and handles cases where
             # data exists in CH but not PG due to past sync issues
-            remove_person_from_static_cohort(person.uuid, self.pk, team_id=team_id)
+            remove_person_from_static_cohort(
+                person.uuid,
+                self.pk,
+                team_id=team_id,
+                still_removed=lambda: not is_person_in_cohort(team_id=team_id, person_id=person.id, cohort_id=self.id),
+            )
 
             try:
                 count = get_static_cohort_size(

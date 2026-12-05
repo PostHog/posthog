@@ -6459,7 +6459,7 @@ email@example.org,
         [
             ("recovers_after_one_rejection", TOO_MANY_MUTATIONS, 1, 200, True, False),
             ("gives_up_while_rejections_continue", TOO_MANY_MUTATIONS, 100, 503, False, False),
-            ("does_not_retry_other_errors", 241, 1, 500, False, True),
+            ("does_not_retry_other_errors", 999, 1, 500, False, True),
         ]
     )
     def test_remove_person_from_static_cohort_when_clickhouse_rejects_the_delete(
@@ -6508,6 +6508,39 @@ email@example.org,
             assert response.json()["code"] == "static_cohort_removal_busy"
             assert response["Retry-After"] == "5"
             assert sleep.call_args_list == [call(0.5), call(1.0), call(2.0), call(4.0)]
+
+    def test_remove_person_from_static_cohort_keeps_a_member_added_back_during_the_retry_wait(self):
+        static_cohort = Cohort.objects.create(team=self.team, name="Test Static Cohort", is_static=True)
+        person = _create_person(team_id=self.team.pk, distinct_ids=["test-person-to-remove"])
+        flush_persons_and_events()
+        static_cohort.insert_users_by_list(["test-person-to-remove"])
+
+        rejected = False
+
+        def reject_first_delete(query, *args, **kwargs):
+            nonlocal rejected
+            if query.lstrip().startswith("DELETE") and not rejected:
+                rejected = True
+                static_cohort.insert_users_list_by_uuid([str(person.uuid)], team_id=self.team.pk)
+                raise ServerException("Rejected", code=TOO_MANY_MUTATIONS)
+            return sync_execute(query, *args, **kwargs)
+
+        with (
+            patch("products.cohorts.backend.models.util.sync_execute", side_effect=reject_first_delete),
+            patch("products.cohorts.backend.models.util.time.sleep"),
+        ):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/cohorts/{static_cohort.id}/remove_person_from_static_cohort",
+                {"person_id": str(person.uuid)},
+                format="json",
+            )
+
+        assert response.status_code == 200
+        remaining = sync_execute(
+            "SELECT person_id FROM person_static_cohort WHERE team_id = %(team_id)s AND cohort_id = %(cohort_id)s",
+            {"team_id": self.team.pk, "cohort_id": static_cohort.pk},
+        )
+        assert [str(row[0]) for row in remaining] == [str(person.uuid)]
 
     def test_remove_person_from_static_cohort_validation_errors(self):
         static_cohort = Cohort.objects.create(
