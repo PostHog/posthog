@@ -37,6 +37,7 @@ Rules:
 - At 768px (`md`) and wider, the parts render the `Dialog` parts. Below that, they render the `Drawer` parts as a bottom sheet. Each mode keeps the look and behavior of its primitive: the dialog has its close button, and the drawer has its handle and swipe to dismiss.
 - The mode follows the viewport only while the credenza is closed. A popup that is open stays in its mode until its close animation ends, so a phone that rotates keeps the drawer and what the user typed.
 - `open`, `defaultOpen` and `onOpenChange` work as on `Dialog`. Leave out `open` to let the credenza keep its own state.
+- `onOpenChangeComplete` runs when the open or close animation ends, as on `Dialog`. A credenza rendered into a React root of its own removes that root here, after it has closed.
 - `disablePointerDismissal` keeps a click outside the dialog from closing it, for a form with unsaved input. Escape and the close button still close it. The drawer has no such option and ignores it.
 - Put content in `CredenzaBody`. It scrolls between the header and the footer and gives the side padding. Content placed directly in `CredenzaContent` has no padding. `viewportClassName` and `render` work as on `DialogBody` in both modes.
 - Every credenza has a `CredenzaFooter`. Without one, the body runs to the bottom edge with no padding.
