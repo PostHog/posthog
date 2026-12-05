@@ -540,6 +540,11 @@ def _customerio_answer(method: str, url: str, **_: Any) -> MagicMock:
     return response
 
 
+def _email_step_type(template: MessageTemplate) -> str:
+    assert template.transactional_hog_flow_id is not None
+    return HogFlow.objects.get(id=template.transactional_hog_flow_id).actions[1]["type"]
+
+
 class TestCustomerIOTransactionalMessages(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -644,10 +649,7 @@ class TestCustomerIOTransactionalMessages(APIBaseTest):
 
         templates = {t.key: t for t in MessageTemplate.objects.filter(team_id=self.team.id)}
         on_test_sender = {
-            key: (
-                HogFlow.objects.get(id=template.transactional_hog_flow_id).actions[1]["type"],
-                template.content["email"]["from"].get("email"),
-            )
+            key: (_email_step_type(template), template.content["email"]["from"].get("email"))
             for key, template in templates.items()
         }
         assert on_test_sender == {
@@ -665,14 +667,15 @@ class TestCustomerIOTransactionalMessages(APIBaseTest):
             integration_id="hello@example.com",
             config={"email": "hello@example.com", "domain": "example.com", "provider": "maildev", "verified": False},
         )
-        with patch("posthog.models.integration.email.reload_integrations_on_workers"):
+        # Other organizations in the test database may hold example.com, which would ask for an ownership proof.
+        with (
+            patch("posthog.models.integration.email.reload_integrations_on_workers"),
+            patch.object(EmailIntegration, "_requires_organization_proof", return_value=False),
+        ):
             EmailIntegration(sender).verify()
         progress = self._import(api_key=None)
 
-        moved = {
-            t.key: HogFlow.objects.get(id=t.transactional_hog_flow_id).actions[1]["type"]
-            for t in MessageTemplate.objects.filter(team_id=self.team.id)
-        }
+        moved = {t.key: _email_step_type(t) for t in MessageTemplate.objects.filter(team_id=self.team.id)}
         assert moved == {
             "customerio-transactional-7": "function_email",
             "customerio-transactional-7-fr": "function_email",
