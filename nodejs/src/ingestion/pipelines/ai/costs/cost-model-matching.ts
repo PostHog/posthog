@@ -311,4 +311,54 @@ const searchModelInCosts = (
     }
 
     // 3. Model inside a known name covers shortened inputs (for example, `gpt-4` matches `gpt-4-turbo`).
-    // The first match in name order wins, unless
+    // The first match in name order wins, unless a row with the same bare name carries the event's provider key.
+    const superMatches = fuzzyRows.filter(({ variants }) =>
+        variants.some((entryVariant) =>
+            modelVariants.some((modelVariant) => containsAtWordStart(entryVariant, modelVariant))
+        )
+    )
+    let firstSuperMatch: IndexedRow | undefined = undefined
+    for (const entry of superMatches) {
+        if (firstSuperMatch === undefined || precedesByName(entry.row, firstSuperMatch.row)) {
+            firstSuperMatch = entry
+        }
+    }
+    if (firstSuperMatch === undefined || carries(firstSuperMatch.row)) {
+        return firstSuperMatch?.row
+    }
+
+    const tiedName = firstSuperMatch.bareName
+    let carryingTie: ModelCostRow | undefined = undefined
+    for (const { row: entry, bareName } of superMatches) {
+        if (
+            bareName === tiedName &&
+            (carryingTie === undefined || precedesByName(entry, carryingTie)) &&
+            carries(entry)
+        ) {
+            carryingTie = entry
+        }
+    }
+
+    return carryingTie ?? firstSuperMatch.row
+}
+
+export const requireSpecialCost = (aiModel: string): boolean => {
+    const lowerAiModel = aiModel.toLowerCase()
+
+    // TTS is a separate audio-only model, not a context-size variant of Pro.
+    return (
+        !lowerAiModel.endsWith('-tts') &&
+        SPECIAL_COST_MODELS.some((model) => lowerAiModel.includes(model.toLowerCase()))
+    )
+}
+
+export function getNewModelName(model: string, inputTokens: unknown): string {
+    // Gemini 2.5 Pro Preview has a limit of 200k input tokens before the price changes, we store the other price in the :large suffix
+    if (requireSpecialCost(model)) {
+        const tokenCountExceeded = inputTokens ? Number(inputTokens) > 200000 : false
+
+        return tokenCountExceeded ? 'gemini-2.5-pro-preview:large' : 'gemini-2.5-pro-preview'
+    }
+
+    return model
+}
