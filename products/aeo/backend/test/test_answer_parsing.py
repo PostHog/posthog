@@ -115,7 +115,9 @@ def test_recorded_answers_parse_into_the_stored_check_and_brand_rows(fixture: Pa
         else _answering_from_the_gateway(case["body"])
     )
     with answering:
-        check = ENGINES[engine]().run(case["prompt"], trace_id="trace-fixture", custom_properties={})
+        check = ENGINES[engine]().run(
+            case["prompt"], trace_id="trace-fixture", custom_properties={"team_id": str(uuid.uuid4())}
+        )
 
     fields = build_check_fields(
         check=check,

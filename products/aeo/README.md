@@ -144,6 +144,7 @@ The live price is higher: about \$4 per 1,000 answers, against \$1.20 on the sta
 Each check stores DataForSEO's reported price in `cost_usd`.
 Answers are stored the same way as every other engine's, parsed when the check runs, and no new export of DataForSEO's raw data exists, because its terms forbid redistributing it.
 A prompt longer than an engine accepts records a failed check without a call.
+Each project may make `AEO_DATAFORSEO_TEAM_DAILY_CALLS` DataForSEO checks a day (default 1,000), so a project that churns its prompts cannot take the account's budget from the others; a check past it fails without a call. The account itself has per-minute, hourly and daily windows in the `dataforseo` egress domain.
 
 | Engine               | Surface                                                                                       | DataForSEO endpoint                                                          | Live price                                           |
 | -------------------- | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------- |

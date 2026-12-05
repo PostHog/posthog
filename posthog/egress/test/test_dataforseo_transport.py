@@ -96,6 +96,8 @@ class TestDataForSEOTransport(SimpleTestCase):
 
             assert len(dataforseo.calls) == 1
 
-    @override_settings(DATAFORSEO_EGRESS_PER_MINUTE_BUDGET=7, DATAFORSEO_EGRESS_HOURLY_BUDGET=70)
+    @override_settings(
+        DATAFORSEO_EGRESS_PER_MINUTE_BUDGET=7, DATAFORSEO_EGRESS_HOURLY_BUDGET=70, DATAFORSEO_EGRESS_DAILY_BUDGET=700
+    )
     def test_budget_comes_from_the_settings_it_is_named_after(self) -> None:
-        assert resolve_policy(dataforseo_account_key()).limits == ((7, 60.0), (70, 3600.0))
+        assert resolve_policy(dataforseo_account_key()).limits == ((7, 60.0), (70, 3600.0), (700, 86400.0))

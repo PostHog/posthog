@@ -32,6 +32,8 @@ from posthog.dataclasses import frozen
 from posthog.egress.dataforseo.limiter import pace_seconds_dataforseo
 from posthog.egress.dataforseo.transport import DataForSEOEgressBudgetExhausted, DataForSEOJSON, dataforseo_request
 from posthog.egress.limiter.policies import Priority
+from posthog.rate_budgets.limiter import get_rate_budget_limiter
+from posthog.rate_budgets.policies import BudgetPolicy, register_policy
 
 from products.aeo.backend.engines import (
     CHATGPT_APP,
@@ -66,6 +68,18 @@ DATAFORSEO_BACKOFF = _SharedBackoff()
 
 _MARKDOWN_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _BLANK_LINES = re.compile(r"\n{3,}")
+
+
+TEAM_BUDGET_PREFIX = "aeo_dataforseo_team"
+
+
+def _team_daily_policy(_key: str) -> BudgetPolicy:
+    return BudgetPolicy(limits=((int(settings.AEO_DATAFORSEO_TEAM_DAILY_CALLS), 86400.0),), in_memory_divider=4)
+
+
+# One project's DataForSEO spend per day, so a project that churns its prompts or runs a raised prompt limit cannot
+# take the account's whole budget from the others.
+register_policy(TEAM_BUDGET_PREFIX, _team_daily_policy)
 
 
 def encode_keyword(prompt: str) -> str:
@@ -133,10 +147,13 @@ def _wait_for_budget() -> None:
         time.sleep(min(pace, MAX_PACE_SECONDS))
 
 
-def post_live(path: str, task: dict[str, DataForSEOJSON], sessions: _ThreadSessions) -> LiveResult:
-    """Send one live task and read DataForSEO's answer. Throttling and transient failures get a short bounded retry.
+def post_live(path: str, task: dict[str, DataForSEOJSON], sessions: _ThreadSessions, *, team_id: str) -> LiveResult:
+    """Send one live task for a project and read DataForSEO's answer. Throttling and transient failures get a short
+    bounded retry. `team_id` draws on the project's daily budget, and never reaches DataForSEO.
 
     A request that timed out is not retried: DataForSEO may have run and billed it."""
+    if not get_rate_budget_limiter().consume_sync(f"{TEAM_BUDGET_PREFIX}:team:{team_id}"):
+        return LiveResult(error="team_budget_exhausted: the project's daily DataForSEO budget is spent")
     for attempt in range(MAX_ATTEMPTS):
         last = attempt == MAX_ATTEMPTS - 1
         DATAFORSEO_BACKOFF.wait()
@@ -227,8 +244,11 @@ class DataForSEOEngine:
 
     def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
         # `trace_id` and `custom_properties` carry PostHog ids for the gateway's events. None of them may reach
-        # DataForSEO, so neither is read here.
+        # DataForSEO: only the team id is read, for the project's daily budget, and the request never carries it.
         endpoint = self._endpoint
+        team_id = custom_properties.get("team_id")
+        if not team_id:
+            return self._failed("no_team: a DataForSEO check needs the project it runs for")
         task = endpoint.build_task(prompt) if endpoint.build_task else live_task(prompt, endpoint.switches)
         keyword_chars = len(str(task[endpoint.prompt_field]))
         if keyword_chars > endpoint.max_keyword_chars:
@@ -237,7 +257,7 @@ class DataForSEOEngine:
             )
         if endpoint.refuse_search_operators and _SEARCH_OPERATOR.search(prompt):
             return self._failed("search_operator: this engine does not run prompts with search operators such as site:")
-        live = post_live(endpoint.path, task, self._sessions)
+        live = post_live(endpoint.path, task, self._sessions, team_id=team_id)
         if live.error is not None:
             logger.warning("aeo_dataforseo_check_failed", engine=self.name, error=live.error)
             return self._failed(live.error, cost_usd=live.cost_usd)

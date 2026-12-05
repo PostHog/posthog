@@ -1,4 +1,5 @@
 import json
+import uuid
 from collections.abc import Iterator
 from typing import Any
 
@@ -132,13 +133,37 @@ def test_post_live_reads_dataforseo_statuses(
         for answer in answers:
             dataforseo.add(responses.POST, URL, **answer)
 
-        live = post_live(PATH, {"keyword": "q"}, _ThreadSessions(trust_env=False))
+        live = post_live(PATH, {"keyword": "q"}, _ThreadSessions(trust_env=False), team_id=str(uuid.uuid4()))
 
         assert len(dataforseo.calls) == calls
     if expected is None:
         assert live.result is None and live.error is not None and live.error.startswith("ReadTimeout")
     else:
         assert live == expected
+
+
+@override_settings(AEO_DATAFORSEO_TEAM_DAILY_CALLS=1)
+def test_a_project_past_its_daily_dataforseo_budget_makes_no_call() -> None:
+    team_id, other_team_id = str(uuid.uuid4()), str(uuid.uuid4())
+    sessions = _ThreadSessions(trust_env=False)
+    with responses.RequestsMock() as dataforseo:
+        dataforseo.add(responses.POST, URL, json=envelope(result=[RESULT]))
+
+        first = post_live(PATH, {"keyword": "q"}, sessions, team_id=team_id)
+        second = post_live(PATH, {"keyword": "q"}, sessions, team_id=team_id)
+        other = post_live(PATH, {"keyword": "q"}, sessions, team_id=other_team_id)
+
+        assert len(dataforseo.calls) == 2
+    assert first.error is None and other.error is None
+    assert second == LiveResult(error="team_budget_exhausted: the project's daily DataForSEO budget is spent")
+
+
+def test_a_dataforseo_check_without_a_project_makes_no_call() -> None:
+    with responses.RequestsMock() as dataforseo:
+        check = build_engine(CHATGPT_APP).run("q?", trace_id="trace-1", custom_properties={})
+
+        assert len(dataforseo.calls) == 0
+    assert check.error is not None and check.error.startswith("no_team")
 
 
 # A prompt with the characters DataForSEO would otherwise decode, `%` and `+`.
@@ -215,7 +240,7 @@ def test_a_dataforseo_check_that_did_not_answer_is_a_failed_check(
     with responses.RequestsMock(assert_all_requests_are_fired=False) as dataforseo:
         dataforseo.add(responses.POST, f"{DATAFORSEO_API_URL}{ENDPOINTS[engine].path}", json=body or {})
 
-        check = build_engine(engine).run(prompt, trace_id="trace-1", custom_properties={})
+        check = build_engine(engine).run(prompt, trace_id="trace-1", custom_properties={"team_id": str(uuid.uuid4())})
 
         assert len(dataforseo.calls) == calls
     assert check.error is not None and check.error.startswith(error)
