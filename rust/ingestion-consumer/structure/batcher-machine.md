@@ -18,7 +18,7 @@ members:
   - src/batcher/worker_assigner.rs
 owners:
   - "@PostHog/team-ingestion"
-status: proposed
+status: accepted
 ---
 
 # Batcher state machine

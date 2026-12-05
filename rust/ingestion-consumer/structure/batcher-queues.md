@@ -11,7 +11,7 @@ members:
   - src/batcher/request.rs
 owners:
   - "@PostHog/team-ingestion"
-status: proposed
+status: accepted
 ---
 
 # Key queues

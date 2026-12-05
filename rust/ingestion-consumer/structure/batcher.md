@@ -11,7 +11,7 @@ order:
   - batcher-queues
 owners:
   - "@PostHog/team-ingestion"
-status: proposed
+status: accepted
 ---
 
 # Batcher

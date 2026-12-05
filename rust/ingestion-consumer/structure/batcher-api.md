@@ -14,7 +14,7 @@ members:
   - "src/batcher/**"
 owners:
   - "@PostHog/team-ingestion"
-status: proposed
+status: accepted
 ---
 
 # Batcher boundary and driver

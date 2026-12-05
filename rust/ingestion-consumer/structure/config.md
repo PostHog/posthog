@@ -14,7 +14,7 @@ members:
   - src/config.rs
 owners:
   - "@PostHog/team-ingestion"
-status: proposed
+status: accepted
 ---
 
 # Configuration

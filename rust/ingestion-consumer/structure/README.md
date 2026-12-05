@@ -16,7 +16,7 @@ order:
   - vocabulary
 owners:
   - "@PostHog/team-ingestion"
-status: proposed
+status: accepted
 ---
 
 # ingestion-consumer
@@ -41,7 +41,7 @@ None: `baseline.toml` has no entry.
 
 ## Status
 
-Every doc says `status: proposed`: findings are warnings. When the baseline is empty, the docs change to `status: accepted` and the check fails on a new violation.
+Every doc says `status: accepted` and the baseline is empty: a finding is an error, so a new `upward`, `cycle` or `unassigned` fails the check. Nothing runs the check yet: no CI job and no hook. A violation that has to stay for a while goes into `baseline.toml` with a comment that says why.
 
 ## The units and their files
 
@@ -62,22 +62,6 @@ Kinds: a `hierarchy` is a leaf unit that holds files, a `group` holds units, and
 | `workers` | hierarchy | `worker_registry.rs`, `discovery.rs`, `routing.rs`, `aperture.rs` | nothing |
 | `vocabulary` | vocabulary | `types.rs`, `debug_recorder.rs`, `order_sentinel.rs` | nothing |
 
-## The tree
+## The check
 
-```text
-ingestion-consumer (root, layers)
-  app (hierarchy; uses consumer, config, batcher, transport, workers)
-  consumer (hierarchy; uses config, polling, settlement, batcher-api, transport, workers)
-  config (hierarchy; uses settlement, batcher-machine, batcher-queues, workers)
-  polling (hierarchy; uses settlement)
-  settlement (hierarchy; uses nothing)
-  batcher (group, layers)
-    batcher-api (hierarchy; uses batcher-machine, batcher-queues, transport, workers)
-    batcher-machine (hierarchy; uses batcher-queues, workers)
-    batcher-queues (hierarchy; uses nothing)
-  transport (hierarchy; uses nothing)
-  workers (hierarchy; uses nothing)
-  vocabulary (vocabulary)
-```
-
-Check, from a checkout of posthog-harness: `node tools/entity-graph/src/structure-check.ts --repo <posthog> --lang rust --package rust/ingestion-consumer --docs rust/ingestion-consumer/structure --tree`. At posthog-harness `5e249de` this command is wrong on a Rust crate. It counts references from `#[cfg(test)]` modules, so it reports `upward` findings that are not real. It misses references from `main.rs` through `ingestion_consumer::…`. It does not read the tags. It does not see a type that is named only as a type argument of an `impl` header (`impl Trait for Outer<Inner>`); `settlement` depended on `consumer` that way until the commit client moved.
+Check, from a checkout of posthog-harness: `node tools/entity-graph/src/structure-check.ts --repo <posthog> --lang rust --package rust/ingestion-consumer --docs rust/ingestion-consumer/structure --tree`. At posthog-harness `5e249de` this command is wrong on a Rust crate. It counts references from `#[cfg(test)]` modules, so it reports `upward` findings that are not real. It misses references from `main.rs` through `ingestion_consumer::…`. It does not read the tags. It does not see a type that is named only as a type argument of an `impl` header (`impl Trait for Outer<Inner>`); `settlement` depended on `consumer` that way until the commit client moved. So on a clean tree it reports false `upward` errors, all from test modules, and exits 1; a run is clean when those are all it reports.

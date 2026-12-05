@@ -10,7 +10,7 @@ members:
   - src/order_sentinel.rs
 owners:
   - "@PostHog/team-ingestion"
-status: proposed
+status: accepted
 ---
 
 # Shared vocabulary

@@ -11,7 +11,7 @@ members:
   - "src/polling/**"
 owners:
   - "@PostHog/team-ingestion"
-status: proposed
+status: accepted
 ---
 
 # Polling

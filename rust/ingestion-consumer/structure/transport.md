@@ -12,7 +12,7 @@ members:
   - src/readiness.rs
 owners:
   - "@PostHog/team-ingestion"
-status: proposed
+status: accepted
 ---
 
 # Worker transport

@@ -18,7 +18,7 @@ members:
   - src/kafka_stats.rs
 owners:
   - "@PostHog/team-ingestion"
-status: proposed
+status: accepted
 ---
 
 # Consumer loop

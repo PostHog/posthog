@@ -18,7 +18,7 @@ members:
   - src/debug_api.rs
 owners:
   - "@PostHog/team-ingestion"
-status: proposed
+status: accepted
 ---
 
 # Process

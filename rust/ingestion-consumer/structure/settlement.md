@@ -15,7 +15,7 @@ members:
   - src/charge_limit.rs
 owners:
   - "@PostHog/team-ingestion"
-status: proposed
+status: accepted
 ---
 
 # Settlement

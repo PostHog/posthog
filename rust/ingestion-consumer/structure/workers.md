@@ -13,7 +13,7 @@ members:
   - src/aperture.rs
 owners:
   - "@PostHog/team-ingestion"
-status: proposed
+status: accepted
 ---
 
 # Worker fleet
