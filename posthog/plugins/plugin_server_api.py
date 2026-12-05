@@ -19,15 +19,32 @@ from posthog.settings import CDP_API_URL, INTERNAL_API_SECRET, PLUGINS_RELOAD_RE
 logger = structlog.get_logger(__name__)
 
 
-def _session_that_opens_a_connection_per_call() -> requests.Session:
+_READS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+class _PooledReadsFreshWrites(HTTPAdapter):
+    def __init__(self) -> None:
+        super().__init__()
+        self._connection_per_call = HTTPAdapter(pool_connections=0)
+
+    def send(self, request: requests.PreparedRequest, *args: Any, **kwargs: Any) -> requests.Response:
+        if request.method not in _READS:
+            return self._connection_per_call.send(request, *args, **kwargs)
+        try:
+            return super().send(request, *args, **kwargs)
+        except requests.ConnectionError:
+            return super().send(request, *args, **kwargs)
+
+
+def _session_that_pools_reads_and_opens_a_connection_per_write() -> requests.Session:
     session = internal_requests_session()
-    no_cached_pools = HTTPAdapter(pool_connections=0)
-    session.mount("http://", no_cached_pools)
-    session.mount("https://", no_cached_pools)
+    adapter = _PooledReadsFreshWrites()
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
     return session
 
 
-internal_requests = _session_that_opens_a_connection_per_call()
+internal_requests = _session_that_pools_reads_and_opens_a_connection_per_write()
 
 # NOTE: Any message publishing to the workers should be done here so that it is easy to find and update if needed
 

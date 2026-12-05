@@ -118,11 +118,16 @@ class TestManualRunToken(SimpleTestCase):
         self.assertEqual(kwargs["json"], {"user_id": "user@example.com", "variables": {"name": "Ada"}})
 
 
-def _start_server_that_closes_a_connection_when_its_next_request_arrives(received: list[str]) -> ThreadingHTTPServer:
-    class AnswersOncePerConnection(BaseHTTPRequestHandler):
+def _start_cdp_api(
+    received: list[str], connections: list[int], closes_a_connection_when_its_next_request_arrives: bool
+) -> ThreadingHTTPServer:
+    class CdpApi(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def handle(self) -> None:
+            connections.append(self.client_address[1])
+            if not closes_a_connection_when_its_next_request_arrives:
+                return super().handle()
             self.handle_one_request()
             self.rfile.readline()
 
@@ -144,7 +149,7 @@ def _start_server_that_closes_a_connection_when_its_next_request_arrives(receive
         def log_message(self, format: str, *args: object) -> None:
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), AnswersOncePerConnection)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), CdpApi)
     server.daemon_threads = True
     server.block_on_close = False
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -157,7 +162,7 @@ class TestCdpApiConnections(SimpleTestCase):
         received: list[str] = []
         function_id = UUIDT()
         hog_flow_id = str(UUIDT())
-        server = _start_server_that_closes_a_connection_when_its_next_request_arrives(received)
+        server = _start_cdp_api(received, [], closes_a_connection_when_its_next_request_arrives=True)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         send = {
@@ -186,3 +191,17 @@ class TestCdpApiConnections(SimpleTestCase):
                 f"GET /api/projects/7/hog_functions/{function_id}/status",
             ],
         )
+
+    def test_token_checks_share_one_connection(self):
+        received: list[str] = []
+        connections: list[int] = []
+        server = _start_cdp_api(received, connections, closes_a_connection_when_its_next_request_arrives=False)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        with patch("posthog.plugins.plugin_server_api.CDP_API_URL", f"http://127.0.0.1:{server.server_port}"):
+            statuses = [validate_messaging_preferences_token(VALID_TOKEN).status_code for _ in range(3)]
+
+        self.assertEqual(statuses, [200, 200, 200])
+        self.assertEqual(received, [f"GET /api/messaging/validate_preferences_token/{VALID_TOKEN}"] * 3)
+        self.assertEqual(len(connections), 1)
