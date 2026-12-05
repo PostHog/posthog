@@ -1,4 +1,5 @@
 import { Meta } from '@storybook/react'
+import { waitFor } from '@testing-library/dom'
 import { combineUrl, router } from 'kea-router'
 import { useEffect } from 'react'
 
@@ -23,6 +24,8 @@ import {
     facetSelection,
     setFacetSelection,
 } from 'products/logs/frontend/components/LogsViewer/FacetRail/facetFilters'
+
+import { expect } from 'storybook/test'
 
 function createSeededRandom(seed: number): () => number {
     // LCG constants from Numerical Recipes
@@ -546,6 +549,32 @@ export function LogsScene(): JSX.Element {
 }
 LogsScene.parameters = {
     featureFlags: [],
+}
+
+// The facet rail stacks above the results here, and the rows must still get height.
+export function LogsSceneNarrow(): JSX.Element {
+    return <App />
+}
+LogsSceneNarrow.tags = ['!test-skip']
+LogsSceneNarrow.parameters = {
+    featureFlags: [],
+    pageUrl: urls.logs(),
+    testOptions: {
+        viewport: { width: 700, height: 600 },
+        snapshotBrowsers: [],
+    },
+}
+LogsSceneNarrow.play = async ({ canvasElement }: { canvasElement: HTMLElement }): Promise<void> => {
+    // The list clips its rows, so a rendered row can still be out of sight. Check the list's own height rather
+    // than a row's: a mock log with a long body wraps into a row taller than any list.
+    await waitFor(
+        () => {
+            const list = canvasElement.querySelector('[data-attr="logs-table"]')
+            expect(list?.querySelector('[data-attr="logs-row"]')).toBeTruthy()
+            expect(list!.getBoundingClientRect().height).toBeGreaterThanOrEqual(160)
+        },
+        { timeout: 15000 }
+    )
 }
 
 export function LogsSceneServicesTab(): JSX.Element {
