@@ -1212,7 +1212,7 @@ def get_prompt_set_rankings(
         team_id,
         # The name changes with the fields of `PromptSetRankings`, because its rows load their fields by position, so a
         # result stored by a release with other fields would load shifted ones.
-        "rankings_v4",
+        "rankings_v5",
         _window_key(timezone_name, window, branded, engine, topic, current_prompts),
         lambda: rankings.get_rankings(
             team_id,

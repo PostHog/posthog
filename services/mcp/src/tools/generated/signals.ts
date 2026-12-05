@@ -1012,6 +1012,7 @@ const inboxReportsList = (): ToolBase<
                 created_after: params.created_after,
                 created_before: params.created_before,
                 exclude: params.exclude,
+                for_you_first: params.for_you_first,
                 has_implementation_pr: params.has_implementation_pr,
                 include_all_statuses: params.include_all_statuses,
                 include_source_metadata: params.include_source_metadata,

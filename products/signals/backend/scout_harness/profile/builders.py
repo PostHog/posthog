@@ -84,7 +84,8 @@ logger = logging.getLogger(__name__)
 # rows whose `source_version` doesn't match the current build, so adding a new key here
 # (or restructuring an existing one) without bumping the version would silently mix old
 # and new shapes in the cache. A redaction change bumps it too, so rows built before the
-# redaction stop being served.
+# redaction stop being served. A bump needs no manual backfill: the periodic
+# `warm_signal_project_profiles` task builds a current row for every recently active team.
 INVENTORY_SOURCE_VERSION = "v20"
 
 # Top-events ClickHouse query bounds. 7d is short enough to spot recent bursts and long

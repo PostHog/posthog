@@ -640,7 +640,7 @@ services:
         logging: *default-logging
         environment:
             # Read side of the session recording V2 blob store. Without these the service falls
-            # back to its localhost:8333 default, so every playback request fails with
+            # back to its localhost default, so every playback request fails with
             # ECONNREFUSED ("We're unable to play this recording").
             <<: [*slow-idle-kafka-fetch, *replay-storage]
             ENCRYPTION_SALT_KEYS: $ENCRYPTION_SALT_KEYS

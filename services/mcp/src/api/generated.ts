@@ -1417,11 +1417,23 @@ export namespace Schemas {
          * @nullable
          */
       previous_visibility: number | null;
+      /** Answers in the current window that name the brand and have a sentiment for it: the base of 'positive_share', 'neutral_share' and 'negative_share'. */
+      sentiment_scored: number;
       /**
-         * The share (0-1) of scored answers naming the brand whose sentences about it were positive. Null when none of them was scored yet.
+         * Share (0-1) of the scored answers naming the brand whose sentences about it were positive. Null when none of them was scored yet.
          * @nullable
          */
       positive_share: number | null;
+      /**
+         * Share (0-1) of the scored answers naming the brand whose sentences about it were neutral. Null when none of them was scored yet.
+         * @nullable
+         */
+      neutral_share: number | null;
+      /**
+         * Share (0-1) of the scored answers naming the brand whose sentences about it were negative. Null when none of them was scored yet.
+         * @nullable
+         */
+      negative_share: number | null;
     }
 
     export interface AEORankedBrandDay {
@@ -19450,6 +19462,36 @@ export namespace Schemas {
     } as const;
 
     /**
+     * * `search` - Search
+     * * `refresh` - Refresh
+     * * `waiting_for_outcomes` - Waiting for outcomes
+     * * `needs_attention` - Needs attention
+     */
+    export type AutoresearchPipelineResearchModeEnum = typeof AutoresearchPipelineResearchModeEnum[keyof typeof AutoresearchPipelineResearchModeEnum];
+
+
+    export const AutoresearchPipelineResearchModeEnum = {
+      Search: 'search',
+      Refresh: 'refresh',
+      WaitingForOutcomes: 'waiting_for_outcomes',
+      NeedsAttention: 'needs_attention',
+    } as const;
+
+    /**
+     * * `backend` - Backend
+     * * `agent` - Agent
+     * * `person` - Person
+     */
+    export type AutoresearchPipelineResearchModeSourceEnum = typeof AutoresearchPipelineResearchModeSourceEnum[keyof typeof AutoresearchPipelineResearchModeSourceEnum];
+
+
+    export const AutoresearchPipelineResearchModeSourceEnum = {
+      Backend: 'backend',
+      Agent: 'agent',
+      Person: 'person',
+    } as const;
+
+    /**
      * * `draft` - Draft
      * * `bootstrapping` - Bootstrapping
      * * `running` - Running
@@ -19596,6 +19638,29 @@ export namespace Schemas {
          * @nullable
          */
       readonly research_backoff_failed_runs: number | null;
+      /** What the next scheduled research run is. search: the agent's full search, on the explore and maintain schedule. refresh: a run that only refits the champion on fresh data, with 1 iteration, every research_interval_days. waiting_for_outcomes: no scheduled research until the champion has realized results. needs_attention: no scheduled research until a person looks. In every mode a live pipeline keeps scoring, and a champion that cannot score still gets a rescue run.
+       *
+       * * `search` - Search
+       * * `refresh` - Refresh
+       * * `waiting_for_outcomes` - Waiting for outcomes
+       * * `needs_attention` - Needs attention */
+      readonly research_mode: AutoresearchPipelineResearchModeEnum;
+      /** Who set research_mode: agent (a training run's verdict, which the backend's evidence supported), backend (PostHog moved the pipeline back to search) or person. Null until the mode first changes.
+       *
+       * * `backend` - Backend
+       * * `agent` - Agent
+       * * `person` - Person */
+      readonly research_mode_source: AutoresearchPipelineResearchModeSourceEnum | null;
+      /**
+         * Why research_mode was set: the agent's verdict reason, or the backend's reason for moving back to search. Null when a person set it, or before the mode first changed.
+         * @nullable
+         */
+      readonly research_mode_reason: string | null;
+      /**
+         * When research_mode last changed. Null before the mode first changed.
+         * @nullable
+         */
+      readonly research_mode_changed_at: string | null;
       /**
          * Why the best model of the newest completed training run did not go live, for example a failed fit or a failed scorability check. Set only while the pipeline is bootstrapping with no champion.
          * @nullable
@@ -19783,6 +19848,13 @@ export namespace Schemas {
          * @nullable
          */
       agent_reasoning_effort?: string | null;
+      /** Update only. What the next scheduled research run is: 'search' (the agent's full search, which costs a full run of iterations_per_run), 'refresh' (only refit the current model on fresh data, 1 iteration per run) or 'needs_attention' (no scheduled research until a person changes it). 'waiting_for_outcomes' cannot be set by a person. A mode you set is never changed by the agent or by PostHog, except that 'search' hands the choice back to the agent's verdicts from the next run.
+       *
+       * * `search` - Search
+       * * `refresh` - Refresh
+       * * `waiting_for_outcomes` - Waiting for outcomes
+       * * `needs_attention` - Needs attention */
+      research_mode?: AutoresearchPipelineResearchModeEnum;
       /**
          * Target AUC threshold (0-1). Training stops early if reached. Default: 0.75.
          * @minimum 0
@@ -19985,6 +20057,7 @@ export namespace Schemas {
      * * `scheduled` - Scheduled
      * * `rescue` - Rescue
      * * `manual` - Manual
+     * * `refresh` - Refresh
      */
     export type AutoresearchTrainingRunKickoffReasonEnum = typeof AutoresearchTrainingRunKickoffReasonEnum[keyof typeof AutoresearchTrainingRunKickoffReasonEnum];
 
@@ -19994,6 +20067,7 @@ export namespace Schemas {
       Scheduled: 'scheduled',
       Rescue: 'rescue',
       Manual: 'manual',
+      Refresh: 'refresh',
     } as const;
 
     /**
@@ -20148,12 +20222,13 @@ export namespace Schemas {
        * * `completed` - Completed
        * * `failed` - Failed */
       readonly status: ZendeskImportJobStatusEnum;
-      /** Why the run started: explore (the first burst of daily runs), scheduled (the research interval), rescue (the champion cannot score) or manual (a person or an agent asked). Null for older runs.
+      /** Why the run started: explore (the first burst of daily runs), scheduled (the research interval), refresh (the pipeline's research mode is refresh, so the run only refits the champion), rescue (the champion cannot score) or manual (a person or an agent asked). Null for older runs.
        *
        * * `explore` - Explore
        * * `scheduled` - Scheduled
        * * `rescue` - Rescue
-       * * `manual` - Manual */
+       * * `manual` - Manual
+       * * `refresh` - Refresh */
       readonly kickoff_reason: AutoresearchTrainingRunKickoffReasonEnum | null;
       /**
          * Runtime that drove the training agent, 'claude' or 'codex'. Null for older runs and runs with no task.
@@ -20205,7 +20280,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly next_steps: readonly string[] | null;
-      /** The training agent's advice on what the pipeline's research should do next: continue, refresh_only, wait_for_outcomes or needs_attention. Evidence only; it does not change the schedule. Null when the agent gave none.
+      /** The training agent's advice on what the pipeline's research should do next: continue, refresh_only, wait_for_outcomes or needs_attention. Advice: completion applies it to the pipeline's research mode only when the backend's evidence supports it (see verdict_applied). Null when the agent gave none.
        *
        * * `continue` - Continue
        * * `refresh_only` - Refresh only
@@ -20222,6 +20297,11 @@ export namespace Schemas {
          * @nullable
          */
       readonly verdict_next_run_in_days: number | null;
+      /**
+         * Whether completion applied the verdict to the pipeline's research mode. False when the run was started by hand or by an external agent (advice only), when a person set the mode, or when the backend's evidence did not support the verdict. Null when the run has no verdict, or completed before verdicts were applied.
+         * @nullable
+         */
+      readonly verdict_applied: boolean | null;
       /** Facts the backend computed about the pipeline's research when this run completed. Null until the run completes, and for runs completed before the evidence existed or whose evidence could not be computed. */
       readonly research_evidence: AutoresearchResearchEvidence | null;
       /** Per-iteration breakdown — every recipe the agent tried this run, kept or discarded, with its model spec, holdout/train AUC, and one-line rationale. Ordered by iteration_number. */
@@ -30314,6 +30394,11 @@ export namespace Schemas {
     }
 
     /**
+     * The same `settings` you'd start the import with, such as Mailgun's `region`.
+     */
+    export type CheckDomainSetupSettings = {[key: string]: string};
+
+    /**
      * * `customerio` - Customer.io
      * * `resend` - Resend
      * * `postmark` - Postmark
@@ -30348,6 +30433,8 @@ export namespace Schemas {
          * @maxLength 512
          */
       api_key: string;
+      /** The same `settings` you'd start the import with, such as Mailgun's `region`. */
+      settings?: CheckDomainSetupSettings;
     }
 
     export interface CheckFailedSignalExtra {
@@ -33408,7 +33495,7 @@ export namespace Schemas {
       next_steps?: string[] | null;
       /** Short id of the report notebook you built for this run. Stored in the run summary only if the notebook exists in this project; an unknown id is dropped and does not fail the completion. */
       report_notebook_short_id?: string;
-      /** Your advice on what this pipeline's research should do next: 'continue' (the search still finds gains or has more to try), 'refresh_only' (the search is finished; keep the model fresh with retrains), 'wait_for_outcomes' (nothing more can be learned until realized results arrive) or 'needs_attention' (the data or the definition has a problem that training cannot fix). The backend treats it as evidence and checks it against its own data. An unknown value is dropped and does not fail the completion.
+      /** Your advice on what this pipeline's research should do next: 'continue' (the search still finds gains or has more to try), 'refresh_only' (the search is finished; keep the model fresh with retrains), 'wait_for_outcomes' (nothing more can be learned until realized results arrive) or 'needs_attention' (the data or the definition has a problem that training cannot fix). The backend checks it against its own data and sets the pipeline's research mode only when the data supports it, and never on a run started by hand or by an external agent. An unknown value is dropped and does not fail the completion.
        *
        * * `continue` - Continue
        * * `refresh_only` - Refresh only
@@ -90374,6 +90461,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly personal_reason: string | null;
+      /** How many reviewers the report's newest reviewer suggestion names. */
+      readonly suggested_reviewer_count: number;
       /** Progress of the current Monitoring period, for the inbox row. Null unless the report is in Monitoring with follow-up checks, or, with `view=monitoring_recent`, left Monitoring in the last 14 days. */
       readonly monitoring_summary: ReportMonitoringSummary | null;
       /** How Monitoring ended, for a resolved or closed report that went through it. Null otherwise, and when Monitoring is disabled. */
@@ -95812,6 +95901,13 @@ export namespace Schemas {
          * @nullable
          */
       agent_reasoning_effort?: string | null;
+      /** Update only. What the next scheduled research run is: 'search' (the agent's full search, which costs a full run of iterations_per_run), 'refresh' (only refit the current model on fresh data, 1 iteration per run) or 'needs_attention' (no scheduled research until a person changes it). 'waiting_for_outcomes' cannot be set by a person. A mode you set is never changed by the agent or by PostHog, except that 'search' hands the choice back to the agent's verdicts from the next run.
+       *
+       * * `search` - Search
+       * * `refresh` - Refresh
+       * * `waiting_for_outcomes` - Waiting for outcomes
+       * * `needs_attention` - Needs attention */
+      research_mode?: AutoresearchPipelineResearchModeEnum;
       /**
          * Target AUC threshold (0-1). Training stops early if reached. Default: 0.75.
          * @minimum 0
@@ -117115,6 +117211,11 @@ export namespace Schemas {
       recorded_count: number;
       /** Deterministic event ids of the recorded `$scout_structured_output` events, in submission order. Stable across a resubmission of the identical batch, which is what makes retrying a failed delivery safe. */
       record_ids: string[];
+    }
+
+    export interface RecordVisitRequest {
+      /** Whether to refresh the user's achievement tracks after recording the visit. Defaults to true. */
+      recompute_achievements?: boolean;
     }
 
     export interface RecordVisitResponse {
@@ -160605,6 +160706,10 @@ export namespace Schemas {
      */
     exclude?: string[];
     /**
+     * Put the reports `view=for_you` returns before every other report, each part in the requested order. Lets a client that shows a For you group page through it before the rest. Defaults to false.
+     */
+    for_you_first?: boolean;
+    /**
      * Filter reports by whether an implementation pull request is attached. 'true' keeps only reports with a PR; 'false' keeps only those without. Pair with count_only=true to return only the filtered total.
      */
     has_implementation_pr?: boolean;
@@ -160879,7 +160984,7 @@ export namespace Schemas {
 
     export type SignalsReportsSearchParams = {
     /**
-     * ISO 8601 datetime. Keeps reports created at or after this time.
+     * ISO 8601 datetime. Keeps reports created at or after this time. Defaults to 30 days ago. Pass an earlier time to search older reports.
      */
     created_after?: string;
     /**

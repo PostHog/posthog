@@ -34,6 +34,7 @@ import { ContentAutopilotPromptsDisabled } from './ContentAutopilotPromptsDisabl
 import { contentAutopilotRankingsLogic } from './contentAutopilotRankingsLogic'
 import { ContentAutopilotRankingsSkeleton } from './ContentAutopilotRankingsSkeleton'
 import { ContentAutopilotRateBar } from './ContentAutopilotRateBar'
+import { ContentAutopilotSentimentShareBar } from './ContentAutopilotSentimentShareBar'
 import { ContentAutopilotSiteLabel } from './ContentAutopilotSiteLabel'
 import { contentAutopilotTopicBrandModalLogic } from './contentAutopilotTopicBrandModalLogic'
 import { formatShare, shareChange } from './shares'
@@ -349,8 +350,8 @@ export const ContentAutopilotRankings = (): JSX.Element => {
                                 align: 'right',
                                 className: FROM_XL,
                                 tooltip:
-                                    'Share of the answers naming the brand that speak about it positively. Blank until those answers are scored.',
-                                render: (_, brand) => <ContentAutopilotRateBar rate={brand.positive_share} />,
+                                    'How the answers naming the brand speak about it: positive in green, neutral in gray and negative in red. The number is the positive share. Blank until those answers are scored.',
+                                render: (_, brand) => <ContentAutopilotSentimentShareBar brand={brand} />,
                             },
                         ]}
                     />
