@@ -23,6 +23,7 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.models.workload_trust_policy import WorkloadTrustPolicy, WorkloadTrustPolicyRequest
 from posthog.tasks.email import send_workload_trust_policy_changed
 from posthog.tasks.test.utils_email_tests import mock_email_messages
+from posthog.workload_identity.custom_issuer import discover_jwks_uri
 from posthog.workload_identity.providers import ConditionCompanions, WorkloadClaim
 from posthog.workload_identity.subjects import (
     ResolvedWorkloadSubject,
@@ -819,6 +820,11 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
             ("disable", {"enabled": False}, status.HTTP_200_OK),
             ("rename", {"name": "Old billing sync"}, status.HTTP_200_OK),
             (
+                "rename_with_the_unchanged_fields_the_form_sends",
+                {**_custom_payload(), "name": "Old billing sync"},
+                status.HTTP_200_OK,
+            ),
+            (
                 "condition_change",
                 {"conditions": {"https://acme.example.com/env": "staging"}},
                 status.HTTP_400_BAD_REQUEST,
@@ -839,14 +845,30 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
         policy = WorkloadTrustPolicy.objects.for_team(self.team.id).get(pk=created["id"])
         assert (policy.provider, policy.conditions) == ("custom_oidc", {"https://acme.example.com/env": "production"})
 
-    def test_changing_only_the_subject_renames_the_workload_without_fetching_the_issuer(self) -> None:
+    @parameterized.expand(
+        [
+            ("subject", {"subject": "app:invoices"}, "app:invoices"),
+            ("subject_name_alone", {"subject_name": "app:invoices"}, "app:billing-sync"),
+        ]
+    )
+    def test_the_subject_name_follows_the_subject_without_fetching_the_issuer(
+        self, _name: str, change: dict[str, Any], expected_subject: str
+    ) -> None:
         created = self.client.post(self.url, _custom_payload(), format="json").json()
         self.discovery_document["issuer"] = "https://idp.other.example.com"
 
-        response = self.client.patch(f"{self.url}{created['id']}/", {"subject": "app:invoices"}, format="json")
+        response = self.client.patch(f"{self.url}{created['id']}/", change, format="json")
 
         assert response.status_code == status.HTTP_200_OK, response.json()
-        assert (response.json()["subject"], response.json()["subject_name"]) == ("app:invoices", "app:invoices")
+        assert (response.json()["subject"], response.json()["subject_name"]) == (expected_subject, expected_subject)
+
+    def test_saving_another_policy_while_the_issuer_is_down_keeps_its_cached_keys(self) -> None:
+        self.client.post(self.url, _custom_payload(), format="json")
+        self.discovery_document["issuer"] = "https://idp.other.example.com"
+
+        self.client.post(self.url, _custom_payload(subject="app:invoices"), format="json")
+
+        assert discover_jwks_uri(_CUSTOM_ISSUER) == f"{_CUSTOM_ISSUER}/keys"
 
     def test_a_registry_policy_cannot_become_a_custom_issuer_policy(self) -> None:
         policy = WorkloadTrustPolicy.objects.for_team(self.team.id).create(

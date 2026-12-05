@@ -109,10 +109,10 @@ def _fetch_jwks_uri(issuer: str) -> str:
     return jwks_uri
 
 
-def discover_jwks_uri(issuer: str, *, force_refresh: bool = False) -> str:
+def discover_jwks_uri(issuer: str) -> str:
     """The JWKS URL from the issuer's discovery document, cached, including a failure."""
     key = _discovery_cache_key(issuer)
-    cached = None if force_refresh else cache.get(key)
+    cached = cache.get(key)
     if isinstance(cached, dict):
         if "jwks_uri" in cached:
             return cached["jwks_uri"]
@@ -127,15 +127,16 @@ def discover_jwks_uri(issuer: str, *, force_refresh: bool = False) -> str:
 
 
 def check_custom_issuer(issuer: str) -> None:
-    """Fetch the issuer's discovery document and keys now, so an admin learns about a broken issuer when they
-    save the policy rather than when a workload first asks for a token."""
+    """Read the issuer's discovery document and keys now, so an admin learns about a broken issuer when they
+    save the policy rather than when a workload first asks for a token. It reads through the caches, because a
+    forced fetch that failed would replace keys that other policies' workloads still use."""
     # Deferred because `posthog.api.oauth` imports its views, which import the token exchange, which imports this
     # module.
     from posthog.api.oauth.client_assertion import ClientAssertionError, load_jwks  # noqa: PLC0415
 
-    jwks_uri = discover_jwks_uri(issuer, force_refresh=True)
+    jwks_uri = discover_jwks_uri(issuer)
     try:
-        load_jwks(jwks_uri, force_refresh=True, max_keys=CUSTOM_OIDC.jwks_max_keys)
+        load_jwks(jwks_uri, max_keys=CUSTOM_OIDC.jwks_max_keys)
     except ClientAssertionError as e:
         raise CustomIssuerError(f"PostHog couldn't use the issuer's signing keys at {jwks_uri}: {e}.") from e
 

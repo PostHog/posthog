@@ -417,9 +417,12 @@ class WorkloadTrustPolicySerializer(WorkloadConditionsSerializerMixin, serialize
         """Adding a custom issuer policy, or changing what it trusts, needs the plan feature and the rollout
         flag. Renaming, enabling, disabling and changing scopes stay possible without them, and the exchange
         refuses every custom issuer token once the plan lacks the feature."""
-        if "subject" in attrs:
-            attrs["subject_name"] = attrs["subject"]
-        if self.instance is not None and not {"issuer", "subject", "conditions"} & attrs.keys():
+        attrs["subject_name"] = attrs.get("subject", getattr(self.instance, "subject", None))
+        # The form sends every field on an edit, so a field counts as changed only when its value differs.
+        if self.instance is not None and all(
+            attrs.get(field, getattr(self.instance, field)) == getattr(self.instance, field)
+            for field in ("issuer", "subject", "conditions")
+        ):
             return
         user = cast(User, self.context["request"].user)
         reason = custom_issuers_unavailable_reason(team, str(user.distinct_id))
