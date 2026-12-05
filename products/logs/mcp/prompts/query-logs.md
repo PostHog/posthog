@@ -25,8 +25,6 @@ CRITICAL: Be minimalist. Only include filters and settings that are essential to
 
 MANDATORY: Never call query-logs without setting `serviceNames` or at least one `log_resource_attribute` filter. Unfiltered log queries are too broad, expensive, and noisy. If the user hasn't specified a service, use the workflow above to discover services first, then ask or infer.
 
-MANDATORY: Always pass `query.dateRange` explicitly (e.g. `{ "date_from": "-1h" }`). Omitting it fails with a 400 `parse_error` ("Input should be a valid dictionary or instance of DateRange") — the server does not fall back to a default window.
-
 # Data narrowing
 
 ## Property filters
@@ -112,7 +110,7 @@ A list of property filters to narrow results. Each filter specifies `key`, `oper
 
 ## query.dateRange
 
-Date range to filter results. Required in practice: omitting it fails with a 400 `parse_error`, so always pass it (use `{ "date_from": "-1h" }` when the question doesn't mention time).
+Date range to filter results. Defaults to the last hour when omitted. Pass it explicitly whenever the question names a time window.
 
 - `date_from`: Start of the range. Accepts ISO 8601 timestamps or relative formats: `-1h`, `-6h`, `-1d`, `-7d`, `-30d`.
 - `date_to`: End of the range. Same format. Omit or null for "now".

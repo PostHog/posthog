@@ -651,6 +651,17 @@ class TestLogsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(len(response["results"]), 51)
         self.assertFalse(response["hasMore"])
 
+    @time_machine.travel("2025-12-16T10:33:00Z", tick=False)
+    def test_logs_query_defaults_to_last_hour_when_date_range_is_omitted(self):
+        omitted = self._make_logs_api_request({"limit": 1000})
+        last_hour = self._make_logs_api_request({"dateRange": {"date_from": "-1h"}, "limit": 1000})
+
+        self.assertGreater(len(omitted["results"]), 0)
+        self.assertEqual(
+            [r["uuid"] for r in omitted["results"]],
+            [r["uuid"] for r in last_hour["results"]],
+        )
+
     @parameterized.expand(
         [
             ("query_string", "query", "abc"),
