@@ -16,6 +16,7 @@ import math
 import uuid
 import datetime as dt
 import subprocess
+import http.client
 import urllib.request
 from collections import Counter
 from collections.abc import Mapping
@@ -171,22 +172,42 @@ def capture_request(token: str, events: list[JSONObject], sent_at: dt.datetime) 
     )
 
 
-def not_stored(response_body: bytes) -> Counter[str]:
+REASON_CODE = re.compile(r"^[a-z0-9_]{1,80}$")
+
+
+def not_stored(response_body: bytes, uuids: list[str]) -> Counter[str]:
+    """Counts the sent events capture did not confirm, by result and reason. Capture answers with one result per event."""
     try:
         results = json.loads(response_body)["results"]
-        outcomes = [(r["result"], r.get("details")) for r in results.values()]
+        outcomes = [results.get(event_uuid) for event_uuid in uuids]
     except (ValueError, KeyError, TypeError, AttributeError):
-        return Counter()
-    return Counter(
-        f"{result} ({details or 'no details'})" for result, details in outcomes if result in ("drop", "retry")
-    )
+        return Counter({"unconfirmed (unreadable response)": len(uuids)})
+    rejected: Counter[str] = Counter()
+    for outcome in outcomes:
+        if not isinstance(outcome, dict):
+            rejected["unconfirmed (no result for the event)"] += 1
+        elif outcome.get("result") not in ("ok", "warning"):
+            result = outcome.get("result") if outcome.get("result") in ("drop", "retry") else "unrecognized"
+            details = outcome.get("details")
+            rejected[
+                f"{result} ({details if isinstance(details, str) and REASON_CODE.match(details) else 'no details'})"
+            ] += 1
+    return rejected
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    # urllib copies the Authorization header to a redirect target on another host, so a redirect is a failed send.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        return None
 
 
 def send_batch(token: str, events: list[JSONObject]) -> Counter[str]:
     request = capture_request(token, events, dt.datetime.now(dt.UTC))
+    uuids = [event["uuid"] for event in json.loads(request.data)["batch"]]  # type: ignore[arg-type]
+    opener = urllib.request.build_opener(_NoRedirect)
     # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- the URL is the module constant above, not input
-    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-        return not_stored(response.read())
+    with opener.open(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+        return not_stored(response.read(), uuids)
 
 
 def main() -> int:
@@ -213,7 +234,7 @@ def main() -> int:
             continue
         try:
             rejected = send_batch(token, events)
-        except OSError as error:
+        except (OSError, http.client.HTTPException) as error:
             sys.stdout.write(f"::warning::Sending events with {token_name} failed: {error}\n")
             failed = True
             continue

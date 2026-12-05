@@ -137,26 +137,53 @@ def test_capture_request_sends_the_events_as_a_capture_v1_batch() -> None:
     assert len(set(uuids)) == len(events)
 
 
+UUIDS = ["a", "b", "c", "d", "e"]
+
+
 @pytest.mark.parametrize(
     "results, expected",
     [
-        ({"a": {"result": "ok"}, "b": {"result": "warning", "details": "personless"}}, Counter()),
+        (
+            {
+                "a": {"result": "ok"},
+                "b": {"result": "warning", "details": "personless"},
+                "c": {"result": "ok"},
+                "d": {"result": "ok"},
+                "e": {"result": "ok"},
+            },
+            Counter(),
+        ),
         (
             {
                 "a": {"result": "drop", "details": "invalid_options"},
                 "b": {"result": "drop", "details": "invalid_options"},
                 "c": {"result": "retry", "details": "kafka_unavailable"},
-                "d": {"result": "drop"},
+                "d": {"result": "drop", "details": "bad\n::set-output"},
                 "e": {"result": "ok"},
             },
             Counter({"drop (invalid_options)": 2, "retry (kafka_unavailable)": 1, "drop (no details)": 1}),
         ),
+        (
+            {"a": {"result": "ok"}, "b": {"result": "ok"}, "c": {"result": "ok"}, "x": {"result": "ok"}},
+            Counter({"unconfirmed (no result for the event)": 2}),
+        ),
     ],
 )
-def test_not_stored_counts_dropped_and_retried_events(results: dict, expected: Counter) -> None:
-    assert capture.not_stored(json.dumps({"results": results}).encode()) == expected
+def test_not_stored_counts_events_capture_did_not_confirm(results: dict, expected: Counter) -> None:
+    assert capture.not_stored(json.dumps({"results": results}).encode(), UUIDS) == expected
 
 
-@pytest.mark.parametrize("body", [b"not json", b"{}", b'{"results": []}', b'{"results": {"a": "ok"}}'])
-def test_not_stored_treats_an_unreadable_body_as_stored(body: bytes) -> None:
-    assert capture.not_stored(body) == Counter()
+@pytest.mark.parametrize("body", [b"not json", b"{}", b'{"results": []}'])
+def test_not_stored_treats_an_unreadable_body_as_unconfirmed(body: bytes) -> None:
+    assert capture.not_stored(body, UUIDS) == Counter({"unconfirmed (unreadable response)": 5})
+
+
+def test_send_batch_refuses_redirects() -> None:
+    now = dt.datetime(2026, 1, 1, 0, 21, 30, tzinfo=dt.UTC)
+    events = capture.build_events(SHOWN, "https://depot.dev/orgs/org/workflows/wf", "django_tests", ENV, now)
+    opener = capture.urllib.request.build_opener(capture._NoRedirect)
+    redirect = capture._NoRedirect().redirect_request(
+        capture.capture_request("phc_test", events, now), None, 302, "Found", {}, "https://elsewhere.example.com/"
+    )
+    assert redirect is None
+    assert any(isinstance(h, capture._NoRedirect) for h in opener.handlers)
