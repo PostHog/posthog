@@ -517,9 +517,7 @@ sequenceDiagram
     participant Stripe
 
     User->>VM: Uninstall PostHog integration
-    VM->>PH: Webhook: integration.configuration-removed\n(HMAC-SHA1 signed)
-
-    PH->>PH: Validate HMAC signature
+    VM->>PH: DELETE /v1/installations/{id}<br/>(or the integration-configuration.removed webhook)
     PH->>BM: deauthorize(billing_provider="vercel")
     BM->>Billing: POST /api/activate/authorize/uninstall
 
@@ -528,19 +526,31 @@ sequenceDiagram
 
     alt Has unpaid invoices
         Billing-->>PH: 409 - OPEN_INVOICES
-        PH-->>VM: 500 (all billing errors\nreturn generic 500 to Vercel)
-    else No unpaid invoices
+        PH-->>VM: 409 (DELETE) / accepted (webhook)
+    else Final invoice pending (billing flag on)
         Billing->>Stripe: Cancel subscription (invoice_now=True)
-        Stripe-->>Billing: Final invoice generated
-        Billing->>Billing: Queue final invoice submission\nto Vercel (Celery task with\nbilling_provider passed as arg)
-        Billing->>Billing: Reset billing_provider to "posthog"
-        Billing-->>BM: {success: true}
-        BM-->>PH: success
+        Billing->>Billing: Hand the final invoice to controlled processing
+        Billing-->>PH: {success: true, finalization: "pending"}
+        PH->>PH: Keep the installation, mark it pending_finalization
+        PH-->>VM: {finalized: false}
+        Note over Billing: Later, once the invoice is finalized
+        Billing->>PH: Proxy: submit the final invoice
+        Billing->>PH: Proxy: POST /billing/finalize
+        PH->>VM: Finalize Installation
         PH->>PH: Delete OrganizationIntegration
+    else No pending invoice
+        Billing->>Stripe: Cancel subscription (invoice_now=True)
+        Billing->>Billing: Finalize and submit the final invoice to Vercel, synchronously
+        Billing->>Billing: Reset billing_provider to "posthog"
+        Billing-->>PH: {success: true}
+        PH->>PH: Delete OrganizationIntegration
+        PH-->>VM: {finalized: true}
     end
 ```
 
-**Critical detail:** The final invoice Celery task receives `billing_provider` as an explicit string argument at queue time (when it's still `"vercel"`). It does NOT read `customer.billing_provider` at execution time. This is why the reset to `"posthog"` doesn't break final invoice submission. As an additional safety net, the [billing provider resolution fallback chain](#billing-provider-resolution-_resolve_billing_provider) also protects against this — even if the Celery argument were lost, the subscription metadata still retains the original billing provider value.
+**Why the final invoice is pending:** Vercel waits up to 24 hours for final invoices when the installation is answered `finalized: false`, and its token keeps working until the partner calls [Finalize Installation](https://vercel.com/docs/integrations/create-integration/marketplace-api/reference/vercel/finalize-installation). Billing uses that wait, behind `CONTROLLED_BILLING_PROVIDER_UNINSTALL_ENABLED`, so a failed submission can be retried instead of being lost when PostHog deletes the installation. The proxy only finalizes an installation an uninstall left pending, then deletes it. If Vercel has already finalized the installation itself, for example after its 24 hours, the proxy answers 410 and still deletes it. Billing's side is described in the billing repo's `notes/billing_providers/README.md`.
+
+**Billing provider after uninstall:** billing resets `billing_provider` to `"posthog"` once the final invoice is sent. Subscription metadata keeps the original provider, so a final invoice still routes to Vercel ([resolution fallback chain](#billing-provider-resolution-_resolve_billing_provider)).
 
 ### Connectable uninstall (no billing)
 
@@ -550,8 +560,10 @@ For connectable integrations (linked existing accounts), the webhook handler sim
 
 - `ee/api/vercel/webhook_events.py` - Webhook event handling
 - `ee/vercel/integration.py` - `VercelIntegration.delete_installation()`
+- `ee/api/vercel/vercel_proxy.py` - Billing proxy, including `/billing/finalize`
 - `billing/api/billing.py` - Uninstall endpoint
 - `billing/models/customer.py` - `cancel_billing_provider_subscription()`
+- `billing/services/controlled_invoices/billing_provider_uninstall.py` - Pending uninstall
 
 ---
 

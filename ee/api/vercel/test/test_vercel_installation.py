@@ -2,6 +2,8 @@ import json
 
 from unittest.mock import MagicMock, _patch, patch
 
+from django.core.cache import cache
+
 from rest_framework import exceptions, status
 
 from ee.api.vercel.test.base import VercelTestBase
@@ -103,6 +105,17 @@ class TestVercelInstallationAPI(VercelTestBase):
 
         assert response.status_code == status.HTTP_200_OK
         mock_delete.assert_called_once_with(self.installation_id)
+
+    @patch("ee.vercel.integration.VercelIntegration.delete_installation")
+    def test_destroy_answers_pending_and_keeps_the_installation_cached(self, mock_delete):
+        mock_delete.return_value = {"finalized": False}
+        cache.set(f"vercel_installation_exists:{self.installation_id}", True)
+
+        response = self._request("delete")
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json() == {"finalized": False}
+        assert cache.get(f"vercel_installation_exists:{self.installation_id}") is True
 
     @patch("ee.vercel.integration.VercelIntegration.delete_installation")
     def test_destroy_returns_success_when_installation_not_found(self, mock_delete):
