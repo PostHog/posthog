@@ -39,8 +39,7 @@ export interface SendResult {
     error?: string
 }
 
-// Sends one batch through posthog-node, which speaks capture v1. It sends once, with no retry and
-// within SEND_TIMEOUT_MS, so neither the CLI nor its background worker waits longer for analytics.
+// One send, no retry, capped at SEND_TIMEOUT_MS, so neither the CLI nor its worker waits on analytics.
 export async function sendTelemetry(
     fetch: (url: string, init: RequestInit) => Promise<Response>,
     { token, batch }: TelemetryBatch
