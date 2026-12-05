@@ -52,7 +52,7 @@ knowing whether this is untouched or mid-flight, and that decides where you pick
 The signals are all in the output above; there is no status file to consult (a hand-kept
 one would drift). The product's rows _are_ the status: its `public-surface` rows, which
 only report and so live in Hoglint's output rather than the ledger, and its lines in
-`hoglint.ledger`. Both shrink as modules finish:
+`hoglint.ledger`, `model-crossings` and `get-model` debt included. Both shrink as modules finish:
 
 - **Fresh** — no `backend/facade/`, and `public-surface` reports code that reaches the
   product's internals. Start at step 1.
@@ -265,14 +265,16 @@ Test modules stay out of the rule, which is a blind spot, not permission: a core
 test fixture that reaches a model this way is uncounted and unselected (see
 "Test-infrastructure coupling" above). Migrations stay out too: the historical
 registry is the only way a migration can reach a model. Production code must not
-add a call; the rule reports each one.
+add a call; the rule blocks a new one, and existing calls are debt in `hoglint.ledger`.
 
-`hoglint check --all --rule model-crossings` lists the disallowed uses. The
-crossing rules (`public-surface`, `model-crossings`, `get-model`) only report:
-the fix often needs facade work from the owning team, so CI lists a new use for
-that team instead of blocking it, and the ledger keeps no line for it. A
-reviewer still asks for the move. See `products/architecture.md` § Wiring
-couplings.
+`hoglint check --all --rule model-crossings` lists the disallowed uses.
+`model-crossings` and `get-model` block a new use; today's uses are lines in
+`hoglint.ledger`. `model-crossings` judges every import path, so an import past
+the facade can show as both a `public-surface` row and a `model-crossings` row.
+`public-surface` only reports: the fix often needs facade work from the owning
+team, so CI lists a new use for that team instead of blocking it, and the ledger
+keeps no line for it. A reviewer still asks for the move. See
+`products/architecture.md` § Wiring couplings.
 
 ## Guardrails
 
@@ -291,7 +293,7 @@ couplings.
   `related_name="+"`. Hoglint's `reverse-accessor` rule blocks new unsealed ones.
 - Do not register a signal receiver on another boundary's sender; use the moves
   in "Signal coupling" above.
-- Keep contract files pure (no Django/DRF imports in `facade/contracts.py` or `facade/enums.py`). A choices enum there is a `LabeledStrEnum` / `LabeledIntEnum` from `posthog/enums.py`.
+- Keep contract files pure (no Django/DRF imports in `facade/contracts.py`, `facade/enums.py` or `facade/types.py`, and no DRF imports in `facade/testing.py`). A choices enum there is a `LabeledStrEnum` / `LabeledIntEnum` from `posthog/enums.py`.
 - Filter by `team_id` in querysets.
 - Do not add product-specific fields to `Team`; use a Team Extension model.
 - Add request/response schema annotations on viewset endpoints (`@validated_request` or `@extend_schema`).

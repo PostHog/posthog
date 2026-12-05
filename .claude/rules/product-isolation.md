@@ -1,6 +1,6 @@
 ---
 paths:
-  - 'products/*/backend/**'
+  - "products/*/backend/**"
 ---
 
 **Creating a new product? Run `hogli product:bootstrap <name>` — do not hand-roll the directory.**
@@ -29,10 +29,10 @@ level for every product, and a product that passes it is isolated.
   and its old ones are debt in `hoglint.ledger`. Prefer existing facades when they exist
   rather than importing internals.
 
-An import past another product's facade (`public-surface`), a disallowed use of its model
-(`model-crossings`) and an `apps.get_model` reference to it (`get-model`) only report: CI
-lists them for that product's team and the ledger keeps no line for them. Every other rule
-blocks.
+An import past another product's facade (`public-surface`) only reports: CI lists it for
+that product's team and the ledger keeps no line for it. Every other rule blocks, including
+a disallowed use of another product's model (`model-crossings`) and an `apps.get_model`
+reference to it (`get-model`); their existing uses are debt in `hoglint.ledger`.
 
 If you need to extend what's reachable across a boundary, add a function to the relevant
 facade module (or a re-export to its wiring submodule). Do not edit `hoglint.ledger` or
