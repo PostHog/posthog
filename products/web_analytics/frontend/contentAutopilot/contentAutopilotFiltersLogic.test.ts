@@ -59,6 +59,16 @@ describe('contentAutopilotFiltersLogic', () => {
             { dateFrom: '-30d', dateTo: null, engine: null, topic: null, branded: 'non_branded' },
         ],
         [
+            'a range in weeks longer than the API serves',
+            '/web/ai-visibility?date_from=-14w',
+            { dateFrom: '-30d', dateTo: null, engine: null, topic: null, branded: 'non_branded' },
+        ],
+        [
+            'a range in weeks the API serves',
+            '/web/ai-visibility?date_from=-12w',
+            { dateFrom: '-12w', dateTo: null, engine: null, topic: null, branded: 'non_branded' },
+        ],
+        [
             'the days of an old link longer than the API serves',
             '/web/ai-visibility?days=200',
             { dateFrom: '-30d', dateTo: null, engine: null, topic: null, branded: 'non_branded' },
