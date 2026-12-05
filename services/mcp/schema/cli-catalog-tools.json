@@ -2148,6 +2148,44 @@
             "validators": []
         }
     },
+    "aeo-brands-competitor-candidates": {
+        "name": "aeo-brands-competitor-candidates",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/aeo_brands/competitor_candidates/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "limit",
+                    "key": "limit",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "aeo-brands-create": {
         "name": "aeo-brands-create",
         "kind": "http",
@@ -2178,6 +2216,64 @@
                     "key": "aliases"
                 }
             ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "aeo-brands-detail-get": {
+        "name": "aeo-brands-detail-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/aeo_brands/{id}/detail/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "branded",
+                    "key": "branded",
+                    "csv": false
+                },
+                {
+                    "param": "date_from",
+                    "key": "date_from",
+                    "csv": false
+                },
+                {
+                    "param": "date_to",
+                    "key": "date_to",
+                    "csv": false
+                },
+                {
+                    "param": "engine",
+                    "key": "engine",
+                    "csv": false
+                },
+                {
+                    "param": "topic",
+                    "key": "topic",
+                    "csv": false
+                }
+            ],
+            "body": null,
             "injectBody": {},
             "softDelete": null,
             "transformBody": false
@@ -3035,6 +3131,74 @@
             "validators": []
         }
     },
+    "aeo-prompts-head-to-head-prompts-get": {
+        "name": "aeo-prompts-head-to-head-prompts-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/aeo_prompts/head_to_head_prompts/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "brand",
+                    "key": "brand",
+                    "csv": false
+                },
+                {
+                    "param": "branded",
+                    "key": "branded",
+                    "csv": false
+                },
+                {
+                    "param": "current_prompts",
+                    "key": "current_prompts",
+                    "csv": false
+                },
+                {
+                    "param": "date_from",
+                    "key": "date_from",
+                    "csv": false
+                },
+                {
+                    "param": "date_to",
+                    "key": "date_to",
+                    "csv": false
+                },
+                {
+                    "param": "engine",
+                    "key": "engine",
+                    "csv": false
+                },
+                {
+                    "param": "topic",
+                    "key": "topic",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "aeo-prompts-import": {
         "name": "aeo-prompts-import",
         "kind": "http",
@@ -3162,6 +3326,64 @@
             "validators": []
         }
     },
+    "aeo-prompts-movers-get": {
+        "name": "aeo-prompts-movers-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/aeo_prompts/movers/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "branded",
+                    "key": "branded",
+                    "csv": false
+                },
+                {
+                    "param": "date_from",
+                    "key": "date_from",
+                    "csv": false
+                },
+                {
+                    "param": "date_to",
+                    "key": "date_to",
+                    "csv": false
+                },
+                {
+                    "param": "engine",
+                    "key": "engine",
+                    "csv": false
+                },
+                {
+                    "param": "topic",
+                    "key": "topic",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "aeo-prompts-overview-get": {
         "name": "aeo-prompts-overview-get",
         "kind": "http",
@@ -3260,6 +3482,69 @@
                 {
                     "param": "engine",
                     "key": "engine",
+                    "csv": false
+                },
+                {
+                    "param": "topic",
+                    "key": "topic",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "aeo-prompts-search-detail-get": {
+        "name": "aeo-prompts-search-detail-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/aeo_prompts/search_detail/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "branded",
+                    "key": "branded",
+                    "csv": false
+                },
+                {
+                    "param": "date_from",
+                    "key": "date_from",
+                    "csv": false
+                },
+                {
+                    "param": "date_to",
+                    "key": "date_to",
+                    "csv": false
+                },
+                {
+                    "param": "engine",
+                    "key": "engine",
+                    "csv": false
+                },
+                {
+                    "param": "search",
+                    "key": "search",
                     "csv": false
                 },
                 {
@@ -3438,6 +3723,79 @@
             "pathParams": ["job_id"],
             "fallbacks": [],
             "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "aeo-prompts-topic-brand-prompts-get": {
+        "name": "aeo-prompts-topic-brand-prompts-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/aeo_prompts/topic_brand_prompts/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "brand",
+                    "key": "brand",
+                    "csv": false
+                },
+                {
+                    "param": "brand_topic",
+                    "key": "brand_topic",
+                    "csv": false
+                },
+                {
+                    "param": "branded",
+                    "key": "branded",
+                    "csv": false
+                },
+                {
+                    "param": "current_prompts",
+                    "key": "current_prompts",
+                    "csv": false
+                },
+                {
+                    "param": "date_from",
+                    "key": "date_from",
+                    "csv": false
+                },
+                {
+                    "param": "date_to",
+                    "key": "date_to",
+                    "csv": false
+                },
+                {
+                    "param": "engine",
+                    "key": "engine",
+                    "csv": false
+                },
+                {
+                    "param": "topic",
+                    "key": "topic",
+                    "csv": false
+                }
+            ],
             "body": null,
             "injectBody": {},
             "softDelete": null,

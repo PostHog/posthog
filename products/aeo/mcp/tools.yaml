@@ -9,8 +9,7 @@ ui_apps: {}
 tools:
     aeo-brands-competitor-candidates:
         operation: aeo_brands_competitor_candidates
-        enabled: false
-        disabled_reason: The route lands first; the tool is enabled once it is deployed everywhere
+        enabled: true
         title: List likely competitors in the AI citation catalog
         description: >
             List suggested brands that recent answers to non-branded prompts both name and cite, so they are likely
@@ -35,8 +34,7 @@ tools:
         feature_flag: web-analytics-content-autopilot
     aeo-brands-detail-get:
         operation: aeo_brands_detail
-        enabled: false
-        disabled_reason: The route lands first; the tool is enabled once it is deployed everywhere
+        enabled: true
         title: Get what AI answers say about a brand
         description: >
             Get one brand of the AI citation catalog (`id`, from `aeo-brands-list` or `brand_id` in
@@ -344,8 +342,7 @@ tools:
         feature_flag: web-analytics-content-autopilot
     aeo-prompts-head-to-head-prompts-get:
         operation: aeo_prompts_head_to_head_prompts
-        enabled: false
-        disabled_reason: The route lands first; the tool is enabled once it is deployed everywhere
+        enabled: true
         title: Compare the project with one competitor across a topic's prompts
         description: >
             List the prompts of one topic (`topic`, empty for prompts with no topic) whose answers name both the project
@@ -398,8 +395,7 @@ tools:
         feature_flag: web-analytics-content-autopilot
     aeo-prompts-movers-get:
         operation: aeo_prompts_movers
-        enabled: false
-        disabled_reason: The route lands first; the tool is enabled once it is deployed everywhere
+        enabled: true
         title: List the AI prompts and pages that moved most
         description: >
             Get the tracked prompts and the pages on the project's own domains that gained and lost the most visibility
@@ -469,8 +465,7 @@ tools:
         feature_flag: web-analytics-content-autopilot
     aeo-prompts-search-detail-get:
         operation: aeo_prompts_search_detail
-        enabled: false
-        disabled_reason: The route lands first; the tool is enabled once it is deployed everywhere
+        enabled: true
         title: Get what one AI web search tells
         description: >
             Get one web search the engines ran while answering (`search`, case and spacing ignored) from `date_from` to
@@ -557,8 +552,7 @@ tools:
         feature_flag: web-analytics-content-autopilot
     aeo-prompts-topic-brand-prompts-get:
         operation: aeo_prompts_topic_brand_prompts
-        enabled: false
-        disabled_reason: The route lands first; the tool is enabled once it is deployed everywhere
+        enabled: true
         title: Compare the project with one brand across a topic's AI prompts
         description: >
             Get the prompts of one topic (`brand_topic`; an empty string selects prompts with no topic) with, per
