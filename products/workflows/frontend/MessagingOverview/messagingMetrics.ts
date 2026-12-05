@@ -1,3 +1,4 @@
+import { isUUIDLike } from 'lib/utils/guards'
 import { urls } from 'scenes/urls'
 
 import type {
@@ -36,15 +37,17 @@ const BROADCAST_STATUS_LABELS: Partial<Record<MessagingBroadcastStateEnumApi, st
 export function messageStatusLabels(
     message: Pick<MessagingMessageApi, 'paused' | 'email_sending_paused' | 'broadcast_state' | 'status'>
 ): string[] {
-    const lifecycle = message.broadcast_state
-        ? BROADCAST_STATUS_LABELS[message.broadcast_state]
-        : message.status === 'draft'
-          ? message.paused && !message.email_sending_paused
-              ? 'Paused'
-              : 'Draft'
-          : message.status === 'archived'
-            ? 'Archived'
-            : undefined
+    const pausedBySender = message.status === 'draft' && message.paused && !message.email_sending_paused
+    const lifecycle =
+        pausedBySender && (!message.broadcast_state || message.broadcast_state === 'draft')
+            ? 'Paused'
+            : message.broadcast_state
+              ? BROADCAST_STATUS_LABELS[message.broadcast_state]
+              : message.status === 'draft'
+                ? 'Draft'
+                : message.status === 'archived'
+                  ? 'Archived'
+                  : undefined
     return [lifecycle, message.email_sending_paused ? 'Email paused' : undefined].filter(
         (label): label is string => !!label
     )
@@ -52,6 +55,15 @@ export function messageStatusLabels(
 
 export function ratio(part: number, whole: number): number | null {
     return whole > 0 ? part / whole : null
+}
+
+/** Each bucket's count per send, so a rate column's sparkline follows the rate rather than the volume. A bucket with no sends has no rate, so it is left out. */
+export function perSendSeries(part: number[] | null, sent: number[] | null): number[] | null {
+    if (!part || !sent || part.length !== sent.length) {
+        return null
+    }
+    const series = part.flatMap((value, index) => (sent[index] > 0 ? [value / sent[index]] : []))
+    return series.length > 0 ? series : null
 }
 
 export function sentCount(counts: MessagingCountsApi): number {
@@ -76,15 +88,48 @@ export function noDeviceRate(
     return ratio(counts.push_skipped, counts.push_sent + counts.push_skipped + counts.push_failed)
 }
 
-export function messageEditorHref(message: MessagingMessageApi): string {
+export function messageEditorHref(
+    message: Pick<MessagingMessageApi, 'kind' | 'is_code_send' | 'code_email_id' | 'template_id' | 'workflow_id'>
+): string {
     if (message.kind === 'broadcast') {
         return urls.broadcast(message.workflow_id)
     }
     if (message.is_code_send && message.code_email_id) {
         return urls.transactionalCodeEmail(message.code_email_id)
     }
-    if (message.kind === 'transactional' && message.template_id) {
+    // The template id comes from saved workflow JSON, so anything but a UUID could steer the link to another route.
+    if (message.kind === 'transactional' && message.template_id && isUUIDLike(message.template_id)) {
         return urls.transactionalTemplate(message.template_id)
     }
     return urls.workflow(message.workflow_id, 'workflow')
+}
+
+const TRIGGER_LABELS: Record<string, string> = {
+    event: 'When an event happens',
+    webhook: 'When a webhook is called',
+    manual: 'When someone runs it by hand',
+    tracking_pixel: 'When a tracking pixel loads',
+    schedule: 'On a schedule',
+    api: 'When your code calls the API',
+    cohort: 'For people in a cohort',
+    batch: 'For a batch of people',
+    'data-warehouse-table': 'For rows in a data warehouse table',
+}
+
+export interface MessagingTrigger {
+    type: string
+    label: string
+    eventNames: string[]
+}
+
+export function workflowTrigger(trigger: unknown): MessagingTrigger | null {
+    if (!trigger || typeof trigger !== 'object' || !('type' in trigger) || typeof trigger.type !== 'string') {
+        return null
+    }
+    const filters = 'filters' in trigger ? (trigger.filters as { events?: { name?: string; id?: string }[] }) : null
+    return {
+        type: trigger.type,
+        label: TRIGGER_LABELS[trigger.type] ?? trigger.type,
+        eventNames: (filters?.events ?? []).map((event) => event.name ?? event.id ?? '').filter(Boolean),
+    }
 }

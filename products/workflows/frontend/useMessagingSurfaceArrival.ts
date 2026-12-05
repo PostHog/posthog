@@ -6,9 +6,13 @@ import { Scene } from 'scenes/sceneTypes'
 
 import { messagingSurfaceArrivalLogic } from './messagingSurfaceArrivalLogic'
 
-export function useMessagingSurfaceArrival(sceneId: Scene, tab: string): void {
+export function useMessagingSurfaceArrival(sceneId: Scene, tab: string, shown: boolean = true): void {
     useMountedLogic(messagingSurfaceArrivalLogic)
     const { showScene } = useActions(messagingSurfaceArrivalLogic)
     const { sceneParams } = useValues(sceneLogic)
-    useEffect(() => showScene(sceneId, tab), [showScene, sceneId, tab, sceneParams])
+    useEffect(() => {
+        if (shown) {
+            showScene(sceneId, tab)
+        }
+    }, [showScene, sceneId, tab, sceneParams, shown])
 }
