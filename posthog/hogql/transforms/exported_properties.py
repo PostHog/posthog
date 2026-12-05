@@ -291,9 +291,7 @@ class _ExportedPropertiesNarrower:
         place rather than in the pruner's read tracking.
         """
         reads = self.optimizer.reads.get((id(node), name))
-        if reads is not None and reads.whole:
-            return False
-        if not self._function_reads_allow_map(node, name):
+        if (reads is not None and reads.whole) or not self._function_reads_allow_map(node, name):
             return False
         set_query = self.optimizer.union_of.get(id(node))
         if set_query is not None and not self._lines_up_with_set(set_query, node, name):
