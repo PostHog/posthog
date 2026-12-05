@@ -12,6 +12,7 @@ from django.db.models import Prefetch, Q, QuerySet
 
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from posthog.dataclasses import frozen
 from posthog.exceptions import Conflict
 from posthog.models import FileSystem, User
 from posthog.models.file_system.constants import surface_q
@@ -412,6 +413,62 @@ def _lock_spec(
     return rows.select_for_update().get(), live
 
 
+def _move_state(row: SignalSpaceSpec, state: str | None) -> None:
+    if state is None:
+        return
+    if state not in _TRANSITIONS[_State(row.state)]:
+        raise InvalidSpecTransition(row.state, state)
+    row.state = state
+
+
+@frozen
+class _NotebookEdit:
+    """What an update writes to a spec's notebook. A None `body` writes no body, and a None `title` renames nothing."""
+
+    body: str | None
+    base_version: int | None
+    title: str | None
+
+
+def _notebook_edit(
+    space: SignalSpace, row: SignalSpaceSpec, changes: SpecChanges, user_id: int | None
+) -> _NotebookEdit:
+    body = changes.body_markdown
+    base_version = changes.base_version
+    title = changes.title
+    if title is not None:
+        notebook = notebooks.get_markdown_notebook(space.team_id, row.notebook_id, user_id=user_id)
+        if notebook is None:
+            raise SignalSpaceSpec.DoesNotExist
+        if title == notebook.title:
+            title = None
+        elif body is None:
+            body = markdown_without_title(notebook.title, notebook.markdown)
+            base_version = notebook.version
+    return _NotebookEdit(body=body, base_version=base_version, title=title)
+
+
+def _write_notebook(space: SignalSpace, row: SignalSpaceSpec, edit: _NotebookEdit, user_id: int | None) -> None:
+    if edit.body is not None:
+        _check_size(edit.body, "body_markdown")
+        if edit.base_version is None:
+            raise ValidationError({"base_version": "Send the body version you read with a new body."})
+        try:
+            _replace_markdown(
+                space.team_id,
+                row.notebook_id,
+                edit.body,
+                edit.base_version,
+                user_id,
+                "body_markdown",
+                title=edit.title,
+            )
+        except NotebookVersionConflict as error:
+            raise SpecConflict(error.current_version) from error
+    if edit.title is not None:
+        notebooks.rename_notebook(space.team_id, row.notebook_id, title=edit.title, user_id=user_id)
+
+
 @_document_access(spec=True)
 @transaction.atomic
 def update_spec(
@@ -431,45 +488,13 @@ def update_spec(
     row, live = _lock_spec(space, spec_id, user_id=user_id, lock_files=changes.title is not None)
     if not live:
         raise SignalSpaceSpec.DoesNotExist
-    if changes.state is not None:
-        if changes.state not in _TRANSITIONS[_State(row.state)]:
-            raise InvalidSpecTransition(row.state, changes.state)
-        row.state = changes.state
+    _move_state(row, changes.state)
     if changes.clear_owner or changes.owner_id is not None:
         row.owner_id = None if changes.clear_owner else changes.owner_id
         _check_owner(space, row.owner_id)
     if changes.evidence_report_ids is not None:
         _replace_evidence(row, changes.evidence_report_ids, report_team_id)
-    body = changes.body_markdown
-    base_version = changes.base_version
-    title = changes.title
-    if title is not None:
-        notebook = notebooks.get_markdown_notebook(space.team_id, row.notebook_id, user_id=user_id)
-        if notebook is None:
-            raise SignalSpaceSpec.DoesNotExist
-        if title == notebook.title:
-            title = None
-        elif body is None:
-            body = markdown_without_title(notebook.title, notebook.markdown)
-            base_version = notebook.version
-    if body is not None:
-        _check_size(body, "body_markdown")
-        if base_version is None:
-            raise ValidationError({"base_version": "Send the body version you read with a new body."})
-        try:
-            _replace_markdown(
-                space.team_id,
-                row.notebook_id,
-                body,
-                base_version,
-                user_id,
-                "body_markdown",
-                title=title,
-            )
-        except NotebookVersionConflict as error:
-            raise SpecConflict(error.current_version) from error
-    if title is not None:
-        notebooks.rename_notebook(space.team_id, row.notebook_id, title=title, user_id=user_id)
+    _write_notebook(space, row, _notebook_edit(space, row, changes, user_id), user_id)
     row.save(update_fields=["state", "owner", "updated_at"])
     return get_spec(space, spec_id, reader=user, report_team_id=report_team_id)
 

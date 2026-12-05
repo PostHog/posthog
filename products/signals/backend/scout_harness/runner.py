@@ -282,6 +282,11 @@ def _export_trial_result_safely(*, team_id: int, run_id: UUID, status: str) -> N
         logger.warning("signals_scout: trial result export failed", extra={"run_id": str(run_id)}, exc_info=True)
 
 
+def _check_first_space_dispatch(skill_name: str, triggered_by: str) -> None:
+    if skill_name == FIRST_SPACE_SCOUT and triggered_by != TRIGGERED_BY_ONBOARDING:
+        raise ValueError("The first-space scout runs only when someone asks Self-driving to set up a space.")
+
+
 def run_signals_scout(
     *,
     team_id: int,
@@ -366,8 +371,7 @@ async def _arun_signals_scout(
     """
     if skill_name == FIRST_REPORT_SCOUT and triggered_by != TRIGGERED_BY_ONBOARDING:
         raise ValueError("The first-report scout only accepts onboarding dispatches.")
-    if skill_name == FIRST_SPACE_SCOUT and triggered_by != TRIGGERED_BY_ONBOARDING:
-        raise ValueError("The first-space scout runs only when someone asks Self-driving to set up a space.")
+    _check_first_space_dispatch(skill_name, triggered_by)
     team = await database_sync_to_async(_get_team, thread_sensitive=False)(team_id)
     if skill_name == FIRST_REPORT_SCOUT and first_report_run_id is not None:
         prior = await database_sync_to_async(_existing_first_report_result, thread_sensitive=False)(
@@ -643,30 +647,33 @@ async def _arun_signals_scout(
         if config.managed_by == SignalScoutConfig.ManagedBy.BACKGROUND
         else None
     )
+    shape = _RunShape(
+        config=config,
+        skill=skill,
+        github_guidance=github_guidance,
+        business_knowledge_maintained=business_knowledge_maintained,
+        strict_reviewer_selection=strict_reviewer_selection,
+        space_section=space_section,
+        background_backoff=backoff,
+        model=model,
+        runtime_adapter=runtime_adapter,
+        service_tier=service_tier,
+        runtime=runtime,
+        experiment=experiment,
+        triggered_by=triggered_by,
+    )
     trial_status = tasks_facade.TaskRunStatus.FAILED.value
     try:
         last_message, task_run_id = await _spawn_and_run(
             team=team,
-            config=config,
+            shape=shape,
             run_id=run_id,
             started_at=started_at,
-            skill=skill,
             repositories=github.repositories,
             verbose=verbose,
             user_id=user_id,
-            github_guidance=github_guidance,
-            business_knowledge_maintained=business_knowledge_maintained,
-            strict_reviewer_selection=strict_reviewer_selection,
             space=space,
-            space_section=space_section,
-            background_backoff=backoff,
-            model=model,
-            runtime_adapter=runtime_adapter,
             reasoning_effort=reasoning_effort,
-            service_tier=service_tier,
-            runtime=runtime,
-            experiment=experiment,
-            triggered_by=triggered_by,
             run_note=run_note,
             trigger_workflow_id=trigger_workflow_id,
             queued_trigger_count=queued_trigger_count,
@@ -688,34 +695,14 @@ async def _arun_signals_scout(
         # after fixing its skill.
         if trial is None:
             await database_sync_to_async(_clear_failure_streak, thread_sensitive=False)(config.pk)
-        outcome_properties = (
-            await database_sync_to_async(complete_first_report_investigation, thread_sensitive=False)(
-                team.id, str(run_id)
-            )
-            if experiment is not None
-            else {}
-        )
-        _capture_run_finished(
+        await _capture_run_outcome(
             team=team,
-            config=config,
-            skill=skill,
-            github_guidance=github_guidance,
-            business_knowledge_maintained=business_knowledge_maintained,
-            strict_reviewer_selection=strict_reviewer_selection,
-            space_block_rendered=space_section.rendered,
-            background_backoff=backoff,
+            shape=shape,
             run_id=run_id,
             task_run_id=task_run_id,
             status=tasks_facade.TaskRunStatus.COMPLETED.value,
             runtime_s=runtime_s,
             emitted_count=emitted_count,
-            triggered_by=triggered_by,
-            model=model,
-            runtime_adapter=runtime_adapter,
-            service_tier=service_tier,
-            runtime=runtime,
-            experiment=experiment,
-            extra_properties=outcome_properties,
         )
         return RunResult(
             run_id=str(run_id),
@@ -770,34 +757,14 @@ async def _arun_signals_scout(
             emitted_count, _ = await database_sync_to_async(_read_run_metrics, thread_sensitive=False)(
                 run_id, team.parent_team_id or team.id
             )
-            outcome_properties = (
-                await database_sync_to_async(complete_first_report_investigation, thread_sensitive=False)(
-                    team.id, str(run_id)
-                )
-                if experiment is not None
-                else {}
-            )
-            _capture_run_finished(
+            await _capture_run_outcome(
                 team=team,
-                config=config,
-                skill=skill,
-                github_guidance=github_guidance,
-                business_knowledge_maintained=business_knowledge_maintained,
-                strict_reviewer_selection=strict_reviewer_selection,
-                space_block_rendered=space_section.rendered,
-                background_backoff=backoff,
+                shape=shape,
                 run_id=run_id,
                 task_run_id=cancelled_task_run_id,
                 status=trial_status,
                 runtime_s=runtime_s,
                 emitted_count=emitted_count,
-                triggered_by=triggered_by,
-                model=model,
-                runtime_adapter=runtime_adapter,
-                service_tier=service_tier,
-                runtime=runtime,
-                experiment=experiment,
-                extra_properties=outcome_properties,
             )
             return RunResult(
                 run_id=str(run_id),
@@ -845,36 +812,15 @@ async def _arun_signals_scout(
             if triggered_by == TRIGGERED_BY_SCHEDULE
             else None
         )
-        outcome_properties = (
-            await database_sync_to_async(complete_first_report_investigation, thread_sensitive=False)(
-                team.id, str(run_id)
-            )
-            if experiment is not None
-            else {}
-        )
-        _capture_run_finished(
+        await _capture_run_outcome(
             team=team,
-            config=config,
-            skill=skill,
-            github_guidance=github_guidance,
-            business_knowledge_maintained=business_knowledge_maintained,
-            strict_reviewer_selection=strict_reviewer_selection,
-            space_block_rendered=space_section.rendered,
-            background_backoff=backoff,
+            shape=shape,
             run_id=run_id,
             task_run_id=failed_task_run_id,
             status=tasks_facade.TaskRunStatus.FAILED.value,
             runtime_s=runtime_s,
             emitted_count=emitted_count,
-            triggered_by=triggered_by,
-            model=model,
-            runtime_adapter=runtime_adapter,
-            service_tier=service_tier,
-            runtime=runtime,
-            experiment=experiment,
-            error_type=type(exc).__name__,
-            error_message=str(exc)[:300],
-            extra_properties={**outcome_properties, **(_failure_properties(exc) or {})},
+            failure=exc,
         )
         if streak is not None and streak.tripped:
             _capture_config_auto_paused(
@@ -917,34 +863,14 @@ async def _arun_signals_scout(
         # The failure-streak breaker is deliberately untouched: a cancelled run says nothing
         # about whether this lane can succeed, and counting worker shutdowns toward the streak
         # would pause healthy scouts after a few deploys.
-        outcome_properties = (
-            await database_sync_to_async(complete_first_report_investigation, thread_sensitive=False)(
-                team.id, str(run_id)
-            )
-            if experiment is not None
-            else {}
-        )
-        _capture_run_finished(
+        await _capture_run_outcome(
             team=team,
-            config=config,
-            skill=skill,
-            github_guidance=github_guidance,
-            business_knowledge_maintained=business_knowledge_maintained,
-            strict_reviewer_selection=strict_reviewer_selection,
-            space_block_rendered=space_section.rendered,
-            background_backoff=backoff,
+            shape=shape,
             run_id=run_id,
             task_run_id=None,
             status=tasks_facade.TaskRunStatus.CANCELLED.value,
             runtime_s=runtime_s,
             emitted_count=None,
-            triggered_by=triggered_by,
-            model=model,
-            runtime_adapter=runtime_adapter,
-            service_tier=service_tier,
-            runtime=runtime,
-            experiment=experiment,
-            extra_properties=outcome_properties,
         )
         raise
     finally:
@@ -1041,6 +967,26 @@ class _SpaceSection:
     """Whether the run's prompt carries the space section. False until a prompt that holds it is built."""
 
     rendered: bool = False
+
+
+@frozen
+class _RunShape:
+    """What a run was configured with, which both lifecycle events carry (`_attach_run_shape_props`)."""
+
+    config: SignalScoutConfig
+    skill: LoadedSkill
+    github_guidance: bool
+    business_knowledge_maintained: bool
+    strict_reviewer_selection: bool
+    # Read when an event is captured, because `_spawn_and_run` marks it only once the prompt is built.
+    space_section: _SpaceSection
+    model: str | None
+    runtime_adapter: str | None
+    service_tier: str | None
+    runtime: str
+    experiment: FirstReportExperiment | None
+    triggered_by: str
+    background_backoff: BackgroundBackoff | None = None
 
 
 @frozen
@@ -1323,26 +1269,14 @@ async def _resolve_github_posture(
 async def _spawn_and_run(
     *,
     team: Team,
-    config: SignalScoutConfig,
+    shape: _RunShape,
     run_id: Any,
     started_at: Any,
-    skill: LoadedSkill,
     repositories: list[str],
     verbose: bool,
     user_id: int,
-    github_guidance: bool,
-    business_knowledge_maintained: bool,
-    strict_reviewer_selection: bool,
     space: _DispatchSpace | None,
-    space_section: _SpaceSection,
-    model: str | None,
-    background_backoff: BackgroundBackoff | None = None,
-    runtime_adapter: str | None = None,
     reasoning_effort: str | None = None,
-    service_tier: str | None = None,
-    runtime: str = "acp",
-    experiment: FirstReportExperiment | None = None,
-    triggered_by: str = TRIGGERED_BY_SCHEDULE,
     run_note: str | None = None,
     trigger_workflow_id: str | None = None,
     queued_trigger_count: int = 0,
@@ -1354,22 +1288,23 @@ async def _spawn_and_run(
 ) -> tuple[str, str]:
     """Spawn the sandbox, create the bridge row before the first turn, run the agent.
 
-    `user_id` is the acting user resolved (and validated non-None) by the caller. `model`,
-    `runtime_adapter`, and `reasoning_effort` are the agent runtime overrides (`model` paired with the
+    `user_id` is the acting user resolved (and validated non-None) by the caller. `shape.model`,
+    `shape.runtime_adapter`, and `reasoning_effort` are the agent runtime overrides (`model` paired with the
     `runtime_adapter` that serves it — the agent server derives the provider from it; all `None` keeps
-    the agent-server default Claude runtime). Returns `(last_message, task_run_id)`.
+    the agent-server default Claude runtime). `shape` is the one the finished event reads too, so both
+    lifecycle events report the same run shape. Returns `(last_message, task_run_id)`.
     """
     # The config's `network_access` picks the sandbox env — and with it the egress policy the
     # provisioning layer enforces. Trusted (default) shares the research env; full gets its own
     # env name so its unrestricted policy can't be reasserted onto the shared one.
     github_optional = await database_sync_to_async(ResearchAccessPolicy.enabled, thread_sensitive=False)(team.id)
-    full_network = config.network_access == SignalScoutConfig.NetworkAccess.FULL
-    profile = scout_profile(first_report=skill.name == FIRST_REPORT_SCOUT, full_network=full_network)
+    full_network = shape.config.network_access == SignalScoutConfig.NetworkAccess.FULL
+    profile = scout_profile(first_report=shape.skill.name == FIRST_REPORT_SCOUT, full_network=full_network)
     sandbox_env_name = SIGNALS_SCOUT_FULL_NETWORK_ENV_NAME if full_network else SIGNALS_SCOUT_SANDBOX_ENV_NAME
     sandbox_env_id = await database_sync_to_async(get_or_create_signals_sandbox_env, thread_sensitive=False)(
         team.id, sandbox_env_name, profile
     )
-    report_channel = skill_uses_report_channel(skill.allowed_tools)
+    report_channel = skill_uses_report_channel(shape.skill.allowed_tools)
     # `write_scopes` adds the user-facing writes this ONE scout was granted from its settings, so a
     # scout asked to maintain dashboards can change them. Everything else about the posture is
     # identical across the fleet. Composed once here, because the token, the prompt, and the run row
@@ -1377,13 +1312,13 @@ async def _spawn_and_run(
     # holds, and mint time intersects it again. A dry run gets no grant (see `_write_scopes_for_run`).
     scope_posture = scout_scope_posture(
         "signals_scout_reports" if report_channel else "signals_scout",
-        _write_scopes_for_run(config),
+        _write_scopes_for_run(shape.config),
     )
     # Resolved once, because the task stamp, the run row, and the prompt must all read the same list.
     mcp_tool_allowlist = (
         None
         if trial is not None
-        else await database_sync_to_async(_mcp_tool_allowlist_for_run, thread_sensitive=False)(team, config)
+        else await database_sync_to_async(_mcp_tool_allowlist_for_run, thread_sensitive=False)(team, shape.config)
     )
     # Scout sandboxes never get the write-capable installation token: task creation attaches the
     # team's GitHub integration to every task, so without this request a scout run on a
@@ -1403,7 +1338,7 @@ async def _spawn_and_run(
     # team has no usable installation to mint from (the scout would burn budget on 401s before
     # falling back).
     custom_image_id = await database_sync_to_async(resolve_custom_image_id, thread_sensitive=False)(
-        team.id, SignalAgentRole.SCOUT, config.custom_image_id
+        team.id, SignalAgentRole.SCOUT, shape.config.custom_image_id
     )
     context = CustomPromptSandboxContext(
         team_id=team.id,
@@ -1429,13 +1364,13 @@ async def _spawn_and_run(
         # `None` keeps the agent-server default; an override pins the whole run on one model
         # (the `scouts-model-selection` gate routes it here). The model the gateway actually serves
         # is tagged on each $ai_generation, so per-run model is queryable in LLM analytics.
-        model=model,
+        model=shape.model,
         # Paired with `model`: the agent server derives the LLM provider from the runtime.
-        runtime_adapter=runtime_adapter,
+        runtime_adapter=shape.runtime_adapter,
         reasoning_effort=reasoning_effort,
         # Codex-only, and independent of the model pin: which OpenAI queue the run's turns join.
-        service_tier=service_tier,
-        runtime=runtime,
+        service_tier=shape.service_tier,
+        runtime=shape.runtime,
         sandbox_timeout_seconds=TRIAL_ACTIVITY_TIMEOUT_S + 60 if trial is not None else None,
         custom_image_id=custom_image_id,
     )
@@ -1447,10 +1382,10 @@ async def _spawn_and_run(
     own_scratchpad = (
         None
         if trial is not None
-        else await database_sync_to_async(_own_scratchpad_counts, thread_sensitive=False)(team, skill.name)
+        else await database_sync_to_async(_own_scratchpad_counts, thread_sensitive=False)(team, shape.skill.name)
     )
     mcp_server_names = await database_sync_to_async(_mcp_server_names_for_run, thread_sensitive=False)(
-        team, user_id, config
+        team, user_id, shape.config
     )
     report_tags_in_use = await database_sync_to_async(_report_tags_in_use, thread_sensitive=False)(
         team, report_channel=report_channel
@@ -1462,20 +1397,20 @@ async def _spawn_and_run(
         team, mcp_tool_allowlist
     )
     message_routes = await database_sync_to_async(_message_routes_for_run, thread_sensitive=False)(
-        team, config, is_private_trial=trial is not None
+        team, shape.config, is_private_trial=trial is not None
     )
     message_cap = (
-        await database_sync_to_async(_message_cap_for_run, thread_sensitive=False)(team, config)
+        await database_sync_to_async(_message_cap_for_run, thread_sensitive=False)(team, shape.config)
         if message_routes
         else 0
     )
     prompt = build_run_prompt(
-        skill,
+        shape.skill,
         run_id=str(run_id),
         team_id=team.id,
         started_at=started_at,
         project_timezone=team.timezone,
-        github_read_access=github_guidance,
+        github_read_access=shape.github_guidance,
         project_has_governed_metrics=project_has_governed_metrics,
         memory_upkeep_is_live=memory_upkeep_is_live,
         own_scratchpad=own_scratchpad,
@@ -1484,20 +1419,20 @@ async def _spawn_and_run(
         # Names the external MCP servers the sandbox will mount, so *How to call tools* can carve
         # them out of the exec-interface rule; empty renders nothing.
         mcp_server_names=mcp_server_names,
-        business_knowledge_maintained=business_knowledge_maintained,
+        business_knowledge_maintained=shape.business_knowledge_maintained,
         space=space.prompt if space is not None else None,
         # The space endpoints refuse a dry run's writes, so its section leaves out the steps that write.
         # `_create_run_row` stamps the same posture, which the endpoints hold the run to.
-        space_dry_run=not config.emit,
-        strict_reviewer_selection=strict_reviewer_selection,
+        space_dry_run=not shape.config.emit,
+        strict_reviewer_selection=shape.strict_reviewer_selection,
         # Renders the structured-output section (schema + `scout-record-output` contract) only
         # when the config carries a schema AND emit is on — records land solely as project
         # events, so a dry-run scout must not be steered at a tool that fails closed.
-        structured_output_schema=(config.structured_output_schema if config.emit else None),
+        structured_output_schema=(shape.config.structured_output_schema if shape.config.emit else None),
         # Renders the messages section (route keys, conditions and the cap) only when the scout may
         # send: the flag is on, the config has routes, the cap is above 0, and the run is not a private trial.
         message_routes=message_routes,
-        messages_dry_run=not config.emit,
+        messages_dry_run=not shape.config.emit,
         message_cap=message_cap,
         # Names the objects this scout may change, so it acts on them and reports what it changed.
         # Resolved through the same allowlist the token is, so the prompt can never promise write
@@ -1513,20 +1448,20 @@ async def _spawn_and_run(
         repositories=repositories,
         # Frames the note: a check dispatch carries an assignment the run has to answer, where a
         # manual trigger carries a nudge a person typed alongside the scout's usual work.
-        triggered_by=triggered_by,
+        triggered_by=shape.triggered_by,
         is_private_trial=trial is not None,
         precheck_rows=precheck_rows,
         report_tags_in_use=report_tags_in_use,
     )
-    space_section.rendered = space is not None and space.prompt is not None
+    shape.space_section.rendered = space is not None and space.prompt is not None
     logger.info(
         "signals_scout: spawning sandbox",
         extra={
             "team_id": team.id,
-            "skill_name": skill.name,
-            "skill_version": skill.version,
-            "skill_id": skill.skill_id,
-            "allowed_tools": skill.allowed_tools,
+            "skill_name": shape.skill.name,
+            "skill_version": shape.skill.version,
+            "skill_id": shape.skill.skill_id,
+            "allowed_tools": shape.skill.allowed_tools,
         },
     )
 
@@ -1535,21 +1470,21 @@ async def _spawn_and_run(
             run_id=run_id,
             task_run_id=task_run_id,
             team=team,
-            config=config,
-            skill=skill,
-            model=model,
-            runtime_adapter=runtime_adapter,
+            config=shape.config,
+            skill=shape.skill,
+            model=shape.model,
+            runtime_adapter=shape.runtime_adapter,
             reasoning_effort=reasoning_effort,
-            service_tier=service_tier,
-            runtime=runtime,
-            experiment=experiment,
-            github_guidance=github_guidance,
+            service_tier=shape.service_tier,
+            runtime=shape.runtime,
+            experiment=shape.experiment,
+            github_guidance=shape.github_guidance,
             github_optional=github_optional,
-            business_knowledge_maintained=business_knowledge_maintained,
-            strict_reviewer_selection=strict_reviewer_selection,
-            background_backoff=background_backoff,
+            business_knowledge_maintained=shape.business_knowledge_maintained,
+            strict_reviewer_selection=shape.strict_reviewer_selection,
+            background_backoff=shape.background_backoff,
             repositories=repositories,
-            triggered_by=triggered_by,
+            triggered_by=shape.triggered_by,
             run_note=run_note,
             trigger_workflow_id=trigger_workflow_id,
             queued_trigger_count=queued_trigger_count,
@@ -1559,7 +1494,7 @@ async def _spawn_and_run(
             mcp_tool_allowlist=mcp_tool_allowlist,
             custom_image_id=custom_image_id,
             space_id=space.space_id if space is not None else None,
-            space_block_rendered=space_section.rendered,
+            space_block_rendered=shape.space_section.rendered,
             first_space_request=first_space_request,
         )
         # Lifecycle start marker. The row + TaskRun now exist and the run has cleared the
@@ -1570,34 +1505,22 @@ async def _spawn_and_run(
         transaction.on_commit(
             lambda: _capture_run_started(
                 team=team,
-                config=config,
-                skill=skill,
-                github_guidance=github_guidance,
-                business_knowledge_maintained=business_knowledge_maintained,
-                strict_reviewer_selection=strict_reviewer_selection,
-                space_block_rendered=space_section.rendered,
-                background_backoff=background_backoff,
+                shape=shape,
                 run_id=run_id,
                 task_run_id=str(task_run_id),
-                triggered_by=triggered_by,
-                model=model,
-                runtime_adapter=runtime_adapter,
-                service_tier=service_tier,
-                runtime=runtime,
-                experiment=experiment,
             )
         )
 
-    summary_model = FirstReportScoutRunSummary if skill.name == FIRST_REPORT_SCOUT else SignalScoutRunSummary
+    summary_model = FirstReportScoutRunSummary if shape.skill.name == FIRST_REPORT_SCOUT else SignalScoutRunSummary
     exempt = trial is not None or await database_sync_to_async(scout_skill_spend_exempt)(
-        team.id, skill.name, skill.version
+        team.id, shape.skill.name, shape.skill.version
     )
     with without_trial_funding(team.id) if exempt else nullcontext():
         session, result = await MultiTurnSession.start(
             prompt=prompt,
             context=context,
             model=summary_model,
-            step_name=_step_name(skill),
+            step_name=_step_name(shape.skill),
             verbose=verbose,
             profile=profile,
             # No credential owner on purpose: a scout is a team resource, so its runs mount only
@@ -1605,20 +1528,20 @@ async def _spawn_and_run(
             # keeps runs identical no matter who created or edits the scout, and covers ownerless
             # coordinator-discovered scouts. The per-scout selection below picks which of those
             # team-shared servers this scout's runs mount. Empty selects none.
-            mcp_gateway_server_ids=[str(server_id) for server_id in (config.mcp_gateway_server_ids or [])],
+            mcp_gateway_server_ids=[str(server_id) for server_id in (shape.config.mcp_gateway_server_ids or [])],
             mcp_tool_allowlist=mcp_tool_allowlist,
             # Tag every scout $ai_generation with its stage AND its scout, so scout spend is both
             # splittable out of the ai_product='signals' bucket (scouts carry no signal_report_id)
             # and attributable to one scout. Team attribution rides along as `team_id`.
-            ai_stage=_ai_stage(skill),
+            ai_stage=_ai_stage(shape.skill),
             # `ai_stage` collapses team-authored scouts to `scout:custom` to bound a fleet-wide tag's
             # cardinality, so it cannot name one. `ai_agent_name` is read per team and carries the
             # full skill name for canonical and custom scouts alike.
-            ai_agent_name=skill.name,
+            ai_agent_name=shape.skill.name,
             before_task_dispatch=_create_bridge_row,
             origin_key=(
                 f"first-report:{run_id}"
-                if skill.name == FIRST_REPORT_SCOUT
+                if shape.skill.name == FIRST_REPORT_SCOUT
                 else f"scout-trial:{trial.id}"
                 if trial is not None
                 else None
@@ -1626,7 +1549,7 @@ async def _spawn_and_run(
             # Leave the activity's cleanup allowance after the scout's own timeout.
             max_poll_seconds=(
                 FIRST_REPORT_SCOUT_TIMEOUT_SECONDS
-                if skill.name == FIRST_REPORT_SCOUT
+                if shape.skill.name == FIRST_REPORT_SCOUT
                 else TRIAL_MAX_RUNTIME_S
                 if trial is not None
                 else DEFAULT_MAX_RUNTIME_S
@@ -1639,7 +1562,7 @@ async def _spawn_and_run(
                 FirstReportScoutRunSummary(
                     summary=text, first_report_result=FirstReportScoutResult(outcome="incomplete")
                 )
-                if skill.name == FIRST_REPORT_SCOUT
+                if shape.skill.name == FIRST_REPORT_SCOUT
                 else SignalScoutRunSummary(summary=text)
             ),
         )
@@ -1868,6 +1791,33 @@ def _claim_finished_orphan(*, run_id: Any, team_id: int) -> bool:
     )
 
 
+def _space_metadata(
+    *,
+    config: SignalScoutConfig,
+    space_id: UUID | None,
+    space_block_rendered: bool,
+    first_space_request: FirstSpaceRequest | None,
+) -> dict[str, Any]:
+    """The keys of a run row's `metadata` that concern Self-driving spaces."""
+    # Whether the space section rendered. `space_id` below cannot tell: a run whose read for the
+    # prompt failed still works in its space, without the section.
+    metadata: dict[str, Any] = {"space_block_rendered": space_block_rendered}
+    # The space the run was dispatched in, and whether it was dispatched dry. Stamped rather than read
+    # off the config, for the same reason as the checkout in `_create_run_row`: a scout can move to another
+    # space or leave it, and its `emit` can change, afterwards. The space endpoints refuse a run whose scout
+    # is no longer in this space, and every write from a run dispatched dry. Omitted when the run works in no space.
+    if space_id is not None:
+        metadata["space_id"] = str(space_id)
+        metadata["space_dry_run"] = not config.emit
+    if first_space_request is not None:
+        metadata[FIRST_SPACE_REQUEST_KEY] = {
+            "requester_id": first_space_request.requester_id,
+            "may_create_scouts": first_space_request.may_create_scouts,
+            "emit": first_space_request.emit,
+        }
+    return metadata
+
+
 def _create_run_row(
     *,
     run_id: Any,
@@ -1949,9 +1899,14 @@ def _create_run_row(
     # Which reviewer-routing guidance the run got (evidence-only for the trial arm, legacy otherwise),
     # stamped because the flag can change between runs.
     metadata["strict_reviewer_selection"] = strict_reviewer_selection
-    # Whether the space section rendered. `space_id` below cannot tell: a run whose read for the
-    # prompt failed still works in its space, without the section.
-    metadata["space_block_rendered"] = space_block_rendered
+    metadata.update(
+        _space_metadata(
+            config=config,
+            space_id=space_id,
+            space_block_rendered=space_block_rendered,
+            first_space_request=first_space_request,
+        )
+    )
     # Stamped only for background-managed scouts, because a person who edits the config takes it over
     # and deleting it nulls `scout_config`. Reports this run authors keep their background origin.
     if config.managed_by == SignalScoutConfig.ManagedBy.BACKGROUND:
@@ -1989,13 +1944,6 @@ def _create_run_row(
     # when the run was repo-less, so absence reads as "no checkout".
     if repositories:
         metadata["repositories"] = list(repositories)
-    # The space the run was dispatched in, and whether it was dispatched dry. Stamped rather than read
-    # off the config, for the same reason as the checkout: a scout can move to another space or leave
-    # it, and its `emit` can change, afterwards. The space endpoints refuse a run whose scout is no
-    # longer in this space, and every write from a run dispatched dry. Omitted when the run works in no space.
-    if space_id is not None:
-        metadata["space_id"] = str(space_id)
-        metadata["space_dry_run"] = not config.emit
     # Omitted on the default path like the model triple, so absence reads as "the schedule".
     # Load-bearing for the workflow path specifically: its 30-minute cooldown counts prior
     # *workflow*-triggered runs of this (team, skill), and this is the only record of which those
@@ -2027,12 +1975,6 @@ def _create_run_row(
     # by it. Absent when no pre-check ran.
     if precheck_query_source:
         metadata["precheck_query_source"] = precheck_query_source
-    if first_space_request is not None:
-        metadata[FIRST_SPACE_REQUEST_KEY] = {
-            "requester_id": first_space_request.requester_id,
-            "may_create_scouts": first_space_request.may_create_scouts,
-            "emit": first_space_request.emit,
-        }
     with transaction.atomic():
         if skill.name == FIRST_REPORT_SCOUT and trial is None:
             lock_first_report_start(team)
@@ -2236,21 +2178,9 @@ def _read_run_metrics(run_id: Any, team_id: int) -> tuple[int, str | None]:
 def _capture_run_started(
     *,
     team: Team,
-    config: SignalScoutConfig,
-    skill: LoadedSkill,
-    github_guidance: bool,
-    business_knowledge_maintained: bool,
-    strict_reviewer_selection: bool,
-    space_block_rendered: bool,
+    shape: _RunShape,
     run_id: Any,
-    background_backoff: BackgroundBackoff | None = None,
     task_run_id: str,
-    triggered_by: str,
-    model: str | None = None,
-    runtime_adapter: str | None = None,
-    service_tier: str | None = None,
-    runtime: str = "acp",
-    experiment: FirstReportExperiment | None = None,
 ) -> None:
     """Emit the scout-owned run-started analytics event.
 
@@ -2261,32 +2191,17 @@ def _capture_run_started(
     finalize — an event-derived stall signal with no warehouse lag. Best-effort: a capture
     failure must never block the run.
     """
-    if triggered_by == "experiment":
+    if shape.triggered_by == "experiment":
         return
+    skill = shape.skill
     properties: dict[str, Any] = {
         "skill_name": skill.name,
         "skill_version": skill.version,
-        "scout_config_id": str(config.id),
+        "scout_config_id": str(shape.config.id),
         "run_id": str(run_id),
         "task_run_id": task_run_id,
     }
-    properties["runtime"] = runtime
-    if experiment is not None:
-        properties.update(experiment.properties())
-    _attach_run_shape_props(
-        properties,
-        config=config,
-        skill=skill,
-        github_guidance=github_guidance,
-        business_knowledge_maintained=business_knowledge_maintained,
-        strict_reviewer_selection=strict_reviewer_selection,
-        space_block_rendered=space_block_rendered,
-        background_backoff=background_backoff,
-        model=model,
-        runtime_adapter=runtime_adapter,
-        service_tier=service_tier,
-        triggered_by=triggered_by,
-    )
+    _attach_run_shape_props(properties, shape)
     try:
         posthoganalytics.capture(
             event="signals_scout_run_started",
@@ -2399,21 +2314,7 @@ def _background_backoff_props(config: SignalScoutConfig, backoff: BackgroundBack
     }
 
 
-def _attach_run_shape_props(
-    properties: dict[str, Any],
-    *,
-    config: SignalScoutConfig,
-    skill: LoadedSkill,
-    github_guidance: bool,
-    business_knowledge_maintained: bool,
-    strict_reviewer_selection: bool,
-    space_block_rendered: bool,
-    model: str | None,
-    runtime_adapter: str | None,
-    service_tier: str | None,
-    triggered_by: str,
-    background_backoff: BackgroundBackoff | None = None,
-) -> None:
+def _attach_run_shape_props(properties: dict[str, Any], shape: _RunShape) -> None:
     """Attach the dimensions that describe what this run was configured with, to both lifecycle
     events from one place so the started and finished streams can never drift apart.
 
@@ -2433,52 +2334,44 @@ def _attach_run_shape_props(
     without a database join. All of these make run outcomes (timeout rate, runtime, emit volume)
     sliceable without joining through $ai_generation.
     """
+    config = shape.config
+    properties["runtime"] = shape.runtime
+    if shape.experiment is not None:
+        properties.update(shape.experiment.properties())
     properties["harness_prompt_version"] = HARNESS_PROMPT_VERSION
-    properties["report_channel"] = resolve_report_channel_variant(skill.allowed_tools)
-    properties["skill_origin"] = skill.origin
-    properties["github_guidance"] = github_guidance
-    properties["business_knowledge_maintained"] = business_knowledge_maintained
-    properties["strict_reviewer_selection"] = strict_reviewer_selection
-    properties["space_block_rendered"] = space_block_rendered
+    properties["report_channel"] = resolve_report_channel_variant(shape.skill.allowed_tools)
+    properties["skill_origin"] = shape.skill.origin
+    properties["github_guidance"] = shape.github_guidance
+    properties["business_knowledge_maintained"] = shape.business_knowledge_maintained
+    properties["strict_reviewer_selection"] = shape.strict_reviewer_selection
+    properties["space_block_rendered"] = shape.space_section.rendered
     properties["managed_by"] = config.managed_by
     if config.managed_by == SignalScoutConfig.ManagedBy.BACKGROUND and config.background_band is not None:
         properties["background_band"] = config.background_band
-    properties.update(_background_backoff_props(config, background_backoff))
+    properties.update(_background_backoff_props(config, shape.background_backoff))
     if config.network_access == SignalScoutConfig.NetworkAccess.FULL:
         properties["network_access"] = config.network_access
     if granted_write_scopes := _granted_write_scopes(config):
         properties["write_scopes"] = granted_write_scopes
-    if model is not None:
-        properties["model"] = model
-    if runtime_adapter is not None:
-        properties["runtime_adapter"] = runtime_adapter
-    if service_tier is not None:
-        properties["service_tier"] = service_tier
-    if triggered_by != TRIGGERED_BY_SCHEDULE:
-        properties["triggered_by"] = triggered_by
+    if shape.model is not None:
+        properties["model"] = shape.model
+    if shape.runtime_adapter is not None:
+        properties["runtime_adapter"] = shape.runtime_adapter
+    if shape.service_tier is not None:
+        properties["service_tier"] = shape.service_tier
+    if shape.triggered_by != TRIGGERED_BY_SCHEDULE:
+        properties["triggered_by"] = shape.triggered_by
 
 
 def _capture_run_finished(
     *,
     team: Team,
-    config: SignalScoutConfig,
-    skill: LoadedSkill,
-    github_guidance: bool,
-    business_knowledge_maintained: bool,
-    strict_reviewer_selection: bool,
-    space_block_rendered: bool,
+    shape: _RunShape,
     run_id: Any,
-    background_backoff: BackgroundBackoff | None = None,
     task_run_id: str | None,
     status: str,
     runtime_s: float,
     emitted_count: int | None,
-    triggered_by: str,
-    model: str | None = None,
-    runtime_adapter: str | None = None,
-    service_tier: str | None = None,
-    runtime: str = "acp",
-    experiment: FirstReportExperiment | None = None,
     error_type: str | None = None,
     error_message: str | None = None,
     extra_properties: dict[str, Any] | None = None,
@@ -2500,35 +2393,20 @@ def _capture_run_finished(
     diagnostics behind a per-turn poll timeout, which is a single string covering several
     distinct failures, and the agent's own `error_category` for a failure it classified.
     """
-    if triggered_by == "experiment":
+    if shape.triggered_by == "experiment":
         return
+    skill = shape.skill
     properties: dict[str, Any] = {
         "skill_name": skill.name,
         "skill_version": skill.version,
-        "scout_config_id": str(config.id),
+        "scout_config_id": str(shape.config.id),
         "run_id": str(run_id),
         "task_run_id": task_run_id,
         "status": status,
         "runtime_seconds": round(runtime_s, 1),
         "emitted_count": emitted_count,
     }
-    properties["runtime"] = runtime
-    if experiment is not None:
-        properties.update(experiment.properties())
-    _attach_run_shape_props(
-        properties,
-        config=config,
-        skill=skill,
-        github_guidance=github_guidance,
-        business_knowledge_maintained=business_knowledge_maintained,
-        strict_reviewer_selection=strict_reviewer_selection,
-        space_block_rendered=space_block_rendered,
-        background_backoff=background_backoff,
-        model=model,
-        runtime_adapter=runtime_adapter,
-        service_tier=service_tier,
-        triggered_by=triggered_by,
-    )
+    _attach_run_shape_props(properties, shape)
     # Only attach failure context on failed runs — keeps successful / cancelled events clean
     # rather than carrying explicit-null error fields on every event.
     if error_type is not None:
@@ -2548,6 +2426,45 @@ def _capture_run_finished(
             "signals_scout: failed to capture run-finished analytics event",
             extra={"team_id": team.id, "run_id": str(run_id), "skill_name": skill.name},
         )
+
+
+async def _capture_run_outcome(
+    *,
+    team: Team,
+    shape: _RunShape,
+    run_id: UUID,
+    task_run_id: str | None,
+    status: str,
+    runtime_s: float,
+    emitted_count: int | None,
+    failure: Exception | None = None,
+) -> None:
+    """Complete the first-report investigation of an experiment run, then emit `signals_scout_run_finished`.
+
+    `failure` is the exception a failed run raised. Its message and properties are read only after the
+    investigation completes, so an exception that fails to format cannot skip the completion.
+    """
+    outcome_properties = (
+        await database_sync_to_async(complete_first_report_investigation, thread_sensitive=False)(team.id, str(run_id))
+        if shape.experiment is not None
+        else {}
+    )
+    _capture_run_finished(
+        team=team,
+        shape=shape,
+        run_id=run_id,
+        task_run_id=task_run_id,
+        status=status,
+        runtime_s=runtime_s,
+        emitted_count=emitted_count,
+        error_type=type(failure).__name__ if failure is not None else None,
+        error_message=str(failure)[:300] if failure is not None else None,
+        extra_properties=(
+            {**outcome_properties, **(_failure_properties(failure) or {})}
+            if failure is not None
+            else outcome_properties
+        ),
+    )
 
 
 def _finalize_run_row(

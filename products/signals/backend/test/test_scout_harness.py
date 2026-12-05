@@ -38,6 +38,7 @@ from temporalio.service import RPCError, RPCStatusCode
 from temporalio.testing import ActivityEnvironment
 
 from posthog.clickhouse.query_tagging import get_query_tags
+from posthog.dataclasses import frozen
 from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.file_system.file_system import FileSystem
 from posthog.models.integration import Integration
@@ -2963,10 +2964,16 @@ async def test_run_that_fails_before_its_prompt_is_built_reports_no_space_sectio
     assert [properties["space_block_rendered"] for properties in finished] == [False]
 
 
+@frozen
+class _ChildEnvironment:
+    team_id: int
+    member_id: int
+
+
 @pytest.mark.asyncio
 @pytest.mark.django_db
 async def test_run_in_a_child_environment_gets_no_space(ateam, aorganization, aerrors_skill):
-    def _seed_space() -> tuple[int, int]:
+    def _seed_space() -> _ChildEnvironment:
         member = User.objects.create_and_join(aorganization, f"member-{random.randint(1, 99999)}@example.com", None)
         space = create_space(team=ateam, user=member, name="Checkout", description="From cart to receipt.")
         SignalScoutConfig.objects.for_team(ateam.id).create(team=ateam, skill_name="signals-scout-errors", space=space)
@@ -2974,11 +2981,11 @@ async def test_run_in_a_child_environment_gets_no_space(ateam, aorganization, ae
             organization=aorganization, project=ateam.project, parent_team=ateam, name="Staging"
         )
         LLMSkill.objects.create(team=child, name="signals-scout-errors", description="Errors scout", body="scout")
-        return child.id, member.id
+        return _ChildEnvironment(team_id=child.id, member_id=member.id)
 
-    child_id, member_id = await database_sync_to_async(_seed_space, thread_sensitive=False)()
+    child = await database_sync_to_async(_seed_space, thread_sensitive=False)()
     session, result = await database_sync_to_async(
-        lambda: _make_fake_session(Team.objects.get(id=child_id)), thread_sensitive=False
+        lambda: _make_fake_session(Team.objects.get(id=child.team_id)), thread_sensitive=False
     )()
     captured: dict = {}
 
@@ -2996,12 +3003,12 @@ async def test_run_in_a_child_environment_gets_no_space(ateam, aorganization, ae
         ),
         patch(
             "products.signals.backend.temporal.agentic.resolve_acting_user_id_for_team",
-            return_value=member_id,
+            return_value=child.member_id,
         ),
     ):
-        run_result = await arun_signals_scout(team_id=child_id, skill_name="signals-scout-errors")
+        run_result = await arun_signals_scout(team_id=child.team_id, skill_name="signals-scout-errors")
 
-    assert captured["context"].team_id == child_id
+    assert captured["context"].team_id == child.team_id
     bridge = await database_sync_to_async(SignalScoutRun.all_teams.get)(id=run_result.run_id)
     assert "space_id" not in (bridge.metadata or {})
     assert "# Your space" not in captured["prompt"]
@@ -4527,7 +4534,7 @@ async def test_every_runner_ending_sends_the_runs_queued_messages(ateam, aerrors
     seeded: list[SignalScoutMessage] = []
 
     async def fake_spawn(**kwargs):
-        seeded.append(await database_sync_to_async(seed_queued_message)(kwargs["config"], kwargs["run_id"]))
+        seeded.append(await database_sync_to_async(seed_queued_message)(kwargs["shape"].config, kwargs["run_id"]))
         if ending == "failed":
             raise RuntimeError("sandbox lost")
         if ending == "cancelled":

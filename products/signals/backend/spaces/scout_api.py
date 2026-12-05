@@ -25,8 +25,10 @@ from rest_framework import exceptions
 
 from posthog.dataclasses import frozen
 from posthog.models import OrganizationDomain, Team, User
-from posthog.user_permissions import UserPermissions
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action
 from products.signals.backend.models import SignalScoutConfig, SignalScoutRun
 from products.signals.backend.spaces import documents, logic, membership
 from products.signals.backend.spaces.contracts import (
@@ -67,7 +69,9 @@ def may_use_space(user: User, team: Team) -> bool:
     """
     return (
         user.is_active
-        and UserPermissions(user=user, team=team).current_team.effective_membership_level is not None
+        and authorization.check(
+            resource=Resource.project(team.id), action=Action.VIEW, subject=Subject(user_id=user.pk)
+        )
         and not OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, team.organization)
     )
 

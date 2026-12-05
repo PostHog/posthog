@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
+import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
@@ -26,8 +27,8 @@ from posthog.models.integration_repository_cache import IntegrationRepositoryCac
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
-from products.access_control.backend.models.access_control import AccessControl
-from products.dashboards.backend.models.dashboard import Dashboard
+from products.access_control.backend.facade.testing import create_access_control
+from products.dashboards.backend.facade.testing import create_dashboard
 from products.product_analytics.backend.facade.models import Insight
 from products.signals.backend.artefact_schemas import Dismissal
 from products.signals.backend.constants import FIRST_SPACE_REQUEST_KEY, FIRST_SPACE_SCOUT
@@ -436,6 +437,7 @@ class TestFirstSpaceSetup(APIBaseTest):
             ("outcome_unknown", RuntimeError("the connection dropped")),
         ]
     )
+    @time_machine.travel("2026-10-02T12:00:00Z", tick=False)
     def test_a_failed_dispatch_keeps_the_person_who_asked_and_clears_the_pending_request(
         self, _name: str, error: Exception
     ) -> None:
@@ -506,15 +508,15 @@ class TestFirstSpaceSetup(APIBaseTest):
         FileSystem.objects.create(team=self.team, path="Checkout", depth=1, type="folder")
         self._become_a_member_under_access_control()
         if dashboard_rule is not None:
-            AccessControl.objects.create(
-                team=self.team, resource="dashboard", resource_id=dashboard_rule or None, access_level="none"
+            create_access_control(
+                team_id=self.team.id, resource="dashboard", resource_id=dashboard_rule or None, access_level="none"
             )
-        AccessControl.objects.create(
-            team=staging,
+        create_access_control(
+            team_id=staging.id,
             resource="project",
             resource_id=str(staging.id),
             access_level="none",
-            organization_member=self.organization_membership,
+            organization_member_id=self.organization_membership.id,
         )
 
         response = self.client.post(f"/api/projects/{self.team.id}/signals/spaces/setup/")
@@ -529,6 +531,7 @@ class TestFirstSpaceSetup(APIBaseTest):
         ) is boards_named
         assert context["collections"] == ["Checkout"]
 
+    @time_machine.travel("2026-10-02T12:00:00Z", tick=False)
     def test_recently_opened_holds_only_insights_dashboards_and_notebooks(self) -> None:
         opened = (("dashboard", "Checkout board"), ("link", "Pricing page link"), ("hog_flow", "Welcome flow"))
         for minutes_ago, (kind, name) in zip((5, 4, 3), opened):
@@ -559,11 +562,12 @@ class TestFirstSpaceSetup(APIBaseTest):
         assert [item.name for item in built.person.recently_opened] == ["Checkout board"]
         assert not any(entry.startswith("person.recently_opened") for entry in built.truncated)
 
+    @time_machine.travel("2026-10-02T12:00:00Z", tick=False)
     def test_the_project_summary_strips_app_urls_and_names_no_dashboards(self) -> None:
-        Dashboard.objects.create(
-            team=self.team,
+        create_dashboard(
+            team_id=self.team.id,
             name="Revenue board",
-            created_by=self._member("other@example.com"),
+            created_by_id=self._member("other@example.com").id,
             last_accessed_at=timezone.now(),
         )
         inventory = build_inventory(self.team).model_dump(mode="json")
@@ -764,9 +768,14 @@ class TestFirstSpaceSetup(APIBaseTest):
         assert len(built.prompt_context().encode()) <= 4000
         assert any(entry.startswith(note) for entry in built.truncated), built.truncated
 
+    @time_machine.travel("2026-10-02T12:00:00Z", tick=False)
     def test_recent_reports_are_every_fileable_report_the_person_may_see(self) -> None:
         resolved = self._report("Resolved yesterday", status=SignalReport.Status.RESOLVED)
         dismissed = self._report("Dismissed as noise", status=SignalReport.Status.SUPPRESSED)
+        # The clock is pinned, so these two are dated earlier on purpose: every report below is newer.
+        SignalReport.objects.filter(pk__in=[resolved.pk, dismissed.pk]).update(
+            created_at=timezone.now() - timedelta(days=1)
+        )
         # The newest reports merged away, so they must not take the places under the cap.
         for index in range(3):
             merged = self._report(f"Merged into another {index}", status=SignalReport.Status.SUPPRESSED)
@@ -887,6 +896,7 @@ class TestFirstSpaceSetup(APIBaseTest):
             ("config_deleted_after_the_run", "completed", True, "done"),
         ]
     )
+    @time_machine.travel("2026-10-02T12:00:00Z", tick=False)
     def test_status_follows_the_latest_run_the_person_asked_for(
         self, case: str, task_status: str, written: bool, expected: str
     ) -> None:
@@ -900,6 +910,11 @@ class TestFirstSpaceSetup(APIBaseTest):
             metadata={setup.SETUP_SPACE_KEY: str(space_id)} if written else None,
         )
         if case == "older_than_many_other_requests":
+            # The clock is pinned, so the person's run is dated earlier on purpose: every teammate run
+            # below is newer, which puts the person's run outside the newest 20.
+            SignalScoutRun.objects.for_team(self.team.id).filter(pk=run.pk).update(
+                created_at=timezone.now() - timedelta(minutes=5)
+            )
             teammate = self._member("teammate@example.com")
             for _ in range(21):
                 self._run(config, requester=teammate, status="completed")
@@ -914,6 +929,7 @@ class TestFirstSpaceSetup(APIBaseTest):
         assert status.space_id == (space_id if written else None)
         assert status.run_id == (None if expected == "none" else run.id)
 
+    @time_machine.travel("2026-10-02T12:00:00Z", tick=False)
     def test_a_request_with_no_run_row_after_the_dispatch_window_failed(self) -> None:
         self._config(last_run_at=timezone.now() - setup.DISPATCH_TIMEOUT - timedelta(minutes=1))
 

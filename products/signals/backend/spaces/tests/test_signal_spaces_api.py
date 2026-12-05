@@ -18,6 +18,7 @@ from rest_framework.test import APIRequestFactory
 from rest_framework.views import APIView
 
 from posthog.constants import AvailableFeature
+from posthog.dataclasses import frozen
 from posthog.models import OAuthApplication, OrganizationMembership, Team, User
 from posthog.models.file_system.file_system import FileSystem
 from posthog.temporal.oauth import (
@@ -27,7 +28,7 @@ from posthog.temporal.oauth import (
     create_oauth_access_token_for_user,
 )
 
-from products.access_control.backend.models.access_control import AccessControl
+from products.access_control.backend.facade.testing import create_access_control
 from products.notebooks.backend.facade import api as notebooks
 from products.notebooks.backend.facade.content import build_markdown_notebook_content
 from products.product_analytics.backend.facade.models import Insight
@@ -56,8 +57,17 @@ def _scout(team: Team, skill_name: str = "signals-scout-general") -> SignalScout
     return SignalScoutConfig.all_teams.create(team=team, skill_name=skill_name)
 
 
-def _paths(team: Team) -> set[tuple[str, str]]:
-    return set(FileSystem.objects.filter(team=team).values_list("path", "type"))
+@frozen
+class _FileRow:
+    path: str
+    kind: str
+
+
+def _paths(team: Team) -> set[_FileRow]:
+    return {
+        _FileRow(path=path, kind=kind)
+        for path, kind in FileSystem.objects.filter(team=team).values_list("path", "type")
+    }
 
 
 _GOAL_DRAFT = {"text": "Fewer failed payments"}
@@ -163,7 +173,7 @@ class TestSpaceLifecycle(SpacesAPITestCase):
 
     def test_create_without_notebook_edit_access_is_refused_and_leaves_nothing(self) -> None:
         self._become_a_member_under_access_control()
-        AccessControl.objects.create(team=self.team, resource="notebook", access_level="viewer")
+        create_access_control(team_id=self.team.id, resource="notebook", access_level="viewer")
 
         response = self.client.post(self._url(), {"name": "Checkout"}, format="json")
 
@@ -179,20 +189,20 @@ class TestSpaceLifecycle(SpacesAPITestCase):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert (response.json()["name"], response.json()["collection_path"]) == ("Payments", "Payments")
-        assert {path for path, _ in _paths(self.team)} == {"Payments", "Payments/Checkout context"}
+        assert {row.path for row in _paths(self.team)} == {"Payments", "Payments/Checkout context"}
 
     def test_rename_leaves_the_files_the_person_cannot_see_at_the_old_path(self) -> None:
         space = self._create_space("Checkout")
         FileSystem.objects.create(team=self.team, path="Checkout/Hidden", depth=2, type="dashboard", ref="901")
         FileSystem.objects.create(team=self.team, path="Checkout/Shown", depth=2, type="dashboard", ref="902")
         self._become_a_member_under_access_control()
-        AccessControl.objects.create(team=self.team, resource="dashboard", resource_id="901", access_level="none")
+        create_access_control(team_id=self.team.id, resource="dashboard", resource_id="901", access_level="none")
 
         response = self.client.patch(self._url(space["id"]), {"name": "Payments"}, format="json")
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert response.json()["collection_path"] == "Payments"
-        assert {path for path, _ in _paths(self.team)} == {
+        assert {row.path for row in _paths(self.team)} == {
             "Payments",
             "Payments/Checkout context",
             "Payments/Shown",
@@ -212,7 +222,7 @@ class TestSpaceLifecycle(SpacesAPITestCase):
 
         assert child.project_id != self.team.project_id
         assert response.status_code == status.HTTP_200_OK, response.json()
-        assert {path for path, _ in _paths(self.team)} == {"Payments", "Payments/Checkout context", "Payments/Revenue"}
+        assert {row.path for row in _paths(self.team)} == {"Payments", "Payments/Checkout context", "Payments/Revenue"}
 
     def test_a_space_created_from_a_child_environment_sits_on_a_folder_of_the_canonical_team(self) -> None:
         child = Team.objects.create(organization=self.organization, parent_team=self.team, name="Staging")
@@ -281,7 +291,7 @@ class TestSpaceLifecycle(SpacesAPITestCase):
 
         assert response.status_code == status.HTTP_201_CREATED, response.json()
         assert (response.json()["name"], response.json()["collection_id"]) == ("Website", str(folder.id))
-        assert {path for path, _ in _paths(self.team)} == {"Website", "Website/Traffic", "Website/Website context"}
+        assert {row.path for row in _paths(self.team)} == {"Website", "Website/Traffic", "Website/Website context"}
 
     @parameterized.expand(
         [
@@ -644,7 +654,7 @@ class TestSpaceList(SpacesAPITestCase):
             )
         notebooks.delete_notebook(self.team.id, trashed, user_id=None)
         self._become_a_member_under_access_control()
-        AccessControl.objects.create(team=self.team, resource="notebook", resource_id=str(hidden), access_level="none")
+        create_access_control(team_id=self.team.id, resource="notebook", resource_id=str(hidden), access_level="none")
 
         counts = self.client.get(self._url(space["id"])).json()["counts"]
         specs = self.client.get(self._url(space["id"], "specs")).json()
@@ -961,8 +971,8 @@ class TestSpaceGoals(SpacesAPITestCase):
 
     def _hide_from_the_caller(self, insight: Insight) -> str:
         self._become_a_member_under_access_control()
-        AccessControl.objects.create(
-            team=self.team, resource="insight", resource_id=str(insight.id), access_level="none"
+        create_access_control(
+            team_id=self.team.id, resource="insight", resource_id=str(insight.id), access_level="none"
         )
         return insight.short_id
 
@@ -1127,18 +1137,18 @@ class TestSpaceResourceLevelAccess(SpacesAPITestCase):
         self.organization.save()
         member = User.objects.create_and_join(self.organization, "restricted@example.com", "test-password")
         membership = OrganizationMembership.objects.get(user=member, organization=self.organization)
-        AccessControl.objects.create(
-            team=self.team, resource="task", access_level="none", organization_member=membership
+        create_access_control(
+            team_id=self.team.id, resource="task", access_level="none", organization_member_id=membership.id
         )
         # The `task` rule denies the inbox project-wide. The object-grant fallback reads rows under the scope's own
         # name, `inbox`, so this row reaches it where a task grant would not, and a refusal below comes from
         # requires_resource_level_access.
-        AccessControl.objects.create(
-            team=self.team,
+        create_access_control(
+            team_id=self.team.id,
             resource="inbox",
             resource_id=str(self.report.id),
             access_level="editor",
-            organization_member=membership,
+            organization_member_id=membership.id,
         )
         self.client.force_login(member)
 

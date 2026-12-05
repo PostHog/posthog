@@ -27,7 +27,7 @@ from products.tasks.backend.facade import api as tasks_api
 from products.tasks.backend.facade.agents import CustomPromptSandboxContext, TurnPollTimeout
 from products.tasks.backend.facade.contracts import TaskRunDTO
 
-from .scout_runner import finish_scout_eval
+from .scout_runner import close_scout_eval
 
 logger = logging.getLogger(__name__)
 
@@ -196,19 +196,12 @@ async def run_first_space_scout(
             artifacts.stderr = result.last_message or "First-space scout failed"
         return EvalCaseResult(artifacts=artifacts, raw_log=raw_log, trace_id=str(task_run.id))
     finally:
-        if not run.done():
-            run.cancel()
-            await asyncio.gather(run, return_exceptions=True)
-        completion_task = asyncio.create_task(
-            finish_scout_eval(
-                context.team_id, task_run, successful=successful, provider=provider, on_cleanup=on_cleanup
-            )
+        await close_scout_eval(
+            run,
+            context.team_id,
+            task_run,
+            successful=successful,
+            provider=provider,
+            on_cleanup=on_cleanup,
+            log=logger,
         )
-        try:
-            await asyncio.shield(completion_task)
-        except asyncio.CancelledError:
-            try:
-                await asyncio.shield(completion_task)
-            except Exception:
-                logger.warning("Could not finish cancelled scout eval cleanup", exc_info=True)
-            raise

@@ -1,4 +1,5 @@
 from itertools import product
+from uuid import UUID
 
 import pytest
 
@@ -10,6 +11,7 @@ from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from posthog.constants import AvailableFeature
+from posthog.dataclasses import frozen
 from posthog.models import FileSystem, Organization, Team, User
 from posthog.models.file_system.tree import FileSystemTree
 from posthog.paging import PageRequest
@@ -253,6 +255,14 @@ def test_invalid_spec_metadata(space, team, user, draft, reason):
     assert documents.get_spec(space, draft.id, reader=None, report_team_id=space.team_id) == draft
 
 
+@frozen
+class _SpecEvidence:
+    """The report ids a spec cites, as the spec list and the single spec read show them."""
+
+    listed: list[UUID]
+    read: list[UUID]
+
+
 def test_spec_evidence_belongs_to_the_environment_that_cites_it(space, team, draft):
     child = Team.objects.create(organization=team.organization, parent_team=team, name="Staging")
     replaced, ours = SignalReport.objects.create(team=team), SignalReport.objects.create(team=team)
@@ -262,13 +272,16 @@ def test_spec_evidence_belongs_to_the_environment_that_cites_it(space, team, dra
             space, draft.id, SpecChanges(evidence_report_ids=[report.id]), report_team_id=report_team.pk, user=None
         )
 
-    def evidence(report_team: Team) -> tuple[list, list]:
+    def evidence(report_team: Team) -> _SpecEvidence:
         listed = documents.list_specs(space, PageRequest(limit=1), reader=None, report_team_id=report_team.pk)
         read = documents.get_spec(space, draft.id, reader=None, report_team_id=report_team.pk)
-        return [item.report_id for item in listed.results[0].evidence], [item.report_id for item in read.evidence]
+        return _SpecEvidence(
+            listed=[item.report_id for item in listed.results[0].evidence],
+            read=[item.report_id for item in read.evidence],
+        )
 
-    assert evidence(team) == ([ours.id], [ours.id])
-    assert evidence(child) == ([theirs.id], [theirs.id])
+    assert evidence(team) == _SpecEvidence(listed=[ours.id], read=[ours.id])
+    assert evidence(child) == _SpecEvidence(listed=[theirs.id], read=[theirs.id])
 
 
 @pytest.mark.parametrize("operation", ["create", "update"])

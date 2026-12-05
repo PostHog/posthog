@@ -35,7 +35,6 @@ from posthog.models.integration_repository_cache import IntegrationRepositoryCac
 from posthog.temporal.common.client import sync_connect
 
 from products.access_control.backend.facade import api as access_control
-from products.access_control.backend.models.access_control import AccessControl
 from products.signals.backend.constants import FIRST_SPACE_REQUEST_KEY, FIRST_SPACE_SCOUT, SYSTEM_SCOUT_NAMES
 from products.signals.backend.models import SignalReport, SignalReportArtefact, SignalScoutConfig, SignalScoutRun
 from products.signals.backend.onboarding_completion import InboxOnboardingReconciler
@@ -362,11 +361,7 @@ def _shareable_footprint_types(team: Team, not_gathered: list[str]) -> list[str]
     A rule on the type or on one object of it means another member may be denied an item, and the
     run's note can be read wherever its task can, so the titles of that type stay out.
     """
-    ruled = set(
-        AccessControl.objects.filter(team_id=team.id, resource__in=list(_FOOTPRINT_TYPES))
-        .values_list("resource", flat=True)
-        .distinct()
-    )
+    ruled = {rule.resource for rule in access_control.access_rules(team_id=team.id, resources=list(_FOOTPRINT_TYPES))}
     for resource in sorted(ruled):
         not_gathered.append(
             f"the titles of the person's {_FOOTPRINT_TYPES[resource]}, because this project has access rules for them"
@@ -810,7 +805,7 @@ def first_space_setup_status(*, team: Team, user: User) -> SetupStatus:
 def _latest_run_for(team: Team, user: User) -> SignalScoutRun | None:
     return (
         scout_lane_runs(team.id, FIRST_SPACE_SCOUT)
-        .filter(**{f"metadata__{FIRST_SPACE_REQUEST_KEY}__requester_id": user.pk})
+        .filter(metadata__contains={FIRST_SPACE_REQUEST_KEY: {"requester_id": user.pk}})
         .order_by("-created_at")
         .first()
     )

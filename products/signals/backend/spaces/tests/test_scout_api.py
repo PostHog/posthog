@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from typing import Any
 from uuid import uuid4
 
+import time_machine
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
@@ -14,6 +15,7 @@ from django.utils import timezone
 from parameterized import parameterized
 from rest_framework import exceptions, serializers
 
+from posthog.dataclasses import frozen
 from posthog.models import OrganizationDomain, OrganizationMembership, Team
 from posthog.models.file_system.file_system import FileSystem
 
@@ -37,6 +39,16 @@ _OPERATIONS: list[tuple[str, Callable[[SignalScoutRun], Any]]] = [
     ("update_spec", lambda run: scout_api.update_run_space_spec(run, uuid4(), body_markdown="", base_version=1)),
 ]
 _WRITES = [operation for operation in _OPERATIONS if operation[0] != "get"]
+
+
+@frozen
+class _StoredSpace:
+    """What a refused write must leave unchanged: the description and how many goals, reports and specs exist."""
+
+    description: str
+    goals: int
+    reports: int
+    specs: int
 
 
 class TestScoutSpaceAPI(BaseTest):
@@ -70,12 +82,12 @@ class TestScoutSpaceAPI(BaseTest):
             metadata={"space_id": str(config.space_id), "space_dry_run": not config.emit} if config.space_id else {},
         )
 
-    def _stored_space(self) -> tuple[str, int, int, int]:
-        return (
-            SignalSpace.all_teams.get(pk=self.space.pk).description,
-            SignalSpaceGoal.all_teams.filter(space_id=self.space.pk).count(),
-            SignalSpaceReport.all_teams.filter(space_id=self.space.pk).count(),
-            SignalSpaceSpec.all_teams.filter(space_id=self.space.pk).count(),
+    def _stored_space(self) -> _StoredSpace:
+        return _StoredSpace(
+            description=SignalSpace.all_teams.get(pk=self.space.pk).description,
+            goals=SignalSpaceGoal.all_teams.filter(space_id=self.space.pk).count(),
+            reports=SignalSpaceReport.all_teams.filter(space_id=self.space.pk).count(),
+            specs=SignalSpaceSpec.all_teams.filter(space_id=self.space.pk).count(),
         )
 
     def _report(self, team: Team | None = None) -> SignalReport:
@@ -247,6 +259,7 @@ class TestScoutSpaceAPI(BaseTest):
             for name, operation in _OPERATIONS
         ]
     )
+    @time_machine.travel("2026-10-02T12:00:00Z", tick=False)
     def test_every_operation_refuses_a_person_who_cannot_open_the_project(
         self, _name: str, reason: str, operation: Callable[[SignalScoutRun], Any]
     ) -> None:

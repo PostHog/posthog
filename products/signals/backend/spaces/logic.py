@@ -101,8 +101,9 @@ def prune_orphaned_spaces(team_id: int) -> None:
     `SignalSpace.live` already hides such a row. Deleting it here also removes its goals and
     links, and detaches its scouts.
     """
+    # `create_space` takes the collection from the space's own team, so the team filter drops no live collection.
     orphans = SignalSpace.objects.for_team(team_id).filter(
-        ~Exists(FileSystem.objects.filter(pk=OuterRef("collection_id")))
+        ~Exists(FileSystem.objects.filter(pk=OuterRef("collection_id"), team_id=OuterRef("team_id")))
     )
     with transaction.atomic():
         for space_id in list(orphans.order_by("pk").values_list("pk", flat=True)):
@@ -186,7 +187,7 @@ def _adoptable_collection(
     # every member of this team read and rename a folder that the Library may hide from them.
     locked = tree.lock_file_rows(Q(pk=collection_id, team_id=team.id), without_meta=True)
     collection = next(iter(locked), None)
-    reachable = tree.scope_by_project(FileSystem.objects.filter(pk=collection_id))
+    reachable = tree.scope_by_project(FileSystem.objects.filter(pk=collection_id, team_id=team.id))
     if visible is not None:
         reachable = visible(reachable)
     # A folder the person cannot see gets the same answer as a folder that does not exist.

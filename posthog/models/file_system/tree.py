@@ -119,6 +119,36 @@ class FileSystemTree:
                 surface=self.surface,
             )
 
+    def _move_folder(
+        self, instance: FileSystem, children: list[FileSystem], new_path: str, *, user: User, reject_merge: bool
+    ) -> None:
+        """Move a locked folder row and its locked children to `new_path`, or merge it into a folder there."""
+        old_path = instance.path
+        if reject_merge:
+            self.reject_folder_at(new_path, instance)
+        self.assure_parent_folders(new_path, user)
+        for file in children:
+            old_child_path = file.path
+            file.path = new_path + file.path[len(instance.path) :]
+            file.depth = len(split_path(file.path))
+            file.save()
+            if file.type == "folder":
+                self.move_folder_shortcuts(old_child_path, file.path, file.team_id)
+
+        self.move_folder_shortcuts(old_path, new_path, instance.team_id)
+
+        targets = self.scope_by_project_and_environment(FileSystem.objects.filter(path=new_path).all())
+        # We're a folder, and we're moving into a folder with the same name. Delete one.
+        if any(target.type == "folder" for target in targets):
+            if reject_merge:
+                raise Conflict("A folder with this name already exists.", code="folder_exists")
+            # TODO: merge access controls once those are in place
+            instance.delete()
+        else:
+            instance.path = new_path
+            instance.depth = len(split_path(instance.path))
+            instance.save()
+
     def move(
         self,
         instance: FileSystem,
@@ -158,31 +188,8 @@ class FileSystemTree:
             instance = moved
             old_path = instance.path
             if instance.type == "folder":
-                if reject_merge:
-                    self.reject_folder_at(new_path, instance)
                 children = [row for row in locked if row.pk != instance.pk]
-                self.assure_parent_folders(new_path, user)
-                for file in children:
-                    old_child_path = file.path
-                    file.path = new_path + file.path[len(instance.path) :]
-                    file.depth = len(split_path(file.path))
-                    file.save()
-                    if file.type == "folder":
-                        self.move_folder_shortcuts(old_child_path, file.path, file.team_id)
-
-                self.move_folder_shortcuts(old_path, new_path, instance.team_id)
-
-                targets = self.scope_by_project_and_environment(FileSystem.objects.filter(path=new_path).all())
-                # We're a folder, and we're moving into a folder with the same name. Delete one.
-                if any(target.type == "folder" for target in targets):
-                    if reject_merge:
-                        raise Conflict("A folder with this name already exists.", code="folder_exists")
-                    # TODO: merge access controls once those are in place
-                    instance.delete()
-                else:
-                    instance.path = new_path
-                    instance.depth = len(split_path(instance.path))
-                    instance.save()
+                self._move_folder(instance, children, new_path, user=user, reject_merge=reject_merge)
             else:
                 self.assure_parent_folders(new_path, user)
                 instance.path = new_path

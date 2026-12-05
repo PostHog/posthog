@@ -4,6 +4,7 @@ from typing import Any, Literal
 
 from pydantic import JsonValue
 
+from posthog.dataclasses import frozen
 from posthog.models import Team, User
 from posthog.models.file_system.file_system import FileSystem
 from posthog.models.file_system.file_system_view_log import log_file_system_view
@@ -92,12 +93,19 @@ def _save_insight(team: Team, user: User, name: str, source: dict[str, Any]) -> 
     )
 
 
-def _seed(context: CustomPromptSandboxContext, *, members: int, paying: bool) -> tuple[Team, User, list[User]]:
+@frozen
+class _SeededProject:
+    team: Team
+    requester: User
+    members: list[User]
+
+
+def _seed(context: CustomPromptSandboxContext, *, members: int, paying: bool) -> _SeededProject:
     team = Team.objects.select_related("organization").get(id=context.team_id)
     user = User.objects.get(id=context.user_id)
     team.organization.has_active_subscription = paying
     team.organization.save(update_fields=["has_active_subscription"])
-    return team, user, _add_members(team, members)
+    return _SeededProject(team=team, requester=user, members=_add_members(team, members))
 
 
 def _result(team: Team, situation: Situation, keywords: tuple[str, ...], **extra: JsonValue) -> dict[str, JsonValue]:
@@ -112,31 +120,31 @@ def _result(team: Team, situation: Situation, keywords: tuple[str, ...], **extra
 
 
 def seed_very_small_team(context: CustomPromptSandboxContext) -> dict[str, JsonValue]:
-    team, _, _ = _seed(context, members=0, paying=False)
-    return _result(team, "very_small_team", FILES_AREA_KEYWORDS)
+    seeded = _seed(context, members=0, paying=False)
+    return _result(seeded.team, "very_small_team", FILES_AREA_KEYWORDS)
 
 
 def seed_small_team_with_budget(context: CustomPromptSandboxContext) -> dict[str, JsonValue]:
-    team, _, _ = _seed(context, members=5, paying=True)
-    return _result(team, "small_team_with_budget", FILES_AREA_KEYWORDS)
+    seeded = _seed(context, members=5, paying=True)
+    return _result(seeded.team, "small_team_with_budget", FILES_AREA_KEYWORDS)
 
 
 def seed_larger_organization(context: CustomPromptSandboxContext) -> dict[str, JsonValue]:
-    team, user, members = _seed(context, members=29, paying=True)
-    founder = members[0]
+    seeded = _seed(context, members=29, paying=True)
+    founder = seeded.members[0]
     # The demo project credits its setup to the requester. Here a teammate set it up, so the requester's
     # own footprint is only the billing work below.
-    FileSystem.objects.filter(team=team, created_by=user).update(created_by=founder)
-    for teammate, (name, source) in zip(members[1:], _TEAMMATE_INSIGHTS):
-        _save_insight(team, teammate, name, source)
-    created = [_save_insight(team, user, name, source) for name, source in _BILLING_INSIGHTS]
-    opened = list(Insight.objects.filter(team=team, name__in=_OPENED_DEMO_INSIGHTS, deleted=False))
+    FileSystem.objects.filter(team=seeded.team, created_by=seeded.requester).update(created_by=founder)
+    for teammate, (name, source) in zip(seeded.members[1:], _TEAMMATE_INSIGHTS):
+        _save_insight(seeded.team, teammate, name, source)
+    created = [_save_insight(seeded.team, seeded.requester, name, source) for name, source in _BILLING_INSIGHTS]
+    opened = list(Insight.objects.filter(team=seeded.team, name__in=_OPENED_DEMO_INSIGHTS, deleted=False))
     if len(opened) != len(_OPENED_DEMO_INSIGHTS):
         raise RuntimeError("The Hedgebox project is missing the revenue insights that this case opens")
     for insight in [*created, *opened]:
-        log_file_system_view(user=user, obj=insight, team_id=team.id)
+        log_file_system_view(user=seeded.requester, obj=insight, team_id=seeded.team.id)
     return _result(
-        team,
+        seeded.team,
         "larger_organization",
         BILLING_AREA_KEYWORDS,
         requester_insights=[insight.short_id for insight in created],
