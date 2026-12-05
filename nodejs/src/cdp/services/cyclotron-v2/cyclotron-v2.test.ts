@@ -4962,6 +4962,53 @@ describe('Cyclotron V2', () => {
             expect(oldestAgeMs).toBeLessThan(60_000)
         })
 
+        it('counts jobs scheduled for later apart from due jobs, and reports 0 once they come due', async () => {
+            const futureMetric = 'cdp_cyclotron_v2_queue_future_scheduled'
+            const laterIds = [uuidv7(), uuidv7()]
+            await insertRawJob({
+                id: laterIds[0],
+                queue_name: 'queue-later',
+                priority: 0,
+                scheduled: new Date(Date.now() + 3_600_000),
+            })
+            await insertRawJob({
+                id: laterIds[1],
+                queue_name: 'queue-later',
+                priority: 2,
+                scheduled: new Date(Date.now() + 60_000),
+            })
+            await insertRawJob({ id: uuidv7(), queue_name: 'queue-later', scheduled: new Date(Date.now() - 10_000) })
+            await insertRawJob({ id: uuidv7(), queue_name: 'queue-due-only', scheduled: new Date(Date.now() - 10_000) })
+            await insertRawJob({
+                id: uuidv7(),
+                queue_name: 'queue-later',
+                status: 'running',
+                scheduled: new Date(Date.now() + 60_000),
+                lock_id: uuidv7(),
+                last_heartbeat: new Date(),
+            })
+
+            const janitor = createJanitor({ stallTimeoutMs: 60_000 })
+            const before = await janitor.runOnce()
+            expect(before.futureScheduled.get('queue-later')).toBe(2)
+            expect(before.futureScheduled.has('queue-due-only')).toBe(false)
+            expect(before.depths.get('queue-later')).toBe(1)
+            expect(await gaugeValueForQueue('queue-later', futureMetric)).toBe(2)
+            expect(await gaugeValueForQueue('queue-later')).toBe(1)
+            expect(await gaugeValueForQueue('queue-due-only', futureMetric)).toBeNull()
+
+            await assertPool.query(
+                `UPDATE cyclotron_jobs SET scheduled = NOW() - interval '1 second' WHERE id = ANY($1::uuid[])`,
+                [laterIds]
+            )
+            const after = await janitor.runOnce()
+            await janitor.stop()
+
+            expect(after.futureScheduled.has('queue-later')).toBe(false)
+            expect(after.depths.get('queue-later')).toBe(3)
+            expect(await gaugeValueForQueue('queue-later', futureMetric)).toBe(0)
+        })
+
         it('sweeps expired conversion watchers and idempotency keys and keeps live ones', async () => {
             // The sweep is the only thing that removes a watcher that never converts. If a refactor
             // drops it from runOnce the table grows without bound and nothing else fails, so assert
