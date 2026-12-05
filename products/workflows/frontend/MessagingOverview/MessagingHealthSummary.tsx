@@ -76,7 +76,7 @@ export function MessagingHealthSummary({
             </div>
             {health.email_sending_paused && (
                 <LemonBanner type="error">
-                    Email sending is paused for this project. Check your reputation settings to resume it.
+                    Email sending is paused for this project. Contact support to resume it.
                 </LemonBanner>
             )}
             {reasons.length > 0 && (

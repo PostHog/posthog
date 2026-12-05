@@ -635,7 +635,8 @@ def _email_health(
         email_sending_paused=sending_paused,
         sending_allowance=SendingAllowance(
             tier=allowance.tier,
-            emails_per_day=allowance.emails_per_day,
+            # A tier PostHog only measures does not cap sends yet.
+            emails_per_day=allowance.emails_per_day if allowance.enforced else None,
             emails_sent_last_day=allowance.emails_sent_last_day,
         )
         if allowance is not None

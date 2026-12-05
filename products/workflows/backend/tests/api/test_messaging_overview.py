@@ -4,6 +4,7 @@ from typing import Any
 import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
 
+from django.core.cache import cache
 from django.test import override_settings
 
 from parameterized import parameterized
@@ -211,6 +212,14 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
         assert member_view["health"]["email_sending_paused"] is None
         assert member_view["health"]["sending_allowance"] is None
         assert "email_sending_paused" not in member_view["health"]["status_reasons"]
+
+    @parameterized.expand([("enforce", True), ("shadow", False), ("off", False)])
+    def test_reports_a_daily_limit_only_while_the_tier_is_enforced(self, mode: str, limited: bool) -> None:
+        cache.clear()
+        with override_settings(WORKFLOWS_EMAIL_TIER_MODE=mode):
+            allowance = self._get()["health"]["sending_allowance"]
+
+        assert (allowance["emails_per_day"] is not None) == limited
 
     def test_warns_about_failures_even_when_no_email_was_sent(self) -> None:
         flow = self._flow("Broken")

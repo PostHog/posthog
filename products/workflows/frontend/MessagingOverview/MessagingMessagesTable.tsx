@@ -12,6 +12,7 @@ import { MessagingKindIcon } from './MessagingKindIcon'
 import { MessagingMetricCell } from './MessagingMetricCell'
 import {
     ATTENTION_REASON_LABELS,
+    messageStatusLabel,
     KIND_LABELS,
     bounceRate,
     clickRate,
@@ -46,6 +47,11 @@ const COLUMNS: LemonTableColumns<MessagingMessageApi> = [
                     <span className="font-semibold">{message.name}</span>
                     <div className="flex flex-wrap items-center gap-1">
                         <LemonTag size="small">{KIND_LABELS[message.kind]}</LemonTag>
+                        {messageStatusLabel(message) && (
+                            <LemonTag size="small" type="muted">
+                                {messageStatusLabel(message)}
+                            </LemonTag>
+                        )}
                         {message.is_code_send && (
                             <LemonTag size="small" type="highlight">
                                 Code send
@@ -169,6 +175,8 @@ export function MessagingMessagesTable({ overview }: { overview: MessagingOvervi
                     controlled: true,
                     pageSize: MESSAGING_PAGE_SIZE,
                     currentPage: params.page,
+                    // The overview logic writes the page to the URL, so the pager must not push a second entry.
+                    useUrl: false,
                     entryCount: overview.count,
                     onForward: params.page < pageCount ? () => setPage(params.page + 1) : undefined,
                     onBackward: params.page > 1 ? () => setPage(params.page - 1) : undefined,

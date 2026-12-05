@@ -2,6 +2,7 @@ import { urls } from 'scenes/urls'
 
 import type {
     MessagingAttentionReasonEnumApi,
+    MessagingBroadcastStateEnumApi,
     MessagingCountsApi,
     MessagingMessageApi,
     MessagingOverviewKindEnumApi,
@@ -20,6 +21,26 @@ export const ATTENTION_REASON_LABELS: Record<MessagingAttentionReasonEnumApi, st
     complaint_rate_high: 'Too many people mark the email as spam.',
     failure_rate_high: 'Too many sends fail.',
     workflow_email_paused: 'PostHog paused email for this workflow.',
+}
+
+const BROADCAST_STATUS_LABELS: Partial<Record<MessagingBroadcastStateEnumApi, string>> = {
+    draft: 'Draft',
+    scheduled: 'Scheduled',
+    sending: 'Sending',
+    partially_sent: 'Partly sent',
+    failed: 'Failed',
+    archived: 'Archived',
+}
+
+/** The lifecycle tag a row needs, or null for a message that sends or has sent as planned. */
+export function messageStatusLabel(message: MessagingMessageApi): string | null {
+    if (message.paused) {
+        return 'Paused'
+    }
+    if (message.broadcast_state) {
+        return BROADCAST_STATUS_LABELS[message.broadcast_state] ?? null
+    }
+    return message.status === 'draft' ? 'Draft' : message.status === 'archived' ? 'Archived' : null
 }
 
 export function ratio(part: number, whole: number): number | null {
