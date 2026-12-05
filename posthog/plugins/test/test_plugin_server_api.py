@@ -156,6 +156,7 @@ class TestCdpApiConnections(SimpleTestCase):
     def test_a_call_never_goes_out_on_a_connection_cdp_api_is_closing(self):
         received: list[str] = []
         function_id = UUIDT()
+        hog_flow_id = str(UUIDT())
         server = _start_server_that_closes_a_connection_when_its_next_request_arrives(received)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -172,7 +173,7 @@ class TestCdpApiConnections(SimpleTestCase):
         with patch("posthog.plugins.plugin_server_api.CDP_API_URL", f"http://127.0.0.1:{server.server_port}"):
             statuses = [
                 get_hog_function_status(7, function_id).status_code,
-                send_accepted_transactional_email(7, "flow-1", send).status_code,
+                send_accepted_transactional_email(7, hog_flow_id, send).status_code,
                 get_hog_function_status(7, function_id).status_code,
             ]
 
@@ -181,7 +182,7 @@ class TestCdpApiConnections(SimpleTestCase):
             received,
             [
                 f"GET /api/projects/7/hog_functions/{function_id}/status",
-                "POST /api/projects/7/hog_flows/flow-1/transactional_email/send",
+                f"POST /api/projects/7/hog_flows/{hog_flow_id}/transactional_email/send",
                 f"GET /api/projects/7/hog_functions/{function_id}/status",
             ],
         )
