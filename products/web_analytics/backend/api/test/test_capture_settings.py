@@ -11,6 +11,7 @@ from posthog.models import OrganizationMembership
 from posthog.models.event.util import format_clickhouse_timestamp
 from posthog.models.team.team_heatmap_config import TeamHeatmapConfig
 
+from products.web_analytics.backend.capture_settings import is_free_plan_capture_url
 from products.web_analytics.backend.models.heatmap_capture_config_version import HeatmapCaptureConfigVersion
 from products.web_analytics.backend.models.heatmap_saved import SavedHeatmap
 from products.web_analytics.backend.presentation.views.capture_settings import HeatmapCaptureSettingsRequestSerializer
@@ -42,6 +43,23 @@ class TestCaptureUrlValidation(SimpleTestCase):
         )
         assert serializer.is_valid(), serializer.errors
         assert serializer.validated_data["url_allowlist"] == ["https://example.com/a/*", "https://example.com/b"]
+
+    @parameterized.expand(
+        [
+            ("https://example.com/", True),
+            ("https://example.com/pricing", True),
+            ("https://example.com/docs/*", True),
+            ("https://example.com/d*", True),
+            ("https://example.com/?*", True),
+            ("https://example.com/*", False),
+            ("https://example.com*", False),
+            ("https://example.com/*/pricing", False),
+            ("https://*.example.com/pricing", False),
+            ("https://*", False),
+        ]
+    )
+    def test_free_plan_capture_url(self, url: str, allowed: bool) -> None:
+        assert is_free_plan_capture_url(url) is allowed
 
 
 class TestCaptureSettings(APIBaseTest):
@@ -96,6 +114,11 @@ class TestCaptureSettings(APIBaseTest):
             ).status_code
             == 400
         )
+        whole_site = self.client.patch(
+            self._url(), {"capture_mode": "url_allowlist", "url_allowlist": ["https://example.com/*"]}, format="json"
+        )
+        assert whole_site.status_code == 400
+        assert "https://example.com/*" in whole_site.json()["detail"]
         assert (
             self.client.patch(
                 self._url(), {"capture_mode": "url_allowlist", "url_allowlist": four[:3]}, format="json"
@@ -109,10 +132,16 @@ class TestCaptureSettings(APIBaseTest):
         response = self.client.patch(self._url(), {"capture_mode": "all", "url_allowlist": []}, format="json")
         assert response.status_code == 200
         assert response.json()["capture_mode"] == "all"
+        response = self.client.patch(
+            self._url(), {"capture_mode": "url_allowlist", "url_allowlist": ["https://example.com/*"]}, format="json"
+        )
+        assert response.status_code == 200
 
     def test_free_org_get_suggests_oldest_saved_heatmaps(self) -> None:
         self.organization.has_active_subscription = False
         self.organization.save()
+        with time_machine.travel("2024-12-31", tick=False):
+            SavedHeatmap.objects.create(team=self.team, url="https://ex.com/*")
         for i, url in enumerate(["https://ex.com/a", "https://ex.com/b", "https://ex.com/c", "https://ex.com/d"]):
             with time_machine.travel(f"2025-01-0{i + 1}", tick=False):
                 SavedHeatmap.objects.create(team=self.team, url=url)
