@@ -42,13 +42,13 @@ export function cardActions(
     card: Pick<GetStartedCardData, 'shell_access' | 'github_connect_url' | 'hog_setup_message'>,
     { canSendMessages }: { canSendMessages: boolean }
 ): CardAction[] {
-    if (card.shell_access === 'yes' && canSendMessages && card.hog_setup_message) {
-        return ['run_hog_setup']
-    }
     const github: CardAction[] = card.github_connect_url ? ['connect_github'] : []
-    return card.shell_access === 'no'
-        ? [...github, 'copy_snippet', 'copy_hog_prompt']
-        : ['copy_hog_prompt', ...github, 'copy_snippet']
+    if (card.shell_access === 'no') {
+        return [...github, 'copy_snippet', 'copy_hog_prompt']
+    }
+    const hog: CardAction =
+        card.shell_access === 'yes' && canSendMessages && card.hog_setup_message ? 'run_hog_setup' : 'copy_hog_prompt'
+    return [hog, ...github, 'copy_snippet']
 }
 
 // The window runs from when the server built the card, so a card that a reopened chat shows again does not restart it.

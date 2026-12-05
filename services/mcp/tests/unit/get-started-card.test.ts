@@ -74,7 +74,13 @@ async function watchCard(steps: WatchStep[], builtMinutesAgo = 0): Promise<{ che
 
 describe('get-started card', () => {
     it.each([
-        { shellAccess: 'yes', canSendMessages: true, message: true, github: true, expected: ['run_hog_setup'] },
+        {
+            shellAccess: 'yes',
+            canSendMessages: true,
+            message: true,
+            github: true,
+            expected: ['run_hog_setup', 'connect_github', 'copy_snippet'],
+        },
         {
             shellAccess: 'yes',
             canSendMessages: false,
