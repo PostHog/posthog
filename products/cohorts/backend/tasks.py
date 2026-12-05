@@ -6,6 +6,7 @@ from celery import Task, shared_task
 from clickhouse_driver.errors import ServerException
 
 from posthog.clickhouse.cluster import TOO_MANY_MUTATIONS
+from posthog.exceptions_capture import capture_exception
 from posthog.tasks.utils import CeleryQueue
 
 REQUEST_TIME_LIMIT = timedelta(hours=1)
@@ -61,5 +62,14 @@ def remove_person_from_static_cohort_in_clickhouse(
         remove_person_from_static_cohort(UUID(person_uuid), cohort_id, team_id=team_id)
     except ServerException as err:
         if err.code != TOO_MANY_MUTATIONS:
+            raise
+        if self.request.retries >= STATIC_COHORT_REMOVAL_MAX_RETRIES:
+            # The API already reported the removal as done, so a delete that never lands must reach error tracking.
+            # The ClickHouse row keeps matching cohort queries, and a repair after the removal mark expires can copy
+            # the member back into Postgres.
+            capture_exception(
+                err,
+                additional_properties={"team_id": team_id, "cohort_id": cohort_id, "person_uuid": person_uuid},
+            )
             raise
         raise self.retry(exc=err, countdown=_removal_retry_countdown(self.request.retries))

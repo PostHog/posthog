@@ -15,7 +15,10 @@ from posthog.personhog_client.fake_client import get_active_fake
 from posthog.test.persons import add_cohort_members, create_person
 
 from products.cohorts.backend.models.cohort import Cohort
-from products.cohorts.backend.tasks import remove_person_from_static_cohort_in_clickhouse
+from products.cohorts.backend.tasks import (
+    STATIC_COHORT_REMOVAL_MAX_RETRIES,
+    remove_person_from_static_cohort_in_clickhouse,
+)
 
 
 class TestRemoveUserByUuid(BaseTest):
@@ -155,6 +158,27 @@ class TestRemoveUserByUuid(BaseTest):
         )
 
         mock_remove_ch.assert_not_called()
+
+    @patch("products.cohorts.backend.tasks.capture_exception")
+    @patch("products.cohorts.backend.models.util.remove_person_from_static_cohort")
+    def test_background_delete_reports_exhausted_retries(self, mock_remove_ch, mock_capture):
+        mock_remove_ch.side_effect = ServerException("Too many unfinished mutations", code=TOO_MANY_MUTATIONS)
+        person = create_person(team=self.team, distinct_ids=["d1"])
+        cohort = self._create_static_cohort()
+
+        with self.assertRaises(ServerException):
+            remove_person_from_static_cohort_in_clickhouse.apply(
+                kwargs={
+                    "team_id": self.team.id,
+                    "cohort_id": cohort.id,
+                    "person_id": person.id,
+                    "person_uuid": str(person.uuid),
+                },
+                retries=STATIC_COHORT_REMOVAL_MAX_RETRIES,
+                throw=True,
+            )
+
+        mock_capture.assert_called_once()
 
     @patch("products.cohorts.backend.models.util.remove_person_from_static_cohort")
     @patch("products.cohorts.backend.models.util.get_static_cohort_size", return_value=0)
