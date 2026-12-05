@@ -37,7 +37,7 @@ function splitDescription(description: string): { summary: string; detail: strin
 }
 
 function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): JSX.Element {
-    const { selectedImportSteps, unmetStepNeeds } = useValues(providerImportLogic)
+    const { selectedImportSteps, unmetStepNeeds, hasPushChannel } = useValues(providerImportLogic)
     const { toggleImportStep } = useActions(providerImportLogic)
     const { integrations } = useValues(integrationsLogic)
     // Unknown until the integrations load, so the warning doesn't flash for a project that has a sender.
@@ -61,7 +61,7 @@ function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): 
                                 data-attr={`${provider.key}-import-step-${step.key}`}
                             />
                             {step.counts_as_events && (
-                                <Tooltip title="Each person this step adds or updates counts as one event on your bill.">
+                                <Tooltip title="Each person or device this step adds or updates counts as one event on your bill.">
                                     <LemonTag
                                         type="caution"
                                         data-attr={`${provider.key}-import-step-${step.key}-billed`}
@@ -91,6 +91,15 @@ function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): 
                                 data-attr={`${provider.key}-import-step-${step.key}-needs`}
                             >
                                 Also select {joinWithAnd(unmet)}, or this step can't run.
+                            </div>
+                        )}
+                        {step.key === 'push_devices' && !hasPushChannel && (
+                            <div
+                                className="text-xs text-warning ml-6"
+                                data-attr={`${provider.key}-import-step-${step.key}-no-channel`}
+                            >
+                                PostHog has no push channel, so no devices will be imported. In Workflows, open Channels
+                                and add the same Firebase project or Apple push key you use in {provider.label}.
                             </div>
                         )}
                         {step.key === 'transactional' && !hasVerifiedSender && (
