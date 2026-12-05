@@ -7402,13 +7402,13 @@ Note: Static endpoint list; source dir products/warehouse_sources/sources/honeyb
 Re-audited 2026-11-19 against: <https://docs.honeybadger.io/api/v3/openapi.json>
 
 - [ ] `Check-in events (GET /projects/{project_id}/check_ins/{check_in_id}/events)` — run history per cron or heartbeat monitor, the fact table behind the check_ins we sync; fan-out over check_ins (high). Skipped: v3 only, and v3 refuses the v2 personal auth token the source stores.
-- [ ] `Alarms (GET /projects/{project_id}/alarms)` — alarm definitions, the parent that alarm_history fans out over and the lookup for its alarm IDs (medium)
-- [ ] `Teams (GET /teams)` — team lookup, the parent that team_members fans out over (medium)
+- [x] `Alarms (GET /projects/{project_id}/alarms)` — alarm definitions, the parent that alarm_history fans out over and the lookup for its alarm IDs (medium). Added as `alarms` from v2 `GET /projects/{id}/alarms` (fan-out over projects, full refresh; off by default).
+- [x] `Teams (GET /teams)` — team lookup, the parent that team_members fans out over (medium). Added as `teams` from v2 `GET /teams` (full refresh; the embedded `invitations` list is dropped).
 - [x] `Status pages (GET /status_pages)` — status page lookup, parent for the incident tables below (medium). Added as `status_pages` from v2 `GET /accounts/{id}/status_pages` (fan-out over `accounts`, full refresh; off by default).
 - [ ] `Status page incidents (GET /status_pages/{status_page_id}/incidents)` — customer-facing incident history per status page; fan-out over status_pages (medium). Skipped: v3 only, and v3 refuses the v2 personal auth token the source stores.
-- [ ] `Status page incident updates (GET /status_pages/{status_page_id}/incidents/{incident_id}/updates)` — timeline of updates per status page incident; fan-out over incidents (low)
+- [ ] `Status page incident updates (GET /status_pages/{status_page_id}/incidents/{incident_id}/updates)` — timeline of updates per status page incident; fan-out over incidents (low). Skipped: v3 only, and v3 refuses the v2 personal auth token the source stores.
 - [ ] `Account usage (GET /account/usage)` — billing and quota usage for the account, the cost object for plan monitoring (medium). Skipped: v3 only, and v3 refuses the v2 personal auth token the source stores.
-- [ ] `Project stats (GET /projects/{project_id}/stats)` — per-project rollup counts for dashboards (low)
+- [ ] `Project stats (GET /projects/{project_id}/stats)` — per-project rollup counts for dashboards (low). Skipped: v3 only, and v3 refuses the v2 personal auth token the source stores.
 - [ ] `Fault summary (GET /projects/{project_id}/faults/summary)` — fault counts by state per project (low)
 - [ ] `Dashboards (GET /projects/{project_id}/dashboards)` — saved Insights dashboard definitions per project (low)
 
