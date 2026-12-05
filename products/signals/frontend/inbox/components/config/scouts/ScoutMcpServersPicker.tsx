@@ -29,9 +29,10 @@ interface ScoutMcpServersPickerProps {
 
 /**
  * Per-scout selection among the MCP servers members shared to the whole team, persisted as the
- * scout config's `mcp_gateway_server_ids`. Scouts are a team resource, so only team shares are
- * offered: the selection is the same for every viewer, and matches exactly what the run mounts.
- * Sharing a connection to the team happens on the MCP gateway page, not here.
+ * scout config's `mcp_gateway_server_ids`. Scouts are a team resource, so only team shares can be
+ * selected: the selection is the same for every viewer, and matches exactly what the run mounts.
+ * A saved id with no team share and the viewer's "Only me" shares show as rows that say why the
+ * run does not mount them. Sharing a connection to the team happens on the MCP gateway page, not here.
  */
 export function ScoutMcpServersPicker(props: ScoutMcpServersPickerProps): JSX.Element | null {
     const { featureFlags } = useValues(featureFlagLogic)
@@ -41,45 +42,83 @@ export function ScoutMcpServersPicker(props: ScoutMcpServersPickerProps): JSX.El
     return props.compact ? <CompactPicker {...props} /> : <FullPicker {...props} />
 }
 
+type ServerAvailability = 'team' | 'notShared' | 'onlyMe'
+
+interface ServerRow {
+    id: string
+    name: string
+    availability: ServerAvailability
+    /** Null for a saved id the scout account has no grant for, so nothing describes it. */
+    server: MCPServiceAccountServerApi | null
+}
+
 interface PickerState {
     hiddenCount: number
     initialLoading: boolean
+    selectedRows: ServerRow[]
     selectDisabledReason: string | undefined
     showAll: boolean
     setShowAll: (showAll: boolean) => void
     toggleServer: (serverId: string, selected: boolean) => void
-    visibleServers: MCPServiceAccountServerApi[]
+    visibleRows: ServerRow[]
+}
+
+function serverRow(server: MCPServiceAccountServerApi, availability: ServerAvailability): ServerRow {
+    return { id: server.id, name: server.name, availability, server }
 }
 
 function usePickerState({ selectedServerIds, onChange, disabledReason }: ScoutMcpServersPickerProps): PickerState {
     const [showAll, setShowAll] = useState(false)
-    const { scoutAccount, scoutServersLoading, teamScoutServers } = useValues(scoutMcpServersLogic)
+    const { scoutAccount, scoutServers, scoutServersLoading, teamScoutServers, personalScoutServers } =
+        useValues(scoutMcpServersLogic)
 
     const initialLoading = scoutServersLoading && scoutAccount === null
-    const visibleServers = showAll ? teamScoutServers : teamScoutServers.slice(0, MAX_VISIBLE_SERVERS)
+    const teamServerIds = new Set(teamScoutServers.map((server) => server.id))
+    // Without an answer from the lookup, no saved id can be called unshared.
+    const notSharedRows: ServerRow[] =
+        scoutAccount === null
+            ? []
+            : [...new Set(selectedServerIds)]
+                  .filter((id) => !teamServerIds.has(id))
+                  .map((id) => {
+                      const grant = scoutServers.find((server) => server.id === id)
+                      return grant
+                          ? serverRow(grant, 'notShared')
+                          : { id, name: 'Unknown MCP server', availability: 'notShared', server: null }
+                  })
+    const notSharedIds = new Set(notSharedRows.map((row) => row.id))
+    const rows = [
+        ...notSharedRows,
+        ...teamScoutServers.map((server) => serverRow(server, 'team')),
+        ...personalScoutServers
+            .filter((server) => !notSharedIds.has(server.id))
+            .map((server) => serverRow(server, 'onlyMe')),
+    ]
+    const visibleRows = showAll ? rows : rows.slice(0, MAX_VISIBLE_SERVERS)
     const toggleServer = (serverId: string, selected: boolean): void => {
         onChange(selected ? [...selectedServerIds, serverId] : selectedServerIds.filter((id) => id !== serverId))
     }
     return {
-        hiddenCount: teamScoutServers.length - visibleServers.length,
+        hiddenCount: rows.length - visibleRows.length,
         initialLoading,
+        selectedRows: rows.filter((row) => row.availability !== 'onlyMe' && selectedServerIds.includes(row.id)),
         selectDisabledReason:
             disabledReason ??
             (scoutAccount === null && !scoutServersLoading ? 'Scout MCP access is unavailable' : undefined),
         showAll,
         setShowAll,
         toggleServer,
-        visibleServers,
+        visibleRows,
     }
 }
 
 function SelectSwitch({
-    server,
+    row,
     size,
     state,
     selectedServerIds,
 }: {
-    server: MCPServiceAccountServerApi
+    row: ServerRow
     size?: 'small'
     state: PickerState
     selectedServerIds: string[]
@@ -87,11 +126,53 @@ function SelectSwitch({
     return (
         <LemonSwitch
             size={size}
-            checked={selectedServerIds.includes(server.id)}
-            disabledReason={state.selectDisabledReason}
-            onChange={(checked) => state.toggleServer(server.id, checked)}
-            aria-label={`Let this scout use ${server.name}`}
+            checked={selectedServerIds.includes(row.id)}
+            // A saved server without a team share can still be switched off, but not back on.
+            disabledReason={
+                row.availability === 'onlyMe'
+                    ? 'Share this server with everyone in this project to use it in a scout'
+                    : state.selectDisabledReason
+            }
+            onChange={(checked) => state.toggleServer(row.id, checked)}
+            aria-label={`Let this scout use ${row.name}`}
         />
+    )
+}
+
+function AvailabilityTag({ row }: { row: ServerRow }): JSX.Element | null {
+    if (row.availability === 'notShared') {
+        return (
+            <LemonTag type="warning" size="small">
+                Not shared with the team
+            </LemonTag>
+        )
+    }
+    if (row.availability === 'onlyMe') {
+        return (
+            <LemonTag type="muted" size="small">
+                Only me
+            </LemonTag>
+        )
+    }
+    const issue = row.server ? agentServerConnectionIssue(row.server) : null
+    return issue ? (
+        <LemonTag type={issue.tagType} size="small">
+            {issue.label}
+        </LemonTag>
+    ) : null
+}
+
+function UnavailableReason({ row, className }: { row: ServerRow; className: string }): JSX.Element | null {
+    if (row.availability === 'team') {
+        return null
+    }
+    return (
+        <div className={className}>
+            Scouts use a server only when it is shared with everyone in this project.{' '}
+            <Link to={row.server ? urls.mcpGatewayServer(row.id) : urls.mcpGateway()} target="_blank">
+                Manage sharing
+            </Link>
+        </div>
     )
 }
 
@@ -107,7 +188,7 @@ function FullPicker(props: ScoutMcpServersPickerProps): JSX.Element {
                 <Spinner /> Loading MCP servers...
             </div>
         )
-    } else if (state.visibleServers.length === 0) {
+    } else if (state.visibleRows.length === 0) {
         body = (
             <div className="flex items-start gap-3 rounded border border-dashed px-3 py-3">
                 <IconServer className="size-5 shrink-0 mt-0.5 text-secondary" />
@@ -126,30 +207,20 @@ function FullPicker(props: ScoutMcpServersPickerProps): JSX.Element {
         body = (
             <div className="rounded border bg-bg-light overflow-hidden">
                 <div className="divide-y">
-                    {state.visibleServers.map((server) => {
-                        const issue = agentServerConnectionIssue(server)
-                        return (
-                            <div key={server.id} className="flex items-center gap-3 px-3 py-2.5">
-                                <ServerIcon iconDomain={server.icon_domain} size={28} />
-                                <div className="min-w-0 flex-1">
-                                    <div className="font-medium text-sm text-default truncate">{server.name}</div>
-                                    {server.description && (
-                                        <div className="text-xs text-secondary truncate">{server.description}</div>
-                                    )}
-                                </div>
-                                {issue && (
-                                    <LemonTag type={issue.tagType} size="small">
-                                        {issue.label}
-                                    </LemonTag>
+                    {state.visibleRows.map((row) => (
+                        <div key={row.id} className="flex items-center gap-3 px-3 py-2.5">
+                            <ServerIcon iconDomain={row.server?.icon_domain ?? ''} size={28} />
+                            <div className="min-w-0 flex-1">
+                                <div className="font-medium text-sm text-default truncate">{row.name}</div>
+                                {row.availability === 'team' && row.server?.description && (
+                                    <div className="text-xs text-secondary truncate">{row.server.description}</div>
                                 )}
-                                <SelectSwitch
-                                    server={server}
-                                    state={state}
-                                    selectedServerIds={props.selectedServerIds}
-                                />
+                                <UnavailableReason row={row} className="text-xs text-secondary" />
                             </div>
-                        )
-                    })}
+                            <AvailabilityTag row={row} />
+                            <SelectSwitch row={row} state={state} selectedServerIds={props.selectedServerIds} />
+                        </div>
+                    ))}
                 </div>
                 {!state.showAll && state.hiddenCount > 0 && (
                     <button
@@ -196,9 +267,8 @@ function FullPicker(props: ScoutMcpServersPickerProps): JSX.Element {
  */
 function CompactPicker(props: ScoutMcpServersPickerProps): JSX.Element {
     useMountedLogic(scoutMcpServersLogic)
-    const { scoutAccount, teamScoutServers } = useValues(scoutMcpServersLogic)
+    const { scoutAccount } = useValues(scoutMcpServersLogic)
     const state = usePickerState(props)
-    const selectedServers = teamScoutServers.filter((server) => props.selectedServerIds.includes(server.id))
 
     const body = (
         <div className="flex flex-col gap-2">
@@ -212,7 +282,7 @@ function CompactPicker(props: ScoutMcpServersPickerProps): JSX.Element {
                 <span className="flex items-center gap-2 text-[11.5px] text-muted">
                     <Spinner /> Loading MCP servers...
                 </span>
-            ) : state.visibleServers.length === 0 ? (
+            ) : state.visibleRows.length === 0 ? (
                 <span className="text-[11.5px] text-muted">
                     <Link to={urls.mcpGateway()} target="_blank">
                         Share an MCP server with the team
@@ -221,16 +291,20 @@ function CompactPicker(props: ScoutMcpServersPickerProps): JSX.Element {
                 </span>
             ) : (
                 <div className="flex flex-col gap-1.5">
-                    {state.visibleServers.map((server) => (
-                        <div key={server.id} className="flex items-center gap-2">
-                            <ServerIcon iconDomain={server.icon_domain} size={20} />
-                            <span className="min-w-0 flex-1 truncate text-xs text-default">{server.name}</span>
-                            <SelectSwitch
-                                server={server}
-                                size="small"
-                                state={state}
-                                selectedServerIds={props.selectedServerIds}
-                            />
+                    {state.visibleRows.map((row) => (
+                        <div key={row.id} className="flex flex-col gap-0.5">
+                            <div className="flex items-center gap-2">
+                                <ServerIcon iconDomain={row.server?.icon_domain ?? ''} size={20} />
+                                <span className="min-w-0 flex-1 truncate text-xs text-default">{row.name}</span>
+                                {row.availability !== 'team' && <AvailabilityTag row={row} />}
+                                <SelectSwitch
+                                    row={row}
+                                    size="small"
+                                    state={state}
+                                    selectedServerIds={props.selectedServerIds}
+                                />
+                            </div>
+                            <UnavailableReason row={row} className="pl-7 text-[11.5px] text-muted" />
                         </div>
                     ))}
                     {!state.showAll && state.hiddenCount > 0 && (
@@ -263,7 +337,11 @@ function CompactPicker(props: ScoutMcpServersPickerProps): JSX.Element {
                                     <ScoutMcpServersSummary
                                         loading={state.initialLoading}
                                         resolved={scoutAccount !== null}
-                                        selectedServers={selectedServers}
+                                        selectedServers={state.selectedRows.map((row) => ({
+                                            id: row.id,
+                                            name: row.name,
+                                            unavailable: row.availability !== 'team',
+                                        }))}
                                     />
                                 </div>
                             </div>

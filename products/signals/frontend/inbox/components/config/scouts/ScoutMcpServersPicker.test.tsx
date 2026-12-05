@@ -14,7 +14,11 @@ import type { MCPServiceAccountServerApi } from 'products/mcp_store/frontend/gen
 
 import { ScoutMcpServersPicker } from './ScoutMcpServersPicker'
 
-function server(id: string, name: string): MCPServiceAccountServerApi {
+function server(
+    id: string,
+    name: string,
+    scope: MCPServiceAccountServerApi['scope'] = 'team'
+): MCPServiceAccountServerApi {
     return {
         id,
         shared_by: {
@@ -24,7 +28,7 @@ function server(id: string, name: string): MCPServiceAccountServerApi {
             type: 'human',
             hedgehog_config: null,
         },
-        scope: 'team',
+        scope,
         name,
         description: `${name} workspace`,
         url: `https://mcp.${name.toLowerCase()}.example.com/mcp`,
@@ -40,6 +44,7 @@ const SERVERS = [
     server('notion-id', 'Notion'),
     server('github-id', 'GitHub'),
     server('stripe-id', 'Stripe'),
+    server('zendesk-id', 'Zendesk', 'personal'),
 ]
 
 describe('ScoutMcpServersPicker', () => {
@@ -80,13 +85,12 @@ describe('ScoutMcpServersPicker', () => {
     })
     afterEach(cleanup)
 
-    // The header is all most people read, so a scout with servers must not read "None". The names
-    // come from the team's shares, so a selection whose share was withdrawn drops out of the header
-    // the same way it drops out of what the run mounts.
+    // The header is all most people read, so a scout with saved servers must never read "None".
     it.each([
         ['the servers it may use', ['linear-id'], ['Linear'], ['None', 'Notion']],
-        ['nothing selected', [], ['None'], ['Linear']],
-        ['a selection the team no longer shares', ['retired-id'], ['None'], []],
+        ['nothing selected', [], ['None'], ['Linear', 'Zendesk']],
+        ['a saved server the scout account has no grant for', ['retired-id'], ['Unknown MCP server'], ['None']],
+        ['a saved server shared only with its owner', ['zendesk-id'], ['Zendesk'], ['None']],
         // A scout may hold up to 100 servers. An unbounded header would push the row it
         // summarizes, and everything under it, off the screen.
         [
@@ -139,5 +143,33 @@ describe('ScoutMcpServersPicker', () => {
 
         fireEvent.click(linearSwitch)
         expect(onChange).toHaveBeenCalledWith(['linear-id'])
+    })
+
+    it('keeps a saved server without a team share as a row that can only be switched off', async () => {
+        const onChange = jest.fn()
+        render(<ScoutMcpServersPicker compact selectedServerIds={['retired-id']} onChange={onChange} />)
+
+        fireEvent.click(await screen.findByText('MCP servers'))
+
+        expect(await screen.findByText('Not shared with the team')).toBeInTheDocument()
+        const retiredSwitch = await screen.findByLabelText('Let this scout use Unknown MCP server')
+        expect(retiredSwitch).toBeChecked()
+
+        fireEvent.click(await screen.findByLabelText('Let this scout use GitHub'))
+        expect(onChange).toHaveBeenLastCalledWith(['retired-id', 'github-id'])
+
+        fireEvent.click(retiredSwitch)
+        expect(onChange).toHaveBeenLastCalledWith([])
+    })
+
+    it("lists the viewer's Only me server as a row that cannot be selected", async () => {
+        const { container } = render(<ScoutMcpServersPicker compact selectedServerIds={[]} onChange={jest.fn()} />)
+
+        fireEvent.click(await screen.findByText('MCP servers'))
+        fireEvent.click(await screen.findByText(/^See \d+ more$/))
+
+        expect(await screen.findByLabelText('Let this scout use Zendesk')).toBeDisabled()
+        expect(screen.getByText('Only me')).toBeInTheDocument()
+        expect(container.querySelector('a[href*="/mcp-servers/server/zendesk-id"]')).toHaveTextContent('Manage sharing')
     })
 })
