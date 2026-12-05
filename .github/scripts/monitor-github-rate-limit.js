@@ -8,26 +8,49 @@
 // /rate_limit calls themselves do not consume the budget they observe, so this
 // monitor is safe to run on a tight cron without distorting its own measurement.
 
-const POSTHOG_HOST = 'https://us.i.posthog.com'
+const { randomUUID } = require('crypto')
+
+const CAPTURE_URL = 'https://us.i.posthog.com/i/v1/analytics/events'
+const SDK_INFO = 'posthog-ci-rate-limit-monitor/1.0'
+// One request per resource, so this keeps the run inside timeout-minutes.
+const CAPTURE_TIMEOUT_MS = 5000
 const EVENT_NAME = 'github_rate_limit_observed'
 const MINT_FAILURE_EVENT_NAME = 'github_app_token_mint_failed'
 const DEFAULT_SOURCE = 'github_token'
 
 async function captureEvent({ fetchImpl, posthogToken, event, distinctId, properties, timestamp }) {
-    const res = await fetchImpl(`${POSTHOG_HOST}/capture/`, {
+    const uuid = randomUUID()
+    const sentAt = new Date().toISOString()
+    const res = await fetchImpl(CAPTURE_URL, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+            Authorization: `Bearer ${posthogToken}`,
+            'Content-Type': 'application/json',
+            'User-Agent': SDK_INFO,
+            'PostHog-Sdk-Info': SDK_INFO,
+            'PostHog-Attempt': '1',
+            'PostHog-Request-Id': randomUUID(),
+            'PostHog-Request-Timestamp': sentAt,
+        },
         body: JSON.stringify({
-            api_key: posthogToken,
-            event,
-            distinct_id: distinctId,
-            properties,
-            timestamp,
+            created_at: sentAt,
+            batch: [{ event, uuid, distinct_id: distinctId, timestamp, properties }],
         }),
+        signal: AbortSignal.timeout(CAPTURE_TIMEOUT_MS),
     })
     if (!res.ok) {
         const body = await res.text().catch(() => '')
         throw new Error(`capture ${res.status}: ${body.slice(0, 200)}`)
+    }
+    // An unreadable body counts as stored, since the 2xx already says capture accepted it.
+    let outcome
+    try {
+        outcome = (await res.json())?.results?.[uuid]
+    } catch {
+        outcome = undefined
+    }
+    if (outcome?.result === 'drop' || outcome?.result === 'retry') {
+        throw new Error(`capture ${outcome.result} (${outcome.details ?? 'no details'})`)
     }
 }
 

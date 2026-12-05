@@ -2,6 +2,7 @@ import * as core from '@actions/core'
 import * as github from '@actions/github'
 import {PullRequest} from '@octokit/webhooks-types'
 
+import {captureEvent} from './capture'
 import {ChangeStatus, File, filesFromApiRow} from './file'
 import {Filter, FilterResults} from './filter'
 
@@ -13,7 +14,6 @@ const FINGERPRINT_PATHS = 5
 const MAX_SOURCE_AGE_MS = 24 * 60 * 60 * 1000
 const DETAIL_SAMPLE = 5
 const NULL_SHA = '0000000000000000000000000000000000000000'
-const POSTHOG_HOST = 'https://us.i.posthog.com'
 const EVENT_NAME = 'posthog-ci-reuse-decision'
 const MERGE_QUEUE_BRANCH_PREFIX = 'trunk-merge/'
 const PASSING_CONCLUSIONS = ['success', 'skipped']
@@ -668,13 +668,11 @@ export function githubApi(token: string, signal: AbortSignal): ReuseApi {
 async function capture(apiKey: string, decision: Decision): Promise<void> {
   const repo = process.env.GITHUB_REPOSITORY || null
   const pr = decision.pr
-  const response = await fetch(`${POSTHOG_HOST}/capture/`, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({
-      api_key: apiKey,
+  await captureEvent(
+    apiKey,
+    {
       event: EVENT_NAME,
-      distinct_id: repo || 'paths-filter-reuse',
+      distinctId: repo || 'paths-filter-reuse',
       properties: {
         repo,
         reused: decision.reuse,
@@ -694,12 +692,9 @@ async function capture(apiKey: string, decision: Decision): Promise<void> {
         run_id: process.env.GITHUB_RUN_ID || null,
         run_attempt: process.env.GITHUB_RUN_ATTEMPT || null
       }
-    }),
-    signal: AbortSignal.timeout(CAPTURE_TIMEOUT_MS)
-  })
-  if (!response.ok) {
-    throw new Error(`capture ${response.status}`)
-  }
+    },
+    CAPTURE_TIMEOUT_MS
+  )
 }
 
 export async function publish(decision: Decision): Promise<void> {
