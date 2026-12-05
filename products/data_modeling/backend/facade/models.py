@@ -28,6 +28,7 @@ from products.data_modeling.backend.models.datawarehouse_saved_query import (
     aget_table_by_saved_query_id,
     asave_saved_query,
     validate_saved_query_name,
+    view_engine_annotations,
 )
 from products.data_modeling.backend.models.datawarehouse_saved_query_column_annotation import (
     DataWarehouseSavedQueryColumnAnnotation,
@@ -64,4 +65,5 @@ __all__ = [
     "aget_table_by_saved_query_id",
     "asave_saved_query",
     "validate_saved_query_name",
+    "view_engine_annotations",
 ]
