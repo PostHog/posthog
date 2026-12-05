@@ -952,6 +952,7 @@ class TestSQLV2Run(APIBaseTest):
                 None,
                 403,
             ),
+            ("org_deactivated", ["notebook:write", "query:read", "tracing:read"], "deactivate_org", None, 403),
         ]
     )
     @patch("products.notebooks.backend.sql_v2_data_plane.get_query_status", return_value=_TRACE_STATUS)
@@ -998,6 +999,9 @@ class TestSQLV2Run(APIBaseTest):
             AccessControl.objects.create(
                 team=self.team, resource="notebook", resource_id=str(self.notebook.id), access_level="viewer"
             )
+        elif key_change == "deactivate_org":
+            self.organization.is_active = False
+            self.organization.save(update_fields=["is_active"])
         elif key_change == "enforce_domains":
             self.organization.enforce_verified_domains = True
             self.organization.save(update_fields=["enforce_verified_domains"])

@@ -177,6 +177,9 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[
             "credential_denied_scopes",
             "credential_personal_api_key_id",
             "user_id",
+            "user__is_active",
+            "team__organization__is_active",
+            "team__organization__is_pending_deletion",
             "notebook_id",
             "notebook__created_by_id",
             "team__organization__enforce_verified_domains",
@@ -194,6 +197,9 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[
         snapshot,
         key_id,
         user_id,
+        user_is_active,
+        organization_is_active,
+        organization_pending_deletion,
         notebook_id,
         notebook_created_by_id,
         enforce_verified_domains,
@@ -212,6 +218,10 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[
         or (not members_can_use_keys and _organization_bars_member_key(organization_id, user_id))
     ):
         raise PermissionDenied("The API key that started this run is no longer valid for it.")
+    if organization_is_active is False or organization_pending_deletion:
+        raise PermissionDenied("This run's organization is deactivated or pending deletion.")
+    if user_id is not None and not user_is_active:
+        raise PermissionDenied("The user who started this run is deactivated.")
     if user_id is not None and not _user_may_run_queries(team_id, user_id, notebook_id, notebook_created_by_id):
         raise PermissionDenied("The user who started this run can no longer run queries in this notebook.")
     if (
