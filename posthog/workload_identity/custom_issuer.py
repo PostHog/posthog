@@ -33,6 +33,8 @@ DISCOVERY_CACHE_TTL_SECONDS = 3600
 # A broken issuer is asked again only after this long, so each exchange attempt isn't an outbound fetch.
 DISCOVERY_NEGATIVE_CACHE_TTL_SECONDS = 60
 _DISCOVERY_CACHE_PREFIX = "workload_custom_issuer_jwks_uri:"
+# Apart from the cache entries, so no issuer URL's entry can share a key with another issuer's lock.
+_DISCOVERY_LOCK_PREFIX = "workload_custom_issuer_discovery_lock:"
 
 
 class CustomIssuerError(Exception):
@@ -118,7 +120,7 @@ def discover_jwks_uri(issuer: str) -> str:
         raise CustomIssuerError(cached["error"])
     # One fetch per issuer at a time, so a burst of exchanges for a slow issuer can't hold a worker each. The lock
     # outlasts the fetch's total deadline, which is twice its timeout.
-    lock = f"{key}:fetching"
+    lock = f"{_DISCOVERY_LOCK_PREFIX}{issuer}"
     if not cache.add(lock, True, timeout=DISCOVERY_FETCH_TIMEOUT_SECONDS * 3):
         raise CustomIssuerError("PostHog is already reading the issuer's discovery document. Try again in a moment.")
     try:

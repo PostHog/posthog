@@ -32,6 +32,7 @@ from posthog.settings.utils import generate_rsa_private_key_pem
 from posthog.test.authentication_checks import covers_authentication
 from posthog.token_bucket import Budget, TEST_reset_scripts
 from posthog.workload_identity import token_exchange
+from posthog.workload_identity.custom_issuer import CustomIssuerError, discover_jwks_uri
 from posthog.workload_identity.grant_types import TOKEN_EXCHANGE_GRANT_TYPE
 from posthog.workload_identity.test.fixtures import (
     FAKE_WORKLOAD_ISSUER,
@@ -773,6 +774,16 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert nested[0].json()["error_code"] == "workload_issuer_not_allowed"
+
+    def test_a_failed_read_of_another_issuer_does_not_hold_this_issuers_lock(self) -> None:
+        self.discovery.return_value = (_discovery_document("https://idp.other.example.com"), None)
+        with self.assertRaises(CustomIssuerError):
+            discover_jwks_uri(f"{_CUSTOM_ISSUER}:fetching")
+        self.discovery.return_value = (_discovery_document(), None)
+
+        response = self._exchange(_custom_token())
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
 
     @parameterized.expand(
         [
