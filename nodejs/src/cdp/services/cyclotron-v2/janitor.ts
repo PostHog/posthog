@@ -10,7 +10,12 @@ import { HogInvocationResultsService } from '../monitoring/hog-invocation-result
 import { FUTURE_SCHEDULED_COUNT_CAP, QUEUE_DEPTHS_SQL, futureScheduledDepthsSql } from './due-rows-sql'
 import { v2JobToInvocation } from './job-codec'
 import { createCyclotronPool } from './pg-pool'
-import { CYCLOTRON_COUNTER_MAX, CyclotronV2CleanupResult, CyclotronV2JanitorConfig } from './types'
+import {
+    CYCLOTRON_COUNTER_MAX,
+    CyclotronV2CleanupResult,
+    CyclotronV2JanitorConfig,
+    FutureScheduledCounts,
+} from './types'
 
 // Stable, low-cardinality `error_kind` stamped on the failed invocation result
 // the janitor writes when it gives up on a poison pill. Lets operators target
@@ -97,8 +102,8 @@ const queueOldestDueAgeGauge = new Gauge({
 
 const queueFutureScheduledGauge = new Gauge({
     name: 'cdp_cyclotron_v2_queue_future_scheduled',
-    help: `Number of available jobs per queue scheduled for later (scheduled > now), capped at ${FUTURE_SCHEDULED_COUNT_CAP}. Due jobs are in cdp_cyclotron_v2_queue_depth.`,
-    labelNames: ['queue'],
+    help: `Number of available jobs per queue and priority scheduled for later (scheduled > now), capped at ${FUTURE_SCHEDULED_COUNT_CAP} per pair. Due jobs are in cdp_cyclotron_v2_queue_depth.`,
+    labelNames: ['queue', 'priority'],
 })
 
 interface PoisonRow {
@@ -122,7 +127,7 @@ export class CyclotronV2Janitor {
     private tickInFlight = false
     // Queue names this process has seen hold work, so a drained queue can report 0.
     private readonly seenQueues = new Set<string>()
-    private readonly seenFutureQueues = new Set<string>()
+    private readonly seenFuturePriorities = new Map<string, Set<number>>()
 
     private readonly cleanupBatchSize: number
     private readonly cleanupIntervalMs: number
@@ -237,10 +242,10 @@ export class CyclotronV2Janitor {
         // The gauges below only read, so they must not keep the success alert quiet while cleanup and recovery fail.
         const workSucceeded = succeeded > 0
         const depths = await stage('depths', () => this.measureQueueDepths(), new Map<string, number>())
-        const futureScheduled = await stage(
+        const futureScheduled = await stage<FutureScheduledCounts>(
             'future_scheduled',
             () => this.measureFutureScheduledDepths(),
-            new Map<string, number>()
+            new Map()
         )
 
         if (workSucceeded) {
@@ -636,9 +641,9 @@ export class CyclotronV2Janitor {
         return depths
     }
 
-    async measureFutureScheduledDepths(): Promise<Map<string, number>> {
+    async measureFutureScheduledDepths(): Promise<FutureScheduledCounts> {
         const query = { text: this.futureScheduledSql, query_timeout: this.futureScheduledTimeoutMs + 1000 }
-        let results: QueryResult<{ queue_name: string; count: string }>[]
+        let results: QueryResult<{ queue_name: string; priority: number; count: string }>[]
         try {
             results = (await this.pool.query(query)) as unknown as typeof results
         } catch (err) {
@@ -647,17 +652,20 @@ export class CyclotronV2Janitor {
             throw err
         }
 
-        const counts = new Map<string, number>()
+        const counts: FutureScheduledCounts = new Map()
         for (const row of results[results.length - 1].rows) {
             const count = parseInt(row.count, 10)
-            counts.set(row.queue_name, count)
-            this.seenFutureQueues.add(row.queue_name)
-            queueFutureScheduledGauge.labels({ queue: row.queue_name }).set(count)
+            counts.set(row.queue_name, (counts.get(row.queue_name) ?? new Map()).set(row.priority, count))
+            const seen = this.seenFuturePriorities.get(row.queue_name) ?? new Set<number>()
+            this.seenFuturePriorities.set(row.queue_name, seen.add(row.priority))
+            queueFutureScheduledGauge.labels({ queue: row.queue_name, priority: String(row.priority) }).set(count)
         }
 
-        for (const queue of this.seenFutureQueues) {
-            if (!counts.has(queue)) {
-                queueFutureScheduledGauge.labels({ queue }).set(0)
+        for (const [queue, priorities] of this.seenFuturePriorities) {
+            for (const priority of priorities) {
+                if (!counts.get(queue)?.has(priority)) {
+                    queueFutureScheduledGauge.labels({ queue, priority: String(priority) }).set(0)
+                }
             }
         }
 
