@@ -113,7 +113,7 @@ const MAIL_DOMAIN_STATUS: EmailDomainStatusApi = {
         },
         {
             kind: 'mail_from_mx',
-            hostname: 'bounce.mail.example.com',
+            hostname: 'feedback.mail.example.com',
             type: 'MX',
             value: 'feedback-smtp.us-east-1.amazonses.com',
             priority: 10,
@@ -121,7 +121,7 @@ const MAIL_DOMAIN_STATUS: EmailDomainStatusApi = {
         },
         {
             kind: 'mail_from_spf',
-            hostname: 'bounce.mail.example.com',
+            hostname: 'feedback.mail.example.com',
             type: 'TXT',
             value: 'v=spf1 include:amazonses.com ~all',
             priority: null,
@@ -565,6 +565,9 @@ describe('MessagingOverviewScene', () => {
         fireEvent.click(document.querySelector('[aria-label="Previous page"]') as HTMLElement)
         await waitFor(() => expect(router.values.searchParams).toEqual({}))
         expect(history.index - indexBefore).toBe(2)
+
+        fireEvent.click(document.querySelector('[aria-label="Next page"]') as HTMLElement)
+        await waitFor(() => expect(router.values.searchParams).toEqual({ page: 2 }))
 
         fireEvent.click(screen.getByText('Paused 3'))
         await waitFor(() => expect(rowNames()).toEqual(['Message 10', 'Message 20', 'Message 30']))
