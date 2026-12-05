@@ -197,7 +197,7 @@ def not_stored(response_body: bytes, uuids: list[str]) -> Counter[str]:
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     # urllib copies the Authorization header to a redirect target on another host, so a redirect is a failed send.
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
 
