@@ -125,7 +125,6 @@ def _trigger_type_of(trigger: object) -> str | None:
 
 
 def channel_q(channel: MessageChannel) -> Q:
-    """Workflows with at least one step that sends on `channel`, matched the way `channels_of` reads a step."""
     sends = Q()
     for step_type, step_channel in STEP_TYPE_CHANNELS.items():
         if step_channel == channel:

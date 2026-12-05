@@ -204,7 +204,6 @@ def filter_by_broadcast_status(queryset: QuerySet[HogFlow], statuses: Collection
 
 
 def annotate_broadcast_status(queryset: QuerySet[HogFlow]) -> QuerySet[HogFlow]:
-    """Adds `broadcast_status`: the status the broadcasts UI shows for the workflow, or null when none applies."""
     return _annotate_broadcast_run_state(queryset).annotate(
         broadcast_status=Case(
             *(When(condition, then=Value(name)) for name, condition in _broadcast_status_conditions().items()),
