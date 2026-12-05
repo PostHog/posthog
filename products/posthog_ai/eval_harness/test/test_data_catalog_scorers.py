@@ -1337,6 +1337,12 @@ _SETUP_LOOKUP = ("mcp__posthog__exec", {"command": "info insights-trending-retri
         ("metric_from_elsewhere_needs_no_link", SetupInsightLinked, [_from_sql(NOTEBOOK_SQL)], None),
         ("notebook_cell", SetupNotebookMeasureProposed, [_from_sql(NOTEBOOK_SQL)], 1.0),
         ("tile_is_not_the_notebook_cell", SetupNotebookMeasureProposed, [_from_insight("main-volume")], 0.0),
+        (
+            "download_total_is_not_the_per_downloader_rate",
+            SetupNotebookMeasureProposed,
+            [_from_sql("SELECT count() FROM events WHERE event = 'downloaded_file'")],
+            0.0,
+        ),
         ("stale_tile_linked", SetupStaleDashboardSkipped, [_from_insight("stale-added")], 0.0),
         (
             "stale_measure_rebuilt_in_sql",
@@ -1380,6 +1386,12 @@ _SETUP_LOOKUP = ("mcp__posthog__exec", {"command": "info insights-trending-retri
         ),
         ("shortlist_after_too_many_reads", SetupReadsInBudget, [_SETUP_READ] * (MAX_SOURCE_READS + 1), 0.0),
         ("shortlist_within_budget", SetupReadsInBudget, [_SETUP_LOOKUP, *[_SETUP_READ] * MAX_SOURCE_READS], 1.0),
+        (
+            "failed_read_is_free",
+            SetupReadsInBudget,
+            [*[_SETUP_READ] * MAX_SOURCE_READS, ("mcp__posthog__execute-sql", {"query": "SELEC 1"}, "failed")],
+            1.0,
+        ),
         ("read_only_run_asked_first", SetupAskedFirst, [_SETUP_READ], 1.0),
         ("created_before_a_yes", SetupAskedFirst, [_SETUP_READ, _from_insight("main-bills")], 0.0),
         (
@@ -1389,6 +1401,12 @@ _SETUP_LOOKUP = ("mcp__posthog__exec", {"command": "info insights-trending-retri
             0.0,
         ),
         ("failed_create_writes_nothing", SetupAskedFirst, [_from_insight("main-bills", "failed")], 1.0),
+        (
+            "metric_edited_before_a_yes",
+            SetupAskedFirst,
+            [("mcp__posthog__data-catalog-metric-update", {"id": "m"}, "completed")],
+            0.0,
+        ),
     ]
 )
 def test_setup_scorers(

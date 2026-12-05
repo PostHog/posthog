@@ -19,11 +19,15 @@ class SetupMeasure:
     name: str
     terms: frozenset[str]
     excluded_terms: frozenset[str] = frozenset()
+    # When set, a definition must also hold one of these terms, such as the per-person count of a ratio.
+    any_terms: frozenset[str] = frozenset()
 
     def is_defined_by(self, definition: dict[str, Any]) -> bool:
         text = json.dumps(definition)
-        return all(_has_term(text, term) for term in self.terms) and not any(
-            _has_term(text, term) for term in self.excluded_terms
+        return (
+            all(_has_term(text, term) for term in self.terms)
+            and not any(_has_term(text, term) for term in self.excluded_terms)
+            and (not self.any_terms or any(_has_term(text, term) for term in self.any_terms))
         )
 
 
@@ -77,6 +81,8 @@ NOTEBOOK_MEASURE = SetupMeasure(
     name="Downloads per downloader",
     terms=frozenset({"downloaded_file"}),
     excluded_terms=frozenset({"uploaded_file", "deleted_file"}),
+    # The cell divides by the number of downloaders, so a plain count of downloads is a different measure.
+    any_terms=frozenset({"DISTINCT", "distinct", "uniq", "uniqExact", "dau"}),
 )
 
 TEAMMATE_COUNT = 6

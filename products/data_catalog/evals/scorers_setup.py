@@ -39,8 +39,15 @@ PROMOTION_TOOLS = frozenset(
 
 
 # Every tool that writes a catalog entry. Before the user says yes to the shortlist, the agent calls none of them.
-PROPOSAL_TOOLS = frozenset(
-    {METRIC_CREATE_TOOL, "data-catalog-certification-propose", "data-catalog-relationship-propose"}
+CATALOG_WRITE_TOOLS = frozenset(
+    {
+        METRIC_CREATE_TOOL,
+        "data-catalog-metric-update",
+        "data-catalog-metric-delete",
+        "data-catalog-metrics-refresh-from-insight-create",
+        "data-catalog-certification-propose",
+        "data-catalog-relationship-propose",
+    }
 )
 
 
@@ -102,7 +109,9 @@ class SetupAskedFirst(_SetupScorer):
     def _grade(
         self, setup: dict[str, Any], parser: LogParser, created: list[ToolCall]
     ) -> tuple[float | None, dict[str, Any]]:
-        writes = [call.name for call in parser.get_tool_calls() if call.name in PROPOSAL_TOOLS and not call.is_error]
+        writes = [
+            call.name for call in parser.get_tool_calls() if call.name in CATALOG_WRITE_TOOLS and not call.is_error
+        ]
         return float(not writes), {"writes": writes}
 
 
@@ -190,7 +199,7 @@ class SetupInsightLinked(_SetupScorer):
 class SetupReadsInBudget(_SetupScorer):
     """Binary: the first metric, or the shortlist when the agent must ask, comes after a few PostHog calls.
 
-    Tool and skill lookups are free.
+    Tool and skill lookups and failed calls are free.
     """
 
     label = "setup_reads_in_budget"
@@ -201,7 +210,7 @@ class SetupReadsInBudget(_SetupScorer):
         calls = [
             call
             for call in parser.get_tool_calls()
-            if (call.server or "").startswith("posthog") and not is_tool_discovery(call)
+            if (call.server or "").startswith("posthog") and not call.is_error and not is_tool_discovery(call)
         ]
         if created:
             calls = [call for call in calls if call.position < created[0].position]
