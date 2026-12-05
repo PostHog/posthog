@@ -38,10 +38,15 @@ export function ReportObservationCard({
             className="@container/report-observation flex flex-col gap-2 p-3"
             data-attr="report-primary-metric"
         >
-            <div className="flex flex-col gap-1">
-                <h2 className="m-0 text-sm font-semibold leading-snug text-primary">{metric.title}</h2>
+            <div className="flex min-w-0 flex-col gap-1">
+                <h2 className="m-0 min-w-0 break-words [overflow-wrap:anywhere] text-sm font-semibold leading-snug text-primary">
+                    {metric.title}
+                </h2>
                 {metric.caption ? (
-                    <LemonMarkdown className="text-xs leading-snug text-secondary" disableImages>
+                    <LemonMarkdown
+                        className="min-w-0 break-words [overflow-wrap:anywhere] text-xs leading-snug text-secondary"
+                        disableImages
+                    >
                         {metric.caption}
                     </LemonMarkdown>
                 ) : null}
