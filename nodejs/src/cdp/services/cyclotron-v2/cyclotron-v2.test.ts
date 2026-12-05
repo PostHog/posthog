@@ -5156,7 +5156,7 @@ describe('Cyclotron V2', () => {
             }
         })
 
-        it('lets PostgreSQL cancel a future-scheduled count past its deadline, and drops every series it set', async () => {
+        it('lets PostgreSQL cancel a future-scheduled count past its deadline, drops every series, and zeroes a pair that drained before the next count', async () => {
             for (const priority of [0, 1]) {
                 await insertRawJob({
                     id: uuidv7(),
@@ -5180,6 +5180,12 @@ describe('Cyclotron V2', () => {
                 })
                 expect(await futureScheduledGaugeValue('queue-blocked', 0)).toBeNull()
                 expect(await futureScheduledGaugeValue('queue-blocked', 1)).toBeNull()
+
+                await lock.query('ROLLBACK')
+                await assertPool.query(`DELETE FROM cyclotron_jobs WHERE queue_name = 'queue-blocked' AND priority = 0`)
+                await janitor.measureFutureScheduledDepths()
+                expect(await futureScheduledGaugeValue('queue-blocked', 0)).toBe(0)
+                expect(await futureScheduledGaugeValue('queue-blocked', 1)).toBe(1)
             } finally {
                 await lock.query('ROLLBACK')
                 lock.release()
@@ -5224,11 +5230,15 @@ describe('Cyclotron V2', () => {
             let proxy: Server | undefined
             let janitor: CyclotronV2Janitor | undefined
             let stalledSocketsClosed = 0
+            let connectionsOpened = 0
+            const heldReplyReleases = new Set<() => void>()
 
             afterEach(async () => {
-                jest.restoreAllMocks()
                 jest.useRealTimers()
                 stalledSocketsClosed = 0
+                connectionsOpened = 0
+                heldReplyReleases.clear()
+                register.getSingleMetric('cdp_cyclotron_v2_queue_future_scheduled')?.reset()
                 open.forEach((socket) => socket.destroy())
                 open.clear()
                 proxy?.close()
@@ -5239,9 +5249,11 @@ describe('Cyclotron V2', () => {
 
             async function proxyThatStalls(stallOn: (message: Buffer, isStartup: boolean) => boolean): Promise<string> {
                 proxy = createServer((socket) => {
+                    connectionsOpened++
                     const db = connect(5432, 'localhost')
                     open.add(socket).add(db)
                     let stalled = false
+                    let heldReplies: Buffer[] = []
                     let pending = Buffer.alloc(0)
                     let typeBytes = 0
                     socket.on('data', (chunk: Buffer) => {
@@ -5259,11 +5271,20 @@ describe('Cyclotron V2', () => {
                         }
                     })
                     db.on('data', (chunk) => {
-                        if (!stalled) {
+                        if (stalled) {
+                            heldReplies.push(chunk)
+                        } else {
                             socket.write(chunk)
                         }
                     })
+                    const release = (): void => {
+                        stalled = false
+                        heldReplies.forEach((chunk) => socket.write(chunk))
+                        heldReplies = []
+                    }
+                    heldReplyReleases.add(release)
                     socket.on('close', () => {
+                        heldReplyReleases.delete(release)
                         stalledSocketsClosed += stalled ? 1 : 0
                         db.destroy()
                     })
@@ -5274,80 +5295,77 @@ describe('Cyclotron V2', () => {
                 return `postgres://posthog:posthog@127.0.0.1:${port}/test_cyclotron_node`
             }
 
-            it('gives up on the count, bounds the replacement connection, and the next tick sets the gauge', async () => {
-                const queryMessage = 'Q'.charCodeAt(0)
-                let countStalls = 0
-                let startupStalls = 0
-                let stallNextStartup = false
-                const dbUrl = await proxyThatStalls((message, isStartup) => {
-                    if (message[0] === queryMessage && message.includes('scheduled > NOW()') && countStalls === 0) {
-                        countStalls++
-                        stallNextStartup = true
-                        return true
+            it.each([
+                { heldMs: 9_999, releaseHeldReply: true, connectionsOpenedAtEnd: 2 },
+                { heldMs: 10_000, releaseHeldReply: false, connectionsOpenedAtEnd: 3 },
+            ])(
+                'gives up on the count, and a replacement connection held $heldMs ms decides how the gauge comes back',
+                async ({ heldMs, releaseHeldReply, connectionsOpenedAtEnd }) => {
+                    const queryMessage = 'Q'.charCodeAt(0)
+                    let countStalls = 0
+                    let startupStalls = 0
+                    let stallNextStartup = false
+                    const dbUrl = await proxyThatStalls((message, isStartup) => {
+                        if (message[0] === queryMessage && message.includes('scheduled > NOW()') && countStalls === 0) {
+                            countStalls++
+                            stallNextStartup = true
+                            return true
+                        }
+                        if (isStartup && stallNextStartup) {
+                            stallNextStartup = false
+                            startupStalls++
+                            return true
+                        }
+                        return false
+                    })
+                    await insertRawJob({
+                        id: uuidv7(),
+                        queue_name: 'queue-stall',
+                        scheduled: new Date(Date.now() + 60_000),
+                    })
+                    useFakeClockWithRealIo()
+                    janitor = createJanitor({
+                        pool: { dbUrl },
+                        stallTimeoutMs: 60_000,
+                        cleanupIntervalMs: 1_000,
+                        futureScheduledTimeoutMs: 2_500,
+                    })
+
+                    const firstTick = janitor.start()
+                    await waitForWorkerToSettle('the count to stall', () => Promise.resolve(countStalls === 1))
+
+                    // An overlapping tick would ask the pool for a second client.
+                    jest.advanceTimersByTime(3_499)
+                    expect(
+                        await counterValue('cdp_cyclotron_v2_pg_pool_clients', { pool: 'janitor', state: 'total' })
+                    ).toBe(1)
+                    expect(await futureScheduledGaugeValue('queue-stall', 0)).toBeNull()
+
+                    jest.advanceTimersByTime(1)
+                    await firstTick
+                    await waitForWorkerToSettle('the timed-out count to close its connection', () =>
+                        Promise.resolve(stalledSocketsClosed === 1)
+                    )
+                    expect(await futureScheduledGaugeValue('queue-stall', 0)).toBeNull()
+
+                    jest.advanceTimersByTime(500)
+                    await waitForWorkerToSettle('the replacement connection to stall', () =>
+                        Promise.resolve(startupStalls === 1)
+                    )
+                    jest.advanceTimersByTime(heldMs)
+                    if (releaseHeldReply) {
+                        heldReplyReleases.forEach((release) => release())
+                    } else {
+                        await waitForWorkerToSettle('the replacement connection to close at its deadline', () =>
+                            Promise.resolve(stalledSocketsClosed === 2)
+                        )
                     }
-                    if (isStartup && stallNextStartup) {
-                        stallNextStartup = false
-                        startupStalls++
-                        return true
-                    }
-                    return false
-                })
-                await insertRawJob({
-                    id: uuidv7(),
-                    queue_name: 'queue-stall',
-                    scheduled: new Date(Date.now() + 60_000),
-                })
-                useFakeClockWithRealIo()
-                janitor = createJanitor({
-                    pool: { dbUrl },
-                    stallTimeoutMs: 60_000,
-                    cleanupIntervalMs: 1_000,
-                    futureScheduledTimeoutMs: 2_500,
-                })
-
-                const firstTick = janitor.start()
-                await waitForWorkerToSettle('the count to stall', () => Promise.resolve(countStalls === 1))
-
-                // An overlapping tick would ask the pool for a second client.
-                jest.advanceTimersByTime(3_499)
-                expect(
-                    await counterValue('cdp_cyclotron_v2_pg_pool_clients', { pool: 'janitor', state: 'total' })
-                ).toBe(1)
-                expect(await futureScheduledGaugeValue('queue-stall', 0)).toBeNull()
-
-                jest.advanceTimersByTime(1)
-                await firstTick
-                await waitForWorkerToSettle('the timed-out count to close its connection', () =>
-                    Promise.resolve(stalledSocketsClosed === 1)
-                )
-                expect(await futureScheduledGaugeValue('queue-stall', 0)).toBeNull()
-
-                jest.advanceTimersByTime(500)
-                await waitForWorkerToSettle('the replacement connection to stall', () =>
-                    Promise.resolve(startupStalls === 1)
-                )
-                const proxyPort = Number(new URL(dbUrl).port)
-                const destroySocket = Socket.prototype.destroy
-                const janitorSocketsDestroyed = new Set<Socket>()
-                jest.spyOn(Socket.prototype, 'destroy').mockImplementation(function (this: Socket, error?: Error) {
-                    if (this.remotePort === proxyPort) {
-                        janitorSocketsDestroyed.add(this)
-                    }
-                    return destroySocket.call(this, error)
-                })
-                jest.advanceTimersByTime(9_999)
-                expect(janitorSocketsDestroyed.size).toBe(0)
-                expect(await futureScheduledGaugeValue('queue-stall', 0)).toBeNull()
-
-                jest.advanceTimersByTime(1)
-                expect(janitorSocketsDestroyed.size).toBe(1)
-                await waitForWorkerToSettle('the replacement connection to close at its deadline', () =>
-                    Promise.resolve(stalledSocketsClosed === 2)
-                )
-                await waitForWorkerToSettle('the next tick to set the gauge', async () => {
-                    return (await futureScheduledGaugeValue('queue-stall', 0)) === 1
-                })
-            })
+                    await waitForWorkerToSettle('the tick to set the gauge', async () => {
+                        return (await futureScheduledGaugeValue('queue-stall', 0)) === 1
+                    })
+                    expect(connectionsOpened).toBe(connectionsOpenedAtEnd)
+                }
+            )
         })
 
         it('sweeps expired conversion watchers and idempotency keys and keeps live ones', async () => {
