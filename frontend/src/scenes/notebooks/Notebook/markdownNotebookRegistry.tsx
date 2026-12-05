@@ -47,7 +47,19 @@ import {
 import { useInView } from 'react-intersection-observer'
 
 import { IconComment, IconImage } from '@posthog/icons'
-import { LemonButton, LemonInput, LemonSelect, LemonTextArea, lemonToast } from '@posthog/lemon-ui'
+import { LemonButton, LemonSelect, lemonToast } from '@posthog/lemon-ui'
+import {
+    Button,
+    Field,
+    FieldDescription,
+    FieldLabel,
+    Select,
+    SelectContent,
+    SelectItem,
+    SelectTrigger,
+    SelectValue,
+    Text,
+} from '@posthog/quill'
 
 import {
     COMMON_INSERT_COMMAND_CATEGORY,
@@ -57,6 +69,7 @@ import {
 import { NotebookComponentToolbarExtrasContext } from 'lib/components/MarkdownNotebook/componentToolbarExtras'
 import { wasNotebookNodeJustInserted } from 'lib/components/MarkdownNotebook/freshlyInserted'
 import { isDiscussionCommentProps } from 'lib/components/MarkdownNotebook/markdown'
+import { EmbedEdit, ImageSourceFields, LatexEdit } from 'lib/components/MarkdownNotebook/registry'
 import {
     NotebookComponentBlockNode,
     NotebookComponentDefinition,
@@ -68,9 +81,9 @@ import {
 import { getSerializableProps, isNotebookPropValue } from 'lib/components/MarkdownNotebook/utils'
 import { useUploadFiles } from 'lib/hooks/useUploadFiles'
 import { LemonFileInput } from 'lib/lemon-ui/LemonFileInput'
-import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 import { Spinner } from 'lib/lemon-ui/Spinner'
 import { preflightLogic } from 'lib/logic/preflightLogic'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { uuid } from 'lib/utils/dom'
 
 import 'products/notebooks/frontend/NotebookNodeGeneratedWidget/NotebookNodeGeneratedWidget'
@@ -79,6 +92,7 @@ import { NotebookGeneratedWidgetRunButton } from 'products/notebooks/frontend/No
 
 import { NODE_ICONS } from '../nodeIcons'
 import { NotebookCodeCellRunButton } from '../Nodes/components/NotebookCodeCellRunButton'
+import { NotebookNodeSkeleton } from '../Nodes/components/NotebookNodeSkeleton'
 import { NotebookNodeContext } from '../Nodes/NotebookNodeContext'
 import { notebookNodeLogic } from '../Nodes/notebookNodeLogic'
 import { getNotebookWidgetViewMenuItem } from '../notebookWidgetMenu'
@@ -320,7 +334,7 @@ export const MARKDOWN_NODE_DEFINITIONS: {
     { tagName: 'RecordingPlaylist', category: 'Data', label: 'Session recordings' },
     { tagName: 'Experiment', category: 'Experiment' },
     { tagName: 'Image', category: 'Media', EditComponent: ImageEdit },
-    { tagName: 'Embed', category: 'Media', EditComponent: EmbedEdit },
+    { tagName: 'Embed', category: 'Media', EditComponent: NotebookEmbedEdit },
     { tagName: 'Latex', category: 'Media', label: 'LaTeX', EditComponent: LatexEdit },
     { tagName: 'FeatureFlag', category: 'PostHog', label: 'Feature flag' },
     { tagName: 'Survey', category: 'PostHog' },
@@ -600,33 +614,57 @@ function RealNotebookNodeViewSelect({
 }: Pick<NotebookComponentRenderProps, 'node' | 'updateProps'> & {
     options: CreatePostHogWidgetNodeOptions<any>
 }): JSX.Element {
+    const quillSurface = useQuillSurface()
     const defaultViewKey = options.defaultView?.key ?? ''
     const widgetView =
         typeof node.props.view === 'string' && (node.props.view === defaultViewKey || options.views?.[node.props.view])
             ? node.props.view
             : defaultViewKey
 
+    const viewOptions = [
+        {
+            value: defaultViewKey,
+            label: options.defaultView?.label ?? 'Default',
+            tooltip: options.defaultView?.description,
+        },
+        ...Object.entries(options.views ?? {}).map(([value, view]) => ({
+            value,
+            label: view.label,
+            tooltip: view.description,
+        })),
+    ]
+    const changeView = (view: string): void => updateProps({ view: view === defaultViewKey ? undefined : view })
+
+    if (quillSurface) {
+        const selectedDescription = viewOptions.find((option) => option.value === widgetView)?.tooltip
+        return (
+            <Field>
+                <FieldLabel>View</FieldLabel>
+                <Select<string>
+                    items={viewOptions}
+                    value={widgetView}
+                    onValueChange={(view) => view !== null && changeView(view)}
+                >
+                    <SelectTrigger aria-label="View" className="w-full">
+                        <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                        {viewOptions.map((option) => (
+                            <SelectItem key={option.value} value={option.value}>
+                                {option.label}
+                            </SelectItem>
+                        ))}
+                    </SelectContent>
+                </Select>
+                {selectedDescription ? <FieldDescription>{selectedDescription}</FieldDescription> : null}
+            </Field>
+        )
+    }
+
     return (
         <label className="flex flex-col gap-1">
             <span className="text-xs font-semibold text-secondary">View</span>
-            <LemonSelect
-                aria-label="View"
-                fullWidth
-                value={widgetView}
-                onChange={(view) => updateProps({ view: view === defaultViewKey ? undefined : view })}
-                options={[
-                    {
-                        value: defaultViewKey,
-                        label: options.defaultView?.label ?? 'Default',
-                        tooltip: options.defaultView?.description,
-                    },
-                    ...Object.entries(options.views ?? {}).map(([value, view]) => ({
-                        value,
-                        label: view.label,
-                        tooltip: view.description,
-                    })),
-                ]}
-            />
+            <LemonSelect aria-label="View" fullWidth value={widgetView} onChange={changeView} options={viewOptions} />
         </label>
     )
 }
@@ -645,23 +683,36 @@ function RealNotebookNodeAttributeField({
     autoFocus: boolean
 }): JSX.Element {
     const label = getMarkdownNodeAttributeLabel(notebookNodeType, attributeKey)
+    const quillSurface = useQuillSurface()
+    const input = (
+        <MarkdownNotebookNodeAttributeInput
+            attributeKey={attributeKey}
+            label={label}
+            tagName={node.tagName}
+            value={getPrimitiveNotebookPropInputValue(value)}
+            onTextChange={(nextValue) =>
+                updateProps({
+                    [attributeKey]: getSerializableAttributeInputValue(notebookNodeType, attributeKey, nextValue),
+                })
+            }
+            onEntitySelect={(nextValue) => updateProps({ [attributeKey]: nextValue })}
+            autoFocus={autoFocus}
+        />
+    )
+
+    if (quillSurface) {
+        return (
+            <Field>
+                <FieldLabel>{label}</FieldLabel>
+                {input}
+            </Field>
+        )
+    }
 
     return (
         <label className="flex flex-col gap-1">
             <span className="text-xs font-semibold text-secondary">{label}</span>
-            <MarkdownNotebookNodeAttributeInput
-                attributeKey={attributeKey}
-                label={label}
-                tagName={node.tagName}
-                value={getPrimitiveNotebookPropInputValue(value)}
-                onTextChange={(nextValue) =>
-                    updateProps({
-                        [attributeKey]: getSerializableAttributeInputValue(notebookNodeType, attributeKey, nextValue),
-                    })
-                }
-                onEntitySelect={(nextValue) => updateProps({ [attributeKey]: nextValue })}
-                autoFocus={autoFocus}
-            />
+            {input}
         </label>
     )
 }
@@ -680,9 +731,14 @@ export function RealNotebookNodeAttributeEdit({
     const idAttributeKey = attributeKeys.find((key) => key === 'id')
     const remainingAttributeKeys = attributeKeys.filter((key) => key !== idAttributeKey)
     const shouldAutoFocus = wasNotebookNodeJustInserted(node.id)
+    const quillSurface = useQuillSurface()
 
     if (!attributeKeys.length && !options.views) {
-        return (
+        return quillSurface ? (
+            <Text size="xs" variant="muted" render={<p className="MarkdownNotebook__component-form m-0" />}>
+                No editable filters for this block.
+            </Text>
+        ) : (
             <div className="MarkdownNotebook__component-form text-secondary text-sm">
                 No editable filters for this block.
             </div>
@@ -977,7 +1033,7 @@ export function MountedRealNotebookNodeComponent({
                             {preparingPrint || !(options.unmountWhenOutOfView || options.deferUntilInView) || inView ? (
                                 <Component attributes={attributes} updateAttributes={updateAttributes} />
                             ) : (
-                                <LemonSkeleton className="h-full w-full" />
+                                <NotebookNodeSkeleton className="h-full w-full" />
                             )}
                             {isResizeable ? (
                                 <div
@@ -995,7 +1051,6 @@ export function MountedRealNotebookNodeComponent({
 }
 
 export function ImageEdit({ node, updateProps }: NotebookComponentRenderProps): JSX.Element {
-    const src = typeof node.props.src === 'string' ? node.props.src : ''
     const alt = typeof node.props.alt === 'string' ? node.props.alt : ''
     const formRef = useRef<HTMLDivElement | null>(null)
     const { objectStorageAvailable } = useValues(preflightLogic)
@@ -1009,6 +1064,9 @@ export function ImageEdit({ node, updateProps }: NotebookComponentRenderProps): 
             lemonToast.error(`Error uploading image: ${detail}`)
         },
     })
+    const quillSurface = useQuillSurface()
+    const uploadDisabledReason = objectStorageAvailable ? undefined : 'Enable object storage to upload images'
+    const uploadTooltip = objectStorageAvailable ? 'Click here or drag and drop to upload an image' : undefined
 
     return (
         <div className="MarkdownNotebook__component-form" ref={formRef}>
@@ -1021,63 +1079,36 @@ export function ImageEdit({ node, updateProps }: NotebookComponentRenderProps): 
                 showUploadedFiles={false}
                 alternativeDropTargetRef={formRef}
                 callToAction={
-                    <LemonButton
-                        size="small"
-                        type="secondary"
-                        icon={uploading ? <Spinner className="text-lg" textColored /> : <IconImage />}
-                        disabledReason={objectStorageAvailable ? undefined : 'Enable object storage to upload images'}
-                        tooltip={objectStorageAvailable ? 'Click here or drag and drop to upload an image' : null}
-                    >
-                        Upload image
-                    </LemonButton>
+                    quillSurface ? (
+                        <Button
+                            variant="outline"
+                            loading={uploading}
+                            disabledReason={uploadDisabledReason}
+                            tooltip={uploadTooltip}
+                        >
+                            <IconImage />
+                            Upload image
+                        </Button>
+                    ) : (
+                        <LemonButton
+                            size="small"
+                            type="secondary"
+                            icon={uploading ? <Spinner className="text-lg" textColored /> : <IconImage />}
+                            disabledReason={uploadDisabledReason}
+                            tooltip={uploadTooltip}
+                        >
+                            Upload image
+                        </LemonButton>
+                    )
                 }
             />
-            <LemonInput
-                value={src}
-                onChange={(value) => updateProps({ src: value })}
-                placeholder="Image URL"
-                autoFocus={wasNotebookNodeJustInserted(node.id)}
-            />
-            <LemonInput value={alt} onChange={(value) => updateProps({ alt: value })} placeholder="Alt text" />
+            <ImageSourceFields node={node} updateProps={updateProps} />
         </div>
     )
 }
 
-export function EmbedEdit({ node, updateProps }: NotebookComponentRenderProps): JSX.Element {
-    const src = typeof node.props.src === 'string' ? node.props.src : ''
-    const title = typeof node.props.title === 'string' ? node.props.title : ''
-
-    return (
-        <div className="MarkdownNotebook__component-form">
-            <LemonInput
-                value={title}
-                onChange={(value) => updateProps({ title: value })}
-                placeholder="Title"
-                autoFocus={wasNotebookNodeJustInserted(node.id)}
-            />
-            <LemonInput
-                value={src}
-                onChange={(value) => updateProps({ src: value })}
-                placeholder="Enter URL or iframe URL"
-            />
-        </div>
-    )
-}
-
-export function LatexEdit({ node, updateProps }: NotebookComponentRenderProps): JSX.Element {
-    const content = typeof node.props.content === 'string' ? node.props.content : ''
-
-    return (
-        <div className="MarkdownNotebook__component-form">
-            <LemonTextArea
-                value={content}
-                onChange={(value) => updateProps({ content: value })}
-                placeholder="E = mc^2"
-                minRows={3}
-                autoFocus={wasNotebookNodeJustInserted(node.id)}
-            />
-        </div>
-    )
+function NotebookEmbedEdit(props: NotebookComponentRenderProps): JSX.Element {
+    return <EmbedEdit {...props} urlPlaceholder="Enter URL or iframe URL" />
 }
 
 export function getNodeAttributes(

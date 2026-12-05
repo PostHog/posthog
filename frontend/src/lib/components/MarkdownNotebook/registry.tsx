@@ -15,6 +15,9 @@ import {
     IconUpload,
 } from '@posthog/icons'
 import { LemonButton, LemonInput, LemonTextArea } from '@posthog/lemon-ui'
+import { Button, Field, Input, Text, Textarea } from '@posthog/quill'
+
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { COLUMN_LAYOUT_TAGS } from './columnLayout'
 import { wasNotebookNodeJustInserted } from './freshlyInserted'
@@ -338,19 +341,61 @@ function ImageView({ node }: NotebookComponentRenderProps): JSX.Element {
     )
 }
 
-function ImageEdit({ node, updateProps }: NotebookComponentRenderProps): JSX.Element {
+function ComponentFormInput({
+    value,
+    onChange,
+    placeholder,
+    label = placeholder,
+    autoFocus,
+}: {
+    value: string
+    onChange: (value: string) => void
+    placeholder: string
+    /** Accessible name for the quill input; defaults to the placeholder. */
+    label?: string
+    autoFocus?: boolean
+}): JSX.Element {
+    const quillSurface = useQuillSurface()
+    return quillSurface ? (
+        <Field>
+            <Input
+                value={value}
+                onChange={(event) => onChange(event.target.value)}
+                placeholder={placeholder}
+                aria-label={label}
+                autoFocus={autoFocus}
+            />
+        </Field>
+    ) : (
+        <LemonInput value={value} onChange={onChange} placeholder={placeholder} autoFocus={autoFocus} />
+    )
+}
+
+/** The image URL and alt text inputs, shared by every image block editor. */
+export function ImageSourceFields({
+    node,
+    updateProps,
+}: Pick<NotebookComponentRenderProps, 'node' | 'updateProps'>): JSX.Element {
     const src = typeof node.props.src === 'string' ? node.props.src : ''
     const alt = typeof node.props.alt === 'string' ? node.props.alt : ''
 
     return (
-        <div className="MarkdownNotebook__component-form">
-            <LemonInput
+        <>
+            <ComponentFormInput
                 value={src}
                 onChange={(value) => updateProps({ src: value })}
                 placeholder="Image URL"
                 autoFocus={wasNotebookNodeJustInserted(node.id)}
             />
-            <LemonInput value={alt} onChange={(value) => updateProps({ alt: value })} placeholder="Alt text" />
+            <ComponentFormInput value={alt} onChange={(value) => updateProps({ alt: value })} placeholder="Alt text" />
+        </>
+    )
+}
+
+function ImageEdit(props: NotebookComponentRenderProps): JSX.Element {
+    return (
+        <div className="MarkdownNotebook__component-form">
+            <ImageSourceFields {...props} />
         </div>
     )
 }
@@ -366,22 +411,27 @@ function EmbedView({ node }: NotebookComponentRenderProps): JSX.Element {
     )
 }
 
-function EmbedEdit({ node, updateProps }: NotebookComponentRenderProps): JSX.Element {
+export function EmbedEdit({
+    node,
+    updateProps,
+    urlPlaceholder = 'https://example.com/embed',
+}: NotebookComponentRenderProps & { urlPlaceholder?: string }): JSX.Element {
     const src = typeof node.props.src === 'string' ? node.props.src : ''
     const title = typeof node.props.title === 'string' ? node.props.title : ''
 
     return (
         <div className="MarkdownNotebook__component-form">
-            <LemonInput
+            <ComponentFormInput
                 value={title}
                 onChange={(value) => updateProps({ title: value })}
                 placeholder="Title"
                 autoFocus={wasNotebookNodeJustInserted(node.id)}
             />
-            <LemonInput
+            <ComponentFormInput
                 value={src}
                 onChange={(value) => updateProps({ src: value })}
-                placeholder="https://example.com/embed"
+                placeholder={urlPlaceholder}
+                label="URL"
             />
         </div>
     )
@@ -392,18 +442,33 @@ function LatexView({ node }: NotebookComponentRenderProps): JSX.Element {
     return <div className="MarkdownNotebook__latex">{content}</div>
 }
 
-function LatexEdit({ node, updateProps }: NotebookComponentRenderProps): JSX.Element {
+export function LatexEdit({ node, updateProps }: NotebookComponentRenderProps): JSX.Element {
+    const quillSurface = useQuillSurface()
     const content = typeof node.props.content === 'string' ? node.props.content : ''
 
     return (
         <div className="MarkdownNotebook__component-form">
-            <LemonTextArea
-                value={content}
-                onChange={(value) => updateProps({ content: value })}
-                placeholder="E = mc^2"
-                minRows={3}
-                autoFocus={wasNotebookNodeJustInserted(node.id)}
-            />
+            {quillSurface ? (
+                <Field>
+                    <Textarea
+                        value={content}
+                        onChange={(event) => updateProps({ content: event.target.value })}
+                        placeholder="E = mc^2"
+                        aria-label="LaTeX"
+                        rows={3}
+                        className="font-mono"
+                        autoFocus={wasNotebookNodeJustInserted(node.id)}
+                    />
+                </Field>
+            ) : (
+                <LemonTextArea
+                    value={content}
+                    onChange={(value) => updateProps({ content: value })}
+                    placeholder="E = mc^2"
+                    minRows={3}
+                    autoFocus={wasNotebookNodeJustInserted(node.id)}
+                />
+            )}
         </div>
     )
 }
@@ -520,6 +585,7 @@ function summarizeText(value: string | null): string | null {
 }
 
 function GenericComponentEdit({ node, updateProps }: NotebookComponentRenderProps): JSX.Element {
+    const quillSurface = useQuillSurface()
     const [json, setJson] = useState(() => JSON.stringify(node.props, null, 2))
     const [error, setError] = useState<string | null>(null)
 
@@ -537,10 +603,37 @@ function GenericComponentEdit({ node, updateProps }: NotebookComponentRenderProp
         }
     }
 
+    const propsLabel = `${splitTagName(node.tagName)} props`
+    if (quillSurface) {
+        return (
+            <div className="flex flex-col gap-2 p-3">
+                <Field>
+                    <Textarea
+                        aria-label={propsLabel}
+                        value={json}
+                        onChange={(event) => setJson(event.target.value)}
+                        spellCheck={false}
+                        rows={8}
+                        className="font-mono"
+                    />
+                </Field>
+                <div className="flex items-center justify-between gap-2">
+                    <Text size="xs" variant={error ? 'destructive' : 'muted'} render={<span />}>
+                        {error ?? 'Component props'}
+                    </Text>
+                    <Button variant="outline" onClick={apply}>
+                        <IconPencil />
+                        Apply
+                    </Button>
+                </div>
+            </div>
+        )
+    }
+
     return (
         <div className="MarkdownNotebook__component-edit">
             <textarea
-                aria-label={`${splitTagName(node.tagName)} props`}
+                aria-label={propsLabel}
                 value={json}
                 onChange={(event) => setJson(event.target.value)}
                 spellCheck={false}

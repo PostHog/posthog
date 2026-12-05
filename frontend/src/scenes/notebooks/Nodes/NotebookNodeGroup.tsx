@@ -2,13 +2,12 @@ import { useActions, useValues } from 'kea'
 import { useEffect } from 'react'
 
 import { IconTrending } from '@posthog/icons'
-import { LemonTag, Tooltip } from '@posthog/lemon-ui'
+import { Tooltip } from '@posthog/lemon-ui'
 
 import { CopyToClipboardInline } from 'lib/components/CopyToClipboard'
 import { NotFound } from 'lib/components/NotFound'
 import { TZLabel } from 'lib/components/TZLabel'
 import { IconTrendingDown, IconTrendingFlat } from 'lib/lemon-ui/icons'
-import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 import { useAttachedLogic } from 'lib/logic/scenes/useAttachedLogic'
 import { formatCurrency } from 'lib/utils/currency'
 import stringWithWBR from 'lib/utils/stringWithWBR'
@@ -27,6 +26,8 @@ import { groupDisplayId } from 'products/persons/frontend/components/GroupActorD
 
 import { NotebookNodeProps, NotebookNodeType } from '../types'
 import { DataSourceIcon } from './components/DataSourceIcon'
+import { NotebookNodeBadge } from './components/NotebookNodeBadge'
+import { NotebookNodeSkeleton } from './components/NotebookNodeSkeleton'
 import { notebookNodeLogic } from './notebookNodeLogic'
 import { calculateMRRData, getPaidProducts } from './utils'
 
@@ -98,10 +99,10 @@ function GroupCard({
             <div className={`p-4 flex-0 flex gap-2 justify-between ${inGroupFeed ? 'flex-col' : 'flex-wrap'}`}>
                 {groupDataLoading ? (
                     <div className={`flex flex-1 gap-2 ${inGroupFeed ? 'flex-col' : 'flex-wrap'}`}>
-                        <LemonSkeleton className="h-4 w-20 mb-2" />
-                        <LemonSkeleton className="h-3 w-32" />
-                        <LemonSkeleton className="h-3 w-40" />
-                        <LemonSkeleton className="h-3 w-44" />
+                        <NotebookNodeSkeleton className="h-4 w-20 mb-2" />
+                        <NotebookNodeSkeleton className="h-3 w-32" />
+                        <NotebookNodeSkeleton className="h-3 w-40" />
+                        <NotebookNodeSkeleton className="h-3 w-44" />
                     </div>
                 ) : groupData ? (
                     <>
@@ -181,7 +182,7 @@ export function MRR({
     if (isLoading) {
         return (
             <div className="flex gap-1 items-center">
-                <LemonSkeleton className="h-4 w-32" />
+                <NotebookNodeSkeleton className="h-4 w-32" />
             </div>
         )
     }
@@ -241,7 +242,7 @@ export function LifetimeValue({
     if (isLoading) {
         return (
             <div className="flex items-center gap-1">
-                <LemonSkeleton className="h-4 w-40" />
+                <NotebookNodeSkeleton className="h-4 w-40" />
             </div>
         )
     }
@@ -269,7 +270,9 @@ export function PaidProducts({ groupData }: { groupData: Group }): JSX.Element |
     }
 
     const paidProductTags = paidProducts.map((product) => (
-        <LemonTag className="mr-1 mb-1" key={product} children={product} />
+        <NotebookNodeBadge className="mr-1 mb-1" key={product}>
+            {product}
+        </NotebookNodeBadge>
     ))
 
     return <div>Paid products: {paidProductTags}</div>

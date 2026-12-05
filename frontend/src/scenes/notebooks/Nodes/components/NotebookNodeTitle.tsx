@@ -1,64 +1,34 @@
-import { useActions, useValues } from 'kea'
-import posthog from 'posthog-js'
-import { KeyboardEvent, useEffect, useRef, useState } from 'react'
-
 import { LemonInput, LemonTag, Tooltip } from '@posthog/lemon-ui'
 
-import { Spinner } from 'lib/lemon-ui/Spinner'
-import { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
+import { NotebookComponentTitleStatus } from 'lib/components/MarkdownNotebook/NotebookComponentTitleStatus'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
-import { isHogQLQuery } from '~/queries/schema/node-guards'
-
-import { NotebookNodeType } from '../../types'
-import { notebookNodeLogic } from '../notebookNodeLogic'
-
-export const getCellLabel = (nodeIndex: number | undefined): string | null => {
-    if (!nodeIndex) {
-        return null
-    }
-    return `SQL ${nodeIndex}`
-}
+import { QuillNotebookNodeTitle } from './QuillNotebookNodeTitle'
+import { useNotebookNodeTitle } from './useNotebookNodeTitle'
 
 export function NotebookNodeTitle(): JSX.Element {
-    const { isEditable, sqlNodeIndices } = useValues(notebookLogic)
-    const { editableTitle, nodeAttributes, title, titlePlaceholder, titleStatus, isEditingTitle, nodeType } =
-        useValues(notebookNodeLogic)
-    const { updateAttributes, toggleEditingTitle } = useActions(notebookNodeLogic)
-    const [newValue, setNewValue] = useState('')
-    const initialValueRef = useRef('')
+    const quillSurface = useQuillSurface()
+    const state = useNotebookNodeTitle()
 
-    const isSqlNode =
-        nodeType === NotebookNodeType.Query &&
-        (isHogQLQuery(nodeAttributes.query) ||
-            (nodeAttributes.query.source && isHogQLQuery(nodeAttributes.query.source)))
-
-    const nodeIndex = isSqlNode ? sqlNodeIndices.get(nodeAttributes.nodeId) : undefined
-    const cellLabel = getCellLabel(nodeIndex)
-    const customTitle = nodeAttributes.title
-    const cellTitle = cellLabel ? (customTitle ? `${cellLabel} • ${customTitle}` : cellLabel) : title
-
-    useEffect(() => {
-        const prefill = cellLabel ? (nodeAttributes.title ?? '') : nodeAttributes.title || title || ''
-        setNewValue(prefill)
-        initialValueRef.current = prefill
-    }, [isEditingTitle]) // oxlint-disable-line react-hooks/exhaustive-deps
-
-    const commitEdit = (): void => {
-        if (newValue !== initialValueRef.current) {
-            updateAttributes({ title: newValue || undefined })
-            posthog.capture('notebook node title updated')
-        }
-        toggleEditingTitle(false)
+    if (quillSurface) {
+        return <QuillNotebookNodeTitle state={state} />
     }
 
-    const onKeyUp = (e: KeyboardEvent<HTMLInputElement>): void => {
-        // Esc cancels, enter commits
-        if (e.key === 'Escape') {
-            toggleEditingTitle(false)
-        } else if (e.key === 'Enter') {
-            commitEdit()
-        }
-    }
+    const {
+        mode,
+        isTaskCreate,
+        title,
+        titlePlaceholder,
+        titleStatus,
+        cellLabel,
+        customTitle,
+        cellTitle,
+        newValue,
+        setNewValue,
+        commitEdit,
+        onKeyUp,
+        startEditing,
+    } = state
 
     const suggestedTaskTitle = (
         <span className="NotebookNodeTitle flex items-center gap-2" title={title}>
@@ -69,27 +39,6 @@ export function NotebookNodeTitle(): JSX.Element {
         </span>
     )
 
-    const titleStatusTag = titleStatus ? (
-        <LemonTag
-            type={titleStatus.type}
-            size="small"
-            className="uppercase shrink-0"
-            icon={titleStatus.loading ? <Spinner textColored /> : undefined}
-            disabledReason={titleStatus.loading ? 'Updating status' : undefined}
-            title={titleStatus.tooltip}
-            onClick={
-                titleStatus.loading || !titleStatus.onClick
-                    ? undefined
-                    : (event) => {
-                          event.stopPropagation()
-                          titleStatus.onClick?.()
-                      }
-            }
-        >
-            {titleStatus.label}
-        </LemonTag>
-    ) : null
-
     const cellTitleDisplay = cellLabel ? (
         <span title={cellTitle} className="NotebookNodeTitle flex items-center gap-2 truncate">
             <span className="font-semibold">{cellLabel}</span>
@@ -98,26 +47,23 @@ export function NotebookNodeTitle(): JSX.Element {
     ) : (
         <span title={title} className="NotebookNodeTitle flex items-center gap-2 min-w-0">
             <span className="truncate">{title}</span>
-            {titleStatusTag}
+            {titleStatus ? <NotebookComponentTitleStatus status={titleStatus} /> : null}
         </span>
     )
 
-    return !isEditable || editableTitle === false ? (
-        nodeType === NotebookNodeType.TaskCreate ? (
+    return mode === 'readonly' ? (
+        isTaskCreate ? (
             suggestedTaskTitle
         ) : (
             cellTitleDisplay
         )
-    ) : !isEditingTitle ? (
+    ) : mode === 'display' ? (
         <Tooltip title="Double click to edit title">
-            {nodeType === NotebookNodeType.TaskCreate ? (
+            {isTaskCreate ? (
                 <span
                     title={title}
                     className="NotebookNodeTitle NotebookNodeTitle--editable"
-                    onDoubleClick={() => {
-                        toggleEditingTitle(true)
-                        posthog.capture('notebook editing node title')
-                    }}
+                    onDoubleClick={startEditing}
                 >
                     {suggestedTaskTitle}
                 </span>
@@ -125,10 +71,7 @@ export function NotebookNodeTitle(): JSX.Element {
                 <span
                     title={cellTitle}
                     className="NotebookNodeTitle NotebookNodeTitle--editable"
-                    onDoubleClick={() => {
-                        toggleEditingTitle(true)
-                        posthog.capture('notebook editing node title')
-                    }}
+                    onDoubleClick={startEditing}
                 >
                     {cellLabel ? (
                         <span className="flex items-center gap-2 truncate">

@@ -13,34 +13,9 @@ import { ButtonPrimitive } from 'lib/ui/Button/ButtonPrimitives'
 import { NotebookSyncStatus } from '../types'
 import { isMarkdownNotebookContent } from './markdownNotebookV2'
 import { NotebookLogicProps, notebookLogic } from './notebookLogic'
-import { NOTEBOOK_AI_PRESENCE_COLOR, type NotebookPresenceParticipant } from './notebookPresence'
+import { MAX_NOTEBOOK_PRESENCE_BUBBLES, NOTEBOOK_AI_PRESENCE_COLOR, notebookPresenceTooltip } from './notebookPresence'
 import { notebookSettingsLogic } from './notebookSettingsLogic'
-
-const MAX_PRESENCE_BUBBLES = 6
-
-const syncStatusMap: Record<NotebookSyncStatus, { content: React.ReactNode; tooltip: React.ReactNode }> = {
-    synced: {
-        content: 'Saved',
-        tooltip: 'All changes are saved.',
-    },
-    saving: {
-        content: (
-            <>
-                Saving <Spinner textColored />
-            </>
-        ),
-        tooltip: 'The changes are being saved to PostHog.',
-    },
-    unsaved: {
-        content: 'Edited',
-        tooltip:
-            'You have made changes that are saved to your browser. These will be persisted to PostHog periodically.',
-    },
-    local: {
-        content: 'Local',
-        tooltip: 'This notebook is just stored in your browser.',
-    },
-}
+import { NOTEBOOK_SYNC_STATUS_COPY } from './notebookSyncStatusCopy'
 
 export const NotebookSyncInfo = (props: NotebookLogicProps): JSX.Element | null => {
     const { syncStatus } = useValues(notebookLogic(props))
@@ -82,34 +57,16 @@ export const NotebookSyncInfo = (props: NotebookLogicProps): JSX.Element | null 
         return null
     }
 
-    const content = syncStatusMap[debouncedSyncStatus]
+    const copy = NOTEBOOK_SYNC_STATUS_COPY[debouncedSyncStatus]
 
     return shown ? (
-        <Tooltip title={content.tooltip} placement="left">
-            <LemonTag className="uppercase select-none">{content.content}</LemonTag>
+        <Tooltip title={copy.tooltip} placement="left">
+            <LemonTag className="uppercase select-none">
+                {copy.label}
+                {debouncedSyncStatus === 'saving' && <Spinner textColored />}
+            </LemonTag>
         </Tooltip>
     ) : null
-}
-
-function notebookPresenceTooltip(participants: NotebookPresenceParticipant[]): string {
-    const visibleNames = participants.slice(0, MAX_PRESENCE_BUBBLES).map((participant) => participant.userName)
-    const overflowCount = participants.length - visibleNames.length
-    const names =
-        overflowCount > 0
-            ? `${formatNotebookPresenceNames(visibleNames)} and ${overflowCount} more`
-            : formatNotebookPresenceNames(visibleNames)
-    const verb = participants.length === 1 && !participants[0].isCurrentUser ? 'is' : 'are'
-    return `${names} ${verb} viewing this notebook`
-}
-
-function formatNotebookPresenceNames(names: string[]): string {
-    if (names.length <= 1) {
-        return names[0] ?? ''
-    }
-    if (names.length === 2) {
-        return `${names[0]} and ${names[1]}`
-    }
-    return `${names.slice(0, -1).join(', ')}, and ${names[names.length - 1]}`
 }
 
 export const NotebookPresence = (props: NotebookLogicProps): JSX.Element | null => {
@@ -119,12 +76,12 @@ export const NotebookPresence = (props: NotebookLogicProps): JSX.Element | null 
         return null
     }
 
-    const shownParticipants = participants.slice(0, MAX_PRESENCE_BUBBLES)
+    const shownParticipants = participants.slice(0, MAX_NOTEBOOK_PRESENCE_BUBBLES)
     const overflowCount = participants.length - shownParticipants.length
     const overflowTitle =
         overflowCount > 0
             ? participants
-                  .slice(MAX_PRESENCE_BUBBLES)
+                  .slice(MAX_NOTEBOOK_PRESENCE_BUBBLES)
                   .map((participant) => participant.userName)
                   .join(', ')
             : undefined

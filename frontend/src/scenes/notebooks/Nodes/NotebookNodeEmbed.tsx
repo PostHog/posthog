@@ -2,8 +2,10 @@ import { useActions } from 'kea'
 import { useEffect, useMemo, useState } from 'react'
 
 import { LemonButton, LemonInput, SpinnerOverlay } from '@posthog/lemon-ui'
+import { Button, Empty, EmptyContent, EmptyDescription, EmptyHeader, Input, Spinner } from '@posthog/quill'
 
 import { sanitizeNotebookLinkHref } from 'lib/components/MarkdownNotebook/markdown'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { createPostHogWidgetNode } from 'scenes/notebooks/Nodes/NodeWrapper'
 
 import { NotebookNodeAttributeProperties, NotebookNodeProps, NotebookNodeType } from '../types'
@@ -34,6 +36,7 @@ const Component = ({ attributes }: NotebookNodeProps<NotebookNodeEmbedAttributes
     const { src } = attributes
     const { setTitlePlaceholder, toggleEditing } = useActions(notebookNodeLogic)
     const [loaded, setLoaded] = useState(false)
+    const quillSurface = useQuillSurface()
 
     const validUrl = useMemo(() => {
         const sanitizedSrc = typeof src === 'string' ? sanitizeNotebookLinkHref(src) : null
@@ -63,8 +66,25 @@ const Component = ({ attributes }: NotebookNodeProps<NotebookNodeEmbedAttributes
                         }}
                         sandbox="allow-scripts allow-popups allow-forms"
                     />
-                    {!loaded ? <SpinnerOverlay /> : null}
+                    {!loaded && quillSurface ? (
+                        <div data-quill className="absolute inset-0 flex items-center justify-center">
+                            <Spinner className="size-6" />
+                        </div>
+                    ) : !loaded ? (
+                        <SpinnerOverlay />
+                    ) : null}
                 </>
+            ) : quillSurface ? (
+                <Empty>
+                    <EmptyHeader>
+                        <EmptyDescription>{src ? 'The given URL is not valid.' : 'No URL configured'}</EmptyDescription>
+                    </EmptyHeader>
+                    <EmptyContent>
+                        <Button variant="primary" onClick={() => toggleEditing(true)}>
+                            Configure
+                        </Button>
+                    </EmptyContent>
+                </Empty>
             ) : (
                 <div className="flex-1 flex flex-col justify-center items-center">
                     {src ? <p>The given URL is not valid.</p> : <p>No URL configured</p>}
@@ -83,6 +103,7 @@ const Settings = ({
 }: NotebookNodeAttributeProperties<NotebookNodeEmbedAttributes>): JSX.Element => {
     const [localUrl, setLocalUrl] = useState(attributes.src)
     const { toggleEditing } = useActions(notebookNodeLogic)
+    const quillSurface = useQuillSurface()
 
     const save = (): void => {
         if (!localUrl) {
@@ -99,6 +120,31 @@ const Settings = ({
     useEffect(() => setLocalUrl(attributes.src), [attributes.src])
 
     const hasChanges = localUrl !== attributes.src
+    const saveDisabledReason = !hasChanges ? 'Not changed' : null
+
+    if (quillSurface) {
+        return (
+            <div data-quill className="p-3 flex items-center flex-wrap gap-2">
+                <Input
+                    size="sm"
+                    value={localUrl ?? ''}
+                    onChange={(event) => setLocalUrl(event.target.value)}
+                    onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                            save()
+                        }
+                    }}
+                    placeholder="Enter URL or <iframe> code"
+                    aria-label="URL or iframe code"
+                    className="flex-1"
+                    autoFocus
+                />
+                <Button variant="primary" onClick={save} disabledReason={saveDisabledReason}>
+                    Save
+                </Button>
+            </div>
+        )
+    }
 
     return (
         <div className="p-3 flex items-center flex-wrap gap-2">
@@ -110,7 +156,7 @@ const Settings = ({
                 className="flex-1"
                 autoFocus
             />
-            <LemonButton type="primary" onClick={save} disabledReason={!hasChanges ? 'Not changed' : null}>
+            <LemonButton type="primary" onClick={save} disabledReason={saveDisabledReason}>
                 Save
             </LemonButton>
         </div>

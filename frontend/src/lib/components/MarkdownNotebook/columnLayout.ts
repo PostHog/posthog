@@ -4,6 +4,12 @@ import type { NotebookBlockNode, NotebookComponentBlockNode, NotebookComponentPr
 
 export const COLUMN_LAYOUT_TAGS = ['Columns', 'Column', 'ColumnEnd', 'ColumnsEnd'] as const
 
+export const COLUMN_COUNT_OPTIONS = [2, 3, 4].map((count) => ({
+    value: count,
+    label: `${count} columns`,
+    dataAttr: `notebook-columns-count-${count}`,
+}))
+
 export function isColumnLayoutNode(node: NotebookBlockNode): boolean {
     return node.type === 'component' && COLUMN_LAYOUT_TAGS.some((tag) => tag === node.tagName)
 }

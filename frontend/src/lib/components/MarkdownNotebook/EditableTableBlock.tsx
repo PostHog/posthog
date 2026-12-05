@@ -3,6 +3,7 @@ import posthog from 'posthog-js'
 import {
     ClipboardEvent as ReactClipboardEvent,
     FormEvent,
+    MouseEvent as ReactMouseEvent,
     MutableRefObject,
     type CSSProperties,
     useCallback,
@@ -15,6 +16,9 @@ import {
 
 import { IconMinus, IconPlus, IconTrash } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
+import { Button } from '@posthog/quill'
+
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { shouldUseMarkdownPaste } from './documentModel'
 import { getInlineLinkPasteResult, getSelectionRange, restoreSelection } from './domSelection'
@@ -675,6 +679,33 @@ export function TableStructureControlButton({
     disabledReason?: string
     onClick: (source: 'keyboard' | 'pointer') => void
 }): JSX.Element {
+    const quillSurface = useQuillSurface()
+    const handleClick = (event: ReactMouseEvent<HTMLElement>): void =>
+        onClick(event.detail === 0 ? 'keyboard' : 'pointer')
+    // Keeps the caret in the cell, so the table edit lands where the user was typing.
+    const keepCaret = (event: ReactMouseEvent<HTMLElement>): void => {
+        event.preventDefault()
+        event.stopPropagation()
+    }
+
+    if (quillSurface) {
+        return (
+            <Button
+                variant="outline"
+                size="icon-xs"
+                aria-label={label}
+                className="MarkdownNotebook__table-structure-control rounded-full bg-card shadow-sm"
+                data-attr={dataAttr}
+                disabledReason={disabledReason}
+                tooltip={tooltip}
+                onClick={handleClick}
+                onMouseDown={keepCaret}
+            >
+                {icon}
+            </Button>
+        )
+    }
+
     return (
         <LemonButton
             aria-label={label}
@@ -685,11 +716,8 @@ export function TableStructureControlButton({
             noPadding
             size="xsmall"
             tooltip={tooltip}
-            onClick={(event) => onClick(event.detail === 0 ? 'keyboard' : 'pointer')}
-            onMouseDown={(event) => {
-                event.preventDefault()
-                event.stopPropagation()
-            }}
+            onClick={handleClick}
+            onMouseDown={keepCaret}
         />
     )
 }

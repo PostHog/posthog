@@ -8,19 +8,21 @@ import type { NotebookNodeRunTerminalStatus } from 'scenes/notebooks/Notebook/no
 
 import { notebookCodeCellLogic } from 'products/notebooks/frontend/notebookCodeCellLogic'
 
-import { notebookJupyterLogic } from '../Notebook/notebookJupyterLogic'
 import { NotebookNodeAttributeProperties, NotebookNodeProps, NotebookNodeType } from '../types'
+import { NotebookCellMessage } from './components/NotebookCellMessage'
 import { NotebookCellOutputHeader } from './components/NotebookCellOutputHeader'
 import { NotebookCellOutputNameFooter } from './components/NotebookCellOutputNameFooter'
+import { NotebookCellRestoreMessage } from './components/NotebookCellRestoreMessage'
+import { NotebookCellRunStatus } from './components/NotebookCellRunStatus'
 import { NotebookDataframeTable } from './components/NotebookDataframeTable'
 import { NotebookJupyterCellOutput } from './components/NotebookJupyterCellOutput'
-import { NotebookRunDownstreamBanner } from './components/NotebookRunDownstreamBanner'
-import { NotebookStaleCellBanner } from './components/NotebookStaleCellBanner'
+import { NotebookPythonStreamOutput } from './components/NotebookPythonStreamOutput'
 import { notebookNodeLogic } from './notebookNodeLogic'
 import { countTextLines, initialSizedRunId, outputHeightForShape } from './notebookNodeOutputHeight'
 import type { NotebookNodeSQLV2Result } from './NotebookNodeSQLV2'
 import { SQL_V2_DEFAULT_PAGE_SIZE } from './notebookNodeSQLV2Logic'
 import { NotebookDataframeResult } from './pythonExecution'
+import { useNotebookCodeCellRun } from './useNotebookCodeCellRun'
 
 // The revamped Python cell: code runs in the notebook's sandbox kernel via the SQLV2 run
 // path, with sibling SQLV2 frames materialized as pandas frames. A separate node type from
@@ -63,8 +65,8 @@ const Component = ({
     const nodeLogic = useMountedLogic(notebookNodeLogic)
     const { nodeId, notebookLogic, expanded, isEditable } = useValues(nodeLogic)
 
-    const dataLogic = notebookCodeCellLogic(nodeId, notebookLogic, attributes, updateAttributes)
     const {
+        dataLogic,
         isRunning,
         runError,
         isRestoringResult,
@@ -74,16 +76,13 @@ const Component = ({
         pageResult,
         pageLoading,
         operationBlockReason,
-        isStale,
-        staleReason,
-        isChainRunning,
-        staleDownstreamCount,
         pendingKernelStart,
-        result: runResult,
-    } = useValues(dataLogic)
-    const { setPage, setPageSize, runStaleChain } = useActions(dataLogic)
-    const isJupyterMode = !!useNotebookJupyterCommands()
-    const { executionCounts } = useValues(notebookJupyterLogic({ shortId: notebookLogic.props.shortId }))
+        runResult,
+        setPage,
+        setPageSize,
+        isJupyterMode,
+        executionCount,
+    } = useNotebookCodeCellRun(nodeId, notebookLogic, attributes, updateAttributes)
 
     const result = runResult ?? attributes.result ?? null
     const dataframeResult = useMemo(() => {
@@ -163,7 +162,7 @@ const Component = ({
                             ? 'Loading saved output…'
                             : null
                 }
-                executionCount={executionCounts[nodeId] ?? null}
+                executionCount={executionCount}
                 returnVariable={attributes.returnVariable ?? ''}
                 onReturnVariableChange={(returnVariable) => updateAttributes({ returnVariable })}
                 isEditable={isEditable}
@@ -178,50 +177,14 @@ const Component = ({
                 onMouseDown={(event) => event.stopPropagation()}
                 onDragStart={(event) => event.stopPropagation()}
             >
-                {isStale ? (
-                    <div className="shrink-0 pb-2" onClick={(event) => event.stopPropagation()}>
-                        <NotebookStaleCellBanner reason={staleReason ?? undefined} />
-                    </div>
-                ) : staleDownstreamCount > 0 && !isChainRunning ? (
-                    <div className="shrink-0 pb-2" onClick={(event) => event.stopPropagation()}>
-                        <NotebookRunDownstreamBanner
-                            count={staleDownstreamCount}
-                            onRun={() => runStaleChain(notebookLogic.values.content ?? null, nodeId)}
-                            disabledReason={isRunning ? 'This cell is running' : (operationBlockReason ?? undefined)}
-                        />
-                    </div>
-                ) : null}
-                {isRunning && pendingKernelStart ? (
-                    <div className="shrink-0 px-2 pt-1 pb-2 text-xs text-muted">Starting compute sandbox…</div>
-                ) : null}
+                <NotebookCellRunStatus nodeId={nodeId} notebookLogic={notebookLogic} dataLogic={dataLogic} />
                 {hasOutput ? <NotebookCellOutputHeader>Results</NotebookCellOutputHeader> : null}
-                {hasStreamOutput ? (
-                    <div className="shrink-0 space-y-2 px-2 py-2" onClick={(event) => event.stopPropagation()}>
-                        {result?.stdout ? (
-                            <pre className="text-xs font-mono whitespace-pre-wrap select-text m-0">{result.stdout}</pre>
-                        ) : null}
-                        {result?.stderr ? (
-                            <pre className="text-xs font-mono whitespace-pre-wrap text-danger select-text m-0">
-                                {result.stderr}
-                            </pre>
-                        ) : null}
-                        {result?.media?.map((item, index) => (
-                            <img
-                                key={index}
-                                src={`data:${item.mime_type};base64,${item.data}`}
-                                alt="Python output"
-                                className="max-w-full rounded border border-border bg-white"
-                            />
-                        ))}
-                    </div>
-                ) : null}
-                {resultRestoreUnavailable ? (
-                    <div className="p-2 text-xs text-muted">Run the cell again to see its full results.</div>
-                ) : isRestoringResult ? (
-                    <div className="p-2 text-xs text-muted">Loading saved results…</div>
-                ) : null}
+                {hasStreamOutput && result ? <NotebookPythonStreamOutput result={result} /> : null}
+                <NotebookCellRestoreMessage dataLogic={dataLogic} />
                 {runError ? (
-                    <div className="p-2 text-xs font-mono text-danger whitespace-pre-wrap">{runError}</div>
+                    <NotebookCellMessage variant="error" className="p-2">
+                        {runError}
+                    </NotebookCellMessage>
                 ) : dataframeResult ? (
                     <div className="min-h-0 flex-1 overflow-y-auto">
                         <NotebookDataframeTable
@@ -246,7 +209,9 @@ const Component = ({
                         />
                     </div>
                 ) : hasStreamOutput ? null : (
-                    <div className="text-xs text-muted font-mono p-2">Run the cell to see execution results.</div>
+                    <NotebookCellMessage variant="code" className="p-2">
+                        Run the cell to see execution results.
+                    </NotebookCellMessage>
                 )}
             </div>
             <NotebookCellOutputNameFooter

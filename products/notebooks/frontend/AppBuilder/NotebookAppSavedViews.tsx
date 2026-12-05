@@ -5,11 +5,14 @@ import { useEffect, useState } from 'react'
 import { LemonButton, LemonInput, LemonModal } from '@posthog/lemon-ui'
 
 import { LemonLabel } from 'lib/lemon-ui/LemonLabel'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { urls } from 'scenes/urls'
 
 import { fileSystemShortcutCreate, fileSystemShortcutDestroy } from '~/generated/core/api'
 import { projectTreeDataLogic } from '~/layout/panel-layout/ProjectTree/projectTreeDataLogic'
 import { escapePath, unescapePath } from '~/layout/panel-layout/ProjectTree/utils'
+
+import { QuillNotebookAppSavedViews } from './QuillNotebookAppSavedViews'
 
 function saveDisabledReason(loadFailed: boolean, dirty: boolean, path: string, duplicate: boolean): string | undefined {
     if (loadFailed) {
@@ -45,6 +48,7 @@ export default function NotebookAppSavedViews({
     const [name, setName] = useState('')
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState('')
+    const quillSurface = useQuillSurface()
     useEffect(() => {
         loadShortcuts()
     }, [loadShortcuts])
@@ -91,6 +95,31 @@ export default function NotebookAppSavedViews({
         }
     }
 
+    const trackOpen = (): void => {
+        posthog.capture('notebook app saved view opened', { short_id: shortId })
+    }
+
+    if (quillSurface) {
+        return (
+            <QuillNotebookAppSavedViews
+                views={views.map((view) => ({ id: view.id, path: view.path, href: view.href }))}
+                name={name}
+                setName={setName}
+                error={error}
+                busy={busy}
+                loading={shortcutDataLoading}
+                loaded={shortcutDataHasLoaded}
+                loadFailed={shortcutLoadFailed}
+                saveDisabledReason={disabledReason}
+                onSave={() => void save()}
+                onRemove={(id) => void remove(id)}
+                onOpen={trackOpen}
+                onRetry={() => loadShortcuts()}
+                onClose={onClose}
+            />
+        )
+    }
+
     return (
         <LemonModal isOpen onClose={onClose} title="Saved views">
             <p>Save this tab and its applied filters to your starred items.</p>
@@ -131,13 +160,7 @@ export default function NotebookAppSavedViews({
                     <ul className="list-none p-0 m-0 divide-y">
                         {views.map((view) => (
                             <li key={view.id} className="flex items-center justify-between gap-4 py-1">
-                                <LemonButton
-                                    to={view.href}
-                                    targetBlank
-                                    onClick={() =>
-                                        posthog.capture('notebook app saved view opened', { short_id: shortId })
-                                    }
-                                >
+                                <LemonButton to={view.href} targetBlank onClick={trackOpen}>
                                     {unescapePath(view.path)}
                                 </LemonButton>
                                 <LemonButton

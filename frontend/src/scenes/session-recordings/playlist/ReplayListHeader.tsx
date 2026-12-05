@@ -14,9 +14,10 @@ import {
     TooltipTrigger,
 } from '@posthog/quill'
 
+import { QuillMenuItems } from 'lib/ui/Menus/QuillMenuItems'
+
 import { RecordingUniversalFilters } from '~/types'
 
-import { QuillMenuItems } from './QuillMenuItems'
 import { ReplayBulkBar } from './ReplayBulkBar'
 import { MAX_SELECTED_RECORDINGS, sessionRecordingsPlaylistLogic } from './sessionRecordingsPlaylistLogic'
 import { useWatchSettingsMenuItems, useWatchViewMenuItems, watchSortLabel } from './watchListViewMenuItems'
