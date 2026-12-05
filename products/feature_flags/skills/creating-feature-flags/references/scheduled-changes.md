@@ -1,0 +1,18 @@
+# Scheduling a flag change
+
+Call `scheduled-changes-create` with:
+
+- `record_id`: the flag's id.
+- `model_name`: `"FeatureFlag"`.
+- `payload`: one of the payloads below.
+- `scheduled_at`: the time the person asked for, with its offset.
+
+Use the payload for the change:
+
+- To turn the flag on: `{"operation": "update_status", "value": true}`.
+- To widen a rollout: `{"operation": "add_release_condition", "value": {"groups": [...]}}`. The new group sits next to the current ones, so copy the current condition's properties into it and set the new percentage.
+- To change variants: `{"operation": "update_variants", "value": {"variants": [...], "payloads": {...}}}` with the flag's current payloads, because the change replaces them.
+
+Before you schedule a new condition or variants, show them to the person, with who a condition reaches from `feature-flags-user-blast-radius-create`.
+
+If the response's `change_request` isn't null, tell the person the change needs approval before that time, or it won't happen.

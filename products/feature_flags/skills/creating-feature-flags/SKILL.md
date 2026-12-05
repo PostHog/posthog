@@ -14,6 +14,7 @@ This skill covers the PostHog side of a new flag. `instrument-feature-flags` add
 
 Create the flag the person asked for, and say in one line why a flag fits.
 When they sound unsure which version works better, or want to see a change move a metric, still create the flag, and offer an experiment as a next step.
+For example, "turn the background green" gets a flag, and "I'm trying to work out which layout converts best" gets a flag plus the offer of an experiment.
 Load `creating-experiments` only when they ask for an experiment or an A/B test, or take that offer.
 This replaces the experiment question in the `create-feature-flag` description, so don't ask it before you create the flag.
 
@@ -99,11 +100,33 @@ Report in three groups, so the person can review it quickly:
 Put the one-line reasons from Steps 2 and 3 in these groups, so the person reads each one once.
 Always show the flag's link, from `_posthogUrl` in the `create-feature-flag` response. Then say what the flag does now:
 
-- Created off to release something: it serves nobody until it's turned on, and what else has to happen first, for example "once this code ships". Recommend turning it on as the next step, and wait for the person to confirm before you do.
+- Created off to release something: it serves nobody until it's turned on, and what else has to happen first, for example "once this code ships".
 - Created on: who it serves now, and that turning it off pulls the feature back.
-- A `disable-` kill switch: the feature stays as it is while the flag is off, and turning the flag on hides it. Never recommend turning it on.
+- A `disable-` kill switch: the feature stays as it is while the flag is off, and turning the flag on hides it.
 
 If you also changed the app's PostHog SDK setup so it requests flags, say this adds one flag request per page load or app launch.
+
+## Step 7: Close with one question
+
+End with one question that offers two or more next steps inside it, and mark one as recommended, for example "Should I schedule the flag to turn on the day your code ships (recommended), turn it on now, or add the flag check to your code first?".
+Don't add options or questions after it.
+Offer the options that fit this flag:
+
+- Turning the flag on, recommended for a flag created off to release something: now, at a set time such as the day its code ships, or when the person comes back once the code is live.
+- A rollout plan: the starting percentage, when to raise it, and what to check before each step.
+- A scheduled change, such as a wider rollout or new variants. PostHog makes the change itself, so offer a schedule, not a reminder.
+- The flag's code. Offer it rather than writing it unasked, because code is a bigger step than a flag:
+  - With the person's repo open, offer to add it with `instrument-feature-flags`.
+  - Without a repo, offer the snippet, or a prompt to paste into a coding agent.
+  - When you already wrote the code, offer to open the PR, so the code and the flag land together.
+- An experiment, only when the person sounds unsure which version works better.
+
+For a flag created off, always include turning it on at a set time. PostHog makes that change itself as a scheduled change, and it can schedule each step of a rollout plan the same way.
+For a flag created on, or a `disable-` kill switch, recommend the flag's code, and still offer two or more options, such as adding the check, opening the PR when you already wrote the code, or adding the check wherever else the feature shows. Never offer to turn on a `disable-` flag.
+
+Turn the flag on or schedule a change only after the person confirms.
+Before you call `scheduled-changes-create`, read [references/scheduled-changes.md](references/scheduled-changes.md) for its payloads.
+When the person names no time zone, use the project's, the `timezone` field from `project-get`, and say which zone you used.
 
 ## After creation
 
