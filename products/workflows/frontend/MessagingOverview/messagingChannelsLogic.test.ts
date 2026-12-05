@@ -1,4 +1,5 @@
 import { waitFor } from '@testing-library/react'
+import { getContext } from 'kea'
 import { expectLogic } from 'kea-test-utils'
 
 import { useMocks } from '~/mocks/jest'
@@ -92,13 +93,16 @@ describe('messagingChannelsLogic', () => {
 
         logic.actions.loadDomainStatuses()
         await waitFor(() => expect(checks).toBe(8))
+        const shown: [boolean, number][] = []
+        const stopRecording = getContext().store.subscribe(() =>
+            shown.push([logic.values.domainStatusesLoading, Object.keys(logic.values.domainStatuses).length])
+        )
         releases[0]()
-        await new Promise((resolve) => setTimeout(resolve, 0))
-        const whileNewerRuns = [logic.values.domainStatusesLoading, Object.keys(logic.values.domainStatuses).length]
         releases[1]()
-        await expectLogic(logic).toDispatchActions(['loadDomainStatusesSuccess'])
+        await expectLogic(logic).toFinishAllListeners()
+        stopRecording()
 
-        expect([whileNewerRuns, checks]).toEqual([[true, 0], 4 + DOMAINS.length])
+        expect([shown.filter(([loading]) => !loading), checks]).toEqual([[[false, DOMAINS.length]], 4 + DOMAINS.length])
         expect(Object.values(logic.values.domainStatuses).every((status) => status?.verified)).toBe(true)
         logic.unmount()
     })

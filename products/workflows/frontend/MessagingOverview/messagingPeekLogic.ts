@@ -61,6 +61,16 @@ function logsErrorState(error: unknown): PeekLogs {
         : { state: 'error' }
 }
 
+// A request for a message the sender already left reports nothing, also when it fails.
+async function unlessSuperseded<T>(request: Promise<T>, breakpoint: () => void): Promise<T> {
+    const result = await request.catch((error) => {
+        breakpoint()
+        throw error
+    })
+    breakpoint()
+    return result
+}
+
 async function fetchLogs(
     projectId: string,
     message: MessagingMessageApi,
@@ -283,8 +293,10 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
                         return null
                     }
                     const peek = cache.peek
-                    const workflow = await hogFlowsRetrieve(String(values.currentProjectId), values.message.workflow_id)
-                    breakpoint()
+                    const workflow = await unlessSuperseded(
+                        hogFlowsRetrieve(String(values.currentProjectId), values.message.workflow_id),
+                        breakpoint
+                    )
                     return cache.peek === peek ? workflow : values.workflow
                 },
             },
@@ -297,14 +309,10 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
                         return null
                     }
                     const peek = cache.peek
-                    const inFlight = await hogFlowsInFlightRetrieve(
-                        String(values.currentProjectId),
-                        values.message.workflow_id
-                    ).catch((error) => {
-                        breakpoint()
-                        throw error
-                    })
-                    breakpoint()
+                    const inFlight = await unlessSuperseded(
+                        hogFlowsInFlightRetrieve(String(values.currentProjectId), values.message.workflow_id),
+                        breakpoint
+                    )
                     return cache.peek === peek ? inFlight : values.inFlight
                 },
             },
@@ -339,9 +347,9 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
             const peek = cache.peek
             // Leaving the overview unmounts this logic without a closePeek. A later mount gets a new manager.
             const disposables = cache.disposables
-            const path = router.values.location.pathname
-            const current = (): boolean =>
-                !disposables.isDisposed && cache.peek === peek && router.values.location.pathname === path
+            const where = (): string => JSON.stringify(router.values.location)
+            const from = where()
+            const current = (): boolean => !disposables.isDisposed && cache.peek === peek && where() === from
             actions.setDuplicatingId(source.id)
             try {
                 const created = await hogFlowsCreate(

@@ -18,6 +18,15 @@ const FLOW_COPY = '01a24731-0000-4000-8000-0000000000c0'
 const OPENED_AT = '2026-12-02T09:00:00.000Z'
 const LOGS_OPENED_AT = '2026-12-02T09:05:00.000Z'
 const IN_FLIGHT = { count: 3, by_action: { email: 2, delay: 1 }, position_unknown: 0 }
+const TRIGGER = { id: 'trigger_node', type: 'trigger', name: 'Trigger', config: { type: 'event', filters: {} } }
+const WORKFLOW = {
+    id: FLOW_1,
+    name: 'Welcome',
+    status: 'active',
+    trigger: { type: 'event' },
+    actions: [TRIGGER],
+    edges: [],
+}
 const sendsFor = (workflowId: string): Record<string, unknown>[] =>
     Array.from({ length: 25 }, (_, index) => ({
         workflow_id: workflowId,
@@ -115,17 +124,7 @@ describe('messagingPeekLogic', () => {
                     results: [],
                     has_more: false,
                 })),
-                '/api/projects/:team_id/hog_flows/:id/': () => [
-                    200,
-                    {
-                        id: FLOW_1,
-                        name: 'Welcome',
-                        status: 'active',
-                        trigger: { type: 'event' },
-                        actions: [],
-                        edges: [],
-                    },
-                ],
+                '/api/projects/:team_id/hog_flows/:id/': () => [200, WORKFLOW],
                 '/api/projects/:team_id/hog_flows/:id/in_flight/': () => {
                     inFlightRequests += 1
                     return [200, IN_FLIGHT]
@@ -278,6 +277,7 @@ describe('messagingPeekLogic', () => {
                 logic.actions.openPeek({ ...MESSAGE, workflow_id: FLOW_2 })
             },
         ],
+        ['went to another page of the list', '/messaging?page=2', () => router.actions.push('/messaging', { page: 2 })],
         [
             'left for the editor while the overview was still mounted',
             `/workflows/${FLOW_1}/workflow`,
@@ -314,17 +314,22 @@ describe('messagingPeekLogic', () => {
         release()
         await expectLogic(logic).toFinishAllListeners()
 
-        expect(router.values.location.pathname).toMatch(new RegExp(`${path}$`))
+        const { pathname, search } = router.values.location
+        expect(`${pathname}${search}`).toMatch(new RegExp(`${path.replace('?', '\\?')}$`))
     })
 
     it('makes one copy when the sender reopens a message whose copy is still being made', async () => {
         const { held, release } = heldResponse()
-        const copies: { name: string; status: string }[] = []
+        const copies: { name: string; status: string; actions: { type: string }[] }[] = []
         useMocks({
             post: {
                 '/api/projects/:team_id/hog_flows/': async ({ request }) => {
-                    copies.push((await request.json()) as { name: string; status: string })
+                    const copy = (await request.json()) as { name: string; status: string; actions: { type: string }[] }
+                    copies.push(copy)
                     await held
+                    if (copy.actions.filter(({ type }) => type === 'trigger').length !== 1) {
+                        return [400, { detail: 'A workflow needs exactly one trigger.' }]
+                    }
                     return [201, { id: FLOW_COPY, name: 'Welcome (copy)' }]
                 },
             },
@@ -342,9 +347,34 @@ describe('messagingPeekLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         expect([copies, busyWhilePending, logic.values.duplicatingId]).toEqual([
-            [expect.objectContaining({ name: 'Welcome (copy)', status: 'draft', actions: [], edges: [] })],
+            [expect.objectContaining({ name: 'Welcome (copy)', status: 'draft', actions: [TRIGGER], edges: [] })],
             FLOW_1,
             null,
         ])
+    })
+
+    it('keeps loading a newly opened message when the earlier message fails to load its workflow', async () => {
+        const releases: Record<string, () => void> = {}
+        useMocks({
+            get: {
+                '/api/projects/:team_id/hog_flows/:id/': ({ params }) =>
+                    new Promise((resolve) => {
+                        releases[String(params.id)] = () =>
+                            resolve(
+                                params.id === FLOW_1 ? [500, { detail: 'nope' }] : [200, { ...WORKFLOW, id: FLOW_2 }]
+                            )
+                    }),
+            },
+        })
+        logic.actions.openPeek(MESSAGE)
+        logic.actions.closePeek()
+        logic.actions.openPeek({ ...MESSAGE, workflow_id: FLOW_2 })
+        await waitFor(() => expect(Object.keys(releases)).toHaveLength(2))
+        releases[FLOW_1]()
+        releases[FLOW_2]()
+        await expectLogic(logic).toFinishAllListeners()
+
+        await expectLogic(logic).toNotHaveDispatchedActions(['loadWorkflowFailure'])
+        expect(logic.values.workflow?.id).toEqual(FLOW_2)
     })
 })
