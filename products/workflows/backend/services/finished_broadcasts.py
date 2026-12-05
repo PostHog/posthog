@@ -218,6 +218,11 @@ def _rolled_out(team: Team) -> bool:
     )
 
 
+def archive_check_rolled_out(team_id: int) -> bool:
+    team = Team.objects.only("id", "uuid", "organization_id").filter(id=team_id).first()
+    return team is not None and _rolled_out(team)
+
+
 def archive_broadcast_if_finished(*, team_id: int, hog_flow_id: UUID, batch_job_id: UUID) -> BroadcastCheck:
     """Archive one broadcast when the send of `batch_job_id` finished and is still its latest, for a team the
     flag is on for."""
@@ -264,6 +269,9 @@ def restore_broadcast_archived_as_sent(*, actor: WorkflowActor, hog_flow_id: UUI
         nonlocal before
         row = HogFlow.objects.get(team_id=actor.team_id, pk=hog_flow_id)
         if row.status != HogFlow.State.ARCHIVED or not row.archived_as_sent:
+            return None
+        # Only the graph the system archived goes live again without the checks of a normal enable.
+        if row.origin_product != HogFlow.OriginProduct.BROADCASTS or not is_plain_broadcast(row.actions):
             return None
         before = field_values(row)
         return {"status": HogFlow.State.ACTIVE}

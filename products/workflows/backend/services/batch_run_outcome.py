@@ -24,6 +24,7 @@ from products.workflows.backend.facade.enums import HogFlowBatchJobState
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.services.batch_jobs import get_batch_job, set_batch_job_status
+from products.workflows.backend.services.finished_broadcasts import archive_check_rolled_out
 
 logger = structlog.get_logger(__name__)
 
@@ -171,7 +172,7 @@ def _schedule_broadcast_archive_check(*, team_id: int, batch_job_id: UUID) -> No
         .values_list("hog_flow_id", flat=True)
         .first()
     )
-    if hog_flow_id is None:
+    if hog_flow_id is None or not archive_check_rolled_out(team_id):
         return
     from products.workflows.backend.tasks.batch_jobs import (  # noqa: PLC0415 — the task module imports this service
         schedule_broadcast_archive_check,

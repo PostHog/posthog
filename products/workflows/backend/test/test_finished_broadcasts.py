@@ -207,11 +207,19 @@ class TestArchiveFinishedBroadcast(APIBaseTest):
             ("broadcast settles failed", "broadcasts", BatchRunSendCounts(started=2, finished=2, errored=2), False),
             ("broadcast still sending", "broadcasts", BatchRunSendCounts(started=2, finished=1, errored=0), False),
             ("batch workflow settles completed", None, BatchRunSendCounts(started=2, finished=2, errored=0), False),
+            (
+                "flag off for the team",
+                "broadcasts",
+                BatchRunSendCounts(started=2, finished=2, errored=0),
+                False,
+                False,
+            ),
         ]
     )
     def test_a_settled_send_queues_the_first_check(
-        self, _name: str, origin_product: str | None, counts: BatchRunSendCounts, queued: bool
+        self, _name: str, origin_product: str | None, counts: BatchRunSendCounts, queued: bool, flag: bool = True
     ) -> None:
+        self.flag_mock.return_value = flag
         flow = self._broadcast(origin_product=origin_product, job="completed")
         job = HogFlowBatchJob.objects.get(hog_flow=flow)
 
@@ -312,7 +320,9 @@ class TestRetryRestoresArchivedBroadcast(APIBaseTest):
         self.dispatch.start()
         self.addCleanup(self.dispatch.stop)
 
-    def _archived_broadcast(self, archived_as_sent: bool) -> tuple[HogFlow, HogFlowBatchJob]:
+    def _archived_broadcast(
+        self, archived_as_sent: bool, actions: list[dict] | None = None
+    ) -> tuple[HogFlow, HogFlowBatchJob]:
         flow = HogFlow.objects.create(
             team=self.team,
             name="Spring sale",
@@ -321,7 +331,7 @@ class TestRetryRestoresArchivedBroadcast(APIBaseTest):
             archived_as_sent=archived_as_sent,
             origin_product="broadcasts",
             trigger=TRIGGER["config"],
-            actions=[TRIGGER, EMAIL, EXIT],
+            actions=actions or [TRIGGER, EMAIL, EXIT],
         )
         [job] = HogFlowBatchJob.objects.bulk_create(
             [HogFlowBatchJob(team=self.team, hog_flow=flow, status="partially_failed")]
@@ -359,14 +369,23 @@ class TestRetryRestoresArchivedBroadcast(APIBaseTest):
         else:
             assert HogFlowBatchJob.objects.filter(hog_flow=flow).count() == 2
 
-    @parameterized.expand([("rerun", 200), ("batch_jobs", 400)])
-    def test_a_retry_leaves_a_broadcast_a_person_archived_archived(self, endpoint: str, status_code: int) -> None:
-        flow, _job = self._archived_broadcast(archived_as_sent=False)
+    @parameterized.expand(
+        [
+            ("archived by hand, rerun", "rerun", 200, False, None),
+            ("archived by hand, send", "batch_jobs", 400, False, None),
+            ("graph no longer a plain broadcast, rerun", "rerun", 200, True, [TRIGGER, DELAY, EMAIL, EXIT]),
+            ("graph no longer a plain broadcast, send", "batch_jobs", 400, True, [TRIGGER, DELAY, EMAIL, EXIT]),
+        ]
+    )
+    def test_a_retry_leaves_the_broadcast_archived(
+        self, _name: str, endpoint: str, status_code: int, archived_as_sent: bool, actions: list[dict] | None
+    ) -> None:
+        flow, _job = self._archived_broadcast(archived_as_sent=archived_as_sent, actions=actions)
 
         response, enqueue = self._retry(flow, endpoint)
 
         assert response.status_code == status_code, response.json()
         flow.refresh_from_db()
-        assert (flow.status, flow.archived_as_sent) == (HogFlow.State.ARCHIVED, False)
+        assert flow.status == HogFlow.State.ARCHIVED
         enqueue.assert_not_called()
         assert HogFlowBatchJob.objects.filter(hog_flow=flow).count() == 1
