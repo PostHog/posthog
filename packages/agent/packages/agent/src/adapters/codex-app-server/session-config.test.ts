@@ -2,6 +2,7 @@ import {
   DEFAULT_OPTION_META_KEY,
   isRestrictedModelOption,
 } from "@posthog/agent-contracts";
+import { forgetGatewayModels } from "@posthog/agent-contracts/model-catalog";
 import { describe, expect, it } from "vitest";
 import {
   buildCodexModes,
@@ -172,6 +173,24 @@ describe("SessionConfigState", () => {
       settings: { model: "gpt-5.6-sol", reasoning_effort: "xhigh" },
     });
   });
+
+  it.each([
+    ["no model listing", true, "gpt-6.2-sol"],
+    ["a model the listing omits", false, "gpt-5.5-codex"],
+  ])(
+    "keeps a pinned effort across a model switch with %s",
+    (_name, withoutListing, nextModel) => {
+      if (withoutListing) forgetGatewayModels();
+      const config = new SessionConfigState("gpt-6.1-sol", "xhigh");
+
+      config.setOption("model", nextModel);
+
+      expect(config.collaborationModeForTurn()).toEqual({
+        mode: "default",
+        settings: { model: nextModel, reasoning_effort: "xhigh" },
+      });
+    },
+  );
 
   it("canonicalizes bypassPermissions during a live mode update", () => {
     const config = new SessionConfigState("gpt-5.5");
