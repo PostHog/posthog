@@ -1,10 +1,13 @@
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
+from unittest.mock import patch
 
 from django.core.cache import cache
+from django.db import DatabaseError
 from django.test import override_settings
 
 from parameterized import parameterized
@@ -213,10 +216,18 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
         assert member_view["health"]["sending_allowance"] is None
         assert "email_sending_paused" not in member_view["health"]["status_reasons"]
 
-    @parameterized.expand([("enforce", True), ("shadow", False), ("off", False)])
-    def test_reports_a_daily_limit_only_while_the_tier_is_enforced(self, mode: str, limited: bool) -> None:
+    @parameterized.expand(
+        [("enforce", False, True), ("enforce", True, True), ("shadow", False, False), ("off", False, False)]
+    )
+    def test_reports_a_daily_limit_only_while_the_tier_is_enforced(
+        self, mode: str, lookup_fails: bool, limited: bool
+    ) -> None:
         cache.clear()
-        with override_settings(WORKFLOWS_EMAIL_TIER_MODE=mode):
+        failed_lookup = patch(
+            "products.workflows.backend.utils.email_sending_tiers._resolve_team_email_sending_tier",
+            side_effect=DatabaseError,
+        )
+        with override_settings(WORKFLOWS_EMAIL_TIER_MODE=mode), failed_lookup if lookup_fails else nullcontext():
             allowance = self._get()["health"]["sending_allowance"]
 
         assert (allowance["emails_per_day"] is not None) == limited

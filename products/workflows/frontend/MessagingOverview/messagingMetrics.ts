@@ -32,17 +32,22 @@ const BROADCAST_STATUS_LABELS: Partial<Record<MessagingBroadcastStateEnumApi, st
     archived: 'Archived',
 }
 
-/** The lifecycle tag a row needs, or null for a message that sends or has sent as planned. */
-export function messageStatusLabel(
-    message: Pick<MessagingMessageApi, 'paused' | 'broadcast_state' | 'status'>
-): string | null {
-    if (message.paused) {
-        return 'Paused'
-    }
-    if (message.broadcast_state) {
-        return BROADCAST_STATUS_LABELS[message.broadcast_state] ?? null
-    }
-    return message.status === 'draft' ? 'Draft' : message.status === 'archived' ? 'Archived' : null
+/** The status tags a row needs; none for a message that sends or has sent as planned. */
+export function messageStatusLabels(
+    message: Pick<MessagingMessageApi, 'paused' | 'email_sending_paused' | 'broadcast_state' | 'status'>
+): string[] {
+    const lifecycle = message.broadcast_state
+        ? BROADCAST_STATUS_LABELS[message.broadcast_state]
+        : message.status === 'draft'
+          ? message.paused && !message.email_sending_paused
+              ? 'Paused'
+              : 'Draft'
+          : message.status === 'archived'
+            ? 'Archived'
+            : undefined
+    return [lifecycle, message.email_sending_paused ? 'Email paused' : undefined].filter(
+        (label): label is string => !!label
+    )
 }
 
 export function ratio(part: number, whole: number): number | null {

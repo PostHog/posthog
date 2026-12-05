@@ -1,4 +1,4 @@
-import { messageStatusLabel, noDeviceRate } from './messagingMetrics'
+import { messageStatusLabels, noDeviceRate } from './messagingMetrics'
 
 describe('messagingMetrics', () => {
     it.each([
@@ -9,16 +9,42 @@ describe('messagingMetrics', () => {
     })
 
     it.each([
-        ['a live workflow', { status: 'active' as const, paused: false, broadcast_state: null }, null],
-        ['a paused workflow', { status: 'active' as const, paused: true, broadcast_state: null }, 'Paused'],
-        ['a draft workflow', { status: 'draft' as const, paused: false, broadcast_state: null }, 'Draft'],
+        [
+            'a live workflow',
+            { status: 'active', paused: false, email_sending_paused: false, broadcast_state: null },
+            [],
+        ],
+        [
+            'a workflow its owner paused',
+            { status: 'draft', paused: true, email_sending_paused: false, broadcast_state: null },
+            ['Paused'],
+        ],
+        [
+            'a live workflow whose email PostHog paused',
+            { status: 'active', paused: true, email_sending_paused: true, broadcast_state: null },
+            ['Email paused'],
+        ],
+        [
+            'a draft workflow',
+            { status: 'draft', paused: false, email_sending_paused: false, broadcast_state: null },
+            ['Draft'],
+        ],
         [
             'a scheduled broadcast',
-            { status: 'active' as const, paused: false, broadcast_state: 'scheduled' as const },
-            'Scheduled',
+            { status: 'active', paused: false, email_sending_paused: false, broadcast_state: 'scheduled' },
+            ['Scheduled'],
         ],
-        ['a sent broadcast', { status: 'active' as const, paused: false, broadcast_state: 'sent' as const }, null],
-    ])('messageStatusLabel tags %s', (_, fields, label) => {
-        expect(messageStatusLabel(fields)).toEqual(label)
+        [
+            'a partly sent broadcast whose email PostHog paused',
+            { status: 'active', paused: true, email_sending_paused: true, broadcast_state: 'partially_sent' },
+            ['Partly sent', 'Email paused'],
+        ],
+        [
+            'a sent broadcast',
+            { status: 'active', paused: false, email_sending_paused: false, broadcast_state: 'sent' },
+            [],
+        ],
+    ] as const)('messageStatusLabels tags %s', (_, fields, labels) => {
+        expect(messageStatusLabels(fields)).toEqual(labels)
     })
 })

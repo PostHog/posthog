@@ -12,7 +12,7 @@ import { MessagingKindIcon } from './MessagingKindIcon'
 import { MessagingMetricCell } from './MessagingMetricCell'
 import {
     ATTENTION_REASON_LABELS,
-    messageStatusLabel,
+    messageStatusLabels,
     KIND_LABELS,
     bounceRate,
     clickRate,
@@ -49,11 +49,11 @@ const COLUMNS: LemonTableColumns<MessagingMessageApi> = [
                     </span>
                     <div className="flex flex-wrap items-center gap-1">
                         <LemonTag size="small">{KIND_LABELS[message.kind]}</LemonTag>
-                        {messageStatusLabel(message) && (
-                            <LemonTag size="small" type="muted">
-                                {messageStatusLabel(message)}
+                        {messageStatusLabels(message).map((label) => (
+                            <LemonTag key={label} size="small" type="muted">
+                                {label}
                             </LemonTag>
-                        )}
+                        ))}
                         {message.is_code_send && (
                             <LemonTag size="small" type="highlight">
                                 Code send
