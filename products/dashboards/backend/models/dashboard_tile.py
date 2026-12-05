@@ -317,6 +317,10 @@ class DashboardTile(models.Model):
                 "insight__created_by",
                 "insight__last_modified_by",
                 "insight__team",
+                "text__created_by",
+                "text__last_modified_by",
+                "button_tile__created_by",
+                "button_tile__last_modified_by",
                 "widget__created_by",
                 "widget__last_modified_by",
             )
