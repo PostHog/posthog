@@ -14,6 +14,7 @@ import re2
 from posthog.dataclasses import frozen
 
 from products.metrics.backend.promql import CLAUSE_LABEL
+from products.metrics.backend.variables import promql_string_escape
 
 TokenKind = Literal["space", "string", "number", "ident", "variable", "punct"]
 
@@ -252,7 +253,9 @@ def combine_targets(targets: list[tuple[str, str]]) -> str:
     """
     if len(targets) == 1:
         return targets[0][1]
-    labelled = [f'label_replace({expr}, "{CLAUSE_LABEL}", "{clause}", "", "")' for clause, expr in targets]
+    labelled = [
+        f'label_replace({expr}, "{CLAUSE_LABEL}", "{promql_string_escape(clause)}", "", "")' for clause, expr in targets
+    ]
     return " or ".join(labelled)
 
 
