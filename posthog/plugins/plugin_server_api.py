@@ -33,7 +33,7 @@ class _PooledReadsFreshWrites(HTTPAdapter):
         try:
             return super().send(request, *args, **kwargs)
         except requests.ConnectionError:
-            return super().send(request, *args, **kwargs)
+            return self._connection_per_call.send(request, *args, **kwargs)
 
 
 def _session_that_pools_reads_and_opens_a_connection_per_write() -> requests.Session:
