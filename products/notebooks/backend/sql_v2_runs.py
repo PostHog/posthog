@@ -38,6 +38,9 @@ from products.notebooks.backend.models import KernelRuntime, Notebook, NotebookN
 from products.notebooks.backend.sql_v2 import _find_running_runtime
 from products.notebooks.backend.sql_v2_concurrency import release_run_slots, renew_run_slots
 from products.notebooks.backend.sql_v2_metrics import OUTCOME_TIMED_OUT, outcome_for_status, record_node_run_terminal
+from products.security.backend.facade.api import access_refused
+from products.security.backend.facade.contracts import SubjectInput as SecuritySubject
+from products.security.backend.facade.enums import Surface as SecuritySurface
 
 logger = structlog.get_logger(__name__)
 
@@ -178,6 +181,8 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[
             "credential_personal_api_key_id",
             "user_id",
             "user__is_active",
+            "user__email",
+            "user__uuid",
             "team__organization__is_active",
             "team__organization__is_pending_deletion",
             "notebook_id",
@@ -198,6 +203,8 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[
         key_id,
         user_id,
         user_is_active,
+        user_email,
+        user_uuid,
         organization_is_active,
         organization_pending_deletion,
         notebook_id,
@@ -222,6 +229,10 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[
         raise PermissionDenied("This run's organization is deactivated or pending deletion.")
     if user_id is not None and not user_is_active:
         raise PermissionDenied("The user who started this run is deactivated.")
+    if user_id is not None and access_refused(
+        SecuritySubject(email=user_email, user_uuid=str(user_uuid)), SecuritySurface.APP, call_site="notebook_run"
+    ):
+        raise PermissionDenied("The user who started this run is blocked.")
     if user_id is not None and not _user_may_run_queries(team_id, user_id, notebook_id, notebook_created_by_id):
         raise PermissionDenied("The user who started this run can no longer run queries in this notebook.")
     if (
