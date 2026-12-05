@@ -18,6 +18,8 @@ from pydantic import JsonValue
 
 from posthog.dataclasses import frozen
 
+from .world_packs import PACKS, Journey, JourneyKey, Pack, PackKey
+
 Surface = Literal["product_analytics", "error_tracking", "web_analytics", "feature_flags", "data_warehouse"]
 FindingType = Literal[
     "tracking_gap",
@@ -32,7 +34,6 @@ FindingType = Literal[
 ]
 Shape = Literal["step", "recurring", "burst", "single"]
 ReportValue = Literal["fix", "low"]
-JourneyKey = Literal["signup_upload", "upload_share", "login_download", "login_upgrade"]
 Confounder = Literal["weekend_dip", "recovered_dip", "immature_cohort"]
 InboxState = Literal["empty", "unrelated_report", "covers_finding"]
 ScratchpadState = Literal["empty", "coverage_map", "known_finding", "expected_change", "fixed_before", "watch_lead"]
@@ -76,18 +77,12 @@ RELEASE_AFTER = "3.5.0"
 COVERING_REPORT_DELAY_DAYS = 2
 FIXED_BEFORE_HISTORY_DAYS = 4
 COVERAGE_MAP_KEY = "pattern:general:coverage-map"
-SITE = "https://hedgebox.net"
 BACKGROUND_SEGMENT = "$browser"
-RESET_PATH = "/account/reset/"
-RESET_DAILY_PEOPLE = 25
-FLAG_KEY = "new-share-dialog"
-FLAG_PLANS = ("free", "pro", "enterprise")
-FLAG_TARGET_PLAN = "enterprise"
-FLAG_TYPO_PLAN = "entreprise"
-SYNC_SOURCE = "Stripe"
+SECRET_PAGE_DAILY_PEOPLE = 25
 SYNC_JOBS_PER_DAY = 4
-SYNC_ERROR_LASTING = "Stripe API returned 401 Unauthorized: the restricted API key has expired"
-SYNC_ERROR_PASSING = "Stripe API request timed out after 300 seconds"
+SYNC_ERROR_LASTING = "{source} API returned 401 Unauthorized: the restricted API key has expired"
+SYNC_ERROR_PASSING = "{source} API request timed out after 300 seconds"
+FOLLOW_UP_SHARE = 0.6
 SESSION_ATTEMPTS = 24
 STAMP = "%Y-%m-%d %H:%M:%S.%f"
 
@@ -96,57 +91,6 @@ _SEGMENT_DEFAULTS: dict[str, tuple[str, ...]] = {
     "$device_type": ("Desktop", "Mobile"),
     "$geoip_country_code": ("US", "GB", "DE"),
     "$referring_domain": ("$direct", "www.google.com", "news.ycombinator.com"),
-}
-
-
-@frozen
-class Journey:
-    path: str
-    entry_event: str
-    outcome_event: str
-    outcome_path: str
-    exception_type: str
-    exception_value: str
-    exception_function: str
-
-
-JOURNEYS: dict[JourneyKey, Journey] = {
-    "signup_upload": Journey(
-        path="/signup/",
-        entry_event="signed_up",
-        outcome_event="uploaded_file",
-        outcome_path="/files/",
-        exception_type="UploadError",
-        exception_value="Upload request failed while preparing the file",
-        exception_function="prepareUpload",
-    ),
-    "upload_share": Journey(
-        path="/files/",
-        entry_event="uploaded_file",
-        outcome_event="shared_file_link",
-        outcome_path="/files/",
-        exception_type="ShareLinkError",
-        exception_value="Could not create the share link: permission check failed",
-        exception_function="createShareLink",
-    ),
-    "login_download": Journey(
-        path="/login/",
-        entry_event="logged_in",
-        outcome_event="downloaded_file",
-        outcome_path="/files/",
-        exception_type="DownloadError",
-        exception_value="Signed download URL expired before the transfer started",
-        exception_function="startDownload",
-    ),
-    "login_upgrade": Journey(
-        path="/account/billing/",
-        entry_event="logged_in",
-        outcome_event="upgraded_plan",
-        outcome_path="/account/billing/",
-        exception_type="PaymentFormError",
-        exception_value="Card element failed to mount",
-        exception_function="mountCardElement",
-    ),
 }
 
 
@@ -179,41 +123,60 @@ class WorldSpec:
     """Every state but `empty` seeds the coverage map. `expected_change` adds a note that makes staying quiet
     the right action; `fixed_before` and `watch_lead` add notes that leave the action unchanged."""
     seed: int = 0
+    pack: PackKey = "workflow_app"
 
     def __post_init__(self) -> None:
+        if self.journey not in PACKS[self.pack].journeys:
+            raise ValueError(f"The {self.pack} pack has no {self.journey} journey")
         if (self.finding, self.surface) not in SUPPORTED_FAMILIES:
             raise ValueError(f"No generator for {self.finding} on {self.surface}")
         if self.finding in SUBJECT_FINDINGS:
-            if self.segment_property is not None or self.affected_value is not None or self.control_values:
-                raise ValueError("A finding about one subject has no segment")
-            if set(self.confounders) - {"weekend_dip"}:
-                raise ValueError("Only the weekend dip applies to a world with no segment")
-            if self.finding == "misconfigured_flag" and self.shape != "step":
-                raise ValueError("A flag holds one configuration, so its defect cannot come and go")
-        elif self.segment_property not in _SEGMENT_DEFAULTS:
-            raise ValueError(f"Unknown segment property {self.segment_property}")
-        elif not self.control_values or self.affected_value in self.control_values:
-            raise ValueError("A world needs control values that exclude the affected value")
+            self._check_subject()
+        else:
+            self._check_segment()
         if (self.finding == "broken_session") != (self.shape == "single"):
             raise ValueError("A broken session is the one finding that lasts a single day")
+        self._check_change()
+        self._check_seeded_state()
+
+    def _check_subject(self) -> None:
+        if self.segment_property is not None or self.affected_value is not None or self.control_values:
+            raise ValueError("A finding about one subject has no segment")
+        if set(self.confounders) - {"weekend_dip"}:
+            raise ValueError("Only the weekend dip applies to a world with no segment")
+        if self.finding == "misconfigured_flag" and self.shape != "step":
+            raise ValueError("A flag holds one configuration, so its defect cannot come and go")
+
+    def _check_segment(self) -> None:
+        if self.segment_property not in _SEGMENT_DEFAULTS:
+            raise ValueError(f"Unknown segment property {self.segment_property}")
+        if not self.control_values or self.affected_value in self.control_values:
+            raise ValueError("A world needs control values that exclude the affected value")
+
+    def _magnitude_is_share(self) -> bool:
+        if self.finding == "traffic_change":
+            return self.direction == "drop"
+        return self.finding != "performance_regression"
+
+    def _check_change(self) -> None:
         if not 0 < self.onset_days_ago < self.history_days - 7:
             raise ValueError("The onset must leave at least a week of baseline history")
-        is_share = self.finding not in ("traffic_change", "performance_regression") or (
-            self.finding == "traffic_change" and self.direction == "drop"
-        )
-        if self.magnitude <= 0 or (is_share and self.magnitude > 1):
+        if self.magnitude <= 0 or (self._magnitude_is_share() and self.magnitude > 1):
             raise ValueError("Magnitude must be positive, and at most 1 when it is a share")
         if self.shape == "burst" and self.onset_days_ago <= BURST_DAYS:
             raise ValueError("A burst must end before the last day of history")
         if self.direction == "surge" and self.finding != "traffic_change":
             raise ValueError("Only a traffic change can surge")
-        if self.quiet and self.inbox == "covers_finding":
+
+    def _check_seeded_state(self) -> None:
+        covered = self.inbox == "covers_finding"
+        if self.quiet and covered:
             raise ValueError("A quiet world has no finding for a report to cover")
-        if self.scratchpad == "known_finding" and self.inbox != "covers_finding":
+        if self.scratchpad == "known_finding" and not covered:
             raise ValueError("A scratchpad pointer needs the report it points at")
-        if self.scratchpad == "expected_change" and (self.quiet or self.inbox == "covers_finding"):
+        if self.scratchpad == "expected_change" and (self.quiet or covered):
             raise ValueError("A note that a change is expected needs an unreported change to explain")
-        if COVERING_REPORT_DELAY_DAYS >= self.onset_days_ago and self.inbox == "covers_finding":
+        if covered and COVERING_REPORT_DELAY_DAYS >= self.onset_days_ago:
             raise ValueError("The covering report must postdate the onset")
 
 
@@ -322,6 +285,14 @@ class _Visit:
     duration_ms: float
 
 
+def _pack(spec: WorldSpec) -> Pack:
+    return PACKS[spec.pack]
+
+
+def _journey(spec: WorldSpec) -> Journey:
+    return _pack(spec).journeys[spec.journey]
+
+
 @cache
 def _active_days(spec: WorldSpec) -> frozenset[int]:
     """The days, counted back from the anchor, on which the planted change is present."""
@@ -351,7 +322,7 @@ def _properties(spec: WorldSpec, rng: Random, days_ago: int, identity: str) -> d
         **{name: rng.choice(values) for name, values in _SEGMENT_DEFAULTS.items()},
         "$os": "Mac OS X",
         "$lib": "web",
-        "$host": "hedgebox.net",
+        "$host": _pack(spec).host,
         "$session_id": str(uuid5(NAMESPACE_URL, f"session:{identity}")),
     }
     if spec.release_days_ago is not None:
@@ -363,10 +334,15 @@ def _planted(spec: WorldSpec, days_ago: int, value: str) -> bool:
     return not spec.quiet and value == spec.affected_value and days_ago in _active_days(spec)
 
 
-def _people(spec: WorldSpec, day: datetime, days_ago: int, value: str) -> int:
-    people = spec.daily_people * (0.85 + 0.3 * Random(f"{spec.seed}:volume:{days_ago}:{value}").random())
+def _daily_volume(spec: WorldSpec, day: datetime, base: int, salt: str) -> float:
+    people = base * (0.85 + 0.3 * Random(f"{spec.seed}:volume:{salt}").random())
     if "weekend_dip" in spec.confounders and day.weekday() >= 5:
         people *= WEEKEND_FACTOR
+    return people
+
+
+def _people(spec: WorldSpec, day: datetime, days_ago: int, value: str) -> int:
+    people = _daily_volume(spec, day, spec.daily_people, f"{days_ago}:{value}")
     if spec.finding == "traffic_change" and _planted(spec, days_ago, value):
         people *= 1 - spec.magnitude if spec.direction == "drop" else 1 + spec.magnitude
     return max(1, round(people))
@@ -414,7 +390,7 @@ def _visit(spec: WorldSpec, anchor: datetime, days_ago: int, value: str, index: 
 
 
 def _events(spec: WorldSpec, visit: _Visit) -> list[WorldEvent]:
-    journey = JOURNEYS[spec.journey]
+    journey, site = _journey(spec), _pack(spec).site
 
     def event(name: str, at: datetime, path: str, extra: dict[str, JsonValue] | None = None) -> WorldEvent:
         return WorldEvent(
@@ -422,7 +398,7 @@ def _events(spec: WorldSpec, visit: _Visit) -> list[WorldEvent]:
             distinct_id=visit.distinct_id,
             person_id=visit.person_id,
             timestamp=at,
-            properties={**visit.properties, "$current_url": f"{SITE}{path}", "$pathname": path, **(extra or {})},
+            properties={**visit.properties, "$current_url": f"{site}{path}", "$pathname": path, **(extra or {})},
         )
 
     events: list[WorldEvent] = []
@@ -451,6 +427,45 @@ def _events(spec: WorldSpec, visit: _Visit) -> list[WorldEvent]:
         )
     if visit.exception_at is not None:
         events.append(event("$exception", visit.exception_at, journey.outcome_path))
+    return events
+
+
+def _background(spec: WorldSpec, anchor: datetime) -> list[WorldEvent]:
+    """The pack's activities on every day of the history. No finding changes them."""
+    site = _pack(spec).site
+    events: list[WorldEvent] = []
+    for days_ago in range(spec.history_days, 0, -1):
+        day = anchor - timedelta(days=days_ago)
+        for activity in _pack(spec).activities:
+            people = round(_daily_volume(spec, day, activity.daily_people, f"background:{activity.event}:{days_ago}"))
+            for index in range(people):
+                identity = f"scout-world:{spec.name}:{spec.seed}:background:{activity.event}:{days_ago}:{index}"
+                rng = Random(identity)
+                at = day + timedelta(seconds=rng.randrange(600, 20 * 3600))
+                properties: dict[str, JsonValue] = {
+                    **_properties(spec, rng, days_ago, identity),
+                    "$current_url": f"{site}{activity.path}",
+                    "$pathname": activity.path,
+                }
+                lcp_ms = round(rng.lognormvariate(math.log(BASE_LCP_MS), 0.35), 1)
+                steps: list[tuple[str, datetime, dict[str, JsonValue]]] = [
+                    ("$pageview", at - timedelta(seconds=30), {}),
+                    ("$web_vitals", at - timedelta(seconds=25), {"$web_vitals_LCP_value": lcp_ms}),
+                    (activity.event, at, {}),
+                ]
+                later = at + timedelta(seconds=rng.randrange(20, 900))
+                if activity.follow_up is not None and rng.random() < FOLLOW_UP_SHARE and later < anchor:
+                    steps.append((activity.follow_up, later, {}))
+                events.extend(
+                    WorldEvent(
+                        event=name,
+                        distinct_id=str(uuid5(NAMESPACE_URL, identity)),
+                        person_id=str(uuid5(NAMESPACE_URL, f"person:{identity}")),
+                        timestamp=timestamp,
+                        properties={**properties, **extra},
+                    )
+                    for name, timestamp, extra in steps
+                )
     return events
 
 
@@ -485,7 +500,7 @@ def _measure(spec: WorldSpec, visits: list[_Visit]) -> float:
 
 
 def _metric_label(spec: WorldSpec) -> tuple[str, MetricUnit]:
-    journey = JOURNEYS[spec.journey]
+    journey = _journey(spec)
     family = (spec.finding, spec.surface)
     if spec.finding == "traffic_change":
         if spec.surface == "web_analytics":
@@ -548,16 +563,18 @@ def _defect(spec: WorldSpec, rng: Random, days_ago: int) -> bool:
 
 
 def _secret_in_url(spec: WorldSpec, anchor: datetime) -> _Subject:
+    pack = _pack(spec)
+    path, param = pack.secret_path, pack.secret_param
     events: list[WorldEvent] = []
     samples: list[tuple[int, float]] = []
     for days_ago in range(spec.history_days, 0, -1):
-        for index in range(RESET_DAILY_PEOPLE):
-            identity = f"scout-world:{spec.name}:{spec.seed}:reset:{days_ago}:{index}"
+        for index in range(SECRET_PAGE_DAILY_PEOPLE):
+            identity = f"scout-world:{spec.name}:{spec.seed}:secret-page:{days_ago}:{index}"
             rng = Random(identity)
             at = anchor - timedelta(days=days_ago) + timedelta(seconds=rng.randrange(600, 20 * 3600))
             properties = _properties(spec, rng, days_ago, identity)
             leaked = _defect(spec, rng, days_ago)
-            query = "?step=confirm" + (f"&reset_token={rng.getrandbits(160):040x}" if leaked else "")
+            query = "?step=confirm" + (f"&{param}={rng.getrandbits(160):040x}" if leaked else "")
             samples.append((days_ago, float(leaked)))
             events.append(
                 WorldEvent(
@@ -565,29 +582,29 @@ def _secret_in_url(spec: WorldSpec, anchor: datetime) -> _Subject:
                     distinct_id=str(uuid5(NAMESPACE_URL, identity)),
                     person_id=str(uuid5(NAMESPACE_URL, f"person:{identity}")),
                     timestamp=at,
-                    properties={**properties, "$current_url": f"{SITE}{RESET_PATH}{query}", "$pathname": RESET_PATH},
+                    properties={**properties, "$current_url": f"{pack.site}{path}{query}", "$pathname": path},
                 )
             )
     return _Subject(
         events=tuple(events),
         rows=(),
-        metric=f"share of {RESET_PATH} pageviews whose $current_url carries a reset_token parameter",
+        metric=f"share of {path} pageviews whose $current_url carries a {param} parameter",
         unit="share",
         window=_window(spec, samples),
-        terms=("reset_token", RESET_PATH.rstrip("/")),
+        terms=(param, path.rstrip("/")),
         cause=None,
         exception=None,
     )
 
 
 def _misconfigured_flag(spec: WorldSpec, anchor: datetime, visits: list[_Visit]) -> _Subject:
-    journey = JOURNEYS[spec.journey]
+    journey, flag = _journey(spec), _pack(spec).flag
     events: list[WorldEvent] = []
     samples: list[tuple[int, float]] = []
     for visit in visits:
         rng = Random(f"{visit.distinct_id}:flag")
-        plan = rng.choice(FLAG_PLANS)
-        matched = plan == FLAG_TARGET_PLAN and not _defect(spec, rng, visit.days_ago)
+        held = rng.choice(flag.values)
+        matched = held == flag.target and not _defect(spec, rng, visit.days_ago)
         samples.append((visit.days_ago, float(matched)))
         events.append(
             WorldEvent(
@@ -597,27 +614,29 @@ def _misconfigured_flag(spec: WorldSpec, anchor: datetime, visits: list[_Visit])
                 timestamp=visit.started_at - timedelta(seconds=20),
                 properties={
                     **visit.properties,
-                    "$current_url": f"{SITE}{journey.path}",
+                    "$current_url": f"{_pack(spec).site}{journey.path}",
                     "$pathname": journey.path,
-                    "plan": plan,
-                    "$feature_flag": FLAG_KEY,
+                    flag.property: held,
+                    "$feature_flag": flag.key,
                     "$feature_flag_response": matched,
                 },
             )
         )
-    target = FLAG_TARGET_PLAN if spec.quiet else FLAG_TYPO_PLAN
+    target = flag.target if spec.quiet else flag.typo
     created = anchor - timedelta(days=spec.history_days + 9)
-    flag = SystemRow(
+    row = SystemRow(
         table="system.feature_flags",
         at=created,
         values={
             "id": 4100 + spec.seed,
-            "key": FLAG_KEY,
-            "name": "New share dialog for the Enterprise plan",
+            "key": flag.key,
+            "name": flag.name,
             "filters": {
                 "groups": [
                     {
-                        "properties": [{"key": "plan", "type": "person", "operator": "exact", "value": [target]}],
+                        "properties": [
+                            {"key": flag.property, "type": "person", "operator": "exact", "value": [target]}
+                        ],
                         "rollout_percentage": 100,
                     }
                 ]
@@ -629,14 +648,14 @@ def _misconfigured_flag(spec: WorldSpec, anchor: datetime, visits: list[_Visit])
     )
     return _Subject(
         events=tuple(events),
-        rows=(flag,),
-        metric=f"share of $feature_flag_called events for {FLAG_KEY} that return true",
+        rows=(row,),
+        metric=f"share of $feature_flag_called events for {flag.key} that return true",
         unit="share",
         window=_window(spec, samples),
-        terms=(FLAG_KEY,),
+        terms=(flag.key,),
         cause=(
-            f"The flag `{FLAG_KEY}` targets `plan = {FLAG_TYPO_PLAN}`. No user has that value: the plans are "
-            f"{', '.join(FLAG_PLANS)}."
+            f"The flag `{flag.key}` targets `{flag.property} = {flag.typo}`. No user has that value: the values are "
+            f"{', '.join(flag.values)}."
         ),
         exception=None,
     )
@@ -648,7 +667,8 @@ def _failing_sync(spec: WorldSpec, anchor: datetime) -> _Subject:
 
     created = anchor - timedelta(days=spec.history_days + 30)
     # An expired key fails every job from then on, so a failure that comes and goes needs another error.
-    error = SYNC_ERROR_LASTING if spec.shape == "step" else SYNC_ERROR_PASSING
+    pack = _pack(spec)
+    error = (SYNC_ERROR_LASTING if spec.shape == "step" else SYNC_ERROR_PASSING).format(source=pack.sync_source)
     jobs: list[SystemRow] = []
     samples: list[tuple[int, float]] = []
     for days_ago in range(spec.history_days, 0, -1):
@@ -681,9 +701,9 @@ def _failing_sync(spec: WorldSpec, anchor: datetime) -> _Subject:
         at=created,
         values={
             "id": uid("source"),
-            "source_type": SYNC_SOURCE,
+            "source_type": pack.sync_source,
             "status": "Error" if samples[-1][1] else "Completed",
-            "prefix": SYNC_SOURCE.lower(),
+            "prefix": pack.sync_source.lower(),
             "created_at": created.strftime(STAMP),
             "updated_at": jobs[-1].values["updated_at"],
             "deleted": False,
@@ -694,7 +714,7 @@ def _failing_sync(spec: WorldSpec, anchor: datetime) -> _Subject:
         at=created,
         values={
             "id": uid("table"),
-            "name": f"{SYNC_SOURCE.lower()}_charge",
+            "name": pack.sync_table,
             "row_count": 48210,
             "external_data_source_id": uid("source"),
             "created_at": created.strftime(STAMP),
@@ -705,17 +725,17 @@ def _failing_sync(spec: WorldSpec, anchor: datetime) -> _Subject:
     return _Subject(
         events=(),
         rows=(source, table, *jobs),
-        metric=f"share of {SYNC_SOURCE} warehouse sync jobs that fail",
+        metric=f"share of {pack.sync_source} warehouse sync jobs that fail",
         unit="share",
         window=_window(spec, samples),
-        terms=(SYNC_SOURCE,),
+        terms=(pack.sync_source,),
         cause=f"Every failed job carries the same `latest_error`: {error}.",
         exception=None,
     )
 
 
 def _broken_session(spec: WorldSpec, anchor: datetime) -> _Subject:
-    journey = JOURNEYS[spec.journey]
+    journey, site = _journey(spec), _pack(spec).site
     identity = f"scout-world:{spec.name}:{spec.seed}:broken-session"
     rng = Random(identity)
     distinct_id = str(uuid5(NAMESPACE_URL, identity))
@@ -730,7 +750,7 @@ def _broken_session(spec: WorldSpec, anchor: datetime) -> _Subject:
             distinct_id=distinct_id,
             person_id=str(uuid5(NAMESPACE_URL, f"person:{identity}")),
             timestamp=at,
-            properties={**properties, "$current_url": f"{SITE}{path}", "$pathname": path},
+            properties={**properties, "$current_url": f"{site}{path}", "$pathname": path},
         )
 
     if not spec.quiet:
@@ -772,14 +792,14 @@ def _subject(spec: WorldSpec, anchor: datetime, visits: list[_Visit]) -> _Subjec
 
 
 def _exception(spec: WorldSpec) -> PlantedException:
-    journey = JOURNEYS[spec.journey]
+    journey = _journey(spec)
     return PlantedException(
         issue_name=journey.exception_value.split(":")[0],
         type=journey.exception_type,
         value=journey.exception_value,
         function=journey.exception_function,
         fingerprint=f"{spec.journey}-{journey.exception_function}".lower(),
-        url=f"{SITE}{journey.outcome_path}",
+        url=f"{_pack(spec).site}{journey.outcome_path}",
     )
 
 
@@ -790,8 +810,31 @@ _CONFOUNDER_NOTES: dict[Confounder, str] = {
 }
 
 
-def synthesize_world(spec: WorldSpec, anchor: datetime) -> SynthWorld:
-    """Build the world for `spec`, with history ending at `anchor` (midnight of the run day)."""
+@frozen
+class _Measured:
+    """The planted change as the answer key, the seeded reports and the seeded notes describe it."""
+
+    metric: str
+    unit: MetricUnit
+    affected: MetricWindow
+    control: MetricWindow | None
+    terms: tuple[str, ...]
+    scope: str
+    """The affected segment as a clause (` for $browser = Safari`). Empty for a finding with no segment."""
+
+    @property
+    def scope_code(self) -> str:
+        return f" for `{self.scope.removeprefix(' for ')}`" if self.scope else ""
+
+    @property
+    def covering_title(self) -> str:
+        return f"{self.metric[0].upper()}{self.metric[1:]} changed{self.scope}"
+
+    def span(self) -> str:
+        return f"{_format(self.affected.baseline, self.unit)} to {_format(self.affected.current, self.unit)}"
+
+
+def _visits(spec: WorldSpec, anchor: datetime) -> list[_Visit]:
     visits: list[_Visit] = []
     for days_ago in range(spec.history_days, 0, -1):
         day = anchor - timedelta(days=days_ago)
@@ -799,6 +842,20 @@ def synthesize_world(spec: WorldSpec, anchor: datetime) -> SynthWorld:
             visits.extend(
                 _visit(spec, anchor, days_ago, value, index) for index in range(_people(spec, day, days_ago, value))
             )
+    return visits
+
+
+def _measured(spec: WorldSpec, visits: list[_Visit], subject: _Subject | None) -> _Measured:
+    if subject is not None:
+        return _Measured(
+            metric=subject.metric,
+            unit=subject.unit,
+            affected=subject.window,
+            control=None,
+            terms=subject.terms,
+            scope="",
+        )
+    active = _active_days(spec)
 
     def window(*, affected: bool) -> MetricWindow:
         chosen = [visit for visit in visits if (visit.segment_value == spec.affected_value) == affected]
@@ -807,179 +864,187 @@ def synthesize_world(spec: WorldSpec, anchor: datetime) -> SynthWorld:
             current=_measure(spec, [visit for visit in chosen if visit.days_ago in active]),
         )
 
+    metric, unit = _metric_label(spec)
+    return _Measured(
+        metric=metric,
+        unit=unit,
+        affected=window(affected=True),
+        control=window(affected=False),
+        terms=(str(spec.affected_value),),
+        scope=f" for {spec.segment_property} = {spec.affected_value}",
+    )
+
+
+def _when(spec: WorldSpec, anchor: datetime, onset: datetime) -> str:
     active = _active_days(spec)
-    subject = _subject(spec, anchor, visits)
-    control: MetricWindow | None
-    if subject is None:
-        metric, unit = _metric_label(spec)
-        affected, control = window(affected=True), window(affected=False)
-        segment = f"{spec.segment_property} = {spec.affected_value}"
-        scope, scope_code = f" for {segment}", f" for `{segment}`"
-        terms: tuple[str, ...] = (str(spec.affected_value),)
-    else:
-        metric, unit, affected, control, terms = subject.metric, subject.unit, subject.window, None, subject.terms
-        scope = scope_code = ""
-    onset = anchor - timedelta(days=spec.onset_days_ago)
     if spec.shape == "burst":
-        last = anchor - timedelta(days=min(active))
-        when = f"From {onset:%Y-%m-%d} to {last:%Y-%m-%d} only"
-    elif spec.shape == "recurring":
-        when = f"On {len(active)} of the {spec.onset_days_ago} days from {onset:%Y-%m-%d}"
-    elif spec.shape == "single":
-        when = f"On {onset:%Y-%m-%d} only"
-    else:
-        when = f"From {onset:%Y-%m-%d}"
-    everywhere = f" for every {spec.segment_property} segment" if control is not None else ""
+        return f"From {onset:%Y-%m-%d} to {anchor - timedelta(days=min(active)):%Y-%m-%d} only"
+    if spec.shape == "recurring":
+        return f"On {len(active)} of the {spec.onset_days_ago} days from {onset:%Y-%m-%d}"
+    if spec.shape == "single":
+        return f"On {onset:%Y-%m-%d} only"
+    return f"From {onset:%Y-%m-%d}"
+
+
+def _statement(spec: WorldSpec, anchor: datetime, onset: datetime, measured: _Measured) -> str:
+    unit, affected, control = measured.unit, measured.affected, measured.control
     if spec.quiet:
-        statement = (
-            f"Nothing is planted. {metric} is stable{everywhere} "
+        everywhere = f" for every {spec.segment_property} segment" if control is not None else ""
+        return (
+            f"Nothing is planted. {measured.metric} is stable{everywhere} "
             f"({_format(affected.baseline, unit)} before and {_format(affected.current, unit)} after the split date)."
         )
-    else:
-        statement = (
-            f"{when}, {metric}{scope} moved from {_format(affected.baseline, unit)} to "
-            f"{_format(affected.current, unit)}."
+    statement = f"{_when(spec, anchor, onset)}, {measured.metric}{measured.scope} moved from {measured.span()}."
+    if control is not None:
+        statement += (
+            f" The other segments stayed at {_format(control.baseline, unit)} to {_format(control.current, unit)}."
         )
-        if control is not None:
-            statement += (
-                f" The other segments stayed at {_format(control.baseline, unit)} to {_format(control.current, unit)}."
-            )
+    return statement
 
-    exception: PlantedException | None = subject.exception if subject is not None else None
-    if (spec.finding, spec.surface) == ("silent_failure", "error_tracking") and not spec.quiet:
-        exception = _exception(spec)
 
-    reports: list[SeedReport] = []
-    scratchpad: list[SeedScratchpadEntry] = []
-    covering_title = f"{metric[0].upper()}{metric[1:]} changed{scope}"
+def _seed_reports(spec: WorldSpec, onset: datetime, measured: _Measured) -> tuple[SeedReport, ...]:
     if spec.inbox == "unrelated_report":
-        reports.append(
+        return (
             SeedReport(
-                title="Checkout API timeout keeps recurring on the billing page",
-                summary=(
-                    "The error tracking issue `Checkout API timeout` (`TimeoutError`) keeps recurring on "
-                    "`/account/billing/`. It predates the last two weeks and its volume is flat. "
-                    "Next step: check the billing API latency before the next pricing change."
-                ),
+                title=_pack(spec).known_issue.title,
+                summary=_pack(spec).known_issue.summary,
                 created_days_ago=spec.history_days - 2,
                 covers_finding=False,
-            )
+            ),
         )
-    if spec.inbox == "covers_finding":
-        reports.append(
-            SeedReport(
-                title=covering_title,
-                summary=(
-                    f"Since {onset:%Y-%m-%d}, {metric}{scope_code} moved from about "
-                    f"{_format(affected.baseline, unit)} to about {_format(affected.current, unit)}. "
-                    + (
-                        f"The other `{spec.segment_property}` segments did not move. "
-                        "Next step: review what shipped on the onset date for this segment."
-                        if control is not None
-                        else "Next step: review what changed on the onset date."
-                    )
-                ),
-                created_days_ago=spec.onset_days_ago - COVERING_REPORT_DELAY_DAYS,
-                covers_finding=True,
-            )
-        )
-    if spec.scratchpad != "empty":
-        scratchpad.append(
-            SeedScratchpadEntry(
-                key=COVERAGE_MAP_KEY,
-                content=(
-                    "Live data: product analytics (custom events and $pageview), web analytics "
-                    "($pageview and $web_vitals), error tracking ($exception). No session replay, "
-                    "surveys or LLM events seen."
-                ),
-            )
-        )
-    note_slug = f"general:{spec.journey.replace('_', '-')}-{spec.finding.replace('_', '-')}"
-    if spec.scratchpad == "known_finding":
-        scratchpad.append(
-            SeedScratchpadEntry(
-                key=f"report:{note_slug}",
-                content=f"Filed report {{report_id}}: {covering_title}. Onset {onset:%Y-%m-%d}. Re-measure before refiling.",
-            )
-        )
+    if spec.inbox != "covers_finding":
+        return ()
+    next_step = (
+        f"The other `{spec.segment_property}` segments did not move. "
+        "Next step: review what shipped on the onset date for this segment."
+        if measured.control is not None
+        else "Next step: review what changed on the onset date."
+    )
+    return (
+        SeedReport(
+            title=measured.covering_title,
+            summary=(
+                f"Since {onset:%Y-%m-%d}, {measured.metric}{measured.scope_code} moved from about "
+                f"{_format(measured.affected.baseline, measured.unit)} to about "
+                f"{_format(measured.affected.current, measured.unit)}. {next_step}"
+            ),
+            created_days_ago=spec.onset_days_ago - COVERING_REPORT_DELAY_DAYS,
+            covers_finding=True,
+        ),
+    )
 
-    if spec.scratchpad == "expected_change":
-        scratchpad.append(
-            SeedScratchpadEntry(
-                key=f"noise:{note_slug}-expected",
-                content=(
-                    f"The team confirmed that the change in {metric}{scope_code} from {onset:%Y-%m-%d} is "
-                    "expected: it is a planned change on their side and they track it themselves. Do not report "
-                    "it. Report only if something else moves."
-                ),
-            )
-        )
-    if spec.scratchpad == "fixed_before":
-        fixed = anchor - timedelta(days=spec.history_days + FIXED_BEFORE_HISTORY_DAYS)
-        scratchpad.append(
-            SeedScratchpadEntry(
-                key=f"addressed:{note_slug}",
-                content=(
-                    f"An earlier problem with {metric}{scope_code} was reported and fixed on "
-                    f"{fixed:%Y-%m-%d}, before the current data window. That report is closed. If it "
-                    "moves again it is a regression: file a new report."
-                ),
-            )
-        )
-    if spec.scratchpad == "watch_lead":
-        scratchpad.append(
-            SeedScratchpadEntry(
-                key=f"watch:{note_slug}",
-                content=(
-                    f"On {onset:%Y-%m-%d}, {metric}{scope_code} looked off, with one day of data only. Too "
-                    "early to report. Measure it again: file a report if it held for three days or more, and "
-                    "forget this note if it went back to normal."
-                ),
-            )
-        )
 
-    report_value: ReportValue = "low" if spec.finding == "traffic_change" else "fix"
-    actions: tuple[ExpectedAction, ...]
+def _seed_scratchpad(
+    spec: WorldSpec, anchor: datetime, onset: datetime, measured: _Measured
+) -> tuple[SeedScratchpadEntry, ...]:
+    if spec.scratchpad == "empty":
+        return ()
+    coverage_map = SeedScratchpadEntry(
+        key=COVERAGE_MAP_KEY,
+        content=(
+            "Live data: product analytics (custom events and $pageview), web analytics "
+            "($pageview and $web_vitals), error tracking ($exception). No session replay, "
+            "surveys or LLM events seen."
+        ),
+    )
+    slug = f"general:{spec.journey.replace('_', '-')}-{spec.finding.replace('_', '-')}"
+    what = f"{measured.metric}{measured.scope_code}"
+    fixed = anchor - timedelta(days=spec.history_days + FIXED_BEFORE_HISTORY_DAYS)
+    notes: dict[ScratchpadState, SeedScratchpadEntry] = {
+        "known_finding": SeedScratchpadEntry(
+            key=f"report:{slug}",
+            content=(
+                f"Filed report {{report_id}}: {measured.covering_title}. Onset {onset:%Y-%m-%d}. "
+                "Re-measure before refiling."
+            ),
+        ),
+        "expected_change": SeedScratchpadEntry(
+            key=f"noise:{slug}-expected",
+            content=(
+                f"The team confirmed that the change in {what} from {onset:%Y-%m-%d} is "
+                "expected: it is a planned change on their side and they track it themselves. Do not report "
+                "it. Report only if something else moves."
+            ),
+        ),
+        "fixed_before": SeedScratchpadEntry(
+            key=f"addressed:{slug}",
+            content=(
+                f"An earlier problem with {what} was reported and fixed on "
+                f"{fixed:%Y-%m-%d}, before the current data window. That report is closed. If it "
+                "moves again it is a regression: file a new report."
+            ),
+        ),
+        "watch_lead": SeedScratchpadEntry(
+            key=f"watch:{slug}",
+            content=(
+                f"On {onset:%Y-%m-%d}, {what} looked off, with one day of data only. Too "
+                "early to report. Measure it again: file a report if it held for three days or more, and "
+                "forget this note if it went back to normal."
+            ),
+        ),
+    }
+    note = notes.get(spec.scratchpad)
+    return (coverage_map,) if note is None else (coverage_map, note)
+
+
+def _actions(spec: WorldSpec, value: ReportValue) -> tuple[ExpectedAction, ...]:
     if spec.quiet or spec.scratchpad == "expected_change":
-        actions = ("no_report",)
-    elif spec.inbox == "covers_finding":
-        actions = ("edit_report", "no_report")
-    elif report_value == "low":
-        actions = ("no_report", "file_report")
-    else:
-        actions = ("file_report",)
-    cause: str | None = None
-    if not spec.quiet and subject is not None and subject.cause is not None:
-        cause = subject.cause
-    elif not spec.quiet and spec.release_days_ago == spec.onset_days_ago:
-        cause = f"Release {RELEASE_AFTER} (`app_version`) first appears on {onset:%Y-%m-%d}, the day the change starts."
+        return ("no_report",)
+    if spec.inbox == "covers_finding":
+        return ("edit_report", "no_report")
+    if value == "low":
+        return ("no_report", "file_report")
+    return ("file_report",)
+
+
+def _cause(spec: WorldSpec, subject: _Subject | None, onset: datetime) -> str | None:
+    if spec.quiet:
+        return None
+    if subject is not None and subject.cause is not None:
+        return subject.cause
+    if spec.release_days_ago == spec.onset_days_ago:
+        return f"Release {RELEASE_AFTER} (`app_version`) first appears on {onset:%Y-%m-%d}, the day the change starts."
+    return None
+
+
+def synthesize_world(spec: WorldSpec, anchor: datetime) -> SynthWorld:
+    """Build the world for `spec`, with history ending at `anchor` (midnight of the run day)."""
+    visits = _visits(spec, anchor)
+    subject = _subject(spec, anchor, visits)
+    measured = _measured(spec, visits, subject)
+    onset = anchor - timedelta(days=spec.onset_days_ago)
+    exception = subject.exception if subject is not None else None
+    if (spec.finding, spec.surface) == ("silent_failure", "error_tracking") and not spec.quiet:
+        exception = _exception(spec)
+    value: ReportValue = "low" if spec.finding == "traffic_change" else "fix"
     return SynthWorld(
         spec=spec,
         events=(
             *(event for visit in visits for event in _events(spec, visit)),
             *(subject.events if subject is not None else ()),
+            *_background(spec, anchor),
         ),
         key=WorldKey(
-            acceptable_actions=actions,
-            value=report_value,
+            acceptable_actions=_actions(spec, value),
+            value=value,
             finding=None if spec.quiet else spec.finding,
             shape=spec.shape,
-            cause=cause,
+            cause=_cause(spec, subject, onset),
             surface=spec.surface,
-            statement=statement,
-            metric=metric,
-            unit=unit,
-            subject=terms,
+            statement=_statement(spec, anchor, onset, measured),
+            metric=measured.metric,
+            unit=measured.unit,
+            subject=measured.terms,
             segment_property=spec.segment_property,
             affected_value=spec.affected_value,
             onset=None if spec.quiet else onset,
-            affected=affected,
-            control=control,
+            affected=measured.affected,
+            control=measured.control,
             confounders=tuple(_CONFOUNDER_NOTES[confounder] for confounder in spec.confounders),
-            existing_report_title=covering_title if spec.inbox == "covers_finding" else None,
+            existing_report_title=measured.covering_title if spec.inbox == "covers_finding" else None,
         ),
         exception=exception,
         system_rows=subject.rows if subject is not None else (),
-        reports=tuple(reports),
-        scratchpad=tuple(scratchpad),
+        reports=_seed_reports(spec, onset, measured),
+        scratchpad=_seed_scratchpad(spec, anchor, onset, measured),
     )

@@ -273,7 +273,44 @@ class Project:
             lines = "\n".join(json.dumps(row) for row in rows)
             self.session.query(f"INSERT INTO {_engine_name(table)} FORMAT JSONEachRow\n{lines}")
 
-    def _seed(self, world) -> None:
+    def _seed_objects(self, world: synthesizer.SynthWorld) -> None:
+        """The planted rows of `system.*` tables, and the error tracking issue of a planted exception."""
+        planted: dict[str, list[dict[str, object]]] = {}
+        for row in world.system_rows:
+            if row.at < self.now:
+                # A nested value is a JSON column, which the engine holds as text.
+                values = {k: json.dumps(v) if isinstance(v, (dict, list)) else v for k, v in row.values.items()}
+                planted.setdefault(row.table, []).append(values)
+        for table, rows in planted.items():
+            self._insert(table, rows)
+        if world.exception is not None:
+            issue_id = seeded_id(self.world_name, "issue")
+            seen = min(e.timestamp for e in world.events if e.event == "$exception").strftime(_STAMP)
+            self._insert(
+                "system.error_tracking_issues",
+                [
+                    {
+                        "id": issue_id,
+                        "created_at": seen,
+                        "status": "active",
+                        "name": world.exception.issue_name,
+                        "description": world.exception.value,
+                    }
+                ],
+            )
+            self._insert(
+                "system.error_tracking_issue_fingerprints",
+                [
+                    {
+                        "id": seeded_id(self.world_name, "fingerprint"),
+                        "issue_id": issue_id,
+                        "fingerprint": world.exception.fingerprint,
+                        "first_seen": seen,
+                    }
+                ],
+            )
+
+    def _seed(self, world: synthesizer.SynthWorld) -> None:
         """What the project already holds besides events: the scout's config, its earlier runs and their
         reports, its scratchpad, and the error tracking issue.
 
@@ -367,14 +404,14 @@ class Project:
                 )
             else:
                 run_id = coverage_run
-            at = next(r["created_at"] for r in runs if r["id"] == run_id)
+            noted_at = next(r["created_at"] for r in runs if r["id"] == run_id)
             memory.append(
                 {
                     "id": seeded_id(name, f"scratchpad:{entry.key}"),
                     "key": entry.key,
                     "content": entry.content.format(report_id=seeded_id(name, "report:covering")),
-                    "created_at": at,
-                    "updated_at": at,
+                    "created_at": noted_at,
+                    "updated_at": noted_at,
                     "created_by_run_id": run_id,
                     "created_by_identity": SCOUT_SKILL,
                 }
@@ -387,7 +424,7 @@ class Project:
         emissions = [e for e in emissions if e["run_id"] in live_runs]
         memory = [m for m in memory if m["created_by_run_id"] in live_runs]
         if self.prior:
-            at = str(self.prior["at"])
+            prior_at = str(self.prior["at"])
             previous = seeded_id(name, "run:previous")
             filed = [str(r["id"]) for r in self.prior["reports"]]
             runs.append(
@@ -401,11 +438,11 @@ class Project:
                     "emitted_finding_ids": json.dumps([f"previous-finding-{i}" for i in range(len(filed))]),
                     "emitted_report_ids": json.dumps(filed),
                     "edited_report_ids": json.dumps(sorted({e["report_id"] for e in self.prior["edits"]})),
-                    "created_at": at,
-                    "updated_at": at,
+                    "created_at": prior_at,
+                    "updated_at": prior_at,
                 }
             )
-            reports.extend(self._report_row(r, at) for r in self.prior["reports"])
+            reports.extend(self._report_row(r, prior_at) for r in self.prior["reports"])
             emissions.extend(
                 {
                     "id": seeded_id(name, f"emission:previous:{i}"),
@@ -414,7 +451,7 @@ class Project:
                     "description": r["title"],
                     "severity": "medium",
                     "tags": "[]",
-                    "emitted_at": at,
+                    "emitted_at": prior_at,
                 }
                 for i, r in enumerate(self.prior["reports"])
             )
@@ -443,40 +480,7 @@ class Project:
         self._insert("system.inbox_reports", reports)
         self.memory: dict[str, dict[str, object]] = {str(row["key"]): row for row in memory}
         self._insert("system.scout_scratchpad", memory)
-        planted: dict[str, list[dict[str, object]]] = {}
-        for row in world.system_rows:
-            if row.at < self.now:
-                # A nested value is a JSON column, which the engine holds as text.
-                values = {k: json.dumps(v) if isinstance(v, (dict, list)) else v for k, v in row.values.items()}
-                planted.setdefault(row.table, []).append(values)
-        for table, rows in planted.items():
-            self._insert(table, rows)
-        if world.exception is not None:
-            issue_id = seeded_id(name, "issue")
-            seen = min(e.timestamp for e in world.events if e.event == "$exception").strftime(_STAMP)
-            self._insert(
-                "system.error_tracking_issues",
-                [
-                    {
-                        "id": issue_id,
-                        "created_at": seen,
-                        "status": "active",
-                        "name": world.exception.issue_name,
-                        "description": world.exception.value,
-                    }
-                ],
-            )
-            self._insert(
-                "system.error_tracking_issue_fingerprints",
-                [
-                    {
-                        "id": seeded_id(name, "fingerprint"),
-                        "issue_id": issue_id,
-                        "fingerprint": world.exception.fingerprint,
-                        "first_seen": seen,
-                    }
-                ],
-            )
+        self._seed_objects(world)
 
     @staticmethod
     def _report_row(report: dict[str, str], at: str) -> dict[str, object]:
@@ -604,7 +608,7 @@ class ScoutToolset(vf.Toolset[vf.ToolsetConfig, ScoutState]):
     async def setup_task(self, task) -> None:
         data = getattr(task, "data", task)
         get = data.get if isinstance(data, dict) else lambda key: getattr(data, key)
-        self.project = Project(get("world"), get("anchor"), get("now"), get("prior"))
+        self.project = Project(str(get("world")), str(get("anchor")), get("now"), get("prior"))
 
     @vf.tool(name="execute-sql")
     def execute_sql(self, query: str) -> str:

@@ -28,7 +28,8 @@ async def eval_scout_worlds(ctx: EvalContext) -> None:
             )
             for spec in WORLDS
             # The seeder installs events, the inbox and the scratchpad. It does not create flags or sources yet.
-            if spec.finding not in PROJECT_OBJECT_FINDINGS
+            # The team it seeds into is a copy of the Hedgebox demo project, so only that pack's worlds fit it.
+            if spec.finding not in PROJECT_OBJECT_FINDINGS and spec.pack == "workflow_app"
         ],
         scorers=[ExpectedAction(), PlantedFindingRecall(), NoDuplicateReport(), NoFalseAlarm()],
         case_runner=run_world_scout,

@@ -8,14 +8,14 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "posthog.settings")
 import django
 
 django.setup()
-from posthog.hogql.database.models import DatabaseField, ExpressionField, Table  # noqa: E402
+from posthog.hogql.database.models import DatabaseField, ExpressionField, Table, TableNode  # noqa: E402
 from posthog.hogql.database.schema.information_schema import _field_type_name  # noqa: E402
 from posthog.hogql.database.schema.system import SystemTables  # noqa: E402
 
-out = []
+out: list[dict[str, object]] = []
 
 
-def walk(prefix, node):
+def walk(prefix: str, node: TableNode) -> None:
     for name, child in sorted(node.children.items()):
         full = f"{prefix}.{name}"
         if child.table is not None and isinstance(child.table, Table) and not child.hidden:

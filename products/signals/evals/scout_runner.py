@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from pydantic import BaseModel, Field
 
+from posthog.dataclasses import frozen
 from posthog.models import Team, User
 from posthog.temporal.common.client import async_connect
 
@@ -296,23 +297,43 @@ async def run_scout_case(
             raise
 
 
-async def run_first_report_scout(
-    case: SandboxedEvalCase,
-    context: CustomPromptSandboxContext,
-    *,
-    provider: SandboxProviderStrategy,
-    on_cleanup: Callable[[], Awaitable[None]] | None = None,
-    timeout_seconds: float | None = None,
-    on_poll_timeout: Callable[[TurnPollTimeout], None] | None = None,
-) -> EvalCaseResult:
-    return await run_scout_case(
-        case,
-        context,
-        skill_name=FIRST_REPORT_SCOUT,
-        triggered_by=TRIGGERED_BY_ONBOARDING,
-        prepare=prepare_scout,
-        collect=collect_first_report,
-        artifacts_type=ScoutArtifacts,
-        provider=provider,
-        on_cleanup=on_cleanup,
-    )
+@frozen
+class ScoutCaseRunner:
+    """The eval harness's case runner for one production scout."""
+
+    skill_name: str
+    triggered_by: str
+    prepare: Callable[[CustomPromptSandboxContext], str | None]
+    collect: Callable[[CustomPromptSandboxContext, RunResult, datetime], dict[str, object]]
+    artifacts_type: type[AgentArtifacts]
+
+    async def __call__(
+        self,
+        case: SandboxedEvalCase,
+        context: CustomPromptSandboxContext,
+        *,
+        provider: SandboxProviderStrategy,
+        on_cleanup: Callable[[], Awaitable[None]] | None = None,
+        timeout_seconds: float | None = None,
+        on_poll_timeout: Callable[[TurnPollTimeout], None] | None = None,
+    ) -> EvalCaseResult:
+        return await run_scout_case(
+            case,
+            context,
+            skill_name=self.skill_name,
+            triggered_by=self.triggered_by,
+            prepare=self.prepare,
+            collect=self.collect,
+            artifacts_type=self.artifacts_type,
+            provider=provider,
+            on_cleanup=on_cleanup,
+        )
+
+
+run_first_report_scout = ScoutCaseRunner(
+    skill_name=FIRST_REPORT_SCOUT,
+    triggered_by=TRIGGERED_BY_ONBOARDING,
+    prepare=prepare_scout,
+    collect=collect_first_report,
+    artifacts_type=ScoutArtifacts,
+)

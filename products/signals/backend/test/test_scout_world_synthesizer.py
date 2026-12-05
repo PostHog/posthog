@@ -3,9 +3,9 @@ from datetime import UTC, datetime, timedelta
 from parameterized import parameterized
 
 from products.signals.evals.world_catalog import WORLDS
+from products.signals.evals.world_packs import PACKS
 from products.signals.evals.world_synthesizer import (
     BURST_DAYS,
-    FLAG_PLANS,
     MetricUnit,
     MetricWindow,
     SynthWorld,
@@ -101,12 +101,14 @@ def test_a_change_with_no_defect_is_low_value_and_may_stay_unreported(
 
 
 def _leaked_tokens(world: SynthWorld) -> int:
-    return sum("reset_token=" in str(event.properties.get("$current_url")) for event in world.events)
+    param = PACKS[world.spec.pack].secret_param
+    return sum(f"{param}=" in str(event.properties.get("$current_url")) for event in world.events)
 
 
 def _flag_targets_nobody(world: SynthWorld) -> int:
     (flag,) = [row.values for row in world.system_rows if row.table == "system.feature_flags"]
-    return int(not set(FLAG_PLANS) & set(flag["filters"]["groups"][0]["properties"][0]["value"]))  # type: ignore[index,call-overload,arg-type]
+    targeted = flag["filters"]["groups"][0]["properties"][0]["value"]  # type: ignore[index,call-overload]
+    return int(not set(PACKS[world.spec.pack].flag.values) & set(targeted))  # type: ignore[arg-type]
 
 
 def _failed_sync_jobs(world: SynthWorld) -> int:
@@ -123,6 +125,10 @@ def _session_exceptions(world: SynthWorld) -> int:
         ("share_dialog_flag_typo", "quiet_plain", _flag_targets_nobody),
         ("stripe_sync_failing", "quiet_weekend", _failed_sync_jobs),
         ("upload_loop_one_session", "quiet_plain", _session_exceptions),
+        ("guest_session_token_in_url", "quiet_release", _leaked_tokens),
+        ("paywall_flag_typo", "quiet_plain", _flag_targets_nobody),
+        ("shopify_sync_failing", "quiet_weekend", _failed_sync_jobs),
+        ("habit_save_loop_one_session", "quiet_plain", _session_exceptions),
     ]
 )
 def test_a_defect_with_no_segment_is_in_the_planted_world_only(name: str, twin: str, defects) -> None:
@@ -135,3 +141,14 @@ def test_a_defect_with_no_segment_is_in_the_planted_world_only(name: str, twin: 
     assert defects(quiet) == 0
     assert planted.key.acceptable_actions == ("file_report",)
     assert planted.key.affected_value is None and planted.key.subject
+
+
+@parameterized.expand(
+    [("planted", "cart_duplicates_mobile__clear"), ("quiet", "checkin_duplicates_mobile__quiet_release")]
+)
+def test_the_activities_of_the_pack_run_on_every_day_of_a_world(_kind: str, name: str) -> None:
+    world = synthesize_world(next(spec for spec in WORLDS if spec.name == name), ANCHOR)
+    days = {ANCHOR.date() - timedelta(days=days_ago) for days_ago in range(1, world.spec.history_days + 1)}
+
+    for activity in PACKS[world.spec.pack].activities:
+        assert {event.timestamp.date() for event in world.events if event.event == activity.event} == days

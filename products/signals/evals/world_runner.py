@@ -1,15 +1,12 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from datetime import datetime
 
 from pydantic import Field
 
 from posthog.models import Team, User
 
-from products.posthog_ai.eval_harness.config import AgentArtifacts, SandboxedEvalCase
-from products.posthog_ai.eval_harness.harness.providers import SandboxProviderStrategy
-from products.posthog_ai.eval_harness.runner import EvalCaseResult
+from products.posthog_ai.eval_harness.config import AgentArtifacts
 from products.signals.backend.models import (
     SignalReport,
     SignalScoutConfig,
@@ -22,9 +19,9 @@ from products.signals.backend.scout_harness.config_registry import GENERAL_SCOUT
 from products.signals.backend.scout_harness.limits import TRIGGERED_BY_MANUAL
 from products.signals.backend.scout_harness.runner import RunResult
 from products.signals.backend.scout_harness.tools.profile import compute_project_profile
-from products.tasks.backend.facade.agents import CustomPromptSandboxContext, TurnPollTimeout
+from products.tasks.backend.facade.agents import CustomPromptSandboxContext
 
-from .scout_runner import EvalReport, run_scout_case
+from .scout_runner import EvalReport, ScoutCaseRunner
 
 
 class WorldArtifacts(AgentArtifacts):
@@ -95,23 +92,10 @@ def collect_world_output(
     }
 
 
-async def run_world_scout(
-    case: SandboxedEvalCase,
-    context: CustomPromptSandboxContext,
-    *,
-    provider: SandboxProviderStrategy,
-    on_cleanup: Callable[[], Awaitable[None]] | None = None,
-    timeout_seconds: float | None = None,
-    on_poll_timeout: Callable[[TurnPollTimeout], None] | None = None,
-) -> EvalCaseResult:
-    return await run_scout_case(
-        case,
-        context,
-        skill_name=GENERAL_SCOUT_SKILL_NAME,
-        triggered_by=TRIGGERED_BY_MANUAL,
-        prepare=prepare_general_scout,
-        collect=collect_world_output,
-        artifacts_type=WorldArtifacts,
-        provider=provider,
-        on_cleanup=on_cleanup,
-    )
+run_world_scout = ScoutCaseRunner(
+    skill_name=GENERAL_SCOUT_SKILL_NAME,
+    triggered_by=TRIGGERED_BY_MANUAL,
+    prepare=prepare_general_scout,
+    collect=collect_world_output,
+    artifacts_type=WorldArtifacts,
+)
