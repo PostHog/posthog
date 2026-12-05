@@ -11,6 +11,7 @@ from django.contrib.sessions.backends.base import SessionBase, UpdateError
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
+from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect
 from django.urls.base import reverse
 from django.utils import timezone
@@ -58,6 +59,7 @@ from posthog.helpers.sso import (
     IDP_SSO_BACKENDS,
     idp_authentication_is_fresh,
     idp_identity_key,
+    sso_failure_redirect_url,
 )
 from posthog.helpers.verified_domain_enforcement import resolve_login_organization
 from posthog.inbox_providers import InboxProvider, InboxProviderLookup
@@ -109,6 +111,8 @@ SIGNUP_BLOCKED_DETAIL = (
 )
 
 DELEGATED_ONBOARDING_NEXT = "/onboarding"
+
+SOCIAL_SESSION_EXPIRED_CODE = "social_session_expired"
 
 # No max_length on these: they are only compared against known AI sources, so an oversized value
 # matches nothing, and a length error would refuse a signup over analytics data.
@@ -1008,12 +1012,12 @@ class SocialSignupSerializer(serializers.Serializer):
     def validate_organization_name(self, value: str) -> str:
         return validate_display_name(value)
 
-    def create(self, validated_data, **kwargs):
+    def create(self, validated_data: dict[str, Any], **kwargs: Any) -> dict[str, str]:
         request = self.context["request"]
 
         if not request.session.get("backend"):
             raise serializers.ValidationError(
-                "Inactive social login session. Go to /login and log in before continuing."
+                "Your login session expired. Log in again to continue.", code=SOCIAL_SESSION_EXPIRED_CODE
             )
 
         from social_django.models import Partial
@@ -1029,8 +1033,12 @@ class SocialSignupSerializer(serializers.Serializer):
                 partial.backend in IDP_SSO_BACKENDS
                 and not idp_authentication_is_fresh(partial.data.get("kwargs", {}).get("idp_authenticated_at"))
             )
-            or (partial.backend in IDP_SSO_BACKENDS and not is_email_available(with_absolute_urls=True))
         ):
+            raise serializers.ValidationError(
+                "Please log in again to verify your email.", code=SOCIAL_SESSION_EXPIRED_CODE
+            )
+        # An instance that cannot send email refuses every attempt, so a new login would not help
+        if partial.backend in IDP_SSO_BACKENDS and not is_email_available(with_absolute_urls=True):
             raise serializers.ValidationError("Please log in again to verify your email.")
 
         organization_name = validated_data["organization_name"]
@@ -1350,13 +1358,13 @@ def clear_unverified_local_credentials(user: User) -> bool:
 @partial
 def social_create_user(
     strategy: DjangoStrategy,
-    details,
-    backend,
-    request,
+    details: dict[str, Any],
+    backend: BaseAuth,
+    request: HttpRequest,
     user: Union[User, None] = None,
-    *args,
-    **kwargs,
-):
+    *args: Any,
+    **kwargs: Any,
+) -> dict[str, Any] | HttpResponse:
     posthoganalytics.tag("details", json.dumps(details))
     invite_id = strategy.session_get("invite_id")
     backend_processor = "social_create_user"
@@ -1383,10 +1391,11 @@ def social_create_user(
             if backend.name == "saml":
                 kwargs["saml_browser_verified"] = getattr(backend, "browser_verified", False) is True
                 kwargs["current_partial"].data["kwargs"]["saml_browser_verified"] = kwargs["saml_browser_verified"]
-    full_name = (
+    full_name: str = (
         details.get("fullname")
         or f"{details.get('first_name') or ''} {details.get('last_name') or ''}".strip()
         or details.get("username")
+        or ""
     )
 
     # Handle SAML invites (idp_name is the IdP config's relay state)
@@ -1399,7 +1408,7 @@ def social_create_user(
     # Joins (below) stay blocked for everyone.
     if user and not resolve_login_organization(user):
         logger.warning("social_create_user_blocked_domain_enforcement", user_id=user.pk)
-        return redirect("/login?error_code=verified_domain_required")
+        return redirect(sso_failure_redirect_url(request, "verified_domain_required"))
 
     invite_organization = (
         _resolve_invite_organization(invite_id, include_legacy=backend.name in IDP_SSO_BACKENDS) if invite_id else None
@@ -1414,7 +1423,7 @@ def social_create_user(
             "social_create_user_blocked_domain_enforcement",
             organization=str(invite_organization.id),
         )
-        return redirect("/login?error_code=verified_domain_required")
+        return redirect(sso_failure_redirect_url(request, "verified_domain_required"))
 
     if user is None and (not email or not full_name):
         missing_attr = "email" if not email else "name"
@@ -1477,7 +1486,7 @@ def social_create_user(
         from_invite = True
         user = process_social_invite_signup(strategy, invite_id, email, full_name, user=user, backend=backend)
         if user is None:
-            return redirect("/login?error_code=invalid_invite")
+            return redirect(sso_failure_redirect_url(request, "invalid_invite"))
 
     else:
         # JIT Provisioning?
@@ -1503,9 +1512,9 @@ def social_create_user(
                 if email and OrganizationDomain.objects.get_verified_for_email_address(email):
                     # There's a claimed and verified domain for the user's email address domain, but JIT provisioning is not enabled. To avoid confusion
                     # don't let the user create a new org (very likely they won't want this) and show an appropriate error response.
-                    return redirect("/login?error_code=jit_not_enabled")
+                    return redirect(sso_failure_redirect_url(request, "jit_not_enabled"))
                 else:
-                    return redirect("/login?error_code=no_new_organizations")
+                    return redirect(sso_failure_redirect_url(request, "no_new_organizations"))
             strategy.session_set("email", email)
             organization_name = strategy.session_get("organization_name")
             # The person creates a new organization next, so no existing project is theirs to open
@@ -1515,6 +1524,7 @@ def social_create_user(
                 "organization_name": organization_name or "",
                 "first_name": full_name or "",
                 "email": email or "",
+                "backend": backend.name,
                 "next": next_url or "",
             }
             query_params_string = urlencode(query_params)

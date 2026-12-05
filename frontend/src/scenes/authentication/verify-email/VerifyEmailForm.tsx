@@ -17,7 +17,6 @@ import { OpenInboxLink } from 'scenes/authentication/shared/OpenInboxLink'
 import { pendingOAuthConnectionLogic } from 'scenes/authentication/shared/pendingOAuthConnectionLogic'
 import { getPendingVerification, isValidVerificationCode } from 'scenes/authentication/shared/verificationCode'
 import { VerificationCodeInput } from 'scenes/authentication/shared/VerificationCodeInput'
-import { urls } from 'scenes/urls'
 
 import { type VerifyEmailReason, verifyEmailLogic } from './verifyEmailLogic'
 
@@ -226,7 +225,7 @@ function CheckYourInbox(): JSX.Element {
 }
 
 export function VerifyEmailForm(): JSX.Element {
-    const { view, verificationEmailSent } = useValues(verifyEmailLogic)
+    const { view, verificationEmailSent, loginUrl, signupUrl } = useValues(verifyEmailLogic)
     const { pendingConnection } = useValues(pendingOAuthConnectionLogic)
     const { openSupportForm } = useActions(supportLogic)
 
@@ -270,7 +269,7 @@ export function VerifyEmailForm(): JSX.Element {
                         <p className="mt-5 mb-0 text-sm text-secondary text-center">
                             Already verified?{' '}
                             <Link
-                                to={urls.login()}
+                                to={loginUrl}
                                 className="font-semibold no-underline cursor-pointer hover:underline hover:underline-offset-2 text-warning"
                             >
                                 Log in →
@@ -287,7 +286,7 @@ export function VerifyEmailForm(): JSX.Element {
                             Log in with your email and password and we'll send a new code to your inbox.
                         </p>
                         <div className="flex w-full flex-col gap-2.5">
-                            <LemonButton type="primary" size="large" center fullWidth to={urls.login()}>
+                            <LemonButton type="primary" size="large" center fullWidth to={loginUrl}>
                                 Log in
                             </LemonButton>
                             <LemonButton
@@ -318,7 +317,7 @@ export function VerifyEmailForm(): JSX.Element {
                     <p className="mt-5 mb-0 text-sm text-secondary text-center">
                         Wrong address?{' '}
                         <Link
-                            to={urls.signup()}
+                            to={signupUrl}
                             className="font-semibold no-underline cursor-pointer hover:underline hover:underline-offset-2 text-warning"
                         >
                             Start over →
