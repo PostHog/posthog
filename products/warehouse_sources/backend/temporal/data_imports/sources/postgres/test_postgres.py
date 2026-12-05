@@ -2826,6 +2826,7 @@ class TestIsConnectionDroppedError:
             # dead-socket drop the in-process recovery must catch — without this the
             # reconnect retry gives up and the offset-chunking fallback never triggers.
             psycopg.OperationalError("the connection is lost"),
+            psycopg.OperationalError("connection socket closed"),
             psycopg.errors.ProtocolViolation("SERVER CONN CRASHED?"),
             # SQLSTATE 25P03: the source's idle_in_transaction_session_timeout culled our
             # backend mid-stream. psycopg maps this to InternalError, not OperationalError,
@@ -2993,7 +2994,6 @@ class TestIsConnectionDroppedError:
                 'connection failed: connection to server at "203.0.113.5", port 6432 failed: '
                 "FATAL:  no running members available for branch abc123def456"
             ),
-            psycopg.OperationalError("connection socket closed"),
         ],
     )
     def test_connection_dropped_errors_are_detected(self, error):

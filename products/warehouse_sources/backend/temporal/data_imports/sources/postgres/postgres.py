@@ -308,6 +308,9 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     # raises this from inside a wait, e.g. the commit at the end of get_connection).
     # Same transient dead-socket class as the libpq drops above — recover by reconnecting.
     "the connection is lost",
+    # A pooler (seen with Odyssey) reports that its socket to us is already closed. This is the
+    # same transient dead-socket class as "the connection is lost", so recover by reconnecting.
+    "connection socket closed",
     # Supabase's Supavisor pooler reports a transient failure to reach the upstream backend (TCP
     # timeout while the backend is briefly unreachable — failover, idle cull, restart) as a
     # ConnectionFailure (SQLSTATE 08006, an OperationalError) carrying the Erlang-tuple reason
@@ -455,9 +458,6 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     # backoff succeeds once the provider brings a member back up. Match the stable phrase
     # and exclude the volatile branch id.
     "no running members available for branch",
-    # A pooler (seen with Odyssey) reports that its socket to us is already closed. This is the
-    # same transient dead-socket class as "the connection is lost" above, so recover by reconnecting.
-    "connection socket closed",
 )
 
 # Supavisor (Supabase's connection pooler) doesn't surface a dropped upstream connection with a
