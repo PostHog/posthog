@@ -58,6 +58,7 @@ from posthog.query_status_access import (
     assert_read_scopes_readable,
     read_scopes_readable,
     request_credential_denied_scopes,
+    request_personal_api_key_id,
 )
 from posthog.renderers import ServerSentEventRenderer
 from posthog.settings import SERVER_GATEWAY_INTERFACE
@@ -2359,6 +2360,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
             connection_id=connection_id,
             send_raw_query=bool(serializer.validated_data["send_raw_query"]) and connection_id is not None,
             reuse_results=serializer.validated_data["reuse_results"],
+            personal_api_key_id=request_personal_api_key_id(request),
         )
         try:
             with credential_denied_scopes(request_credential_denied_scopes(request)):
@@ -2433,6 +2435,7 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
                         # A session cookie is the editor; anything else is a programmatic client.
                         trigger=classify_request_source(request)[0],
                         include_prepared_insights=include_prepared_insights,
+                        personal_api_key_id=request_personal_api_key_id(request),
                     )
         except (NotebookRunNothingToRun, NotebookCellLimitExceeded, ExposedHogQLError) as e:
             return Response({"detail": str(e)}, status=400)

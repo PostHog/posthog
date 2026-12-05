@@ -182,7 +182,10 @@ def notebook_sql_v2_data_plane(request: HttpRequest) -> HttpResponse:
         return JsonResponse({"error": str(exc)}, status=400)
 
     bounded = apply_page_bounds(data["query"], limit=data["limit"], offset=data["offset"])
-    denied_scopes = run_credential_denied_scopes(claims.team_id, claims.run_id)
+    try:
+        denied_scopes = run_credential_denied_scopes(claims.team_id, claims.run_id)
+    except PermissionDenied as error:
+        return JsonResponse({"error": str(error.detail)}, status=403)
 
     if data["delivery"] == "object":
         # The `notebooks-frame-store` flag carries the rollout on its own; the only other
@@ -298,17 +301,19 @@ def notebook_sql_v2_data_plane_status(request: HttpRequest, query_id: str) -> Ht
         if READ_SCOPES_RECORDED_QUERY_STATUS_LABEL in labels
         else set[str](access_controlled_posthog_tables().values())
     )
-    if read_scopes:
-        user = User.objects.filter(id=claims.user_id).first() if claims.user_id else None
-        try:
+    try:
+        # Checked even for ungated rows, so a run whose key was revoked after the query started gets nothing.
+        denied_scopes = run_credential_denied_scopes(claims.team_id, claims.run_id)
+        if read_scopes:
+            user = User.objects.filter(id=claims.user_id).first() if claims.user_id else None
             assert_read_scopes_readable(read_scopes, Team.objects.get(id=claims.team_id), user)
-            if not read_scopes.isdisjoint(run_credential_denied_scopes(claims.team_id, claims.run_id)):
+            if not read_scopes.isdisjoint(denied_scopes):
                 raise PermissionDenied("The credential that started this run can't read this data.")
-        except PermissionDenied as error:
-            return JsonResponse({"error": str(error.detail)}, status=403)
-        # The kernel keeps these rows past this response, so its outputs must stay gated on them.
-        if claims.run_id:
-            record_kernel_read_scopes(claims.team_id, claims.run_id, read_scopes)
+    except PermissionDenied as error:
+        return JsonResponse({"error": str(error.detail)}, status=403)
+    # The kernel keeps these rows past this response, so its outputs must stay gated on them.
+    if read_scopes and claims.run_id:
+        record_kernel_read_scopes(claims.team_id, claims.run_id, read_scopes)
 
     results: dict[str, Any] = status.results or {}
 

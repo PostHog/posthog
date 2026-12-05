@@ -12,8 +12,11 @@ from posthog.hogql.database.database import (
     denied_posthog_table_scopes,
 )
 
+from posthog.auth import PersonalAPIKeyAuthentication
 from posthog.exceptions import InsufficientScope
-from posthog.permissions import scopes_caller_lacks
+from posthog.permissions import get_authenticator_scopes, scopes_caller_lacks
+from posthog.scopes.catalog import translate_renamed_scopes
+from posthog.scopes.checks import scopes_not_covered
 
 if TYPE_CHECKING:
     from posthog.models import Team, User
@@ -24,10 +27,26 @@ if TYPE_CHECKING:
 def request_credential_denied_scopes(request: Request) -> set[str]:
     """The gated product resources the request's credential lacks the read scope for, such as a personal API key
     without `tracing:read`. Empty for a session, which carries its user's access and nothing narrower."""
+    return credential_denied_read_scopes(get_authenticator_scopes(getattr(request, "successful_authenticator", None)))
+
+
+def request_personal_api_key_id(request: Request) -> Optional[str]:
+    authenticator = getattr(request, "successful_authenticator", None)
+    return authenticator.personal_api_key.id if isinstance(authenticator, PersonalAPIKeyAuthentication) else None
+
+
+def credential_denied_read_scopes(held_scopes: Optional[Iterable[str]]) -> set[str]:
+    """The gated product resources a credential holding `held_scopes` lacks the read scope for. None is a
+    credential with no scope list of its own, such as a session, and is denied nothing."""
+    if held_scopes is None:
+        return set()
+    held = translate_renamed_scopes(held_scopes)
+    if "*" in held:
+        return set()
     return {
         scope
         for scope in set(access_controlled_posthog_tables().values())
-        if scopes_caller_lacks(request, [f"{scope}:read"])
+        if scopes_not_covered(held, [f"{scope}:read"])
     }
 
 
