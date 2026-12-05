@@ -710,43 +710,59 @@ describe('hog error-tracking upload', () => {
     })
 
     test.each([
-        ['a file', (folder: string) => join(folder, 'checkout'), 'invalid_source_root', EXIT_USAGE, true],
-        ['a missing folder', (folder: string) => join(folder, 'lib'), 'invalid_source_root', EXIT_USAGE, true],
-        ['a folder without --include-source', (folder: string) => folder, 'usage_error', EXIT_USAGE, false],
-        [
-            'a sibling of the sources folder whose name prefixes it',
-            () => '/tmp/hog-parity-nat',
-            'no_sources_in_source_root',
-            EXIT_FAILURE,
-            true,
-        ],
-    ])('--source-root fails for %s', async (_name, sourceRoot, code, exitCode, includeSource) => {
-        const sources = '/tmp/hog-parity-native'
-        rmSync(sources, { recursive: true, force: true })
-        cpSync(join(NATIVE, '../src'), sources, { recursive: true })
-        mkdirSync('/tmp/hog-parity-nat', { recursive: true })
+        ['a file', (folder: string) => join(folder, 'checkout'), 'invalid_source_root', true],
+        ['a missing folder', (folder: string) => join(folder, 'lib'), 'invalid_source_root', true],
+        ['a folder without --include-source', (folder: string) => folder, 'usage_error', false],
+    ])('--source-root fails for %s', async (_name, sourceRoot, code, includeSource) => {
         const folder = project({})
         cpSync(join(NATIVE, 'linux/checkout'), join(folder, 'checkout'))
 
-        try {
-            const result = await runHog(
-                [
-                    'et',
-                    'upload',
-                    'checkout',
-                    '--dry-run',
-                    ...(includeSource ? ['--include-source'] : []),
-                    '--source-root',
-                    sourceRoot(folder),
-                ],
-                { env: { CLAUDECODE: '1' }, cwd: folder, useDisk: true }
-            )
+        const result = await runHog(
+            [
+                'et',
+                'upload',
+                'checkout',
+                '--dry-run',
+                ...(includeSource ? ['--include-source'] : []),
+                '--source-root',
+                sourceRoot(folder),
+            ],
+            { env: { CLAUDECODE: '1' }, cwd: folder, useDisk: true }
+        )
 
-            expect(result.exitCode).toBe(exitCode)
-            expect(result.error()).toMatchObject({ code, hint: expect.any(String) })
+        expect(result.exitCode).toBe(EXIT_USAGE)
+        expect(result.error()).toMatchObject({ code, hint: expect.any(String) })
+    })
+
+    test('--source-root without a readable source inside it warns and uploads the binary without sources', async () => {
+        const sources = '/tmp/hog-parity-native'
+        // A string comparison would count the sources as inside this sibling, whose name is a prefix of theirs.
+        const sourceRoot = '/tmp/hog-parity-nat'
+        rmSync(sources, { recursive: true, force: true })
+        cpSync(join(NATIVE, '../src'), sources, { recursive: true })
+        mkdirSync(sourceRoot, { recursive: true })
+        const folder = project({})
+        cpSync(join(NATIVE, 'linux/checkout'), join(folder, 'checkout'))
+        const plan = (args: string[]): Promise<HogRun> =>
+            runHog(['et', 'upload', 'checkout', '--dry-run', ...args], {
+                env: { CLAUDECODE: '1' },
+                cwd: folder,
+                useDisk: true,
+            })
+
+        try {
+            const withoutSources = await plan([])
+            const scoped = await plan(['--include-source', '--source-root', sourceRoot])
+
+            expect(scoped.exitCode).toBe(EXIT_SUCCESS)
+            const output = scoped.json(UploadOutput)
+            expect(output.warnings).toEqual([
+                expect.stringContaining(`no readable source files inside ${sourceRoot} for checkout`),
+            ])
+            expect(output.symbolSets[0]!.contentHash).toBe(withoutSources.json(UploadOutput).symbolSets[0]!.contentHash)
         } finally {
             rmSync(sources, { recursive: true, force: true })
-            rmSync('/tmp/hog-parity-nat', { recursive: true, force: true })
+            rmSync(sourceRoot, { recursive: true, force: true })
         }
     })
 

@@ -2,7 +2,6 @@ import { readdirSync, realpathSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import type { Context } from '@/core/context'
-import { HogError } from '@/core/errors'
 import { canonical, isInside } from '@/core/paths'
 
 import { isDsymBundle, isIgnored, type Artifact, type Root } from './discover'
@@ -320,20 +319,6 @@ export async function packageNative(
         for (const { path, message } of list === undefined ? [] : packed.unreadable[list]!) {
             warnings.push(`hog couldn't read the source file ${path}, so it isn't bundled: ${message}`)
         }
-    }
-
-    // posthog-cli only warns here. A source root that gives no symbol set a single source is almost
-    // always the wrong folder, and uploading without sources would hide that until an issue lacks them.
-    const bundled = sourceLists.reduce(
-        (total, list, index) => total + list.length - packed.unreadable[index]!.length,
-        0
-    )
-    if (sourceRoot !== undefined && packables.length > 0 && bundled === 0) {
-        throw new HogError(
-            'no_sources_in_source_root',
-            `hog found no readable source files inside ${sourceRoot}, so nothing was uploaded.`,
-            "Pass the folder that holds your app's source files to --source-root, and upload on the build machine while those files are still there."
-        )
     }
 
     const failedBundles = new Map<number, { artifact: Artifact; message: string }>()
