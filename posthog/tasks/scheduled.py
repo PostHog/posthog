@@ -161,6 +161,7 @@ from products.signals.backend.facade.tasks import (
     sweep_signal_scout_fleet,
     sweep_stuck_research_reports,
     sync_pending_signals_refund_credits,
+    warm_signal_project_profiles,
 )
 from products.skills.backend.tasks import sync_community_skills
 from products.stamphog.backend.facade.tasks import DAILY_DIGEST_CRONTAB, send_daily_digests
@@ -491,6 +492,15 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(minute="*/10"),
         sweep_signal_scout_fleet.s(),
         name="sweep signals scout fleet",
+        expires_seconds=10 * 60,
+    )
+
+    # Build signals project profiles for active teams after a profile schema bump - every 10 minutes
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="*/10"),
+        warm_signal_project_profiles.s(),
+        name="warm signals project profiles",
         expires_seconds=10 * 60,
     )
 

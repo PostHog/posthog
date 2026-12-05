@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 
 import type { GitHubAvailableInstallationApi } from 'products/integrations/frontend/generated/api.schemas'
 
-import { GitHubInstallationLink } from './Integrations'
+import { GitHubInstallationLink } from './GitHubInstallationLink'
 
 describe('GitHubInstallationLink', () => {
     it('uses one menu trigger when multiple GitHub installations are available', async () => {

@@ -13,7 +13,7 @@ from posthog.redis import get_client
 from products.replay_vision.backend.api.scanners.scanner_serializer import ReplayScannerSerializer
 from products.replay_vision.backend.enqueue_claims import _scanner_key, _team_key
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
-from products.replay_vision.backend.scanner_draft import DraftError, ScannerDraft
+from products.replay_vision.backend.scanner_draft import DraftError, ScannerDraft, UnrepresentableChosenScopeError
 from products.replay_vision.backend.tests.helpers import _VisionAPITestCase, create_experiment, unsynced_allowance
 
 
@@ -265,6 +265,56 @@ class TestScannerLifecycleTelemetry(_VisionAPITestCase):
         self.assertEqual([call.args[1] for call in report.call_args_list], expected_events)
         if expected_events:
             self.assertEqual(report.call_args.args[2]["edited_fields"], sorted(mutation.keys()))
+
+    def test_a_flag_on_draft_returns_the_scope_it_watches(self) -> None:
+        self.organization.is_ai_data_processing_approved = True
+        self.organization.save()
+        drafted = ScannerDraft(
+            name="checkout-friction",
+            description="Sessions where checkout stalls",
+            scanner_type=ScannerType.MONITOR,
+            scanner_config={"prompt": "did the user get stuck?"},
+            rationale="Checkout drop-off is the stated goal",
+            query={"kind": "RecordingsQuery", "events": [{"id": "$pageview"}]},
+            scope={"kind": "experiment", "experiment_id": 11, "variants": ["test"], "variants_source": "user"},
+        )
+        with (
+            patch(
+                "products.replay_vision.backend.api.scanners.viewset.draft_scanner_from_goal",
+                return_value=drafted,
+            ),
+            patch("products.replay_vision.backend.api.scanners.viewset.report_user_action"),
+        ):
+            resp = self.client.post(
+                f"{self.scanners_url}draft/",
+                data={"goal": "find users who stall at checkout", "monthly_credit_budget": 5000},
+                format="json",
+            )
+
+        self.assertEqual(resp.status_code, 200, resp.json())
+        self.assertEqual(resp.json()["scope"], drafted.scope)
+
+    def test_a_chosen_experiment_the_api_cannot_store_is_refused(self) -> None:
+        self.organization.is_ai_data_processing_approved = True
+        self.organization.save()
+        with (
+            patch(
+                "products.replay_vision.backend.api.scanners.viewset.draft_scanner_from_goal",
+                side_effect=UnrepresentableChosenScopeError(
+                    "Checkout test", "one of its variant names starts or ends with a space"
+                ),
+            ),
+            patch("products.replay_vision.backend.api.scanners.viewset.report_user_action"),
+        ):
+            resp = self.client.post(
+                f"{self.scanners_url}draft/",
+                data={"goal": "find users who stall at checkout", "monthly_credit_budget": 5000},
+                format="json",
+            )
+
+        self.assertEqual(resp.status_code, 400, resp.json())
+        # The cause has to reach the person: picking variants cannot fix a padded key.
+        self.assertIn("starts or ends with a space", resp.json()["detail"])
 
     @parameterized.expand(
         [

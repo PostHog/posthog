@@ -18,7 +18,6 @@ export const FIXED_NAME_ASSET_GROUPS = [
             'lazy-recorder.js',
             'logs.js',
             'posthog-recorder.js',
-            'product-tours.js',
             'recorder-v2.js',
             'recorder.js',
             'surveys.js',

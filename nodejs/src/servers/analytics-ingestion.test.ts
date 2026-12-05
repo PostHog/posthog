@@ -1,4 +1,4 @@
-import { GROUPS_OUTPUT, PERSONS_OUTPUT } from '~/common/outputs'
+import { GROUPS_OUTPUT } from '~/common/outputs'
 import { GroupFlushResult } from '~/ingestion/common/groups/group-store.interface'
 
 import { AnalyticsStores, createPersonhogPersonsStore, drainStores } from './analytics-ingestion'
@@ -55,25 +55,16 @@ describe('drainStores', () => {
         expect(groupStore.shutdown).toHaveBeenCalledTimes(1)
     })
 
-    it('drains the persons store at shutdown and produces its messages', async () => {
-        const message = { output: PERSONS_OUTPUT, value: Buffer.from('person-payload') }
-        const personsStore = {
-            flush: jest.fn().mockResolvedValue([{ messages: [message], teamId: 1, distinctId: 'd1', uuid: 'u1' }]),
-            shutdown: jest.fn().mockResolvedValue(undefined),
-        }
-        const ingestionOutputs = { produce: jest.fn().mockResolvedValue(undefined) }
-        stores.personsStore = personsStore as any
-        stores.ingestionOutputs = ingestionOutputs as any
+    it('flushes the persons store before shutting it down', async () => {
+        const calls: string[] = []
+        stores.personsStore = {
+            flush: jest.fn(() => Promise.resolve(calls.push('flush'))),
+            shutdown: jest.fn(() => Promise.resolve(calls.push('shutdown'))),
+        } as any
 
         await drainStores(stores)
 
-        expect(personsStore.flush).toHaveBeenCalledTimes(1)
-        expect(ingestionOutputs.produce).toHaveBeenCalledWith(PERSONS_OUTPUT, {
-            key: null,
-            value: message.value,
-            teamId: 1,
-        })
-        expect(personsStore.shutdown).toHaveBeenCalledTimes(1)
+        expect(calls).toEqual(['flush', 'shutdown'])
     })
 })
 

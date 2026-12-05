@@ -1062,6 +1062,11 @@ class IntegrationSerializer(serializers.Serializer):
             return None
         return LinearIntegration(obj).authorized_before_webhooks()
 
+    def validate_config(self, value: Any) -> Any:
+        if value is not None and not isinstance(value, dict):
+            raise ValidationError("Config must be a JSON object.")
+        return value
+
     def validate_kind(self, value: str) -> str:
         if value == IntegrationKind.SLACK_POSTHOG_CODE.value:
             raise ValidationError("This integration kind is deprecated and can no longer be created.")
@@ -1522,6 +1527,12 @@ class IntegrationSerializer(serializers.Serializer):
             )
 
         elif validated_data["kind"] in OauthIntegration.supported_kinds:
+            config = validated_data.get("config")
+            if not config or not isinstance(config, dict):
+                raise ValidationError({"config": "Config must be provided."})
+            if not isinstance(config.get("code"), str) or not config["code"]:
+                raise ValidationError({"config": "OAuth authorization code must be provided."})
+
             # Stripe marketplace installs redirect to /integrations/stripe/callback without
             # a PostHog-minted CSRF state token — Stripe drives the OAuth flow itself.
             # Stripe's Connect-OAuth flow (used by stripe_api_access_type: oauth) does not
@@ -1529,7 +1540,6 @@ class IntegrationSerializer(serializers.Serializer):
             # Stripe Apps install-link OAuth. If a signature is present we verify it; if
             # absent we fall through to the conflict guard for defense-in-depth.
             if validated_data["kind"] == "stripe":
-                config = validated_data["config"]
                 stripe_user_id = config.get("stripe_user_id")
                 state = config.get("state")
                 if stripe_user_id and not state:
@@ -1583,7 +1593,7 @@ class IntegrationSerializer(serializers.Serializer):
 
             try:
                 instance = OauthIntegration.integration_from_oauth_response(
-                    validated_data["kind"], team_id, request.user, validated_data["config"]
+                    validated_data["kind"], team_id, request.user, config
                 )
             except NotImplementedError:
                 raise ValidationError("Kind not configured")
