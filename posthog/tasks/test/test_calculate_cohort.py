@@ -1473,6 +1473,17 @@ class TestCohortCalculationTasks(APIBaseTest):
             self.assertFalse(cohort.is_calculating, "Cohort should not be in calculating state")
             self.assertGreater(cohort.errors_calculating, 0, "Failure should be recorded regardless of error type")
 
+    def test_query_population_without_creator_records_no_creator(self) -> None:
+        cohort = Cohort.objects.create(team=self.team, name="static cohort", is_static=True, query=PERSONS_HOGQL_QUERY)
+
+        insert_cohort_from_query(cohort.id, self.team.pk)
+
+        history = CohortCalculationHistory.objects.get(cohort=cohort)
+        self.assertEqual(history.error_code, CohortErrorCode.NO_CREATOR)
+        self.assertEqual(history.error, get_friendly_error_message(CohortErrorCode.NO_CREATOR, will_retry=False))
+        cohort.refresh_from_db()
+        self.assertEqual(cohort.errors_calculating, 1)
+
     @parameterized.expand(
         [
             ("query", insert_cohort_from_query, QUERY_CH_INSERT_PATH),

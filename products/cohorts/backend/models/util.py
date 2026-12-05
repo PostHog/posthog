@@ -28,6 +28,7 @@ from posthog.hogql.constants import (
     get_default_hogql_global_settings,
 )
 from posthog.hogql.database.database import Database
+from posthog.hogql.errors import QueryError
 from posthog.hogql.hogql import HogQLContext
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.printer import prepare_and_print_ast
@@ -106,7 +107,12 @@ class CohortErrorCode(StrEnum):
     NO_PROPERTIES = "no_properties"
     FLAG_CHANGED = "flag_changed"
     FLAG_EVALUATION_FAILED = "flag_evaluation_failed"
+    NO_CREATOR = "no_creator"
     UNKNOWN = "unknown"
+
+
+class CohortHasNoCreator(QueryError):
+    pass
 
 
 UNEXPECTED_ERROR_MESSAGE = (
@@ -126,6 +132,7 @@ ERROR_CODE_MESSAGES: dict[str, str] = {
     CohortErrorCode.INCOMPATIBLE_TYPES: UNEXPECTED_ERROR_MESSAGE,
     CohortErrorCode.FLAG_CHANGED: "The feature flag changed while this cohort was being calculated. Please run the calculation again.",
     CohortErrorCode.FLAG_EVALUATION_FAILED: "We couldn't evaluate the feature flag for some people, so this cohort may be missing people who match it. Create a new cohort from the flag to try again.",
+    CohortErrorCode.NO_CREATOR: "This cohort can't be populated from its query because it has no creator. Create a new static cohort to replace it.",
     CohortErrorCode.UNKNOWN: UNEXPECTED_ERROR_MESSAGE,
 }
 
@@ -177,6 +184,8 @@ def parse_error_code(e: Exception) -> CohortErrorCode:
             return CohortErrorCode.QUERY_SIZE
         case PydanticValidationError() | ValidationError():
             return CohortErrorCode.VALIDATION_ERROR
+        case CohortHasNoCreator():
+            return CohortErrorCode.NO_CREATOR
 
     code_name = (getattr(e, "code_name", None) or "").lower()
     if code_name in _CLICKHOUSE_ERROR_MAPPING:
@@ -1399,9 +1408,14 @@ def insert_actors_into_cohort_by_query(
 
 
 def insert_cohort_query_actors_into_ch(cohort: Cohort, *, team: Team) -> int:
-    # SECURITY-SENSITIVE: background population from the cohort's saved source query, with no
-    # acting user - the query was run by its author when they created the cohort from it.
-    context = HogQLContext(enable_select_queries=True, team_id=team.id, bypass_warehouse_access_control=True)
+    # SECURITY-SENSITIVE: the source query runs as the cohort's creator, so it reads only the cohort
+    # membership the creator may read. Warehouse access is bypassed because CohortSerializer checks it
+    # when the query is saved.
+    if cohort.created_by is None:
+        raise CohortHasNoCreator("This cohort has no creator, so it can't be filled from its query.")
+    context = HogQLContext(
+        enable_select_queries=True, team_id=team.id, user=cohort.created_by, bypass_warehouse_access_control=True
+    )
     query = print_cohort_hogql_query(cohort, context, team=team)
     return insert_actors_into_cohort_by_query(cohort, query, {}, context, team_id=team.id)
 

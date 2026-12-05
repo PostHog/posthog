@@ -23,8 +23,10 @@ from posthog.hogql.database.models import (
     Table,
 )
 from posthog.hogql.database.s3_table import DataWarehouseTable, S3Table
+from posthog.hogql.database.schema.cohort_people import RawCohortPeople
 from posthog.hogql.database.schema.events import EVENTS_TABLE_TYPES, EventsTable
 from posthog.hogql.database.schema.flag_evaluations import FlagEvaluationsTable, flag_evaluations_coverage_start
+from posthog.hogql.database.schema.static_cohort_people import StaticCohortPeople
 from posthog.hogql.database.schema.util.where_clause_extractor import (
     extract_uuid_constants,
     get_events_session_id_table_type,
@@ -75,6 +77,10 @@ from posthog.week_start_day import WeekStartDay
 
 if TYPE_CHECKING:
     from posthog.hogql.database.postgres_table import PostgresTable
+
+
+# `cohort_people` is a lazy table that reads `raw_cohort_people`, so these two cover every membership read.
+COHORT_MEMBERSHIP_TABLE_TYPES = (RawCohortPeople, StaticCohortPeople)
 
 
 def _table_filter_type(table_type: ast.TableOrSelectType) -> ast.TableOrSelectType:
@@ -1365,13 +1371,22 @@ class ClickHousePrinter(BasePrinter):
         self,
         table_type: ast.TableType | ast.LazyTableType,
         node_type: ast.TableOrSelectType | None,
-    ):
-        """Add access control guard for system tables"""
+    ) -> ast.Expr | None:
+        """Add access control guard for system tables and cohort membership tables"""
+        from posthog.hogql.cohort_access import cohort_membership_guard
         from posthog.hogql.database.postgres_table import PostgresTable
         from posthog.hogql.printer.access_control import build_access_control_guard
 
         if node_type is None:
             return None
+        if isinstance(table_type.table, COHORT_MEMBERSHIP_TABLE_TYPES):
+            return cohort_membership_guard(
+                ast.Field(
+                    chain=["cohort_id"],
+                    type=ast.FieldType(name="cohort_id", table_type=_table_filter_type(node_type)),
+                ),
+                self.context,
+            )
         if not isinstance(table_type.table, PostgresTable):
             return None
         if not self.context.database or not self.context.database.user_access_control:

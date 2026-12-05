@@ -568,6 +568,7 @@ class TestCohortUtils(BaseTest):
 
         cohort = Cohort.objects.create(
             team=self.team,
+            created_by=self.user,
             is_static=True,
             name="search cohort",
             query={"kind": "ActorsQuery", "search": "example.com"},
@@ -1312,6 +1313,7 @@ class TestCohortUtils(BaseTest):
 
         cohort = Cohort.objects.create(
             team=self.team,
+            created_by=self.user,
             name=f"Test Cohort {_name}",
             is_static=True,
             query={"kind": "HogQLQuery", "query": hogql_query},
@@ -1340,6 +1342,7 @@ class TestCohortUtils(BaseTest):
 
         cohort = Cohort.objects.create(
             team=self.team,
+            created_by=self.user,
             name="Test Multi-Column Distinct ID Cohort",
             is_static=True,
             query={"kind": "HogQLQuery", "query": "SELECT 1"},
@@ -1368,6 +1371,7 @@ class TestCohortUtils(BaseTest):
     def test_print_cohort_hogql_query_preserves_root_ctes_across_union_branches(self):
         cohort = Cohort.objects.create(
             team=self.team,
+            created_by=self.user,
             name="Test CTE Union Cohort",
             is_static=True,
             query={
@@ -1406,6 +1410,7 @@ class TestCohortUtils(BaseTest):
 
         cohort = Cohort.objects.create(
             team=self.team,
+            created_by=self.user,
             is_static=True,
             name="multi-column hogql cohort",
             query={
@@ -1428,6 +1433,7 @@ class TestCohortUtils(BaseTest):
         # Also test aggregating distinct_id query from events populates successfully
         cohort_distinct = Cohort.objects.create(
             team=self.team,
+            created_by=self.user,
             is_static=True,
             name="distinct_id aggregating cohort",
             query={
@@ -1445,6 +1451,7 @@ class TestCohortUtils(BaseTest):
         # Also test plain multi-column distinct_id query from events populates successfully
         cohort_multi = Cohort.objects.create(
             team=self.team,
+            created_by=self.user,
             is_static=True,
             name="distinct_id multi-column cohort",
             query={
@@ -1462,6 +1469,7 @@ class TestCohortUtils(BaseTest):
     def test_wrap_select_query_strips_inner_distinct_on_unbounded_query(self):
         cohort = Cohort.objects.create(
             team=self.team,
+            created_by=self.user,
             name="Unbounded Distinct Cohort",
             is_static=True,
             query={"kind": "HogQLQuery", "query": "SELECT DISTINCT person_id, event FROM events"},
@@ -1485,6 +1493,7 @@ class TestCohortUtils(BaseTest):
             with self.subTest(query=query_str):
                 cohort = Cohort.objects.create(
                     team=self.team,
+                    created_by=self.user,
                     name=f"Bounded Distinct Cohort {query_str}",
                     is_static=True,
                     query={"kind": "HogQLQuery", "query": query_str},
