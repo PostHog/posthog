@@ -79,7 +79,10 @@ def create_default_modifiers_for_team(
             # query and a staff switch outrank it.
             if key == "useNewEventsSchema":
                 continue
-            if getattr(modifiers, key, None) is None:
+            # A query's "auto" asks for the default, and a version the project stores is its default.
+            if getattr(modifiers, key, None) is None or (
+                key == "sessionTableVersion" and modifiers.sessionTableVersion == SessionTableVersion.AUTO
+            ):
                 if key == "customChannelTypeRules":
                     # don't break all queries if customChannelTypeRules are invalid
                     try:
