@@ -30,7 +30,7 @@ from django.utils import timezone
 from parameterized import parameterized
 
 from posthog.hogql import ast
-from posthog.hogql.database.database import current_credential_denied_scopes
+from posthog.hogql.database.database import access_controlled_posthog_tables, current_credential_denied_scopes
 from posthog.hogql.parser import parse_select
 
 from posthog import redis
@@ -908,17 +908,25 @@ class TestSQLV2Run(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("query_only_key", ["notebook:write", "query:read"], {"tracing"}, 403),
-            ("key_with_tracing", ["notebook:write", "query:read", "tracing:read"], set(), 200),
+            ("query_only_key", ["notebook:write", "query:read"], None, {"tracing"}, 403),
+            ("key_with_tracing", ["notebook:write", "query:read", "tracing:read"], None, set(), 200),
+            (
+                "key_narrowed_after_dispatch",
+                ["notebook:write", "query:read", "tracing:read"],
+                "narrow",
+                {"tracing"},
+                403,
+            ),
+            ("key_deleted_after_dispatch", ["notebook:write", "query:read", "tracing:read"], "delete", None, 403),
         ]
     )
     @patch("products.notebooks.backend.sql_v2_data_plane.get_query_status", return_value=_TRACE_STATUS)
     @patch("products.notebooks.backend.sql_v2_dispatch.start_sql_v2_run_workflow")
     def test_scoped_key_run_reads_trace_tables_only_with_tracing_read(
-        self, _name, scopes, expected_denied, expected_status, _mock_start, _mock_status
+        self, _name, scopes, key_change, expected_denied, expected_status, _mock_start, _mock_status
     ):
         key = generate_random_token_personal()
-        PersonalAPIKey.objects.create(
+        api_key = PersonalAPIKey.objects.create(
             label="notebook run", user=self.user, secure_value=hash_key_value(key), scopes=scopes
         )
         response = self.client.post(
@@ -928,6 +936,13 @@ class TestSQLV2Run(APIBaseTest):
             headers={"Authorization": f"Bearer {key}"},
         )
         self.assertEqual(response.status_code, 200, response.content)
+        if key_change == "narrow":
+            api_key.scopes = ["notebook:write", "query:read"]
+            api_key.save(update_fields=["scopes"])
+        elif key_change == "delete":
+            api_key.delete()
+        if expected_denied is None:
+            expected_denied = set(access_controlled_posthog_tables().values())
         # The sandbox fetches without the key, so the run carries what the key may not read.
         token = mint_data_plane_token(self.notebook.short_id, self.team.id, self.user.id, response.json()["run_id"])
         denied_at_enqueue: list[frozenset[str]] = []
@@ -2055,14 +2070,17 @@ class TestSQLV2Activities(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("cell_restricted_key", False, ["tracing"], "viewer", False, False),
-            ("notebook_restricted_key", True, ["tracing"], "viewer", False, False),
-            ("unknown_history", False, None, "viewer", False, False),
-            ("cell_access_revoked", False, ["tracing"], "none", True, False),
-            ("notebook_access_revoked", True, ["tracing"], "none", True, False),
-            ("cell_allowed", False, ["tracing"], "viewer", True, True),
-            ("notebook_allowed", True, ["tracing"], "viewer", True, True),
-            ("clean_kernel", False, [], "viewer", False, True),
+            ("cell_restricted_key", False, ["tracing"], "viewer", False, None, False),
+            ("notebook_restricted_key", True, ["tracing"], "viewer", False, None, False),
+            ("unknown_history", False, None, "viewer", False, None, False),
+            ("cell_access_revoked", False, ["tracing"], "none", True, None, False),
+            ("notebook_access_revoked", True, ["tracing"], "none", True, None, False),
+            ("cell_allowed", False, ["tracing"], "viewer", True, None, True),
+            ("notebook_allowed", True, ["tracing"], "viewer", True, None, True),
+            ("clean_kernel", False, [], "viewer", False, None, True),
+            ("cell_key_narrowed_after_dispatch", False, ["tracing"], "viewer", True, "narrow", False),
+            ("notebook_key_narrowed_after_dispatch", True, ["tracing"], "viewer", True, "narrow", False),
+            ("cell_key_deleted_after_dispatch", False, ["tracing"], "viewer", True, "delete", False),
         ]
     )
     def test_async_dispatch_authorizes_the_cached_kernel(
@@ -2072,6 +2090,7 @@ class TestSQLV2Activities(APIBaseTest):
         read_scopes: list[str] | None,
         access_level: str,
         tracing_scope: bool,
+        key_change: str | None,
         allowed: bool,
     ) -> None:
         self.notebook.content = {
@@ -2094,7 +2113,7 @@ class TestSQLV2Activities(APIBaseTest):
         )
         key = generate_random_token_personal()
         scopes = ["notebook:write", "query:read"] + (["tracing:read"] if tracing_scope else [])
-        PersonalAPIKey.objects.create(
+        api_key = PersonalAPIKey.objects.create(
             label="notebook run", user=self.user, secure_value=hash_key_value(key), scopes=scopes
         )
         queued: list[SQLV2RunInput] = []
@@ -2115,6 +2134,11 @@ class TestSQLV2Activities(APIBaseTest):
                     NotebookRunCellInput(notebook_run_id=response.json()["run_id"], team_id=self.team.id, index=0)
                 )
 
+        if key_change == "narrow":
+            api_key.scopes = ["notebook:write", "query:read"]
+            api_key.save(update_fields=["scopes"])
+        elif key_change == "delete":
+            api_key.delete()
         _set_tracing_access(self, access_level)
         with (
             patch(

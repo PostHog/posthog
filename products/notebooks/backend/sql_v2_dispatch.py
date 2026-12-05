@@ -99,6 +99,7 @@ class NodeRunRequest:
     reuse_results: bool = False
     # Set when a whole-notebook run started this cell, so the status endpoint can find it.
     notebook_run_id: UUID | None = None
+    personal_api_key_id: str | None = None
 
 
 @frozen
@@ -470,6 +471,7 @@ def dispatch_node_run(notebook: Notebook, user: User | None, team: Team, request
             send_raw_query=request.send_raw_query,
             status=NotebookNodeRun.Status.RUNNING,
             credential_denied_scopes=sorted(current_credential_denied_scopes()) or None,
+            credential_personal_api_key_id=request.personal_api_key_id,
         )
     except Exception:
         # No row means no release site will ever learn this run id, so hand the slots back

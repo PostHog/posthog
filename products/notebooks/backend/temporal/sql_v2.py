@@ -30,6 +30,7 @@ from products.notebooks.backend.sql_v2_runs import (
     expire_stale_kernel_run,
     finish_node_run,
     kernel_read_scopes,
+    run_credential_denied_scopes,
     seconds_until_kernel_run_is_stale,
 )
 
@@ -81,7 +82,7 @@ def dispatch_sql_v2_run_activity(input: SQLV2RunInput) -> None:
             return
         read_scopes = kernel_read_scopes(input.team_id, runtime.id)
         assert_read_scopes_readable(read_scopes, notebook.team, user)
-        if not set(read_scopes).isdisjoint(run.credential_denied_scopes or ()):
+        if not set(read_scopes).isdisjoint(run_credential_denied_scopes(input.team_id, str(run.id))):
             raise PermissionDenied("This API key can't read data this notebook's kernel holds.")
 
     def dispatch() -> None:

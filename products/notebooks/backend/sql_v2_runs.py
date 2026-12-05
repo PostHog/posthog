@@ -13,13 +13,16 @@ from uuid import UUID
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
+from django.db.models import OuterRef, Subquery
 from django.utils import timezone
 
 import structlog
 
 from posthog.hogql.database.database import access_controlled_posthog_tables
 
+from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.user import User
+from posthog.query_status_access import credential_denied_read_scopes
 
 from products.notebooks.backend.models import KernelRuntime, Notebook, NotebookNodeRun
 from products.notebooks.backend.sql_v2 import _find_running_runtime
@@ -132,16 +135,47 @@ def add_kernel_read_scopes(team_id: int, kernel_runtime_id: UUID, read_scopes: s
 
 
 def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[str]:
-    """What the credential that started `run_id` may not read, for the queries the sandbox makes without it."""
+    """What the credential that started `run_id` may not read, for the queries the sandbox makes without it.
+
+    The dispatch snapshot is joined with the key's scopes as they are now, because a run and its data-plane
+    token outlive the request by hours, and a key revoked or narrowed since then must not keep its authority.
+    """
     if not run_id:
         return frozenset()
-    scopes = (
+    key = PersonalAPIKey.objects.filter(id=OuterRef("credential_personal_api_key_id"))
+    row = (
         NotebookNodeRun.objects.for_team(team_id)
         .filter(id=run_id)
-        .values_list("credential_denied_scopes", flat=True)
+        .annotate(
+            key_scopes=Subquery(key.values("scopes")[:1]),
+            key_scoped_teams=Subquery(key.values("scoped_teams")[:1]),
+            key_expires_at=Subquery(key.values("expires_at")[:1]),
+        )
+        .values_list(
+            "credential_denied_scopes",
+            "credential_personal_api_key_id",
+            "key_scopes",
+            "key_scoped_teams",
+            "key_expires_at",
+        )
         .first()
     )
-    return frozenset(scopes or ())
+    if row is None:
+        return frozenset()
+    snapshot, key_id, key_scopes, key_scoped_teams, key_expires_at = row
+    denied = set(snapshot or ())
+    if key_id is not None:
+        # `scopes` is never null on a stored key, so a null here means the key was deleted.
+        key_unusable = (
+            key_scopes is None
+            or (key_expires_at is not None and key_expires_at <= timezone.now())
+            or (bool(key_scoped_teams) and team_id not in key_scoped_teams)
+        )
+        if key_unusable:
+            denied |= set(access_controlled_posthog_tables().values())
+        else:
+            denied |= credential_denied_read_scopes(key_scopes)
+    return frozenset(denied)
 
 
 def running_kernel_read_scopes(notebook: Notebook, user: User | None) -> list[str]:

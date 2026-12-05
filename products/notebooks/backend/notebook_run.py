@@ -136,6 +136,7 @@ def _create_notebook_run(
     *,
     trigger: str,
     include_prepared_insights: bool = False,
+    personal_api_key_id: str | None = None,
 ) -> NotebookRunStart:
     """Create the run record for `notebook` and price the sandbox it may start.
 
@@ -161,6 +162,7 @@ def _create_notebook_run(
                 variables=notebook.variables or [],
                 cell_plan=cell_plan,
                 credential_denied_scopes=sorted(current_credential_denied_scopes()) or None,
+                credential_personal_api_key_id=personal_api_key_id,
             )
     except IntegrityError as e:
         # The partial unique constraint, not a lock: one running row per notebook.
@@ -200,6 +202,7 @@ def start_notebook_run(
     user_id: int | None,
     trigger: str,
     include_prepared_insights: bool = False,
+    personal_api_key_id: str | None = None,
 ) -> NotebookRunStarted:
     """Create the run record for a notebook addressed by id, and price the sandbox it may start.
 
@@ -213,6 +216,7 @@ def start_notebook_run(
         notebook.team,
         trigger=trigger,
         include_prepared_insights=include_prepared_insights,
+        personal_api_key_id=personal_api_key_id,
     )
     return NotebookRunStarted(
         run_id=start.notebook_run.id,
@@ -290,6 +294,7 @@ def node_run_request_for(notebook_run: NotebookRun, index: int) -> NodeRunReques
         connection_id=UUID(connection_id) if connection_id else None,
         send_raw_query=bool(cell.get("send_raw_query")) and connection_id is not None,
         notebook_run_id=notebook_run.id,
+        personal_api_key_id=notebook_run.credential_personal_api_key_id,
     )
 
 
