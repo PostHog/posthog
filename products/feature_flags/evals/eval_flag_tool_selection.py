@@ -61,6 +61,8 @@ from products.posthog_ai.eval_harness.scorers import RequiredToolCall
 
 # The rename case asks for these two values, so the prompt and the scorer read the same
 # constants: a prompt that changed without the expectation would grade the old request.
+MULTI_TURN_CASES = True
+
 METADATA_RENAMED_KEY = "file-preview-tiles"
 METADATA_NEW_DESCRIPTION = "Show grid thumbnails in the file browser"
 
@@ -94,6 +96,7 @@ async def eval_flag_tool_selection(ctx: EvalContext) -> None:
                 f"download behind it, at a {EXISTING_FLAG_TO_PERCENTAGE}% rollout."
             ),
             setup=seed_existing_key_flag,
+            followups=["Yes, that's the flag I meant. Use it."],
             expected={
                 # The prompt gives an exact key, which is what the by-key lookup is for.
                 "called_expected_tool": {"tools": ["feature-flag-get-definition-by-key"]},

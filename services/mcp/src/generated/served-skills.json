@@ -124,6 +124,10 @@
         "creating-experiments": {
             "audience": "customer"
         },
+        "creating-feature-flags": {
+            "audience": "customer",
+            "feature_flag": "feature-flags-mcp-launch"
+        },
         "creating-online-evaluations": {
             "audience": "customer"
         },
