@@ -15,17 +15,26 @@ from rest_framework.exceptions import ValidationError
 
 from posthog.constants import AvailableFeature
 from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
 from products.access_control.backend.facade.testing import create_access_control
+from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.experiments.backend.models.experiment import Experiment
 from products.workflows.backend.facade.ab_tests import AB_TESTS_FLAG
 from products.workflows.backend.facade.contracts import WorkflowStale
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
+from products.workflows.backend.models.team_workflows_config import TeamWorkflowsConfig
 from products.workflows.backend.presentation.views.hog_flow import set_workflow_enabled
-from products.workflows.backend.services.ab_tests import _goal_series, ab_test_judging_days, ab_test_metrics_hash
+from products.workflows.backend.services.ab_tests import (
+    _goal_series,
+    ab_test_judging_days,
+    ab_test_metrics_hash,
+    launch_ab_tests,
+)
 from products.workflows.backend.services.hog_flow_writes import update_workflow
+from products.workflows.backend.tests.api.test_hog_flow import _email_function_template, _valid_email_inputs
 
 STEP_ID = "ab_1"
 SIGNED_UP = {"id": "signed_up", "name": "signed_up", "type": "events"}
@@ -62,10 +71,18 @@ def _graph(trigger_type: str = "event") -> dict[str, Any]:
             },
             {"id": "exit_a", "name": "Exit A", "type": "exit", "config": {}},
             {"id": "exit_b", "name": "Exit B", "type": "exit", "config": {}},
+            # A clicks test needs an email to judge.
+            {
+                "id": "email_a",
+                "name": "Email A",
+                "type": "function_email",
+                "config": {"template_id": "template-email", "inputs": _valid_email_inputs()},
+            },
         ],
         "edges": [
             {"from": "trigger_node", "to": STEP_ID, "type": "continue"},
-            {"from": STEP_ID, "to": "exit_a", "type": "branch", "index": 0},
+            {"from": STEP_ID, "to": "email_a", "type": "branch", "index": 0},
+            {"from": "email_a", "to": "exit_a", "type": "continue"},
             {"from": STEP_ID, "to": "exit_b", "type": "branch", "index": 1},
         ],
     }
@@ -92,7 +109,34 @@ def _with(change) -> dict[str, Any]:
     return graph
 
 
+_CLICK_GOAL = {
+    "events": [
+        {
+            "filters": {
+                "events": [
+                    {
+                        "id": "$workflows_email_link_clicked",
+                        "name": "$workflows_email_link_clicked",
+                        "type": "events",
+                        "properties": [{"key": "url", "value": "https://example.com/pricing", "operator": "exact"}],
+                    }
+                ]
+            }
+        }
+    ],
+    "window": "3d",
+}
+_GOAL = {
+    "events": [{"filters": {"events": [{"id": "signed_up", "name": "signed_up", "type": "events"}]}}],
+    "window": "3d",
+}
+
+
 class TestABTestSteps(APIBaseTest):
+    def setUp(self):
+        super().setUp()
+        sync_template_to_db(_email_function_template())
+
     def _create(self, graph: dict[str, Any]):
         return self.client.post(
             f"/api/projects/{self.team.id}/hog_flows",
@@ -212,7 +256,7 @@ class TestABTestSteps(APIBaseTest):
         if stored_published:
             assert HogFlow.objects.get(id=flow.id).actions[1]["config"] == {"experiment_id": 42}
         else:
-            assert "set when the workflow is published" in str(response.json())
+            assert "no such experiment" in str(response.json())
 
     @parameterized.expand(
         [("unchanged", False, "draft", 200), ("changed", True, "draft", 400), ("published", False, "active", 400)]
@@ -261,6 +305,7 @@ class TestABTestSteps(APIBaseTest):
         variants = experiment.feature_flag.filters["multivariate"]["variants"]
         assert config == {
             "experiment_id": experiment.id,
+            "arms": [{"weight": 50}, {"weight": 50}],
             "metrics_hash": ab_test_metrics_hash(experiment.metrics or [], experiment.metrics_secondary or []),
         }
         assert (
@@ -350,7 +395,7 @@ class TestABTestSteps(APIBaseTest):
                 _with(lambda g, c: g["edges"].append({"from": STEP_ID, "to": "exit_b", "type": "branch", "index": 0})),
                 "one 'branch' edge per arm",
             ),
-            ("arm_edge_to_missing_step", _with(lambda g, c: g["edges"][2].update(to="gone")), "fix index 1"),
+            ("arm_edge_to_missing_step", _with(lambda g, c: g["edges"][3].update(to="gone")), "fix index 1"),
             (
                 "arm_edge_to_missing_step_beside_a_valid_one",
                 _with(lambda g, c: g["edges"].append({"from": STEP_ID, "to": "gone", "type": "branch", "index": 1})),
@@ -433,7 +478,7 @@ class TestABTestSteps(APIBaseTest):
         self.organization.save()
         create_access_control(team_id=self.team.id, resource="experiment", access_level="none")
         graph = _graph()
-        trigger, ab_test, exit_a, exit_b = graph["actions"]
+        trigger, ab_test, exit_a, exit_b, email_a = graph["actions"]
         live_edge = {"from": "trigger_node", "to": "exit_a", "type": "continue"}
         flow = HogFlow.objects.create(
             team=self.team, name="A/B flow", status="active", actions=[trigger, exit_a], edges=[live_edge]
@@ -441,6 +486,7 @@ class TestABTestSteps(APIBaseTest):
         operations = [
             {"op": "add_action", "action": ab_test},
             {"op": "add_action", "action": exit_b},
+            {"op": "add_action", "action": email_a},
             {"op": "remove_edge", "edge": live_edge},
             *({"op": "add_edge", "edge": edge} for edge in graph["edges"]),
         ]
@@ -460,7 +506,7 @@ class TestABTestSteps(APIBaseTest):
 
     def test_publishing_a_staged_test_names_the_step_whose_goal_matches_every_event(self):
         graph = _with(lambda g, c: c.update(metric="conversion", goal={"events": [{"filters": {"events": [{}]}}]}))
-        trigger, ab_test, exit_a, exit_b = graph["actions"]
+        trigger, ab_test, exit_a, exit_b, email_a = graph["actions"]
         live_edge = {"from": "trigger_node", "to": "exit_a", "type": "continue"}
         flow = HogFlow.objects.create(
             team=self.team, name="A/B flow", status="active", actions=[trigger, exit_a], edges=[live_edge]
@@ -468,6 +514,7 @@ class TestABTestSteps(APIBaseTest):
         operations = [
             {"op": "add_action", "action": ab_test},
             {"op": "add_action", "action": exit_b},
+            {"op": "add_action", "action": email_a},
             {"op": "remove_edge", "edge": live_edge},
             *({"op": "add_edge", "edge": edge} for edge in graph["edges"]),
         ]
@@ -608,10 +655,11 @@ class TestABTestSteps(APIBaseTest):
         graph["actions"].append(second)
         graph["edges"] = [
             {"from": "trigger_node", "to": "ab.1", "type": "continue"},
-            {"from": "ab.1", "to": "exit_a", "type": "branch", "index": 0},
+            {"from": "ab.1", "to": "email_a", "type": "branch", "index": 0},
             {"from": "ab.1", "to": "ab-1", "type": "branch", "index": 1},
-            {"from": "ab-1", "to": "exit_a", "type": "branch", "index": 0},
+            {"from": "ab-1", "to": "email_a", "type": "branch", "index": 0},
             {"from": "ab-1", "to": "exit_b", "type": "branch", "index": 1},
+            {"from": "email_a", "to": "exit_a", "type": "continue"},
         ]
 
         _, response = self._publish(graph)
@@ -630,6 +678,214 @@ class TestABTestSteps(APIBaseTest):
 
         assert response.status_code == 400
         assert "Change its split, metric and goal in its experiment" in str(response.json())
+
+    @parameterized.expand(
+        [
+            ("conversion", {"metric": "conversion", "goal": _GOAL}, {"metric": "conversion", "goal": _GOAL}, False),
+            ("clicks", {}, {"metric": "clicks"}, False),
+            ("clicks after a ship", {}, {"metric": "clicks"}, True),
+            (
+                "a goal on a filtered link click",
+                {"metric": "conversion", "goal": _CLICK_GOAL},
+                {"metric": "conversion", "goal": _CLICK_GOAL},
+                False,
+            ),
+        ]
+    )
+    def test_a_copied_workflow_gets_the_test_definition_without_the_experiment(
+        self, _name: str, change: dict, expected: dict, shipped: bool
+    ):
+        flow_id, _ = self._publish(_with(lambda g, c: c.update(change)))
+        published = HogFlow.objects.get(id=flow_id)
+        if shipped:
+            flag = Experiment.objects.get(id=published.actions[1]["config"]["experiment_id"]).feature_flag
+            flag.filters["multivariate"]["variants"] = [
+                {"key": "control", "rollout_percentage": 0},
+                {"key": "test", "rollout_percentage": 100},
+            ]
+            flag.save()
+
+        with _flag(True):
+            response = self._create({"actions": published.actions, "edges": published.edges})
+
+        assert response.status_code == 201, response.json()
+        config = HogFlow.objects.get(id=response.json()["id"]).actions[1]["config"]
+        assert config["arms"] == [{"key": "control", "weight": 50}, {"key": "test", "weight": 50}]
+        assert config["metric"] == expected["metric"]
+        if "goal" in expected:
+            event = expected["goal"]["events"][0]["filters"]["events"][0]["id"]
+            assert config["goal"]["events"][0]["filters"]["events"][0]["id"] == event
+            assert config["goal"]["window"] == "3d"
+
+    @parameterized.expand(
+        [
+            ("a window in months", {"conversion_window": 2, "conversion_window_unit": "month"}, "60d"),
+            ("a window past a year", {"conversion_window": 400}, "365d"),
+            ("a mean metric", {"metric_type": "mean"}, None),
+        ]
+    )
+    def test_copying_a_test_whose_metric_changed_in_experiments(self, _name: str, edit: dict, window: str | None):
+        flow_id, _ = self._publish(_with(lambda g, c: c.update(metric="conversion", goal=_GOAL)))
+        published = HogFlow.objects.get(id=flow_id)
+        experiment = Experiment.objects.get(id=published.actions[1]["config"]["experiment_id"])
+        experiment.metrics = [{**(experiment.metrics or [{}])[0], **edit}]
+        experiment.save()
+
+        with _flag(True):
+            response = self._create({"actions": published.actions, "edges": published.edges})
+
+        if window is None:
+            assert response.status_code == 400 and "can't take it" in str(response.json())
+        else:
+            assert response.status_code == 201, response.json()
+            assert HogFlow.objects.get(id=response.json()["id"]).actions[1]["config"]["goal"]["window"] == window
+
+    @parameterized.expand(
+        [
+            ("a key without experiment:read", "key"),
+            ("a key without experiment:read, for a missing experiment", "key_missing_experiment"),
+            ("no view access to experiments", "access"),
+            ("no view access, copied in another environment of the project", "environment"),
+        ]
+    )
+    def test_copying_refuses_a_caller_who_cannot_see_the_experiment(self, _name: str, missing: str):
+        flow_id, _ = self._publish(_graph())
+        published = HogFlow.objects.get(id=flow_id)
+        headers = {}
+        team_id = self.team.id
+        if missing == "key_missing_experiment":
+            published.actions[1]["config"]["experiment_id"] = 999999
+        if missing.startswith("key"):
+            key = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                label="workflows only", user=self.user, secure_value=hash_key_value(key), scopes=["hog_flow:write"]
+            )
+            headers = {"authorization": f"Bearer {key}"}
+        else:
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save()
+            create_access_control(team_id=self.team.id, resource="experiment", access_level="none")
+            # A creator always sees their own experiment.
+            Experiment.objects.filter(team=self.team).update(created_by=None)
+            if missing == "environment":
+                team_id = Team.objects.create(
+                    organization=self.organization, project=self.team.project, parent_team=self.team, name="Staging"
+                ).id
+
+        with _flag(True):
+            response = self.client.post(
+                f"/api/environments/{team_id}/hog_flows",
+                {"name": "Copy", "status": "draft", "actions": published.actions, "edges": published.edges},
+                format="json",
+                headers=headers,
+            )
+
+        assert response.status_code == 400, response.json()
+        assert ("experiment:read" if missing.startswith("key") else "This project has no such experiment.") in str(
+            response.json()
+        )
+
+    def test_a_running_holdout_refuses_a_send_added_to_its_arm(self):
+        flow_id, _ = self._publish(_with(lambda g, c: c["arms"][1].update(holdout=True)))
+        flow = HogFlow.objects.get(id=flow_id)
+        actions = [*flow.actions, {"id": "email", "name": "Email", "type": "function_email", "config": {}}]
+        edges = [edge for edge in flow.edges if edge["to"] != "exit_b"] + [
+            {"from": STEP_ID, "to": "email", "type": "branch", "index": 1},
+            {"from": "email", "to": "exit_b", "type": "continue"},
+        ]
+
+        with self.assertRaises(ValidationError) as raised:
+            launch_ab_tests(
+                team_id=self.team.id,
+                user_id=self.user.id,
+                workflow_id=str(flow.id),
+                workflow_name="Flow",
+                actions=actions,
+                edges=edges,
+            )
+
+        assert "holdout arm" in str(raised.exception.detail)
+
+    def test_a_live_save_refuses_turning_off_click_tracking_in_a_running_clicks_test(self):
+        graph = _graph()
+        graph["actions"][3] = {"id": "exit_b", "name": "Email", "type": "function_email", "config": {}}
+        graph["actions"].append({"id": "exit_c", "name": "Exit C", "type": "exit", "config": {}})
+        graph["edges"].append({"from": "exit_b", "to": "exit_c", "type": "continue"})
+
+        def launch():
+            with _flag(True):
+                return launch_ab_tests(
+                    team_id=self.team.id,
+                    user_id=self.user.id,
+                    workflow_id="01a2390d-d9e6",
+                    workflow_name="Flow",
+                    **graph,
+                )
+
+        graph["actions"] = launch()
+        graph["actions"][3]["config"]["click_tracking_enabled"] = False
+
+        with self.assertRaises(ValidationError) as raised:
+            launch()
+
+        assert "click tracking off" in str(raised.exception.detail)
+
+    @parameterized.expand(
+        [
+            ("tracked_email", lambda g, c: None, None),
+            ("engagement_events_off", None, "Capture email engagement events"),
+            ("holdout_that_sends", lambda g, c: c["arms"][1].update(holdout=True), "holdout arm"),
+            (
+                "email_without_clicks",
+                lambda g, c: g["actions"][3]["config"].update(click_tracking_enabled=False),
+                "click tracking off",
+            ),
+            ("sensitive_email", lambda g, c: g["actions"][3]["config"].update(sensitive=True), "click tracking off"),
+            ("test_sender_email", lambda g, c: g["actions"][3].update(type="email_sandbox"), "click tracking off"),
+            (
+                "no_email_in_either_arm",
+                lambda g, c: [g["actions"][index].update(type="exit", config={}) for index in (3, 4)],
+                "needs an email",
+            ),
+            (
+                "untracked_email_in_a_conversion_test",
+                lambda g, c: (
+                    c.update(metric="conversion", goal=_GOAL),
+                    g["actions"][3]["config"].update(click_tracking_enabled=False),
+                ),
+                None,
+            ),
+        ]
+    )
+    def test_going_live_refuses_a_test_it_could_not_judge(self, _name: str, change, error: str | None):
+        graph = _graph()
+        graph["actions"][3] = {"id": "exit_b", "name": "Email", "type": "function_email", "config": {}}
+        graph["actions"].append({"id": "exit_c", "name": "Exit C", "type": "exit", "config": {}})
+        graph["edges"].append({"from": "exit_b", "to": "exit_c", "type": "continue"})
+        if change is None:
+            TeamWorkflowsConfig.objects.filter(team=self.team).update(capture_workflows_engagement_events=False)
+        else:
+            change(graph, graph["actions"][1]["config"])
+
+        def launch():
+            with _flag(True):
+                return launch_ab_tests(
+                    team_id=self.team.id,
+                    user_id=self.user.id,
+                    workflow_id="01a2390d-d9e6",
+                    workflow_name="Flow",
+                    **graph,
+                )
+
+        if error is None:
+            assert "experiment_id" in launch()[1]["config"]
+            return
+        with self.assertRaises(ValidationError) as raised:
+            launch()
+        assert error in str(raised.exception.detail)
+        assert not Experiment.objects.filter(team=self.team).exists()
 
 
 _PURCHASE = {"id": "purchase", "name": "purchase", "type": "events"}

@@ -2607,6 +2607,10 @@ class HogFlowActionSerializer(serializers.Serializer):
                 unchanged=get_team is None or (stored_config is not None and stored_config == data.get("config")),
                 published=isinstance(stored_config, dict) and "experiment_id" in stored_config,
                 enabled=_ab_tests_enabled_once,
+                team_id=get_team().id if get_team else None,
+                check_copy_access=lambda experiment_id, created_by_id: _refuse_copy_without_experiment_access(
+                    self.context, self.context["get_team"](), experiment_id, created_by_id
+                ),
             )
             # Only a conversion test reads a goal, so any other test stores none.
             if data["config"].get("metric") != HogFlowABTestMetric.CONVERSION:
@@ -4258,6 +4262,31 @@ def _refuse_launch_without_experiment_access(context: dict[str, Any], team: Team
         raise serializers.ValidationError(
             {"actions": "Publishing an A/B test starts an experiment. Ask for edit access to experiments."}
         )
+
+
+def _refuse_copy_without_experiment_access(
+    context: dict[str, Any], team: Team, experiment_id: int, created_by_id: int | None
+) -> None:
+    # A copy reads the test's metric and filters from its experiment, so the caller needs to see that experiment.
+    request = context.get("request")
+    scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
+    if scopes is not None and "*" not in scopes and scopes_not_covered(scopes, ["experiment:read"]):
+        raise serializers.ValidationError(
+            {"config": {"experiment_id": "Copying an A/B test needs a key with the experiment:read scope."}}
+        )
+    user = getattr(request, "user", None)
+    if user is None or not user.is_authenticated or isinstance(user, SyntheticUser):
+        return
+    # Experiments live on the project's main team, so its access rules apply in every environment.
+    if not authorization.check(
+        resource=Resource(
+            type=ResourceType.EXPERIMENT, id=str(experiment_id), project_id=team.project_id, created_by_id=created_by_id
+        ),
+        action=Action.VIEW,
+        subject=Subject(user_id=user.pk),
+    ):
+        # The same answer as a missing experiment, so a copy can't tell which ids exist.
+        raise serializers.ValidationError({"config": {"experiment_id": "This project has no such experiment."}})
 
 
 class HogFlowSerializer(HogFlowMinimalSerializer):
