@@ -49,15 +49,8 @@ services:
             retries: 10
 
     objectstorage:
-        # SeaweedFS, S3-compatible object storage on objectstorage:19000.
-        # The bootstrap loop registers the canonical dev credentials and deletes the
-        # anonymous identity earlier versions registered, so unsigned requests are refused.
-        # It also deletes bucket policies and bucket CORS, and blocks public ACLs. No browser
-        # app uses this stack, so CORS answers only http://localhost: the dev key is public,
-        # and a web page could sign its own requests. objectstorage-guard publishes the port
-        # and refuses cross-site requests.
-        # See docker-compose.base.yml `objectstorage` for full rationale (incl. the >= 4.05
-        # Content-Encoding and >= 4.49 gRPC pins, and why only S3 listens on the network).
+        # The Rust stack has no browser app, so its default CORS origin is http://localhost.
+        # See docker-compose.base.yml objectstorage for the bootstrap and version constraints.
         image: chrislusf/seaweedfs:4.54
         restart: on-failure
         depends_on:
