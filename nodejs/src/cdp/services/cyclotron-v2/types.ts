@@ -307,6 +307,8 @@ export type CyclotronV2JanitorConfig = {
     // just recovered. `stallBackoffBaseMs = 0` disables it (immediate retry).
     stallBackoffBaseMs?: number
     stallBackoffMaxMs?: number
+    futureScheduledTimeoutMs?: number
+    futureScheduledCap?: number
 }
 
 export type CyclotronV2CleanupResult = {
@@ -317,4 +319,5 @@ export type CyclotronV2CleanupResult = {
     poisoned: number
     poisonedIds: string[]
     depths: Map<string, number>
+    futureScheduled: Map<string, number>
 }
