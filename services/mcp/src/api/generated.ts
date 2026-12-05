@@ -80166,6 +80166,58 @@ export namespace Schemas {
       scout_runs: number;
     }
 
+    export interface SurfaceSource {
+      /** The web app area that ran the query. Empty when it is unknown. */
+      product: string;
+      /** Distinct people who ran the query there. */
+      people: number;
+      /** Query runs from that area. */
+      runs: number;
+    }
+
+    export interface ProposedMetric {
+      /** Proposed metric name. */
+      name: string;
+      /** What the proposed metric counts. */
+      description: string;
+      /** Proposed HogQL definition. */
+      definition: string;
+      /** Recurring measures that this proposal merges. */
+      measures: number;
+      /** Distinct people across the measures, without scouts. */
+      people: number;
+      /** Runs of the measure that a person saw, in the web app or an agent session. At least the built count. */
+      views: number;
+      /** Times a person or an agent wrote the most-built measure in the proposal, plus one per chart, notebook query or canvas query. */
+      built: number;
+      /** The saved charts with the most people. */
+      charts: ChartSource[];
+      /** Saved charts that are not listed in charts. */
+      other_charts: number;
+      /** Web app areas that ran it outside a saved chart. */
+      surfaces: SurfaceSource[];
+      /** Agent use, or null when no agent ran it. */
+      agents: AgentSource | null;
+      /** How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse. */
+      complexity: number;
+      /** Rank score from complexity, the people who built or viewed the measures, and how many measures the proposal merges. A higher score ranks first. */
+      priority: number;
+    }
+
+    export interface MetricSuggestion {
+      /** ID of the suggestion. */
+      id: string;
+      /** The proposed metric and the places where people use it. */
+      proposal: ProposedMetric;
+    }
+
+    export interface MetricSuggestionList {
+      /** Whether proposed metrics are on for you. When false, results is empty and the refresh endpoint returns 404. */
+      enabled: boolean;
+      /** The project's proposed metrics from the latest run, best first. A proposal is left out when it may read a table or view you can't access. */
+      results: MetricSuggestion[];
+    }
+
     /**
      * Live InsightVizNode wrapping one TrendsQuery: supplied by the caller, or copied from the named metric when the check is created. `dateRange.date_from` must be a relative window such as `-13d`, and `date_to` must be empty, so the check measures the days before each run rather than the days before it was written. The query must produce exactly one output series: use one event or action series, or combine up to ten of them with exactly one formula. Use no breakdown and no compare mode. A `trendsFilter.display` of `Metric` turns compare mode on, so `metricShowChange` is switched off for you unless `metricSummary` is `latest`, which keeps compare mode off already.
      */
@@ -131283,15 +131335,6 @@ export namespace Schemas {
       summary_prompt_guide?: string;
       /** Per-delivery rendering options. Every option applies to one subscription kind or delivery target only, and each option's own description says where it applies and whether a mismatch is rejected or ignored. Omit this field unless the user asks for one of the options. */
       delivery_config?: DeliveryConfig;
-    }
-
-    export interface SurfaceSource {
-      /** The web app area that ran the query. Empty when it is unknown. */
-      product: string;
-      /** Distinct people who ran the query there. */
-      people: number;
-      /** Query runs from that area. */
-      runs: number;
     }
 
     export interface SuggestedMetric {

@@ -7,7 +7,7 @@ from temporalio.exceptions import ActivityError
 from posthog.temporal.common.base import PostHogWorkflow
 
 with workflow.unsafe.imports_passed_through():
-    from ...logic.metric_suggestions import SuggestionRun
+    from ...logic.metric_suggestions import TEAM_RUN_TIMEOUT, SuggestionRun
     from .activities import list_proposed_metrics_teams, suggest_for_team
     from .types import ProposedMetricsInput, SuggestTeamInput
 
@@ -20,8 +20,6 @@ _LIST_TIMEOUT = timedelta(minutes=5)
 _LIST_RETRY_POLICY = common.RetryPolicy(maximum_attempts=3, initial_interval=timedelta(seconds=30))
 # A team that fails partway has already spent its draft calls, so it gets one retry, not three.
 _TEAM_RETRY_POLICY = common.RetryPolicy(maximum_attempts=2, initial_interval=timedelta(minutes=1))
-# Sized to the page cap of human query shapes, which the step parses one by one, plus the drafts.
-_TEAM_TIMEOUT = timedelta(hours=2)
 # The longest gap between heartbeats is the agent query read and the fold, or one model call. The model
 # client waits up to 10 minutes for each attempt of a call.
 _TEAM_HEARTBEAT = timedelta(minutes=30)
@@ -65,7 +63,7 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
                     return await workflow.execute_activity(
                         suggest_for_team,
                         SuggestTeamInput(team_id=team_id, window_start=window_start, window_end=window_end),
-                        start_to_close_timeout=_TEAM_TIMEOUT,
+                        start_to_close_timeout=TEAM_RUN_TIMEOUT,
                         heartbeat_timeout=_TEAM_HEARTBEAT,
                         retry_policy=_TEAM_RETRY_POLICY,
                     )
