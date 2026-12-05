@@ -1,9 +1,12 @@
 import io
+import os
 import re
+import copy
 import json
 import time
 import pickle
 import threading
+import subprocess
 import dataclasses
 from collections.abc import Callable, Collection
 from contextlib import suppress
@@ -45,6 +48,7 @@ from posthog.hogql.database.database import (
     _CatalogUnpickler,
     _compute_system_table_access_decision,
     _construct_database_root_node,
+    _foreign_key_join_entry_points,
     _preload_active_external_data_schemas,
     build_database_root_node,
     get_data_warehouse_table_name,
@@ -56,6 +60,7 @@ from posthog.hogql.database.direct_snowflake_table import DirectSnowflakeTable
 from posthog.hogql.database.direct_sql_table import DirectSQLTable
 from posthog.hogql.database.lazy_join_tags import FOREIGN_KEY
 from posthog.hogql.database.models import (
+    LAZY_TABLE_KEY,
     DANGEROUS_NoTeamIdCheckTable,
     DatabaseField,
     DateTimeDatabaseField,
@@ -63,6 +68,8 @@ from posthog.hogql.database.models import (
     FieldTraverser,
     LazyJoin,
     LazyTable,
+    LazyTableGroup,
+    LazyTableSlot,
     SavedQuery,
     StringDatabaseField,
     Table,
@@ -104,6 +111,7 @@ from posthog.schema_enums import SessionTableVersion
 from posthog.shared_link_user import SharedLinkUser
 from posthog.synthetic_user import SyntheticUser
 from posthog.test.test_utils import create_group_type_mapping_without_created_at
+from posthog.test.waiting import wait_until
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
@@ -151,6 +159,27 @@ def _collect_mutable_object_ids(obj: Any, ids: set[int]) -> None:
             stack.extend(current)
 
 
+def _table_nodes(root: TableNode) -> list[tuple[str, TableNode]]:
+    found: list[tuple[str, TableNode]] = []
+    stack: list[tuple[str, TableNode]] = [("", root)]
+    while stack:
+        path, node = stack.pop()
+        if node.has_table():
+            found.append((path, node))
+        stack.extend((f"{path}.{name}" if path else name, child) for name, child in node.children.items())
+    return found
+
+
+def _paths_sharing_objects(root: TableNode) -> set[tuple[str, str]]:
+    owners: dict[int, set[str]] = {}
+    for path, node in _table_nodes(root):
+        ids: set[int] = set()
+        _collect_mutable_object_ids(node.table, ids)
+        for object_id in ids:
+            owners.setdefault(object_id, set()).add(path)
+    return {(first, second) for paths in owners.values() for first in paths for second in paths if first < second}
+
+
 class TestBuildDatabaseRootNode(TestCase):
     # The static catalog build touches no database, so these run on a plain TestCase (no Postgres).
 
@@ -178,6 +207,9 @@ class TestBuildDatabaseRootNode(TestCase):
         # Hold both trees while walking, or a GC'd first tree's id()s get recycled by the second (false overlap).
         first = build_database_root_node()
         second = build_database_root_node()
+        for root in (first, second):
+            for _path, node in _table_nodes(root):
+                assert node.table is not None
         first_ids: set[int] = set()
         second_ids: set[int] = set()
         _collect_mutable_object_ids(first, first_ids)
@@ -185,6 +217,139 @@ class TestBuildDatabaseRootNode(TestCase):
 
         assert first_ids and second_ids
         assert first_ids.isdisjoint(second_ids)
+
+    def test_build_database_root_node_loads_a_table_only_when_read(self):
+        root = build_database_root_node()
+        events, persons = root.children["events"], root.children["persons"]
+
+        assert LAZY_TABLE_KEY in events.__dict__ and LAZY_TABLE_KEY in persons.__dict__
+        assert events.table == _construct_database_root_node(include_posthog_tables=True).children["events"].table
+        assert LAZY_TABLE_KEY not in events.__dict__
+        assert LAZY_TABLE_KEY in persons.__dict__
+
+    def test_build_database_root_node_shares_objects_between_the_tables_a_fresh_catalog_shares(self):
+        fresh = _construct_database_root_node(include_posthog_tables=True)
+        lazy = build_database_root_node(include_posthog_tables=True)
+
+        expected = _paths_sharing_objects(fresh)
+        assert expected
+        assert _paths_sharing_objects(lazy) == expected
+
+    @parameterized.expand(
+        [
+            ("deepcopy", copy.deepcopy),
+            ("pickle", lambda node: pickle.loads(pickle.dumps(node, protocol=pickle.HIGHEST_PROTOCOL))),
+        ]
+    )
+    def test_copying_a_lazy_catalog_node_carries_its_table(self, _name: str, copier: Callable[[Any], Any]):
+        node = build_database_root_node().children["events"]
+        assert LAZY_TABLE_KEY in node.__dict__
+
+        copied = copier(node)
+
+        assert LAZY_TABLE_KEY not in copied.__dict__
+        assert copied.table == _construct_database_root_node(include_posthog_tables=True).children["events"].table
+
+    @parameterized.expand([("python", TableNode.model_dump), ("json", TableNode.model_dump_json)])
+    def test_serializing_a_parent_preserves_its_lazy_child_table(self, _name: str, dump: Callable[..., Any]) -> None:
+        table = Table(name="child", fields={"id": StringDatabaseField(name="id")})
+        child = TableNode(name="child")
+        child.set_lazy_table(LazyTableSlot(LazyTableGroup(loader=lambda: [table]), 0, ()))
+        parent = TableNode(children={"child": child})
+        eager = TableNode(children={"child": TableNode(name="child", table=table)})
+
+        assert dump(parent, exclude_unset=True) == dump(eager, exclude_unset=True)
+
+    def test_pruning_a_lazy_alias_uses_the_shared_tables_live_joins(self) -> None:
+        table = Table(name="original", fields={"id": StringDatabaseField(name="id")})
+        slot = LazyTableSlot(LazyTableGroup(loader=lambda: [table]), 0, ())
+        original, alias = TableNode(name="original"), TableNode(name="alias")
+        original.set_lazy_table(slot)
+        alias.set_lazy_table(slot)
+        database = Database()
+        database.tables = TableNode(children={"original": original, "alias": alias})
+
+        loaded = original.table
+        assert isinstance(loaded, Table)
+        loaded.fields["gone"] = LazyJoin(from_field=["id"], to_field=["id"], join_table="gone", resolver=FOREIGN_KEY)
+
+        database.prune_to_table_names({"alias"})
+
+        assert "gone" not in database.get_table("alias").fields
+
+    def test_pruning_a_lazy_catalog_keeps_helper_tables_without_loading_any_table(self) -> None:
+        database = Database()
+        database.tables = build_database_root_node()
+        slots = [node.__dict__[LAZY_TABLE_KEY] for _path, node in _table_nodes(database.tables)]
+
+        database.prune_to_table_names(set())
+
+        assert set(database.tables.children) == {"numbers", "range", "generate_series"}
+        assert all(slot.loaded_table() is None for slot in slots)
+
+    def test_foreign_key_join_entry_points_index_loaded_targets_once(self) -> None:
+        target = TableNode(name="target")
+        slot = LazyTableSlot(LazyTableGroup(loader=lambda: [Table(name="target", fields={})]), 0, ())
+        target.set_lazy_table(slot)
+        database = Database()
+        database.tables = TableNode(children={"target": target})
+        database._deferred_foreign_key_tables = [(slot, DataWarehouseTable(name="target"))]
+        joins = [
+            DataWarehouseJoin(source_table_name="persons", joining_table_name="target"),
+            DataWarehouseJoin(source_table_name="elsewhere", joining_table_name="target"),
+        ]
+
+        with patch.object(
+            LazyTableSlot, "loaded_table", autospec=True, side_effect=LazyTableSlot.loaded_table
+        ) as lookup:
+            entry_points = _foreign_key_join_entry_points(database, joins)
+
+        assert entry_points == {"persons", "events", "posthog.persons", "posthog.events", "elsewhere"}
+        lookup.assert_called_once_with(slot)
+
+    def test_foreign_key_join_entry_points_skip_a_target_whose_definition_fails(self) -> None:
+        def broken_definition() -> list[Any]:
+            raise KeyError("clickhouse")
+
+        target = TableNode(name="target")
+        slot = LazyTableSlot(LazyTableGroup(loader=broken_definition), 0, ())
+        target.set_lazy_table(slot)
+        database = Database()
+        database.tables = TableNode(children={"target": target})
+        database._deferred_foreign_key_tables = [(slot, DataWarehouseTable(name="target"))]
+
+        entry_points = _foreign_key_join_entry_points(
+            database, [DataWarehouseJoin(source_table_name="persons", joining_table_name="target")]
+        )
+
+        assert entry_points == set()
+
+    def test_lazy_table_group_loads_once_for_concurrent_readers(self):
+        release = threading.Event()
+        loads: list[int] = []
+
+        def slow_loader() -> list[Any]:
+            loads.append(1)
+            release.wait(timeout=10)
+            return [Table(fields={"id": StringDatabaseField(name="id")}), StringDatabaseField(name="other")]
+
+        group = LazyTableGroup(loader=slow_loader)
+        nodes = [TableNode(name=f"t{i}") for i in range(4)]
+        for i, node in enumerate(nodes):
+            node.set_lazy_table(LazyTableSlot(group, i % 2, ()))
+
+        results: dict[int, Any] = {}
+        threads = [threading.Thread(target=lambda i=i: results.__setitem__(i, nodes[i].table)) for i in range(4)]
+        for thread in threads:
+            thread.start()
+        wait_until(lambda: len(loads) == 1)
+        release.set()
+        for thread in threads:
+            thread.join(timeout=10)
+
+        assert len(loads) == 1
+        assert results[0] is results[2] and results[1] is results[3]
+        assert isinstance(results[0], Table) and isinstance(results[1], StringDatabaseField)
 
     def test_join_field_chain_cache_returns_independent_lists(self):
         _cached_join_field_chain.cache_clear()
@@ -258,20 +423,27 @@ class TestBuildDatabaseRootNode(TestCase):
             f"posthog/hogql/database/database.py, or the catalog will fail to load at request time."
         )
 
-    def test_catalog_unpickler_allowlists_catalog_classes_and_rejects_others(self):
-        # Restricted unpickler resolves catalog classes but rejects anything else, so a tampered blob
-        # can't instantiate code-execution gadgets.
-        unpickler = _CatalogUnpickler(io.BytesIO(b""))
-        assert unpickler.find_class("posthog.hogql.database.models", "StringDatabaseField") is not None
-        assert unpickler.find_class("posthog.clickhouse.workload", "Workload") is not None
-        for module, name in [
-            ("os", "system"),
-            ("builtins", "eval"),
-            ("subprocess", "Popen"),
-            ("posthog.models", "Team"),
-        ]:
-            with self.assertRaises(pickle.UnpicklingError):
-                unpickler.find_class(module, name)
+    def test_catalog_unpickler_loads_a_catalog_blob(self):
+        events = build_database_root_node().get_child(["events"]).get()
+
+        assert isinstance(events, Table)
+        assert isinstance(events.fields["event"], StringDatabaseField)
+
+    @parameterized.expand(
+        [
+            ("os_system", os.system),
+            ("builtins_eval", eval),
+            ("subprocess_popen", subprocess.Popen),
+            ("model_outside_the_catalog", Team),
+            ("catalog_module_global_no_blob_holds", parse_expr),
+        ]
+    )
+    def test_catalog_unpickler_rejects_a_global_no_catalog_blob_holds(self, _name: str, global_object: Any):
+        build_database_root_node()
+        blob = pickle.dumps(global_object, protocol=pickle.HIGHEST_PROTOCOL)
+
+        with self.assertRaises(pickle.UnpicklingError):
+            _CatalogUnpickler(io.BytesIO(blob)).load()
 
 
 def _catalog_node(names: list[str]) -> TableNode:
@@ -1365,6 +1537,46 @@ class TestDatabase(BaseTest, QueryMatchingTest):
             response.clickhouse,
             f"SELECT whatever.id AS id FROM s3(%(hogql_val_0_sensitive)s, %(hogql_val_3_sensitive)s, %(hogql_val_4_sensitive)s, %(hogql_val_1)s, %(hogql_val_2)s) AS whatever LIMIT 100 SETTINGS readonly=2, max_execution_time=60, allow_experimental_object_type=1, max_ast_elements=4000000, max_expanded_ast_elements=4000000, max_bytes_before_external_group_by=0, transform_null_in=1, optimize_min_equality_disjunction_chain_length=4294967295, optimize_rewrite_aggregate_function_with_if=0, optimize_min_inequality_conjunction_chain_length=4294967295, allow_experimental_join_condition=1, use_hive_partitioning=0",
         )
+
+    def test_warehouse_tables_load_on_first_read_without_reading_postgres(self):
+        credential = DataWarehouseCredential.objects.create(
+            team=self.team, access_key="_accesskey", access_secret="_secret"
+        )
+        source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_id="source_id",
+            connection_id="connection_id",
+            source_type=ExternalDataSourceType.STRIPE,
+            prefix="billing",
+        )
+        columns = {"id": {"hogql": "StringDatabaseField", "clickhouse": "String", "valid": True}}
+        synced = DataWarehouseTable.objects.create(
+            name="charges",
+            team=self.team,
+            columns=columns,
+            credential=credential,
+            external_data_source=source,
+            url_pattern="https://bucket/charges/*.parquet",
+            format="Parquet",
+        )
+        DataWarehouseTable.objects.create(
+            name="uploaded",
+            team=self.team,
+            columns=columns,
+            credential=credential,
+            url_pattern="https://bucket/uploaded/*.parquet",
+            format="Parquet",
+        )
+        database = Database.create_for(team=self.team)
+
+        with self.assertNumQueries(0):
+            synced_table = database.get_table(get_data_warehouse_table_name(source, synced.name))
+            uploaded_table = database.get_table("uploaded")
+
+        for table in (synced_table, uploaded_table):
+            assert isinstance(table, HogQLDataWarehouseTable)
+            assert table.access_key == "_accesskey"
+            assert "id" in table.fields
 
     def _load_revenue_analytics_config(self) -> None:
         # The build reads the revenue analytics config once per Team instance. Load it before counting,
@@ -3865,6 +4077,17 @@ class TestDatabase(BaseTest, QueryMatchingTest):
             },
         )
 
+        unrelated_table = DataWarehouseTable.objects.create(
+            name="unrelated",
+            format="Parquet",
+            team=self.team,
+            credential=credentials,
+            external_data_source=source,
+            url_pattern="s3://test/unrelated/*",
+            columns=team_table.columns,
+        )
+        ExternalDataSchema.objects.create(name="unrelated", team=self.team, source=source, table=unrelated_table)
+
         database = Database.create_for(team=self.team)
 
         # Reading through the tree directly does not resolve via get_table, so it never arms the build.
@@ -3883,10 +4106,19 @@ class TestDatabase(BaseTest, QueryMatchingTest):
         next(fields_walk)
 
         # The first warehouse-table access wires the whole graph — forward and reverse joins.
-        activitylog = database.get_table("postgres.ph3.posthog_activitylog")
+        with (
+            patch.object(
+                DataWarehouseTable, "hogql_definition", autospec=True, side_effect=DataWarehouseTable.hogql_definition
+            ) as build_definition,
+            self.assertNumQueries(0),
+        ):
+            team = database.get_table("postgres.ph3.posthog_team")
+            activitylog = database.get_table("postgres.ph3.posthog_activitylog")
+
         list(fields_walk)
         assert isinstance(activitylog.fields.get("team"), LazyJoin)
-        assert isinstance(database.get_table("postgres.ph3.posthog_team").fields.get("posthog_activitylogs"), LazyJoin)
+        assert isinstance(team.fields.get("posthog_activitylogs"), LazyJoin)
+        assert [call.args[0].pk for call in build_definition.call_args_list] == [team_table.pk]
 
     def test_deferred_foreign_keys_do_not_replace_event_modifier_field_mappings(self):
         credentials = DataWarehouseCredential.objects.create(
@@ -3961,7 +4193,9 @@ class TestDatabase(BaseTest, QueryMatchingTest):
         # The non-colliding foreign key still wired, proving the deferred build actually ran.
         assert isinstance(activitylog.fields.get("team"), LazyJoin)
 
-    def _postgres_warehouse_source_with_foreign_key(self, *, foreign_keys: list[dict[str, str]]) -> None:
+    def _postgres_warehouse_source_with_foreign_key(
+        self, *, foreign_keys: list[dict[str, str]]
+    ) -> tuple[DataWarehouseCredential, ExternalDataSource]:
         credentials = DataWarehouseCredential.objects.create(
             access_key="test_key", access_secret="test_secret", team=self.team
         )
@@ -4001,6 +4235,7 @@ class TestDatabase(BaseTest, QueryMatchingTest):
             table=activitylog_table,
             sync_type_config={"schema_metadata": {"foreign_keys": foreign_keys}},
         )
+        return credentials, source
 
     @parameterized.expand(
         [
@@ -4052,6 +4287,46 @@ class TestDatabase(BaseTest, QueryMatchingTest):
         # Deferring flips the order, so the join still has to reclaim the field.
         activitylog = database.get_table("postgres.ph3.posthog_activitylog")
         assert isinstance(activitylog.fields.get("team"), LazyJoin)
+
+    @parameterized.expand(
+        [
+            # Its inferred `team_id` foreign key makes the pass load this table as a source.
+            ("broken_source", "team_id", []),
+            # Not a source, as it has no `*_id` column, but the first explicit foreign key targets it.
+            ("broken_target", "id", [{"column": "broken_id", "target_table": "broken", "target_column": "id"}]),
+        ]
+    )
+    def test_deferred_foreign_keys_skip_a_table_whose_definition_fails(
+        self, _name: str, broken_column: str, foreign_keys_to_broken: list[dict[str, str]]
+    ):
+        credentials, source = self._postgres_warehouse_source_with_foreign_key(
+            foreign_keys=[
+                *foreign_keys_to_broken,
+                {"column": "team_id", "target_table": "posthog_team", "target_column": "id"},
+            ]
+        )
+        DataWarehouseTable.objects.create(
+            name="broken",
+            format="Parquet",
+            team=self.team,
+            credential=credentials,
+            external_data_source=source,
+            url_pattern="s3://test/broken/*",
+            # No ClickHouse type, so building the table's HogQL definition raises.
+            columns={broken_column: {"hogql": "integer", "schema_valid": True}},
+        )
+
+        database = Database.create_for(team=self.team)
+        with (
+            patch("posthog.hogql.database.database.capture_exception") as pass_report,
+            patch("posthog.hogql.database.postgres_utils.capture_exception") as relationship_report,
+        ):
+            activitylog = database.get_table("postgres.ph3.posthog_activitylog")
+            team = database.get_table("postgres.ph3.posthog_team")
+
+        assert isinstance(activitylog.fields.get("team"), LazyJoin)
+        assert isinstance(team.fields.get("posthog_activitylogs"), LazyJoin)
+        assert pass_report.call_count + relationship_report.call_count == 1
 
     def test_serialize_direct_postgres_skips_foreign_key_join_when_target_table_is_missing(self):
         credentials = DataWarehouseCredential.objects.create(

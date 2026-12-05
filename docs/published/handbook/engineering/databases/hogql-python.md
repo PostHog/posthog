@@ -264,6 +264,9 @@ Pass the printed SQL and `HogQLContext.values` together to the database driver.
 
 ## Database schema and features
 
+Built-in table definitions load when HogQL first needs them. Definitions that share fields load together.
+Eligible warehouse table definitions also load on demand. Foreign-key discovery can load related definitions, and direct connections build their definitions up front.
+
 Built-in tables also accept the `posthog` namespace, such as `SELECT id FROM posthog.persons` and `SELECT count() FROM posthog.groups`.
 Explicit aliases work with these names, for example `SELECT p.id FROM posthog.persons AS p`.
 

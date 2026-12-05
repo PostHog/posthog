@@ -208,11 +208,12 @@ class _JsonOnlyUnpickler(pickle.Unpickler):
     def find_class(self, module: str, name: str) -> Any:
         raise pickle.UnpicklingError(f"refusing to unpickle disallowed global {module}.{name}")
 
-# Allowlist: reconstruct only our own catalog classes.
+# Allowlist of exact globals: resolve only the (module, name) pairs our own code wrote into a catalog blob,
+# recorded when the blob was built, not every global of a trusted module.
 # posthog/hogql/database/database.py -> _CatalogUnpickler
 class _CatalogUnpickler(pickle.Unpickler):
     def find_class(self, module: str, name: str) -> Any:
-        if module.startswith(_ALLOWED_PREFIXES) or module in _ALLOWED_MODULES:
+        if _catalog_module_allowed(module) and (module, name) in _CATALOG_PICKLE_GLOBALS:
             return super().find_class(module, name)
         raise pickle.UnpicklingError(f"refusing to unpickle disallowed global {module}.{name}")
 ```

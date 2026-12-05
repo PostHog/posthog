@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import io
 import copy
+import enum
 import time
 import pickle
+import functools
 import threading
 import dataclasses
 import pickletools
@@ -40,6 +42,7 @@ from posthog.hogql.database.lazy_join_tags import (
     REPLAY_TO_SESSIONS_V3,
 )
 from posthog.hogql.database.models import (
+    LAZY_TABLE_KEY,
     BooleanDatabaseField,
     DatabaseField,
     DateDatabaseField,
@@ -52,6 +55,8 @@ from posthog.hogql.database.models import (
     FunctionCallTable,
     IntegerDatabaseField,
     LazyJoin,
+    LazyTableGroup,
+    LazyTableSlot,
     SavedQuery,
     StringArrayDatabaseField,
     StringDatabaseField,
@@ -62,6 +67,8 @@ from posthog.hogql.database.models import (
     UnknownDatabaseField,
     UUIDDatabaseField,
     VirtualTable,
+    keep_tables_lazy_when_pickling,
+    set_lazy_table_blob_loader,
 )
 from posthog.hogql.database.postgres_table import PostgresTable
 from posthog.hogql.database.postgres_utils import add_postgres_foreign_key_lazy_joins
@@ -490,6 +497,8 @@ ROOT_TABLES__DO_NOT_ADD_ANY_MORE: dict[str, TableNode] = {
 # request. Each load returns an independent tree (so per-request mutation can't leak between teams);
 # the in-process blob can't go stale across deploys. Every catalog node must stay picklable.
 _DATABASE_ROOT_NODE_BLOBS: dict[bool, bytes] = {}
+# The table blobs the lazy catalog skeletons point into, by index. Append-only, written under _DATABASE_ROOT_NODE_BLOBS_LOCK.
+_LAZY_TABLE_BLOBS: list[bytes] = []
 _DATABASE_ROOT_NODE_BLOBS_LOCK = threading.Lock()
 
 # Every database build evaluates the same per-team feature-flag decisions, and flag evaluation
@@ -620,12 +629,12 @@ def _resolve_flag_call_catalog(team: Team, *, is_direct_query: bool) -> _FlagCal
     )
 
 
-# We only ever load our own freshly-built blob, but restrict the unpickler anyway as defense in depth:
-# it can reconstruct only the classes the catalog is built from, so even a future change that fed it
-# untrusted bytes couldn't instantiate arbitrary code (os.system, etc.). Every catalog class lives
-# under posthog.hogql.* except the Workload enum and product-owned facade schema modules
-# (allowlisted individually, not by prefix, to keep the surface minimal), so new table/field/AST
-# types keep working and anything else fails loudly.
+# The catalog unpickler is defense in depth: it only ever loads blobs this process just built. It resolves only the
+# globals that our own code wrote into a catalog blob in this process, recorded by _record_catalog_globals as each
+# blob is built, so bytes from anywhere else cannot name another callable (os.system, a posthog.hogql function).
+# The module check runs first, at record time too, so a catalog class from an unexpected module fails the build
+# loudly instead of being recorded. Every catalog class lives under posthog.hogql.* except the Workload enum and
+# product-owned facade schema modules, which are listed individually, not by prefix, to keep the surface minimal.
 _CATALOG_PICKLE_MODULE_PREFIXES = ("posthog.hogql.",)
 _CATALOG_PICKLE_MODULES = frozenset(
     {
@@ -634,17 +643,34 @@ _CATALOG_PICKLE_MODULES = frozenset(
         "products.customer_analytics.backend.facade.hogql",
     }
 )
+# Grows only, and only under _DATABASE_ROOT_NODE_BLOBS_LOCK, before the blob that needs the new entries is published.
+_CATALOG_PICKLE_GLOBALS: set[tuple[str, str]] = set()
+
+
+def _catalog_module_allowed(module: str) -> bool:
+    return module.startswith(_CATALOG_PICKLE_MODULE_PREFIXES) or module in _CATALOG_PICKLE_MODULES
 
 
 class _CatalogUnpickler(pickle.Unpickler):
     def find_class(self, module: str, name: str) -> Any:
-        if module.startswith(_CATALOG_PICKLE_MODULE_PREFIXES) or module in _CATALOG_PICKLE_MODULES:
+        if _catalog_module_allowed(module) and (module, name) in _CATALOG_PICKLE_GLOBALS:
             return super().find_class(module, name)
-        # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle (allowlist guard rejecting a class, not deserialising untrusted data)
+        # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle (guard rejecting a global, not deserialising data)
         raise pickle.UnpicklingError(f"refusing to unpickle disallowed catalog global {module}.{name}")
 
 
+class _CatalogGlobalsRecorder(pickle.Unpickler):
+    def find_class(self, module: str, name: str) -> Any:
+        if not _catalog_module_allowed(module):
+            # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle (guard rejecting a global, not deserialising data)
+            raise pickle.UnpicklingError(f"refusing to unpickle disallowed catalog global {module}.{name}")
+        _CATALOG_PICKLE_GLOBALS.add((module, name))
+        return super().find_class(module, name)
+
+
 def build_database_root_node(*, include_posthog_tables: bool = True) -> TableNode:
+    """A fresh copy of the built-in catalog. Its tables load on first read: a query reads a few of the hundreds of
+    tables, and copying all of them was most of the cost of building a database."""
     # Double-checked locking so concurrent first-callers don't each rebuild + pickle the catalog.
     blob = _DATABASE_ROOT_NODE_BLOBS.get(include_posthog_tables)
     if blob is None:
@@ -652,15 +678,147 @@ def build_database_root_node(*, include_posthog_tables: bool = True) -> TableNod
             blob = _DATABASE_ROOT_NODE_BLOBS.get(include_posthog_tables)
             if blob is None:
                 # Built lazily, not eager-warmed at import: that would move this cost onto startup for every importer of this module, query-related or not.
-                # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle (serialising our own code-built catalog; loads are restricted by _CatalogUnpickler)
-                blob = pickle.dumps(
-                    _construct_database_root_node(include_posthog_tables=include_posthog_tables),
-                    protocol=pickle.HIGHEST_PROTOCOL,
+                blob = _pickle_lazy_catalog(
+                    _construct_database_root_node(include_posthog_tables=include_posthog_tables)
                 )
-                blob = pickletools.optimize(blob)  # drop unused memo opcodes: ~10% smaller, faster load
                 _DATABASE_ROOT_NODE_BLOBS[include_posthog_tables] = blob
-    # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle (_CatalogUnpickler restricts find_class to catalog classes, so untrusted bytes still can't execute code)
+    # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle (_CatalogUnpickler resolves only globals our own code wrote into a catalog blob in this process)
     return _CatalogUnpickler(io.BytesIO(blob)).load()
+
+
+def _dump_catalog_blob(obj: Any) -> bytes:
+    """Pickle a catalog object and record the globals its blob names, so _CatalogUnpickler can load it.
+
+    Callers hold _DATABASE_ROOT_NODE_BLOBS_LOCK and publish the blob only after this returns."""
+    # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle (serialising our own code-built catalog; loads are restricted by _CatalogUnpickler)
+    blob = pickletools.optimize(pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL))
+    _record_catalog_globals(blob)
+    return blob
+
+
+def _record_catalog_globals(blob: bytes) -> None:
+    # Loading the blob is the reliable way to see every global it names, because protocol 4 takes a global's module
+    # and name from the stack and the memo, not from opcode arguments. These bytes are the ones the caller just built
+    # from our own objects, so loading them here is safe. A root skeleton loads without its tables, which are in
+    # blobs of their own.
+    # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle (loads bytes this function's caller just pickled from our own catalog objects)
+    _CatalogGlobalsRecorder(io.BytesIO(blob)).load()
+
+
+def _load_lazy_table_blob(blob_index: int) -> list[FieldOrTable]:
+    # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle (_CatalogUnpickler resolves only globals our own code wrote into a catalog blob in this process)
+    return _CatalogUnpickler(io.BytesIO(_LAZY_TABLE_BLOBS[blob_index])).load()
+
+
+set_lazy_table_blob_loader(_load_lazy_table_blob)
+
+
+_ATOMIC_TYPES = (str, bytes, int, float, bool, type(None), type, enum.Enum)
+
+
+def _reachable_object_ids(root: object) -> set[int]:
+    """Every object a pickle of `root` would write, by identity, except immutable atoms whose identity no code relies on."""
+    seen: set[int] = set()
+    pending = [root]
+    while pending:
+        obj = pending.pop()
+        if isinstance(obj, _ATOMIC_TYPES) or id(obj) in seen:
+            continue
+        seen.add(id(obj))
+        if isinstance(obj, TableNode):
+            raise ValueError("a catalog table must not hold a TableNode")
+        if isinstance(obj, dict):
+            pending.extend(obj.keys())
+            pending.extend(obj.values())
+        elif isinstance(obj, (list, tuple, set, frozenset)):
+            pending.extend(obj)
+        else:
+            if isinstance(obj, BaseModel):
+                pending.extend(v for v in (obj.__pydantic_private__, obj.__pydantic_extra__) if v is not None)
+            if hasattr(obj, "__dict__"):
+                pending.extend(vars(obj).values())
+            for slot_name in getattr(type(obj), "__slots__", ()):
+                if hasattr(obj, slot_name):
+                    pending.append(getattr(obj, slot_name))
+    return seen
+
+
+def _lazy_join_targets(table: FieldOrTable) -> tuple[tuple[str, bool], ...]:
+    """The joins of `table` that Database._remove_lazy_joins_to_disallowed_tables could remove (see LazyTableSlot)."""
+    if not isinstance(table, Table):
+        return ()
+    targets: list[tuple[str, bool]] = []
+    for field in table.fields.values():
+        if not isinstance(field, LazyJoin):
+            continue
+        join_table = field.join_table
+        if isinstance(join_table, str):
+            targets.append((join_table, True))
+        elif not Database._is_helper_function_table(join_table) and isinstance(join_table.name, str):
+            targets.append((join_table.name, False))
+    return tuple(targets)
+
+
+def _pickle_lazy_catalog(root: TableNode) -> bytes:
+    """Pickle `root` as a skeleton whose nodes load their tables on first read.
+
+    Tables that share any object pickle into one blob and load together, so a loaded catalog holds the same object
+    graph the eagerly pickled catalog did: `posthog.events` and `events` are still one object. Consumes `root`."""
+    slot_nodes: list[TableNode] = []
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        if node.table is not None:
+            slot_nodes.append(node)
+        pending.extend(reversed(list(node.children.values())))
+
+    distinct_tables: dict[int, FieldOrTable] = {}
+    for node in slot_nodes:
+        distinct_tables.setdefault(id(node.table), cast(FieldOrTable, node.table))
+    parent = {table_id: table_id for table_id in distinct_tables}
+
+    def find(table_id: int) -> int:
+        while parent[table_id] != table_id:
+            parent[table_id] = parent[parent[table_id]]
+            table_id = parent[table_id]
+        return table_id
+
+    object_owner: dict[int, int] = {}
+    for table_id, table in distinct_tables.items():
+        for object_id in _reachable_object_ids(table):
+            owner = object_owner.setdefault(object_id, table_id)
+            if owner != table_id:
+                parent[find(table_id)] = find(owner)
+
+    group_tables: dict[int, list[FieldOrTable]] = {}
+    for table_id, table in distinct_tables.items():
+        group_tables.setdefault(find(table_id), []).append(table)
+
+    slot_for_table: dict[int, tuple[LazyTableGroup, int]] = {}
+    for tables in group_tables.values():
+        _LAZY_TABLE_BLOBS.append(_dump_catalog_blob(tables))
+        group = LazyTableGroup(len(_LAZY_TABLE_BLOBS) - 1)
+        for index, table in enumerate(tables):
+            slot_for_table[id(table)] = (group, index)
+
+    join_targets = {table_id: _lazy_join_targets(table) for table_id, table in distinct_tables.items()}
+    for node in slot_nodes:
+        table_id = id(node.table)
+        group, index = slot_for_table[table_id]
+        slot = LazyTableSlot(
+            group, index, join_targets[table_id], Database._is_helper_function_table(distinct_tables[table_id])
+        )
+        object.__setattr__(
+            node,
+            "__dict__",
+            {
+                (LAZY_TABLE_KEY if key == "table" else key): (slot if key == "table" else value)
+                for key, value in node.__dict__.items()
+            },
+        )
+
+    with keep_tables_lazy_when_pickling():
+        return _dump_catalog_blob(root)
 
 
 def _construct_database_root_node(*, include_posthog_tables: bool) -> TableNode:
@@ -1431,10 +1589,12 @@ class Database(BaseModel):
         The full graph is built in a single pass (not just the accessed table) so reverse joins and
         field precedence match the eager path exactly. Resolving a foreign-key target re-enters
         get_table, so `_foreign_keys_building_thread` guards that recursion rather than the built
-        flag — the work stays pending until the pass finishes, so a mid-pass failure doesn't leave a
-        half-wired graph behind. Callers that swallow resolution errors retry on their next access
-        instead. A database can be shared by concurrent query threads, so a thread that isn't the
-        builder blocks on the lock and observes the finished graph rather than a half-wired one.
+        flag. A source table whose definition fails to load, or a relationship whose target fails to
+        resolve, is skipped and reported, as the warehouse join pass does, and every other table keeps
+        its joins. The pass then marks itself built, so a broken definition is reported once per
+        database build instead of failing every later read of an unrelated warehouse table. A
+        database can be shared by concurrent query threads, so a thread that isn't the builder
+        blocks on the lock and observes the finished graph rather than a half-wired one.
         Saved expressions were applied at build time (before this runs), so foreign keys are allowed
         to replace a colliding saved-expression field — preserving the eager "saved expressions never
         shadow a join field" invariant. Only fields saved expressions created are overridable; the
@@ -1450,14 +1610,17 @@ class Database(BaseModel):
             self._foreign_keys_building_thread = threading.get_ident()
             try:
                 with tracer.start_as_current_span("warehouse_foreign_keys"):
-                    for hogql_table, warehouse_table_model in self._deferred_foreign_key_tables:
-                        add_postgres_foreign_key_lazy_joins(
-                            hogql_table=hogql_table,
-                            warehouse_table=warehouse_table_model,
-                            database=self,
-                            schemas=_get_active_external_data_schemas(warehouse_table_model),
-                            overridable_expression_field_ids=self._deferred_overridable_expression_field_ids,
-                        )
+                    for deferred_table, warehouse_table_model in self._deferred_foreign_key_tables:
+                        try:
+                            add_postgres_foreign_key_lazy_joins(
+                                hogql_table=deferred_table,
+                                warehouse_table=warehouse_table_model,
+                                database=self,
+                                schemas=_get_active_external_data_schemas(warehouse_table_model),
+                                overridable_expression_field_ids=self._deferred_overridable_expression_field_ids,
+                            )
+                        except Exception as e:
+                            capture_exception(e)
             finally:
                 self._foreign_keys_building_thread = None
             self._foreign_keys_built = True
@@ -1606,11 +1769,9 @@ class Database(BaseModel):
             self._warehouse_self_managed_table_names.append(name)
 
     @staticmethod
-    def _walk_table_slots(
-        node: TableNode, path: tuple[str, ...] = ()
-    ) -> Iterator[tuple[tuple[str, ...], FieldOrTable]]:
-        if path and node.table is not None:
-            yield path, node.table
+    def _walk_table_slots(node: TableNode, path: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], TableNode]]:
+        if path and node.has_table():
+            yield path, node
         for child in node.children.values():
             yield from Database._walk_table_slots(child, (*path, child.name))
 
@@ -1624,16 +1785,16 @@ class Database(BaseModel):
         return node
 
     def _record_table_slot_origins(self, node: TableNode, origin: str) -> None:
-        for path, table in self._walk_table_slots(node):
+        for path, slot_node in self._walk_table_slots(node):
             installed = self._node_at_slot(path)
-            if installed is not None and installed.table is table:
+            if installed is not None and installed.same_table_as(slot_node):
                 self._table_slot_origins[path] = origin
 
     def _count_views_shadowed_by_tables(self, node: TableNode) -> None:
         shadowed: dict[str, int] = {}
         for path, _ in self._walk_table_slots(node):
             occupant = self._node_at_slot(path)
-            if occupant is None or occupant.table is None:
+            if occupant is None or not occupant.has_table():
                 continue
             shadowed_by = self._table_slot_origins.get(path, "posthog_table")
             if shadowed_by == "view":
@@ -1697,34 +1858,30 @@ class Database(BaseModel):
 
             return join_table.name in allowed_table_names
 
-        def visit(node: TableNode) -> None:
+        # A loop, not a recursive closure: a closure that calls itself is a reference cycle, and one that
+        # also holds `self` keeps the whole catalog alive until a full garbage collection.
+        def would_keep_join(target_name: str, is_string_target: bool) -> bool:
+            if is_string_target:
+                return target_name in allowed_table_names or self.is_table_access_denied(target_name)
+            return target_name in allowed_table_names
+
+        pending = [self.tables]
+        while pending:
+            node = pending.pop()
+            pending.extend(node.children.values())
+            lazy_join_targets = node.lazy_join_targets()
+            if lazy_join_targets is not None and all(
+                would_keep_join(name, is_string) for name, is_string in lazy_join_targets
+            ):
+                continue
             table = node.table
             if isinstance(table, Table):
                 for field_name, field in list(table.fields.items()):
                     if isinstance(field, LazyJoin) and not should_keep_join(field):
                         del table.fields[field_name]
 
-            for child in node.children.values():
-                visit(child)
-
-        visit(self.tables)
-
     def prune_to_table_names(self, allowed_table_names: set[str]) -> None:
-        def prune_node(node: TableNode, chain: list[str]) -> bool:
-            full_name = ".".join(chain)
-            keep_table = node.table is not None and (
-                full_name in allowed_table_names or (len(chain) > 0 and self._is_helper_function_table(node.table))
-            )
-
-            pruned_children: dict[str, TableNode] = {}
-            for child_name, child in node.children.items():
-                if prune_node(child, [*chain, child_name]):
-                    pruned_children[child_name] = child
-            node.children = pruned_children
-
-            return node.name == "root" or keep_table or len(node.children) > 0
-
-        prune_node(self.tables, [])
+        _prune_table_node(self.tables, [], allowed_table_names)
         self._warehouse_table_names = [name for name in self._warehouse_table_names if name in allowed_table_names]
         self._warehouse_self_managed_table_names = [
             name for name in self._warehouse_self_managed_table_names if name in allowed_table_names
@@ -3084,7 +3241,7 @@ class Database(BaseModel):
         warehouse_tables: TableNode = TableNode()
         self_managed_warehouse_tables: TableNode = TableNode()
         views: TableNode = TableNode()
-        warehouse_tables_to_process: list[tuple[Table, DataWarehouseTable]] = []
+        warehouse_tables_to_process: list[tuple[Table | LazyTableSlot, DataWarehouseTable]] = []
         saved_query_ids_by_table = {
             saved_query.table_id: str(saved_query.pk)
             for saved_query in sources.saved_queries
@@ -3172,19 +3329,9 @@ class Database(BaseModel):
                         continue
 
         with timings.measure("data_warehouse_tables", emit_span=True):
-
-            class WarehousePropertiesVirtualTable(VirtualTable):
-                fields: dict[str, FieldOrTable]
-                parent_table: Table
-
-                def to_printed_hogql(self):
-                    return self.parent_table.to_printed_hogql()
-
-                def to_printed_clickhouse(self, context):
-                    return self.parent_table.to_printed_clickhouse(context)
-
             with timings.measure("build_tables", emit_span=True):
                 sync_warnings_now = datetime.now(UTC)
+                lazy_table_modifiers: HogQLQueryModifiers | None = None
                 for table in sources.warehouse_tables:
                     if (
                         not database._is_direct_query()
@@ -3201,13 +3348,52 @@ class Database(BaseModel):
                         continue
 
                     with timings.measure(f"table_{table.name}"):
-                        s3_table = table.hogql_definition(modifiers)
-                        if isinstance(s3_table, S3Table):
-                            s3_table.saved_query_id = saved_query_ids_by_table.get(table.pk)
-
                         sync_warnings = get_warehouse_sync_warnings(table, now=sync_warnings_now)
                         if sync_warnings:
                             database._data_warehouse_sync_warnings[str(table.id)] = sync_warnings
+
+                        table_keys = (
+                            _get_warehouse_table_keys(table, direct_query=database._is_direct_query())
+                            if table.external_data_source
+                            else []
+                        )
+                        # A direct-connection build stays eager: its definitions read the source's credentials.
+                        if not database._is_direct_query() and len(table_keys) <= 1:
+                            if lazy_table_modifiers is None:
+                                # The definitions are built later, so they read a copy that later changes
+                                # to the query's modifiers can't reach.
+                                lazy_table_modifiers = modifiers.model_copy(deep=True)
+                            table_key = table_keys[0] if table_keys else None
+                            slot = LazyTableSlot(
+                                LazyTableGroup(
+                                    loader=functools.partial(
+                                        _build_warehouse_hogql_table,
+                                        table,
+                                        lazy_table_modifiers,
+                                        saved_query_ids_by_table.get(table.pk),
+                                        table_key,
+                                    )
+                                ),
+                                0,
+                                (),
+                            )
+                            lazy_node = TableNode(name=table.name)
+                            lazy_node.set_lazy_table(slot)
+                            if table_key is None:
+                                self_managed_warehouse_tables.add_child(lazy_node)
+                            else:
+                                warehouse_tables.add_child(lazy_node)
+                                warehouse_tables.add_child(
+                                    TableNode.create_nested_for_chain(table_key.split("."), slot),
+                                    table_conflict_mode="ignore",
+                                )
+                                warehouse_tables_dot_notation_mapping[table_key] = table.name
+                            warehouse_tables_to_process.append((slot, table))
+                            continue
+
+                        s3_table = table.hogql_definition(modifiers)
+                        if isinstance(s3_table, S3Table):
+                            s3_table.saved_query_id = saved_query_ids_by_table.get(table.pk)
                         primary_table = s3_table
 
                         # If the warehouse table has no _properties_ field, then set it as a virtual table
@@ -3223,9 +3409,7 @@ class Database(BaseModel):
                             self_managed_warehouse_tables.add_child(TableNode(name=table.name, table=s3_table))
 
                         if table.external_data_source:
-                            for index, table_key in enumerate(
-                                _get_warehouse_table_keys(table, direct_query=database._is_direct_query())
-                            ):
+                            for index, table_key in enumerate(table_keys):
                                 table_for_key = s3_table if index == 0 else s3_table.model_copy(deep=True)
                                 table_chain = table_key.split(".")
                                 table_conflict_mode: Literal["override", "ignore"] = (
@@ -3654,6 +3838,66 @@ class Database(BaseModel):
         return database
 
 
+def _build_warehouse_hogql_table(
+    warehouse_table: DataWarehouseTable,
+    modifiers: HogQLQueryModifiers,
+    saved_query_id: str | None,
+    table_key: str | None,
+) -> list[FieldOrTable]:
+    """A warehouse table's HogQL table, for its lazy slot: the table the eager build loop makes."""
+    hogql_table = warehouse_table.hogql_definition(modifiers)
+    if isinstance(hogql_table, S3Table):
+        hogql_table.saved_query_id = saved_query_id
+    if hogql_table.fields.get("properties") is None:
+        hogql_table.fields["properties"] = WarehousePropertiesVirtualTable(
+            fields=hogql_table.fields, parent_table=hogql_table, hidden=True
+        )
+    if table_key is not None:
+        hogql_table.name = table_key
+    # The slot told schema pruning that this table has no joins to prune, so it must not have any.
+    if any(isinstance(field, LazyJoin) for field in hogql_table.fields.values()):
+        raise ValueError(f"warehouse table `{warehouse_table.name}` has a lazy join, so it can't be built lazily")
+    return [hogql_table]
+
+
+class WarehousePropertiesVirtualTable(VirtualTable):
+    """`properties` on a warehouse table without its own `properties` column: `properties.x` reads column `x`."""
+
+    fields: dict[str, FieldOrTable]
+    parent_table: Table
+
+    def to_printed_hogql(self):
+        return self.parent_table.to_printed_hogql()
+
+    def to_printed_clickhouse(self, context):
+        return self.parent_table.to_printed_clickhouse(context)
+
+
+def _prune_table_node(node: TableNode, chain: list[str], allowed_table_names: set[str]) -> bool:
+    """Drop the children of `node` that hold no allowed table. Returns whether `node` itself stays.
+
+    Module-level rather than a closure in Database.prune_to_table_names: a recursive closure that
+    captures the database is a reference cycle, so every catalog would wait for a full garbage
+    collection instead of being freed when its last reference goes."""
+    full_name = ".".join(chain)
+    keep_table = node.has_table() and (
+        full_name in allowed_table_names or (len(chain) > 0 and _holds_helper_function_table(node))
+    )
+
+    pruned_children: dict[str, TableNode] = {}
+    for child_name, child in node.children.items():
+        if _prune_table_node(child, [*chain, child_name], allowed_table_names):
+            pruned_children[child_name] = child
+    node.children = pruned_children
+
+    return node.name == "root" or keep_table or len(node.children) > 0
+
+
+def _holds_helper_function_table(node: TableNode) -> bool:
+    is_helper = node.lazy_is_helper_function_table()
+    return is_helper if is_helper is not None else Database._is_helper_function_table(node.table)
+
+
 def _awaiting_first_sync_message(table_name: str, *, failed: bool) -> str:
     # Keeps the "Unknown table `x`" prefix, because callers match on it to classify the error.
     if failed:
@@ -4068,7 +4312,20 @@ def _share_root_tables_with_posthog_namespace(database: Database) -> None:
         root_node = database.tables.children.get(name)
         qualified_node = posthog_node.children.get(name)
         if root_node is not None and qualified_node is not None:
+            if _share_lazy_table(root_node, qualified_node):
+                continue
             qualified_node.table = root_node.table
+
+
+def _share_lazy_table(first: TableNode, second: TableNode) -> bool:
+    first_slot = first.__dict__.get(LAZY_TABLE_KEY)
+    second_slot = second.__dict__.get(LAZY_TABLE_KEY)
+    return (
+        first_slot is not None
+        and second_slot is not None
+        and first_slot.group is second_slot.group
+        and first_slot.index == second_slot.index
+    )
 
 
 def _foreign_key_join_entry_points(database: Database, joins: Sequence[DataWarehouseJoin]) -> set[str]:
@@ -4078,16 +4335,28 @@ def _foreign_key_join_entry_points(database: Database, joins: Sequence[DataWareh
     `persons.orders.customer` reaches `orders` without ever calling `get_table` on it. Arming on the
     join's source table keeps the foreign-key fields behind such a join present.
     """
-    deferred_tables = {id(hogql_table) for hogql_table, _ in database._deferred_foreign_key_tables}
-    entry_points: set[str] = set()
+    resolved_joins: list[tuple[DataWarehouseJoin, Table]] = []
     for join in joins:
         if not database.has_table(join.joining_table_name):
             continue
         try:
-            joining_table = database.get_table(join.joining_table_name)
-        except QueryError:
+            resolved_joins.append((join, database.get_table(join.joining_table_name)))
+        except Exception:
+            # The join pass already reported a target whose definition fails to load; it can't arm anything.
             continue
-        if id(joining_table) not in deferred_tables:
+    if not resolved_joins:
+        return set()
+
+    # Resolving the targets can load lazy slots that the identity index needs to include.
+    deferred_table_ids: set[int] = set()
+    for deferred, _ in database._deferred_foreign_key_tables:
+        table = deferred.loaded_table() if isinstance(deferred, LazyTableSlot) else deferred
+        if table is not None:
+            deferred_table_ids.add(id(table))
+
+    entry_points: set[str] = set()
+    for join, joining_table in resolved_joins:
+        if id(joining_table) not in deferred_table_ids:
             continue
         source_table_name = _root_table_name(join.source_table_name)
         entry_points.add(source_table_name)
