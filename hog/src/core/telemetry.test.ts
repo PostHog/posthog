@@ -11,31 +11,43 @@ import { detectCi } from './ci'
 import { parseJsonOrUndefined } from './json'
 import { TelemetryBatch } from './telemetry'
 
-const TELEMETRY = 'https://us.i.posthog.com/batch/'
+const TELEMETRY = 'https://us.i.posthog.com/i/v1/analytics/events'
 const ON = { telemetryToken: 'phc_test' }
 const AGENT = { ...TEST_CREDENTIALS, CLAUDECODE: '1' }
 
-function events(
-    result: HogRun
-): { event: string; distinct_id: string; timestamp: string; properties: Record<string, any> }[] {
+function events(result: HogRun): {
+    event: string
+    uuid: string
+    distinct_id: string
+    timestamp: string
+    properties: Record<string, any>
+    options: Record<string, any>
+}[] {
     return result.requests.filter((request) => request.url === TELEMETRY).flatMap((request: any) => request.body.batch)
 }
 
 describe('telemetry', () => {
     test('a command sends one usage event with option names and no values', async () => {
+        const authorizations: (string | null)[] = []
         const result = await runHog(['endpoints', 'run', 'by-type', '--var', 'secret=hunter2'], {
             ...ON,
             env: AGENT,
-            respond: (url) =>
-                url === TELEMETRY
-                    ? { status: 200, body: {} }
-                    : { status: 200, body: { columns: ['n'], results: [[1]] } },
+            respond: (url, _body, authorization) => {
+                if (url !== TELEMETRY) {
+                    return { status: 200, body: { columns: ['n'], results: [[1]] } }
+                }
+                authorizations.push(authorization)
+                return { status: 200, body: { results: {} } }
+            },
         })
+        expect(authorizations).toEqual(['Bearer phc_test'])
         expect(events(result)).toEqual([
             {
                 event: 'posthog cli command run',
+                uuid: expect.any(String),
                 distinct_id: expect.any(String),
                 timestamp: expect.any(String),
+                options: { process_person_profile: false },
                 properties: expect.objectContaining({
                     command_name: 'endpoints_run',
                     command_path: 'endpoints run',
@@ -46,10 +58,10 @@ describe('telemetry', () => {
                     variable_count: 1,
                     env_id: null,
                     agent: 'claude-code',
-                    $process_person_profile: false,
                 }),
             },
         ])
+        expect(events(result)[0]!.properties).not.toHaveProperty('$process_person_profile')
         expect(JSON.stringify(result.requests.filter((request) => request.url === TELEMETRY))).not.toContain('hunter2')
     })
 
@@ -108,6 +120,7 @@ describe('telemetry', () => {
                     $groups: { organization: 'org-1', project: 'project-uuid' },
                 })
                 expect(event!.properties).not.toHaveProperty('$process_person_profile')
+                expect(event!.options).toEqual({})
             }
             expect(second.requests.filter((request) => request.url !== TELEMETRY)).toEqual([])
         }
@@ -214,7 +227,9 @@ describe('telemetry', () => {
                     : { status, body: { type: 'invalid_request', code, detail: 'Private detail /Users/me/app' } },
         })
 
-        const [exception, run] = events(result)
+        // posthog-node prepares each event on its own, so a batch does not keep capture order.
+        const exception = events(result).find((event) => event.event === '$exception')
+        const run = events(result).find((event) => event.event === 'posthog cli command run')
         expect(exception!.properties).toMatchObject({
             $exception_list: [{ type: code, value: code }],
             $exception_fingerprint: fingerprint,
@@ -232,7 +247,11 @@ describe('telemetry', () => {
             respond: () => ({ status: 200, body: {} }),
         })
         expect(result.exitCode).toBe(EXIT_FAILURE)
-        expect(events(result).map((event) => [event.event, event.properties.error_code])).toEqual([
+        expect(
+            events(result)
+                .map((event) => [event.event, event.properties.error_code])
+                .sort()
+        ).toEqual([
             ['$exception', 'invalid_config'],
             ['posthog cli command run', 'invalid_config'],
         ])
