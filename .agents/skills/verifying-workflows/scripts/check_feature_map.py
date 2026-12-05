@@ -18,13 +18,12 @@ ROUTE_FILES = (
     REPO_ROOT / "products" / "workflows" / "backend" / "routes.py",
     REPO_ROOT / "products" / "messaging" / "backend" / "routes.py",
 )
-UNION_MEMBER = re.compile(r"^ {4}(?!//|\})(\S.*)$", re.MULTILINE)
-UNION_MEMBER_END = re.compile(r"^ {4}(\}.*)$", re.MULTILINE)
-UNION_MEMBER_TYPE = re.compile(r"^ {8}type: z\.literal\((['\"])([^'\"]+)\1\),$", re.MULTILINE)
+UNION_MEMBER = re.compile(r"^ {4}(?!//|\})(\S.*?)\s*(?://.*)?$", re.MULTILINE)
+UNION_MEMBER_END = re.compile(r"^ {4}(\}.*?)\s*(?://.*)?$", re.MULTILINE)
+UNION_MEMBER_TYPE = re.compile(r"^ {8}type: z\.literal\((['\"])([^'\"]+)\1\),\s*(?://.*)?$", re.MULTILINE)
 STRING_ARRAY = re.compile(r"\s*(['\"][^'\"]+['\"]\s*,\s*)*(['\"][^'\"]+['\"]\s*,?\s*)?")
 QUOTED = re.compile(r"['\"]([^'\"]+)['\"]")
-BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
-SCENE_LINE = re.compile(r"^ {8}(?:(\w+): \{|\},)$")
+SCENE_LINE = re.compile(r"^ {8}(?:(\w+): \{|\},)\s*(?://.*)?$")
 
 
 class UnreadableSource(Exception):
@@ -68,11 +67,29 @@ def catalog_channels() -> set[str]:
     return set(QUOTED.findall(entries))
 
 
+def code_lines(text: str, path: Path) -> list[str]:
+    lines = []
+    in_comment = False
+    for line in map(str.rstrip, text.splitlines()):
+        stripped = line.lstrip()
+        if not in_comment and stripped.startswith("/*"):
+            in_comment, stripped = True, stripped[2:]
+        if in_comment:
+            if "*/" in stripped:
+                in_comment = False
+                if stripped.split("*/", 1)[1].strip():
+                    raise UnreadableSource(f"code follows a block comment on one line in {relative(path)}")
+        elif stripped and not stripped.startswith("//"):
+            lines.append(line)
+    if in_comment:
+        raise UnreadableSource(f"a block comment in {relative(path)} does not close")
+    return lines
+
+
 def scenes() -> set[str]:
     keys = set()
-    entries = BLOCK_COMMENT.sub("", block(MANIFEST.read_text(), "\n    scenes: {\n", "\n    },\n", MANIFEST))
-    for line in map(str.rstrip, entries.splitlines()):
-        if line.startswith(" " * 8) and not line.startswith(" " * 9) and not line.lstrip().startswith("//"):
+    for line in code_lines(block(MANIFEST.read_text(), "\n    scenes: {\n", "\n    },\n", MANIFEST), MANIFEST):
+        if line.startswith(" " * 8) and not line.startswith(" " * 9):
             matched = SCENE_LINE.match(line)
             if matched is None:
                 raise UnreadableSource(f"`{line.strip()}` in the scenes of {relative(MANIFEST)} is not a scene key")
