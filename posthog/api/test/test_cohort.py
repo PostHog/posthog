@@ -15,14 +15,16 @@ from posthog.test.base import (
     setup_test_organization_team_and_user,
 )
 from unittest import mock
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import ANY, MagicMock, call, patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import SimpleTestCase, override_settings
 from django.test.client import Client
 from django.utils import timezone
 
+from clickhouse_driver.errors import ServerException
 from parameterized import param, parameterized
+from redis.exceptions import ConnectionError as RedisConnectionError
 from rest_framework import status
 
 from posthog.schema import PersonsOnEventsMode, PropertyOperator
@@ -39,6 +41,7 @@ from posthog.api.cohort import (
     generate_cohort_filter_bytecode,
 )
 from posthog.clickhouse.client.execute import sync_execute
+from posthog.clickhouse.cluster import TOO_MANY_MUTATIONS
 from posthog.constants import AvailableFeature
 from posthog.models import User
 from posthog.models.activity_logging.activity_log import ActivityLog
@@ -6462,6 +6465,140 @@ email@example.org,
         person_uuids_in_cohort = [p["uuid"] for p in cohort_persons]
         assert str(personToRemove.uuid) not in person_uuids_in_cohort
         assert str(personToKeep.uuid) in person_uuids_in_cohort
+
+    @parameterized.expand(
+        [
+            ("recovers_after_one_rejection", TOO_MANY_MUTATIONS, 1, 200, True, False),
+            ("gives_up_while_rejections_continue", TOO_MANY_MUTATIONS, 100, 503, False, False),
+            ("does_not_retry_other_errors", 999, 1, 500, False, True),
+        ]
+    )
+    def test_remove_person_from_static_cohort_when_clickhouse_rejects_the_delete(
+        self,
+        _name: str,
+        error_code: int,
+        rejections: int,
+        expected_status: int,
+        expect_removed: bool,
+        expect_captured: bool,
+    ):
+        static_cohort = Cohort.objects.create(team=self.team, name="Test Static Cohort", is_static=True)
+        person = _create_person(team_id=self.team.pk, distinct_ids=["test-person-to-remove"])
+        flush_persons_and_events()
+        static_cohort.insert_users_by_list(["test-person-to-remove"])
+
+        remaining_rejections = rejections
+
+        def reject_deletes(query, *args, **kwargs):
+            nonlocal remaining_rejections
+            if query.lstrip().startswith("DELETE") and remaining_rejections > 0:
+                remaining_rejections -= 1
+                raise ServerException("Rejected", code=error_code)
+            return sync_execute(query, *args, **kwargs)
+
+        with (
+            patch("products.cohorts.backend.models.util.sync_execute", side_effect=reject_deletes),
+            patch("products.cohorts.backend.models.util.time.sleep") as sleep,
+            patch("products.cohorts.backend.models.cohort.capture_exception") as capture,
+        ):
+            self.client.raise_request_exception = False
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/cohorts/{static_cohort.id}/remove_person_from_static_cohort",
+                {"person_id": str(person.uuid)},
+                format="json",
+            )
+
+        assert response.status_code == expected_status
+        remaining = sync_execute(
+            "SELECT person_id FROM person_static_cohort WHERE team_id = %(team_id)s AND cohort_id = %(cohort_id)s",
+            {"team_id": self.team.pk, "cohort_id": static_cohort.pk},
+        )
+        assert [str(row[0]) for row in remaining] == ([] if expect_removed else [str(person.uuid)])
+        assert capture.called == expect_captured
+        if expected_status == 503:
+            assert response.json()["code"] == "static_cohort_removal_busy"
+            assert response["Retry-After"] == "5"
+            assert sleep.call_args_list == [call(0.5), call(1.0), call(2.0)]
+
+    def test_remove_person_from_static_cohort_keeps_a_member_added_back_during_the_retry_wait(self):
+        static_cohort = Cohort.objects.create(team=self.team, name="Test Static Cohort", is_static=True)
+        person = _create_person(team_id=self.team.pk, distinct_ids=["test-person-to-remove"])
+        flush_persons_and_events()
+        static_cohort.insert_users_by_list(["test-person-to-remove"])
+
+        rejected = False
+
+        def reject_first_delete(query, *args, **kwargs):
+            nonlocal rejected
+            if query.lstrip().startswith("DELETE") and not rejected:
+                rejected = True
+                raise ServerException("Rejected", code=TOO_MANY_MUTATIONS)
+            return sync_execute(query, *args, **kwargs)
+
+        def add_back_during_the_wait(_delay):
+            static_cohort.insert_users_list_by_uuid([str(person.uuid)], team_id=self.team.pk)
+
+        with (
+            patch("products.cohorts.backend.models.util.sync_execute", side_effect=reject_first_delete),
+            patch("products.cohorts.backend.models.util.time.sleep", side_effect=add_back_during_the_wait),
+        ):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/cohorts/{static_cohort.id}/remove_person_from_static_cohort",
+                {"person_id": str(person.uuid)},
+                format="json",
+            )
+
+        assert response.status_code == 200
+        remaining = sync_execute(
+            "SELECT person_id FROM person_static_cohort WHERE team_id = %(team_id)s AND cohort_id = %(cohort_id)s",
+            {"team_id": self.team.pk, "cohort_id": static_cohort.pk},
+        )
+        assert [str(row[0]) for row in remaining] == [str(person.uuid)]
+
+    @parameterized.expand(
+        [
+            (
+                "mark_not_recorded",
+                "products.cohorts.backend.static_reconciliation.record_static_cohort_member_removal",
+                {"return_value": False},
+            ),
+            ("mark_unreadable", "redis.Redis.hexists", {"side_effect": RedisConnectionError}),
+        ]
+    )
+    def test_remove_person_from_static_cohort_gives_up_when_redis_cannot_tell_a_re_add(
+        self, _name, redis_target, redis_behavior
+    ):
+        static_cohort = Cohort.objects.create(team=self.team, name="Test Static Cohort", is_static=True)
+        person = _create_person(team_id=self.team.pk, distinct_ids=["test-person-to-remove"])
+        flush_persons_and_events()
+        static_cohort.insert_users_by_list(["test-person-to-remove"])
+
+        rejected = False
+
+        def reject_first_delete(query, *args, **kwargs):
+            nonlocal rejected
+            if query.lstrip().startswith("DELETE") and not rejected:
+                rejected = True
+                raise ServerException("Rejected", code=TOO_MANY_MUTATIONS)
+            return sync_execute(query, *args, **kwargs)
+
+        with (
+            patch("products.cohorts.backend.models.util.sync_execute", side_effect=reject_first_delete),
+            patch("products.cohorts.backend.models.util.time.sleep"),
+            patch(redis_target, **redis_behavior),
+        ):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/cohorts/{static_cohort.id}/remove_person_from_static_cohort",
+                {"person_id": str(person.uuid)},
+                format="json",
+            )
+
+        assert response.status_code == 503
+        remaining = sync_execute(
+            "SELECT person_id FROM person_static_cohort WHERE team_id = %(team_id)s AND cohort_id = %(cohort_id)s",
+            {"team_id": self.team.pk, "cohort_id": static_cohort.pk},
+        )
+        assert [str(row[0]) for row in remaining] == [str(person.uuid)]
 
     def test_remove_person_from_static_cohort_validation_errors(self):
         static_cohort = Cohort.objects.create(

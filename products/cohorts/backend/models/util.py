@@ -14,7 +14,7 @@ from django.db import DEFAULT_DB_ALIAS, InterfaceError, OperationalError, connec
 from django.utils import timezone
 
 import structlog
-from clickhouse_driver.errors import SocketTimeoutError
+from clickhouse_driver.errors import ServerException, SocketTimeoutError
 from dateutil import parser
 from pydantic import ValidationError as PydanticValidationError
 from rest_framework.exceptions import ValidationError
@@ -36,6 +36,7 @@ from posthog.hogql.visitor import clone_expr
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import ClickHouseUser, Workload
+from posthog.clickhouse.cluster import TOO_MANY_MUTATIONS
 from posthog.clickhouse.query_tagging import Feature, tag_queries, tags_context
 from posthog.constants import PropertyOperatorType
 from posthog.exceptions import (
@@ -853,15 +854,36 @@ def insert_static_cohort(person_uuids: Sequence[Optional[uuid.UUID]], cohort_id:
     sync_execute(INSERT_PERSON_STATIC_COHORT, persons, settings=insert_settings)
 
 
-def remove_person_from_static_cohort(person_uuid: uuid.UUID, cohort_id: int, *, team_id: int):
-    remove_people_from_static_cohort([person_uuid], cohort_id, team_id=team_id)
+# The cluster sets `number_of_mutations_to_throw = 1`. ClickHouse then rejects this delete while any other mutation on
+# the table is unfinished. An API request holds a web worker while it waits, so the delays add up to a few seconds.
+STATIC_COHORT_DELETE_RETRY_DELAYS_SECONDS = (0.5, 1.0, 2.0)
+
+
+class StaticCohortDeleteRejected(Exception):
+    pass
+
+
+def remove_person_from_static_cohort(
+    person_uuid: uuid.UUID, cohort_id: int, *, team_id: int, still_removed: Callable[[], bool] | None = None
+) -> None:
+    remove_people_from_static_cohort([person_uuid], cohort_id, team_id=team_id, still_removed=still_removed)
 
 
 def remove_people_from_static_cohort(
-    person_uuids: Sequence[uuid.UUID], cohort_id: int, *, team_id: int, wait_for_local_replica: bool = False
-):
+    person_uuids: Sequence[uuid.UUID],
+    cohort_id: int,
+    *,
+    team_id: int,
+    wait_for_local_replica: bool = False,
+    still_removed: Callable[[], bool] | None = None,
+) -> None:
     """Remove people from a static cohort in ClickHouse, in one mutation. A delete per person can pass the table's
     limit on unfinished mutations.
+
+    When ClickHouse rejects the delete for that limit, the function retries after each delay in
+    STATIC_COHORT_DELETE_RETRY_DELAYS_SECONDS. It raises StaticCohortDeleteRejected when the delays run out.
+    Before each retry, it calls `still_removed` when the caller gives one. It stops without deleting when that returns False.
+    An add during the wait keeps the existing ClickHouse row instead of inserting one, so the retry would delete it.
 
     Uses DELETE FROM with mutations_sync=0 and lightweight_deletes_sync=0 to avoid replica
     synchronization issues when some replicas are inactive. In tests, uses synchronous mutations
@@ -895,15 +917,34 @@ def remove_people_from_static_cohort(
             "lightweight_deletes_sync": "0",
         }
 
-    sync_execute(
-        DELETE_PERSON_FROM_STATIC_COHORT,
-        {
-            "person_ids": [str(person_uuid) for person_uuid in person_uuids],
-            "cohort_id": cohort_id,
-            "team_id": team_id,
-        },
-        settings=ch_settings,
-    )
+    params = {
+        "person_ids": [str(person_uuid) for person_uuid in person_uuids],
+        "cohort_id": cohort_id,
+        "team_id": team_id,
+    }
+    for delay in (*STATIC_COHORT_DELETE_RETRY_DELAYS_SECONDS, None):
+        try:
+            sync_execute(DELETE_PERSON_FROM_STATIC_COHORT, params, settings=ch_settings)
+            return
+        except ServerException as error:
+            if error.code != TOO_MANY_MUTATIONS:
+                raise
+            if delay is None:
+                logger.warning(
+                    "person_static_cohort kept rejecting the delete for unfinished mutations, giving up",
+                    cohort_id=cohort_id,
+                    team_id=team_id,
+                )
+                raise StaticCohortDeleteRejected() from error
+            logger.info(
+                "person_static_cohort rejected the delete for unfinished mutations, waiting to retry",
+                cohort_id=cohort_id,
+                team_id=team_id,
+                delay_seconds=delay,
+            )
+            time.sleep(delay)
+            if still_removed is not None and not still_removed():
+                return
 
 
 def get_static_cohort_size(
