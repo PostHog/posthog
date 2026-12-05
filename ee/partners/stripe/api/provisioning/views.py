@@ -34,7 +34,12 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from posthog.caching.signed_provisioning_records import ProvisioningRecordType, get_signed_record, set_signed_record
+from posthog.caching.signed_provisioning_records import (
+    ProvisioningRecordType,
+    get_signed_record,
+    require_signing_key,
+    set_signed_record,
+)
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import EmailLookupHandler
 from posthog.models.oauth import OAuthAccessToken, OAuthRefreshToken, lock_oauth_connection, oauth_connection_family
@@ -196,6 +201,9 @@ class AccountRequestsView(StripeProvisioningAPIView):
 
     @extend_schema(exclude=True)
     def post(self, request: Request) -> Response:
+        # The auth code minted at the end needs the key, so refuse before an account is created.
+        require_signing_key()
+
         if error := verify_api_version(request):
             return error
 

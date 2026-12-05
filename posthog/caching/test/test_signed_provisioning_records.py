@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from typing import Any
 
+from django.core.exceptions import ImproperlyConfigured
 from django.test import SimpleTestCase, override_settings
 
 from django_redis.serializers.base import BaseSerializer
@@ -174,20 +175,21 @@ class TestSignedProvisioningRecordCache(SimpleTestCase):
 
         assert get_signed_record(self.cache, AUTH_CODE, CACHE_KEY) is None
 
-    def test_accepts_an_unsigned_record_from_a_release_without_signing(self) -> None:
-        self.cache.set(CACHE_KEY, RECORD, timeout=TTL)
+    @parameterized.expand(
+        [
+            ("unsigned", ["current-key"], lambda: RECORD),
+            ("signed_but_this_process_has_no_key", [], _signed),
+        ]
+    )
+    def test_refuses_a_record_it_cannot_verify(self, _name: str, keys: list[str], stored: Callable[[], object]) -> None:
+        self.cache.set(CACHE_KEY, stored(), timeout=TTL)
 
-        assert get_signed_record(self.cache, AUTH_CODE, CACHE_KEY) == RECORD
+        with override_settings(PROVISIONING_CACHE_SIGNING_KEYS=keys):
+            assert get_signed_record(self.cache, AUTH_CODE, CACHE_KEY) is None
 
     @override_settings(PROVISIONING_CACHE_SIGNING_KEYS=[])
-    def test_without_a_key_writes_unsigned_and_accepts_signed_records_unverified(self) -> None:
-        keyed_process_cache_key = "provisioning_auth_code:minted-by-a-keyed-process"
-        set_signed_record(self.cache, AUTH_CODE, CACHE_KEY, RECORD, timeout=TTL)
-        self.cache.set(
-            keyed_process_cache_key,
-            SIGNER.sign(AUTH_CODE, keyed_process_cache_key, RECORD, timeout=TTL, now=SIGNED_AT),
-            timeout=TTL,
-        )
+    def test_without_a_key_refuses_to_write_a_record(self) -> None:
+        with self.assertRaises(ImproperlyConfigured):
+            set_signed_record(self.cache, AUTH_CODE, CACHE_KEY, RECORD, timeout=TTL)
 
-        assert self.cache.values[CACHE_KEY] == RECORD
-        assert get_signed_record(self.cache, AUTH_CODE, keyed_process_cache_key) == RECORD
+        assert CACHE_KEY not in self.cache.values
