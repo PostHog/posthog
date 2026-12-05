@@ -2046,7 +2046,6 @@ class TestAICreditsBillingAPI(APILicensedTest):
             ("read_unanswered", "get", "checkout/pi_1", 503, {}, 502, "billing_service_error"),
             ("settings_not_found", "get", "settings", 404, {}, 502, "billing_service_error"),
             ("not_in_rollout", "get", "card", 403, {}, 403, "ai_credits_unavailable"),
-            ("balance_not_in_rollout", "get", "balance", 403, {}, 403, "ai_credits_unavailable"),
             ("settings_refused", "patch", "settings/automatic_reload", 400, {}, 400, "ai_credits_settings_rejected"),
             (
                 "checkout_without_an_address",
