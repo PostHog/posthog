@@ -3,6 +3,7 @@ without a CORS preflight, which this server never grants."""
 
 import hmac
 
+from django.contrib.auth import logout
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
@@ -13,11 +14,13 @@ from posthog.models import User
 from posthog.session.dbsc import (
     binding as bindings,
     challenges,
+    escalation,
     protocol,
 )
 from posthog.session.dbsc.cookies import COOKIE_MAX_AGE_SECONDS, set_bound_cookie
-from posthog.session.dbsc.events import record_refresh, record_registration
-from posthog.session.dbsc.owner import client_platform
+from posthog.session.dbsc.decisions import Action
+from posthog.session.dbsc.events import record_refresh, record_refusal, record_registration
+from posthog.session.dbsc.owner import binding_mode, client_platform
 from posthog.session.dbsc.rollout import Mode, is_available, mode_for
 
 
@@ -114,7 +117,22 @@ def refresh_session(request: HttpRequest) -> HttpResponse:
     try:
         proof = protocol.verify_refresh_proof(token, binding)
     except protocol.ProofError:
+        mode = binding_mode(request, binding)
         record_refresh("invalid_proof", user_id=user.id)
+        if mode != Mode.OFF:
+            record_refusal(
+                request,
+                user,
+                binding_id=binding.id,
+                mode=mode,
+                reason="invalid_proof",
+                action=Action.END_SESSION if mode == Mode.ENFORCE else Action.RECORD,
+                skipped=False,
+                cross_site=False,
+                impersonated=is_impersonated_session(request),
+            )
+        if mode == Mode.ENFORCE:
+            logout(request)
         return _end_dbsc_session()
     if not challenges.consume_challenge(challenges.refresh_subject(binding.id), proof.jti):
         record_refresh("stale_challenge", user_id=user.id)
@@ -125,4 +143,5 @@ def refresh_session(request: HttpRequest) -> HttpResponse:
     set_bound_cookie(response, binding.id)
     _send_next_challenge(response, binding.id)
     record_refresh("refreshed", user_id=user.id)
+    escalation.mark_refreshed(binding.id)
     return response
