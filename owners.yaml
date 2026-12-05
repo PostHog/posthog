@@ -114,6 +114,9 @@ rules:
           - '/frontend/src/lib/lemon-ui/'
           - '/frontend/src/lib/ui/'
           - '/frontend/src/lib/uiSounds/'
+          - '/frontend/src/scenes/AppToaster.tsx'
+          - '/frontend/src/scenes/AppToaster.test.tsx'
+          - '/frontend/src/scenes/QuillToaster.tsx'
       owners: platform-ux
     # Platform UX owns the nav rail and the UI rules file, so every change to them goes to that team, however small.
     - match:
