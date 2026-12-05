@@ -175,4 +175,50 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "comments": "Internal notes about the voucher.",
         },
     },
+    "disputes": {
+        "description": "A chargeback dispute raised against a transaction processed through ShopWired Payments.",
+        "docs_url": "https://shopwired.readme.io/reference/listdisputes",
+        "columns": {
+            "id": "The unique ID of the dispute.",
+            "createdAt": "When the dispute was created.",
+            "currency": "The currency of the disputed transaction.",
+            "amount": "The total disputed amount.",
+            "feeAmount": "The fee charged for the dispute.",
+            "orderId": "The associated order ID.",
+        },
+    },
+    "payment_methods": {
+        "description": "An external payment method set up on the store.",
+        "docs_url": "https://shopwired.readme.io/reference/listpaymentmethods",
+        "columns": {
+            "id": "The ID of the payment method.",
+            "name": "The name of the payment method.",
+        },
+    },
+    "sales": {
+        "description": "A percentage discount applied to all products, or to one category, brand, or product.",
+        "docs_url": "https://shopwired.readme.io/reference/listsales",
+        "columns": {
+            "id": "The unique ID of the sale.",
+            "targetType": "What the sale applies to: all, category, brand, or product.",
+            "targetId": "The ID of the category, brand, or product the sale applies to.",
+            "discount": "The percentage discount of the sale.",
+            "validFrom": "When the sale starts.",
+            "expiresOn": "When the sale ends. Empty when the sale has no expiry.",
+            "active": "Whether the sale is active.",
+        },
+    },
+    "product_reviews": {
+        "description": "A customer review of a product, with its rating and content.",
+        "docs_url": "https://shopwired.readme.io/reference/listproductreviews",
+        "columns": {
+            "id": "The unique ID of the product review.",
+            "product_id": "The ID of the reviewed product.",
+            "createdAt": "When the review was created.",
+            "name": "The name of the customer who added the review.",
+            "content": "The content of the review.",
+            "rating": "The review rating, from 1 to 5.",
+            "active": "Whether the review is displayed on the store.",
+        },
+    },
 }

@@ -13457,7 +13457,7 @@ Note (2026-11-19): Parsed the v2 OpenAPI spec and diffed all GET collection rout
 
 ## ShopWired — **thin**
 
-Today (12): `brands`, `categories`, `customers`, `incomplete_orders`, `order_statuses`, `orders`, `payouts`, `product_variations`, `products`, `tags`, `transactions`, `vouchers`
+Today (16): `brands`, `categories`, `customers`, `disputes`, `incomplete_orders`, `order_statuses`, `orders`, `payment_methods`, `payouts`, `product_reviews`, `product_variations`, `products`, `sales`, `tags`, `transactions`, `vouchers`
 
 Diffed against: <https://help.shopwired.co.uk/api>
 
@@ -13465,10 +13465,10 @@ Diffed against: <https://help.shopwired.co.uk/api>
 - [x] `product_variations (GET /products/{product_id}/variations, listproductvariations)` - variations with parent product IDs ([reference](https://shopwired.readme.io/reference/listproductvariations))
 - [x] `incomplete_orders (GET /incomplete-orders, listincompleteorders)` - incomplete orders with optional incremental sync on `created` ([reference](https://shopwired.readme.io/reference/listincompleteorders))
 - [x] `payouts (GET /shopwired-payments/payouts, listpayouts)` - payouts through ShopWired Payments ([reference](https://shopwired.readme.io/reference/listpayouts))
-- [ ] `disputes (GET /disputes, listdisputes)` — chargebacks and their outcomes, a direct revenue leak metric (medium)
-- [ ] `payment-methods (GET /payment-methods, listpaymentmethods)` — lookup table resolving the payment method referenced on synced orders (medium)
-- [ ] `sales (GET /sales, listsales)` — discount campaigns; lookup that explains discounted line prices on synced orders (medium)
-- [ ] `product-reviews (GET /product-reviews, listproductreviews)` — ratings joined to synced products for quality vs conversion analysis (medium)
+- [x] `disputes (GET /disputes, listdisputes)` — chargebacks and their outcomes, a direct revenue leak metric (medium). Built as `disputes` from `GET /shopwired-payments/disputes`, full refresh.
+- [x] `payment-methods (GET /payment-methods, listpaymentmethods)` — lookup table resolving the payment method referenced on synced orders (medium). Built as `payment_methods`, one unpaginated request, full refresh.
+- [x] `sales (GET /sales, listsales)` — discount campaigns; lookup that explains discounted line prices on synced orders (medium). Built as `sales`, full refresh.
+- [x] `product-reviews (GET /product-reviews, listproductreviews)` — ratings joined to synced products for quality vs conversion analysis (medium). Built as `product_reviews` from `GET /products/{product_id}/reviews` per product, full refresh.
 - [ ] `gift-cards (GET /gift-cards, listgiftcards)` — outstanding gift card liability and redemption against orders (medium)
 - [ ] `events (GET /events, get_events)` — store activity/event log — the only transition history the API exposes (medium)
 - [ ] `wishlists (GET /wishlists, get_wishlists)` — purchase-intent signal joinable to customers and products already synced (medium)
