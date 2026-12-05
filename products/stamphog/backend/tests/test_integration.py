@@ -3431,10 +3431,17 @@ def _refused_engine_output() -> str:
     return json.dumps(payload)
 
 
-@pytest.mark.parametrize("review_mode", [ReviewMode.LABEL, ReviewMode.ALL], ids=["label_mode", "all_mode"])
+@pytest.mark.parametrize(
+    "review_mode,next_review",
+    [
+        (ReviewMode.LABEL, "Push a fix to get another review. That review only shows up here if it approves."),
+        (ReviewMode.ALL, "Push a fix to get another review. To have this commit"),
+    ],
+    ids=["label_mode", "all_mode"],
+)
 @pytest.mark.django_db(databases=PRODUCT_DATABASES)
 def test_refused_verdict_strips_trigger_label(
-    team, stamphog_chain: StamphogChain, handoff: MagicMock, review_mode: ReviewMode
+    team, stamphog_chain: StamphogChain, handoff: MagicMock, review_mode: ReviewMode, next_review: str
 ) -> None:
     # A refusal removes the trigger label in both modes, so the author requests the next review by adding it.
     repo_config = _repo_config(team.id)
@@ -3461,10 +3468,7 @@ def test_refused_verdict_strips_trigger_label(
     label_removals = [w for w in writes if w["kind"] == "remove_label"]
     assert label_removals == [{"kind": "remove_label", "repo": REPO, "number": 101, "label": "stamphog"}]
     (review,) = [w for w in writes if w["kind"] == "comment_review"]
-    assert (
-        "Ask for another review through the PostHog MCP or comment `@posthog stamp` once you have addressed this."
-        in review["body"]["body"]
-    )
+    assert next_review in review["body"]["body"]
 
     # Neither mode hands off to ReviewHog: this PR has a human author who reads the refusal, so a
     # second unrequested bot review is not stamphog's call to make. Only self-driving runs hand off
@@ -4032,7 +4036,7 @@ def _size_refused_engine_output() -> str:
         pytest.param(
             _refused_engine_output(),
             "label",
-            "or comment `@posthog stamp` once you have",
+            "Push a fix to get another review.",
             _REFUSED_HEADLINE,
             id="reviewer-refusal",
         ),

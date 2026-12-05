@@ -74,12 +74,14 @@ rules:
       owners: team-data-tools
     - match: ['/oauth/', '/onboarding/']
       owners: team-growth
-    - match: '/onboarding/legacy/sdks/ai-observability/'
+    - match: '/onboarding/flows/control/sdks/ai-observability/'
       owners: team-ai-observability
-    - match: '/onboarding/legacy/sdks/surveys/'
+    - match: '/onboarding/flows/control/sdks/surveys/'
       owners: conversations
     - match: ['/paths-v2/', '/paths/', '/persons-management/', '/persons/']
       owners: team-analytics
+    - match: '/sdk-health/'
+      owners: team-growth
     - match: '/project-homepage/'
       owners: team-growth
     # Narrower than the rule above, which would otherwise route the Today homepage to growth.
@@ -124,6 +126,7 @@ rules:
           - '/project/*.test.*'
           - '/settings/organization/Approvals/*.test.*'
           - '/settings/user/passkeys/*.test.*'
+          - '/settings/user/PersonalAPIKeys.test.tsx'
       owners: team-platform-features
     - match:
           - '/analytics/*.test.*'

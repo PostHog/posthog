@@ -114,6 +114,19 @@ describe('healthCheckValues', () => {
             ],
         },
         {
+            name: 'the secondary metric count goes with the significant ones, after the confidence level',
+            values: {
+                secondary_metric_count: 6,
+                significant_secondary_metric_count: 3,
+                stats_method: 'bayesian',
+                confidence_level_percentage: 95,
+            },
+            expected: [
+                { label: 'Confidence level', text: '95%, Bayesian' },
+                { label: 'Significant secondary metrics', text: '3 of 6' },
+            ],
+        },
+        {
             name: 'the primary metric count goes with the metrics that wait',
             values: { only_count_matured_users: true, primary_metric_count: 2, waiting_metric_count: 1 },
             expected: [
@@ -199,6 +212,24 @@ describe('healthCheckValues', () => {
         },
     ])('healthRuleReadings: $name', ({ status, expected }) => {
         expect(healthRuleReadings({ status, values: { p_value: 0.71 } }, SRM_RULE, 'users')).toEqual(expected)
+    })
+
+    it('healthRuleReadings: the pre-exposure test reads like the sample ratio test', () => {
+        const rule: HealthCheckRule = {
+            value: 'pre_exposure_p_value',
+            threshold: 0.001,
+            warns: 'below',
+            test: 'welch',
+            minimum: null,
+        }
+
+        expect(
+            healthRuleReadings({ status: 'finding', values: { pre_exposure_p_value: 0.00002 } }, rule, 'users')
+        ).toEqual([
+            { label: 'Test', text: "Welch's test, each variant's mean before exposure against the control's" },
+            { label: 'Result', text: 'p = 0.00002' },
+            { label: 'Warns when', text: 'p is below 0.001' },
+        ])
     })
 
     it('healthRuleReadings: no exposure at all reads as none', () => {

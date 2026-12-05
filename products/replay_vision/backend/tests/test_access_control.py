@@ -27,6 +27,7 @@ from products.replay_vision.backend.models.replay_scanner_sweep_state import Rep
 from products.replay_vision.backend.tests.helpers import (
     _VisionAPITestCase,
     create_experiment,
+    make_observation,
     mark_edited_and_swept,
     snapshot_for,
     update_experiment,
@@ -671,6 +672,49 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         dock_resp = self.client.get(f"{dock_url}?session_id=restricted-sess")
         self.assertEqual(dock_resp.status_code, 200, dock_resp.json())
         self.assertEqual(dock_resp.json()["results"], [])
+
+    @parameterized.expand(
+        [
+            ("visible row is the newest", ["visible", "hidden"], "no_matches_since_change"),
+            ("visible row is past the lookback", ["hidden", "visible"], "never_matched"),
+        ]
+    )
+    def test_ever_matched_looks_only_at_the_newest_observations(
+        self, _name: str, newest_first: list[str], reason: str
+    ) -> None:
+        restricted = create_experiment(self.team, "restricted-flag")
+        self._set_resource_default("replay_scanner", "viewer")
+        self._set_resource_default("experiment", "none")
+        self._grant_object_access(self.other_user, "experiment", str(restricted.id), "none")
+        self.team.session_recording_opt_in = True
+        self.team.save()
+
+        scanner = self._create_scanner(name="quiet", experiment_targeting={"experiment_id": restricted.id})
+        hidden_snapshot = snapshot_for(scanner)
+        scanner.experiment_targeting = None
+        scanner.save()
+        edited = mark_edited_and_swept(scanner)
+        for hours_before_edit, session_id in enumerate(newest_first, start=1):
+            observation = make_observation(
+                scanner,
+                session_id=session_id,
+                scanner_snapshot=snapshot_for(scanner) if session_id == "visible" else hidden_snapshot,
+            )
+            ReplayObservation.objects.filter(pk=observation.pk).update(
+                created_at=edited - dt.timedelta(hours=hours_before_edit)
+            )
+
+        self.client.force_login(self.other_user)
+        with (
+            patch("products.replay_vision.backend.api.scanners.scanner_serializer._EVER_OBSERVED_LOOKBACK_ROWS", 1),
+            patch(
+                "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings",
+                return_value=True,
+            ),
+        ):
+            resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
+        self.assertEqual(resp.status_code, 200, resp.json())
+        self.assertEqual((resp.json()["status"], resp.json()["status_reason"]), ("no_matches", reason))
 
     def test_a_snapshot_whose_stores_name_two_experiments_needs_both_readable(self) -> None:
         # The three stores can disagree on a row the mirror has not caught up with.

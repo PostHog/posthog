@@ -28,6 +28,7 @@ import {
 import { HogInputsService } from '../services/hog-inputs.service'
 import { HogFlowExecutorService } from '../services/hogflows/hogflow-executor.service'
 import { HogFlowFunctionsService } from '../services/hogflows/hogflow-functions.service'
+import { HogFlowInvocationRunner } from '../services/hogflows/hogflow-invocation-runner.service'
 import { HogFlowManagerService, HogFlowTriggerType } from '../services/hogflows/hogflow-manager.service'
 import { shouldBlockHogFlowDueToQuota } from '../services/hogflows/hogflow-quota-limiting'
 import { InvocationResultsService } from '../services/invocation-results.service'
@@ -75,6 +76,7 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
     hogExecutorAsync: HogExecutorAsyncService
     hogInputsService: HogInputsService
     hogFlowExecutor: HogFlowExecutorService
+    hogFlowInvocationRunner: HogFlowInvocationRunner
     hogMasker: HogMaskerService
     hogWatcher: HogWatcherService
     hogWatcherMirror: HogWatcherService
@@ -121,6 +123,7 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
         this.recipientsManager = services.recipientsManager
         this.recipientPreferencesService = services.recipientPreferencesService
         this.hogFlowExecutor = services.hogFlowExecutor
+        this.hogFlowInvocationRunner = services.hogFlowInvocationRunner
         this.emailService = services.emailService
         this.emailTrackingService = services.emailTrackingService
         this.hogFunctionMonitoringService = services.hogFunctionMonitoringService

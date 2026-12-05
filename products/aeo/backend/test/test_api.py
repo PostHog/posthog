@@ -25,6 +25,7 @@ from posthog.models.team import Team
 from posthog.models.utils import generate_random_token_personal
 from posthog.rate_limit import (
     AEOBrandDetailBurstRateThrottle,
+    AEOHeadToHeadPromptsBurstRateThrottle,
     AEOKeywordReportBurstRateThrottle,
     AEOLastRunBurstRateThrottle,
     AEORankingsBurstRateThrottle,
@@ -1461,21 +1462,30 @@ class TestAEOPromptAPI(APIBaseTest):
             str(catalog_ids["acme.co.uk"]),
             str(catalog_ids["example.com"]),
         ]
-        assert {row["domain"]: row["positive_share"] for row in rankings["brands"]} == {
-            "acme.co.uk": None,
-            "example.com": None,
+        sentiment_fields = ("sentiment_scored", "positive_share", "neutral_share", "negative_share")
+        assert {row["domain"]: tuple(row[field] for field in sentiment_fields) for row in rankings["brands"]} == {
+            "acme.co.uk": (0, None, None, None),
+            "example.com": (0, None, None, None),
         }
 
         with team_scope(self.team.pk), self.captureOnCommitCallbacks(execute=True), transaction.atomic():
             AEOCheckBrand.objects.filter(team=self.team, brand__domain="acme.co.uk").update(sentiment="positive")
+            checks = AEOCitationCheck.objects.filter(team=self.team)
+            checks.filter(engine="claude-web-search").update(brand_sentiment="negative")
+            checks.filter(engine="exa-answer").update(brand_sentiment="neutral")
             bump_data_version_on_commit(self.team.id)
         rankings = self.client.get(f"{self.url}rankings/").json()
 
-        # A competitor's share comes from its own brand rows, not from the own brand's sentiment on the check.
-        assert {row["domain"]: row["positive_share"] for row in rankings["brands"]} == {
-            "acme.co.uk": 1.0,
-            "example.com": None,
+        # A competitor's shares come from its own brand rows, not from the own brand's sentiment on the check.
+        assert {row["domain"]: tuple(row[field] for field in sentiment_fields) for row in rankings["brands"]} == {
+            "acme.co.uk": (1, 1.0, 0.0, 0.0),
+            "example.com": (2, 0.0, 0.5, 0.5),
         }
+        with CaptureQueriesContext(connection) as repeated:
+            stored = self.client.get(f"{self.url}rankings/").json()
+        # The second read loads the stored result, and the sentiment shares come back as they were stored.
+        assert stored == rankings
+        assert [q["sql"] for q in repeated.captured_queries if "posthog_aeo_citation_check" in q["sql"]] == []
 
         with team_scope(self.team.pk):
             acme_id = AEOBrand.objects.get(team=self.team, domain="acme.co.uk").id
@@ -2043,6 +2053,192 @@ class TestAEOPromptAPI(APIBaseTest):
         assert sum(row["answers"] for row in rankings["top_pages"]) == expected_cited_pages
         assert (overview["engine"], overview["topic"]) == (query.get("engine"), query.get("topic"))
         assert (rankings["engine"], rankings["topic"]) == (query.get("engine"), query.get("topic"))
+
+    def _record_head_to_head_answers(self) -> dict[str, str]:
+        ids = self._import_prompts(
+            [
+                {"prompt": "pricing tools?", "topic": "Pricing"},
+                {"prompt": "cheap tools?", "topic": "pricing"},
+                {"prompt": "replay tools?", "topic": "Replay"},
+                {"prompt": "example or acme?", "topic": "Pricing"},
+                {"prompt": "anything?"},
+            ]
+        )
+        create_own_brand(self.team, "example.com")
+        with team_scope(self.team.pk):
+            AEOBrand.objects.create(
+                team=self.team, name="Acme", domain="acme.com", kind="competitor", status="confirmed", source="manual"
+            )
+            AEOBrand.objects.create(
+                team=self.team, name="Zeta", domain="zeta.dev", kind="competitor", status="confirmed", source="manual"
+            )
+        for prompt, engine, answer in [
+            ("pricing tools?", "claude-web-search", "Example beats Acme."),
+            ("pricing tools?", "claude-web-search", "Acme, then Example."),
+            ("cheap tools?", "exa-answer", "Example and Acme."),
+            # A third ranked brand named first moves both places down.
+            ("replay tools?", "claude-web-search", "Zeta, Acme, then Example."),
+            ("example or acme?", "claude-web-search", "Acme leads Example."),
+            ("anything?", "claude-web-search", "Example, then Acme."),
+            # Each brand is named, but never in the same answer as the other.
+            ("replay tools?", "claude-web-search", "Only Acme."),
+            ("replay tools?", "claude-web-search", "Only Example."),
+        ]:
+            self._record_check(ids[prompt], engine, minutes_ago=10, answer_text=answer)
+        # Names that share a start, such as a brand and a longer alias, place both at one offset: a tie.
+        tie = self._record_check(
+            ids["replay tools?"], "claude-web-search", minutes_ago=10, answer_text="Example, Acme."
+        )
+        with team_scope(self.team.pk):
+            AEOCheckBrand.objects.filter(citation_check_id=tie, brand__domain="acme.com").update(first_position=0)
+        # An answer that only cites the competitor has no mention order.
+        self._record_check(
+            ids["pricing tools?"],
+            "claude-web-search",
+            minutes_ago=10,
+            answer_text="Example is popular.",
+            cited_urls=["https://acme.com/pricing"],
+        )
+        self._record_check(ids["pricing tools?"], "claude-web-search", minutes_ago=10, check_failed=True)
+        self._record_check(
+            ids["pricing tools?"], "claude-web-search", minutes_ago=40 * 24 * 60, answer_text="Example beats Acme."
+        )
+
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+        self.client.post(
+            f"/api/projects/{other_team.id}/aeo_prompts/bulk_import/",
+            {"prompts": [{"prompt": "pricing tools?", "topic": "Pricing"}]},
+            format="json",
+        )
+        create_own_brand(other_team, "example.com")
+        with team_scope(other_team.pk):
+            AEOBrand.objects.create(
+                team=other_team, name="Acme", domain="acme.com", kind="competitor", status="confirmed", source="manual"
+            )
+            AEOBrand.objects.create(
+                team=other_team, name="Rival", domain="rival.io", kind="competitor", status="confirmed", source="manual"
+            )
+            other_prompt = AEOPrompt.objects.get(team=other_team)
+        self._record_check(
+            str(other_prompt.id),
+            "claude-web-search",
+            minutes_ago=10,
+            answer_text="Example beats Acme.",
+            team=other_team,
+        )
+        return ids
+
+    @parameterized.expand(
+        [
+            (
+                "every_check",
+                {},
+                (7, 3),
+                [("Pricing", 4, 2, 1.5, 1.5), ("Replay", 2, 0, 2.0, 1.5), ("", 1, 1, 1.0, 2.0)],
+            ),
+            ("one_engine", {"engine": "exa-answer"}, (1, 1), [("pricing", 1, 1, 1.0, 2.0)]),
+            ("one_topic", {"topic": "replay"}, (2, 0), [("Replay", 2, 0, 2.0, 1.5)]),
+            (
+                "non_branded",
+                {"branded": "non_branded"},
+                (6, 3),
+                [("Pricing", 3, 2, 1.333, 1.667), ("Replay", 2, 0, 2.0, 1.5), ("", 1, 1, 1.0, 2.0)],
+            ),
+        ]
+    )
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_rankings_head_to_head_counts_the_answers_naming_both_brands(
+        self,
+        _name: str,
+        query: dict[str, str],
+        expected_total: tuple[int, int],
+        expected_topics: list[tuple[str, int, int, float, float]],
+    ) -> None:
+        self._record_head_to_head_answers()
+
+        rankings = self.client.get(f"{self.url}rankings/", query).json()
+
+        brands = {row["domain"]: row for row in rankings["brands"]}
+        assert set(brands) == {"example.com", "acme.com", "zeta.dev"}
+        assert brands["example.com"]["head_to_head"] is None
+        head_to_head = brands["acme.com"]["head_to_head"]
+        assert (head_to_head["shared_answers"], head_to_head["own_first"]) == expected_total
+        assert head_to_head["own_first_share"] == expected_total[1] / expected_total[0]
+        assert [
+            (
+                row["topic"],
+                row["shared_answers"],
+                row["own_first"],
+                round(row["own_average_place"], 3),
+                round(row["rival_average_place"], 3),
+            )
+            for row in head_to_head["topics"]
+        ] == expected_topics
+
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_head_to_head_prompts_list_one_topics_shared_answers_with_one_competitor(self) -> None:
+        ids = self._record_head_to_head_answers()
+
+        response = self.client.get(f"{self.url}head_to_head_prompts/", {"brand": "acme.com", "topic": "PRICING"})
+
+        assert response.status_code == 200, response.json()
+        body = response.json()
+        assert (body["domain"], body["name"], body["topic"]) == ("acme.com", "Acme", "PRICING")
+        assert [(row["prompt_id"], row["shared_answers"], row["own_first"]) for row in body["prompts"]] == [
+            (ids["pricing tools?"], 2, 1),
+            (ids["cheap tools?"], 1, 1),
+            (ids["example or acme?"], 1, 0),
+        ]
+        assert body["prompts"][0]["prompt"] == "pricing tools?"
+
+        narrowed = self.client.get(
+            f"{self.url}head_to_head_prompts/", {"brand": "acme.com", "topic": "Pricing", "branded": "non_branded"}
+        ).json()
+        assert [row["prompt_id"] for row in narrowed["prompts"]] == [ids["pricing tools?"], ids["cheap tools?"]]
+
+        # The own brand is no competitor, and another project's competitor is not in this catalog.
+        for brand_domain in ("example.com", "rival.io"):
+            response = self.client.get(f"{self.url}head_to_head_prompts/", {"brand": brand_domain, "topic": "Pricing"})
+            assert response.status_code == 404, brand_domain
+
+    @parameterized.expand(
+        [
+            ("every_prompt", {}, ["pricing tools?", "cheap tools?", "example or acme?"]),
+            ("current_prompts", {"current_prompts": "true"}, ["pricing tools?", "example or acme?"]),
+        ]
+    )
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_head_to_head_prompts_keep_the_rankings_current_prompts_filter(
+        self, _name: str, query: dict[str, str], expected: list[str]
+    ) -> None:
+        ids = self._record_head_to_head_answers()
+        with team_scope(self.team.pk):
+            AEOPrompt.objects.filter(id=ids["cheap tools?"]).update(archived_at=timezone.now())
+
+        body = self.client.get(
+            f"{self.url}head_to_head_prompts/", {"brand": "acme.com", "topic": "Pricing", **query}
+        ).json()
+
+        assert [row["prompt"] for row in body["prompts"]] == expected
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_head_to_head_prompts_are_throttled_for_the_session_authenticated_ui(
+        self, _rate_limit_enabled: MagicMock
+    ) -> None:
+        self._record_head_to_head_answers()
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+        with patch.object(AEOHeadToHeadPromptsBurstRateThrottle, "rate", "2/minute"):
+            statuses = [
+                self.client.get(
+                    f"{self.url}head_to_head_prompts/", {"brand": "acme.com", "topic": f"nonce {index}"}
+                ).status_code
+                for index in range(3)
+            ]
+
+        assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
 
     @parameterized.expand(
         [

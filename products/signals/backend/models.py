@@ -2422,7 +2422,7 @@ class SignalReportArtefact(UUIDModel):
         """Close the plan when a step joins it after the step itself closed.
 
         The roll-up otherwise runs from the step's status change, and a `part_of` row written on a
-        report that is already resolved or archived announces no change. Only a closed source is
+        report that is already resolved, closed or archived announces no change. Only a closed source is
         worth the walk, because an open step leaves its plan open anyway. Scheduled on commit so
         the new row is visible, best-effort so it never breaks the write, and imported lazily to
         avoid a models <-> plan_rollup import cycle.
@@ -2442,6 +2442,7 @@ class SignalReportArtefact(UUIDModel):
                 )
                 if report is None or report.effective_status not in (
                     SignalReport.Status.RESOLVED,
+                    SignalReport.Status.CLOSED,
                     SignalReport.Status.SUPPRESSED,
                 ):
                     return
@@ -2594,6 +2595,21 @@ class SignalReportSuggestedReviewer(TeamScopedRootMixin, UUIDModel):
         ]
         verbose_name = "Signal report suggested reviewer"
         verbose_name_plural = "Signal report suggested reviewers"
+
+    @classmethod
+    def counts_by_report(cls, report_ids: list[str], *, team_id: int) -> dict[str, int]:
+        """How many reviewers each report suggests, in one grouped query over the page.
+
+        Reports that suggest nobody are omitted.
+        """
+        if not report_ids:
+            return {}
+        rows = (
+            cls.all_teams.filter(team_id=team_id, report_id__in=report_ids)
+            .values("report_id")
+            .annotate(reviewer_count=models.Count("*"))
+        )
+        return {str(row["report_id"]): row["reviewer_count"] for row in rows}
 
 
 class SignalReportTask(UUIDModel):

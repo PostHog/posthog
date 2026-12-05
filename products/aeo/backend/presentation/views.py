@@ -27,6 +27,8 @@ from posthog.permissions import (
 from posthog.rate_limit import (
     AEOBrandDetailBurstRateThrottle,
     AEOBrandDetailSustainedRateThrottle,
+    AEOHeadToHeadPromptsBurstRateThrottle,
+    AEOHeadToHeadPromptsSustainedRateThrottle,
     AEOLastRunBurstRateThrottle,
     AEOLastRunSustainedRateThrottle,
     AEOPromptSuggestionsBurstRateThrottle,
@@ -56,6 +58,7 @@ from products.aeo.backend.facade.api import (
     get_last_run,
     get_prompt,
     get_prompt_check,
+    get_prompt_set_head_to_head_prompts,
     get_prompt_set_movers,
     get_prompt_set_overview,
     get_prompt_set_rankings,
@@ -129,6 +132,9 @@ from products.aeo.backend.facade.contracts import (
     EngineNotFoundError,
     EngineSetting,
     EngineSettingUpdate,
+    HeadToHead,
+    HeadToHeadPrompt,
+    HeadToHeadTopic,
     InvalidDateRangeError,
     LastRun,
     OutOfAICreditsError,
@@ -153,6 +159,7 @@ from products.aeo.backend.facade.contracts import (
     PromptSetDomain,
     PromptSetEngineCounts,
     PromptSetEngineTopicCounts,
+    PromptSetHeadToHeadPrompts,
     PromptSetMovers,
     PromptSetOverview,
     PromptSetRankings,
@@ -907,7 +914,56 @@ class AEOPromptSetOverviewSerializer(DataclassSerializer):
         }
 
 
+SHARED_ANSWERS_HELP = (
+    "Answered checks whose text names both the project's brand and the competitor: the denominator of "
+    "'own_first_share'. An answer that only cites one of them is not shared, because it has no mention order."
+)
+OWN_FIRST_HELP = "Of those, the answers whose text names the project's brand before the competitor."
+OWN_FIRST_SHARE_HELP = "Share (0-1) of the shared answers that name the project's brand first."
+
+
+class AEOHeadToHeadTopicSerializer(DataclassSerializer):
+    class Meta:
+        dataclass = HeadToHeadTopic
+        ref_name = "AEOHeadToHeadTopic"
+        extra_kwargs = {
+            "topic": {
+                "help_text": "The prompt topic the checks ran with. Spellings that differ only in letter case are one topic. Empty for prompts with no topic."
+            },
+            "shared_answers": {"help_text": SHARED_ANSWERS_HELP},
+            "own_first": {"help_text": OWN_FIRST_HELP},
+            "own_first_share": {"help_text": OWN_FIRST_SHARE_HELP},
+            "own_average_place": {
+                "help_text": "The project's average place in the shared answers, by first mention among the ranked brands. 1 means named before every other ranked brand; lower is better."
+            },
+            "rival_average_place": {
+                "help_text": "The competitor's average place in the shared answers, by first mention among the ranked brands. Brands named at one offset share a place."
+            },
+        }
+
+
+class AEOHeadToHeadSerializer(DataclassSerializer):
+    topics = AEOHeadToHeadTopicSerializer(
+        many=True,
+        help_text="The shared answers per topic, the topics with the most first, and the prompts with no topic last.",
+    )
+
+    class Meta:
+        dataclass = HeadToHead
+        ref_name = "AEOHeadToHead"
+        extra_kwargs = {
+            "shared_answers": {"help_text": SHARED_ANSWERS_HELP},
+            "own_first": {"help_text": OWN_FIRST_HELP},
+            "own_first_share": {"help_text": OWN_FIRST_SHARE_HELP},
+        }
+
+
 class AEORankedBrandSerializer(DataclassSerializer):
+    head_to_head = AEOHeadToHeadSerializer(
+        allow_null=True,
+        help_text="Mention order against the project's brand in the answers that name both. Null for the project's own brand, and for a competitor no answer names next to it.",
+    )
+
     class Meta:
         dataclass = RankedBrand
         ref_name = "AEORankedBrand"
@@ -927,8 +983,17 @@ class AEORankedBrandSerializer(DataclassSerializer):
                 "help_text": "Share (0-1) of answered checks in the current window that named the brand or cited its domain. Null without answers."
             },
             "previous_visibility": {"help_text": "The same share for the window before. Null without answers."},
+            "sentiment_scored": {
+                "help_text": "Answers in the current window that name the brand and have a sentiment for it: the base of 'positive_share', 'neutral_share' and 'negative_share'."
+            },
             "positive_share": {
-                "help_text": "The share (0-1) of scored answers naming the brand whose sentences about it were positive. Null when none of them was scored yet."
+                "help_text": "Share (0-1) of the scored answers naming the brand whose sentences about it were positive. Null when none of them was scored yet."
+            },
+            "neutral_share": {
+                "help_text": "Share (0-1) of the scored answers naming the brand whose sentences about it were neutral. Null when none of them was scored yet."
+            },
+            "negative_share": {
+                "help_text": "Share (0-1) of the scored answers naming the brand whose sentences about it were negative. Null when none of them was scored yet."
             },
         }
 
@@ -1078,6 +1143,39 @@ class AEOPromptSetTopicBrandPromptsSerializer(DataclassSerializer):
         }
 
 
+class AEOHeadToHeadPromptSerializer(DataclassSerializer):
+    class Meta:
+        dataclass = HeadToHeadPrompt
+        ref_name = "AEOHeadToHeadPrompt"
+        extra_kwargs = {
+            "prompt_id": {"help_text": "ID of the tracked prompt."},
+            "prompt": {"help_text": "The prompt's current text."},
+            "shared_answers": {"help_text": SHARED_ANSWERS_HELP},
+            "own_first": {"help_text": OWN_FIRST_HELP},
+            "own_first_share": {"help_text": OWN_FIRST_SHARE_HELP},
+        }
+
+
+class AEOPromptSetHeadToHeadPromptsSerializer(DataclassSerializer):
+    prompts = AEOHeadToHeadPromptSerializer(
+        many=True, help_text="Every prompt of the topic with a shared answer, the ones with the most first."
+    )
+
+    class Meta:
+        dataclass = PromptSetHeadToHeadPrompts
+        ref_name = "AEOPromptSetHeadToHeadPrompts"
+        extra_kwargs = {
+            "days": {"help_text": "Length of the window in days."},
+            "window_from": {"help_text": "First day of the window, in the project's timezone."},
+            "window_to": {"help_text": "Last day of the window, in the project's timezone."},
+            "branded": {"help_text": BRANDED_SEGMENT_ECHO_HELP},
+            "engine": {"help_text": ENGINE_ECHO_HELP},
+            "topic": {"help_text": "The topic the prompts ran with, as requested. Empty for prompts with no topic."},
+            "domain": {"help_text": "The competitor's registrable domain."},
+            "name": {"help_text": "The competitor's name in the brand catalog."},
+        }
+
+
 MOVER_CHANGE_HELP = (
     "The current rate minus the previous rate, on the same 0-1 scale: 0.25 is a gain of 25 percentage points and "
     "-0.25 a loss of 25."
@@ -1223,6 +1321,22 @@ class AEOPromptSetReportQuerySerializer(AEOPromptSetOverviewQuerySerializer):
             "prompts archived by a reset don't count."
         ),
     )
+
+
+class AEOPromptSetHeadToHeadPromptsQuerySerializer(AEOPromptSetReportQuerySerializer):
+    brand = serializers.CharField(
+        max_length=BRAND_DOMAIN_MAX_LENGTH,
+        help_text="Registrable domain of a competitor in the rankings' 'brands', for example 'example.com'.",
+    )
+    topic = serializers.CharField(
+        allow_blank=True,
+        max_length=PROMPT_TOPIC_MAX_LENGTH,
+        help_text="The topic whose prompts to list, as in the competitor's 'head_to_head.topics'. Empty for prompts with no topic.",
+    )
+
+    # Required here, so 'null' is a topic's name and not an unset filter.
+    def validate_topic(self, value: str | None) -> str | None:
+        return value
 
 
 class AEOPromptSetTopicBrandPromptsQuerySerializer(AEOPromptSetReportQuerySerializer):
@@ -1865,6 +1979,7 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         "search_detail",
         "rankings",
         "topic_brand_prompts",
+        "head_to_head_prompts",
         "movers",
         "citations",
         "suggestion",
@@ -2180,6 +2295,48 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
             except BrandNotFoundError:
                 raise NotFound("That brand is not ranked for these filters.")
         return Response(AEOPromptSetTopicBrandPromptsSerializer(prompts).data)
+
+    @validated_request(
+        query_serializer=AEOPromptSetHeadToHeadPromptsQuerySerializer,
+        operation_id="aeo_prompts_head_to_head_prompts",
+        summary="Compare the project with one competitor across a topic's prompts",
+        description=(
+            "Lists the prompts of one topic from 'date_from' to 'date_to' (default the last 30 days) in the project's "
+            "timezone whose answers name both the project's brand and one competitor, each with how many of those "
+            "shared answers name the project first. It is the detail behind one topic of a competitor's "
+            "'head_to_head' in the rankings: pass that ranking's 'date_from', 'date_to', 'branded', 'engine' and "
+            "'current_prompts' values, the topic in 'topic' and the competitor's domain in 'brand'."
+        ),
+        responses={
+            200: OpenApiResponse(response=AEOPromptSetHeadToHeadPromptsSerializer),
+            404: OpenApiResponse(description="The brand is not a competitor in the brand catalog."),
+        },
+        tags=["web_analytics"],
+    )
+    @action(
+        detail=False,
+        methods=["get"],
+        pagination_class=None,
+        throttle_classes=[AEOHeadToHeadPromptsBurstRateThrottle, AEOHeadToHeadPromptsSustainedRateThrottle],
+    )
+    def head_to_head_prompts(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        query = request.validated_query_data
+        with date_range_errors():
+            try:
+                prompts = get_prompt_set_head_to_head_prompts(
+                    self.team_id,
+                    domain=query["brand"],
+                    topic=query["topic"],
+                    timezone_name=self.team.timezone,
+                    date_from=query["date_from"],
+                    date_to=query["date_to"],
+                    branded=BrandedSegment(query["branded"]),
+                    engine=query["engine"],
+                    current_prompts=query["current_prompts"],
+                )
+            except BrandNotFoundError:
+                raise NotFound("That brand is not a competitor in the brand catalog.")
+        return Response(AEOPromptSetHeadToHeadPromptsSerializer(prompts).data)
 
     def _prompt_set_report(self, request: ValidatedRequest, read: Callable[..., _Report]) -> _Report:
         query = request.validated_query_data

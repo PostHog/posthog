@@ -8,6 +8,7 @@ export const DEFAULT_HTTP_SERVER_PORT = 6738
 // Public dev-only default for the internal API secret. Never accepted as a valid secret in production
 // (mirrors LOCAL_DEV_INTERNAL_API_SECRET on the Django side).
 export const LOCAL_DEV_INTERNAL_API_SECRET = 'posthog123'
+export const DEV_DEFAULT_ENCRYPTION_SALT_KEY = '00beef0000beef0000beef0000beef00'
 
 /**
  * Response budget for a request to a host we don't run, used by `fetch`/`legacyFetch` in
@@ -63,6 +64,7 @@ export enum PluginServerMode {
     cdp_cyclotron_worker_email = 'cdp-cyclotron-worker-email',
     cdp_cyclotron_worker_email_sandbox = 'cdp-cyclotron-worker-email-sandbox',
     cdp_api = 'cdp-api',
+    cdp_api_transactional = 'cdp-api-transactional',
     cdp_legacy_on_event = 'cdp-legacy-on-event',
     evaluation_scheduler = 'evaluation-scheduler',
     ingestion_logs = 'ingestion-logs',
@@ -133,8 +135,6 @@ export type CommonConfig = BaseServerConfig & {
     PERSONHOG_LEADER_ADDR: string
     PERSONHOG_GROUPS_ROLLOUT_PERCENTAGE: number
     PERSONHOG_GROUPS_ROLLOUT_TEAM_IDS: string
-    PERSONHOG_PERSONS_ROLLOUT_PERCENTAGE: number
-    PERSONHOG_PERSONS_ROLLOUT_TEAM_IDS: string
     PERSONHOG_TLS: boolean
     PERSONHOG_TIMEOUT_MS: number
     /** Per-call deadline on the identity connection; it outlasts identity's own leader attempts. */
@@ -219,6 +219,10 @@ export type CommonConfig = BaseServerConfig & {
     // Shared services
     SITE_URL: string
     ENCRYPTION_SALT_KEYS: string
+    // The credentials service and the path of the mounted Ed25519 private key that signs its integrations tokens.
+    // Both are empty unless the deployment has a key. The integration sources then read Postgres only.
+    CREDENTIALS_SERVICE_URL: string
+    CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH: string
     CAPTURE_INTERNAL_URL: string
     CAPTURE_AI_INTERNAL_URL: string
     CAPTURE_CONFIG_REDIS_HOST: string | null
@@ -423,8 +427,6 @@ export function getDefaultCommonConfig(): CommonConfig {
         PERSONHOG_IDENTITY_ADDR: '',
         PERSONHOG_GROUPS_ROLLOUT_PERCENTAGE: 0,
         PERSONHOG_GROUPS_ROLLOUT_TEAM_IDS: '',
-        PERSONHOG_PERSONS_ROLLOUT_PERCENTAGE: 0,
-        PERSONHOG_PERSONS_ROLLOUT_TEAM_IDS: '',
         PERSONHOG_TLS: false,
         PERSONHOG_TIMEOUT_MS: 3000,
         PERSONHOG_IDENTITY_TIMEOUT_MS: 3000,
@@ -500,7 +502,9 @@ export function getDefaultCommonConfig(): CommonConfig {
 
         // Shared services
         SITE_URL: isDevEnv() ? 'http://localhost:8000' : '',
-        ENCRYPTION_SALT_KEYS: isDevEnv() || isTestEnv() ? '00beef0000beef0000beef0000beef00' : '',
+        ENCRYPTION_SALT_KEYS: isDevEnv() || isTestEnv() ? DEV_DEFAULT_ENCRYPTION_SALT_KEY : '',
+        CREDENTIALS_SERVICE_URL: '',
+        CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH: '',
         CAPTURE_INTERNAL_URL: isProdEnv()
             ? 'http://capture.posthog.svc.cluster.local:3000/capture'
             : 'http://localhost:8010/capture',

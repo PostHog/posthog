@@ -646,8 +646,16 @@ def _issue_tag_rule_key() -> str:
 
 
 class ErrorTrackingIssueTagRule(TeamScopedRootMixin, UUIDModel):
-    """A team's issue tag. Its label applies to a new issue when `bytecode` matches the issue's first event, and to
-    another issue when the daily sweep finds a matching event of the past day."""
+    """A team's issue tag, and the rule that applies its label.
+
+    A property rule applies the label to a new issue when `bytecode` matches the issue's first event, and to another
+    issue when the daily sweep finds a matching event of the past day. A decision model rule applies it to a new issue
+    when the decision model answers yes to `question` about the issue's first event.
+    """
+
+    class Kind(models.TextChoices):
+        PROPERTY = "property", "Property"
+        DECISION_MODEL = "decision_model", "Decision model"
 
     # The unique constraint leads with team, so it serves the per-team rules read without a separate team index.
     team = models.ForeignKey(
@@ -658,6 +666,11 @@ class ErrorTrackingIssueTagRule(TeamScopedRootMixin, UUIDModel):
     description = models.TextField(blank=True, default="")
     # A name from contracts.IssueTagColor, which the API validates. Null shows the tag in a color that the frontend picks from its label.
     color = models.CharField(max_length=16, null=True, blank=True)
+    kind = models.CharField(max_length=32, choices=Kind, default=Kind.PROPERTY, db_default=Kind.PROPERTY)
+    question = models.TextField(blank=True, default="", db_default="")
+    # A decision model rule stores filters that read the properties the decision model reads and that match no
+    # event, with their bytecode. They are for a release without rule kinds, which reads every rule as a property
+    # rule. Code that runs a rule's filters or bytecode must select property rules only.
     filters = models.JSONField(null=False, blank=False)
     bytecode = models.JSONField(null=False, blank=False)
     # Stored on each answer as question_version, so an edit can tell old answers from new ones.
