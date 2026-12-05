@@ -69,10 +69,13 @@ def _time_bucket_bound(term: ast.Expr) -> ast.CompareOperation | None:
     if field is None or _has_field(bound):
         return None
 
-    assert isinstance(field.type, ast.FieldType)
+    # A select alias such as `t` in `SELECT timestamp AS t ... WHERE t >= x` has no table prefix in its chain.
+    field_type = _unwrap_field_alias(field.type)
+    assert isinstance(field_type, ast.FieldType)
+    table_type = field_type.table_type
     time_bucket = ast.Field(
-        chain=[*field.chain[:-1], "time_bucket"],
-        type=ast.FieldType(name="time_bucket", table_type=field.type.table_type),
+        chain=[table_type.alias, "time_bucket"] if isinstance(table_type, ast.TableAliasType) else ["time_bucket"],
+        type=ast.FieldType(name="time_bucket", table_type=table_type),
     )
     hour = ast.Call(
         name="toStartOfHour",
@@ -95,10 +98,15 @@ def _metrics_timestamp_field(expr: ast.Expr) -> ast.Field | None:
     return expr
 
 
-def _is_metrics_field(type_: ast.Type | None, name: str) -> bool:
-    # A computed select alias named `timestamp` resolves to its expression's type, not to the metrics FieldType.
+def _unwrap_field_alias(type_: ast.Type | None) -> ast.Type | None:
     while isinstance(type_, ast.FieldAliasType):
         type_ = type_.type
+    return type_
+
+
+def _is_metrics_field(type_: ast.Type | None, name: str) -> bool:
+    # A computed select alias named `timestamp` resolves to its expression's type, not to the metrics FieldType.
+    type_ = _unwrap_field_alias(type_)
     if not isinstance(type_, ast.FieldType) or type_.name != name:
         return False
     table_type = type_.table_type
