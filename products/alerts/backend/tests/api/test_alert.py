@@ -45,7 +45,11 @@ from products.alerts.backend.logic.insight_alert_destinations import SLACK_TEMPL
 from products.alerts.backend.models.alert import AlertCheck, AlertConfiguration, AlertSubscription, Threshold
 from products.alerts.backend.platform_native_cleanup import NativeCleanupInputs, delete_native_alert, native_alert_ids
 from products.alerts.backend.platform_source_config_schema import INSIGHT_SOURCE_CONFIG
-from products.alerts.backend.presentation.views.alert import FORECAST_PREVIEW_UNAVAILABLE_MESSAGE, AlertSerializer
+from products.alerts.backend.presentation.views.alert import (
+    FORECAST_PREVIEW_UNAVAILABLE_MESSAGE,
+    AlertSerializer,
+    _validate_detector_config,
+)
 from products.alerts.backend.test.insight_alerts import create_insight_alert
 from products.alerts_platform.backend.facade import (
     api as platform_api,
@@ -93,13 +97,54 @@ class TrendsInsightAPITest(APIBaseTest):
             data={"query": self.trends_insight_query(**overrides)},
         ).json()
 
+    def create_insight_owned_alert(self, request: dict[str, Any]) -> dict[str, Any]:
+        # The API creates every alert on the platform, so the insight-owned paths need their row built here.
+        insight = Insight.objects.get(team=self.team, id=request["insight"])
+        threshold_data = request.get("threshold")
+        threshold = (
+            Threshold.objects.create(
+                team=self.team,
+                insight=insight,
+                created_by=self.user,
+                name=threshold_data.get("name", ""),
+                configuration=threshold_data["configuration"],
+            )
+            if threshold_data
+            else None
+        )
+        if request.get("detector_config") is not None:
+            request = {**request, "detector_config": _validate_detector_config(request["detector_config"])}
+        alert = AlertConfiguration.objects.create(
+            team=self.team,
+            insight=insight,
+            created_by=self.user,
+            threshold=threshold,
+            **{
+                field: request[field]
+                for field in (
+                    "name",
+                    "condition",
+                    "config",
+                    "calculation_interval",
+                    "detector_config",
+                    "evaluation_delay_intervals",
+                    "enabled",
+                    "skip_weekend",
+                )
+                if field in request
+            },
+        )
+        for user_id in request.get("subscribed_users", []):
+            AlertSubscription.objects.create(user_id=user_id, alert_configuration=alert, created_by=self.user)
+        response = self.client.get(f"/api/projects/{self.team.id}/alerts/{alert.id}")
+        assert response.status_code == status.HTTP_200_OK, response.content
+        return response.json()
+
 
 class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
     def test_evaluation_delay_persists_and_patch_rejects_conflicts(self) -> None:
-        self._keep_the_team_on_insight()
         insight = self.create_trends_insight(interval="hour")
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/alerts",
+        alert = self.create_insight_owned_alert(
             {
                 "insight": insight["id"],
                 "name": "Delayed orders",
@@ -109,12 +154,10 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
                 "threshold": {"configuration": {"type": "absolute", "bounds": {"upper": 100}}},
                 "calculation_interval": "hourly",
                 "evaluation_delay_intervals": 2,
-            },
-            format="json",
+            }
         )
-        assert response.status_code == status.HTTP_201_CREATED, response.content
-        alert_id = response.json()["id"]
-        assert response.json()["evaluation_delay_intervals"] == 2
+        alert_id = alert["id"]
+        assert alert["evaluation_delay_intervals"] == 2
         url = f"/api/projects/{self.team.id}/alerts/{alert_id}"
         scheduled_check = datetime.now(UTC) + timedelta(days=20)
         AlertConfiguration.objects.filter(id=alert_id).update(state=AlertState.FIRING, next_check_at=scheduled_check)
@@ -148,10 +191,8 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
     def test_stored_ongoing_flag_on_insight_excluding_incomplete_periods_is_not_refused(
         self, _name: str, detector_config: dict[str, Any] | None, flag_kept: bool
     ) -> None:
-        self._keep_the_team_on_insight()
         insight = self.create_trends_insight(interval="day", dateRange={"excludeIncompletePeriods": True})
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/alerts",
+        alert = self.create_insight_owned_alert(
             {
                 "insight": insight["id"],
                 "name": "Complete days only",
@@ -161,11 +202,9 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
                 "threshold": {"configuration": {"type": "absolute", "bounds": {"upper": 100}}},
                 "calculation_interval": "daily",
                 "detector_config": detector_config,
-            },
-            format="json",
+            }
         )
-        assert response.status_code == status.HTTP_201_CREATED, response.content
-        alert_id = response.json()["id"]
+        alert_id = alert["id"]
         url = f"/api/projects/{self.team.id}/alerts/{alert_id}"
         ongoing_config = {"type": "TrendsAlertConfig", "series_index": 0, "check_ongoing_interval": True}
         AlertConfiguration.objects.filter(id=alert_id).update(config=ongoing_config)
@@ -187,9 +226,6 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
         }
         self.insight = self.client.post(f"/api/projects/{self.team.id}/insights", data=self.default_insight_data).json()
 
-    def _keep_the_team_on_insight(self) -> None:
-        create_insight_alert(self.team, name="Kept on insight", enabled=False)
-
     def test_validate_uses_loaded_alert_without_refetching(self) -> None:
         alert = create_insight_alert(self.team, created_by=self.user)
         serializer = AlertSerializer(
@@ -207,7 +243,6 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
             serializer.validate({"name": "Renamed alert"})
 
     def test_create_and_delete_alert(self) -> None:
-        self._keep_the_team_on_insight()
         creation_request = {
             "insight": self.insight["id"],
             "subscribed_users": [
@@ -231,7 +266,7 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
             "insight": mock.ANY,
             "insight_display_name": mock.ANY,
             "llm_detector_available": None,
-            "pagerduty_available": False,
+            "pagerduty_available": True,
             "destination_count": 0,
             "insight_short_id": mock.ANY,
             "last_notified_at": None,
@@ -248,7 +283,7 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
                 "name": "",
             },
             "last_checked_at": None,
-            "next_check_at": None,
+            "next_check_at": mock.ANY,
             "snoozed_until": None,
             "skip_weekend": False,
             "schedule_restriction": None,
@@ -498,7 +533,6 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
     def test_retrieve_checks_limit_behaviour(
         self, _name: str, total_checks: int, query_param: str, expected_count: int
     ) -> None:
-        self._keep_the_team_on_insight()
         creation_request = {
             "insight": self.insight["id"],
             "subscribed_users": [self.user.id],
@@ -507,7 +541,7 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
             "threshold": {"configuration": {"type": InsightThresholdType.ABSOLUTE, "bounds": {"upper": 100}}},
             "name": "checks limit test",
         }
-        alert = self.client.post(f"/api/projects/{self.team.id}/alerts", creation_request).json()
+        alert = self.create_insight_owned_alert(creation_request)
         alert_obj = AlertConfiguration.objects.get(id=alert["id"])
 
         for i in range(total_checks):
@@ -531,7 +565,6 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
         ]
     )
     def test_retrieve_check_includes_allowlisted_error_code(self, code: str, message: str) -> None:
-        self._keep_the_team_on_insight()
         creation_request = {
             "insight": self.insight["id"],
             "subscribed_users": [self.user.id],
@@ -540,7 +573,7 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
             "threshold": {"configuration": {"type": InsightThresholdType.ABSOLUTE, "bounds": {"upper": 100}}},
             "name": "error code test",
         }
-        alert = self.client.post(f"/api/projects/{self.team.id}/alerts", creation_request).json()
+        alert = self.create_insight_owned_alert(creation_request)
         alert_obj = AlertConfiguration.objects.get(id=alert["id"])
         AlertCheck.objects.create(
             alert_configuration=alert_obj,
@@ -555,7 +588,6 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
         assert response.json()["checks"][0]["error"] == {"code": code, "message": message}
 
     def test_retrieve_check_hides_internal_error_message(self) -> None:
-        self._keep_the_team_on_insight()
         creation_request = {
             "insight": self.insight["id"],
             "subscribed_users": [self.user.id],
@@ -564,7 +596,7 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
             "threshold": {"configuration": {"type": InsightThresholdType.ABSOLUTE, "bounds": {"upper": 100}}},
             "name": "internal error test",
         }
-        alert = self.client.post(f"/api/projects/{self.team.id}/alerts", creation_request).json()
+        alert = self.create_insight_owned_alert(creation_request)
         alert_obj = AlertConfiguration.objects.get(id=alert["id"])
         AlertCheck.objects.create(
             alert_configuration=alert_obj,
@@ -590,7 +622,6 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
     def test_retrieve_checks_offset_pagination(
         self, _label: str, checks_limit: int, checks_offset: int, expected_values: list[float]
     ) -> None:
-        self._keep_the_team_on_insight()
         creation_request = {
             "insight": self.insight["id"],
             "subscribed_users": [self.user.id],
@@ -599,7 +630,7 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
             "threshold": {"configuration": {"type": InsightThresholdType.ABSOLUTE, "bounds": {"upper": 100}}},
             "name": "checks offset test",
         }
-        alert = self.client.post(f"/api/projects/{self.team.id}/alerts", creation_request).json()
+        alert = self.create_insight_owned_alert(creation_request)
         alert_obj = AlertConfiguration.objects.get(id=alert["id"])
 
         now = datetime.now(UTC)
@@ -621,7 +652,6 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
         assert [c["calculated_value"] for c in body["checks"]] == expected_values
 
     def test_retrieve_checks_with_date_from(self) -> None:
-        self._keep_the_team_on_insight()
         creation_request = {
             "insight": self.insight["id"],
             "subscribed_users": [self.user.id],
@@ -630,7 +660,7 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
             "threshold": {"configuration": {"type": InsightThresholdType.ABSOLUTE, "bounds": {"upper": 100}}},
             "name": "checks date test",
         }
-        alert = self.client.post(f"/api/projects/{self.team.id}/alerts", creation_request).json()
+        alert = self.create_insight_owned_alert(creation_request)
         alert_obj = AlertConfiguration.objects.get(id=alert["id"])
 
         now = datetime.now(UTC)
@@ -665,7 +695,6 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
             assert check["calculated_value"] >= 10.0
 
     def test_retrieve_checks_with_date_from_and_date_to(self) -> None:
-        self._keep_the_team_on_insight()
         creation_request = {
             "insight": self.insight["id"],
             "subscribed_users": [self.user.id],
@@ -674,7 +703,7 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
             "threshold": {"configuration": {"type": InsightThresholdType.ABSOLUTE, "bounds": {"upper": 100}}},
             "name": "checks window test",
         }
-        alert = self.client.post(f"/api/projects/{self.team.id}/alerts", creation_request).json()
+        alert = self.create_insight_owned_alert(creation_request)
         alert_obj = AlertConfiguration.objects.get(id=alert["id"])
 
         now = datetime.now(UTC)
@@ -866,7 +895,6 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
         expected_deliveries: list[dict] | None,
         expected_targets_notified: bool,
     ) -> None:
-        self._keep_the_team_on_insight()
         creation_request = {
             "insight": self.insight["id"],
             "subscribed_users": [self.user.id],
@@ -875,7 +903,7 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
             "threshold": {"configuration": {"type": InsightThresholdType.ABSOLUTE, "bounds": {"upper": 100}}},
             "name": "deliveries field test",
         }
-        alert = self.client.post(f"/api/projects/{self.team.id}/alerts", creation_request).json()
+        alert = self.create_insight_owned_alert(creation_request)
         check = AlertCheck.objects.create(
             alert_configuration_id=alert["id"],
             targets_notified=targets_notified,
@@ -1162,7 +1190,6 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
         assert self.client.get(f"/api/projects/{self.team.id}/alerts/{alert_id}").status_code == status.HTTP_200_OK
 
     def test_alert_is_deleted_on_insight_soft_delete(self) -> None:
-        self._keep_the_team_on_insight()
         another_insight = self.client.post(
             f"/api/projects/{self.team.id}/insights", data=self.default_insight_data
         ).json()
@@ -1174,7 +1201,7 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
             "threshold": {"configuration": {"type": InsightThresholdType.ABSOLUTE, "bounds": {"upper": 100}}},
             "name": "alert name",
         }
-        alert = self.client.post(f"/api/projects/{self.team.id}/alerts", creation_request).json()
+        alert = self.create_insight_owned_alert(creation_request)
         alert_id = alert["id"]
 
         linked_hog_function = HogFunction.objects.create(
@@ -1248,7 +1275,6 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
         assert unrelated_hog_function.enabled is True
 
     def test_snooze_alert(self) -> None:
-        self._keep_the_team_on_insight()
         creation_request = {
             "insight": self.insight["id"],
             "subscribed_users": [
@@ -1258,13 +1284,9 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
             "config": {"type": "TrendsAlertConfig", "series_index": 0},
             "threshold": {"configuration": {"type": InsightThresholdType.ABSOLUTE, "bounds": {"upper": 100}}},
             "name": "alert name",
-            "state": AlertState.FIRING,
         }
 
-        alert = self.client.post(f"/api/projects/{self.team.id}/alerts", creation_request).json()
-        assert alert["state"] == AlertState.NOT_FIRING
-
-        alert = AlertConfiguration.objects.get(pk=alert["id"])
+        alert = AlertConfiguration.objects.get(pk=self.create_insight_owned_alert(creation_request)["id"])
         alert.state = AlertState.FIRING
         alert.save()
 
@@ -1532,7 +1554,6 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
         expected_name: str | None,
         clears_next_check: bool,
     ) -> None:
-        self._keep_the_team_on_insight()
         creation_request = {
             "insight": self.insight["id"],
             "subscribed_users": [self.user.id],
@@ -1548,7 +1569,7 @@ class TestAlert(TrendsInsightAPITest, QueryMatchingTest):
             creation_request["insight"] = self.client.post(
                 f"/api/projects/{self.team.id}/insights", data=time_series_insight_data
             ).json()["id"]
-        alert = self.client.post(f"/api/projects/{self.team.id}/alerts", creation_request).json()
+        alert = self.create_insight_owned_alert(creation_request)
         assert alert["calculation_interval"] == "weekly"
         scheduled_check = datetime(2027, 1, 1, tzinfo=UTC)
         AlertConfiguration.objects.filter(id=alert["id"]).update(next_check_at=scheduled_check)
@@ -2277,9 +2298,10 @@ class TestAlertTestDelivery(TrendsInsightAPITest):
         self._create_destination()
         self._create_destination(enabled=False)
         self._create_destination(alert_id="00000000-0000-0000-0000-000000000000")
-        alert_before = AlertConfiguration.objects.get(id=self.alert["id"])
+        alert_url = f"/api/projects/{self.team.id}/alerts/{self.alert['id']}"
+        alert_before = self.client.get(alert_url).json()
 
-        response = self.client.post(f"/api/projects/{self.team.id}/alerts/{self.alert['id']}/test-delivery/")
+        response = self.client.post(f"{alert_url}/test-delivery/")
 
         assert response.status_code == status.HTTP_202_ACCEPTED, response.content
         assert response.json() == {
@@ -2295,10 +2317,11 @@ class TestAlertTestDelivery(TrendsInsightAPITest):
                 "alert_name": "[TEST] Testable alert",
             },
         )
-        alert_after = AlertConfiguration.objects.get(id=self.alert["id"])
-        assert alert_after.state == alert_before.state
-        assert alert_after.last_notified_at == alert_before.last_notified_at
-        assert AlertCheck.objects.filter(alert_configuration_id=self.alert["id"]).count() == 0
+        alert_after = self.client.get(alert_url).json()
+        assert alert_after["state"] == alert_before["state"]
+        assert alert_after["last_notified_at"] == alert_before["last_notified_at"]
+        assert alert_after["last_checked_at"] == alert_before["last_checked_at"]
+        assert alert_after["checks"] == []
 
     @parameterized.expand([("clickup", "template-clickup"), ("custom", None)])
     @mock.patch("products.cdp.backend.internal_events.get_producer")
@@ -3169,8 +3192,8 @@ class TestAlertRealTimeInterval(TrendsInsightAPITest):
             )
 
         page = list_configurations(team_id=self.team.id, source_kinds=["insight"], limit=10, offset=0)
-        native = [view for view in page.configurations if view.legacy_configuration_id is None]
-        assert [(view.check_interval_minutes, view.recurrence_unit) for view in native] == ([stored] if stored else [])
+        created = [view for view in page.configurations if view.name == "native"]
+        assert [(view.check_interval_minutes, view.recurrence_unit) for view in created] == ([stored] if stored else [])
 
     @parameterized.expand(
         [
@@ -3186,8 +3209,7 @@ class TestAlertRealTimeInterval(TrendsInsightAPITest):
         self, _name: str, created_with: dict[str, Any], update: dict[str, Any]
     ) -> None:
         self._enable_real_time_alerts(limit=1)
-        created = self.client.post(f"/api/projects/{self.team.id}/alerts", self._creation_request(**created_with))
-        assert created.status_code == status.HTTP_201_CREATED, created.content
+        created = self.create_insight_owned_alert(self._creation_request(**created_with))
 
         # Both validations see room; by the time the saved update holds the lock, another update took it.
         with mock.patch.object(
@@ -3195,11 +3217,11 @@ class TestAlertRealTimeInterval(TrendsInsightAPITest):
             "check_real_time_alert_limit",
             side_effect=[None, None, "Your plan's limit is reached."],
         ):
-            response = self.client.patch(f"/api/projects/{self.team.id}/alerts/{created.json()['id']}", update)
+            response = self.client.patch(f"/api/projects/{self.team.id}/alerts/{created['id']}", update)
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["attr"] == "calculation_interval"
-        alert = AlertConfiguration.objects.get(id=created.json()["id"])
+        alert = AlertConfiguration.objects.get(id=created["id"])
         assert {key: getattr(alert, key) for key in created_with} == created_with
 
 
@@ -3466,12 +3488,6 @@ class TestLLMDetectorValidation(TrendsInsightAPITest):
     def setUp(self):
         super().setUp()
         self.insight = self.create_trends_insight(interval="day")
-        # These tests turn every flag on, which would also make each create skip the insight row they read back.
-        native_creates = mock.patch(
-            "products.alerts.backend.presentation.views.alert.creates_native_alert", return_value=False
-        )
-        native_creates.start()
-        self.addCleanup(native_creates.stop)
 
     def _create_breakdown_insight(self) -> dict[str, Any]:
         return self.create_trends_insight(
@@ -3643,9 +3659,9 @@ class TestLLMDetectorValidation(TrendsInsightAPITest):
     def test_rejected_on_the_real_time_cadence(self, _name, concurrent_change, _flag) -> None:
         config = {"type": "llm"}
         if concurrent_change:
-            create_insight_alert(self.team, name="Kept on insight", enabled=False)
-            created = self._create({"type": "zscore", "threshold": 0.9, "window": 30})
-            assert created.status_code == status.HTTP_201_CREATED, created.content
+            created = self.create_insight_owned_alert(
+                self._body(detector_config={"type": "zscore", "threshold": 0.9, "window": 30})
+            )
             update = AlertSerializer.update
 
             def change_interval_before_lock(serializer, instance, validated_data):
@@ -3654,10 +3670,10 @@ class TestLLMDetectorValidation(TrendsInsightAPITest):
 
             with mock.patch.object(AlertSerializer, "update", new=change_interval_before_lock):
                 response = self.client.patch(
-                    f"/api/projects/{self.team.id}/alerts/{created.json()['id']}",
+                    f"/api/projects/{self.team.id}/alerts/{created['id']}",
                     {"detector_config": config},
                 )
-            saved_config = AlertConfiguration.objects.get(pk=created.json()["id"]).detector_config
+            saved_config = AlertConfiguration.objects.get(pk=created["id"]).detector_config
             assert saved_config is not None
             assert saved_config["type"] == "zscore"
         else:
@@ -3689,8 +3705,9 @@ class TestLLMDetectorValidation(TrendsInsightAPITest):
                 response = self._create(config)
             assert not AlertConfiguration.objects.filter(team=self.team).exists()
         elif concurrent_change:
-            created = self._create({"type": "zscore", "threshold": 0.9, "window": 30})
-            assert created.status_code == status.HTTP_201_CREATED, created.content
+            created = self.create_insight_owned_alert(
+                self._body(detector_config={"type": "zscore", "threshold": 0.9, "window": 30})
+            )
             update = AlertSerializer.update
 
             def change_insight_before_lock(serializer, instance, validated_data):
@@ -3702,10 +3719,10 @@ class TestLLMDetectorValidation(TrendsInsightAPITest):
 
             with mock.patch.object(AlertSerializer, "update", new=change_insight_before_lock):
                 response = self.client.patch(
-                    f"/api/projects/{self.team.id}/alerts/{created.json()['id']}",
+                    f"/api/projects/{self.team.id}/alerts/{created['id']}",
                     {"detector_config": config},
                 )
-            saved_config = AlertConfiguration.objects.get(pk=created.json()["id"]).detector_config
+            saved_config = AlertConfiguration.objects.get(pk=created["id"]).detector_config
             assert saved_config is not None
             assert saved_config["type"] == "zscore"
         else:
@@ -3717,22 +3734,20 @@ class TestLLMDetectorValidation(TrendsInsightAPITest):
     @parameterized.expand([("instructions", "Only care about drops"), ("instructions", "Only drops")])
     @mock.patch("posthoganalytics.feature_enabled", return_value=True)
     def test_detector_edits_reset_state_and_schedule(self, field, value, _flag) -> None:
-        create_insight_alert(self.team, name="Kept on insight", enabled=False)
         config = {"type": "llm", "instructions": "Only drops"}
-        created = self._create(config, calculation_interval="monthly")
-        assert created.status_code == status.HTTP_201_CREATED, created.content
+        created = self.create_insight_owned_alert(self._body(detector_config=config, calculation_interval="monthly"))
         scheduled_check = datetime.now(UTC) + timedelta(days=20)
-        AlertConfiguration.objects.filter(pk=created.json()["id"]).update(
+        AlertConfiguration.objects.filter(pk=created["id"]).update(
             state=AlertState.FIRING, next_check_at=scheduled_check
         )
 
         response = self.client.patch(
-            f"/api/projects/{self.team.id}/alerts/{created.json()['id']}",
+            f"/api/projects/{self.team.id}/alerts/{created['id']}",
             {"detector_config": {**config, field: value}},
         )
 
         assert response.status_code == status.HTTP_200_OK, response.content
-        saved = AlertConfiguration.objects.get(pk=created.json()["id"])
+        saved = AlertConfiguration.objects.get(pk=created["id"])
         if config.get(field) != value:
             assert saved.state == AlertState.NOT_FIRING
             assert saved.next_check_at is not None
@@ -3784,9 +3799,8 @@ class TestLLMDetectorValidation(TrendsInsightAPITest):
         response = self._create({"type": "llm", "instructions": "  only drops  "})
 
         assert response.status_code == status.HTTP_201_CREATED, response.content
-        alert = AlertConfiguration.objects.get(id=response.json()["id"])
-        assert alert.detector_config is not None
-        assert alert.detector_config["instructions"] == "only drops"
+        saved = self.client.get(f"/api/projects/{self.team.id}/alerts/{response.json()['id']}").json()
+        assert saved["detector_config"]["instructions"] == "only drops"
 
     @mock.patch("products.alerts.backend.llm_detector_limits.max_llm_alerts_per_team", return_value=1)
     @mock.patch("posthoganalytics.feature_enabled", return_value=True)

@@ -16,7 +16,6 @@ from products.alerts.backend.platform_hooks import viewable_alert_insights
 from products.alerts.backend.platform_insight_alert import INSIGHT_ROW_SETTINGS, RECURRENCE, insight_activity_source
 from products.alerts.backend.platform_ownership import (
     admit_platform_write,
-    creates_native_alert,
     guard_native_insight_edit,
     remove_alert_destinations,
 )
@@ -107,8 +106,7 @@ INSIGHT_SOURCE_CONFIG = SourceConfigSpec(
     # No `mirror`: the insight API writes a moved alert's edits to its copy alone.
     read_only=True,
     # For an insight alert with no insight row: the platform deletes it, and its destinations stay
-    # HogFunctions. `creates_native_alert` turns its creates on per team. A native create picks any
-    # insight cadence, daily by default.
+    # HogFunctions. Every new insight alert is one, at any insight cadence, daily by default.
     native=NativeAlertLifecycle(
         check_interval_minutes=MINUTES_PER_DAY,
         platform_destinations=False,
@@ -116,7 +114,6 @@ INSIGHT_SOURCE_CONFIG = SourceConfigSpec(
         remove_destinations=remove_alert_destinations,
         creates=True,
     ),
-    native_create=creates_native_alert,
     native_edit_guard=guard_native_insight_edit,
     incident_event_ids=INSIGHT_EVENT_IDS_BY_INCIDENT_ACTION,
     kept_source_config_keys=INSIGHT_ROW_SETTINGS,
