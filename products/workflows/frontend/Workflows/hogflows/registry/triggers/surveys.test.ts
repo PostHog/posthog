@@ -4,6 +4,7 @@ import {
     buildProperties,
     getSelectedSurveyId,
     getSurveyResponsePropertyKeys,
+    getSurveyVariableName,
     getUserProperties,
     isSurveyTriggerConfig,
 } from './surveys'
@@ -153,6 +154,17 @@ describe('surveys', () => {
                 expected: { valid: true, errors: {} },
             },
             {
+                name: 'variable-backed survey id',
+                config: {
+                    type: 'event',
+                    filters: {
+                        events: [{ id: SurveyEventName.SENT }],
+                        properties: [{ key: '$survey_id', value: '{variables.csat_survey_id}', operator: 'exact' }],
+                    },
+                },
+                expected: { valid: true, errors: {} },
+            },
+            {
                 name: 'non-event config',
                 config: { type: 'schedule' },
                 expected: null,
@@ -222,6 +234,17 @@ describe('surveys', () => {
                 ],
             },
             {
+                name: 'variable-backed survey preserves $survey_id alongside completed and user filters',
+                surveyId: '{variables.csat_survey_id}' as string | null | 'any',
+                completedOnly: true,
+                userProps: [{ key: 'ticket_id', operator: 'is_set', value: 'is_set', type: 'event' }],
+                expected: [
+                    { key: '$survey_id', value: '{variables.csat_survey_id}', operator: 'exact', type: 'event' },
+                    { key: '$survey_completed', value: true, operator: 'exact', type: 'event' },
+                    { key: 'ticket_id', operator: 'is_set', value: 'is_set', type: 'event' },
+                ],
+            },
+            {
                 name: 'no survey selected',
                 surveyId: null as string | null | 'any',
                 completedOnly: false,
@@ -230,6 +253,20 @@ describe('surveys', () => {
             },
         ])('$name', ({ surveyId, completedOnly, userProps, expected }) => {
             expect(buildProperties(surveyId, completedOnly, userProps)).toEqual(expected)
+        })
+    })
+
+    describe('getSurveyVariableName', () => {
+        it.each([
+            ['{variables.csat_survey_id}', 'csat_survey_id'],
+            ['{variables.other_var_1}', 'other_var_1'],
+            ['survey-123', null],
+            ['any', null],
+            ['', null],
+            [null, null],
+            ['{event.properties.id}', null],
+        ])('returns %p -> %p', (input, expected) => {
+            expect(getSurveyVariableName(input)).toBe(expected)
         })
     })
 

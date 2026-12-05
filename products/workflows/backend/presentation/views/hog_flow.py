@@ -2579,7 +2579,9 @@ class HogFlowActionSerializer(serializers.Serializer):
                 if data.get("config", {}).get("filter_test_accounts") is not None:
                     filters["filter_test_accounts"] = data["config"].pop("filter_test_accounts")
                 if filters:
-                    serializer = HogFunctionFiltersSerializer(data=filters, context=self.context)
+                    serializer = HogFunctionFiltersSerializer(
+                        data=filters, context={**self.context, "allow_variable_references": True}
+                    )
                     if not strict:
                         if serializer.is_valid():
                             data["config"]["filters"] = serializer.validated_data
