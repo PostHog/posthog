@@ -35,13 +35,18 @@ def relative(path: Path) -> str:
 
 
 def block(text: str, opening: str, closing: str, path: Path) -> str:
-    start = text.find(opening)
-    end = text.find(closing, start + len(opening))
-    if start < 0 or end < 0:
-        raise UnreadableSource(f"`{opening.strip()}` is missing from {relative(path)}")
-    found = text[start + len(opening) : end]
-    if "/*" in found:
-        raise UnreadableSource(f"`{opening.strip()}` in {relative(path)} holds a block comment")
+    anchor = opening if opening.startswith("\n") else f"\n{opening}"
+    if text.count(anchor) != 1:
+        raise UnreadableSource(f"`{opening.strip()}` does not start exactly one line of {relative(path)}")
+    start = text.find(anchor) + len(anchor)
+    end = text.find(closing, start)
+    if end < 0:
+        raise UnreadableSource(f"`{opening.strip()}` in {relative(path)} does not close")
+    found = text[start:end]
+    if "/*" in found or found.count("`") % 2:
+        raise UnreadableSource(
+            f"`{opening.strip()}` in {relative(path)} holds a block comment or an open template literal"
+        )
     return found
 
 
@@ -64,7 +69,9 @@ def union_types(opening: str) -> set[str]:
 
 
 def catalog_channels() -> set[str]:
-    entries = block(CHANNEL_SUMMARY.read_text(), "CATALOG_CHANNELS: ChannelType[] = [", "]", CHANNEL_SUMMARY)
+    entries = block(
+        CHANNEL_SUMMARY.read_text(), "export const CATALOG_CHANNELS: ChannelType[] = [", "]", CHANNEL_SUMMARY
+    )
     if not STRING_ARRAY.fullmatch(entries):
         raise UnreadableSource(f"CATALOG_CHANNELS in {relative(CHANNEL_SUMMARY)} holds more than quoted channel kinds")
     return set(QUOTED.findall(entries))
