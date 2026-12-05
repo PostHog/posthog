@@ -17,6 +17,7 @@ from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.restricted_properties import WEB_DIMENSIONAL_MIRRORED_COLUMNS
+from posthog.hogql.test.utils import as_app_query
 
 from posthog.constants import AvailableFeature
 from posthog.models.event.util import create_event
@@ -240,6 +241,7 @@ class TestRestrictPropertiesInHogQL(BaseTest):
             ("person", PropertyDefinition.Type.PERSON, "person.properties"),
         ]
     )
+    @as_app_query()
     def test_native_document_search_masks_restricted_properties(
         self, _name: str, property_type: PropertyDefinition.Type, document: str
     ) -> None:

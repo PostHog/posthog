@@ -65,7 +65,7 @@ from posthog.hogql.printer.clickhouse import (
 from posthog.hogql.property import property_to_expr
 from posthog.hogql.property_access_types import RestrictedProperty
 from posthog.hogql.query import execute_hogql_query
-from posthog.hogql.test.utils import json_dynamic_read_sql, native_stored_document
+from posthog.hogql.test.utils import as_app_query, json_dynamic_read_sql, native_stored_document
 
 from posthog.clickhouse.client.escape import substitute_params, substituted_size
 from posthog.clickhouse.client.execute import sync_execute
@@ -329,6 +329,7 @@ class TestPrinter(BaseTest):
         self.assertNotIn("e.a", printed)
         self.assertNotIn("e.b", printed)
 
+    @as_app_query()
     def test_column_aliases_in_where_clause(self):
         printed = self._select("select e.a from events as e (a, b, c) where e.c is not null")
         self.assertIn("e.uuid", printed)
@@ -1495,6 +1496,7 @@ class TestPrinter(BaseTest):
         ]
     )
     @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True)
+    @as_app_query()
     def test_new_events_schema_to_json_string_strips_empty_values(
         self, expression: str, quoted: bool, properties: dict[str, object], expected: dict[str, object]
     ) -> None:
@@ -1540,6 +1542,7 @@ class TestPrinter(BaseTest):
         ]
     )
     @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True)
+    @as_app_query()
     def test_new_events_schema_document_search_matches_rebuilt_document(
         self, _name: str, pattern: str, expected: set[int], searches_members: bool
     ) -> None:
@@ -1578,6 +1581,7 @@ class TestPrinter(BaseTest):
         self.assertEqual("JSONExtractKeysAndValuesRaw" not in search, searches_members)
 
     @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True)
+    @as_app_query()
     def test_new_events_schema_person_document_search_skips_unset_declared_names(self) -> None:
         context = HogQLContext(
             team_id=self.team.pk,
