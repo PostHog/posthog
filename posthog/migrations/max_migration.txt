@@ -1,1 +1,1 @@
-1470_user_home_settings_primary_dashboard
+1471_data_deletion_request_session_table_version
