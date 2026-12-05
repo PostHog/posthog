@@ -51,10 +51,7 @@ export type InviteSource =
     | 'project_notice'
     | 'onboarding_install'
 
-/** The invite modal opened from a dashboard asks for emails first, then offers an access step. */
-export type InviteAccessStep = 'invitees' | 'access'
-
-/** Loading every project's rules costs one request each, so large organizations only get the current project. */
+/** Loading every project's rules costs one request each, so large organizations get the current project and the first few by name. */
 const MAX_PROJECTS_TO_SUMMARIZE = 25
 
 async function fetchProjectDefaultAccess(projectId: number): Promise<{ access_level: string }> {
@@ -101,7 +98,6 @@ export interface inviteLogicValues {
     existingMemberInviteRows: boolean[]
     hasExistingMemberInvite: boolean
     inviteAccessConfigured: boolean | null
-    inviteAccessStep: InviteAccessStep
     inviteAccessSummaries: InviteAccessSummary[]
     inviteContainsOwnerLevel: boolean
     inviteDashboardAccess: InviteDashboardAccess | 'unknown' | null
@@ -126,7 +122,6 @@ export interface inviteLogicValues {
     >
     projectAccessControlsLoading: boolean
     recipientNameError: string | null
-    showsInviteAccessStep: boolean
     showsInviteAccessSummary: boolean
 }
 
@@ -290,9 +285,6 @@ export interface inviteLogicActions {
     resetInviteRows: () => {
         value: true
     }
-    setInviteAccessStep: (step: InviteAccessStep) => {
-        step: InviteAccessStep
-    }
     setIsInviteConfirmed: (inviteConfirmed: boolean) => {
         inviteConfirmed: boolean
     }
@@ -302,9 +294,6 @@ export interface inviteLogicActions {
     ) => {
         dashboardId: number | null
         source: InviteSource | null
-    }
-    submitInvites: () => {
-        value: true
     }
     updateInviteAtIndex: (
         payload: any,
@@ -336,12 +325,11 @@ export interface inviteLogicMeta {
             hasAvailableFeature: (feature: AvailableFeature, currentUsage?: number) => boolean
         ) => boolean
         showsInviteAccessSummary: (inviteSource: InviteSource | null) => boolean
-        showsInviteAccessStep: (
+        inviteAccessConfigured: (
             showsInviteAccessSummary: boolean,
-            preflight: PreflightStatus | null,
-            accessControlAvailable: boolean
-        ) => boolean
-        inviteAccessConfigured: (showsInviteAccessStep: boolean, inviteAccessStep: InviteAccessStep) => boolean | null
+            accessControlAvailable: boolean,
+            invitesToSend: InviteRowState[]
+        ) => boolean | null
         inviteDashboardAccess: (
             inviteDashboardId: number | null,
             dashboardAccessControls: {
@@ -383,8 +371,6 @@ export const inviteLogic = kea<inviteLogicType>([
             dashboardId: dashboardId ?? null,
         }),
         hideInviteModal: true,
-        setInviteAccessStep: (step: InviteAccessStep) => ({ step }),
-        submitInvites: true,
         updateInviteAtIndex: (payload, index: number) => ({ payload, index }),
         deleteInviteAtIndex: (index: number) => ({ index }),
         updateMessage: (message: string) => ({ message }),
@@ -440,17 +426,18 @@ export const inviteLogic = kea<inviteLogicType>([
             {
                 loadProjectAccessControl: async (projectId: number) => {
                     try {
-                        return {
-                            ...values.projectAccessControls,
-                            [projectId]: await fetchProjectDefaultAccess(projectId),
-                        }
+                        const loaded = await fetchProjectDefaultAccess(projectId)
+                        // Read the state after the request, so results that landed meanwhile stay.
+                        return { ...values.projectAccessControls, [projectId]: loaded }
                     } catch {
                         return values.projectAccessControls
                     }
                 },
                 loadAllProjectAccessControls: async () => {
+                    const currentTeamId = teamLogic.values.currentTeamId
                     const projectIds = values.availableProjects
                         .map((project) => project.id as number)
+                        .sort((a, b) => Number(b === currentTeamId) - Number(a === currentTeamId))
                         .filter((projectId) => !(projectId in values.projectAccessControls))
                         .slice(0, MAX_PROJECTS_TO_SUMMARIZE)
                     const loaded = await Promise.all(
@@ -534,17 +521,6 @@ export const inviteLogic = kea<inviteLogicType>([
             {
                 showInviteModal: (_, { dashboardId }) => dashboardId,
                 hideInviteModal: () => null,
-            },
-        ],
-        inviteAccessStep: [
-            'invitees' as InviteAccessStep,
-            {
-                setInviteAccessStep: (_, { step }) => step,
-                showInviteModal: () => 'invitees',
-                hideInviteModal: () => 'invitees',
-                resetInviteRows: () => 'invitees',
-                inviteTeamMembersSuccess: (state, { invitedTeamMembersInternal }) =>
-                    invitedTeamMembersInternal.length > 0 ? 'invitees' : state,
             },
         ],
         invitesToSend: [
@@ -685,21 +661,17 @@ export const inviteLogic = kea<inviteLogicType>([
             (s) => [s.inviteSource],
             (inviteSource: InviteSource | null): boolean => inviteSource === 'dashboard_sharing',
         ],
-        showsInviteAccessStep: [
-            (s) => [s.showsInviteAccessSummary, s.preflight, s.accessControlAvailable],
+        inviteAccessConfigured: [
+            (s) => [s.showsInviteAccessSummary, s.accessControlAvailable, s.invitesToSend],
             (
                 showsInviteAccessSummary: boolean,
-                preflight: PreflightStatus | null,
-                accessControlAvailable: boolean
-            ): boolean =>
-                // Without access control there is nothing to set beyond the organization level, and without
-                // email each row submits on its own, so the summary shows without a separate step.
-                showsInviteAccessSummary && !!preflight?.email_service_available && accessControlAvailable,
-        ],
-        inviteAccessConfigured: [
-            (s) => [s.showsInviteAccessStep, s.inviteAccessStep],
-            (showsInviteAccessStep: boolean, inviteAccessStep: InviteAccessStep): boolean | null =>
-                showsInviteAccessStep ? inviteAccessStep === 'access' : null,
+                accessControlAvailable: boolean,
+                invitesToSend: InviteRowState[]
+            ): boolean | null =>
+                // Without access control the organization level is the only access to set, so nothing is tracked.
+                showsInviteAccessSummary && accessControlAvailable
+                    ? invitesToSend.some((invite) => invite.target_email && invite.private_project_access.length > 0)
+                    : null,
         ],
         inviteDashboardAccess: [
             (s) => [s.inviteDashboardId, s.dashboardAccessControls, s.dashboardAccessControlsLoading],
@@ -795,15 +767,6 @@ export const inviteLogic = kea<inviteLogicType>([
             if (dashboardId !== null) {
                 actions.loadDashboardAccessControls(dashboardId)
             }
-        },
-        submitInvites: () => {
-            if (values.showsInviteAccessStep && values.inviteAccessStep === 'invitees') {
-                if (values.canSubmit) {
-                    actions.setInviteAccessStep('access')
-                }
-                return
-            }
-            actions.inviteTeamMembers()
         },
         addProjectAccess: ({ projectId }) => {
             // Load access control for the project when it's added

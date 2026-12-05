@@ -34,13 +34,8 @@ const PLACEHOLDER_NAMES: string[] = [...Array(10).fill('Jane'), ...Array(10).fil
 )
 export const MAX_INVITES_AT_ONCE = 20
 
-// The invite modal mounts on every logged-in page, and these render only when inviting from a dashboard.
-const InviteAccessDefaults = lazyWithRetry(() =>
-    import('./InviteAccessDefaults').then((m) => ({ default: m.InviteAccessDefaults }))
-)
-const InviteAccessStep = lazyWithRetry(() =>
-    import('./InviteAccessStep').then((m) => ({ default: m.InviteAccessStep }))
-)
+// The invite modal mounts on every logged-in page, and this renders only when inviting from a dashboard.
+const InviteRowAccess = lazyWithRetry(() => import('./InviteRowAccess').then((m) => ({ default: m.InviteRowAccess })))
 
 export function EmailUnavailableForInvitesBanner(): JSX.Element {
     const quillSurface = useQuillSurface()
@@ -77,8 +72,8 @@ export function InviteRow({
     const { hasAvailableFeature } = useValues(userLogic)
     const hasAccessControl = hasAvailableFeature(AvailableFeature.ACCESS_CONTROL)
 
-    const { invitesToSend, existingMemberInviteRows, canSubmit } = useValues(inviteLogic)
-    const { updateInviteAtIndex, inviteTeamMembers, submitInvites, deleteInviteAtIndex } = useActions(inviteLogic)
+    const { invitesToSend, existingMemberInviteRows, canSubmit, showsInviteAccessSummary } = useValues(inviteLogic)
+    const { updateInviteAtIndex, inviteTeamMembers, deleteInviteAtIndex } = useActions(inviteLogic)
     const isExistingMember = existingMemberInviteRows[index]
     const { preflight } = useValues(preflightLogic)
     const { currentOrganization } = useValues(organizationLogic)
@@ -112,7 +107,7 @@ export function InviteRow({
                         value={invitesToSend[index]?.target_email}
                         onKeyDown={(e) => {
                             if (e.key === 'Enter') {
-                                submitInvites()
+                                inviteTeamMembers()
                             }
                         }}
                         autoFocus={index === 0}
@@ -135,7 +130,7 @@ export function InviteRow({
                             }}
                             onKeyDown={(e) => {
                                 if (e.key === 'Enter') {
-                                    submitInvites()
+                                    inviteTeamMembers()
                                 }
                             }}
                         />
@@ -178,7 +173,13 @@ export function InviteRow({
                 )}
             </div>
 
-            {hasAccessControl && !hideProjectAccessSelector && <ProjectAccessSelector inviteIndex={index} />}
+            {showsInviteAccessSummary ? (
+                <Suspense fallback={<LemonSkeleton className="h-4 w-64" />}>
+                    <InviteRowAccess index={index} />
+                </Suspense>
+            ) : (
+                hasAccessControl && !hideProjectAccessSelector && <ProjectAccessSelector inviteIndex={index} />
+            )}
         </div>
     )
 }
@@ -189,15 +190,8 @@ export function InviteTeamMatesComponent({
     hideProjectAccessSelector?: boolean
 }): JSX.Element {
     const { preflight } = useValues(preflightLogic)
-    const {
-        invitesToSend,
-        inviteContainsOwnerLevel,
-        message,
-        messageError,
-        recipientNameError,
-        showsInviteAccessSummary,
-        inviteAccessSummaries,
-    } = useValues(inviteLogic)
+    const { invitesToSend, inviteContainsOwnerLevel, message, messageError, recipientNameError } =
+        useValues(inviteLogic)
     const { appendInviteRow, updateMessage, setIsInviteConfirmed, ensureAllMembersLoaded } = useActions(inviteLogic)
 
     useOnMountEffect(ensureAllMembersLoaded)
@@ -276,12 +270,6 @@ export function InviteTeamMatesComponent({
                 </div>
             )}
 
-            {showsInviteAccessSummary && (
-                <Suspense fallback={<LemonSkeleton className="h-32 mt-4" />}>
-                    <InviteAccessDefaults invitesToSend={invitesToSend} inviteAccessSummaries={inviteAccessSummaries} />
-                </Suspense>
-            )}
-
             {inviteContainsOwnerLevel && (
                 <div className="mt-4">
                     <b>Confirm owner-level invites</b>
@@ -307,10 +295,8 @@ export function InviteModal({ isOpen, onClose }: { isOpen: boolean; onClose: () 
     const { user } = useValues(userLogic)
     const { currentOrganization } = useValues(organizationLogic)
     const { preflight } = useValues(preflightLogic)
-    const { invitesToSend, canSubmit, isInviting, hasExistingMemberInvite, showsInviteAccessStep, inviteAccessStep } =
-        useValues(inviteLogic)
-    const { resetInviteRows, inviteTeamMembers, setInviteAccessStep } = useActions(inviteLogic)
-    const showsAccessStep = showsInviteAccessStep && inviteAccessStep === 'access'
+    const { invitesToSend, canSubmit, isInviting, hasExistingMemberInvite } = useValues(inviteLogic)
+    const { resetInviteRows, inviteTeamMembers } = useActions(inviteLogic)
 
     const validInvitesCount = invitesToSend.filter((invite) => invite.isValid && invite.target_email).length
 
@@ -320,16 +306,6 @@ export function InviteModal({ isOpen, onClose }: { isOpen: boolean; onClose: () 
     })
 
     const userCannotInvite = minAdminRestrictionReason && !currentOrganization?.members_can_invite
-    const submitDisabledReason = userCannotInvite
-        ? "You don't have permissions to invite others."
-        : hasExistingMemberInvite
-          ? 'Remove people who are already members'
-          : !canSubmit
-            ? 'Please fill out all fields'
-            : undefined
-    const inviteLabel = validInvitesCount
-        ? `Invite ${pluralize(validInvitesCount, 'team member')}`
-        : 'Invite team members'
 
     return (
         <div className="InviteModal">
@@ -371,71 +347,41 @@ export function InviteModal({ isOpen, onClose }: { isOpen: boolean; onClose: () 
                             </LemonButton>
                         ) : (
                             <>
-                                {showsAccessStep ? (
-                                    <LemonButton
-                                        onClick={() => setInviteAccessStep('invitees')}
-                                        type="secondary"
-                                        disabled={isInviting}
-                                        data-attr="invite-access-back"
-                                    >
-                                        Back
-                                    </LemonButton>
-                                ) : (
-                                    <LemonButton
-                                        onClick={() => {
-                                            resetInviteRows()
-                                            onClose()
-                                        }}
-                                        type="secondary"
-                                        disabled={isInviting}
-                                    >
-                                        Cancel
-                                    </LemonButton>
-                                )}
-                                {showsInviteAccessStep && !showsAccessStep ? (
-                                    <>
-                                        <LemonButton
-                                            onClick={() => inviteTeamMembers()}
-                                            type="secondary"
-                                            loading={isInviting}
-                                            disabledReason={submitDisabledReason}
-                                            tooltip="Send the invites with the access shown above"
-                                            data-attr="invite-access-skip"
-                                        >
-                                            Skip, use defaults
-                                        </LemonButton>
-                                        <LemonButton
-                                            onClick={() => setInviteAccessStep('access')}
-                                            type="primary"
-                                            disabledReason={isInviting ? 'Sending invites' : submitDisabledReason}
-                                            data-attr="invite-access-configure"
-                                        >
-                                            Configure access
-                                        </LemonButton>
-                                    </>
-                                ) : (
-                                    <LemonButton
-                                        onClick={() => inviteTeamMembers()}
-                                        type="primary"
-                                        loading={isInviting}
-                                        disabledReason={submitDisabledReason}
-                                        data-attr="invite-team-member-submit"
-                                    >
-                                        {inviteLabel}
-                                    </LemonButton>
-                                )}
+                                <LemonButton
+                                    onClick={() => {
+                                        resetInviteRows()
+                                        onClose()
+                                    }}
+                                    type="secondary"
+                                    disabled={isInviting}
+                                >
+                                    Cancel
+                                </LemonButton>
+                                <LemonButton
+                                    onClick={() => inviteTeamMembers()}
+                                    type="primary"
+                                    loading={isInviting}
+                                    disabledReason={
+                                        userCannotInvite
+                                            ? "You don't have permissions to invite others."
+                                            : hasExistingMemberInvite
+                                              ? 'Remove people who are already members'
+                                              : !canSubmit
+                                                ? 'Please fill out all fields'
+                                                : undefined
+                                    }
+                                    data-attr="invite-team-member-submit"
+                                >
+                                    {validInvitesCount
+                                        ? `Invite ${pluralize(validInvitesCount, 'team member')}`
+                                        : 'Invite team members'}
+                                </LemonButton>
                             </>
                         )}
                     </>
                 }
             >
-                {showsAccessStep ? (
-                    <Suspense fallback={<LemonSkeleton className="h-32" />}>
-                        <InviteAccessStep />
-                    </Suspense>
-                ) : (
-                    <InviteTeamMatesComponent hideProjectAccessSelector={showsInviteAccessStep} />
-                )}
+                <InviteTeamMatesComponent />
             </LemonModal>
         </div>
     )

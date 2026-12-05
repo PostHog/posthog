@@ -1,10 +1,11 @@
-import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_USER } from 'lib/api.mock'
+import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_TEAM, MOCK_DEFAULT_USER } from 'lib/api.mock'
 
 import { expectLogic } from 'kea-test-utils'
 
 import { OrganizationMembershipLevel } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { preflightLogic } from 'lib/logic/preflightLogic'
+import { organizationLogic } from 'scenes/organizationLogic'
 import { userLogic } from 'scenes/userLogic'
 
 import preflightJson from '~/mocks/fixtures/_preflight.json'
@@ -123,7 +124,7 @@ describe('inviteLogic', () => {
             })
                 .toDispatchActions(['loadAllProjectAccessControlsSuccess', 'loadDashboardAccessControlsSuccess'])
                 .toMatchValues({
-                    showsInviteAccessStep: true,
+                    inviteAccessConfigured: false,
                     inviteAccessSummaries: [
                         expect.objectContaining({
                             project: expect.objectContaining({ access: 'none' }),
@@ -133,15 +134,47 @@ describe('inviteLogic', () => {
                 })
         })
 
-        it.each([
-            ['configured when the inviter goes through the access step', ['submitInvites', 'submitInvites'], 'true'],
-            ['skipped when the inviter sends from the first step', ['inviteTeamMembers'], 'false'],
-        ] as const)('sends the access step as %s', async (_description, steps, expectedAccessConfigured) => {
-            logic.actions.showInviteModal('dashboard_sharing', 1)
-            logic.actions.updateInviteAtIndex({ target_email: 'new.person@example.com', isValid: true }, 0)
+        it('checks the current project first in an organization with many projects', async () => {
+            const otherProjects = Array.from({ length: 30 }, (_, index) => ({
+                ...MOCK_DEFAULT_TEAM,
+                id: 2000 + index,
+                name: `Project ${index}`,
+            }))
+            organizationLogic.actions.loadCurrentOrganizationSuccess({
+                ...MOCK_DEFAULT_ORGANIZATION,
+                teams: [...otherProjects, { ...MOCK_DEFAULT_TEAM, name: 'Zebra' }],
+            })
 
             await expectLogic(logic, () => {
-                steps.forEach((step) => logic.actions[step]())
+                logic.actions.showInviteModal('dashboard_sharing', 1)
+            })
+                .toDispatchActions(['loadAllProjectAccessControlsSuccess'])
+                .toMatchValues({
+                    inviteAccessSummaries: [
+                        expect.objectContaining({
+                            project: expect.objectContaining({ name: 'Zebra', access: 'none' }),
+                        }),
+                    ],
+                })
+        })
+
+        it.each([
+            ['configured when the inviter adds project access', [2], 'true'],
+            ['not configured when the inviter keeps the defaults', [], 'false'],
+            ['not configured when the inviter removes the access they added', [2, -2], 'false'],
+        ] as const)('sends the access as %s', async (_description, projectChanges, expectedAccessConfigured) => {
+            logic.actions.showInviteModal('dashboard_sharing', 1)
+            logic.actions.updateInviteAtIndex({ target_email: 'new.person@example.com', isValid: true }, 0)
+            for (const projectId of projectChanges) {
+                if (projectId > 0) {
+                    logic.actions.addProjectAccess(0, projectId, AccessControlLevel.Member)
+                } else {
+                    logic.actions.removeProjectAccess(0, -projectId)
+                }
+            }
+
+            await expectLogic(logic, () => {
+                logic.actions.inviteTeamMembers()
             }).toDispatchActions(['inviteTeamMembersSuccess'])
 
             expect(sentRequests.map((params) => Object.fromEntries(params))).toEqual([
@@ -164,7 +197,7 @@ describe('inviteLogic', () => {
         logic.actions.updateInviteAtIndex({ target_email: 'new.person@example.com', isValid: true }, 0)
 
         await expectLogic(logic, () => {
-            logic.actions.submitInvites()
+            logic.actions.inviteTeamMembers()
         }).toDispatchActions(['inviteTeamMembersSuccess'])
         expect(sentRequests.map((params) => params.toString())).toEqual([''])
     })

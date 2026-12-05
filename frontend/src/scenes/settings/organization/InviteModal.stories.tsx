@@ -8,7 +8,7 @@ import { inviteLogic } from 'lib/logic/inviteLogic'
 
 import { mswDecorator } from '~/mocks/browser'
 import preflightJson from '~/mocks/fixtures/_preflight.json'
-import { AvailableFeature } from '~/types'
+import { AccessControlLevel, AvailableFeature } from '~/types'
 
 import { InviteModal } from './InviteModal'
 
@@ -30,6 +30,13 @@ async function openFromDashboardSharing(): Promise<void> {
     })
     inviteLogic.actions.showInviteModal('dashboard_sharing', DASHBOARD_ID)
     inviteLogic.actions.updateInviteAtIndex({ target_email: 'jane@example.com', first_name: 'Jane', isValid: true }, 0)
+    await waitFor(() => {
+        const { projectAccessControlsLoading, dashboardAccessControlsLoading, inviteDashboardAccess } =
+            inviteLogic.values
+        if (projectAccessControlsLoading || dashboardAccessControlsLoading || inviteDashboardAccess === 'unknown') {
+            throw new Error('Waiting for the access rules')
+        }
+    })
 }
 
 const meta: Meta<typeof InviteModal> = {
@@ -39,7 +46,7 @@ const meta: Meta<typeof InviteModal> = {
     parameters: {
         testOptions: {
             snapshotTargetSelector: '.LemonModal',
-            waitForSelector: '[data-attr="invite-access-overview"] .LemonTag',
+            waitForSelector: '[data-attr="invite-access-overview"]',
         },
     },
     decorators: [
@@ -81,15 +88,23 @@ export const AccessDefaults: Story = {
     play: openFromDashboardSharing,
 }
 
-export const ConfigureAccess: Story = {
+export const ChangeAccess: Story = {
     parameters: {
         testOptions: {
             snapshotTargetSelector: '.LemonModal',
-            waitForSelector: '[data-attr="invite-access-step"] .LemonTag',
+            waitForSelector: '[data-attr="invite-access-open-dashboard-access-control"]',
         },
     },
     play: async () => {
         await openFromDashboardSharing()
-        inviteLogic.actions.setInviteAccessStep('access')
+        const changeButton = await waitFor(() => {
+            const button = document.querySelector<HTMLButtonElement>('[data-attr="invite-access-change"]')
+            if (!button) {
+                throw new Error('Waiting for the access line')
+            }
+            return button
+        })
+        changeButton.click()
+        inviteLogic.actions.addProjectAccess(0, PRIVATE_PROJECT_ID, AccessControlLevel.Member)
     },
 }

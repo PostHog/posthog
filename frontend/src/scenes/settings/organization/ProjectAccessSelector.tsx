@@ -92,22 +92,10 @@ export function ProjectAccessSelector({ inviteIndex }: { inviteIndex: number }):
                         }
 
                         const defaultLevel = projectAccessControls[project.id]?.access_level
-                        const isLowerThanDefault = defaultLevel === 'admin' && access.level === 'member'
 
                         return (
                             <div key={access.id} className="space-y-2">
                                 <div className="p-2 bg-bg-light rounded border">
-                                    {isLowerThanDefault && (
-                                        <div className="mb-2">
-                                            <LemonBanner type="warning" className="text-xs">
-                                                <strong>{project.name}</strong> has a default access level of{' '}
-                                                <span className="font-bold italic">{defaultLevel}</span>. Since you
-                                                selected <span className="font-bold italic">{access.level}</span> (which
-                                                is lower), the user will actually get{' '}
-                                                <span className="font-bold italic">{defaultLevel}</span> access.
-                                            </LemonBanner>
-                                        </div>
-                                    )}
                                     <div className="flex items-center gap-2">
                                         <div className="flex-1">
                                             <span className="font-medium">{project.name}</span>{' '}
