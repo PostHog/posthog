@@ -345,6 +345,7 @@ rules:
                               |MetricPrecomputedChunk
                               |MetricPrecomputedMetric
                               |MetricRecordingRule
+                              |MetricSuggestion
                               |MetricsDashboardDiscovery
                               |MetricsDashboardSuggestion
                               |RelationshipProposal
@@ -913,6 +914,7 @@ rules:
                         |MetricDailyQueryCount
                         |MetricPrecomputedChunk
                         |MetricPrecomputedMetric
+                        |MetricSuggestion
                         |MetricsDashboardDiscovery
                         |MetricsDashboardSuggestion
                         |RelationshipProposal
