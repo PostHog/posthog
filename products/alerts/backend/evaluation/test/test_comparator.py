@@ -9,7 +9,7 @@ from posthog.schema import (
     IntervalType,
 )
 
-from products.alerts.backend.evaluation.comparator import evaluate_threshold
+from products.alerts.backend.evaluation.comparator import compared_points, evaluate_threshold
 from products.alerts.backend.evaluation.contract import ComparableSeries, ExtractionResult, SeriesPoint
 
 ABSOLUTE = AlertCondition(type=AlertConditionType.ABSOLUTE_VALUE)
@@ -42,6 +42,30 @@ def _result(
 
 def _single(value, label="A"):
     return _result([ComparableSeries(label=label, points=[SeriesPoint(date=None, value=value)], current_index=0)])
+
+
+@pytest.mark.parametrize(
+    "condition,current_index,compared",
+    [
+        (ABSOLUTE, 2, [2]),
+        (INCREASE, 2, [1, 2]),
+        (DECREASE, 1, [0, 1]),
+        (INCREASE, 0, []),
+    ],
+)
+def test_only_the_compared_points_change_the_evaluated_value(condition, current_index, compared):
+    def evaluated(values):
+        points = [SeriesPoint(date=f"day {position}", value=value) for position, value in enumerate(values)]
+        series = ComparableSeries(label="A", points=points, current_index=current_index)
+        return series, evaluate_threshold(_result([series]), condition, _threshold(upper=1000)).value
+
+    values = [10.0, 20.0, 40.0]
+    series, value = evaluated(values)
+
+    assert [point.date for point in compared_points(series, condition)] == [f"day {position}" for position in compared]
+    for changed in range(len(values)):
+        other = [value + 5.0 if position == changed else value for position, value in enumerate(values)]
+        assert (evaluated(other)[1] != value) is (changed in compared)
 
 
 @pytest.mark.parametrize(
