@@ -8,6 +8,8 @@ from django.test import TestCase
 
 from parameterized import parameterized
 
+from posthog.hogql.compiler.bytecode_signing import verify_bytecode
+
 from posthog.models.file_system.file_system import FileSystem
 from posthog.models.team.team import Team
 from posthog.models.user import User
@@ -92,6 +94,7 @@ class TestHogFunction(TestCase):
 
         # Some json serialization is needed to compare the bytecode more easily in tests
         json_filters = to_dict(item.filters)
+        assert verify_bytecode(self.team.id, json_filters["bytecode"], json_filters.pop("bytecode_sig"))
         assert json_filters == {
             "bytecode_contract": RUNTIME_CONTRACT,
             "events": [{"id": "$pageview", "name": "$pageview", "type": "events", "order": 0}],
