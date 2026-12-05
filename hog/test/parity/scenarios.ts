@@ -350,9 +350,6 @@ const placeSources = (): void => {
 const removeSources = (): void => rmSync(NATIVE_SOURCES, { recursive: true, force: true })
 const withSources = ['--include-source', ...nativeRelease]
 
-// badge.c moves to a sibling folder whose name starts with the source root's, and a link to it takes
-// its place. Its DWARF path stays inside the root, but its canonical path doesn't, so --source-root
-// leaves it out, and the binaries built only from badge.c upload without sources.
 const OUTSIDE_SOURCES = `${NATIVE_SOURCES}-vendor`
 const placeSourcesOutsideRoot = (): void => {
     placeSources()

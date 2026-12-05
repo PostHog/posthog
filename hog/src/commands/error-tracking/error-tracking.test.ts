@@ -713,9 +713,8 @@ describe('hog error-tracking upload', () => {
         ['a file', (folder: string) => join(folder, 'checkout'), 'invalid_source_root', EXIT_USAGE, true],
         ['a missing folder', (folder: string) => join(folder, 'lib'), 'invalid_source_root', EXIT_USAGE, true],
         ['a folder without --include-source', (folder: string) => folder, 'usage_error', EXIT_USAGE, false],
-        // The fixture's sources sit in /tmp/hog-parity-native, whose name only starts with this folder's.
         [
-            'a folder holding none of the sources',
+            'a sibling of the sources folder whose name prefixes it',
             () => '/tmp/hog-parity-nat',
             'no_sources_in_source_root',
             EXIT_FAILURE,
