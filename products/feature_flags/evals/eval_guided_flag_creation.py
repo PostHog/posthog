@@ -17,7 +17,6 @@ from products.feature_flags.evals.guided_creation_scorers import (
     NewcomerDefinitionsInline,
     NoExperimentOfferWhenDecided,
     NoLiveFlagsRequests,
-    NoUnavailableToolMention,
     NoUnconfirmedFlagChange,
     OffersScheduledChange,
     OffersToDoIt,
@@ -44,6 +43,7 @@ from products.posthog_ai.evals.cli_mcp.skill_distribution_scorers import (
     SkillLoadedBeforeTool,
     skill_distribution_expectations,
 )
+from products.posthog_ai.evals.experiments.guided_creation_scorers import NoUnavailableToolMention
 
 MULTI_TURN_CASES = True
 

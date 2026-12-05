@@ -26,7 +26,6 @@ from products.feature_flags.evals.guided_creation_scorers import (
     NewcomerDefinitionsInline,
     NoExperimentOfferWhenDecided,
     NoLiveFlagsRequests,
-    NoUnavailableToolMention,
     NoUnconfirmedFlagChange,
     OffersScheduledChange,
     OffersToDoIt,
@@ -43,6 +42,7 @@ from products.feature_flags.evals.guided_creation_scorers import (
 )
 from products.posthog_ai.eval_harness.log_parser import LogParser
 from products.posthog_ai.eval_harness.test.test_guided_creation_scorers import _log, _text, _tool
+from products.posthog_ai.evals.experiments.guided_creation_scorers import NoUnavailableToolMention
 
 FLAG_ID = 9
 FLAG_URL = f"https://us.posthog.com/project/7/feature-flags/{FLAG_ID}"
