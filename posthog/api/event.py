@@ -560,6 +560,8 @@ class EventViewSet(
         query_params: EventValueQueryParams,
         property_filters: builtins.list[tuple[str, str]],
     ) -> response.Response:
+        from posthog.hogql_queries.property_values_query_runner import whole_float_to_int
+
         # TODO: this duplicates most of PropertyValuesQueryRunner._event_query. We should prob extend
         # PropertyValuesQuery with an optional property_filters field so the runner handles both paths
         # in the future.
@@ -639,7 +641,7 @@ class EventViewSet(
         values = []
         for row in result.results:
             if isinstance(row[0], float | int | bool | uuid.UUID):
-                values.append(row[0])
+                values.append(whole_float_to_int(row[0]))
             else:
                 try:
                     values.append(json.loads(row[0]))
