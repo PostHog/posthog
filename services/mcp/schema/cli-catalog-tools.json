@@ -7534,6 +7534,250 @@
             "validators": []
         }
     },
+    "billing-project-features-get": {
+        "name": "billing-project-features-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/billing/features/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "billing-project-products-summary-get": {
+        "name": "billing-project-products-summary-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/billing/products/summary/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "billing-project-spend-timeseries-get": {
+        "name": "billing-project-spend-timeseries-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/billing/spend/timeseries/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "breakdowns",
+                    "key": "breakdowns",
+                    "csv": false
+                },
+                {
+                    "param": "end_date",
+                    "key": "end_date",
+                    "csv": false
+                },
+                {
+                    "param": "interval",
+                    "key": "interval",
+                    "csv": false
+                },
+                {
+                    "param": "start_date",
+                    "key": "start_date",
+                    "csv": false
+                },
+                {
+                    "param": "usage_types",
+                    "key": "usage_types",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "billing-project-usage-status-get": {
+        "name": "billing-project-usage-status-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/billing/usage/status/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "billing-project-usage-summary-get": {
+        "name": "billing-project-usage-summary-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/billing/usage/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "billing-project-usage-timeseries-get": {
+        "name": "billing-project-usage-timeseries-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/billing/usage/timeseries/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "breakdowns",
+                    "key": "breakdowns",
+                    "csv": false
+                },
+                {
+                    "param": "end_date",
+                    "key": "end_date",
+                    "csv": false
+                },
+                {
+                    "param": "interval",
+                    "key": "interval",
+                    "csv": false
+                },
+                {
+                    "param": "start_date",
+                    "key": "start_date",
+                    "csv": false
+                },
+                {
+                    "param": "usage_types",
+                    "key": "usage_types",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "billing-projects-list": {
         "name": "billing-projects-list",
         "kind": "http",
@@ -19831,8 +20075,16 @@
                     "key": "color"
                 },
                 {
+                    "param": "kind",
+                    "key": "kind"
+                },
+                {
                     "param": "filters",
                     "key": "filters"
+                },
+                {
+                    "param": "question",
+                    "key": "question"
                 },
                 {
                     "param": "order_key",
@@ -19950,6 +20202,10 @@
                 {
                     "param": "filters",
                     "key": "filters"
+                },
+                {
+                    "param": "question",
+                    "key": "question"
                 }
             ],
             "injectBody": {},
@@ -52527,7 +52783,7 @@
         "uiApp": null,
         "request": {
             "method": "GET",
-            "path": "/api/projects/{project_id}/tasks/{task_id}/runs/{id}/session_logs/",
+            "path": "/api/projects/{project_id}/tasks/{task_id}/runs/{id}/log_entries/",
             "pathParams": ["id", "task_id"],
             "fallbacks": [],
             "query": [
@@ -52552,8 +52808,18 @@
                     "csv": false
                 },
                 {
-                    "param": "offset",
-                    "key": "offset",
+                    "param": "output",
+                    "key": "output",
+                    "csv": false
+                },
+                {
+                    "param": "scope",
+                    "key": "scope",
+                    "csv": false
+                },
+                {
+                    "param": "start",
+                    "key": "start",
                     "csv": false
                 }
             ],
@@ -52572,7 +52838,9 @@
             "textInclude": []
         },
         "input": {
-            "aliases": {},
+            "aliases": {
+                "start": ["offset"]
+            },
             "casts": {},
             "validators": []
         }

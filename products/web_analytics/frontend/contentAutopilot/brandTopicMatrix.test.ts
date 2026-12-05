@@ -20,6 +20,7 @@ const brand = (
     visibility,
     previous_visibility: null,
     positive_share: null,
+    head_to_head: null,
 })
 
 const cell = (

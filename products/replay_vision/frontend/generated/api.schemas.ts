@@ -3463,6 +3463,8 @@ export interface DraftScannerResponseApi {
     credit_limit: number | null
     /** Whether the draft runs only on the organization's free monthly credits. Pass it on to create. */
     free_only: boolean
+    /** The experiment the draft watches, to pass on to create. Null when the draft watches every session the filters match, and on a project without `vision-scanner-scope`, where a drafted experiment stays in the experiment type's `scanner_config` instead. */
+    scope: ScannerExperimentScopeApi | null
     /**
      * Recordings a month the drafted scanner is projected to watch under the solved rate. Its credit cost lands at or under `monthly_credit_budget`, except when the budget is below what the minimum sampling rate can reach, where this is the floor and exceeds the budget. Null whenever `sampling_rate` is.
      * @nullable
