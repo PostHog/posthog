@@ -601,13 +601,13 @@ class TestStripeFlatResourceResumeCursor:
         # First call carries the stale cursor and 404s; the recovery call drops it entirely.
         assert calls == [{"limit": DEFAULT_LIMIT, "starting_after": "inpay_gone"}, {"limit": DEFAULT_LIMIT}]
 
-    def test_restarts_listing_when_auto_paging_cursor_goes_stale_mid_run(self):
+    def test_continues_from_last_second_when_auto_paging_cursor_goes_stale_mid_run(self):
         # The SDK's own `auto_paging_iter()` resumes pagination with `starting_after=<last
         # listed item's id>`, not through our saved resume_params. When that item is deleted
         # between the page that listed it and the next-page request, the 404 happens on a
-        # fresh run with no resume_params at all — the gap the resume_params-gated restart
-        # above didn't cover (production issue: a stale invoice_payment cursor 404s every
-        # retry because there was never any resume state to recover from).
+        # fresh run with no resume_params at all, so the resume_params-gated restart above
+        # never covers it. Restarting would reach the same refused id, so the listing
+        # continues from the last listed second instead and skips what it already listed.
         calls: list[dict] = []
         stale_error = stripe_lib.InvalidRequestError(
             "No such invoice_payment: 'inpay_1'", "starting_after", code="resource_missing", http_status=404
@@ -615,14 +615,16 @@ class TestStripeFlatResourceResumeCursor:
 
         class _StalePageList:
             def auto_paging_iter(self):
-                yield {"id": "inpay_1"}
+                yield {"id": "inpay_1", "created": NOW}
                 raise stale_error
 
         def method(params=None):
             calls.append(params or {})
             if len(calls) == 1:
                 return cast(ListObject[Any], _StalePageList())
-            return cast(ListObject[Any], _FakeStripeList([{"id": "inpay_1"}, {"id": "inpay_2"}]))
+            return cast(
+                ListObject[Any], _FakeStripeList([{"id": "inpay_1", "created": NOW}, {"id": "inpay_2", "created": NOW}])
+            )
 
         resource = StripeResource(method=method)
         resumable_source_manager = MagicMock()
@@ -646,10 +648,12 @@ class TestStripeFlatResourceResumeCursor:
             )
 
         rows = [row for table in tables for row in table.to_pylist()]
-        assert [row["id"] for row in rows] == ["inpay_1", "inpay_1", "inpay_2"]
+        # inpay_1 was already listed at the boundary second, so the continuation skips it rather
+        # than loading it twice.
+        assert [row["id"] for row in rows] == ["inpay_1", "inpay_2"]
         # Neither call carries a cursor: the stale 404 came from the SDK's own pagination, and
         # there was no saved resume state to have passed one in the first place.
-        assert calls == [{"limit": DEFAULT_LIMIT}, {"limit": DEFAULT_LIMIT}]
+        assert calls == [{"limit": DEFAULT_LIMIT}, {"limit": DEFAULT_LIMIT, "created[lte]": NOW}]
 
     def test_other_invalid_request_errors_still_raise(self):
         def method(params=None):
