@@ -792,6 +792,27 @@ class TestPerson(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
 
         self.assertEqual(response.status_code, expected)
 
+    @parameterized.expand([("listed_by_clickhouse", True, status.HTTP_202_ACCEPTED), ("absent", False, 404)])
+    def test_delete_person_missing_from_the_persons_db(self, _name, in_clickhouse, expected_status):
+        person_uuid = str(uuid4())
+        if in_clickhouse:
+            create_person_in_ch(uuid=person_uuid, team_id=self.team.pk, version=5, properties={}, is_deleted=False)
+
+        response = self.client.delete(f"/api/projects/{self.team.pk}/persons/{person_uuid}/?delete_events=true")
+
+        self.assertEqual(response.status_code, expected_status)
+        queued = set(AsyncDeletion.objects.filter(team_id=self.team.pk).values_list("key", flat=True))
+        if in_clickhouse:
+            ch_persons = sync_execute(
+                "SELECT argMax(is_deleted, version) FROM person FINAL WHERE team_id = %(team_id)s AND id = %(uuid)s",
+                {"team_id": self.team.pk, "uuid": person_uuid},
+            )
+            self.assertEqual(ch_persons, [(1,)])
+            self.assertEqual(queued, {person_uuid})
+        else:
+            self.assertEqual(response.json()["detail"], "Person not found.")
+            self.assertEqual(queued, set())
+
     @time_machine.travel("2021-08-25T22:09:14.252Z", tick=False)
     def test_delete_person_and_events(self):
         person = _create_person(
@@ -2410,7 +2431,7 @@ class TestPerson(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         response = self.client.post(f"/api/person/{non_existent_uuid}/delete_events/")
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
-        assert response.json()["detail"] == "Not found."
+        assert response.json()["detail"] == "Person not found."
 
     def test_batch_by_distinct_ids_happy_path(self) -> None:
         _create_person(
