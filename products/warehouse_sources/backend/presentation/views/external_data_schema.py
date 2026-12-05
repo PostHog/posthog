@@ -2500,9 +2500,14 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
 
         # Persist under a row lock, replaying only the sync_type_config keys this request changed
         # so a concurrent CDC extract activity's writes aren't reverted by the full-instance save.
-        updated_instance = self._save_merging_sync_type_config(
-            instance, validated_data, original_sync_type_config, stage_locked_config
-        )
+        with transaction.atomic():
+            updated_instance = self._save_merging_sync_type_config(
+                instance, validated_data, original_sync_type_config, stage_locked_config
+            )
+            # A new override, a source change or a selection reset to null can each leave an `exclude` table
+            # unpinned. Pinned in the save's transaction, so raw SQL never sees the table without a selection.
+            pin_columns_for_exclude_policy(updated_instance.team_id, updated_instance.source_id, [updated_instance.id])
+        updated_instance.refresh_from_db(fields=["enabled_columns"])
         if publication_removal is not None:
             self._run_temporal_side_effect(publication_removal)
         # Ahead of the side effects below, because a sync they start would block the drop.
@@ -2669,10 +2674,6 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                     new_cdc_table_mode=new_cdc_table_mode,
                 )
                 self._run_temporal_side_effect(lambda: _reset_cdc_for_full_resnapshot(updated_instance))
-
-        # A new override, a source change or a selection reset to null can each leave an `exclude` table unpinned.
-        pin_columns_for_exclude_policy(updated_instance.team_id, updated_instance.source_id, [updated_instance.id])
-        updated_instance.refresh_from_db(fields=["enabled_columns"])
 
         if request is not None:
             report_history_change(
