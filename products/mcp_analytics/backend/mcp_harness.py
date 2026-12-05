@@ -40,61 +40,82 @@ from posthog.hogql.escape_sql import escape_hogql_string
 
 from products.mcp_analytics.backend.facade.contracts import CustomHarnessRule
 
-# Leading product token of the User-Agent, e.g. "claude-code" from "claude-code/2.1.x (cli)".
-_UA_PRODUCT = "extract(toString(properties.$mcp_client_user_agent), '^([^/]+)')"
+_HARNESS_INPUTS = {
+    "harness_vendor": "toString(properties.$mcp_vendor_client)",
+    "harness_vendor_legacy": "toString(properties.mcp_vendor_client)",
+    "harness_user_agent": "toString(properties.$mcp_client_user_agent)",
+    "harness_client_name": "toString(properties.$mcp_client_name)",
+}
 
-# Product token + first parenthetical (the surface) with the version dropped,
-# e.g. "claude-code cli", "openai-mcp chatgpt". Used both gated to claude-code
-# (step 2, to keep the CLI/SDK/IDE split) and as the generic fallback (step 4).
-_UA_TOKEN = f"trim(concat({_UA_PRODUCT}, ' ', extract(toString(properties.$mcp_client_user_agent), '[(]([^,)]+)')))"
-
-# The x-anthropic-client vendor header, coalesced across both wire keys it is
-# captured under: `$mcp_vendor_client` (the SDK name) and the unprefixed
-# `mcp_vendor_client` (PostHog's own server). The unprefixed arm is load-bearing,
-# not cosmetic: rows carrying only it often self-report a wrong clientInfo.name
-# (Claude Code as "Anthropic/ClaudeAI"), so without it they misattribute.
-_VENDOR = (
-    "lower(coalesce(nullIf(toString(properties.$mcp_vendor_client), ''),"
-    " nullIf(toString(properties.mcp_vendor_client), '')))"
-)
+HARNESS_INPUTS_SQL = ", ".join(f"{value} AS {column}" for column, value in _HARNESS_INPUTS.items())
+HARNESS_INPUT_COLUMNS_SQL = ", ".join(_HARNESS_INPUTS)
 
 # Prefer these User-Agents because the client name can identify a shared transport or SDK.
 _UA_FIRST_PRODUCTS = ("grok", "kimchi", "devin", "cloudflare-mcp-portal", "opencode")
-_UA_FIRST = " OR ".join(f"startsWith(lower({_UA_PRODUCT}), '{product}')" for product in _UA_FIRST_PRODUCTS)
 
-_RAW_TOKEN = f"""coalesce(
+
+def _raw_token_sql(vendor: str, vendor_legacy: str, user_agent: str, client_name: str) -> str:
+    # Leading product token of the User-Agent, e.g. "claude-code" from "claude-code/2.1.x (cli)".
+    ua_product = f"extract({user_agent}, '^([^/]+)')"
+
+    # Product token + first parenthetical (the surface) with the version dropped,
+    # e.g. "claude-code cli", "openai-mcp chatgpt". Used both gated to claude-code
+    # (step 2, to keep the CLI/SDK/IDE split) and as the generic fallback (step 4).
+    ua_token = f"trim(concat({ua_product}, ' ', extract({user_agent}, '[(]([^,)]+)')))"
+
+    # The x-anthropic-client vendor header, coalesced across both wire keys it is
+    # captured under: `$mcp_vendor_client` (the SDK name) and the unprefixed
+    # `mcp_vendor_client` (PostHog's own server). The unprefixed arm is load-bearing,
+    # not cosmetic: rows carrying only it often self-report a wrong clientInfo.name
+    # (Claude Code as "Anthropic/ClaudeAI"), so without it they misattribute.
+    vendor_header = f"lower(coalesce(nullIf({vendor}, ''), nullIf({vendor_legacy}, '')))"
+
+    ua_first = " OR ".join(f"startsWith(lower({ua_product}), '{product}')" for product in _UA_FIRST_PRODUCTS)
+
+    return f"""coalesce(
     multiIf(
         -- The header is captured verbatim and its value arrives in both spellings
         -- ('ClaudeCode' and 'claude-code'), so each vendor matches both.
-        {_VENDOR} IN ('claudecode', 'claude-code'), 'claude-code',
-        {_VENDOR} IN ('claudeai', 'claude-ai'), 'claude-ai',
-        {_VENDOR} = 'cowork', 'cowork',
-        {_VENDOR} IN ('claudedesign', 'claude-design'), 'claude-design',
-        {_VENDOR} IN ('claudeartifacts', 'claude-artifacts'), 'claude-artifacts',
+        {vendor_header} IN ('claudecode', 'claude-code'), 'claude-code',
+        {vendor_header} IN ('claudeai', 'claude-ai'), 'claude-ai',
+        {vendor_header} = 'cowork', 'cowork',
+        {vendor_header} IN ('claudedesign', 'claude-design'), 'claude-design',
+        {vendor_header} IN ('claudeartifacts', 'claude-artifacts'), 'claude-artifacts',
         NULL
     ),
-    if(lower({_UA_PRODUCT}) = 'claude-code', {_UA_TOKEN}, NULL),
+    if(lower({ua_product}) = 'claude-code', {ua_token}, NULL),
     -- The Wizard runs on pi and reports pi-mcp's `pi-mcp-posthog`. Its UA product
     -- token is the bare "posthog", which PostHog's SDKs share, so match the full prefix.
-    if(startsWith(lower(toString(properties.$mcp_client_user_agent)), 'posthog/wizard'), 'posthog-wizard', NULL),
-    if({_UA_FIRST}, {_UA_TOKEN}, NULL),
-    nullIf(nullIf(toString(properties.$mcp_client_name), ''), 'mcp'),
-    nullIf({_UA_TOKEN}, ''),
+    if(startsWith(lower({user_agent}), 'posthog/wizard'), 'posthog-wizard', NULL),
+    if({ua_first}, {ua_token}, NULL),
+    nullIf(nullIf({client_name}, ''), 'mcp'),
+    nullIf({ua_token}, ''),
     ''
 )"""
 
-# The normalized token: lower-cased first, then the "(via mcp-remote …)" proxy
-# suffix stripped and trimmed, matching categorizeHarness's normalization so the
-# bucketing comparisons below are case- and proxy-insensitive. Lower-casing before
-# the strip keeps the pattern case-flag-free; the doubled backslashes survive HogQL
-# string parsing to reach RE2 as `\s` / `\(`.
-HARNESS_TOKEN_SQL = f"trim(replaceRegexpAll(lower({_RAW_TOKEN}), '\\\\s*\\\\(via mcp-remote[^)]*\\\\)\\\\s*', ''))"
 
-# The same resolution and proxy-suffix strip, but with the client's own capitalization
-# intact, so an unrecognized client can be shown under the name it actually reported
-# rather than a lower-cased one. Matching still uses the token above; this is display
-# only. `(?i)` does the case-insensitive strip that `lower()` made unnecessary there.
-HARNESS_DISPLAY_NAME_SQL = f"trim(replaceRegexpAll({_RAW_TOKEN}, '(?i)\\\\s*\\\\(via mcp-remote[^)]*\\\\)\\\\s*', ''))"
+def _token_sql(raw_token: str) -> str:
+    # The normalized token: lower-cased first, then the "(via mcp-remote …)" proxy
+    # suffix stripped and trimmed, matching categorizeHarness's normalization so the
+    # bucketing comparisons below are case- and proxy-insensitive. Lower-casing before
+    # the strip keeps the pattern case-flag-free; the doubled backslashes survive HogQL
+    # string parsing to reach RE2 as `\s` / `\(`.
+    return f"trim(replaceRegexpAll(lower({raw_token}), '\\\\s*\\\\(via mcp-remote[^)]*\\\\)\\\\s*', ''))"
+
+
+def _display_name_sql(raw_token: str) -> str:
+    # The same resolution and proxy-suffix strip, but with the client's own capitalization
+    # intact, so an unrecognized client can be shown under the name it actually reported
+    # rather than a lower-cased one. Matching still uses the token above; this is display
+    # only. `(?i)` does the case-insensitive strip that `lower()` made unnecessary there.
+    return f"trim(replaceRegexpAll({raw_token}, '(?i)\\\\s*\\\\(via mcp-remote[^)]*\\\\)\\\\s*', ''))"
+
+
+HARNESS_TOKEN_SQL = _token_sql(_raw_token_sql(*_HARNESS_INPUTS.values()))
+HARNESS_DISPLAY_NAME_SQL = _display_name_sql(_raw_token_sql(*_HARNESS_INPUTS.values()))
+
+HARNESS_TOKEN_FROM_INPUTS_SQL = _token_sql(_raw_token_sql(*_HARNESS_INPUTS))
+HARNESS_DISPLAY_NAME_FROM_INPUTS_SQL = _display_name_sql(_raw_token_sql(*_HARNESS_INPUTS))
 
 # Shown by `harness_label_or_token_sql` when an event carries no identity signal at
 # all — not a client anyone runs, unlike every other label this module emits.

@@ -64,7 +64,11 @@ from products.mcp_analytics.backend.hogql_queries.model_breakdown import MCPMode
 from products.mcp_analytics.backend.hogql_queries.protocol_version_breakdown import (
     MCPProtocolVersionBreakdownQueryRunner,
 )
-from products.mcp_analytics.backend.mcp_harness import HARNESS_TOKEN_SQL
+from products.mcp_analytics.backend.mcp_harness import (
+    HARNESS_INPUT_COLUMNS_SQL,
+    HARNESS_INPUTS_SQL,
+    HARNESS_TOKEN_FROM_INPUTS_SQL,
+)
 
 if TYPE_CHECKING:
     from posthog.event_usage import AnalyticsProps
@@ -264,15 +268,31 @@ MODEL_LABEL_SQL = label_of("toString(properties.$mcp_llm_model)")
 # MCPProtocolVersionBreakdownQueryRunner does.
 PROTOCOL_VERSION_LABEL_SQL = label_of("JSONExtractString(properties, '$mcp_protocol_version')")
 TOOL_LABEL_SQL = label_of(EFFECTIVE_TOOL_SQL)
-# The virtual field applies the team's custom harness rules, so the labels match the harness breakdown.
-# Calls with no client identity read as Unknown here, apart from Other, so the dashboard can ask for client info.
-HARNESS_LABEL_SQL = label_of(f"if({HARNESS_TOKEN_SQL} = '', '', toString(properties.$virt_mcp_harness))")
 ERROR_TYPE_LABEL_SQL = label_of("toString(properties.$mcp_error_type)")
 # Email, else distinct ID. Without identify it's the session ID or "anonymous", so Unknown.
 USER_LABEL_SQL = label_of(
     f"if(distinct_id = {CONVERSATION_ID_SQL} OR distinct_id = 'anonymous', '',"
     " coalesce(nullIf(toString(person.properties.email), ''), distinct_id))"
 )
+
+
+# The label applies the team's custom harness rules, so the labels match the harness breakdown.
+# Calls with no client identity read as Unknown here, apart from Other, so the dashboard can ask for client info.
+HARNESS_FACET_SQL = f"""
+SELECT bucket, {label_of("if(h = '', '', {harness_label})")} AS label, sum(calls) AS calls
+FROM (
+    SELECT bucket, {HARNESS_TOKEN_FROM_INPUTS_SQL} AS h, count() AS calls
+    FROM (
+        SELECT {{bucket}} AS bucket, {HARNESS_INPUTS_SQL}
+        FROM events
+        WHERE {TOOL_CALL_WHERE}
+    )
+    GROUP BY bucket, {HARNESS_INPUT_COLUMNS_SQL}
+)
+GROUP BY bucket, label
+ORDER BY bucket
+LIMIT 10000
+"""
 
 
 def lab_expr() -> ast.Expr:
@@ -294,6 +314,7 @@ class HogQLSection:
     expressions: Mapping[str, Callable[[], ast.Expr]] = field(default_factory=dict)
     # The KPI tiles read the selected period and the one before it in one query.
     spans_comparison_window: bool = False
+    needs_harness_label: bool = False
 
 
 def _bucketed_facet(label_sql: str, error_filter_sql: str = "true") -> HogQLSection:
@@ -321,7 +342,7 @@ HOGQL_SECTIONS: dict[MCPDashboardSection, HogQLSection] = {
     MCPDashboardSection.ERROR_TYPE: _window_facet(ERROR_TYPE_LABEL_SQL, "toBool(properties.$mcp_is_error)"),
     # Bucketed so each share card can switch to an over-time view; the bars sum the buckets.
     MCPDashboardSection.TOOL_SHARE: _bucketed_facet(TOOL_LABEL_SQL),
-    MCPDashboardSection.HARNESS: _bucketed_facet(HARNESS_LABEL_SQL),
+    MCPDashboardSection.HARNESS: HogQLSection(HARNESS_FACET_SQL, needs_harness_label=True),
     MCPDashboardSection.ERROR_TYPE_SHARE: _bucketed_facet(ERROR_TYPE_LABEL_SQL, "toBool(properties.$mcp_is_error)"),
     MCPDashboardSection.USER: HogQLSection(USER_FACET_SQL, {"label": partial(parse_expr, USER_LABEL_SQL)}),
     MCPDashboardSection.LAB_USERS: HogQLSection(LAB_USERS_SQL, {"lab": lab_expr}),
@@ -723,6 +744,8 @@ class MCPDashboardQueryRunner(HarnessLabelQueryRunner[MCPDashboardQueryResponse]
             ),
             **{name: build() for name, build in hogql.expressions.items()},
         }
+        if hogql.needs_harness_label:
+            placeholders["harness_label"] = self.harness_label_expr("h")
         response = execute_hogql_query(
             query=hogql.sql,
             filters=filters,

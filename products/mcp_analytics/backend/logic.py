@@ -144,6 +144,9 @@ UNRESTRICTED_ACTIVITY_OVERVIEW_CACHE_TTL_SECONDS = 5 * 60
 # at most once in this window. A concurrent refresh gets the cached entry instead of a second run.
 ACTIVITY_OVERVIEW_REFRESH_COOLDOWN_SECONDS = 5
 
+_IS_ERROR_SQL = "toString(properties.$mcp_is_error) IN ('true', '1') AS is_error"
+_ERROR_CALLS_SQL = "countIf(matches AND is_error) AS error_calls"
+
 # One row per $session_id, aggregated straight from events. The column shape
 # (min/max/count/groupUniqArray/argMax) maps 1:1 onto a future AggregatingMergeTree
 # if per-team volume ever warrants materialising it. The __UPPERCASE__ markers are
@@ -166,7 +169,7 @@ ACTIVITY_OVERVIEW_REFRESH_COOLDOWN_SECONDS = 5
 # null-wrapped in SELECT but the raw column in HAVING/ORDER, so the search HAVING would
 # mismatch the GROUP BY key and ClickHouse rejects it. The bare field renders the raw
 # column consistently across SELECT/GROUP/HAVING/ORDER.
-_MCP_SESSIONS_SQL = """
+_MCP_SESSIONS_SQL = f"""
 SELECT
     session_id,
     min(timestamp) AS session_start,
@@ -176,28 +179,29 @@ SELECT
     groupUniqArrayIf(tool_name, matches) AS tools_used,
     argMaxIf(event_distinct_id, timestamp, matches) AS distinct_id,
     argMaxIf(client_name, timestamp, matches) AS mcp_client_name,
-    countIf(matches AND is_error) AS error_calls
+    {_ERROR_CALLS_SQL}
 FROM (
+    __PAGE_SESSIONS__
     SELECT
         $session_id AS session_id,
         timestamp,
         distinct_id AS event_distinct_id,
         properties.$mcp_tool_name AS tool_name,
         properties.$mcp_client_name AS client_name,
-        toString(properties.$mcp_is_error) IN ('true', '1') AS is_error,
-        {shared_filters} AS matches
+        {_IS_ERROR_SQL},
+        {{shared_filters}} AS matches
     FROM events
-    WHERE event = {event}
-        AND timestamp >= {scan_from}
-        AND timestamp <= {scan_to}
+    WHERE event = {{event}}
+        AND timestamp >= {{scan_from}}
+        AND timestamp <= {{scan_to}}
         -- $session_id is a materialised String column — '' (not NULL) for sessionless
         -- events — so a bare `!= ''` drops them without a coalesce.
         AND $session_id != ''
-        AND $session_id IN (__SESSIONS__)
+        __SESSIONS__
 )
 GROUP BY session_id
 -- Session-level inclusion: at least one *matching* event inside the requested window.
-HAVING countIf(matches AND timestamp >= {window_from} AND timestamp <= {window_to}) > 0
+HAVING countIf(matches AND timestamp >= {{window_from}} AND timestamp <= {{window_to}}) > 0
     __SEARCH__
     __HAS_ERRORS__
 ORDER BY __ORDER__
@@ -214,7 +218,7 @@ _FEEDBACK_SESSIONS_EXPR = """$session_id IN (
         AND $session_id != ''
 )"""
 
-_SESSIONS_IN_WINDOW_SQL = """
+_SESSIONS_IN_WINDOW_FILTER = """AND $session_id IN (
 SELECT $session_id
 FROM events
 WHERE event = {event}
@@ -222,41 +226,55 @@ WHERE event = {event}
     AND timestamp <= {window_to}
     AND $session_id != ''
     AND {shared_filters}
-"""
+)"""
 
-# The page's sessions, picked from columns stored outside `properties`. Parsing `properties` for
-# every event in the scan is most of the cost of _MCP_SESSIONS_SQL, so the outer query parses it
-# only for these sessions. Sorts, searches and filters on tools, client or errors can't use it.
+# The page's sessions, picked from columns stored outside `properties` apart from the error flag.
+# Parsing `properties` for every event in the scan is most of the cost of _MCP_SESSIONS_SQL, so the
+# outer query parses it only for these sessions. Sorts and searches on tools or client can't use it.
+# An error filter uses it only when the window, in whole days, is at least as long as SESSION_OVERLAP_BUFFER,
+# because it reads the error flag for every event in the scan, and a shorter window is a small part of that scan.
 _SESSIONS_PAGE_SQL = """
-SELECT session_id
-FROM (
-    SELECT
-        session_id,
-        min(timestamp) AS session_start,
-        max(timestamp) AS session_end,
-        dateDiff('second', min(timestamp), max(timestamp)) AS duration_seconds,
-        countIf(matches) AS tool_call_count,
-        argMaxIf(event_distinct_id, timestamp, matches) AS distinct_id
+WITH (
+    SELECT tuple(min(session_start), max(session_end), groupArray(session_id))
     FROM (
         SELECT
-            $session_id AS session_id,
-            timestamp,
-            distinct_id AS event_distinct_id,
-            {shared_filters} AS matches
-        FROM events
-        WHERE event = {event}
-            AND timestamp >= {scan_from}
-            AND timestamp <= {scan_to}
-            AND $session_id != ''
-            __CANDIDATES__
+            session_id,
+            min(timestamp) AS session_start,
+            max(timestamp) AS session_end,
+            dateDiff('second', min(timestamp), max(timestamp)) AS duration_seconds,
+            countIf(matches) AS tool_call_count,
+            argMaxIf(event_distinct_id, timestamp, matches) AS distinct_id
+            __PAGE_ERROR_CALLS__
+        FROM (
+            SELECT
+                $session_id AS session_id,
+                timestamp,
+                distinct_id AS event_distinct_id,
+                __PAGE_IS_ERROR__
+                {shared_filters} AS matches
+            FROM events
+            WHERE event = {event}
+                AND timestamp >= {scan_from}
+                AND timestamp <= {scan_to}
+                AND $session_id != ''
+                __CANDIDATES__
+        )
+        GROUP BY session_id
+        HAVING countIf(matches AND timestamp >= {window_from} AND timestamp <= {window_to}) > 0
+            __HAS_ERRORS__
+        ORDER BY __ORDER__
+        LIMIT {limit}
+        OFFSET {offset}
     )
-    GROUP BY session_id
-    HAVING countIf(matches AND timestamp >= {window_from} AND timestamp <= {window_to}) > 0
-    ORDER BY __ORDER__
-    LIMIT {limit}
-    OFFSET {offset}
-)
+) AS page_sessions
 """
+
+_PAGE_SESSIONS_FILTER = """AND timestamp >= tupleElement(page_sessions, 1)
+        AND timestamp <= tupleElement(page_sessions, 2)
+        AND $session_id IN tupleElement(page_sessions, 3)"""
+
+_PAGE_IS_ERROR_SQL = f"{_IS_ERROR_SQL},"
+_PAGE_ERROR_CALLS_SQL = f", {_ERROR_CALLS_SQL}"
 
 _PAGE_SQL = "LIMIT {limit} OFFSET {offset}"
 # The page query already skipped `offset` rows. The limit stays explicit because HogQL caps a
@@ -465,26 +483,27 @@ def _query_mcp_sessions(
         placeholders["search"] = ast.Constant(value=f"%{term}%")
 
     has_errors_text = "" if has_errors is None else _SESSION_HAS_ERRORS_FILTER[has_errors]
-    pages_before_reading_properties = (
-        not search_text and not has_errors_text and column not in _SORT_FIELDS_READING_PROPERTIES
-    )
-    sessions_text, page_text = (
-        (_SESSIONS_PAGE_SQL, _PAGED_SESSIONS_LIMIT_SQL)
-        if pages_before_reading_properties
-        else (_SESSIONS_IN_WINDOW_SQL, _PAGE_SQL)
-    )
     context = _sessions_query_context(team, user, properties, filter_test_accounts)
-    # The page query evaluates the filters on every event in the scan. When they read a JSON blob, narrowing to
-    # sessions that match inside the window first reads less of it. Otherwise the narrowing is one more sequential
-    # pass over events, which costs more than it saves.
-    candidates_text = (
-        f"AND $session_id IN ({_SESSIONS_IN_WINDOW_SQL})"
-        if pages_before_reading_properties and _filters_read_event_json(team, user, shared_filters, context.database)
-        else ""
-    )
+    window_days = round((window_to - window_from) / timedelta(days=1))
+    error_filter_can_page_first = not has_errors_text or window_days >= SESSION_OVERLAP_BUFFER.days
+    if not search_text and column not in _SORT_FIELDS_READING_PROPERTIES and error_filter_can_page_first:
+        # The page query evaluates the filters on every event in the scan. When they read a JSON blob, narrowing to
+        # sessions that match inside the window first reads less of it. Otherwise the narrowing is one more sequential
+        # pass over events, which costs more than it saves.
+        candidates_text = (
+            _SESSIONS_IN_WINDOW_FILTER if _filters_read_event_json(team, user, shared_filters, context.database) else ""
+        )
+        page_sessions_text = (
+            _SESSIONS_PAGE_SQL.replace("__PAGE_IS_ERROR__", _PAGE_IS_ERROR_SQL if has_errors_text else "")
+            .replace("__PAGE_ERROR_CALLS__", _PAGE_ERROR_CALLS_SQL if has_errors_text else "")
+            .replace("__CANDIDATES__", candidates_text)
+        )
+        sessions_text, page_text = _PAGE_SESSIONS_FILTER, _PAGED_SESSIONS_LIMIT_SQL
+    else:
+        page_sessions_text, sessions_text, page_text = "", _SESSIONS_IN_WINDOW_FILTER, _PAGE_SQL
     sql = (
-        _MCP_SESSIONS_SQL.replace("__SESSIONS__", sessions_text)
-        .replace("__CANDIDATES__", candidates_text)
+        _MCP_SESSIONS_SQL.replace("__PAGE_SESSIONS__", page_sessions_text)
+        .replace("__SESSIONS__", sessions_text)
         .replace("__PAGE__", page_text)
         .replace("__SEARCH__", search_text)
         .replace("__HAS_ERRORS__", has_errors_text)
@@ -709,7 +728,7 @@ FROM (
         properties.$mcp_tool_name AS tool,
         $session_id AS session_id,
         coalesce(properties.$mcp_intent, '') != '' AS has_intent,
-        toString(properties.$mcp_is_error) IN ('true', '1') AS is_error,
+        {_IS_ERROR_SQL},
         {mcp_harness.HARNESS_TOKEN_SQL} AS h,
         {mcp_harness.HARNESS_DISPLAY_NAME_SQL} AS client_display
     FROM events
@@ -752,14 +771,19 @@ def _activity_clients_sql(custom_rules: Sequence[CustomHarnessRule]) -> str:
     return f"""
 SELECT
     {mcp_harness.harness_label_or_token_sql("h", custom_rules=custom_rules)} AS client,
-    count() AS calls
+    sum(calls) AS calls
 FROM (
     SELECT
-        {mcp_harness.HARNESS_TOKEN_SQL} AS h,
-        {mcp_harness.HARNESS_DISPLAY_NAME_SQL} AS client_display
-    FROM events
-    WHERE event = {{tool_call_event}} AND timestamp >= {{date_from}}
-        AND {{shared_filters}}
+        {mcp_harness.HARNESS_TOKEN_FROM_INPUTS_SQL} AS h,
+        {mcp_harness.HARNESS_DISPLAY_NAME_FROM_INPUTS_SQL} AS client_display,
+        count() AS calls
+    FROM (
+        SELECT {mcp_harness.HARNESS_INPUTS_SQL}
+        FROM events
+        WHERE event = {{tool_call_event}} AND timestamp >= {{date_from}}
+            AND {{shared_filters}}
+    )
+    GROUP BY {mcp_harness.HARNESS_INPUT_COLUMNS_SQL}
 )
 GROUP BY client
 ORDER BY calls DESC
@@ -783,7 +807,7 @@ FROM (
         timestamp,
         properties.$mcp_tool_name AS tool,
         properties.$mcp_intent AS intent,
-        toString(properties.$mcp_is_error) IN ('true', '1') AS is_error,
+        {_IS_ERROR_SQL},
         if(toString(properties.$mcp_is_error) IN ('true', '1'),
            coalesce(nullIf(toString(properties.$mcp_error_message), ''), toString(properties.$mcp_response)),
            NULL) AS error_raw,
