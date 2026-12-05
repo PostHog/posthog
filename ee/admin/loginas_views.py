@@ -16,6 +16,7 @@ from posthog.middleware import (
 )
 from posthog.models import User
 from posthog.session.activity import client_attribution_properties
+from posthog.session.dbsc.binding import carry_into_impersonation, current_binding
 
 
 def start_impersonation(request, user_id, *, read_only: bool):
@@ -25,6 +26,7 @@ def start_impersonation(request, user_id, *, read_only: bool):
     and the `impersonation_started` event stay in one place.
     """
     staff_user = request.user
+    staff_binding = current_binding(request.session)
     response = loginas_user_login(request, user_id)
 
     # loginas redirects to LOGIN_REDIRECT only when the impersonation actually started; a rejected
@@ -38,6 +40,7 @@ def start_impersonation(request, user_id, *, read_only: bool):
     )
 
     if login_succeeded:
+        carry_into_impersonation(request.session, staff_binding)
         if read_only:
             request.session[IMPERSONATION_READ_ONLY_SESSION_KEY] = True
         elif IMPERSONATION_READ_ONLY_SESSION_KEY in request.session:
