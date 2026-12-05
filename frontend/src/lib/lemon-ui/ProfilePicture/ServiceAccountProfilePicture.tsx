@@ -1,14 +1,12 @@
-import './ProfilePicture.scss'
-
 import clsx from 'clsx'
-import React, { Suspense } from 'react'
+import React from 'react'
 
-import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { fullName } from 'lib/utils/strings'
 
-import { LazyHedgehogModeProfile } from './LazyHedgehogModeProfile'
-import { LazyQuillProfilePicture } from './LazyQuillProfilePicture'
+import { ProfileHedgehog } from './ProfileHedgehog'
+import { profileHedgehogConfig } from './profileHedgehogConfig'
 import type { ProfilePictureProps } from './ProfilePicture'
+import { ProfilePictureFrame } from './ProfilePictureFrame'
 import { serviceAccountHedgehogConfig } from './serviceAccountHedgehog'
 import { serviceAccountLogo } from './serviceAccountLogo'
 
@@ -27,48 +25,24 @@ export interface ServiceAccountProfilePictureProps extends Pick<
  * receives mail at a service account's generated address.
  */
 export const ServiceAccountProfilePicture = React.forwardRef<HTMLSpanElement, ServiceAccountProfilePictureProps>(
-    function ServiceAccountProfilePicture({ user, size = 'lg', showName, className, title }, ref) {
-        const quillSurface = useQuillSurface()
+    function ServiceAccountProfilePicture({ user, ...frameProps }, ref) {
         const name = fullName(user)
-        const avatar = <ServiceAccountAvatar user={user} name={name} />
-
-        if (quillSurface) {
-            return (
-                <Suspense fallback={null}>
-                    <LazyQuillProfilePicture
-                        ref={ref}
-                        nameAndEmail={name}
-                        gravatarUrl={undefined}
-                        customAvatar={avatar}
-                        size={size}
-                        type="bot"
-                        title={title}
-                        className={className}
-                        displayName={showName ? name : undefined}
-                    />
-                </Suspense>
-            )
-        }
-
-        const picture = (
-            <span className={clsx('ProfilePicture ph-no-capture', size, className)} title={title} ref={ref}>
-                <Suspense fallback={null}>{avatar}</Suspense>
-            </span>
-        )
-        return showName ? (
-            <div className="profile-package" title={name}>
-                {picture}
-                <span className="ph-no-capture profile-name">{name}</span>
-            </div>
-        ) : (
-            picture
+        return (
+            <ProfilePictureFrame
+                ref={ref}
+                {...frameProps}
+                nameAndEmail={name}
+                displayName={name}
+                customAvatar={<ServiceAccountAvatar user={user} name={name} />}
+            />
         )
     }
 )
 
 function ServiceAccountAvatar({ user, name }: { user: ServiceAccountUser; name: string }): JSX.Element {
-    if (user.hedgehog_config?.use_as_profile) {
-        return <LazyHedgehogModeProfile config={user.hedgehog_config} size="100%" />
+    const chosenHedgehog = profileHedgehogConfig(user)
+    if (chosenHedgehog) {
+        return <ProfileHedgehog config={chosenHedgehog} />
     }
     const logo = serviceAccountLogo(name)
     if (logo?.tile) {
@@ -89,5 +63,5 @@ function ServiceAccountAvatar({ user, name }: { user: ServiceAccountUser; name: 
             </span>
         )
     }
-    return <LazyHedgehogModeProfile config={serviceAccountHedgehogConfig(user.email || name)} size="100%" />
+    return <ProfileHedgehog config={serviceAccountHedgehogConfig(user.email || name)} />
 }

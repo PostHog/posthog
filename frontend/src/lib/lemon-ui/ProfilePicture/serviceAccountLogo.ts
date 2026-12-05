@@ -1,28 +1,25 @@
-import geminiLogo from 'lib/components/AgentPromptButton/logos/gemini.svg'
-
-export interface ServiceAccountLogo {
-    src: string
-    /** The image is a full square or round icon with its own background, so it fills the avatar. */
-    tile: boolean
-    /** The mark is a single dark color, so it needs inverting to stay visible on a dark surface. */
-    invertInDark: boolean
-}
+import { escapeRegex } from 'lib/utils/actions'
 
 interface KnownLogo {
     /** Words a service account name can contain. Each matches whole words, so a name like "precursor" or "Argonaut" does not match Cursor or Argo. */
     names: string[]
     /** A file in `frontend/public/services`. */
-    file?: string
-    src?: string
+    file: string
+    /** The image is a full square or round icon with its own background, so it fills the avatar. */
     tile?: boolean
+    /** The mark is a single dark color, so it needs inverting to stay visible on a dark surface. */
     invertInDark?: boolean
+}
+
+export interface ServiceAccountLogo extends Pick<KnownLogo, 'tile' | 'invertInDark'> {
+    src: string
 }
 
 // The first entry that matches wins, so a name like "Azure OpenAI evals" shows OpenAI rather than Azure.
 const KNOWN_LOGOS: KnownLogo[] = [
     { names: ['claude', 'anthropic'], file: 'anthropic.svg', invertInDark: true },
     { names: ['openai', 'chatgpt', 'codex', 'gpt'], file: 'openai.svg', invertInDark: true },
-    { names: ['gemini', 'jules'], src: geminiLogo },
+    { names: ['gemini', 'jules'], file: 'gemini.svg' },
     { names: ['cursor'], file: 'cursor.svg' },
     { names: ['devin'], file: 'devin_ai.png', invertInDark: true },
     { names: ['mistral', 'le chat'], file: 'mistral_ai.svg' },
@@ -108,15 +105,27 @@ const KNOWN_LOGOS: KnownLogo[] = [
     { names: ['astronomer', 'airflow'], file: 'astronomer.png', tile: true },
 ]
 
-function escapeForPattern(name: string): string {
-    return name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '[\\s_-]?')
-}
-
-const MATCHERS: [RegExp, ServiceAccountLogo][] = KNOWN_LOGOS.map(({ names, file, src, tile, invertInDark }) => [
-    new RegExp(`\\b(?:${names.map(escapeForPattern).join('|')})\\b`, 'i'),
-    { src: src ?? `/static/services/${file}`, tile: !!tile, invertInDark: !!invertInDark },
-])
+let matchers: { pattern: RegExp; logo: ServiceAccountLogo }[] | undefined
+const logosByName = new Map<string, ServiceAccountLogo | null>()
 
 export function serviceAccountLogo(name: string): ServiceAccountLogo | null {
-    return MATCHERS.find(([pattern]) => pattern.test(name))?.[1] ?? null
+    let logo = logosByName.get(name)
+    if (logo === undefined) {
+        logo = findLogo(name)
+        logosByName.set(name, logo)
+    }
+    return logo
+}
+
+function findLogo(name: string): ServiceAccountLogo | null {
+    // Built on first use, so pages without a service account never compile the patterns.
+    matchers ??= KNOWN_LOGOS.map(({ names, file, tile, invertInDark }) => ({
+        // Letters and digits continue a word; anything else, including `_` and `-`, ends it, so "github_actions" matches.
+        pattern: new RegExp(
+            `(?<![a-z0-9])(?:${names.map((alias) => escapeRegex(alias).replace(/ /g, '[\\s_-]?')).join('|')})(?![a-z0-9])`,
+            'i'
+        ),
+        logo: { src: `/static/services/${file}`, tile, invertInDark },
+    }))
+    return matchers.find(({ pattern }) => pattern.test(name))?.logo ?? null
 }

@@ -43,18 +43,7 @@ export function ServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element
                 name={account?.name ?? 'Service account'}
                 resourceType={{
                     type: 'service_account',
-                    forceIcon: account ? (
-                        <ProfilePicture
-                            user={{
-                                first_name: account.user.first_name,
-                                email: account.user.email,
-                                type: account.user.type,
-                            }}
-                            size="md"
-                        />
-                    ) : (
-                        <IconKey />
-                    ),
+                    forceIcon: account ? <ProfilePicture user={account.user} size="md" /> : <IconKey />,
                     iconLeadsName: !!account,
                 }}
                 forceBackTo={{

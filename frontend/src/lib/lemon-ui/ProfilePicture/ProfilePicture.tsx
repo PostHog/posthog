@@ -3,7 +3,7 @@ import React from 'react'
 
 import { userLogic } from 'scenes/userLogic'
 
-import { UserTypeEnumApi } from '~/generated/core/api.schemas'
+import { UserBasicApiHedgehogConfig, UserTypeEnumApi } from '~/generated/core/api.schemas'
 import { HedgehogConfig, MinimalHedgehogConfig, UserBasicType } from '~/types'
 
 import { ServiceAccountProfilePicture } from './ServiceAccountProfilePicture'
@@ -12,7 +12,7 @@ import { UserProfilePicture } from './UserProfilePicture'
 export interface ProfilePictureProps {
     user?:
         | (Pick<Partial<UserBasicType>, 'first_name' | 'email' | 'last_name' | 'type'> & {
-              hedgehog_config?: MinimalHedgehogConfig | HedgehogConfig
+              hedgehog_config?: MinimalHedgehogConfig | HedgehogConfig | UserBasicApiHedgehogConfig
           })
         | null
     name?: string
@@ -31,7 +31,16 @@ export const ProfilePicture = React.forwardRef<HTMLSpanElement, ProfilePicturePr
         const { user: currentUser } = useValues(userLogic)
 
         if (props.user?.type === UserTypeEnumApi.ServiceAccount) {
-            return <ServiceAccountProfilePicture ref={ref} {...props} user={props.user} />
+            return (
+                <ServiceAccountProfilePicture
+                    ref={ref}
+                    user={props.user}
+                    size={props.size}
+                    showName={props.showName}
+                    className={props.className}
+                    title={props.title}
+                />
+            )
         }
         return <UserProfilePicture ref={ref} {...props} currentUserEmail={currentUser?.email} />
     }
