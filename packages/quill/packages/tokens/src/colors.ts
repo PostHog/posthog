@@ -102,8 +102,9 @@ export function buildSemanticColors(): Record<string, ColorTuple> {
         'muted-foreground': [oklch(0.446, 0.03, 257), oklch(0.709, 0, 0), 'text-muted-foreground'],
         // One step quieter than muted-foreground — tertiary meta text (attachment
         // filenames, reply meta). Derived from muted-foreground so it tracks it.
+        // Light needs 88% to keep 4.5:1 on chrome, the darkest light surface; dark clears it at 80%.
         'subtle-foreground': [
-            'color-mix(in oklab, var(--muted-foreground) 80%, transparent)',
+            'color-mix(in oklab, var(--muted-foreground) 88%, transparent)',
             'color-mix(in oklab, var(--muted-foreground) 80%, transparent)',
             'text-subtle-foreground',
         ],
@@ -121,7 +122,8 @@ export function buildSemanticColors(): Record<string, ColorTuple> {
         // Brand text on an inverted surface, such as a tooltip on `--foreground`. It takes the other mode's brand,
         // so a dark tooltip in light mode gets the yellow, and a light tooltip in dark mode gets the orange.
         'primary-on-foreground': ['var(--primary-dark)', 'var(--primary-light)', 'text-primary-on-foreground'],
-        'primary-foreground': [oklch(1, 0, 0), oklch(0.13, 0.028, 262), 'text-primary-foreground'],
+        // Dark in both modes because white on the light brand orange is 3.5:1.
+        'primary-foreground': [oklch(0.13, 0.028, 262), oklch(0.13, 0.028, 262), 'text-primary-foreground'],
 
         // ── Status (independent of theme hue) ─────────
         destructive: [oklch(0.92, 0.03, 32.22), oklch(0.24, 0.03, 2.79), 'bg-destructive'],
