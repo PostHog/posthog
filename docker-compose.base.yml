@@ -475,9 +475,9 @@ services:
 
     objectstorage-guard:
         # The dev key is public, so the browser-facing port checks the target host and
-        # requires an explicit trusted Origin for cross-site requests. The sandbox CSP
-        # keeps uploaded HTML from running on the storage origin. The read-only marker
-        # tracks completion of the current bootstrap, including after a storage restart.
+        # requires a trusted Origin for cross-site requests and for writes that supply one.
+        # The sandbox CSP keeps uploaded HTML from running on the storage origin.
+        # The read-only marker tracks bootstrap completion after each storage restart.
         image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b
         restart: on-failure
         entrypoint: sh
@@ -491,17 +491,19 @@ services:
                 }
                 :19000 {
                     @unexpected-host not host localhost 127.0.0.1 objectstorage
-                    @untrusted-cross-site {
-                        header Sec-Fetch-Site cross-site
-                        not expression `{http.request.header.Origin}.matches('^https?://[^*]+$') && {http.request.header.Origin} in {env.OBJECT_STORAGE_ALLOWED_ORIGINS}.split(',')`
-                    }
+                    @untrusted-origin <<CEL
+                        (header({'Sec-Fetch-Site': 'cross-site'}) ||
+                            (!method('GET', 'HEAD', 'OPTIONS') && header({'Origin': '*'})))
+                        && !({http.request.header.Origin}.matches('^https?://[^*]+$') &&
+                            {http.request.header.Origin} in {env.OBJECT_STORAGE_ALLOWED_ORIGINS}.split(','))
+                        CEL
                     @ready file {
                         root /objectstorage-status
                         try_files /ready
                     }
                     route {
                         respond @unexpected-host 403
-                        respond @untrusted-cross-site 403
+                        respond @untrusted-origin 403
                         reverse_proxy @ready objectstorage:19000 {
                             header_down Content-Security-Policy sandbox
                             header_down X-Content-Type-Options nosniff
