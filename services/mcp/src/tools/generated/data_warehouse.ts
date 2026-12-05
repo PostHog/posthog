@@ -449,6 +449,36 @@ const viewList = (): ToolBase<
     },
 })
 
+const ViewMaterializationEligibilitySupportSchema = () => {
+    const DataModelingSupportMaterializationEligibilityListQueryParams =
+        orvalSchemas.DataModelingSupportMaterializationEligibilityListQueryParams()
+    return DataModelingSupportMaterializationEligibilityListQueryParams
+}
+
+const viewMaterializationEligibilitySupport = (): ToolBase<
+    ReturnType<typeof ViewMaterializationEligibilitySupportSchema>,
+    Schemas.MaterializationEligibilityResponse
+> => ({
+    name: 'view-materialization-eligibility-support',
+    schema: ViewMaterializationEligibilitySupportSchema(),
+    handler: async (
+        context: Context,
+        params: z.infer<ReturnType<typeof ViewMaterializationEligibilitySupportSchema>>
+    ) => {
+        const result = await context.api.request<Schemas.MaterializationEligibilityResponse>({
+            method: 'GET',
+            path: `/api/data_modeling_support/materialization_eligibility/`,
+            query: {
+                limit: params.limit,
+                offset: params.offset,
+                saved_query_ids: params.saved_query_ids,
+                team_id: params.team_id,
+            },
+        })
+        return result
+    },
+})
+
 const ViewMaterializeSchema = () => {
     const WarehouseSavedQueriesMaterializeCreateBody = orvalSchemas.WarehouseSavedQueriesMaterializeCreateBody()
     const WarehouseSavedQueriesMaterializeCreateParams = orvalSchemas.WarehouseSavedQueriesMaterializeCreateParams()
@@ -870,6 +900,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'view-delete': viewDelete,
     'view-get': viewGet,
     'view-list': viewList,
+    'view-materialization-eligibility-support': viewMaterializationEligibilitySupport,
     'view-materialize': viewMaterialize,
     'view-rename': viewRename,
     'view-rename-plan': viewRenamePlan,
