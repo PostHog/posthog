@@ -1,5 +1,4 @@
 import { waitFor } from '@testing-library/react'
-import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
 import { FEATURE_FLAGS } from 'lib/constants'
@@ -14,7 +13,6 @@ import { messagingPeekLogic } from './messagingPeekLogic'
 
 const FLOW_1 = '01a24731-0000-4000-8000-000000000001'
 const FLOW_2 = '01a24731-0000-4000-8000-000000000002'
-const FLOW_COPY = '01a24731-0000-4000-8000-0000000000c0'
 const OPENED_AT = '2026-12-02T09:00:00.000Z'
 const LOGS_OPENED_AT = '2026-12-02T09:05:00.000Z'
 const IN_FLIGHT = { count: 3, by_action: { email: 2, delay: 1 }, position_unknown: 0 }
@@ -266,91 +264,6 @@ describe('messagingPeekLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         expect([onOpen, inFlightRequests, logic.values.inFlight]).toEqual([0, 1, IN_FLIGHT])
-    })
-
-    it.each<[string, string, () => void]>([
-        [
-            'opened another message',
-            '/messaging',
-            () => {
-                logic.actions.closePeek()
-                logic.actions.openPeek({ ...MESSAGE, workflow_id: FLOW_2 })
-            },
-        ],
-        ['went to another page of the list', '/messaging?page=2', () => router.actions.push('/messaging', { page: 2 })],
-        [
-            'left for the editor while the overview was still mounted',
-            `/workflows/${FLOW_1}/workflow`,
-            () => router.actions.push(`/workflows/${FLOW_1}/workflow`),
-        ],
-        [
-            'left for the editor',
-            `/workflows/${FLOW_1}/workflow`,
-            () => {
-                router.actions.push(`/workflows/${FLOW_1}/workflow`)
-                logic.unmount()
-                logic.mount()
-            },
-        ],
-    ])('stays where the sender went when they %s before a duplicate finished', async (_, path, leave) => {
-        const { held, release } = heldResponse()
-        let creates = 0
-        useMocks({
-            post: {
-                '/api/projects/:team_id/hog_flows/': async () => {
-                    creates += 1
-                    await held
-                    return [201, { id: FLOW_COPY, name: 'Welcome (copy)' }]
-                },
-            },
-        })
-        router.actions.push('/messaging')
-        logic.actions.openPeek(MESSAGE)
-        await expectLogic(logic).toFinishAllListeners()
-
-        logic.actions.duplicateMessage()
-        await waitFor(() => expect(creates).toBe(1))
-        leave()
-        release()
-        await expectLogic(logic).toFinishAllListeners()
-
-        const { pathname, search } = router.values.location
-        expect(`${pathname}${search}`).toMatch(new RegExp(`${path.replace('?', '\\?')}$`))
-    })
-
-    it('makes one copy when the sender reopens a message whose copy is still being made', async () => {
-        const { held, release } = heldResponse()
-        const copies: { name: string; status: string; actions: { type: string }[] }[] = []
-        useMocks({
-            post: {
-                '/api/projects/:team_id/hog_flows/': async ({ request }) => {
-                    const copy = (await request.json()) as { name: string; status: string; actions: { type: string }[] }
-                    copies.push(copy)
-                    await held
-                    if (copy.actions.filter(({ type }) => type === 'trigger').length !== 1) {
-                        return [400, { detail: 'A workflow needs exactly one trigger.' }]
-                    }
-                    return [201, { id: FLOW_COPY, name: 'Welcome (copy)' }]
-                },
-            },
-        })
-        logic.actions.openPeek(MESSAGE)
-        await expectLogic(logic).toFinishAllListeners()
-
-        logic.actions.duplicateMessage()
-        logic.actions.closePeek()
-        logic.actions.openPeek(MESSAGE)
-        await waitFor(() => expect(logic.values.workflow).not.toBeNull())
-        logic.actions.duplicateMessage()
-        const busyWhilePending = logic.values.duplicatingId
-        release()
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect([copies, busyWhilePending, logic.values.duplicatingId]).toEqual([
-            [expect.objectContaining({ name: 'Welcome (copy)', status: 'draft', actions: [TRIGGER], edges: [] })],
-            FLOW_1,
-            null,
-        ])
     })
 
     it('keeps loading a newly opened message when the earlier message fails to load its workflow', async () => {

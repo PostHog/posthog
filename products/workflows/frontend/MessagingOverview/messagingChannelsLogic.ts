@@ -80,6 +80,7 @@ export const messagingChannelsLogic = kea<messagingChannelsLogicType>([
                 loadDomainStatuses: async (_: void, breakpoint) => {
                     // Each status check can call the email provider and DNS, so a project with many domains checks a few at a time.
                     const groups = values.domainGroupedEmailIntegrations
+                    const teamId = String(values.currentTeamId)
                     const statuses: Record<string, EmailDomainStatusApi | null> = {}
                     let next = 0
                     const checkNext = async (): Promise<void> => {
@@ -87,10 +88,7 @@ export const messagingChannelsLogic = kea<messagingChannelsLogicType>([
                             breakpoint()
                             const { domain, integrations } = groups[next++]
                             try {
-                                statuses[domain] = await integrationsEmailStatusRetrieve(
-                                    String(values.currentTeamId),
-                                    integrations[0].id
-                                )
+                                statuses[domain] = await integrationsEmailStatusRetrieve(teamId, integrations[0].id)
                             } catch {
                                 statuses[domain] = null
                             }

@@ -3,14 +3,10 @@ import { useActions, useValues } from 'kea'
 import { IconExpand45, IconX } from '@posthog/icons'
 import { LemonButton, LemonModal, LemonTag } from '@posthog/lemon-ui'
 
-import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { LemonTabs } from 'lib/lemon-ui/LemonTabs'
 
-import { AccessControlLevel, AccessControlResourceType } from '~/types'
+import type { MessagingMessageApi } from 'products/workflows/frontend/generated/api.schemas'
 
-import type { HogFlowApi, MessagingMessageApi } from 'products/workflows/frontend/generated/api.schemas'
-
-import { holdsMaskedSecret } from '../Workflows/workflowDuplication'
 import { MessagingKindIcon } from './MessagingKindIcon'
 import { KIND_LABELS, messageEditorHref, messageStatusLabels } from './messagingMetrics'
 import { MessagingPeekAudience } from './MessagingPeekAudience'
@@ -26,35 +22,6 @@ const TABS: { key: MessagingPeekTab; label: string }[] = [
     { key: 'audience', label: 'Audience & schedule' },
 ]
 
-function duplicateDisabledReason(
-    message: MessagingMessageApi,
-    workflow: HogFlowApi | null,
-    duplicatingId: string | null
-): string | undefined {
-    if (message.is_code_send) {
-        return 'Code sends are set up from code. Create a new one from its page.'
-    }
-    if (message.kind === 'broadcast') {
-        return 'Open the broadcast to send it again.'
-    }
-    if (message.kind === 'transactional') {
-        return 'A transactional email needs its own template. Create a new one from Transactional.'
-    }
-    if (!workflow) {
-        return 'Loading the message'
-    }
-    if (holdsMaskedSecret(workflow)) {
-        return "This message stores secrets, such as webhook headers, that a copy can't carry over."
-    }
-    if (workflow.schedules.length > 0 || workflow.draft) {
-        return "A copy can't carry over this message's schedule or unpublished changes."
-    }
-    if (duplicatingId && duplicatingId !== message.workflow_id) {
-        return 'Another message is still being copied.'
-    }
-    return undefined
-}
-
 function peekTabBody(tab: MessagingPeekTab, message: MessagingMessageApi): JSX.Element {
     switch (tab) {
         case 'overview':
@@ -69,8 +36,8 @@ function peekTabBody(tab: MessagingPeekTab, message: MessagingMessageApi): JSX.E
 }
 
 export function MessagingPeek(): JSX.Element {
-    const { message, tab, workflow, duplicatingId } = useValues(messagingPeekLogic)
-    const { closePeek, setPeekTab, duplicateMessage } = useActions(messagingPeekLogic)
+    const { message, tab } = useValues(messagingPeekLogic)
+    const { closePeek, setPeekTab } = useActions(messagingPeekLogic)
 
     return (
         <LemonModal
@@ -116,31 +83,14 @@ export function MessagingPeek(): JSX.Element {
                                         )}
                                     </div>
                                 </div>
-                                <div className="flex flex-wrap gap-2">
-                                    <AccessControlAction
-                                        resourceType={AccessControlResourceType.Workflow}
-                                        minAccessLevel={AccessControlLevel.Editor}
-                                    >
-                                        <LemonButton
-                                            type="secondary"
-                                            size="small"
-                                            onClick={duplicateMessage}
-                                            loading={duplicatingId === message.workflow_id}
-                                            disabledReason={duplicateDisabledReason(message, workflow, duplicatingId)}
-                                            data-attr="messaging-overview-peek-duplicate"
-                                        >
-                                            Duplicate
-                                        </LemonButton>
-                                    </AccessControlAction>
-                                    <LemonButton
-                                        type="primary"
-                                        size="small"
-                                        to={messageEditorHref(message)}
-                                        data-attr="messaging-overview-peek-open-editor"
-                                    >
-                                        Open in editor
-                                    </LemonButton>
-                                </div>
+                                <LemonButton
+                                    type="primary"
+                                    size="small"
+                                    to={messageEditorHref(message)}
+                                    data-attr="messaging-overview-peek-open-editor"
+                                >
+                                    Open in editor
+                                </LemonButton>
                             </header>
                             <LemonTabs<MessagingPeekTab>
                                 activeKey={tab}

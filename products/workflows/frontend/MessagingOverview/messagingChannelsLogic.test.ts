@@ -106,4 +106,27 @@ describe('messagingChannelsLogic', () => {
         expect(Object.values(logic.values.domainStatuses).every((status) => status?.verified)).toBe(true)
         logic.unmount()
     })
+
+    it('starts no more checks once the sender leaves Channels', async () => {
+        let release = (): void => {}
+        const held = new Promise<void>((resolve) => {
+            release = resolve
+        })
+        let checks = 0
+        useIntegrationMocks(async () => {
+            checks += 1
+            await held
+            return [200, domainStatus(true)]
+        })
+        initKeaTests()
+        const logic = messagingChannelsLogic()
+        logic.mount()
+        await waitFor(() => expect(checks).toBe(4))
+
+        logic.unmount()
+        release()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(checks).toBe(4)
+    })
 })

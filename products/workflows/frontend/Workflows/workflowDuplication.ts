@@ -15,17 +15,3 @@ export function prepareWorkflowDuplicate(workflow: HogFlow): Partial<HogFlow> {
 
     return duplicate
 }
-
-export function holdsMaskedSecret(value: unknown): boolean {
-    if (Array.isArray(value)) {
-        return value.some(holdsMaskedSecret)
-    }
-    if (!value || typeof value !== 'object') {
-        return false
-    }
-    const record = value as Record<string, unknown>
-    if (record.secret === true && Object.keys(record).every((key) => key === 'secret' || key === 'value')) {
-        return true
-    }
-    return Object.values(record).some(holdsMaskedSecret)
-}
