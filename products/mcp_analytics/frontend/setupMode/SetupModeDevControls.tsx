@@ -121,12 +121,18 @@ function SetupModeDevControlsContent(): JSX.Element | null {
             if (!response.ok) {
                 throw new Error(`capture answered ${response.status}`)
             }
-            const { results } = (await response.json()) as {
-                results: Record<string, { result: string; details?: string }>
+            // Capture answers with one result per event, so an event without an ok or warning result is unconfirmed.
+            const { results = {} } = (await response.json()) as {
+                results?: Record<string, { result: string; details?: string }>
             }
-            const notStored = Object.values(results).find(({ result }) => result === 'drop' || result === 'retry')
-            if (notStored) {
-                throw new Error(`capture answered ${notStored.result} (${notStored.details ?? 'no details'})`)
+            const unconfirmed = batch.find(({ uuid }) => !['ok', 'warning'].includes(results[uuid]?.result ?? ''))
+            if (unconfirmed) {
+                const outcome = results[unconfirmed.uuid]
+                throw new Error(
+                    outcome
+                        ? `capture answered ${outcome.result} (${outcome.details ?? 'no details'})`
+                        : 'capture answered without a result for the event'
+                )
             }
             lemonToast.success(`Sent ${names}. Setup mode moves on at its next poll.`)
         } catch (error) {
