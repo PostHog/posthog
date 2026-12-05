@@ -657,6 +657,7 @@ class TestCustomerIOTransactionalMessages(APIBaseTest):
         assert progress["counts"] == {"needs_review": 1, "created": 1, "on_test_sender": 2, "empty": 1, "failed": 1}
         notes = " ".join(note for item in progress["items"] for note in item["notes"])
         assert "Once you verify example.com, it moves there on its own." in notes
+        assert "which is not a PostHog email sender yet" not in notes
 
         sender = Integration.objects.create(
             team=self.team,

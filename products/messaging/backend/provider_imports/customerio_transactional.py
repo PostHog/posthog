@@ -198,7 +198,14 @@ def _import_one(
                 "sender, then import again.",
             ),
         ), "failed"
-    notes = (*translated.notes, *_message_notes(message, content, languages))
+    translated_notes = translated.notes
+    if sender_id is None and translated.from_email:
+        # The test sender note says what happens with this address, so the note asking to add it as a sender goes.
+        unknown_sender = (
+            f"Customer.io sends this email from {translated.from_email}, which is not a PostHog email sender"
+        )
+        translated_notes = tuple(note for note in translated_notes if not note.startswith(unknown_sender))
+    notes = (*translated_notes, *_message_notes(message, content, languages))
     email: dict[str, Any] = {
         "subject": translated.subject,
         "preheader": translated.preheader,
