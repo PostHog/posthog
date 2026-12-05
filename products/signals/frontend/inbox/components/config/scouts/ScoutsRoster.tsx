@@ -121,8 +121,15 @@ export function ScoutsRoster(): JSX.Element {
                         fallback={<span>The totals above cover the {SCOUT_ROSTER_WINDOW_LABEL}. </span>}
                     >
                         <span>
-                            Run and report totals cover the {SCOUT_ROSTER_WINDOW_LABEL}. Usage covers the last 30
-                            days.{' '}
+                            Run and report totals cover the {SCOUT_ROSTER_WINDOW_LABEL}. Usage covers the last 30 days,
+                            with a{' '}
+                            <Link
+                                to={urls.settings('environment-self-driving', 'self-driving-usage')}
+                                data-attr="inbox-scouts-open-usage-breakdown"
+                            >
+                                breakdown by source
+                            </Link>{' '}
+                            in settings.{' '}
                         </span>
                     </FlaggedFeature>
                     Each scout's run strip shows its {SCOUT_RUNS_PER_SCOUT_LABEL}, so scouts on different schedules stay

@@ -1,12 +1,21 @@
 import { LogicWrapper, MakeLogicType, actions, connect, kea, key, listeners, path, props, selectors } from 'kea'
 
+import { sum } from 'lib/utils/numbers'
+
 import type { SourceSpendApi, SpendOverviewApi } from '../../generated/api.schemas'
 import { SignalSourceProduct } from '../types'
 import { selfDrivingSpendLogic } from './selfDrivingSpendLogic'
 import { sourceSpendLogic } from './sourceSpendLogic'
 
+export const IMPLEMENTATION_USAGE_BUCKET = 'implementation'
+
 export interface UsageBucket {
     sourceProduct: string
+    amount: number | null
+}
+
+export interface AverageReportUsage {
+    reportCount: number
     amount: number | null
 }
 
@@ -21,6 +30,7 @@ export interface usageOverviewLogicValues {
     sources: SourceSpendApi[] | null // sourceSpendLogic
     sourcesFailed: boolean // sourceSpendLogic
     spendByProduct: Map<string, number | null> // sourceSpendLogic
+    averagePerReport: AverageReportUsage
     buckets: UsageBucket[]
     failed: boolean
     loading: boolean
@@ -42,6 +52,7 @@ export interface usageOverviewLogicMeta {
         loading: (sources: SourceSpendApi[] | null, overview: SpendOverviewApi | null) => boolean
         failed: (sourcesFailed: boolean, scoutsFailed: boolean) => boolean
         buckets: (spendByProduct: Map<string, number | null>, overview: SpendOverviewApi | null) => UsageBucket[]
+        averagePerReport: (buckets: UsageBucket[], overview: SpendOverviewApi | null) => AverageReportUsage
     }
 }
 
@@ -86,9 +97,24 @@ export const usageOverviewLogic: LogicWrapper<usageOverviewLogicType> = kea<usag
                     SignalSourceProduct.SignalsScout,
                     scoutSignals == null && scoutRuns == null ? null : (scoutSignals ?? 0) + (scoutRuns ?? 0)
                 )
+                const implementation = overview?.implementation_spend.total_spend
+                if (implementation) {
+                    amounts.set(IMPLEMENTATION_USAGE_BUCKET, implementation)
+                }
                 return Array.from(amounts, ([sourceProduct, amount]) => ({ sourceProduct, amount })).sort(
                     (a, b) => (b.amount ?? -1) - (a.amount ?? -1) || a.sourceProduct.localeCompare(b.sourceProduct)
                 )
+            },
+        ],
+        averagePerReport: [
+            (s) => [s.buckets, s.overview],
+            (buckets: UsageBucket[], overview: SpendOverviewApi | null): AverageReportUsage => {
+                const reportCount = overview?.report_count ?? 0
+                const tracked = buckets.flatMap(({ amount }) => (amount === null ? [] : [amount]))
+                return {
+                    reportCount,
+                    amount: reportCount > 0 && tracked.length > 0 ? sum(tracked) / reportCount : null,
+                }
             },
         ],
     }),
