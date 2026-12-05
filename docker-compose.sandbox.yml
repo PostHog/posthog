@@ -218,7 +218,7 @@ services:
             kafka-init:
                 condition: service_completed_successfully
             objectstorage:
-                condition: service_started
+                condition: service_healthy
 
     db:
         # Not using extends — base mounts volumes that merge with ours,

@@ -511,10 +511,14 @@ deploy:
         prompt: true
     deploy:migrate-storage:
         bin_script: migrate-minio-to-seaweedfs
-        description: "Copy object storage between MinIO and SeaweedFS\n\nServices:\
-            \ session-recordings, session-recordings-lts, query-cache, \n         media-uploads,\
-            \ exports, source-maps, ai-blobs, general-storage\n\nExample:\
-            \n  hogli deploy:migrate-storage --service media-uploads --mode migrate"
+        description: |-
+            Copy object storage between a legacy MinIO server and a separate SeaweedFS server.
+
+            Set OBJECT_STORAGE_ENDPOINT to the source and SESSION_RECORDING_V2_S3_ENDPOINT
+            to the destination. For Hobby installations, use hogli deploy:migrate-storage-hobby.
+
+            Services: session-recordings, session-recordings-lts, query-cache, media-uploads,
+            exports, source-maps, ai-blobs, general-storage.
         prompt: true
     deploy:migrate-storage-hobby:
         bin_script: migrate-storage-hobby

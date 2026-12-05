@@ -374,6 +374,8 @@ services:
         # does, so that is off too.
         image: chrislusf/seaweedfs:4.54
         restart: on-failure
+        environment:
+            OBJECT_STORAGE_ALLOWED_ORIGINS: &objectstorage-origins '${OBJECT_STORAGE_ALLOWED_ORIGINS:-http://localhost:8010,http://127.0.0.1:8010,http://localhost:8000}'
         entrypoint:
             - /bin/sh
             - -c
@@ -392,6 +394,9 @@ services:
             # -s3.allowedOrigins, so each start deletes the identity, the policy and the CORS
             # rule on the fixed buckets, and blocks public ACLs. 404 means the bucket had none.
             - |
+                READY_FILE=$${OBJECT_STORAGE_READY_FILE:-/tmp/objectstorage-ready}
+                rm -f "$$READY_FILE" || exit 1
+
                 cleared() {
                     for SETTING in policy cors; do
                         STATUS=$$(curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3 \
@@ -425,14 +430,14 @@ services:
                                 && cleared ai-blobs && cleared email-attachments \
                                 && [ "$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:19000/posthog/)" = 403 ] \
                                 && foreign_origin_refused; then
-                            touch /tmp/objectstorage-ready
+                            touch "$$READY_FILE" || exit 1
                             echo "Objectstorage SeaweedFS ready, and it refuses unsigned requests and cross-origin reads"
                             break
                         fi
                         sleep 1
                     done
                 ) &
-                exec /usr/bin/weed "$$@"
+                exec /usr/bin/weed "$$@" "-s3.allowedOrigins=$$OBJECT_STORAGE_ALLOWED_ORIGINS"
             - --
         # Every S3 bucket is its own SeaweedFS collection that grows volumes in batches.
         # By default SeaweedFS preallocates 1 GiB per volume, so a workload that creates
@@ -456,50 +461,56 @@ services:
                 '-s3.port.iceberg=0',
                 '-s3.port.lance=0',
                 '-s3.autoCreateBucket=false',
-                '-s3.allowedOrigins=${OBJECT_STORAGE_ALLOWED_ORIGINS:-http://localhost:8010,http://127.0.0.1:8010,http://localhost:8000}',
             ]
         # SeaweedFS creates buckets after startup via the background loop above, so without
         # this sentinel bin/wait-for-docker would treat the container as ready the instant
         # weed execs and race the bucket bootstrap. The loop touches the sentinel once every
         # required bucket exists.
         healthcheck:
-            test: ['CMD', 'test', '-f', '/tmp/objectstorage-ready']
+            test: ['CMD-SHELL', 'test -f "$${OBJECT_STORAGE_READY_FILE:-/tmp/objectstorage-ready}"']
             interval: 5s
             timeout: 5s
             retries: 30
             start_period: 10s
 
     objectstorage-guard:
-        # Publishes objectstorage on the host, because the dev key is public and any web page
-        # the developer opens can send it requests. A request a browser marks cross-site gets
-        # 403, so a page cannot upload with a signed form POST or open an object, and every
-        # response carries a sandbox CSP, so uploaded HTML cannot run on this origin. The
-        # health check holds traffic until SeaweedFS refuses an unsigned request, which it
-        # accepts while its bootstrap is still removing old access.
+        # The dev key is public, so the browser-facing port checks the target host and
+        # requires an explicit trusted Origin for cross-site requests. The sandbox CSP
+        # keeps uploaded HTML from running on the storage origin. The read-only marker
+        # tracks completion of the current bootstrap, including after a storage restart.
         image: caddy
         restart: on-failure
         entrypoint: sh
-        command: -c 'echo "$$CADDYFILE" > /etc/caddy/Caddyfile && exec caddy run -c /etc/caddy/Caddyfile'
+        command: -c 'printf "%s\n" "$$CADDYFILE" > /etc/caddy/Caddyfile && exec caddy run -c /etc/caddy/Caddyfile'
         environment:
+            OBJECT_STORAGE_ALLOWED_ORIGINS: *objectstorage-origins
             CADDYFILE: |
                 {
                     admin off
                     auto_https off
                 }
                 :19000 {
-                    @cross-site header Sec-Fetch-Site cross-site
+                    @unexpected-host not host localhost 127.0.0.1 objectstorage
+                    @untrusted-cross-site {
+                        header Sec-Fetch-Site cross-site
+                        not expression `{http.request.header.Origin}.matches('^https?://[^*]+$') && {http.request.header.Origin} in {env.OBJECT_STORAGE_ALLOWED_ORIGINS}.split(',')`
+                    }
+                    @ready file {
+                        root /objectstorage-status
+                        try_files /ready
+                    }
                     route {
-                        respond @cross-site 403
-                        reverse_proxy objectstorage:19000 {
+                        respond @unexpected-host 403
+                        respond @untrusted-cross-site 403
+                        reverse_proxy @ready objectstorage:19000 {
                             header_down Content-Security-Policy sandbox
                             header_down X-Content-Type-Options nosniff
-                            health_uri /posthog/
-                            health_status 403
-                            health_interval 1s
-                            lb_try_duration 10s
                         }
+                        respond 503
                     }
                 }
+        volumes:
+            - objectstorage-status:/objectstorage-status:ro
 
     objectstorage-azure:
         image: mcr.microsoft.com/azure-storage/azurite:3.35.0
@@ -1240,5 +1251,6 @@ networks:
         driver: bridge
 
 volumes:
+    objectstorage-status:
     duckgres-data:
     redpanda-data:

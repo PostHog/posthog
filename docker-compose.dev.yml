@@ -781,10 +781,13 @@ services:
             service: objectstorage
         depends_on:
             - objectstorage-guard
+        environment:
+            OBJECT_STORAGE_READY_FILE: /objectstorage-status/ready
         # Named volume from the SeaweedFS swap; the old MinIO volume is left in place
         # because SeaweedFS cannot read its on-disk format.
         volumes:
             - objectstorage-data:/data
+            - objectstorage-status:/objectstorage-status
 
     objectstorage-azure:
         extends:
@@ -1136,6 +1139,7 @@ volumes:
     redpanda-data:
     duckgres-data:
     objectstorage-data:
+    objectstorage-status:
     clickhouse-data:
     zookeeper-data:
     zookeeper-datalog:

@@ -62,10 +62,16 @@ services:
         restart: on-failure
         depends_on:
             - objectstorage-guard
+        environment:
+            OBJECT_STORAGE_ALLOWED_ORIGINS: &objectstorage-origins '${OBJECT_STORAGE_ALLOWED_ORIGINS:-http://localhost}'
+        volumes:
+            - objectstorage-status:/objectstorage-status
         entrypoint:
             - /bin/sh
             - -c
             - |
+                rm -f /objectstorage-status/ready || exit 1
+
                 cleared() {
                     for SETTING in policy cors; do
                         STATUS=$$(curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3 \
@@ -96,14 +102,14 @@ services:
                                 && cleared capture && cleared posthog \
                                 && [ "$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:19000/posthog/)" = 403 ] \
                                 && foreign_origin_refused; then
-                            touch /tmp/objectstorage-ready
+                            touch /objectstorage-status/ready || exit 1
                             echo "Objectstorage SeaweedFS ready, and it refuses unsigned requests and cross-origin reads"
                             break
                         fi
                         sleep 1
                     done
                 ) &
-                exec /usr/bin/weed "$$@"
+                exec /usr/bin/weed "$$@" "-s3.allowedOrigins=$$OBJECT_STORAGE_ALLOWED_ORIGINS"
             - --
         # volumePreallocate=false so per-bucket collections grow on demand instead of
         # reserving 1 GiB per volume — see docker-compose.base.yml `objectstorage`.
@@ -121,44 +127,22 @@ services:
                 '-s3.port.iceberg=0',
                 '-s3.port.lance=0',
                 '-s3.autoCreateBucket=false',
-                '-s3.allowedOrigins=${OBJECT_STORAGE_ALLOWED_ORIGINS:-http://localhost}',
             ]
         healthcheck:
-            test: ['CMD', 'test', '-f', '/tmp/objectstorage-ready']
+            test: ['CMD', 'test', '-f', '/objectstorage-status/ready']
             interval: 5s
             timeout: 5s
             retries: 30
             start_period: 10s
 
     objectstorage-guard:
-        # Publishes objectstorage on loopback, refuses cross-site browser requests and holds
-        # traffic until SeaweedFS refuses unsigned ones. See docker-compose.base.yml.
-        image: caddy
-        restart: on-failure
+        extends:
+            file: ../docker-compose.base.yml
+            service: objectstorage-guard
+        environment:
+            OBJECT_STORAGE_ALLOWED_ORIGINS: *objectstorage-origins
         ports:
             - '127.0.0.1:19000:19000'
-        entrypoint: sh
-        command: -c 'echo "$$CADDYFILE" > /etc/caddy/Caddyfile && exec caddy run -c /etc/caddy/Caddyfile'
-        environment:
-            CADDYFILE: |
-                {
-                    admin off
-                    auto_https off
-                }
-                :19000 {
-                    @cross-site header Sec-Fetch-Site cross-site
-                    route {
-                        respond @cross-site 403
-                        reverse_proxy objectstorage:19000 {
-                            header_down Content-Security-Policy sandbox
-                            header_down X-Content-Type-Options nosniff
-                            health_uri /posthog/
-                            health_status 403
-                            health_interval 1s
-                            lb_try_duration 10s
-                        }
-                    }
-                }
 
     kafka-ui:
         image: provectuslabs/kafka-ui:latest
@@ -186,3 +170,6 @@ services:
         ports:
             - '127.0.0.1:15432:5432'
         command: postgres -c max_connections=1000 -c idle_in_transaction_session_timeout=300000
+
+volumes:
+    objectstorage-status:
