@@ -53,6 +53,7 @@ from products.authorization.backend.facade.enums import Action, ResourceType
 from products.authorization.backend.presentation.querysets import filter_queryset
 from products.batch_exports.backend.facade import api as batch_exports_api
 from products.batch_exports.backend.facade.contracts import InvalidBatchExportFilters
+from products.cdp.backend.abuse.rules import fetch_url_input_keys
 from products.cdp.backend.api.hog_function_template import HogFunctionTemplateSerializer
 from products.cdp.backend.filters import DATA_WAREHOUSE_SOURCES
 from products.cdp.backend.internal_events import (
@@ -91,6 +92,7 @@ from products.cdp.backend.services.icons import CDPIconsService
 from products.cdp.backend.site_functions import get_transpiled_function
 from products.cdp.backend.validation import (
     DUPLICATE_INPUT_KEYS_ERROR,
+    MASKED_SECRET_VALUE,
     HogFunctionFiltersSerializer,
     InputsSchemaSerializer,
     InputsSerializer,
@@ -729,7 +731,64 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             raise serializers.ValidationError("Cannot modify the type of an existing function")
         return value
 
-    def validate(self, attrs):
+    def _validate_secrets_follow_address(self, attrs: dict, instance: Optional[HogFunction]) -> None:
+        """A secret input left out of a request is restored from storage, so changing where an alert destination
+        sends, such as a webhook URL, would carry its stored credentials to the new address. Each stored secret
+        must then be entered again or cleared. The alert API builds these destinations and never edits them."""
+        if not isinstance(instance, HogFunction) or _managed_alert_markers(instance.filters) is None:
+            return
+        hog = attrs.get("hog", instance.hog) or ""
+        # Oversized code is refused further down, and parsing it here first would waste the work.
+        if len(hog.encode("utf-8")) > MAX_HOG_CODE_SIZE_BYTES:
+            return
+        inputs = attrs.get("inputs") or {}
+        template = instance.template
+        # The tracer misses paths that edited code can take, such as a dict changed through a second name, so it
+        # only decides for code the template wrote. In any other code, every changed input could move the address.
+        is_template_code = template is not None and hog.strip() == (template.code or "").strip()
+        url_keys = fetch_url_input_keys(hog) if is_template_code else None
+        # A templated URL input can read any other input, so any change could move the address.
+        if url_keys is not None and any("{" in json.dumps((inputs.get(key) or {}).get("value")) for key in url_keys):
+            url_keys = None
+        stored_values = {
+            key: item.get("value")
+            for key, item in {**(instance.inputs or {}), **(instance.encrypted_inputs or {})}.items()
+            if isinstance(item, dict)
+        }
+        changed = {
+            key
+            for key, item in inputs.items()
+            if isinstance(item, dict) and item.get("value") != stored_values.get(key)
+        }
+        address_changed = changed if url_keys is None else changed & url_keys
+        # New code can send to any address, whatever the inputs hold.
+        code_changed = "hog" in attrs and hog.strip() != (instance.hog or "").strip()
+        if not address_changed and not code_changed:
+            return
+        raw_inputs = getattr(self, "initial_data", {}).get("inputs") or {}
+        # A dictionary secret sent back with masked entries gets those entries restored, so it isn't re-entered.
+        entered = {
+            key
+            for key in explicit_secret_input_keys(raw_inputs)
+            if not (
+                isinstance(raw_inputs[key]["value"], dict) and MASKED_SECRET_VALUE in raw_inputs[key]["value"].values()
+            )
+        }
+        secret_keys = {
+            str(schema["key"])
+            for schema in attrs.get("inputs_schema") or []
+            if isinstance(schema, dict) and schema.get("secret") and "key" in schema
+        }
+        carried = sorted(key for key in secret_keys & (instance.encrypted_inputs or {}).keys() if key not in entered)
+        if carried:
+            raise serializers.ValidationError(
+                {
+                    "inputs": f"Enter {', '.join(carried)} again or clear it. A saved secret isn't kept when "
+                    "you change where this alert destination sends."
+                }
+            )
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         team = self.context["get_team"]()
         attrs["team"] = team  # NOTE: This has to be done at this level
         hog_type = self.context["function_type"]
@@ -811,6 +870,8 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                         "A removed destination is added back from there, not restored here."
                     }
                 )
+
+        self._validate_secrets_follow_address(attrs, instance)
 
         reserved = sorted(
             {
@@ -1631,6 +1692,9 @@ class HogFunctionViewSet(
         configuration = serializer.validated_data["configuration"]
         # Remove the team from the config
         configuration.pop("team")
+        # The validated inputs already hold every stored secret the request kept. The worker lays stored
+        # `encrypted_inputs` over them, which would bring back a secret this test cleared or replaced.
+        configuration["encrypted_inputs"] = {}
 
         mock_async_functions = serializer.validated_data["mock_async_functions"]
         # Native and Segment destinations ignore the mock, so a mocked test of the saved config would deliver.
