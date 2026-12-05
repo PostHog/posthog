@@ -38,9 +38,11 @@ export interface forYouCountLogicActions {
     } // inboxBulkActionsLogic
     reportReviewersChanged: (
         reportId: string,
-        reviewerUuids: string[]
+        reviewerUuids: string[],
+        reviewerCount: number
     ) => {
         reportId: string
+        reviewerCount: number
         reviewerUuids: string[]
     } // inboxBulkActionsLogic
     reportStateChanged: () => {
