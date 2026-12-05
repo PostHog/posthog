@@ -2,7 +2,7 @@ import { MOCK_TEAM_ID } from 'lib/api.mock'
 
 import '@testing-library/jest-dom'
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Provider } from 'kea'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
@@ -10,10 +10,14 @@ import { expectLogic } from 'kea-test-utils'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
+import { placeLinkAvailable } from '~/layout/today/places/todayPlaces'
+import { AUTOMATE_PANE } from '~/layout/today/todayAutomate'
+import { isPaneProductShown, paneProducts } from '~/layout/today/todayPaneProducts'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { AccessControlLevel, AccessControlResourceType, AppContext } from '~/types'
 
+import type { EmailDomainStatusApi } from 'products/integrations/frontend/generated/api.schemas'
 import type {
     MessagingCountsApi,
     MessagingFilterOptionApi,
@@ -51,6 +55,73 @@ const RANGES: Record<string, { buckets: number; interval: MessagingOverviewApi['
 const SENT_PER_BUCKET = 3
 const END = Date.parse('2026-12-05T00:00:00Z')
 
+const INTEGRATIONS = [
+    {
+        id: 11,
+        kind: 'email',
+        config: { domain: 'mail.example.com', email: 'hello@mail.example.com', name: 'Example' },
+        display_name: 'hello@mail.example.com',
+        errors: '',
+        created_at: '2026-11-02T09:00:00Z',
+        created_by: null,
+    },
+    {
+        id: 13,
+        kind: 'email',
+        config: { domain: 'news.example.com', email: 'news@news.example.com', name: 'Example news' },
+        display_name: 'news@news.example.com',
+        errors: '',
+        created_at: '2026-11-03T09:00:00Z',
+        created_by: null,
+    },
+    {
+        id: 12,
+        kind: 'apns',
+        config: { bundle_id: 'com.example.app', team_id: 'EXAMPLE123' },
+        display_name: 'com.example.app',
+        errors: '',
+        created_at: '2026-11-04T09:00:00Z',
+        created_by: null,
+    },
+]
+
+const MAIL_DOMAIN_STATUS: EmailDomainStatusApi = {
+    status: 'records_found',
+    verified: false,
+    checked_at: '2026-12-05T08:00:00Z',
+    steps: [
+        { key: 'domain_added', state: 'done' },
+        { key: 'records_found', state: 'done' },
+        { key: 'verified', state: 'pending' },
+    ],
+    records: [
+        {
+            kind: 'spf',
+            hostname: 'mail.example.com',
+            type: 'TXT',
+            value: 'v=spf1 include:amazonses.com ~all',
+            priority: null,
+            status: 'verified',
+        },
+        {
+            kind: 'dkim',
+            hostname: 'abc._domainkey.mail.example.com',
+            type: 'CNAME',
+            value: 'abc.dkim.amazonses.com',
+            priority: null,
+            status: 'verified',
+        },
+        {
+            kind: 'dmarc',
+            hostname: '_dmarc.mail.example.com',
+            type: 'TXT',
+            value: 'v=DMARC1; p=none;',
+            priority: null,
+            status: 'found',
+        },
+    ],
+}
+
 function flow(index: number): string {
     return `0193a1b2-0000-7000-8000-${String(index).padStart(12, '0')}`
 }
@@ -68,6 +139,7 @@ function overviewFor(
     range: string,
     options: MessagingFilterOptionApi[],
     workflowIds: string[],
+    tab: string,
     offset: number,
     limit: number
 ): MessagingOverviewApi {
@@ -76,7 +148,13 @@ function overviewFor(
         new Date(END - (buckets - i) * hours * 3_600_000).toISOString()
     )
     const zeros = labels.map(() => 0)
-    const sending = options.filter((option) => workflowIds.length === 0 || workflowIds.includes(option.workflow_id))
+    const sending = options
+        .map((option, index) => ({ ...option, paused: index % 10 === 9 }))
+        .filter((option) => workflowIds.length === 0 || workflowIds.includes(option.workflow_id))
+    const paused = sending.filter((option) => option.paused).length
+    const inTab = sending.filter(
+        (option) => tab === 'all' || (tab === 'live' && !option.paused) || (tab === 'paused' && option.paused)
+    )
     const perMessage = buckets * SENT_PER_BUCKET
     return {
         date_from: labels[0],
@@ -109,13 +187,13 @@ function overviewFor(
         tab_counts: {
             all: sending.length,
             needs_attention: 0,
-            live: sending.length,
+            live: sending.length - paused,
             scheduled: 0,
-            paused: 0,
+            paused,
             drafts: 0,
         },
-        count: sending.length,
-        messages: sending.slice(offset, offset + limit).map(({ workflow_id, name }) => ({
+        count: inTab.length,
+        messages: inTab.slice(offset, offset + limit).map(({ workflow_id, name, paused }) => ({
             workflow_id,
             name,
             kind: 'workflow' as const,
@@ -126,7 +204,7 @@ function overviewFor(
             code_email_id: null,
             template_id: null,
             email_sending_paused: false,
-            paused: false,
+            paused,
             updated_at: labels[0],
             needs_attention: false,
             attention_reasons: [],
@@ -147,6 +225,7 @@ describe('MessagingOverviewScene', () => {
     let setupRequests: number
     let releaseHeld: () => void
     let unmount: (() => void) | null
+    let sendingStateWithheld: boolean
 
     function open(url: string, flags: string[] = [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]): void {
         featureFlagLogic.actions.setFeatureFlags(flags, Object.fromEntries(flags.map((flag) => [flag, true])))
@@ -171,6 +250,24 @@ describe('MessagingOverviewScene', () => {
         await waitFor(() => expect(element('messaging-overview-sent-total')).toHaveTextContent(text))
     }
 
+    function pickerOptionNow(name: string): HTMLElement {
+        const popover = document.querySelector<HTMLElement>('.Popover__content')
+        if (!popover) {
+            throw new Error('The message picker is not open')
+        }
+        return within(popover).getByText(name)
+    }
+
+    function pickerOption(name: string): Promise<HTMLElement> {
+        return waitFor(() => pickerOptionNow(name))
+    }
+
+    function rowNames(): string[] {
+        return [...element('messaging-overview-table').querySelectorAll('tbody tr')].map(
+            (row) => row.querySelector('td .font-semibold')?.textContent ?? ''
+        )
+    }
+
     function shownRequests(): Record<string, string>[] {
         return requests.map(({ date_from, workflow_ids }) => ({ date_from, ...(workflow_ids ? { workflow_ids } : {}) }))
     }
@@ -180,6 +277,7 @@ describe('MessagingOverviewScene', () => {
         requests = []
         setupRequests = 0
         unmount = null
+        sendingStateWithheld = false
         const held = new Promise<void>((resolve) => {
             releaseHeld = resolve
         })
@@ -192,17 +290,25 @@ describe('MessagingOverviewScene', () => {
                         await held
                         return [500, { detail: 'Server error' }]
                     }
-                    return [
-                        200,
-                        overviewFor(
-                            params.date_from,
-                            options,
-                            params.workflow_ids?.split(',') ?? [],
-                            Number(params.offset),
-                            Number(params.limit)
-                        ),
-                    ]
+                    const overview = overviewFor(
+                        params.date_from,
+                        options,
+                        params.workflow_ids?.split(',') ?? [],
+                        params.tab,
+                        Number(params.offset),
+                        Number(params.limit)
+                    )
+                    if (sendingStateWithheld) {
+                        overview.health.email_sending_paused = null
+                    }
+                    return [200, overview]
                 },
+                '/api/projects/:team_id/integrations/': () => [
+                    200,
+                    { count: INTEGRATIONS.length, next: null, previous: null, results: INTEGRATIONS },
+                ],
+                '/api/projects/:team_id/integrations/:id/email/status/': ({ params }) =>
+                    params.id === '11' ? [200, MAIL_DOMAIN_STATUS] : [500, { detail: 'Server error' }],
                 '/api/projects/:team_id/workflow_setup/status/': () => {
                     setupRequests += 1
                     return [
@@ -267,11 +373,11 @@ describe('MessagingOverviewScene', () => {
         open('/messaging?page=2')
         await sentTotal('42')
         fireEvent.click(element('messaging-overview-message-filter'))
-        await screen.findByText('Message 1')
+        await pickerOption('Message 1')
 
         jest.useFakeTimers()
         for (const name of ['Message 1', 'Message 1', 'Message 2']) {
-            fireEvent.click(screen.getByText(name))
+            fireEvent.click(pickerOptionNow(name))
             act(() => {
                 jest.advanceTimersByTime(100)
             })
@@ -288,16 +394,16 @@ describe('MessagingOverviewScene', () => {
         expect(shownRequests()).toEqual([{ date_from: '7d' }, { date_from: '7d', workflow_ids: FLOW_1 }])
         expect(requests.at(-1)?.offset).toEqual('0')
         expect(router.values.searchParams).toEqual({ messages: FLOW_1 })
+        expect(rowNames()).toEqual(['Message 1'])
     })
 
     it('sends one request when the range changes while a picker click waits', async () => {
         open('/messaging')
         await sentTotal('42')
         fireEvent.click(element('messaging-overview-message-filter'))
-        await screen.findByText('Message 2')
 
         jest.useFakeTimers()
-        fireEvent.click(screen.getByText('Message 2'))
+        fireEvent.click(await pickerOption('Message 2'))
         fireEvent.click(element('messaging-overview-date-range-30d'))
         act(() => {
             jest.advanceTimersByTime(1000)
@@ -316,7 +422,7 @@ describe('MessagingOverviewScene', () => {
 
         fireEvent.click(element('messaging-overview-message-filter'))
         fireEvent.change(await screen.findByPlaceholderText('Search messages'), { target: { value: 'Message 201' } })
-        fireEvent.click(await screen.findByText('Message 201'))
+        fireEvent.click(await pickerOption('Message 201'))
 
         expect(element('messaging-overview-results')).not.toHaveClass('opacity-50')
         expect(element('messaging-overview-message-filter')).toHaveTextContent('Messages: 200 of 202')
@@ -340,38 +446,110 @@ describe('MessagingOverviewScene', () => {
     })
 
     it.each([
-        ['an editor the setup steps', AccessControlLevel.Editor, 'Set up a channel to send from', 1, true],
+        ['an editor the setup steps', AccessControlLevel.Editor, false, 'Set up a channel to send from', 1, true],
         [
             'a viewer an empty state without asking for setup',
             AccessControlLevel.Viewer,
+            false,
             'No messages to show',
             0,
             false,
         ],
-    ])('shows a project with no messages to %s', async (_, level, heading, expectedSetupRequests, showsNextStep) => {
-        const priorAppContext = window.POSTHOG_APP_CONTEXT
-        window.POSTHOG_APP_CONTEXT = {
-            ...priorAppContext,
-            resource_access_control: {
-                ...priorAppContext?.resource_access_control,
-                [AccessControlResourceType.Workflow]: level,
-            },
-        } as AppContext
-        try {
-            options = []
-            open('/messaging')
+        [
+            'an editor denied some workflows an empty state without asking for setup',
+            AccessControlLevel.Editor,
+            true,
+            'No messages to show',
+            0,
+            false,
+        ],
+    ])(
+        'shows a project with no messages to %s',
+        async (_, level, withheld, heading, expectedSetupRequests, showsNextStep) => {
+            const priorAppContext = window.POSTHOG_APP_CONTEXT
+            window.POSTHOG_APP_CONTEXT = {
+                ...priorAppContext,
+                resource_access_control: {
+                    ...priorAppContext?.resource_access_control,
+                    [AccessControlResourceType.Workflow]: level,
+                },
+            } as AppContext
+            try {
+                options = []
+                sendingStateWithheld = withheld
+                open('/messaging')
 
-            expect(await screen.findByText(heading)).toBeInTheDocument()
-            await expectLogic(messagingOverviewLogic).toFinishAllListeners()
-            expect(setupRequests).toEqual(expectedSetupRequests)
-            expect(
-                document.querySelector('[data-attr="messaging-overview-onboarding-next-step"]')?.getAttribute('href')
-            ).toEqual(
-                showsNextStep ? `/project/${MOCK_TEAM_ID}/workflows/onboarding?path=messaging&step=channel` : undefined
-            )
-        } finally {
-            window.POSTHOG_APP_CONTEXT = priorAppContext
+                expect(await screen.findByText(heading)).toBeInTheDocument()
+                await expectLogic(messagingOverviewLogic).toFinishAllListeners()
+                expect(setupRequests).toEqual(expectedSetupRequests)
+                expect(
+                    document
+                        .querySelector('[data-attr="messaging-overview-onboarding-next-step"]')
+                        ?.getAttribute('href')
+                ).toEqual(
+                    showsNextStep
+                        ? `/project/${MOCK_TEAM_ID}/workflows/onboarding?path=messaging&step=channel`
+                        : undefined
+                )
+            } finally {
+                window.POSTHOG_APP_CONTEXT = priorAppContext
+            }
         }
+    )
+
+    it('pages through the table and resets to the first page on a tab change', async () => {
+        options = optionsFor(Array.from({ length: 30 }, (_, index) => flow(index + 1)))
+        open('/messaging')
+        await waitFor(() => expect(rowNames()).toHaveLength(25))
+
+        fireEvent.click(document.querySelector('[aria-label="Next page"]') as HTMLElement)
+        await waitFor(() =>
+            expect(rowNames()).toEqual(['Message 26', 'Message 27', 'Message 28', 'Message 29', 'Message 30'])
+        )
+        expect(router.values.searchParams).toEqual({ page: 2 })
+        expect(requests.map(({ tab, offset }) => [tab, offset])).toEqual([
+            ['all', '0'],
+            ['all', '25'],
+        ])
+
+        fireEvent.click(screen.getByText('Paused 3'))
+        await waitFor(() => expect(rowNames()).toEqual(['Message 10', 'Message 20', 'Message 30']))
+        expect(router.values.searchParams).toEqual({ tab: 'paused' })
+        expect(requests.slice(2).map(({ tab, offset }) => [tab, offset])).toEqual([['paused', '0']])
+    })
+
+    it('flips the health card to the channels and back', async () => {
+        open('/messaging')
+        await sentTotal('42')
+
+        fireEvent.click(element('messaging-overview-view-channels'))
+        const channels = await waitFor(() => element('messaging-overview-channels'))
+        await waitFor(() => expect(channels).toHaveTextContent('DMARC pending'))
+        expect(channels).toHaveTextContent('mail.example.com')
+        expect(channels).toHaveTextContent('SPF verified')
+        expect(channels).toHaveTextContent('DKIM verified')
+        expect(channels).toHaveTextContent('news.example.com')
+        expect(channels).toHaveTextContent("Couldn't check the DNS records.")
+        expect(channels).toHaveTextContent('Apple Push Notifications')
+
+        fireEvent.click(element('messaging-overview-back-to-health'))
+        expect(element('messaging-overview-health-card')).toHaveTextContent('Messaging health')
+        expect(document.querySelector('[data-attr="messaging-overview-channels"]')).toBeNull()
+    })
+
+    it.each([
+        [
+            'leads the Automate pane and its saved place with its flag on',
+            { [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]: true },
+            'messaging',
+        ],
+        ['stays out of the Automate pane and its saved place with its flag off', {}, 'workflows'],
+    ])('%s', (_, flags, firstKey) => {
+        const shown = paneProducts(AUTOMATE_PANE).lead.filter((product) => isPaneProductShown(product, flags))
+
+        expect(shown[0]?.key).toEqual(firstKey)
+        expect(shown.some((product) => product.href === '/messaging')).toBe(firstKey === 'messaging')
+        expect(placeLinkAvailable('/messaging', flags)).toBe(firstKey === 'messaging')
     })
 
     it('sends a person without the flag to workflows and never requests the overview', async () => {
