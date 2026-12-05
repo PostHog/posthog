@@ -5,7 +5,7 @@ from uuid import UUID
 
 import pytest
 import time_machine
-from posthog.test.base import BaseTest
+from posthog.test.base import BaseTest, ClickhouseTestMixin
 from unittest.mock import patch
 
 from parameterized import parameterized
@@ -17,15 +17,20 @@ from posthog.models.team import Team
 
 from products.alerts_platform.backend.facade import api as platform_api
 from products.alerts_platform.backend.facade.contracts import (
+    AlertDestinationData,
+    AlertEventKind,
+    ControlChangeKind,
+    DestinationType,
     InvalidPlatformAlertEdit,
     NativeAlertLifecycle,
+    NewAlertDestination,
     OrganizationAlertSettings,
     PlatformAlertNotEditable,
     SourceConfigSpec,
     SourceKind,
 )
-from products.alerts_platform.backend.facade.enums import PlatformAlertOwner
-from products.alerts_platform.backend.models import PlatformAlertConfiguration
+from products.alerts_platform.backend.facade.enums import PlatformAlertOwner, PlatformAlertState
+from products.alerts_platform.backend.models import PlatformAlert, PlatformAlertConfiguration
 
 _SOURCE_CONFIGS = "products.alerts_platform.backend.logic.source_configs.spec"
 NOW = datetime(2026, 11, 23, 12, 0, tzinfo=UTC)
@@ -40,7 +45,7 @@ class _SpendConfig(BaseModel):
 SETTINGS = OrganizationAlertSettings(name="Spend", enabled=True, source_config={"metric": "current"})
 
 
-class TestOrganizationAlerts(BaseTest):
+class _OrganizationAlertTest(BaseTest):
     def setUp(self) -> None:
         super().setUp()
         spec = SourceConfigSpec(
@@ -62,6 +67,8 @@ class TestOrganizationAlerts(BaseTest):
             created_by_id=self.user.id,
         ).id
 
+
+class TestOrganizationAlerts(_OrganizationAlertTest):
     def test_a_create_stores_the_organization_defaults_on_the_home_team(self) -> None:
         configuration_id = self._create()
 
@@ -177,6 +184,58 @@ class TestOrganizationAlerts(BaseTest):
         assert page.total == 0
         stored = PlatformAlertConfiguration.objects.unscoped().get(id=configuration_id)
         assert (stored.name, stored.snooze_until) == ("Spend", None)
+
+
+class TestOrganizationAlertsOutliveTheirHomeTeam(ClickhouseTestMixin, _OrganizationAlertTest):
+    def _firing_alert_with_a_destination(self) -> UUID:
+        configuration_id = self._create()
+        configuration = PlatformAlertConfiguration.objects.unscoped().get(id=configuration_id)
+        PlatformAlert.objects.create(team_id=self.team.id, configuration=configuration, state=PlatformAlertState.FIRING)
+        platform_api.create_alert_destinations(
+            team_id=self.team.id,
+            configuration_id=configuration_id,
+            destinations=[
+                NewAlertDestination(
+                    data=AlertDestinationData(type=DestinationType.WEBHOOK, webhook_url="https://example.com/hook"),
+                    event_kinds=(AlertEventKind.FIRING,),
+                )
+            ],
+        )
+        return configuration_id
+
+    @parameterized.expand([("the home team alone", 1), ("the home team and the next oldest", 2)])
+    def test_deleting_the_home_team_moves_its_organization_alerts_to_the_oldest_surviving_team(
+        self, _name: str, deleted_count: int
+    ) -> None:
+        teams = [self.team, *(Team.objects.create(organization=self.organization, name=f"Team {i}") for i in range(2))]
+        survivor = teams[deleted_count]
+        configuration_id = self._firing_alert_with_a_destination()
+        project_alert = PlatformAlertConfiguration.objects.create(
+            team_id=self.team.id, name="Logs", source_kind=SourceKind.LOGS.value, check_interval_minutes=5
+        )
+
+        with self.captureOnCommitCallbacks(execute=True):
+            Team.objects.filter(id__in=[team.id for team in teams[:deleted_count]]).delete()
+
+        moved = PlatformAlertConfiguration.objects.unscoped().get(id=configuration_id)
+        assert (moved.team_id, moved.enabled, moved.next_check_at) == (survivor.id, False, None)
+        assert not PlatformAlert.objects.unscoped().filter(configuration_id=configuration_id).exists()
+        assert platform_api.list_alert_destinations(team_id=survivor.id, configuration_id=configuration_id) == ()
+        assert not PlatformAlertConfiguration.objects.unscoped().filter(id=project_alert.id).exists()
+        page = platform_api.control_changes_by_public_id(
+            team_id=survivor.id, public_id=configuration_id, kinds=[ControlChangeKind.DISABLE], limit=10
+        )
+        assert page is not None
+        assert [(change.previous_state, change.state) for change in page.changes] == [
+            (PlatformAlertState.FIRING, PlatformAlertState.NOT_FIRING)
+        ]
+
+    def test_deleting_the_organization_deletes_its_organization_alerts(self) -> None:
+        configuration_id = self._firing_alert_with_a_destination()
+
+        self.organization.delete()
+
+        assert not PlatformAlertConfiguration.objects.unscoped().filter(id=configuration_id).exists()
 
 
 def _address(organization_id: UUID, configuration_id: UUID) -> dict[str, Any]:

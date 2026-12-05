@@ -19,6 +19,7 @@ from posthog.dataclasses import frozen
 from posthog.models import Team
 
 from products.alerts_platform.backend.facade.contracts import (
+    ORGANIZATION_SOURCE_KINDS,
     AlertEventKind,
     CheckFailure,
     ControlChangeKind,
@@ -59,9 +60,11 @@ from products.alerts_platform.backend.logic.platform_alert_events import (
     insert_events,
 )
 from products.alerts_platform.backend.models import (
+    AlertDestination,
     PlatformAlert,
     PlatformAlertConfiguration,
     PlatformAlertDeliveryHold,
+    PlatformAlertDeliveryPath,
     PlatformAlertThread,
 )
 
@@ -1363,3 +1366,63 @@ def disable_configurations(
         # admit a switched-off team again through a new alert.
         rows.filter(enabled=False, switched_off_at__isnull=True).update(switched_off_at=at)
         return rows.filter(enabled=True).update(enabled=False, switched_off_at=at)
+
+
+def rehome_organization_alerts(*, from_team_id: int, to_team_id: int | None, now: datetime) -> int:
+    """Moves the organization alerts homed on a team that is being deleted to `to_team_id`, or deletes
+    them when the organization has no other team. Returns how many it moved.
+
+    A moved alert is switched off, unmuted and at rest, so a person has to turn it on again on its new
+    home. Its destinations, instances, threads and holds go. A Slack destination sends through an
+    integration of the deleted team, and the rest describe incidents on destinations that no longer exist.
+    History recorded under the old team stays there, so the new home starts with the switch-off.
+    """
+    organization_kinds = [kind.value for kind in ORGANIZATION_SOURCE_KINDS]
+    with transaction.atomic():
+        # nosemgrep: idor-lookup-without-team (scoped by `from_team_id`, the team being deleted)
+        rows = PlatformAlertConfiguration.objects.unscoped().filter(
+            team_id=from_team_id, source_kind__in=organization_kinds
+        )
+        configurations = list(rows.select_for_update())
+        if not configurations:
+            return 0
+        if to_team_id is None:
+            rows.delete()
+            return 0
+
+        ids = [configuration.id for configuration in configurations]
+        previous_states = {
+            configuration.id: shown_state(configuration, now=now)
+            for configuration in configurations
+            if configuration.enabled
+        }
+        for model in (
+            AlertDestination,
+            PlatformAlert,
+            PlatformAlertThread,
+            PlatformAlertDeliveryPath,
+            PlatformAlertDeliveryHold,
+        ):
+            # nosemgrep: idor-lookup-without-team (scoped by configuration ids read under `from_team_id`)
+            model.objects.unscoped().filter(configuration_id__in=ids).delete()
+        rows.update(
+            team_id=to_team_id,
+            enabled=False,
+            snooze_until=None,
+            next_check_at=None,
+            updated_at=now,
+            **_CLEAN_START,
+        )
+
+        # nosemgrep: idor-lookup-without-team (scoped by `to_team_id`, which the alerts just moved to)
+        moved = PlatformAlertConfiguration.objects.unscoped().filter(team_id=to_team_id, id__in=previous_states)
+        record_history_after_commit(
+            to_team_id,
+            [
+                control_change_row(
+                    configuration, ControlChangeKind.DISABLE, previous_state=previous_states[configuration.id], now=now
+                )
+                for configuration in moved
+            ],
+        )
+    return len(configurations)

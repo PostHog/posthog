@@ -20,7 +20,12 @@ from posthog.models.activity_logging.model_activity import ModelActivityMixin
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 from posthog.models.utils import UUIDModel
 
-from products.alerts_platform.backend.facade.contracts import MAX_HOLD_REASON_LENGTH, DestinationType, Grouping
+from products.alerts_platform.backend.facade.contracts import (
+    MAX_HOLD_REASON_LENGTH,
+    ORGANIZATION_SOURCE_KINDS,
+    DestinationType,
+    Grouping,
+)
 from products.alerts_platform.backend.facade.enums import (
     DeliveryPath,
     HoldRelease,
@@ -32,6 +37,17 @@ from products.alerts_platform.backend.facade.enums import (
     PlatformAlertOwner,
     PlatformAlertState,
 )
+
+
+def cascade_project_alerts(collector: Any, field: Any, sub_objs: Any, using: str) -> None:
+    """Cascades a team's deletion to its project alerts and leaves its organization alerts.
+
+    An organization alert outlives its home team: a `pre_delete` receiver on the team moves it to
+    another of the organization's teams. The receiver cannot do it alone, because Django fetches the
+    rows a cascade deletes before any `pre_delete` receiver runs, and deletes them by id after.
+    """
+    organization_kinds = [kind.value for kind in ORGANIZATION_SOURCE_KINDS]
+    models.CASCADE(collector, field, sub_objs.exclude(source_kind__in=organization_kinds), using)
 
 
 def single_instance_grouping() -> dict[str, object]:
@@ -62,7 +78,7 @@ class PlatformAlertConfiguration(ModelActivityMixin, TeamScopedRootMixin, UUIDMo
 
     # No database constraint: creating one takes a lock on `posthog_team` that queues behind
     # live writes. Django still cascades in Python, which is the only path that deletes a team.
-    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
+    team = models.ForeignKey("posthog.Team", on_delete=cascade_project_alerts, db_constraint=False, related_name="+")
 
     # `CreatedMetaFields` is deliberately not used: its `created_by` is a foreign key to
     # `posthog_user`, and creating that constraint locks a table every request writes.
