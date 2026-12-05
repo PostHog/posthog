@@ -18,7 +18,7 @@ import hashlib
 import threading
 from collections.abc import Callable
 from dataclasses import field
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 from urllib.parse import urlparse
 
 from django.conf import settings
@@ -35,7 +35,7 @@ from posthog.security.llm_prompt_sanitization import (
 )
 
 from products.aeo.backend.brand import names_brand
-from products.aeo.backend.facade.contracts import ANSWER_SNIPPET_CHARS, CheckMode
+from products.aeo.backend.facade.contracts import AEO_DATAFORSEO_ENGINES_FLAG, ANSWER_SNIPPET_CHARS, CheckMode
 
 logger = structlog.get_logger(__name__)
 
@@ -46,6 +46,14 @@ CLAUDE_WEB_SEARCH = "claude-web-search"
 OPENAI_WEB_SEARCH = "openai-web-search"
 CLAUDE_NO_SEARCH = "claude-no-search"
 OPENAI_NO_SEARCH = "openai-no-search"
+GEMINI_NO_SEARCH = "gemini-no-search"
+# Answered by DataForSEO from the assistant's consumer app or page (see dataforseo.py).
+CHATGPT_APP = "chatgpt-app"
+GOOGLE_AI_MODE = "google-ai-mode"
+GEMINI_APP = "gemini-app"
+GOOGLE_AI_OVERVIEW = "google-ai-overview"
+# Perplexity's API answer through DataForSEO's LLM Responses, not the perplexity.ai page.
+PERPLEXITY_API = "perplexity-api"
 
 # Anthropic's server-side web search tool. The gateway passes server tool
 # blocks through unchanged on the native /messages path.
@@ -119,6 +127,15 @@ class CitationEngine(Protocol):
     mode: CheckMode
 
     def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck: ...
+
+
+@runtime_checkable
+class RevocableEngine(Protocol):
+    """An engine a run can turn off part way, when the project's flag or setting closes on it."""
+
+    name: str
+
+    def revoke(self) -> None: ...
 
 
 class _ThreadSessions:
@@ -542,6 +559,18 @@ class ClaudeWebSearchEngine:
         return CitationCheck(engine=self.name, model=self.model, mode=self.mode, trace_id=trace_id, error=error)
 
 
+class GeminiNoSearchEngine(ClaudeWebSearchEngine):
+    """Gemini through the gateway's Anthropic-format /messages path, which the gateway translates to Gemini's
+    generateContent. It never searches: Google's search grounding terms forbid storing and analysing the results,
+    so the gateway does not offer the tool."""
+
+    def __init__(self, model: str | None = None, *, search: bool = False) -> None:
+        if search:
+            raise ValueError("Gemini through the gateway has no web search")
+        super().__init__(model or settings.AEO_GEMINI_MODEL, search=False)
+        self.name = GEMINI_NO_SEARCH
+
+
 def _post_gateway_responses(
     gateway: AIGatewayConfig,
     sessions: _ThreadSessions,
@@ -636,17 +665,49 @@ def _answered_check(engine: CitationEngine, trace_id: str, parsed: ParsedAnswer)
 
 @frozen
 class EngineSpec:
-    """An engine a project can run. `default_enabled` applies until someone changes the project's setting."""
+    """An engine a project can run. `default_enabled` applies until someone changes the project's setting.
+
+    An engine with a `feature_flag` exists only for the projects in that flag: elsewhere it is not listed and
+    never runs."""
 
     engine: str
     mode: CheckMode
     default_enabled: bool
     build: Callable[[], CitationEngine]
     is_configured: Callable[[], bool]
+    feature_flag: str | None = None
+    # Shown wherever the engine is turned on or its answers are read, the UI and the API alike.
+    notice: str | None = None
 
 
 def _gateway_configured() -> bool:
     return resolve_ai_gateway_config() is not None
+
+
+def dataforseo_configured() -> bool:
+    return bool(settings.DATAFORSEO_LOGIN and settings.DATAFORSEO_PASSWORD)
+
+
+DATAFORSEO_NOTICE = "Answers for this engine come from a third-party data provider (DataForSEO). Prompts shouldn't contain personal data."
+
+
+def _dataforseo_spec(engine: str) -> EngineSpec:
+    """Each DataForSEO engine starts off and sits behind the closed-alpha flag, as legal cleared them."""
+
+    def build() -> CitationEngine:
+        from products.aeo.backend.dataforseo import build_engine  # noqa: PLC0415 -- it builds on this module
+
+        return build_engine(engine)
+
+    return EngineSpec(
+        engine=engine,
+        mode=CheckMode.WEB_SEARCH,
+        default_enabled=False,
+        build=build,
+        is_configured=dataforseo_configured,
+        feature_flag=AEO_DATAFORSEO_ENGINES_FLAG,
+        notice=DATAFORSEO_NOTICE,
+    )
 
 
 # Display order. The no-search variants cost a gateway call each, so they start off.
@@ -679,8 +740,27 @@ ENGINE_SPECS: tuple[EngineSpec, ...] = (
         build=lambda: OpenAIWebSearchEngine(search=False),
         is_configured=_gateway_configured,
     ),
+    EngineSpec(
+        engine=GEMINI_NO_SEARCH,
+        mode=CheckMode.NO_SEARCH,
+        default_enabled=False,
+        build=GeminiNoSearchEngine,
+        is_configured=_gateway_configured,
+        # Part of the same closed alpha as the DataForSEO engines, though it runs on the gateway.
+        feature_flag=AEO_DATAFORSEO_ENGINES_FLAG,
+    ),
+    _dataforseo_spec(CHATGPT_APP),
+    _dataforseo_spec(GOOGLE_AI_MODE),
+    _dataforseo_spec(GEMINI_APP),
+    _dataforseo_spec(GOOGLE_AI_OVERVIEW),
+    _dataforseo_spec(PERPLEXITY_API),
 )
 ENGINE_SPECS_BY_ID: dict[str, EngineSpec] = {spec.engine: spec for spec in ENGINE_SPECS}
+
+
+def engine_notice(engine: str) -> str | None:
+    spec = ENGINE_SPECS_BY_ID.get(engine)
+    return spec.notice if spec else None
 
 
 def available_engines() -> list[CitationEngine]:

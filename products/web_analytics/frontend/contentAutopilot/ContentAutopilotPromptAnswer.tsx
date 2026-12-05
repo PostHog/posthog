@@ -16,7 +16,7 @@ import { ContentAutopilotCitationsLink } from './ContentAutopilotCitationsLink'
 import { CITATIONS_MAX_DATE_FROM } from './contentAutopilotCitationsModalLogic'
 import { ContentAutopilotEngineLabel } from './ContentAutopilotEngineLabel'
 import { contentAutopilotPromptDetailLogic } from './contentAutopilotPromptDetailLogic'
-import { checkPromptVersion, engineLabel } from './utils'
+import { DATAFORSEO_ANSWERS_NOTE, checkPromptVersion, engineLabel, isDataForSeoEngine } from './utils'
 
 // Engine output is third-party text: only plain http(s) URLs become links.
 const isWebUrl = (url: string): boolean => /^https?:\/\//i.test(url)
@@ -101,6 +101,11 @@ export const ContentAutopilotPromptAnswer = (): JSX.Element => {
                         <span>Version {checkPromptVersion(shownCheck)}</span>
                         <span className="min-w-0 break-all">Model: {shownCheck.model}</span>
                     </div>
+                    {isDataForSeoEngine(shownCheck.engine) ? (
+                        <Text size="xs" variant="muted" className="m-0">
+                            {DATAFORSEO_ANSWERS_NOTE}
+                        </Text>
+                    ) : null}
 
                     {shownCheck.check_failed ? (
                         <Text size="xs" variant="muted" className="m-0 break-words">
@@ -112,6 +117,7 @@ export const ContentAutopilotPromptAnswer = (): JSX.Element => {
                             <div className="grid grid-cols-1 @3xl/prompt-report:grid-cols-3 gap-4">
                                 <div className="min-w-0 @3xl/prompt-report:col-span-2">
                                     <ContentAutopilotAnswerText
+                                        engine={shownCheck.engine}
                                         text={shownAnswerBody.text}
                                         mentions={shownAnswerMentions}
                                         sentences={shownAnswerBody.sentences}

@@ -1,0 +1,114 @@
+{
+    "engine": "gemini-app",
+    "prompt": "What should a photographer use to back up client shoots?",
+    "body": {
+        "version": "0.1.20261204",
+        "status_code": 20000,
+        "status_message": "Ok.",
+        "time": "31.0 sec.",
+        "cost": 0.004,
+        "tasks_count": 1,
+        "tasks_error": 0,
+        "tasks": [
+            {
+                "id": "12051200-3333-0000-0000-000000000001",
+                "status_code": 20000,
+                "status_message": "Ok.",
+                "time": "30.9 sec.",
+                "cost": 0.004,
+                "result_count": 1,
+                "path": ["v3", "ai_optimization", "gemini", "llm_scraper", "live", "advanced"],
+                "data": {
+                    "api": "ai_optimization",
+                    "function": "llm_scraper",
+                    "se": "gemini",
+                    "keyword": "",
+                    "location_code": 2840,
+                    "language_code": "en"
+                },
+                "result": [
+                    {
+                        "keyword": "What should a photographer use to back up client shoots?",
+                        "location_code": 2840,
+                        "language_code": "en",
+                        "model": "gemini-3-flash",
+                        "datetime": "2026-12-05 09:10:00 +00:00",
+                        "markdown": "Photographers usually pair a local drive with a cloud copy.\n\n![Backup diagram](https://lh3.example.com/backup-diagram.png)\n\n| Service | Good for |\n|---|---|\n| Tundrabox | Long-term archive |\n| Hedgebox | Sharing proofs with clients |",
+                        "sources": [
+                            {
+                                "type": "gemini_source",
+                                "title": "Tundrabox archive",
+                                "snippet": "A snippet.",
+                                "domain": "tundrabox.net",
+                                "url": "https://tundrabox.net/archive",
+                                "source_name": "Tundrabox archive",
+                                "markdown": "[Tundrabox archive](https://tundrabox.net/archive)"
+                            },
+                            {
+                                "type": "gemini_source",
+                                "title": "Photo backup guide",
+                                "snippet": "A snippet.",
+                                "domain": "storagebench.org",
+                                "url": "https://storagebench.org/photo-backup?utm_source=gemini",
+                                "source_name": "Photo backup guide",
+                                "markdown": "[Photo backup guide](https://storagebench.org/photo-backup?utm_source=gemini)"
+                            }
+                        ],
+                        "se_results_count": 0,
+                        "item_types": ["gemini_text", "gemini_table", "gemini_images"],
+                        "items_count": 3,
+                        "items": [
+                            {
+                                "type": "gemini_text",
+                                "rank_group": 1,
+                                "rank_absolute": 1,
+                                "markdown": "Photographers usually pair a local drive with a cloud copy.",
+                                "original_text": "Photographers usually pair a local drive with a cloud copy.",
+                                "sources": null
+                            }
+                        ]
+                    }
+                ]
+            }
+        ]
+    },
+    "expected": {
+        "error": null,
+        "answer_text": "Photographers usually pair a local drive with a cloud copy.\n\n| Service | Good for |\n|---|---|\n| Tundrabox | Long-term archive |\n| Hedgebox | Sharing proofs with clients |",
+        "cited_urls": ["https://tundrabox.net/archive", "https://storagebench.org/photo-backup"],
+        "retrieved_urls": [],
+        "search_queries": [],
+        "top_cited_domains": ["tundrabox.net", "storagebench.org"],
+        "cited": false,
+        "target_urls": [],
+        "target_best_position": null,
+        "names_brand": true,
+        "brands": [
+            {
+                "brand": "Tundrabox",
+                "mentions": [["Tundrabox", "name"]],
+                "cited": true,
+                "retrieved": false,
+                "citation_position": 1,
+                "matched_by": "name"
+            },
+            {
+                "brand": "Hedgebox",
+                "mentions": [["Hedgebox", "name"]],
+                "cited": false,
+                "retrieved": false,
+                "citation_position": null,
+                "matched_by": "name"
+            },
+            {
+                "brand": "Storagebench",
+                "mentions": [],
+                "cited": true,
+                "retrieved": false,
+                "citation_position": 2,
+                "matched_by": "citation"
+            }
+        ],
+        "cost_usd": 0.004
+    }
+}

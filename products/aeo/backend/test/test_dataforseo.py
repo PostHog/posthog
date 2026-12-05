@@ -1,0 +1,372 @@
+import json
+import uuid
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+from unittest.mock import MagicMock, patch
+
+from django.test import override_settings
+
+import requests
+import responses
+from parameterized import parameterized
+
+from posthog.egress.dataforseo.transport import DATAFORSEO_API_URL, DataForSEOEgressBudgetExhausted
+from posthog.models.organization import Organization
+from posthog.models.team import Team
+
+from products.aeo.backend.dataforseo import ENDPOINTS, LiveResult, build_engine, post_live
+from products.aeo.backend.engine_settings import list_engine_settings, update_engine_setting
+from products.aeo.backend.engines import (
+    CHATGPT_APP,
+    GEMINI_APP,
+    GEMINI_NO_SEARCH,
+    GOOGLE_AI_MODE,
+    GOOGLE_AI_OVERVIEW,
+    PERPLEXITY_API,
+    _ThreadSessions,
+)
+from products.aeo.backend.facade.contracts import EngineNotFoundError, EngineSettingUpdate
+from products.aeo.backend.models import AEOCitationCheck
+from products.aeo.backend.runner import revoke_closed_engines, run_citation_checks
+from products.aeo.backend.seeding import PromptCandidate, upsert_prompts
+from products.aeo.backend.test.factories import create_own_brand
+
+PATH = "/v3/ai_optimization/chat_gpt/llm_scraper/live/advanced"
+URL = f"{DATAFORSEO_API_URL}{PATH}"
+RESULT = {"markdown": "An answer.", "sources": []}
+
+
+def envelope(
+    status_code: int = 20000,
+    status_message: str = "Ok.",
+    *,
+    result: list[dict[str, Any]] | None = None,
+    cost: float = 0.004,
+    top_status_code: int = 20000,
+) -> dict[str, Any]:
+    """DataForSEO's response shape: a 200 whose envelope and task each carry their own status."""
+    return {
+        "version": "0.1.20261204",
+        "status_code": top_status_code,
+        "status_message": "Ok." if top_status_code == 20000 else "Authentication failed.",
+        "cost": cost,
+        "tasks_count": 1,
+        "tasks_error": 0 if status_code == 20000 else 1,
+        "tasks": [
+            {
+                "id": "12051200-0000-0000-0000-000000000000",
+                "status_code": status_code,
+                "status_message": status_message,
+                "cost": cost,
+                "result_count": len(result or []),
+                "data": {},
+                "result": result,
+            }
+        ],
+    }
+
+
+@pytest.fixture(autouse=True)
+def dataforseo_account() -> Iterator[None]:
+    # A budget no test can spend, so the shared limiter neither sheds nor paces these calls.
+    with (
+        override_settings(
+            DATAFORSEO_LOGIN="login",
+            DATAFORSEO_PASSWORD="password",
+            DATAFORSEO_EGRESS_PER_MINUTE_BUDGET=1_000_000,
+            DATAFORSEO_EGRESS_HOURLY_BUDGET=1_000_000,
+        ),
+        patch("products.aeo.backend.dataforseo.DATAFORSEO_BACKOFF", MagicMock()),
+    ):
+        yield
+
+
+@parameterized.expand(
+    [
+        ("answered", [{"json": envelope(result=[RESULT])}], LiveResult(result=RESULT, cost_usd=0.004), 1),
+        (
+            "task_error_keeps_its_cost",
+            [{"json": envelope(40210, "Insufficient funds.", cost=0)}],
+            LiveResult(cost_usd=0.0, error="dataforseo_40210: Insufficient funds."),
+            1,
+        ),
+        (
+            "envelope_error",
+            [{"json": envelope(top_status_code=40100, cost=0)}],
+            LiveResult(cost_usd=0.0, error="dataforseo_40100: Authentication failed."),
+            1,
+        ),
+        (
+            "too_many_simultaneous_requests_retries",
+            [{"json": envelope(40209, "Too many simultaneous queries.", cost=0)}, {"json": envelope(result=[RESULT])}],
+            LiveResult(result=RESULT, cost_usd=0.004),
+            2,
+        ),
+        (
+            "rate_limit_until_the_attempts_run_out",
+            [{"json": envelope(40202, "The rate-limit per minute has been exceeded.", cost=0)}] * 3,
+            LiveResult(cost_usd=0.0, error="dataforseo_40202: The rate-limit per minute has been exceeded."),
+            3,
+        ),
+        (
+            "search_engine_error_retries",
+            [{"json": envelope(40101, "Internal SE Server Error.", cost=0)}, {"json": envelope(result=[RESULT])}],
+            LiveResult(result=RESULT, cost_usd=0.004),
+            2,
+        ),
+        (
+            "http_server_error_retries",
+            [{"status": 503, "body": "busy"}, {"json": envelope(result=[RESULT])}],
+            LiveResult(result=RESULT, cost_usd=0.004),
+            2,
+        ),
+        # A 504 can follow a live task that ran and was billed, so it is not sent again.
+        ("gateway_timeout_is_not_retried", [{"status": 504, "body": "timeout"}], LiveResult(error="http_504"), 1),
+        ("not_json", [{"body": "<html>"}], LiveResult(error="invalid_response: the body is not JSON"), 1),
+        ("timeout_is_not_retried", [{"body": requests.ReadTimeout("read timed out")}], None, 1),
+    ]
+)
+def test_post_live_reads_dataforseo_statuses(
+    _name: str, answers: list[dict[str, Any]], expected: LiveResult | None, calls: int
+) -> None:
+    with (
+        responses.RequestsMock() as dataforseo,
+        patch("products.aeo.backend.dataforseo.DATAFORSEO_BACKOFF") as backoff,
+    ):
+        for answer in answers:
+            dataforseo.add(responses.POST, URL, **answer)
+
+        live = post_live(PATH, {"keyword": "q"}, _ThreadSessions(trust_env=False), team_id=str(uuid.uuid4()))
+
+        assert len(dataforseo.calls) == calls
+    # Every worker waits out each throttled answer, longer on each attempt, before the next one goes out.
+    assert [call.args[0] for call in backoff.pause.call_args_list] == [10 * 2**attempt for attempt in range(calls - 1)]
+    if expected is None:
+        assert live.result is None and live.error is not None and live.error.startswith("ReadTimeout")
+    else:
+        assert live == expected
+
+
+def test_post_live_retries_a_call_the_egress_budget_shed_then_gives_up() -> None:
+    with (
+        patch(
+            "products.aeo.backend.dataforseo.dataforseo_request",
+            side_effect=DataForSEOEgressBudgetExhausted("spent"),
+        ) as request,
+        patch("products.aeo.backend.dataforseo.DATAFORSEO_BACKOFF") as backoff,
+    ):
+        live = post_live(PATH, {"keyword": "q"}, _ThreadSessions(trust_env=False), team_id=str(uuid.uuid4()))
+
+    assert request.call_count == 3
+    assert [call.args[0] for call in backoff.pause.call_args_list] == [10, 20]
+    assert live == LiveResult(error="egress_budget_exhausted: PostHog's DataForSEO budget is spent")
+
+
+@override_settings(AEO_DATAFORSEO_TEAM_DAILY_CALLS=1)
+def test_a_project_past_its_daily_dataforseo_budget_makes_no_call() -> None:
+    team_id, other_team_id = str(uuid.uuid4()), str(uuid.uuid4())
+    sessions = _ThreadSessions(trust_env=False)
+    with responses.RequestsMock() as dataforseo:
+        dataforseo.add(responses.POST, URL, json=envelope(result=[RESULT]))
+
+        first = post_live(PATH, {"keyword": "q"}, sessions, team_id=team_id)
+        second = post_live(PATH, {"keyword": "q"}, sessions, team_id=team_id)
+        other = post_live(PATH, {"keyword": "q"}, sessions, team_id=other_team_id)
+
+        assert len(dataforseo.calls) == 2
+    assert first.error is None and other.error is None
+    assert second == LiveResult(error="team_budget_exhausted: the project's daily DataForSEO budget is spent")
+
+
+def test_a_dataforseo_check_without_a_project_makes_no_call() -> None:
+    with responses.RequestsMock() as dataforseo:
+        check = build_engine(CHATGPT_APP).run("q?", trace_id="trace-1", custom_properties={})
+
+        assert len(dataforseo.calls) == 0
+    assert check.error is not None and check.error.startswith("no_team")
+
+
+# A prompt with the characters DataForSEO would otherwise decode, `%` and `+`.
+PRIVACY_PROMPT = "Is 100% uptime + backups worth it for a design studio?"
+ENCODED_PRIVACY_PROMPT = "Is 100%25 uptime %2B backups worth it for a design studio?"
+KEYWORD_TASK = {"keyword": ENCODED_PRIVACY_PROMPT, "location_code": 2840, "language_code": "en"}
+
+
+@parameterized.expand(
+    [
+        (
+            CHATGPT_APP,
+            "/v3/ai_optimization/chat_gpt/llm_scraper/live/advanced",
+            {**KEYWORD_TASK, "force_web_search": True},
+        ),
+        (GOOGLE_AI_MODE, "/v3/serp/google/ai_mode/live/advanced", KEYWORD_TASK),
+        (GEMINI_APP, "/v3/ai_optimization/gemini/llm_scraper/live/advanced", KEYWORD_TASK),
+        (
+            GOOGLE_AI_OVERVIEW,
+            "/v3/serp/google/organic/live/advanced",
+            {**KEYWORD_TASK, "load_async_ai_overview": True},
+        ),
+        (
+            PERPLEXITY_API,
+            "/v3/ai_optimization/perplexity/llm_responses/live",
+            {"user_prompt": PRIVACY_PROMPT, "model_name": "sonar", "web_search_country_iso_code": "US"},
+        ),
+    ]
+)
+def test_a_dataforseo_engine_sends_only_the_prompt_and_the_market(engine: str, path: str, task: dict[str, Any]) -> None:
+    with responses.RequestsMock() as dataforseo:
+        dataforseo.add(responses.POST, f"{DATAFORSEO_API_URL}{path}", json=envelope(result=[RESULT]))
+
+        build_engine(engine).run(
+            PRIVACY_PROMPT,
+            trace_id="trace-1",
+            custom_properties={"team_id": "4242", "aeo_prompt_id": "prompt-1", "aeo_run_id": "run-1"},
+        )
+
+        sent = dataforseo.calls[0].request
+    assert json.loads(sent.body) == [task]
+    assert not [header for header in sent.headers if header.lower().startswith("x-")]
+
+
+@parameterized.expand(
+    [
+        (
+            "dataforseo_error_keeps_its_cost",
+            CHATGPT_APP,
+            "q?",
+            envelope(40203, "The cost limit has been exceeded.", cost=0),
+            "dataforseo_40203: The cost limit has been exceeded.",
+            1,
+            0.0,
+        ),
+        (
+            "result_without_an_answer_keeps_its_cost",
+            CHATGPT_APP,
+            "q?",
+            envelope(result=[{"markdown": "", "sources": None}]),
+            "no_answer",
+            1,
+            0.004,
+        ),
+        ("prompt_longer_than_the_engine_takes", GOOGLE_AI_MODE, "q" * 701, None, "prompt_too_long", 0, None),
+        ("prompt_longer_than_perplexity_takes", PERPLEXITY_API, "q" * 501, None, "prompt_too_long", 0, None),
+        # Organic search bills five times for a search operator, so the prompt is not sent.
+        ("search_operator", GOOGLE_AI_OVERVIEW, "best storage site:example.com", None, "search_operator", 0, None),
+    ]
+)
+def test_a_dataforseo_check_that_did_not_answer_is_a_failed_check(
+    _name: str, engine: str, prompt: str, body: dict[str, Any] | None, error: str, calls: int, cost: float | None
+) -> None:
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as dataforseo:
+        dataforseo.add(responses.POST, f"{DATAFORSEO_API_URL}{ENDPOINTS[engine].path}", json=body or {})
+
+        check = build_engine(engine).run(prompt, trace_id="trace-1", custom_properties={"team_id": str(uuid.uuid4())})
+
+        assert len(dataforseo.calls) == calls
+    assert check.error is not None and check.error.startswith(error)
+    assert check.cost_usd == cost
+
+
+@pytest.fixture
+def team(db: None) -> Team:
+    team = Team.objects.create(organization=Organization.objects.create(name="aeo dataforseo org"), name="aeo team")
+    create_own_brand(team, "example.com")
+    upsert_prompts(team, [PromptCandidate(text="best cloud storage?", source="manual")])
+    return team
+
+
+def _in_flag(on: bool):
+    return patch("products.aeo.backend.engine_settings.feature_enabled_or_false", return_value=on)
+
+
+@pytest.mark.parametrize(
+    "flag_on, engine_on, calls",
+    [
+        pytest.param(False, True, 0, id="flag_off_with_the_engine_turned_on_before"),
+        pytest.param(True, None, 0, id="flag_on_with_the_engine_left_at_its_default"),
+        pytest.param(True, False, 0, id="flag_on_with_the_engine_turned_off"),
+        pytest.param(True, True, 1, id="flag_on_with_the_engine_turned_on"),
+    ],
+)
+def test_a_run_calls_dataforseo_only_for_an_engine_turned_on_inside_the_flag(
+    team: Team, flag_on: bool, engine_on: bool | None, calls: int
+) -> None:
+    if engine_on is not None:
+        with _in_flag(True):
+            update_engine_setting(team.id, CHATGPT_APP, EngineSettingUpdate(enabled=engine_on))
+    with (
+        patch("products.aeo.backend.engines.resolve_ai_gateway_config", return_value=None),
+        _in_flag(flag_on),
+        responses.RequestsMock(assert_all_requests_are_fired=False) as dataforseo,
+    ):
+        dataforseo.add(
+            responses.POST, f"{DATAFORSEO_API_URL}{ENDPOINTS[CHATGPT_APP].path}", json=envelope(result=[RESULT])
+        )
+
+        run_citation_checks(team)
+
+        sent = [json.loads(call.request.body) for call in dataforseo.calls]
+    assert len(sent) == calls
+    assert list(AEOCitationCheck.objects.for_team(team.id).values_list("engine", flat=True)) == [CHATGPT_APP] * calls
+    identifiers = {str(team.id), str(team.uuid), str(team.organization_id), "example.com"}
+    assert not [value for task in sent for value in task[0].values() if str(value) in identifiers]
+
+
+def test_outside_the_flag_a_dataforseo_engine_is_not_listed_and_cannot_be_turned_on(team: Team) -> None:
+    with _in_flag(False):
+        listed = {setting.engine for setting in list_engine_settings(team.id)}
+        with pytest.raises(EngineNotFoundError):
+            update_engine_setting(team.id, CHATGPT_APP, EngineSettingUpdate(enabled=True))
+    with _in_flag(True):
+        inside = {setting.engine: setting.enabled for setting in list_engine_settings(team.id)}
+
+    alpha_engines = {*ENDPOINTS, GEMINI_NO_SEARCH}
+    assert not listed & alpha_engines
+    assert {engine: inside[engine] for engine in alpha_engines} == dict.fromkeys(alpha_engines, False)
+
+
+def test_a_flag_that_cannot_be_read_hides_the_dataforseo_engines(team: Team) -> None:
+    with patch("products.aeo.backend.engine_settings.feature_enabled_or_false", side_effect=Exception("down")):
+        listed = {setting.engine for setting in list_engine_settings(team.id)}
+
+    assert not listed & set(ENDPOINTS)
+
+
+def test_the_flag_is_read_for_the_project_and_its_organization(team: Team) -> None:
+    with _in_flag(True) as flag:
+        list_engine_settings(team.id)
+
+    assert flag.call_args.args == ("aeo-dataforseo-engines", str(team.uuid))
+    assert flag.call_args.kwargs["groups"] == {"organization": str(team.organization_id), "project": str(team.id)}
+
+
+@pytest.mark.parametrize(
+    "flag_on, engine_on, calls",
+    [
+        pytest.param(True, True, 1, id="still_allowed"),
+        pytest.param(False, True, 0, id="flag_pulled_during_the_run"),
+        pytest.param(True, False, 0, id="engine_turned_off_during_the_run"),
+    ],
+)
+def test_a_run_stops_calling_an_engine_its_gate_closed_on(
+    team: Team, flag_on: bool, engine_on: bool, calls: int
+) -> None:
+    with _in_flag(True):
+        update_engine_setting(team.id, CHATGPT_APP, EngineSettingUpdate(enabled=True))
+    engine = build_engine(CHATGPT_APP)
+    with _in_flag(True):
+        update_engine_setting(team.id, CHATGPT_APP, EngineSettingUpdate(enabled=engine_on))
+
+    with _in_flag(flag_on):
+        revoke_closed_engines(team, [engine])
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as dataforseo:
+        dataforseo.add(
+            responses.POST, f"{DATAFORSEO_API_URL}{ENDPOINTS[CHATGPT_APP].path}", json=envelope(result=[RESULT])
+        )
+
+        check = engine.run("q?", trace_id="trace-1", custom_properties={"team_id": str(team.id)})
+
+        assert len(dataforseo.calls) == calls
+    assert (check.error is None) is bool(calls)

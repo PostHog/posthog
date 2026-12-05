@@ -20,6 +20,7 @@ from products.aeo.backend.engines import (
     AICreditsExhausted,
     CitationCheck,
     ClaudeWebSearchEngine,
+    GeminiNoSearchEngine,
     OpenAIWebSearchEngine,
     _SharedBackoff,
     anthropic_truncated_error,
@@ -402,6 +403,16 @@ OPENAI_SEARCH_TOOLS = [{"type": "web_search"}]
             "openai-no-search",
             None,
         ),
+        (
+            "gemini_no_search",
+            GeminiNoSearchEngine,
+            False,
+            ANTHROPIC_BODY,
+            "/messages",
+            None,
+            "gemini-no-search",
+            None,
+        ),
     ]
 )
 def test_gateway_engines_send_the_search_tool_only_with_search(
@@ -454,7 +465,11 @@ def test_gateway_engines_send_the_search_tool_only_with_search(
 
 @parameterized.expand(
     [
-        ("gateway", True, ["claude-web-search", "openai-web-search", "claude-no-search", "openai-no-search"]),
+        (
+            "gateway",
+            True,
+            ["claude-web-search", "openai-web-search", "claude-no-search", "openai-no-search", "gemini-no-search"],
+        ),
         ("no_gateway", False, []),
     ]
 )

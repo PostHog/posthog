@@ -255,6 +255,25 @@ def test_a_prompt_every_engine_failed_on_stays_unchecked(team: Team, settings) -
     assert last_checked["q1?"] is None
 
 
+class _BilledFailureEngine(_StubEngine):
+    def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
+        self.calls += 1
+        return CitationCheck(engine=self.name, model=self.model, error="no_answer", cost_usd=0.004)
+
+
+def test_a_billed_failure_counts_as_the_days_check(team: Team) -> None:
+    upsert_prompts(team, [PromptCandidate(text="q?", source="imported")])
+    engine = _BilledFailureEngine()
+
+    with time_machine.travel(dt.datetime(2026, 10, 29, 12, 0, tzinfo=dt.UTC), tick=False):
+        run_citation_checks(team, engines=[engine])
+        later, _ = run_citation_checks(team, engines=[engine])
+
+    assert engine.calls == 1
+    assert later.prompts == 0
+    assert list(AEOCitationCheck.objects.for_team(team.id).values_list("check_failed", "cost_usd")) == [(True, 0.004)]
+
+
 class _BlockingEngine(_StubEngine):
     """Holds every check until the test releases it, so the test decides which prompts are in flight."""
 
