@@ -142,7 +142,7 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[
     """
     if not run_id:
         return frozenset()
-    key = PersonalAPIKey.objects.filter(id=OuterRef("credential_personal_api_key_id"))
+    key = PersonalAPIKey.objects.filter(id=OuterRef("credential_personal_api_key_id"), user_id=OuterRef("user_id"))
     row = (
         NotebookNodeRun.objects.for_team(team_id)
         .filter(id=run_id)
