@@ -1,5 +1,5 @@
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from itertools import batched
 
@@ -16,14 +16,16 @@ from temporalio.exceptions import ApplicationError
 
 from posthog.clickhouse.client.execute import KillSwitchLevel, get_kill_switch_level
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
+from posthog.dataclasses import frozen
 from posthog.email import EmailMessage, is_email_available
 from posthog.exceptions_capture import capture_exception
 from posthog.metrics import pushed_metrics_registry
 from posthog.models import Team
 from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.organization_notification_lock import GovernedSetting, notification_locks_for_users
 from posthog.models.user import User
 from posthog.sync import database_sync_to_async
-from posthog.tasks.email import NotificationSetting, should_send_notification
+from posthog.tasks.email import NotificationSetting, NotificationSettingType, should_send_notification
 from posthog.temporal.common.digest import OrgBatchPageResult, paginate_index, paginate_keyset
 from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.user_permissions import UserPermissions
@@ -34,7 +36,6 @@ from products.web_analytics.backend.temporal.weekly_digest.types import (
     WA_DIGEST_EMAIL_UNAVAILABLE_TYPE,
     DigestBatchInput,
     DigestBatchResult,
-    DigestOutcome,
     OrgBatchPageInput,
     OrgDigestCounts,
     SendTestDigestInput,
@@ -42,6 +43,9 @@ from products.web_analytics.backend.temporal.weekly_digest.types import (
 )
 
 logger = structlog.get_logger(__name__)
+
+_DIGEST_SETTING: NotificationSettingType = NotificationSetting.WEB_ANALYTICS_WEEKLY_DIGEST.value
+CAPACITY_RETRY_BUDGET_SECONDS = 600
 
 
 def _get_org_queryset_for_digest(input: WAWeeklyDigestInput) -> tuple[QuerySet[Organization], datetime | None]:
@@ -112,69 +116,111 @@ async def get_org_batch_page(input: OrgBatchPageInput) -> OrgBatchPageResult:
     return await database_sync_to_async(_get_org_batch_page, thread_sensitive=False)(input)
 
 
-def _send_digest_for_user(
+@frozen
+class _DigestRecipient:
+    user: User
+    enabled_team_ids: list[int]
+    disabled_team_names: list[str]
+    auto_selected_team_id: int | None = None
+
+
+def _accessible_teams(
+    user: User, org: Organization, membership: OrganizationMembership, teams: Iterable[Team]
+) -> list[Team]:
+    user_perms = UserPermissions(user)
+    return [
+        team
+        for team in teams
+        if user_perms.team(team).effective_membership_level_for_parent_membership(org, membership) is not None
+    ]
+
+
+def _split_by_setting(
+    user: User, accessible_team_ids: list[int], teams_by_id: dict[int, Team], locks: dict[GovernedSetting, bool]
+) -> tuple[list[int], list[str]]:
+    enabled_team_ids: list[int] = []
+    disabled_team_names: list[str] = []
+    for team_id in accessible_team_ids:
+        if should_send_notification(user, _DIGEST_SETTING, team_id, locks=locks):
+            enabled_team_ids.append(team_id)
+        else:
+            disabled_team_names.append(teams_by_id[team_id].name)
+    return enabled_team_ids, disabled_team_names
+
+
+def _resolve_recipient(
+    *,
+    user: User,
+    accessible_team_ids: list[int],
+    teams_by_id: dict[int, Team],
+    visitor_counts: dict[int, int] | None,
+    locks: dict[GovernedSetting, bool],
+) -> _DigestRecipient | None:
+    if not accessible_team_ids:
+        return None
+
+    auto_selected_team_id = None
+    if weekly_digest.needs_project_selection(user, org_team_ids=teams_by_id.keys()):
+        if visitor_counts is None:
+            return None
+        auto_selected_team_id = weekly_digest.choose_project_for_user(
+            user,
+            {team_id: visitor_counts.get(team_id, 0) for team_id in accessible_team_ids},
+            org_team_ids=teams_by_id.keys(),
+        )
+
+    enabled_team_ids, disabled_team_names = _split_by_setting(user, accessible_team_ids, teams_by_id, locks)
+    if not enabled_team_ids:
+        return None
+    return _DigestRecipient(
+        user=user,
+        enabled_team_ids=enabled_team_ids,
+        disabled_team_names=disabled_team_names,
+        auto_selected_team_id=auto_selected_team_id,
+    )
+
+
+def _current_recipient(user_id: int, org: Organization, teams_by_id: dict[int, Team]) -> _DigestRecipient | None:
+    membership = (
+        OrganizationMembership.objects.select_related("user").filter(organization_id=org.id, user_id=user_id).first()
+    )
+    if membership is None or not membership.user.is_active:
+        return None
+    user = membership.user
+    if weekly_digest.needs_project_selection(user, org_team_ids=teams_by_id.keys()):
+        return None
+    locks = notification_locks_for_users([user.id], organization_id=org.id).get(user.id, {})
+    if not should_send_notification(user, _DIGEST_SETTING, locks=locks):
+        return None
+    accessible_team_ids = [team.id for team in _accessible_teams(user, org, membership, teams_by_id.values())]
+    enabled_team_ids, disabled_team_names = _split_by_setting(user, accessible_team_ids, teams_by_id, locks)
+    if not enabled_team_ids:
+        return None
+    return _DigestRecipient(user=user, enabled_team_ids=enabled_team_ids, disabled_team_names=disabled_team_names)
+
+
+def _send_digest_email(
     *,
     user: User,
     org: Organization,
-    membership: OrganizationMembership,
-    team_digest_data: dict[int, dict],
+    sections: list[dict],
+    disabled_team_names: list[str],
+    unavailable_team_names: list[str],
     date_suffix: str,
-    dry_run: bool = False,
     test: bool = False,
-    failed_teams: Sequence[Team] = (),
-) -> DigestOutcome:
-    """`test=True` bypasses notification opt-ins and forces a unique
-    campaign_key so dedupe never blocks delivery. Team-access checks are always
-    enforced.
-    """
-    if not test and not should_send_notification(user, NotificationSetting.WEB_ANALYTICS_WEEKLY_DIGEST.value):
-        return DigestOutcome.SKIPPED_OPTOUT
-
-    user_perms = UserPermissions(user)
-
-    def has_access(team: Team) -> bool:
-        return user_perms.team(team).effective_membership_level_for_parent_membership(org, membership) is not None
-
-    def is_enabled(team_id: int) -> bool:
-        return test or should_send_notification(user, NotificationSetting.WEB_ANALYTICS_WEEKLY_DIGEST.value, team_id)
-
-    accessible_team_data = {team_id: data for team_id, data in team_digest_data.items() if has_access(data["team"])}
-    if not accessible_team_data:
-        return DigestOutcome.SKIPPED_NO_DATA
-
-    accessible_failed_teams = [team for team in failed_teams if has_access(team)]
-    if not accessible_failed_teams and weekly_digest.auto_select_project_for_user(user, accessible_team_data):
-        user.refresh_from_db(fields=["partial_notification_settings"])
-
-    user_team_sections = []
-    disabled_team_names = []
-    for team_id, data in accessible_team_data.items():
-        if is_enabled(team_id):
-            user_team_sections.append(data)
-        else:
-            disabled_team_names.append(data["team"].name)
-
-    if not user_team_sections:
-        return DigestOutcome.SKIPPED_NO_DATA
-
-    user_team_sections.sort(key=lambda d: d.get("visitors", {}).get("current", 0), reverse=True)
+) -> bool:
+    """`test=True` forces a unique campaign_key so dedupe never blocks delivery, and raises send errors."""
+    sections = sorted(sections, key=lambda d: d.get("visitors", {}).get("current", 0), reverse=True)
+    recap_enabled = _is_user_recap_enabled(user, str(org.id))
+    if recap_enabled:
+        for section in sections:
+            section["recap_url"] = recap_url_for_team(
+                section["team"], utm_source="web_analytics_weekly_digest", utm_medium="email"
+            )
 
     campaign_key = f"web_analytics_weekly_digest_{org.id}_{user.uuid}_{date_suffix}"
     if test:
         campaign_key = f"{campaign_key}_test_{int(timezone.now().timestamp())}"
-
-    if dry_run:
-        return DigestOutcome.DRY_RUN
-
-    unavailable_team_names = [team.name for team in accessible_failed_teams if is_enabled(team.id)]
-
-    # When the recap experience is enabled for this user, the email CTA points at the recap page.
-    recap_enabled = _is_user_recap_enabled(user, str(org.id))
-    if recap_enabled:
-        for section in user_team_sections:
-            section["recap_url"] = recap_url_for_team(
-                section["team"], utm_source="web_analytics_weekly_digest", utm_medium="email"
-            )
 
     try:
         message = EmailMessage(
@@ -183,7 +229,7 @@ def _send_digest_for_user(
             template_name="web_analytics_weekly_digest",
             template_context={
                 "organization": org,
-                "project_sections": user_team_sections,
+                "project_sections": sections,
                 "disabled_project_names": disabled_team_names,
                 "unavailable_project_names": unavailable_team_names,
                 "recap_enabled": recap_enabled,
@@ -202,9 +248,9 @@ def _send_digest_for_user(
             error=str(e),
         )
         capture_exception(e, {"org_id": str(org.id), "user_id": str(user.uuid)})
-        return DigestOutcome.FAILED
+        return False
 
-    return DigestOutcome.SENT
+    return True
 
 
 def _is_user_flag_enabled(user: User, org_id: str, flag_key: str) -> bool:
@@ -238,7 +284,9 @@ def _is_user_targeted_for_digest(user: User, org_id: str) -> bool:
     return _is_user_flag_enabled(user, org_id, "web-analytics-weekly-digest")
 
 
-def _build_and_send_for_org(org_id: str, dry_run: bool = False) -> OrgDigestCounts:
+def _build_and_send_for_org(
+    org_id: str, dry_run: bool = False, retry_budget: weekly_digest.CapacityRetryBudget | None = None
+) -> OrgDigestCounts:
     close_old_connections()
 
     counts = OrgDigestCounts()
@@ -256,13 +304,69 @@ def _build_and_send_for_org(org_id: str, dry_run: bool = False) -> OrgDigestCoun
         counts.skipped_reason = "no_targeted_memberships"
         return counts
 
-    all_org_teams = list(Team.objects.filter(organization_id=org.id))
-    if not all_org_teams:
+    teams_by_id = {team.id: team for team in Team.objects.filter(organization_id=org.id)}
+    if not teams_by_id:
         counts.skipped_reason = "no_teams"
         return counts
 
+    locks_by_user = notification_locks_for_users([m.user_id for m in targeted_memberships], organization_id=org.id)
+    subscribed_memberships = [
+        m
+        for m in targeted_memberships
+        if should_send_notification(m.user, _DIGEST_SETTING, locks=locks_by_user.get(m.user_id, {}))
+    ]
+    counts.skipped_optout = len(targeted_memberships) - len(subscribed_memberships)
+    if not subscribed_memberships:
+        return counts
+
     build_start = time.monotonic()
-    build = weekly_digest.build_team_digests(all_org_teams)
+    accessible_team_ids_by_user = {
+        m.user_id: [team.id for team in _accessible_teams(m.user, org, m, teams_by_id.values())]
+        for m in subscribed_memberships
+    }
+    accessible_team_ids = {team_id for team_ids in accessible_team_ids_by_user.values() for team_id in team_ids}
+    visitor_counts: dict[int, int] | None
+    try:
+        visitor_counts = weekly_digest.with_capacity_retry(
+            lambda: weekly_digest.get_visitor_counts(accessible_team_ids), retry_budget
+        )
+    except Exception as e:
+        logger.warning("wa digest visitor counts failed, building every needed project", org_id=org_id, error=str(e))
+        capture_exception(e, {"org_id": org_id})
+        visitor_counts = None
+    ranking_counts = None
+    if visitor_counts is not None:
+        ranked_team_ids = {
+            team_id
+            for m in subscribed_memberships
+            if weekly_digest.needs_project_selection(m.user, org_team_ids=teams_by_id.keys())
+            for team_id in accessible_team_ids_by_user[m.user_id]
+        }
+        ranking_counts = weekly_digest.ranking_visitor_counts(
+            [teams_by_id[team_id] for team_id in ranked_team_ids], visitor_counts, retry_budget
+        )
+    recipients: list[_DigestRecipient] = []
+    for membership in subscribed_memberships:
+        recipient = _resolve_recipient(
+            user=membership.user,
+            accessible_team_ids=accessible_team_ids_by_user[membership.user_id],
+            teams_by_id=teams_by_id,
+            visitor_counts=ranking_counts,
+            locks=locks_by_user.get(membership.user_id, {}),
+        )
+        if recipient is None:
+            counts.skipped_no_data += 1
+        else:
+            recipients.append(recipient)
+
+    needed_team_ids = {team_id for recipient in recipients for team_id in recipient.enabled_team_ids}
+    zero_traffic_team_ids = needed_team_ids - visitor_counts.keys() if visitor_counts is not None else set()
+    build = weekly_digest.build_team_digests(
+        [teams_by_id[team_id] for team_id in needed_team_ids],
+        zero_traffic_team_ids=zero_traffic_team_ids,
+        probe_sessions=False,
+        retry_budget=retry_budget,
+    )
     counts.build_duration = time.monotonic() - build_start
     counts.team_count = len(build.digests)
     counts.teams_failed = len(build.failed_teams)
@@ -270,23 +374,39 @@ def _build_and_send_for_org(org_id: str, dry_run: bool = False) -> OrgDigestCoun
     date_suffix = timezone.now().strftime("%Y-%W")
 
     send_start = time.monotonic()
-    for membership in targeted_memberships:
-        outcome = _send_digest_for_user(
-            user=membership.user,
-            org=org,
-            membership=membership,
-            team_digest_data=build.digests,
-            date_suffix=date_suffix,
-            dry_run=dry_run,
-            failed_teams=build.failed_teams,
+    for planned in recipients:
+        recipient = planned
+        if not dry_run:
+            auto_selected_team_id = planned.auto_selected_team_id
+            if auto_selected_team_id is not None and auto_selected_team_id in build.digests:
+                weekly_digest.save_project_selection(
+                    planned.user, auto_selected_team_id, org_team_ids=teams_by_id.keys()
+                )
+            recipient = _current_recipient(planned.user.pk, org, teams_by_id)
+        sections = (
+            [build.digests[team_id] for team_id in recipient.enabled_team_ids if team_id in build.digests]
+            if recipient is not None
+            else []
         )
-        if outcome in (DigestOutcome.SENT, DigestOutcome.DRY_RUN):
-            counts.sent += 1
-        elif outcome == DigestOutcome.SKIPPED_OPTOUT:
-            counts.skipped_optout += 1
-        elif outcome == DigestOutcome.SKIPPED_NO_DATA:
+        if recipient is None or not sections:
             counts.skipped_no_data += 1
-        elif outcome == DigestOutcome.FAILED:
+            continue
+        if dry_run:
+            counts.sent += 1
+            continue
+        sent = _send_digest_email(
+            user=recipient.user,
+            org=org,
+            sections=sections,
+            disabled_team_names=recipient.disabled_team_names,
+            unavailable_team_names=[
+                teams_by_id[team_id].name for team_id in recipient.enabled_team_ids if team_id not in build.digests
+            ],
+            date_suffix=date_suffix,
+        )
+        if sent:
+            counts.sent += 1
+        else:
             counts.failed += 1
     counts.send_duration = time.monotonic() - send_start
 
@@ -299,6 +419,9 @@ def _build_and_send_for_org(org_id: str, dry_run: bool = False) -> OrgDigestCoun
         failed=counts.failed,
         team_count=counts.team_count,
         teams_failed=counts.teams_failed,
+        teams_in_org=len(teams_by_id),
+        teams_needed=len(needed_team_ids),
+        teams_zero_traffic=len(zero_traffic_team_ids),
     )
     return counts
 
@@ -313,10 +436,11 @@ def _run_wa_digest_batch(input: DigestBatchInput) -> DigestBatchResult:
     )
 
     totals = DigestBatchResult(batch_size=len(input.org_ids))
+    retry_budget = weekly_digest.CapacityRetryBudget(seconds_left=CAPACITY_RETRY_BUDGET_SECONDS)
 
     for org_id in input.org_ids:
         try:
-            org_counts = _build_and_send_for_org(org_id, dry_run=input.dry_run)
+            org_counts = _build_and_send_for_org(org_id, dry_run=input.dry_run, retry_budget=retry_budget)
         except Exception as e:
             logger.exception("WA digest failed for org", org_id=org_id, error=str(e))
             capture_exception(e, {"org_id": org_id})
@@ -451,16 +575,9 @@ def _send_test_digest(email: str, team_id: int | None = None) -> None:
         if not membership:
             raise PermissionError(f"User {email} is not a member of the organization that owns team {team_id}")
 
-        outcome = _send_digest_for_user(
-            user=user,
-            org=team.organization,
-            membership=membership,
-            # No user runs these queries. `_send_digest_for_user` drops the teams that the recipient cannot access.
-            team_digest_data={team.id: weekly_digest.build_team_digest(team, bypass_warehouse_access_control=True)},
-            date_suffix=date_suffix,
-            test=True,
-        )
-        if outcome != DigestOutcome.SENT:
+        if not _send_test_digest_for_org(
+            user=user, org=team.organization, membership=membership, teams=[team], date_suffix=date_suffix
+        ):
             raise PermissionError(f"User {email} does not have access to team {team_id}")
 
         logger.info(
@@ -479,22 +596,13 @@ def _send_test_digest(email: str, team_id: int | None = None) -> None:
     sent_count = 0
     for membership in memberships:
         org = membership.organization
-        org_teams = list(Team.objects.filter(organization_id=org.id))
-        if not org_teams:
-            continue
-        # No user runs these queries. `_send_digest_for_user` drops the teams that the recipient cannot access.
-        team_digest_data = {
-            t.id: weekly_digest.build_team_digest(t, bypass_warehouse_access_control=True) for t in org_teams
-        }
-        outcome = _send_digest_for_user(
+        if _send_test_digest_for_org(
             user=user,
             org=org,
             membership=membership,
-            team_digest_data=team_digest_data,
+            teams=Team.objects.filter(organization_id=org.id),
             date_suffix=date_suffix,
-            test=True,
-        )
-        if outcome == DigestOutcome.SENT:
+        ):
             sent_count += 1
 
     if sent_count == 0:
@@ -506,6 +614,33 @@ def _send_test_digest(email: str, team_id: int | None = None) -> None:
         email=email,
         emails_sent=sent_count,
     )
+
+
+def _send_test_digest_for_org(
+    *,
+    user: User,
+    org: Organization,
+    membership: OrganizationMembership,
+    teams: Iterable[Team],
+    date_suffix: str,
+) -> bool:
+    accessible_teams = _accessible_teams(user, org, membership, teams)
+    if not accessible_teams:
+        return False
+    # No user runs these queries. Only the teams that the recipient can access are built.
+    sections = [
+        weekly_digest.build_team_digest(team, bypass_warehouse_access_control=True) for team in accessible_teams
+    ]
+    _send_digest_email(
+        user=user,
+        org=org,
+        sections=sections,
+        disabled_team_names=[],
+        unavailable_team_names=[],
+        date_suffix=date_suffix,
+        test=True,
+    )
+    return True
 
 
 @activity.defn(name="wa-digest-send-test")

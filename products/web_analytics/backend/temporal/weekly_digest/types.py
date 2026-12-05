@@ -1,17 +1,6 @@
 import dataclasses
-from enum import StrEnum
 
 from posthog.temporal.common.digest import DigestBatchTotals
-
-
-class DigestOutcome(StrEnum):
-    """Outcome of attempting to send a single digest email to a single user."""
-
-    SENT = "sent"
-    DRY_RUN = "dry_run"
-    SKIPPED_OPTOUT = "skipped_optout"
-    SKIPPED_NO_DATA = "skipped_no_data"
-    FAILED = "failed"
 
 
 @dataclasses.dataclass(frozen=False)
