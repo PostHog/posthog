@@ -7,6 +7,7 @@ import { yieldEventLoopIfNeeded } from '~/common/utils/event-loop-yield'
 import { createTrackedRE2 } from '~/common/utils/tracked-re2'
 
 import { deadlineError, deadlineRemainingMs } from './deadline'
+import { SignedBytecode, verifyBytecode } from './hog-bytecode-signature'
 import { Semaphore } from './sempahore'
 
 const semaphore = new Semaphore(1)
@@ -17,13 +18,35 @@ type HogExecOutcome = {
     durationMs: number
 }
 
+/**
+ * Bytecode to run. It comes with the signature Django stored beside it, and runs only once `verifyBytecode`
+ * accepts it.
+ */
+export type HogProgram =
+    | SignedBytecode
+    // Bytecode outside hog functions and workflows, which Django does not sign yet.
+    | { unsigned: 'ai_evaluation'; bytecode: unknown }
+
 // exec() also accepts a VMState and resumes from it, and a VMState is trusted VM internals. Bytecode
 // comes from stored config, so anything that is not an array is refused here instead of being resumed.
-export async function execHog(bytecode: any, options?: ExecOptions, signal?: AbortSignal): Promise<HogExecOutcome> {
-    if (!Array.isArray(bytecode)) {
-        return invalidBytecodeOutcome()
+function checkedBytecode(program: HogProgram): { bytecode: any[] } | { refused: HogExecOutcome } {
+    if (!Array.isArray(program.bytecode)) {
+        return { refused: invalidBytecodeOutcome() }
     }
-    return await runHog(bytecode, options, signal)
+    const error = 'unsigned' in program ? undefined : verifyBytecode(program)
+    return error ? { refused: { error, durationMs: 0 } } : { bytecode: program.bytecode }
+}
+
+export async function execHog(
+    program: HogProgram,
+    options?: ExecOptions,
+    signal?: AbortSignal
+): Promise<HogExecOutcome> {
+    const checked = checkedBytecode(program)
+    if ('refused' in checked) {
+        return checked.refused
+    }
+    return await runHog(checked.bytecode, options, signal)
 }
 
 // Only for a VMState that this service produced itself, such as an invocation that an async call suspended.
@@ -70,11 +93,12 @@ function withinDeadline(options: ExecOptions | undefined, signal: AbortSignal | 
     return { ...options, timeout: Math.min(options?.timeout ?? DEFAULT_TIMEOUT_MS, Math.ceil(remainingMs) + 1) }
 }
 
-export function execHogImmediate(bytecode: any, options?: ExecOptions): HogExecOutcome {
-    if (!Array.isArray(bytecode)) {
-        return invalidBytecodeOutcome()
+export function execHogImmediate(program: HogProgram, options?: ExecOptions): HogExecOutcome {
+    const checked = checkedBytecode(program)
+    if ('refused' in checked) {
+        return checked.refused
     }
-    return runHogImmediate(bytecode, options)
+    return runHogImmediate(checked.bytecode, options)
 }
 
 function runHogImmediate(input: any[] | VMState, options?: ExecOptions): HogExecOutcome {

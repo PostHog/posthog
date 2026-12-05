@@ -380,7 +380,7 @@ export class LogsTransformerService {
 
             let outcome
             try {
-                outcome = executeLogTransformation(fn.bytecode, record, globals, {
+                outcome = executeLogTransformation(fn, record, globals, {
                     timeoutMs: this.config.hogTimeoutMs,
                     sensitiveValues: this.getSensitiveValues(fn, ctx.sensitiveValuesCache),
                 })

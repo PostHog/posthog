@@ -1032,6 +1032,8 @@ export class CdpApi {
                 ...hogFunction,
                 ...configuration,
                 team_id: team.id,
+                // Only a workflow step runs template bytecode. A test of a function checks it for the team.
+                bytecode_scope: undefined,
             }
 
             let logs: MinimalLogEntry[] = []
@@ -1236,7 +1238,7 @@ export class CdpApi {
                     (hogGlobals.inputs ?? {}) as Record<string, any>
                 )
 
-                const outcome = executeLogTransformation(compoundConfiguration.bytecode, record, hogGlobals, {
+                const outcome = executeLogTransformation(compoundConfiguration, record, hogGlobals, {
                     sensitiveValues,
                 })
 
@@ -1398,6 +1400,7 @@ export class CdpApi {
                 : undefined
             if (currentAction?.type === 'wait_until_condition' && invocation.state.currentAction) {
                 const matched = await matchesWaitUntilCondition(currentAction, filterGlobals, {
+                    teamId: team.id,
                     hogFlowId: isNewHogFlow ? 'new' : id,
                     actionId: currentAction.id,
                 })
