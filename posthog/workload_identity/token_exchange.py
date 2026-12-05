@@ -37,6 +37,8 @@ from posthog.dataclasses import frozen
 from posthog.jwt import ASYMMETRIC_SIGNING_ALGORITHMS
 from posthog.models import OrganizationMembership, Team, User
 from posthog.models.workload_trust_policy import (
+    CLAIM_NAME_MAX_LENGTH,
+    CONDITION_VALUE_MAX_LENGTH,
     WorkloadTrustPolicy,
     WorkloadTrustPolicyRequest,
     workload_trust_policy_grantable_scopes,
@@ -296,7 +298,12 @@ def _free_condition_claims(token_claims: dict[str, Any]) -> dict[str, str]:
             "custom issuer's token.",
         )
     values = {str(name): _claim_string(token_claims[name]) for name in names}
-    return {name: value for name, value in values.items() if value is not None}
+    # No stored condition is longer than these limits, so a longer claim can't match and only grows the query.
+    return {
+        name: value
+        for name, value in values.items()
+        if value is not None and len(name) <= CLAIM_NAME_MAX_LENGTH and len(value) <= CONDITION_VALUE_MAX_LENGTH
+    }
 
 
 def _claims_by_name(token_claims: dict[str, Any], wanted: tuple[WorkloadClaim, ...]) -> dict[str, str]:

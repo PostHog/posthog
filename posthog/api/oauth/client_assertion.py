@@ -212,13 +212,7 @@ def load_jwks(jwks_uri: str, *, force_refresh: bool = False, max_keys: int = JWK
     Failures are cached too (briefly), so a client with a broken or hostile jwks_uri can't
     turn each of its requests into an outbound fetch.
     """
-    # A row stored before its host was listed still names it until the next metadata refresh,
-    # so the host is refused here too, before the cache and before PostHog sends it a request.
-    # This is not a JWKSUnavailableError, because a retry cannot succeed.
-    if is_throwaway_host(jwks_uri):
-        logger.warning("client_assertion_jwks_throwaway_host_refused", jwks_uri=jwks_uri)
-        raise ClientAssertionError(f"{THROWAWAY_JWKS_HOST_MESSAGE} Then call client_registration to apply the change.")
-
+    _refuse_throwaway_host(jwks_uri)
     cache_key = _jwks_cache_key(jwks_uri, max_keys)
     cached = None if force_refresh else cache.get(cache_key)
     if cached is not None:
@@ -239,8 +233,18 @@ def load_jwks(jwks_uri: str, *, force_refresh: bool = False, max_keys: int = JWK
 def refresh_jwks(jwks_uri: str, *, max_keys: int = JWKS_MAX_KEYS) -> None:
     """Fetch the key set now and cache it, so a key its publisher removed stops verifying at once. A failure is
     raised and leaves the cached set alone, because other callers may still rely on it."""
+    _refuse_throwaway_host(jwks_uri)
     parsed = _fetch_jwks_document(jwks_uri, max_keys=max_keys)
     cache.set(_jwks_cache_key(jwks_uri, max_keys), parsed, timeout=JWKS_CACHE_TTL_SECONDS)
+
+
+def _refuse_throwaway_host(jwks_uri: str) -> None:
+    # A row stored before its host was listed still names it until the next metadata refresh,
+    # so the host is refused here too, before the cache and before PostHog sends it a request.
+    # This is not a JWKSUnavailableError, because a retry cannot succeed.
+    if is_throwaway_host(jwks_uri):
+        logger.warning("client_assertion_jwks_throwaway_host_refused", jwks_uri=jwks_uri)
+        raise ClientAssertionError(f"{THROWAWAY_JWKS_HOST_MESSAGE} Then call client_registration to apply the change.")
 
 
 def _fetch_jwks_document(jwks_uri: str, *, max_keys: int = JWKS_MAX_KEYS) -> dict:

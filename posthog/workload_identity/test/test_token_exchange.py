@@ -9,7 +9,9 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
 from django.core.cache import cache
+from django.db import connection
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 import jwt
@@ -759,6 +761,16 @@ class TestCustomIssuerTokenExchange(APIBaseTest):
         assert response.json()["error_code"] == error_code, response.json()
         if error_code == "workload_issuer_not_allowed":
             self.discovery.assert_not_called()
+
+    def test_claims_too_long_to_match_a_condition_stay_out_of_the_policy_lookup(self) -> None:
+        long_value = "v" * 100_000
+        token = _custom_token(**{"https://acme.example.com/blob": long_value, "n" * 100_000: "x"})
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self._exchange(token)
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert not any(long_value[:1000] in query["sql"] or "n" * 1000 in query["sql"] for query in queries)
 
     def test_an_exchange_while_the_issuer_is_being_read_does_not_read_it_again(self) -> None:
         nested: list[Any] = []

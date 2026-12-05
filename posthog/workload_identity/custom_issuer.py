@@ -7,6 +7,7 @@ fetch an arbitrary URL. Every fetch goes through `fetch_json_document`.
 """
 
 import ipaddress
+from collections.abc import Callable
 from urllib.parse import urlparse
 
 from django.core.cache import cache
@@ -35,6 +36,10 @@ DISCOVERY_NEGATIVE_CACHE_TTL_SECONDS = 60
 _DISCOVERY_CACHE_PREFIX = "workload_custom_issuer_jwks_uri:"
 # Apart from the cache entries, so no issuer URL's entry can share a key with another issuer's lock.
 _DISCOVERY_LOCK_PREFIX = "workload_custom_issuer_discovery_lock:"
+# A policy save reads the issuer past the caches at most this often, so repeated saves can't become a stream of
+# fetches. Saves in between read through the caches, which the last fresh read filled.
+FRESH_READ_INTERVAL_SECONDS = 60
+_FRESH_READ_PREFIX = "workload_custom_issuer_fresh_read:"
 
 
 class CustomIssuerError(Exception):
@@ -135,18 +140,24 @@ def discover_jwks_uri(issuer: str) -> str:
 
 
 def check_custom_issuer(issuer: str) -> None:
-    """Read the issuer's discovery document and keys now, past the caches. An admin learns about a broken issuer
-    when they save the policy rather than when a workload first asks for a token, and a key the issuer removed
-    stops verifying once the policy is saved. A failure leaves the caches alone, because other policies'
-    workloads may still use them."""
+    """Read the issuer's discovery document and keys now, past the caches unless the last fresh read was under a
+    minute ago. An admin learns about a broken issuer when they save the policy rather than when a workload first
+    asks for a token, and a key the issuer removed stops verifying once the policy is saved. A failed fresh read
+    leaves the caches alone, because other policies' workloads may still use them."""
     # Deferred because `posthog.api.oauth` imports its views, which import the token exchange, which imports this
     # module.
-    from posthog.api.oauth.client_assertion import ClientAssertionError, refresh_jwks  # noqa: PLC0415
+    from posthog.api.oauth.client_assertion import ClientAssertionError, load_jwks, refresh_jwks  # noqa: PLC0415
 
-    jwks_uri = _fetch_jwks_uri(issuer)
-    cache.set(_discovery_cache_key(issuer), {"jwks_uri": jwks_uri}, timeout=DISCOVERY_CACHE_TTL_SECONDS)
+    read_keys: Callable[..., object]
+    if cache.add(f"{_FRESH_READ_PREFIX}{issuer}", True, timeout=FRESH_READ_INTERVAL_SECONDS):
+        jwks_uri = _fetch_jwks_uri(issuer)
+        cache.set(_discovery_cache_key(issuer), {"jwks_uri": jwks_uri}, timeout=DISCOVERY_CACHE_TTL_SECONDS)
+        read_keys = refresh_jwks
+    else:
+        jwks_uri = discover_jwks_uri(issuer)
+        read_keys = load_jwks
     try:
-        refresh_jwks(jwks_uri, max_keys=CUSTOM_OIDC.jwks_max_keys)
+        read_keys(jwks_uri, max_keys=CUSTOM_OIDC.jwks_max_keys)
     except ClientAssertionError as e:
         raise CustomIssuerError(f"PostHog couldn't use the issuer's signing keys at {jwks_uri}: {e}.") from e
 

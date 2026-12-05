@@ -60,6 +60,7 @@ WORKLOAD_TRUST_POLICY_DENIED_SCOPES: frozenset[str] = frozenset(
 # A policy's issuer, subject and conditions form one entry of the unique btree index below, which Postgres caps
 # at about 2.7 kB. With the 255-character issuer and subject, these limits keep the largest entry well below it.
 CONDITION_VALUE_MAX_LENGTH = 200
+CLAIM_NAME_MAX_LENGTH = 100
 CONDITIONS_MAX_BYTES = 1024
 
 

@@ -29,6 +29,7 @@ from posthog.api.oauth.client_assertion import (
     ResolvedClientAssertion,
     extract_client_assertion,
     load_jwks,
+    refresh_jwks,
     select_signing_key,
     verify_client_assertion,
 )
@@ -301,6 +302,13 @@ class TestClientAssertion(BaseTest):
                 assert not isinstance(ctx.exception, JWKSUnavailableError)
                 assert str(ctx.exception).startswith(THROWAWAY_JWKS_HOST_MESSAGE)
             fetch.assert_not_called()
+
+    def test_a_fresh_read_refuses_a_throwaway_host(self):
+        with (
+            patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(self.jwks, None)),
+            self.assertRaisesMessage(ClientAssertionError, THROWAWAY_JWKS_HOST_MESSAGE),
+        ):
+            refresh_jwks("https://x0.at/oXXP.json")
 
     def test_stored_cimd_jwks_uri_on_another_domain_is_refused_before_any_fetch(self):
         self.app.is_cimd_client = True

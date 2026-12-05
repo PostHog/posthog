@@ -32,6 +32,7 @@ from posthog.helpers.impersonation import is_impersonated
 from posthog.models import OrganizationMembership, Team, User
 from posthog.models.oauth import OAuthApplication
 from posthog.models.workload_trust_policy import (
+    CLAIM_NAME_MAX_LENGTH,
     CONDITION_VALUE_MAX_LENGTH,
     CONDITIONS_MAX_BYTES,
     WorkloadTrustPolicy,
@@ -85,7 +86,6 @@ DUPLICATE_POLICY_MESSAGE = "A policy for this workload with the same conditions 
 UNSUPPORTED_ISSUER_MESSAGE = "This issuer isn't a supported workload provider."
 PROVIDER_MISMATCH_MESSAGE = "This issuer doesn't belong to the policy's workload provider."
 PROVIDER_CHANGE_MESSAGE = "A policy's provider can't change. Add a new policy instead."
-CLAIM_NAME_MAX_LENGTH = 100
 FALLBACK_SUBJECT_LABEL = "Subject"
 FALLBACK_SUBJECT_NAME_LABEL = "Name"
 

@@ -3,6 +3,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
@@ -871,17 +872,22 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
 
         assert discover_jwks_uri(_CUSTOM_ISSUER) == f"{_CUSTOM_ISSUER}/keys"
 
-    def test_enabling_a_policy_drops_keys_the_issuer_removed(self) -> None:
-        created = self.client.post(self.url, _custom_payload(), format="json").json()
-        self.client.patch(f"{self.url}{created['id']}/", {"enabled": False}, format="json")
-        rotated = {"keys": [{"kty": "EC", "crv": "P-256", "x": _EC_X, "y": _EC_Y, "kid": "k2"}]}
+    @parameterized.expand([("a_minute_later", 61, ["k2"]), ("within_the_minute", 0, ["k1"])])
+    def test_enabling_a_policy_drops_keys_the_issuer_removed_at_most_once_a_minute(
+        self, _name: str, seconds_later: int, expected_keys: list[str]
+    ) -> None:
+        with time_machine.travel(timezone.now(), tick=False) as traveller:
+            created = self.client.post(self.url, _custom_payload(), format="json").json()
+            self.client.patch(f"{self.url}{created['id']}/", {"enabled": False}, format="json")
+            rotated = {"keys": [{"kty": "EC", "crv": "P-256", "x": _EC_X, "y": _EC_Y, "kid": "k2"}]}
+            traveller.shift(seconds_later)
 
-        with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(rotated, None)):
-            response = self.client.patch(f"{self.url}{created['id']}/", {"enabled": True}, format="json")
+            with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(rotated, None)):
+                response = self.client.patch(f"{self.url}{created['id']}/", {"enabled": True}, format="json")
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         cached = load_jwks(f"{_CUSTOM_ISSUER}/keys", max_keys=CUSTOM_OIDC.jwks_max_keys)
-        assert [key.key_id for key in cached.keys] == ["k2"]
+        assert [key.key_id for key in cached.keys] == expected_keys
 
     def test_a_registry_policy_cannot_become_a_custom_issuer_policy(self) -> None:
         policy = WorkloadTrustPolicy.objects.for_team(self.team.id).create(
