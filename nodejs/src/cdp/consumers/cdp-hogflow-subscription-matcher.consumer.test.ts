@@ -805,7 +805,7 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                 expect(errorCall).toBeDefined()
                 expect(errorCall![2]).toMatchObject({ hogFlowId: 'flow-1', actionId: 'wait_node' })
                 expect(captureSpy).toHaveBeenCalledWith(expect.any(Error), {
-                    extra: { hogFlowId: 'flow-1', actionId: 'wait_node' },
+                    extra: { hogFlowId: 'flow-1', actionId: 'wait_node', teamId: 1 },
                 })
             } finally {
                 errorSpy.mockRestore()

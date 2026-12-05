@@ -546,7 +546,7 @@ export const formatHogInput = async (
     }
 
     if (Array.isArray(bytecode) && (bytecode[0] === '_h' || bytecode[0] === '_H')) {
-        const { execResult: result, error } = await execHog(bytecode, { globals }, signal)
+        const { execResult: result, error } = await execHog(bytecode, { globals }, { source: 'inputs' }, signal)
         if (!result || error) {
             throw error ?? result?.error
         }

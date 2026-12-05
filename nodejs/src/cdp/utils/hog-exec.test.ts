@@ -1,7 +1,16 @@
+import { register } from 'prom-client'
+
+import { newHogCallable, newHogClosure } from '@posthog/hogvm'
+
 import { configureEventLoopYield, getEventLoopYieldThresholdMs } from '~/common/utils/event-loop-yield'
 
 import { compileHog } from '../templates/compiler'
-import { execHog } from './hog-exec'
+import { execHog, resumeHog } from './hog-exec'
+
+async function rejectedCount(reason: string, source: string): Promise<number> {
+    const metric = await register.getSingleMetric('hog_vm_rejected_input_total')?.get()
+    return metric?.values.find((v) => v.labels.reason === reason && v.labels.source === source)?.value ?? 0
+}
 
 describe('hog-exec', () => {
     it('runs a bytecode array but refuses a VM state', async () => {
@@ -21,13 +30,64 @@ describe('hog-exec', () => {
             maxMemUsed: 0,
         }
 
-        const refused = await execHog(vmState, { functions: { print } })
+        const before = await rejectedCount('bytecode_vm_state', 'hog_function')
+        const refused = await execHog(vmState, { functions: { print } }, { source: 'hog_function' })
         expect(refused.error?.message).toBe('Invalid Hog bytecode: expected an array')
         expect(print).not.toHaveBeenCalled()
+        expect(await rejectedCount('bytecode_vm_state', 'hog_function')).toBe(before + 1)
 
-        const ran = await execHog(bytecode, { functions: { print } })
+        const ran = await execHog(bytecode, { functions: { print } }, { source: 'hog_function' })
         expect(ran.error).toBeUndefined()
         expect(print).toHaveBeenCalledWith('ran')
+    })
+
+    it.each([
+        ['invalid_call_frame', { callStack: [{ ip: -1, chunk: 'root', stackStart: 0, argCount: 0 }] }],
+        ['invalid_upvalue', { upvalues: [{ id: 0, location: 0 }] }],
+        ['invalid_vm_state', { bytecodes: {} }],
+        [
+            'invalid_upvalue_location',
+            {
+                // return the captured upvalue
+                bytecodes: { root: { bytecode: ['_H', 1, 55, 0, 38] } },
+                upvalues: [{ __hogUpValue__: true, id: 0, location: 99, closed: false, value: null }],
+                callStack: [
+                    {
+                        ip: 2,
+                        chunk: 'root',
+                        stackStart: 0,
+                        argCount: 0,
+                        closure: newHogClosure(
+                            newHogCallable('local', { name: '', chunk: 'root', argCount: 0, upvalueCount: 1, ip: 2 }),
+                            [0]
+                        ),
+                    },
+                ],
+            },
+        ],
+    ])('counts a resume state refused as %s and does not run it', async (reason, override) => {
+        // print('ran')
+        const bytecode = ['_H', 1, 32, 'ran', 2, 'print', 1, 35]
+        const print = jest.fn()
+        const vmState = {
+            bytecodes: { root: { bytecode } },
+            stack: [],
+            upvalues: [],
+            callStack: [{ ip: 1, chunk: 'root', stackStart: 0, argCount: 0 }],
+            throwStack: [],
+            declaredFunctions: {},
+            ops: 0,
+            asyncSteps: 0,
+            syncDuration: 0,
+            maxMemUsed: 0,
+            ...override,
+        }
+
+        const before = await rejectedCount(reason, 'hog_function')
+        const result = await resumeHog(vmState as any, { functions: { print } }, { source: 'hog_function' })
+        expect(result.error ?? result.execResult?.error).toBeDefined()
+        expect(print).not.toHaveBeenCalled()
+        expect(await rejectedCount(reason, 'hog_function')).toBe(before + 1)
     })
 
     describe('thread relief', () => {
@@ -72,14 +132,18 @@ describe('hog-exec', () => {
 
             const results = await Promise.all(
                 Array.from({ length: numberToTest }, (_, index) =>
-                    execHog(evilFunctionCode, {
-                        timeout: blockTime,
-                        functions: {
-                            print: () => {
-                                timerTicksAtStart[index] ??= timerTicks
+                    execHog(
+                        evilFunctionCode,
+                        {
+                            timeout: blockTime,
+                            functions: {
+                                print: () => {
+                                    timerTicksAtStart[index] ??= timerTicks
+                                },
                             },
                         },
-                    })
+                        { source: 'hog_function' }
+                    )
                 )
             )
 
