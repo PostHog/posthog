@@ -48,7 +48,7 @@ MESSAGE_KIND_BY_WORKFLOW_KIND: Final[Mapping[WorkflowKind, MessagingOverviewKind
     WorkflowKind.TRANSACTIONAL_PUSH: MessagingOverviewKind.TRANSACTIONAL,
 }
 MESSAGING_KINDS: Final = tuple(MESSAGE_KIND_BY_WORKFLOW_KIND)
-REPORTED_CHANNELS: Final = tuple(MessageChannel)
+REPORTED_CHANNELS: Final = (MessageChannel.EMAIL, MessageChannel.PUSH)
 
 METRIC_BY_FIELD: Final[Mapping[str, str]] = {
     "email_sent": "email_sent",
@@ -353,7 +353,10 @@ def _sees_every_flow(team_id: int, viewer_user_id: int | None) -> bool:
 
 def _visible_messaging_flows(team_id: int, viewer_user_id: int | None) -> list[_Flow]:
     queryset: QuerySet[HogFlow] = (
-        HogFlow.objects.filter(team_id=team_id).exclude(status=HogFlow.State.ARCHIVED).filter(kind_q(MESSAGING_KINDS))
+        HogFlow.objects.filter(team_id=team_id)
+        .exclude(status=HogFlow.State.ARCHIVED)
+        .filter(kind_q(MESSAGING_KINDS))
+        .exclude(channel_q(MessageChannel.SMS) & ~channel_q(MessageChannel.EMAIL) & ~channel_q(MessageChannel.PUSH))
     )
     if viewer_user_id is not None:
         queryset = filter_visible_project_objects(

@@ -120,7 +120,6 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
             "password-reset": ("transactional", 7, ["email"]),
             "Receipt": ("transactional", 0, ["email"]),
             "Onboarding": ("workflow", 3, ["email", "push"]),
-            "Reminder": ("workflow", 0, ["sms"]),
         }
         assert rows["password-reset"]["is_code_send"] is True
         assert rows["password-reset"]["code_email_id"] == str(code_email_id)
@@ -129,7 +128,7 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
         assert body["totals"]["push_sent"] == 2
         assert sum(body["series"]["sent"]) == 117
         assert body["highlights"]["top_volume"]["name"] == "Launch"
-        assert len(body["filter_options"]) == 5
+        assert len(body["filter_options"]) == 4
 
     def test_a_workflow_the_member_cannot_view_counts_nowhere(self) -> None:
         visible = self._flow("Visible")
