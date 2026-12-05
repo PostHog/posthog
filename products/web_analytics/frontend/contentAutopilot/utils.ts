@@ -85,14 +85,23 @@ const engineBrand = (engine: string): (typeof ENGINE_BRANDS)[number] | undefined
 
 export const engineMark = (engine: string): BrandMarkName => engineBrand(engine)?.mark ?? 'Unbranded model'
 
-/** The engine's lab color, a shade darker for engines that answer without searching the web. Undefined for
- *  engines without a lab, so charts fall back to the theme palette. */
+// A lab can have several engines on one chart, such as OpenAI's API and the ChatGPT app, so each gets its own shade.
+// The rest take the lab's middle shade, a shade darker when they answer without searching the web.
+const ENGINE_SHADES: Record<string, number> = {
+    'chatgpt-app': MAIN_LAB_SHADE + 1,
+    'gemini-app': MAIN_LAB_SHADE + 1,
+    'google-ai-mode': MAIN_LAB_SHADE + 2,
+    'google-ai-overview': MAIN_LAB_SHADE - 2,
+}
+
+/** The engine's lab color, one shade per engine of the lab. Undefined for engines without a lab, so charts fall
+ *  back to the theme palette. */
 export const engineColor = (engine: string): string | undefined => {
     const lab = engineBrand(engine)?.lab
     if (!lab) {
         return undefined
     }
-    return AI_LAB_SHADES[lab][isNoSearchEngine(engine) ? MAIN_LAB_SHADE - 1 : MAIN_LAB_SHADE]
+    return AI_LAB_SHADES[lab][ENGINE_SHADES[engine] ?? (isNoSearchEngine(engine) ? MAIN_LAB_SHADE - 1 : MAIN_LAB_SHADE)]
 }
 
 export interface PromptSearches {
