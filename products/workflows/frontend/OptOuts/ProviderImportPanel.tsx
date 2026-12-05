@@ -42,7 +42,7 @@ function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): 
     const { selectedImportSteps, unmetStepNeeds } = useValues(providerImportLogic)
     const { toggleImportStep } = useActions(providerImportLogic)
     const { integrations } = useValues(integrationsLogic)
-    const { canAdoptSandbox } = useValues(sandboxSenderLogic)
+    const { canAdoptSandbox, sandboxStatusLoading } = useValues(sandboxSenderLogic)
     // Unknown until the integrations load, so the warning doesn't flash for a project that has a sender.
     const hasVerifiedSender =
         integrations === null ||
@@ -96,7 +96,7 @@ function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): 
                                 Also select {joinWithAnd(unmet)}, or this step can't run.
                             </div>
                         )}
-                        {step.key === 'transactional' && !hasVerifiedSender && (
+                        {step.key === 'transactional' && !hasVerifiedSender && !sandboxStatusLoading && (
                             <div
                                 className="text-xs text-warning ml-6"
                                 data-attr={`${provider.key}-import-step-${step.key}-no-sender`}

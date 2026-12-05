@@ -2,7 +2,6 @@ import { useActions, useValues } from 'kea'
 
 import { LemonBanner, LemonButton } from '@posthog/lemon-ui'
 
-import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { urls } from 'scenes/urls'
 
 import type { ImportProviderOptionApi, ProviderImportRunApi } from 'products/messaging/frontend/generated/api.schemas'
@@ -16,15 +15,11 @@ export function ImportTestSenderNextStep({
     run: ProviderImportRunApi
     provider: ImportProviderOptionApi
 }): JSX.Element | null {
-    const { isSending, result } = useValues(importTestSenderLogic)
-    const { sendTest } = useActions(importTestSenderLogic)
-    const { integrations } = useValues(integrationsLogic)
     const templateId = importedTestSenderTemplateId(run)
-    // Once a sender is verified, the templates have moved off the test sender.
-    const hasVerifiedSender = integrations?.some(
-        (integration) => integration.kind === 'email' && integration.config?.verified === true
-    )
-    if (!templateId || hasVerifiedSender) {
+    const logic = importTestSenderLogic({ templateId })
+    const { isSending, result, onTestSender } = useValues(logic)
+    const { sendTest } = useActions(logic)
+    if (!templateId || !onTestSender) {
         return null
     }
     return (
@@ -37,7 +32,7 @@ export function ImportTestSenderNextStep({
                 <LemonButton
                     type="secondary"
                     size="small"
-                    onClick={() => sendTest(templateId)}
+                    onClick={() => sendTest()}
                     loading={isSending}
                     data-attr={`${provider.key}-import-test-sender-send`}
                 >

@@ -156,12 +156,14 @@ def _save_messages(
             # Two language codes can turn into one key, such as `pt.BR` and `pt-BR`.
             taken.add(key)
             translated = translate_transactional_email({**content, "name": name}, options, room)
+            # A sender verified while the step runs takes over the rest of the messages.
+            uses_test_sender = on_test_sender and (translated.from_integration_id or fallback_sender) is None
             item, count_key = _import_one(
-                context, message, content, key, name, translated, fallback_sender, languages, on_test_sender
+                context, message, content, key, name, translated, fallback_sender, languages, uses_test_sender
             )
             items.append(item)
             counts[count_key] += 1
-            if on_test_sender and count_key != "failed":
+            if uses_test_sender and count_key != "failed":
                 counts["on_test_sender"] += 1
     return SavedPage(imported=counts["created"] + counts["needs_review"], counts=dict(counts), items=tuple(items))
 
