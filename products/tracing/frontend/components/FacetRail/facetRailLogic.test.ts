@@ -1,11 +1,11 @@
 import { expectLogic } from 'kea-test-utils'
 
 import { initKeaTests } from '~/test/init'
-import { UniversalFiltersGroup } from '~/types'
+import { PropertyFilterType, PropertyOperator, UniversalFiltersGroup } from '~/types'
 
 import { tracingFiltersLogic } from '../../tracingFiltersLogic'
 import { facetRailLogic } from './facetRailLogic'
-import { FacetSelection, FacetSource, FilterGroupFacetSource, facetFilterSelection } from './facets'
+import { FacetSelection, FacetSource, FilterGroupFacetSource, facetFilterSelection, facetSelection } from './facets'
 
 const SERVICE_SOURCE: FacetSource = { type: 'column', column: 'service_name' }
 const STATUS_SOURCE: FilterGroupFacetSource = { type: 'column', column: 'status_code' }
@@ -28,22 +28,43 @@ describe('facetRailLogic', () => {
         filtersLogic.unmount()
     })
 
-    describe('service toggling', () => {
-        it('routes to the dedicated serviceNames field, never the filterGroup', async () => {
-            await expectLogic(logic, () => logic.actions.toggleFacetValue(SERVICE_SOURCE, 'api')).toFinishAllListeners()
-            expect(filtersLogic.values.serviceNames).toEqual(['api'])
-            // The span queries read serviceNames — a filterGroup entry would silently not filter.
-            expect((filtersLogic.values.filterGroup.values[0] as UniversalFiltersGroup).values).toEqual([])
+    describe('service cycling', () => {
+        const read = (): FacetSelection =>
+            facetSelection(filtersLogic.values.filterGroup, filtersLogic.values.serviceNames, SERVICE_SOURCE)
+        const click = async (value: string): Promise<void> => {
+            await expectLogic(logic, () => logic.actions.toggleFacetValue(SERVICE_SOURCE, value)).toFinishAllListeners()
+        }
 
-            await expectLogic(logic, () => logic.actions.toggleFacetValue(SERVICE_SOURCE, 'api')).toFinishAllListeners()
+        it('includes through serviceNames, excludes through an is_not span filter, then clears', async () => {
+            await click('api')
+            expect(filtersLogic.values.serviceNames).toEqual(['api'])
+            expect(read()).toEqual({ included: ['api'], excluded: [] })
+
+            await click('api')
             expect(filtersLogic.values.serviceNames).toEqual([])
+            expect((filtersLogic.values.filterGroup.values[0] as UniversalFiltersGroup).values).toEqual([
+                {
+                    key: 'service_name',
+                    type: PropertyFilterType.Span,
+                    operator: PropertyOperator.IsNot,
+                    value: ['api'],
+                },
+            ])
+            expect(read()).toEqual({ included: [], excluded: ['api'] })
+
+            await click('api')
+            expect(read()).toEqual({ included: [], excluded: [] })
+            expect((filtersLogic.values.filterGroup.values[0] as UniversalFiltersGroup).values).toEqual([])
         })
 
-        it('toggles relative to services already selected outside the rail', async () => {
+        it('cycles relative to services already selected outside the rail', async () => {
             filtersLogic.actions.setServiceNames(['worker'])
 
-            await expectLogic(logic, () => logic.actions.toggleFacetValue(SERVICE_SOURCE, 'api')).toFinishAllListeners()
-            expect(filtersLogic.values.serviceNames).toEqual(['worker', 'api'])
+            await click('api')
+            expect(read()).toEqual({ included: ['worker', 'api'], excluded: [] })
+
+            await click('worker')
+            expect(read()).toEqual({ included: ['api'], excluded: ['worker'] })
         })
     })
 
