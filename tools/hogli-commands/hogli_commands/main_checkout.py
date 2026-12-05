@@ -55,6 +55,8 @@ class Outcome(StrEnum):
 class CheckoutState:
     on_default_branch: bool
     has_local_changes: bool
+    git_status_duration_ms: int
+    git_status_succeeded: bool
     unpushed_commits: int | None
     behind_commits: int | None
     head_age_days: int | None
@@ -139,9 +141,13 @@ def read_state(root: Path, default_branch: str) -> CheckoutState:
     on_default = _git_out(root, "symbolic-ref", "--short", "-q", "HEAD") == default_branch
     upstream = f"origin/{default_branch}"
     head_time = _float_or_none(_git_out(root, "log", "-1", "--no-show-signature", "--format=%ct"))
+    status_started = time.monotonic()
+    status = _git_out(root, "status", "--porcelain", "--untracked-files=no")
     return CheckoutState(
         on_default_branch=on_default,
-        has_local_changes=bool(_git_out(root, "status", "--porcelain", "--untracked-files=no")),
+        has_local_changes=bool(status),
+        git_status_duration_ms=round((time.monotonic() - status_started) * 1000),
+        git_status_succeeded=status is not None,
         unpushed_commits=_count(root, f"{upstream}..HEAD") if on_default else None,
         behind_commits=_count(root, f"HEAD..{upstream}") if on_default else None,
         head_age_days=_days_since(head_time) if on_default else None,
@@ -239,8 +245,20 @@ def refresh(root: Path, *, cwds: Callable[[], set[Path] | None]) -> tuple[Checko
     return state, Outcome.REFRESHED if target == upstream_head else Outcome.REFRESHED_UNTIL_LOCKFILE_CHANGE
 
 
-def track(state: CheckoutState, outcome: Outcome) -> None:
+def track(state: CheckoutState, outcome: Outcome, root: Path) -> None:
     try:
+        if not telemetry.is_active():
+            return
+        from .doctor import (
+            _GIT_PACK_METRIC_CAP,
+            _git_health,
+            _git_pack_warning_threshold,
+            _git_version,
+            _is_partial_clone,
+            _supports_geometric_repack,
+        )
+
+        git_health = _git_health(root / ".git", _GIT_PACK_METRIC_CAP)
         telemetry.track(
             EVENT,
             {
@@ -253,6 +271,13 @@ def track(state: CheckoutState, outcome: Outcome) -> None:
                 "main_checkout_clone_age_days": state.clone_age_days,
                 "main_checkout_linked_worktrees": state.linked_worktrees,
                 "main_checkout_refresh_outcome": str(outcome),
+                "git_pack_count": git_health.pack_count,
+                "git_pack_count_capped": git_health.packs_capped,
+                "git_pack_threshold": _git_pack_warning_threshold(_supports_geometric_repack()),
+                "git_version": _git_version(),
+                "git_partial_clone": _is_partial_clone(root),
+                "git_status_duration_ms": state.git_status_duration_ms,
+                "git_status_succeeded": state.git_status_succeeded,
             },
         )
         telemetry.flush(timeout=TELEMETRY_WAIT_SECONDS)
@@ -291,4 +316,4 @@ class MainCheckoutRefresh:
             log(f"main checkout {root}: {outcome}, {state.behind_commits} commit(s) behind before the check")
         if _older_than(EVENT_STAMP_PATH, DAY_SECONDS):
             EVENT_STAMP_PATH.touch()
-            track(state, outcome)
+            track(state, outcome, root)

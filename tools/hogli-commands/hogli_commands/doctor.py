@@ -20,10 +20,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import IO, Protocol
 
 import yaml
 import click
+from hogli import telemetry
 from hogli.manifest import REPO_ROOT, get_manifest
 
 from . import hints
@@ -3002,16 +3003,14 @@ def _check_zombies(repo_root: Path) -> CheckResult:
 
 
 # A blob:none clone writes a new promisor pack on each on-demand blob fetch.
-# Nothing consolidates them, because `gc.autoPackLimit` does not count promisor
-# packs and a partial clone runs without the `incremental-repack` maintenance task
-# (see `_incremental_repack_enabled`).
 # Pack lookup cost grows with the pack count, which makes `git fetch` and
 # `git status` slow.
 #
-# The threshold is a budget, not a measurement. Set it where a person notices the
-# cost. A lower value warns while the repo is still fast, and people then ignore
-# the line.
-_GIT_PACK_WARNING_THRESHOLD = 1000
+# Match Git's gc.autoPackLimit for geometric repacks; the legacy full repack
+# rewrites large packs, so keep its existing higher threshold.
+_GIT_PACK_WARNING_THRESHOLD = 50
+_GIT_LEGACY_PACK_WARNING_THRESHOLD = 1000
+_GIT_PACK_METRIC_CAP = 50_000
 
 # `git maintenance run` reads an existing lock as "another run is in progress".
 # It then exits 0 and prints nothing. A run killed by sleep or reboot leaves a lock
@@ -3075,13 +3074,14 @@ def _git_health(common_dir: Path, pack_cap: int) -> GitHealth:
 
 
 def _check_git_health(repo_root: Path) -> CheckResult:
-    """Fast git housekeeping probe. Reads directory entries only, never runs git."""
+    """Fast git housekeeping probe without Git object lookups."""
     common_dir = git_common_dir(repo_root)
     if common_dir is None:
         return CheckResult(name="Git housekeeping", status=CheckStatus.OK, summary="not a git checkout")
 
-    health = _git_health(common_dir, _GIT_PACK_WARNING_THRESHOLD)
-    packs_high = health.pack_count > _GIT_PACK_WARNING_THRESHOLD
+    threshold = _git_pack_warning_threshold(_supports_geometric_repack())
+    health = _git_health(common_dir, threshold)
+    packs_high = health.pack_count > threshold
     problems = []
     if health.stale_lock:
         problems.append("scheduled maintenance disabled by a stale lock")
@@ -3378,34 +3378,80 @@ def _git_maintenance_registered(main_worktree: Path) -> bool:
     return str(main_worktree) in registered or str(main_worktree.resolve()) in registered
 
 
-_INCREMENTAL_REPACK_KEY = "maintenance.incremental-repack.enabled"
+def _git_version() -> str | None:
+    version = re.match(r"git version (\d+\.\d+(?:\.\d+)?)", _run_output(["git", "--version"]) or "")
+    return version[1] if version else None
 
 
-def _incremental_repack_enabled(main_worktree: Path) -> bool:
-    """Whether git maintenance can run the task that moves fetched commits out of promisor packs.
-
-    `_GIT_REPACK_ARGS` explains how that loses commits.
-    """
-    cmd = ["git", "-C", str(main_worktree), "config", "--type=bool", "--get", _INCREMENTAL_REPACK_KEY]
-    return _run_output(cmd) != "false"
+def _supports_geometric_repack() -> bool:
+    version = _git_version()
+    return version is not None and tuple(map(int, version.split(".")[:2])) >= (2, 53)
 
 
-def _spawn_background_repack(main_worktree: Path, common_dir: Path) -> None:
+def _git_pack_warning_threshold(geometric: bool) -> int:
+    return _GIT_PACK_WARNING_THRESHOLD if geometric else _GIT_LEGACY_PACK_WARNING_THRESHOLD
+
+
+def _configure_partial_clone_maintenance(main_worktree: Path) -> bool:
+    """Returns True when it changed a setting or could not change one."""
+    # Auto-maintenance ignores promisor packs; scheduled geometric maintenance
+    # can perform a full repack even when no new packs exist.
+    config = ["git", "-C", str(main_worktree), "config", "--local"]
+    acted = False
+    for key in (
+        "maintenance.gc.enabled",
+        "maintenance.incremental-repack.enabled",
+        "maintenance.geometric-repack.enabled",
+    ):
+        if _run_output([*config, "--type=bool", "--get", key]) == "false":
+            continue
+        acted = True
+        # A concurrent `doctor:git` can hold the config lock. The next run sets the key.
+        if _run_ok([*config, key, "false"]):
+            click.echo(f"Set {key} to false.")
+        else:
+            click.secho(f"Could not set {key} to false. Run `git config {key} false` yourself.", fg="yellow")
+    return acted
+
+
+def _git_repack_lock(common_dir: Path) -> IO[str] | None:
+    lock = (common_dir / "hogli-repack.lock").open("a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock.close()
+        return None
+    return lock
+
+
+def _spawn_background_repack(
+    main_worktree: Path, common_dir: Path, *, geometric: bool
+) -> subprocess.Popen[bytes] | None:
     """Start the repack detached, at background priority.
 
-    A repack takes minutes, and `hogli start` must not wait for it. Git never does
-    this itself on a partial clone, for the reason given at
-    `_GIT_PACK_WARNING_THRESHOLD`.
+    A repack takes minutes, and startup must not wait for it.
     """
-    cmd = ["git", "-C", str(main_worktree), *_GIT_REPACK_ARGS]
+    args = ["repack", "-d", "-l", "--geometric=2", "--write-midx"] if geometric else _GIT_REPACK_ARGS
+    cmd = ["git", "-C", str(main_worktree), *args]
     # taskpolicy -b puts the repack in the background QoS band, which throttles its
     # IO as well as its CPU. Without it the repack competes with the dev stack.
     if shutil.which("taskpolicy"):
         cmd = ["taskpolicy", "-b", *cmd]
     else:
         cmd = ["nice", "-n", "19", *cmd]
-    log = (common_dir / "hogli-repack.log").open("a")
-    subprocess.Popen(cmd, stdout=log, stderr=log, start_new_session=True)
+    lock = _git_repack_lock(common_dir)
+    if lock is None:
+        return None
+    with lock, (common_dir / "hogli-repack.log").open("a") as log:
+        return subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+            start_new_session=True,
+            pass_fds=(lock.fileno(),),
+        )
 
 
 def _run_git(main_worktree: Path, args: list[str], label: str) -> bool:
@@ -3467,10 +3513,11 @@ def _write_commit_graph(main_worktree: Path) -> bool:
     help="Keep git housekeeping healthy so fetch and status stay fast",
 )
 @click.option("--fix", is_flag=True, help="Repack in the foreground and wait for it, instead of in the background")
-def doctor_git(fix: bool) -> None:
+@click.option("--wait", is_flag=True, hidden=True)
+def doctor_git(fix: bool, wait: bool) -> None:
     """Repair git housekeeping, and run the slow part in the background.
 
-    This runs on every ``hogli start``, so each step is instant or detached.
+    This runs on startup, so each step is instant or detached.
     ``--fix`` runs the repack in the foreground instead.
     """
     common_dir = git_common_dir(REPO_ROOT)
@@ -3479,8 +3526,10 @@ def doctor_git(fix: bool) -> None:
         return
 
     main_worktree = _git_main_worktree(REPO_ROOT, common_dir)
-    health = _git_health(common_dir, _GIT_PACK_WARNING_THRESHOLD)
-    packs_high = health.pack_count > _GIT_PACK_WARNING_THRESHOLD
+    geometric = _supports_geometric_repack()
+    threshold = _git_pack_warning_threshold(geometric)
+    health = _git_health(common_dir, threshold)
+    packs_high = health.pack_count > threshold
     # Run the process scan only when a result depends on it.
     # --fix writes the same files scheduled maintenance does, so it needs the scan too.
     needs_scan = bool(health.stale_lock) or packs_high or fix
@@ -3502,6 +3551,9 @@ def doctor_git(fix: bool) -> None:
             click.echo(f"Scheduled git maintenance stays disabled until {health.stale_lock} is gone.")
             acted = True
 
+    if _is_partial_clone(main_worktree) and _configure_partial_clone_maintenance(main_worktree):
+        acted = True
+
     # A fresh clone has no registration, so none of git's own scheduled tasks run
     # and it never gets a commit-graph.
     if not _git_maintenance_registered(main_worktree):
@@ -3511,30 +3563,21 @@ def doctor_git(fix: bool) -> None:
         else:
             click.echo("Could not register scheduled git maintenance. Run `git maintenance start` yourself.")
 
-    if _is_partial_clone(main_worktree) and _incremental_repack_enabled(main_worktree):
-        if _run_ok(["git", "-C", str(main_worktree), "config", _INCREMENTAL_REPACK_KEY, "false"]):
-            click.secho("Turned off git's incremental-repack maintenance task.", fg="yellow")
-            click.echo("On a partial clone it can lead to lost commits and a failing `git fetch`.")
-        else:
-            click.echo(
-                "Could not turn off git's incremental-repack maintenance task. "
-                f"Run `git config {_INCREMENTAL_REPACK_KEY} false` yourself."
-            )
-        acted = True
-
     count = f"{health.pack_count}+" if health.packs_capped else str(health.pack_count)
 
     if fix:
-        if busy:
+        lock = None if busy else _git_repack_lock(common_dir)
+        if lock is None:
             click.echo("Git is already packing this repository. Try again when it finishes.")
             return
-        ok = True
-        if packs_high:
-            click.echo(f"{count} pack files. Repacking in the foreground, which takes minutes.")
-            ok = _run_git(main_worktree, _GIT_REPACK_ARGS, "repack")
-        ok = ok and _write_commit_graph(main_worktree)
-        if ok and health.pack_count:
-            ok = _run_git(main_worktree, ["multi-pack-index", "write", "--no-progress"], "multi-pack-index write")
+        with lock:
+            # A missing commit can prevent repacking, so restore the graph first.
+            ok = _write_commit_graph(main_worktree)
+            if ok and packs_high:
+                click.echo(f"{count} pack files. Repacking in the foreground, which takes minutes.")
+                ok = _run_git(main_worktree, _GIT_REPACK_ARGS, "repack")
+            if ok and health.pack_count:
+                ok = _run_git(main_worktree, ["multi-pack-index", "write", "--no-progress"], "multi-pack-index write")
         if not ok:
             click.secho("Repair stopped. The repository still needs work.", fg="red", err=True)
             raise SystemExit(1)
@@ -3542,15 +3585,37 @@ def doctor_git(fix: bool) -> None:
         hints.record_check_run("doctor:git")
         return
 
-    if packs_high and busy:
-        click.echo(f"{count} pack files. Git is already packing in the background.")
-    elif packs_high:
-        _spawn_background_repack(main_worktree, common_dir)
-        click.secho(f"{count} pack files. Repacking in the background.", fg="yellow")
-        if health.has_promisor:
-            click.echo("This is a partial clone, so every on-demand blob fetch adds another pack.")
-        click.echo("It runs at background priority and takes minutes. Carry on working.")
-        acted = True
+    if packs_high:
+        before = _git_health(common_dir, _GIT_PACK_METRIC_CAP) if wait and telemetry.is_active() else health
+        telemetry.add_command_properties(
+            git_pack_count_before=before.pack_count,
+            git_pack_count_before_capped=before.packs_capped,
+            git_pack_threshold=threshold,
+            git_repack_mode="geometric" if geometric else "full",
+        )
+        started = time.monotonic()
+        process = None if busy else _spawn_background_repack(main_worktree, common_dir, geometric=geometric)
+        if process is None:
+            telemetry.add_command_properties(git_repack_outcome="busy")
+            click.echo(f"{count} pack files. Git is already packing in the background.")
+        else:
+            click.secho(f"{count} pack files. Repacking in the background.", fg="yellow")
+            if health.has_promisor:
+                click.echo("This is a partial clone, so every on-demand blob fetch adds another pack.")
+            click.echo("It runs at background priority and takes minutes. Carry on working.")
+            if wait:
+                status = process.wait()
+                after = _git_health(common_dir, _GIT_PACK_METRIC_CAP)
+                telemetry.add_command_properties(
+                    git_repack_outcome="succeeded" if status == 0 else "failed",
+                    git_repack_duration_seconds=round(time.monotonic() - started, 2),
+                    git_pack_count_after=after.pack_count,
+                    git_pack_count_after_capped=after.packs_capped,
+                )
+                if status != 0:
+                    raise SystemExit(1)
+            else:
+                telemetry.add_command_properties(git_repack_outcome="queued")
     elif not acted:
         click.echo(f"Git housekeeping is clean ({count} pack files).")
 

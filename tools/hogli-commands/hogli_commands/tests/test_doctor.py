@@ -57,6 +57,8 @@ from hogli_commands.doctor import (
     _scan_posthog_processes,
     _scan_unheld_via_lsof,
     _select_flox_logs_to_remove,
+    _spawn_background_repack,
+    _supports_geometric_repack,
     _sweepable_cargo_targets,
     _tail,
     doctor_disk,
@@ -1396,8 +1398,9 @@ def test_git_main_worktree_falls_back_for_a_separate_git_dir(tmp_path: Path) -> 
     assert _git_main_worktree(repo, tmp_path / "elsewhere" / "myrepo.git") == repo
 
 
+@pytest.mark.parametrize("version, geometric", [("2.52.1", False), ("2.53.0", True), ("2.54.0 (Apple Git-157)", True)])
 def test_doctor_git_spawns_the_repack_detached_instead_of_blocking(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, version: str, geometric: bool
 ) -> None:
     # This runs on every `hogli start`. A repack takes minutes, so the command
     # spawns it and does not wait. A move back to subprocess.run makes start block.
@@ -1418,10 +1421,18 @@ def test_doctor_git_spawns_the_repack_detached_instead_of_blocking(
     )
     ran: list[list[str]] = []
     spawned: list[list[str]] = []
-    monkeypatch.setattr(
-        "hogli_commands.doctor.subprocess.run",
-        lambda cmd, **kw: ran.append(cmd) or SimpleNamespace(returncode=0, stdout="", stderr=""),
-    )
+
+    def fake_run(cmd, **kwargs):
+        ran.append(cmd)
+        if "--version" in cmd:
+            stdout = f"git version {version}"
+        elif "--get-regexp" in cmd:
+            stdout = "remote.origin.promisor true"
+        else:
+            stdout = "false"
+        return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr("hogli_commands.doctor.subprocess.run", fake_run)
     monkeypatch.setattr(
         "hogli_commands.doctor.subprocess.Popen",
         lambda cmd, **kw: spawned.append(cmd) or SimpleNamespace(pid=1),
@@ -1431,8 +1442,12 @@ def test_doctor_git_spawns_the_repack_detached_instead_of_blocking(
 
     assert result.exit_code == 0
     assert len(spawned) == 1
-    assert "repack" in spawned[0]
-    assert not any("repack" in cmd for cmd in ran)
+    if geometric:
+        assert spawned[0][-5:] == ["repack", "-d", "-l", "--geometric=2", "--write-midx"]
+    else:
+        assert "repack" in spawned[0]
+        assert "--keep-unreachable" in spawned[0]
+    assert not any("repack" in cmd or "--task=geometric-repack" in cmd for cmd in ran)
 
 
 @pytest.mark.skipif(shutil.which("pgrep") is None, reason="pgrep is not installed")
@@ -1685,7 +1700,7 @@ def test_doctor_git_fix_fetches_commits_that_the_commit_graph_still_lists(
             path.unlink()
         subprocess.run(["git", "unpack-objects", "-q"], cwd=clone, input=objects, check=True)
     (clone / ".git" / "objects" / lost[:2] / lost[2:]).unlink()
-    _mock_git_health(monkeypatch, clone, packs_high=False, has_promisor=False)
+    _mock_git_health(monkeypatch, clone, packs_high=True, has_promisor=False)
 
     result = CliRunner().invoke(doctor_git, ["--fix"])
 
@@ -1693,7 +1708,7 @@ def test_doctor_git_fix_fetches_commits_that_the_commit_graph_still_lists(
     assert _commit_is_readable(clone, lost)
 
 
-def test_doctor_git_turns_off_incremental_repack_on_a_partial_clone(
+def test_doctor_git_configures_safe_partial_clone_maintenance(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, isolated_git_config: None
 ) -> None:
     # incremental-repack moves fetched commits out of promisor packs, and a later gc or
@@ -1702,12 +1717,64 @@ def test_doctor_git_turns_off_incremental_repack_on_a_partial_clone(
     repo = tmp_path / "repo"
     _git(tmp_path, "init", "-q", str(repo))
     _git(repo, "config", "remote.upstream.promisor", "true")
+    _git(repo, "config", "maintenance.geometric-repack.enabled", "true")
     _mock_git_health(monkeypatch, repo, packs_high=False, has_promisor=False)
 
     result = CliRunner().invoke(doctor_git, [])
 
     assert result.exit_code == 0, result.output
     assert _git(repo, "config", "--type=bool", "maintenance.incremental-repack.enabled") == "false"
+    assert _git(repo, "config", "--type=bool", "maintenance.gc.enabled") == "false"
+    assert _git(repo, "config", "--type=bool", "maintenance.geometric-repack.enabled") == "false"
+
+
+@pytest.mark.skipif(
+    not _supports_geometric_repack(),
+    reason="Geometric repacking of promisor packs requires Git 2.53: https://github.com/git/git/blob/v2.53.0/Documentation/RelNotes/2.53.0.adoc",
+)
+def test_background_geometric_repack_keeps_fetched_and_unreachable_commits(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, git_origin: tuple[Path, Path]
+) -> None:
+    remote, seed = git_origin
+    clone, older = _clone_with_commits_behind_a_promisor_commit(tmp_path, remote, seed)
+    pack_dir = clone / ".git" / "objects" / "pack"
+    orphans = [_git(clone, "commit-tree", "HEAD^{tree}", "-m", f"local orphan {i}") for i in range(4)]
+    for orphan in orphans:
+        subprocess.run(
+            ["git", "pack-objects", str(pack_dir / "pack")], cwd=clone, input=orphan + "\n", text=True, check=True
+        )
+    _git(clone, "prune-packed")
+    old = time.time() - 30 * 24 * 60 * 60
+    for pack in pack_dir.glob("*.pack"):
+        os.utime(pack, (old, old))
+    _git(clone, "config", "maintenance.geometric-repack.enabled", "false")
+    _git(clone, "remote", "set-url", "origin", str(tmp_path / "unreachable.git"))
+    before = len(list(pack_dir.glob("*.pack")))
+
+    with (clone / ".git" / "hogli-repack.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        assert _spawn_background_repack(clone, clone / ".git", geometric=True) is None
+    monkeypatch.setattr("hogli_commands.doctor.REPO_ROOT", clone)
+    monkeypatch.setattr("hogli_commands.doctor._GIT_PACK_WARNING_THRESHOLD", 1)
+    monkeypatch.setattr("hogli_commands.doctor._git_housekeeping_running", lambda *_: False)
+    monkeypatch.setattr("hogli_commands.doctor._git_maintenance_registered", lambda _: True)
+    monkeypatch.setattr("hogli_commands.doctor.telemetry.is_active", lambda: True)
+    props: dict[str, object] = {}
+    monkeypatch.setattr("hogli_commands.doctor.telemetry.add_command_properties", lambda **values: props.update(values))
+
+    result = CliRunner().invoke(doctor_git, ["--wait"])
+
+    assert result.exit_code == 0, (clone / ".git" / "hogli-repack.log").read_text()
+    after = len(list(pack_dir.glob("*.pack")))
+    assert after < before
+    assert props["git_repack_outcome"] == "succeeded"
+    assert props["git_repack_mode"] == "geometric"
+    assert props["git_pack_count_before"] == before
+    assert props["git_pack_count_after"] == after
+    assert all(_commit_is_readable(clone, oid) for oid in [*older, *orphans])
+    _git(clone, "remote", "set-url", "origin", remote.as_uri())
+    _push_commit(seed, "e")
+    _git(clone, "fetch", "-q", "origin")
 
 
 @pytest.mark.parametrize(
