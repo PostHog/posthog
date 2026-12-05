@@ -25,6 +25,7 @@ from .doctor import (
     _STOP_GRACE_SECONDS,
     _compose_project_name,
     _git_health,
+    _git_main_worktree,
     _git_pack_warning_threshold,
     _is_partial_clone,
     _supports_geometric_repack,
@@ -37,6 +38,7 @@ LOCK_PATH = Path.home() / ".config" / "posthog" / "watch.lock"
 LOG_PATH = Path.home() / ".cache" / "posthog" / "watch.log"
 TICK_SECONDS = 60
 GIT_HOUSEKEEPING_INTERVAL_SECONDS = 10 * 60
+GIT_HOUSEKEEPING_RETRY_SECONDS = 24 * 60 * 60
 CLICKHOUSE_HTTP_URL = "http://localhost:8123"
 DEFAULT_CLICKHOUSE_IDLE_MINUTES = 30
 CLICKHOUSE_READY_TIMEOUT_SECONDS = 60
@@ -235,11 +237,15 @@ class WorktreeCleanup:
 
 
 class GitHousekeeping:
+    """Runs `doctor:git --wait` without blocking the tick, and backs off for a day after it fails."""
+
     def __init__(self, repo_root: Path) -> None:
-        self.repo_root = repo_root
         self.common_dir = git_common_dir(repo_root)
-        self.last_check: float | None = None
+        # The watcher can start in a linked worktree that is removed later, so it works from the main checkout.
+        self.main_worktree = repo_root if self.common_dir is None else _git_main_worktree(repo_root, self.common_dir)
+        self.next_check = 0.0
         self.configured = False
+        self.repair: subprocess.Popen[bytes] | None = None
         self.partial_clone = self.common_dir is not None and _is_partial_clone(repo_root)
         self.pack_threshold = _git_pack_warning_threshold(_supports_geometric_repack())
 
@@ -249,27 +255,36 @@ class GitHousekeeping:
             and self.partial_clone
             and self.common_dir is not None
             and self.common_dir.is_dir()
-            and self.repo_root.is_dir()
+            and self.main_worktree.is_dir()
         )
 
     def is_due(self, now: float) -> bool:
-        return self.enabled() and (
-            self.last_check is None or now - self.last_check >= GIT_HOUSEKEEPING_INTERVAL_SECONDS
-        )
+        return self.enabled() and now >= self.next_check
 
     def run(self, now: float) -> None:
         assert self.common_dir is not None
-        self.last_check = now
+        self.next_check = now + GIT_HOUSEKEEPING_INTERVAL_SECONDS
+        if self.repair is not None:
+            status = self.repair.poll()
+            if status is None:
+                return
+            self.repair = None
+            self.configured = status == 0
+            if status != 0:
+                _log(f"doctor:git exited with status {status}, trying again in 24 h")
+                self.next_check = now + GIT_HOUSEKEEPING_RETRY_SECONDS
+            return
         if self.configured:
             health = _git_health(self.common_dir, self.pack_threshold)
             if health.pack_count <= self.pack_threshold and health.stale_lock is None:
                 return
         try:
-            subprocess.run([sys.executable, "-P", "-m", "hogli", "doctor:git", "--wait"], timeout=60 * 60, check=True)
-            self.configured = True
-        except (OSError, subprocess.SubprocessError) as error:
-            self.configured = False
+            self.repair = subprocess.Popen(
+                [sys.executable, "-P", "-m", "hogli", "doctor:git", "--wait"], cwd=self.main_worktree
+            )
+        except OSError as error:
             _log(f"doctor:git failed: {error}")
+            self.next_check = now + GIT_HOUSEKEEPING_RETRY_SECONDS
 
 
 def _take_lock() -> IO[str] | None:

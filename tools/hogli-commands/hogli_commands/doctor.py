@@ -3393,9 +3393,11 @@ def _git_pack_warning_threshold(geometric: bool) -> int:
 
 
 def _configure_partial_clone_maintenance(main_worktree: Path) -> bool:
+    """Returns True when it changed a setting or could not change one."""
     # Auto-maintenance ignores promisor packs; scheduled geometric maintenance
     # can perform a full repack even when no new packs exist.
     config = ["git", "-C", str(main_worktree), "config", "--local"]
+    acted = False
     for key in (
         "maintenance.gc.enabled",
         "maintenance.incremental-repack.enabled",
@@ -3403,11 +3405,13 @@ def _configure_partial_clone_maintenance(main_worktree: Path) -> bool:
     ):
         if _run_output([*config, "--type=bool", "--get", key]) == "false":
             continue
-        if not _run_ok([*config, key, "false"]):
-            click.secho(f"Could not configure git maintenance: {key}.", fg="yellow")
-            return False
-        click.echo(f"Set {key} to false.")
-    return True
+        acted = True
+        # A concurrent `doctor:git` can hold the config lock. The next run sets the key.
+        if _run_ok([*config, key, "false"]):
+            click.echo(f"Set {key} to false.")
+        else:
+            click.secho(f"Could not set {key} to false. Run `git config {key} false` yourself.", fg="yellow")
+    return acted
 
 
 def _git_repack_lock(common_dir: Path) -> IO[str] | None:
@@ -3547,9 +3551,8 @@ def doctor_git(fix: bool, wait: bool) -> None:
             click.echo(f"Scheduled git maintenance stays disabled until {health.stale_lock} is gone.")
             acted = True
 
-    partial_clone = _is_partial_clone(main_worktree)
-    if partial_clone and not _configure_partial_clone_maintenance(main_worktree):
-        raise SystemExit(1)
+    if _is_partial_clone(main_worktree) and _configure_partial_clone_maintenance(main_worktree):
+        acted = True
 
     # A fresh clone has no registration, so none of git's own scheduled tasks run
     # and it never gets a commit-graph.
