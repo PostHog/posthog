@@ -8,11 +8,13 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.caching.signed_provisioning_records import ProvisioningRecordType, set_signed_record
 from posthog.models.oauth import OAuthRefreshToken, live_oauth_access_tokens, revoke_oauth_session
 from posthog.test.normal_login import GOOGLE_SSO_SETTINGS, NormalLoginRequirement, require_normal_login
 
 from ee.api.agentic_provisioning.test.base import UnreachableCache
 from ee.partners.stripe.api.provisioning import DEEP_LINK_CACHE_PREFIX
+from ee.partners.stripe.api.provisioning.constants import provisioning_cache
 from ee.partners.stripe.api.provisioning.test.base import BASE_PATH, StripeProvisioningTestBase
 
 DEEP_LINKS_URL = f"{BASE_PATH}/provisioning/deep_links"
@@ -23,7 +25,9 @@ class TestDeepLinks(StripeProvisioningTestBase):
     def _cache_deep_link_token(self, token: str) -> None:
         self._get_bearer_token()
         connection = OAuthRefreshToken.objects.get(user=self.user, application=self.stripe_app, revoked__isnull=True)
-        cache.set(
+        set_signed_record(
+            provisioning_cache,
+            ProvisioningRecordType.STRIPE_DEEP_LINK,
             f"{DEEP_LINK_CACHE_PREFIX}{token}",
             {
                 "application_id": str(self.stripe_app.id),
@@ -101,6 +105,18 @@ class TestDeepLinks(StripeProvisioningTestBase):
             access_token=live_oauth_access_tokens(self.user).filter(application=self.stripe_app).first()
         )
         res = self.client.get(f"{LOGIN_URL}?token=stripe_disconnected_token")
+        assert res["Location"] == "/?error=expired_or_invalid_token"
+        assert "_auth_user_id" not in self.client.session
+
+    def test_link_whose_cached_record_was_rewritten_logs_nobody_in(self):
+        self.user.is_email_verified = True
+        self.user.save(update_fields=["is_email_verified"])
+        self._cache_deep_link_token("stripe_rewritten_token")
+        key = f"{DEEP_LINK_CACHE_PREFIX}stripe_rewritten_token"
+        provisioning_cache.set(key, {**provisioning_cache.get(key), "path": "/settings/user"}, timeout=600)
+
+        res = self.client.get(f"{LOGIN_URL}?token=stripe_rewritten_token")
+
         assert res["Location"] == "/?error=expired_or_invalid_token"
         assert "_auth_user_id" not in self.client.session
 

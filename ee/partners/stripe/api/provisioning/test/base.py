@@ -6,14 +6,15 @@ from urllib.parse import urlencode
 
 from posthog.test.base import APIBaseTest
 
-from django.core.cache import cache
 from django.test import override_settings
 
 from rest_framework.test import APIClient
 
+from posthog.caching.signed_provisioning_records import ProvisioningRecordType, set_signed_record
 from posthog.models.oauth import OAuthApplication
 
 from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX
+from ee.partners.stripe.api.provisioning.constants import provisioning_cache
 
 HMAC_SECRET = "test_hmac_secret"
 TEST_STRIPE_OAUTH_CLIENT_ID = "test_stripe_oauth_client_id"
@@ -135,7 +136,13 @@ class StripeProvisioningTestBase(APIBaseTest):
             "region": "US",
             **overrides,
         }
-        cache.set(f"{AUTH_CODE_CACHE_PREFIX}{code}", value, timeout=300)
+        set_signed_record(
+            provisioning_cache,
+            ProvisioningRecordType.STRIPE_AUTH_CODE,
+            f"{AUTH_CODE_CACHE_PREFIX}{code}",
+            value,
+            timeout=300,
+        )
         return value
 
     def _request_bearer_token(self):

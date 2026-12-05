@@ -19,6 +19,7 @@ from rest_framework.response import Response
 
 from posthog.api.email_verification import email_verification_code_verifier
 from posthog.auth import ACCOUNT_BLOCKED_LOGIN_URL, account_refused
+from posthog.caching.signed_provisioning_records import ProvisioningRecordType, get_signed_record, set_signed_record
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.normal_login import normal_login_required_reason, normal_login_url
 from posthog.models.oauth import (
@@ -118,7 +119,9 @@ class DeepLinksView(BearerResourceAPIView):
 
         token = secrets.token_urlsafe(32)
         cache_key = f"{DEEP_LINK_CACHE_PREFIX}{token}"
-        provisioning_cache.set(
+        set_signed_record(
+            provisioning_cache,
+            ProvisioningRecordType.AGENTIC_DEEP_LINK,
             cache_key,
             {
                 "user_id": access_token.user_id,
@@ -166,7 +169,7 @@ def agentic_login(request: Any) -> HttpResponseBase:
     cache_key = f"{DEEP_LINK_CACHE_PREFIX}{token}"
 
     try:
-        link_data = provisioning_cache.get(cache_key)
+        link_data = get_signed_record(provisioning_cache, ProvisioningRecordType.AGENTIC_DEEP_LINK, cache_key)
     except Exception:
         capture_exception(additional_properties={"step": "agentic_deep_link_lookup"})
         return HttpResponseRedirect("/?error=service_unavailable")
@@ -181,11 +184,6 @@ def agentic_login(request: Any) -> HttpResponseBase:
         capture_deep_link_event("expired_or_invalid_token")
         logger.warning("agentic_login.token_already_consumed")
         return HttpResponseRedirect("/?error=expired_or_invalid_token")
-
-    if not isinstance(link_data, dict):
-        capture_deep_link_event("invalid_token_data")
-        logger.warning("agentic_login.invalid_token_data")
-        return HttpResponseRedirect("/?error=invalid_token_data")
 
     user_id = link_data.get("user_id")
     team_id = link_data.get("team_id")

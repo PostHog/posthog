@@ -15,6 +15,7 @@ from disposable_email_domains import blocklist as disposable_email_domains
 
 from posthog.api.authentication import password_reset_token_generator
 from posthog.api.signup import SIGNUP_BLOCKED_DETAIL, signup_refused
+from posthog.caching.signed_provisioning_records import ProvisioningRecordType, set_signed_record
 from posthog.event_usage import report_user_signed_up
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import EmailLookupHandler
@@ -92,7 +93,9 @@ def mint_auth_code(
 ) -> str:
     """Mint a single-use authorization code in the cache and return it."""
     code = secrets.token_urlsafe(32)
-    provisioning_cache.set(
+    set_signed_record(
+        provisioning_cache,
+        ProvisioningRecordType.AGENTIC_AUTH_CODE,
         f"{AUTH_CODE_CACHE_PREFIX}{code}",
         {
             "issued_at": timezone.now().isoformat(),
@@ -203,7 +206,9 @@ def require_user_consent(
     provisioning_cache.set(dedup_key, state, timeout=PENDING_AUTH_TTL_SECONDS)
 
     pending_key = f"{PENDING_AUTH_CACHE_PREFIX}{state}"
-    provisioning_cache.set(
+    set_signed_record(
+        provisioning_cache,
+        ProvisioningRecordType.AGENTIC_PENDING_CONSENT,
         pending_key,
         {
             "email": user.email,

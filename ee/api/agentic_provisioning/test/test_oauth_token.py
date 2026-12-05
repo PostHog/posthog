@@ -4,13 +4,13 @@ from urllib.parse import urlencode
 
 from unittest.mock import patch
 
-from django.core.cache import cache
 from django.utils import timezone
 
 from parameterized import parameterized
 
 from posthog.api.id_jag import JWT_BEARER_GRANT_TYPE
 from posthog.api.oauth.client_assertion import PRIVATE_KEY_REQUIRED_MESSAGE
+from posthog.caching.signed_provisioning_records import ProvisioningRecordType, get_signed_record, set_signed_record
 from posthog.constants import AvailableFeature
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthRefreshToken
 from posthog.models.organization import OrganizationMembership
@@ -18,7 +18,11 @@ from posthog.models.team.team import Team
 
 from products.access_control.backend.models.access_control import AccessControl
 
-from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX, PARTNER_TOKEN_EXPIRY_SECONDS
+from ee.api.agentic_provisioning.constants import (
+    AUTH_CODE_CACHE_PREFIX,
+    PARTNER_TOKEN_EXPIRY_SECONDS,
+    provisioning_cache,
+)
 from ee.api.agentic_provisioning.test.base import (
     TEST_PARTNER_CLIENT_SECRET,
     TEST_PARTNER_JWKS_URI,
@@ -40,13 +44,14 @@ class TestOAuthTokenExchange(ProvisioningTestBase):
     def _mint_code_with_overrides(self, scopes: list[str] | None = None, **overrides) -> tuple[str, str]:
         code, verifier = self._mint_auth_code(scopes=scopes)
         key = f"{AUTH_CODE_CACHE_PREFIX}{code}"
-        data = cache.get(key)
+        data = get_signed_record(provisioning_cache, ProvisioningRecordType.AGENTIC_AUTH_CODE, key)
+        assert data is not None
         for field, value in overrides.items():
             if value is None:
                 data.pop(field, None)
             else:
                 data[field] = value
-        cache.set(key, data, timeout=300)
+        set_signed_record(provisioning_cache, ProvisioningRecordType.AGENTIC_AUTH_CODE, key, data, timeout=300)
         return code, verifier
 
     def _exchange_code(self, code: str, verifier: str, partner: OAuthApplication | None = None):
@@ -255,6 +260,18 @@ class TestOAuthTokenExchange(ProvisioningTestBase):
         assert res.json()["error"] == "invalid_grant"
         # Verification runs before the code is consumed, so a failed attempt must not burn it.
         assert self._exchange_code(code, verifier).status_code == 200
+
+    def test_code_whose_cached_challenge_was_rewritten_mints_nothing(self):
+        code, _verifier = self._mint_auth_code()
+        attacker_verifier, attacker_challenge = self._pkce_pair()
+        key = f"{AUTH_CODE_CACHE_PREFIX}{code}"
+        provisioning_cache.set(key, {**provisioning_cache.get(key), "code_challenge": attacker_challenge}, timeout=300)
+
+        res = self._exchange_code(code, attacker_verifier)
+
+        assert res.status_code == 400
+        assert res.json()["error"] == "invalid_grant"
+        assert not OAuthAccessToken.objects.filter(application=self.partner).exists()
 
     @parameterized.expand([("unknown_partner", str(uuid.uuid4())), ("missing_partner", "")])
     def test_code_without_resolvable_partner_returns_invalid_grant(self, _name, partner_id):

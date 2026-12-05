@@ -20,6 +20,8 @@ from posthog.models.utils import generate_random_oauth_refresh_token
 from products.access_control.backend.models.access_control import AccessControl
 
 from ee.api.agentic_provisioning.test.base import ConcurrentRedeemAfterRead, UnreachableCache
+from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX
+from ee.partners.stripe.api.provisioning.constants import provisioning_cache
 from ee.partners.stripe.api.provisioning.test.base import (
     BASE_PATH,
     HMAC_SECRET,
@@ -130,6 +132,17 @@ class TestOAuthToken(StripeProvisioningTestBase):
         assert res.status_code == 200
         token = OAuthAccessToken.objects.get(token=res.json()["access_token"])
         assert set(token.scope.split()) == {"query:read", "project:read"}
+
+    def test_code_whose_cached_scopes_were_rewritten_mints_nothing(self):
+        self._seed_auth_code("code_rewritten")
+        key = f"{AUTH_CODE_CACHE_PREFIX}code_rewritten"
+        provisioning_cache.set(key, {**provisioning_cache.get(key), "scopes": ["*"]}, timeout=300)
+
+        res = self._post_token({"grant_type": "authorization_code", "code": "code_rewritten"})
+
+        assert res.status_code == 400
+        assert res.json()["error"] == "invalid_grant"
+        assert not OAuthAccessToken.objects.filter(application=self.stripe_app).exists()
 
     def test_sessions_revoked_fails_closed_for_codes_without_issued_at(self):
         self.stripe_app.sessions_revoked_at = timezone.now()
