@@ -55,7 +55,11 @@ export function MessagingPeekAudience(): JSX.Element {
             <Fact label="When it sends">
                 {workflow.schedules.length === 0 ? (
                     <span>
-                        {trigger?.type === 'schedule' ? 'No schedule set up yet' : 'As soon as someone matches'}
+                        {trigger?.type === 'schedule' || trigger?.type === 'batch'
+                            ? 'No schedule set up yet'
+                            : trigger?.type === 'manual'
+                              ? 'When someone runs it by hand'
+                              : 'Each time it triggers'}
                     </span>
                 ) : (
                     <ul className="m-0 flex list-none flex-col gap-1 p-0">

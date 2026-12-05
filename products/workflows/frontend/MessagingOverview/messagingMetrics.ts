@@ -1,3 +1,4 @@
+import { isUUIDLike } from 'lib/utils/guards'
 import { urls } from 'scenes/urls'
 
 import type {
@@ -54,6 +55,14 @@ export function ratio(part: number, whole: number): number | null {
     return whole > 0 ? part / whole : null
 }
 
+/** Each bucket's count per send, so a rate column's sparkline follows the rate rather than the volume. */
+export function perSendSeries(part: number[] | null, sent: number[] | null): number[] | null {
+    if (!part || !sent || part.length !== sent.length) {
+        return null
+    }
+    return part.map((value, index) => (sent[index] > 0 ? value / sent[index] : 0))
+}
+
 export function sentCount(counts: MessagingCountsApi): number {
     return counts.email_sent + counts.push_sent
 }
@@ -76,14 +85,17 @@ export function noDeviceRate(
     return ratio(counts.push_skipped, counts.push_sent + counts.push_skipped + counts.push_failed)
 }
 
-export function messageEditorHref(message: MessagingMessageApi): string {
+export function messageEditorHref(
+    message: Pick<MessagingMessageApi, 'kind' | 'is_code_send' | 'code_email_id' | 'template_id' | 'workflow_id'>
+): string {
     if (message.kind === 'broadcast') {
         return urls.broadcast(message.workflow_id)
     }
     if (message.is_code_send && message.code_email_id) {
         return urls.transactionalCodeEmail(message.code_email_id)
     }
-    if (message.kind === 'transactional' && message.template_id) {
+    // The template id comes from saved workflow JSON, so anything but a UUID could steer the link to another route.
+    if (message.kind === 'transactional' && message.template_id && isUUIDLike(message.template_id)) {
         return urls.transactionalTemplate(message.template_id)
     }
     return urls.workflow(message.workflow_id, 'workflow')

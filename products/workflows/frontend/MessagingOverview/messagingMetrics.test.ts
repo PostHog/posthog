@@ -1,4 +1,4 @@
-import { messageStatusLabels, noDeviceRate } from './messagingMetrics'
+import { messageEditorHref, messageStatusLabels, noDeviceRate, perSendSeries } from './messagingMetrics'
 
 describe('messagingMetrics', () => {
     it.each([
@@ -6,6 +6,30 @@ describe('messagingMetrics', () => {
         ['has no rate without attempts', { push_sent: 0, push_skipped: 0, push_failed: 0 }, null],
     ])('noDeviceRate %s', (_, counts, rate) => {
         expect(noDeviceRate(counts)).toEqual(rate)
+    })
+
+    it.each([
+        ['a template id links to the template', '0193a1b2-0000-7000-8000-000000000001', 'templates/0193a1b2'],
+        ['a template id with path segments falls back to the workflow', '../settings', '/workflows/'],
+    ])('messageEditorHref: %s', (_, templateId, linkPart) => {
+        const href = messageEditorHref({
+            kind: 'transactional',
+            is_code_send: false,
+            code_email_id: null,
+            template_id: templateId,
+            workflow_id: '0193a1b2-0000-7000-8000-0000000000ff',
+        })
+
+        expect([href.includes(linkPart), href.includes('settings')]).toEqual([true, false])
+    })
+
+    it.each([
+        ['follows the rate while volume grows', [1, 2, 4], [10, 40, 160], [0.1, 0.05, 0.025]],
+        ['reads a bucket with no sends as zero', [0, 3], [0, 30], [0, 0.1]],
+        ['has no series without sends', [1, 2], null, null],
+        ['has no series when the buckets differ', [1, 2], [10], null],
+    ])('perSendSeries %s', (_, part, sent, series) => {
+        expect(perSendSeries(part, sent)).toEqual(series)
     })
 
     it.each([

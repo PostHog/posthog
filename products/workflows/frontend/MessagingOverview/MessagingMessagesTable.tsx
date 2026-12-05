@@ -18,6 +18,7 @@ import {
     clickRate,
     noDeviceRate,
     openRate,
+    perSendSeries,
     sentCount,
 } from './messagingMetrics'
 import { MESSAGING_PAGE_SIZE, MessagingTab, messagingOverviewLogic } from './messagingOverviewLogic'
@@ -115,7 +116,7 @@ const COLUMNS: LemonTableColumns<MessagingMessageApi> = [
             return (
                 <MessagingMetricCell
                     value={rateText(pushOnly ? noDeviceRate(message.counts) : bounceRate(message.counts))}
-                    series={pushOnly ? null : message.bounce_series}
+                    series={pushOnly ? null : perSendSeries(message.bounce_series, message.sent_series)}
                     extra={pushOnly ? <span className="text-xs text-tertiary">No eligible device</span> : null}
                 />
             )
@@ -126,7 +127,10 @@ const COLUMNS: LemonTableColumns<MessagingMessageApi> = [
         key: 'open',
         tooltip: 'Email opens per email delivered, plus push opens per push sent.',
         render: (_, message) => (
-            <MessagingMetricCell value={rateText(openRate(message.counts))} series={message.open_series} />
+            <MessagingMetricCell
+                value={rateText(openRate(message.counts))}
+                series={perSendSeries(message.open_series, message.sent_series)}
+            />
         ),
     },
     {
@@ -134,7 +138,10 @@ const COLUMNS: LemonTableColumns<MessagingMessageApi> = [
         key: 'click',
         tooltip: 'Email link clicks per email delivered.',
         render: (_, message) => (
-            <MessagingMetricCell value={rateText(clickRate(message.counts))} series={message.click_series} />
+            <MessagingMetricCell
+                value={rateText(clickRate(message.counts))}
+                series={perSendSeries(message.click_series, message.sent_series)}
+            />
         ),
     },
     {

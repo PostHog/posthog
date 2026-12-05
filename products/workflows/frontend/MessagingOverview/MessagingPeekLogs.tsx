@@ -61,7 +61,7 @@ export function MessagingPeekLogs(): JSX.Element {
             <LogsNotice
                 icon={<IconLock />}
                 title="You can't see this message's sends"
-                body="Viewing sent emails needs access to this workflow. Ask a project admin for access."
+                body="Viewing sent emails needs access to this workflow and to people's data. Ask a project admin for access."
             />
         )
     }
@@ -83,7 +83,7 @@ export function MessagingPeekLogs(): JSX.Element {
     return (
         <div className="flex flex-col gap-2" data-attr="messaging-overview-peek-logs">
             <p className="m-0 text-xs text-secondary">
-                {`Emails sent in the last ${PEEK_LOG_RETENTION_DAYS} days, newest first. Older sends are no longer kept.`}
+                {`Emails sent in the last ${PEEK_LOG_RETENTION_DAYS} days, newest first.`}
             </p>
             {!logs.engagementEnabled && (
                 <LemonBanner type="info">

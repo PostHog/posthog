@@ -21,7 +21,7 @@ interface SpotlightCard {
 }
 
 function spotlightCards(overview: MessagingOverviewApi): SpotlightCard[] {
-    const { highlights, totals } = overview
+    const { highlights, totals, tab_counts } = overview
     const lead = highlights.top_conversions && highlights.top_conversions.value > 0 ? highlights.top_conversions : null
     const delivered = ratio(totals.email_delivered, totals.email_sent)
     const pushOpened = ratio(totals.push_opened, totals.push_sent)
@@ -54,11 +54,17 @@ function spotlightCards(overview: MessagingOverviewApi): SpotlightCard[] {
         {
             key: 'watch-out',
             title: 'Watch out',
-            tone: highlights.watch_out ? 'warning' : 'neutral',
-            value: highlights.watch_out ? percentage(highlights.watch_out.value, 1) : 'All clear',
+            tone: highlights.watch_out || tab_counts.needs_attention > 0 ? 'warning' : 'neutral',
+            value: highlights.watch_out
+                ? percentage(highlights.watch_out.value, 1)
+                : tab_counts.needs_attention > 0
+                  ? humanFriendlyNumber(tab_counts.needs_attention)
+                  : 'All clear',
             caption: highlights.watch_out
                 ? `${highlights.watch_out.name} has the most bounces or failures`
-                : 'No message has a bounce or failure problem',
+                : tab_counts.needs_attention > 0
+                  ? 'Messages need attention. See the Needs attention tab.'
+                  : 'No message needs attention',
             highlight: highlights.watch_out,
         },
         {
@@ -68,8 +74,8 @@ function spotlightCards(overview: MessagingOverviewApi): SpotlightCard[] {
             value: delivered === null ? '-' : percentage(delivered, 1),
             caption:
                 pushOpened === null
-                    ? 'Of emails sent reached the inbox'
-                    : `Of emails reached the inbox, and ${percentage(pushOpened, 1)} of push was opened`,
+                    ? 'Of emails sent were delivered'
+                    : `Of emails were delivered, and ${percentage(pushOpened, 1)} of push was opened`,
             highlight: null,
         },
     ]

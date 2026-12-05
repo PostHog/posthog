@@ -10,7 +10,7 @@ import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { holdsMaskedSecret } from '../Workflows/workflowDuplication'
 import { MessagingKindIcon } from './MessagingKindIcon'
-import { KIND_LABELS, messageEditorHref } from './messagingMetrics'
+import { KIND_LABELS, messageEditorHref, messageStatusLabels } from './messagingMetrics'
 import { MessagingPeekAudience } from './MessagingPeekAudience'
 import { MessagingPeekCode } from './MessagingPeekCode'
 import { MessagingPeekTab, messagingPeekLogic } from './messagingPeekLogic'
@@ -27,7 +27,7 @@ const TABS: { key: MessagingPeekTab; label: string }[] = [
 ]
 
 export function MessagingPeek(): JSX.Element {
-    const { message, tab, workflow, duplicating } = useValues(messagingPeekLogic)
+    const { message, tab, workflow, duplicatingId } = useValues(messagingPeekLogic)
     const { closePeek, setPeekTab, duplicateMessage } = useActions(messagingPeekLogic)
 
     return (
@@ -62,9 +62,11 @@ export function MessagingPeek(): JSX.Element {
                                                 Code send
                                             </LemonTag>
                                         )}
-                                        <LemonTag size="small" type={message.paused ? 'warning' : 'muted'}>
-                                            {message.paused ? 'Paused' : message.status}
-                                        </LemonTag>
+                                        {messageStatusLabels(message).map((label) => (
+                                            <LemonTag key={label} size="small" type="muted">
+                                                {label}
+                                            </LemonTag>
+                                        ))}
                                         {message.needs_attention && (
                                             <LemonTag size="small" type="warning">
                                                 Needs attention
@@ -81,7 +83,7 @@ export function MessagingPeek(): JSX.Element {
                                             type="secondary"
                                             size="small"
                                             onClick={duplicateMessage}
-                                            loading={duplicating}
+                                            loading={duplicatingId === message.workflow_id}
                                             disabledReason={
                                                 message.is_code_send
                                                     ? 'Code sends are set up from code. Create a new one from its page.'
@@ -93,7 +95,11 @@ export function MessagingPeek(): JSX.Element {
                                                           ? 'Loading the message'
                                                           : holdsMaskedSecret(workflow)
                                                             ? "This message stores secrets, such as webhook headers, that a copy can't carry over."
-                                                            : undefined
+                                                            : workflow.schedules.length > 0 || workflow.draft
+                                                              ? "A copy can't carry over this message's schedule or unpublished changes."
+                                                              : duplicatingId && duplicatingId !== message.workflow_id
+                                                                ? 'Another message is still being copied.'
+                                                                : undefined
                                             }
                                             data-attr="messaging-overview-peek-duplicate"
                                         >

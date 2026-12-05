@@ -73,7 +73,7 @@ function OverviewBody({ overview }: { overview: MessagingOverviewApi }): JSX.Ele
 
 export function MessagingOverviewScene(): JSX.Element {
     const { overview, overviewFailed, overviewEnabled, hasNoMessages } = useValues(messagingOverviewLogic)
-    useMessagingSurfaceArrival(Scene.MessagingOverview, 'overview')
+    useMessagingSurfaceArrival(Scene.MessagingOverview, 'overview', overviewEnabled)
 
     return (
         <SceneContent>

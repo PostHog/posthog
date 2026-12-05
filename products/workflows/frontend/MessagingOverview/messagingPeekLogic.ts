@@ -51,10 +51,16 @@ export type PeekLogs =
     | { state: 'error' }
     | { state: 'loaded'; rows: PeekLogRow[]; hasMore: boolean; engagementEnabled: boolean }
 
-async function fetchLogs(projectId: string, message: MessagingMessageApi, page: number): Promise<PeekLogs> {
+async function fetchLogs(
+    projectId: string,
+    message: MessagingMessageApi,
+    page: number,
+    until: string
+): Promise<PeekLogs> {
     const request = {
         workflow_id: message.workflow_id,
-        date_from: dayjs().subtract(PEEK_LOG_RETENTION_DAYS, 'day').toISOString(),
+        date_from: dayjs(until).subtract(PEEK_LOG_RETENTION_DAYS, 'day').toISOString(),
+        date_to: until,
         limit: PEEK_LOGS_PAGE_SIZE,
         offset: (page - 1) * PEEK_LOGS_PAGE_SIZE,
     }
@@ -96,12 +102,13 @@ async function fetchLogs(projectId: string, message: MessagingMessageApi, page: 
 export interface messagingPeekLogicValues {
     featureFlags: FeatureFlagsSet // featureFlagLogic
     currentProjectId: number | null // projectLogic
-    duplicating: boolean
+    duplicatingId: string | null
     inFlight: HogFlowInFlightApi | null
     inFlightLoading: boolean
     logs: PeekLogs | null
     logsLoading: boolean
     logsPage: number
+    logsUntil: string
     message: MessagingMessageApi | null
     tab: MessagingPeekTab
     workflow: HogFlowApi | null
@@ -174,6 +181,9 @@ export interface messagingPeekLogicActions {
     setLogsPage: (page: number) => {
         page: number
     }
+    setDuplicatingId: (id: string | null) => {
+        id: string | null
+    }
     setPeekTab: (tab: MessagingPeekTab) => {
         tab: MessagingPeekTab
     }
@@ -193,6 +203,7 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
         setPeekTab: (tab: MessagingPeekTab) => ({ tab }),
         setLogsPage: (page: number) => ({ page }),
         duplicateMessage: true,
+        setDuplicatingId: (id: string | null) => ({ id }),
     }),
     reducers({
         message: [
@@ -216,16 +227,21 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
                 setLogsPage: (_, { page }) => page,
             },
         ],
-        duplicating: [
-            false,
+        // Offset paging only holds still while new sends stay out of the window.
+        logsUntil: [
+            '',
             {
-                duplicateMessage: () => true,
-                openPeek: () => false,
-                closePeek: () => false,
+                openPeek: () => dayjs().toISOString(),
+            },
+        ],
+        duplicatingId: [
+            null as string | null,
+            {
+                setDuplicatingId: (_, { id }) => id,
             },
         ],
     }),
-    loaders(({ values }) => ({
+    loaders(({ values, cache }) => ({
         logs: [
             null as PeekLogs | null,
             {
@@ -240,16 +256,19 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
                     if (!message.is_code_send && !values.featureFlags[FEATURE_FLAGS.WORKFLOWS_EMAIL_ACTIVITY]) {
                         return { state: 'unavailable' }
                     }
+                    const peek = cache.peek
+                    const page = values.logsPage
+                    const current = (): boolean => cache.peek === peek && values.logsPage === page
                     try {
-                        const logs = await fetchLogs(String(values.currentProjectId), message, values.logsPage)
+                        const logs = await fetchLogs(String(values.currentProjectId), message, page, values.logsUntil)
                         breakpoint()
-                        return values.message?.workflow_id === message.workflow_id ? logs : values.logs
+                        return current() ? logs : values.logs
                     } catch (error) {
                         breakpoint()
-                        if (values.message?.workflow_id !== message.workflow_id) {
+                        if (!current()) {
                             return values.logs
                         }
-                        return error instanceof ApiError && error.status === 403
+                        return error instanceof ApiError && (error.status === 403 || error.status === 404)
                             ? { state: 'denied' }
                             : { state: 'error' }
                     }
@@ -263,9 +282,10 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
                     if (!values.message || !values.currentProjectId) {
                         return null
                     }
+                    const peek = cache.peek
                     const workflow = await hogFlowsRetrieve(String(values.currentProjectId), values.message.workflow_id)
                     breakpoint()
-                    return workflow
+                    return cache.peek === peek ? workflow : values.workflow
                 },
             },
         ],
@@ -276,27 +296,34 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
                     if (!values.message || !values.currentProjectId) {
                         return null
                     }
+                    const peek = cache.peek
                     const inFlight = await hogFlowsInFlightRetrieve(
                         String(values.currentProjectId),
                         values.message.workflow_id
                     )
                     breakpoint()
-                    return inFlight
+                    return cache.peek === peek ? inFlight : values.inFlight
                 },
             },
         ],
     })),
-    listeners(({ actions, values }) => ({
+    listeners(({ actions, values, cache }) => ({
         openPeek: () => {
+            cache.peek = (cache.peek ?? 0) + 1
             actions.loadLogsSuccess(null)
             actions.loadWorkflowSuccess(null)
             actions.loadInFlightSuccess(null)
             actions.loadWorkflow()
-            actions.loadInFlight()
+        },
+        closePeek: () => {
+            cache.peek = (cache.peek ?? 0) + 1
         },
         setPeekTab: ({ tab }) => {
             if (tab === 'logs' && values.logs === null) {
                 actions.loadLogs()
+            }
+            if (tab === 'workflow' && values.inFlight === null) {
+                actions.loadInFlight()
             }
         },
         setLogsPage: () => actions.loadLogs(),
@@ -304,10 +331,14 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
             if (!values.currentProjectId) {
                 return
             }
+            const peek = cache.peek
+            // A highlight carries no template or code email id, so a transactional one falls back to the list.
             const editorUrl =
                 highlight.kind === 'broadcast'
                     ? urls.broadcast(highlight.workflow_id)
-                    : urls.workflow(highlight.workflow_id, 'workflow')
+                    : highlight.kind === 'transactional'
+                      ? urls.transactional()
+                      : urls.workflow(highlight.workflow_id, 'workflow')
             let message: MessagingMessageApi | undefined
             try {
                 const response = await hogFlowsMessagingOverviewRetrieve(String(values.currentProjectId), {
@@ -317,9 +348,16 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
                 })
                 message = response.messages.find((candidate) => candidate.workflow_id === highlight.workflow_id)
             } catch {
-                message = undefined
+                breakpoint()
+                if (cache.peek === peek) {
+                    lemonToast.error("Couldn't open this message. Try again.")
+                }
+                return
             }
             breakpoint()
+            if (cache.peek !== peek) {
+                return
+            }
             if (message) {
                 actions.openPeek(message)
             } else {
@@ -328,9 +366,11 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
         },
         duplicateMessage: async () => {
             const source = values.workflow
-            if (!source || !values.currentProjectId) {
+            if (!source || !values.currentProjectId || values.duplicatingId) {
                 return
             }
+            const peek = cache.peek
+            actions.setDuplicatingId(source.id)
             try {
                 const created = await hogFlowsCreate(
                     String(values.currentProjectId),
@@ -339,11 +379,17 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
                     >[1]
                 )
                 lemonToast.success(`Duplicated ${source.name ?? 'the message'}`)
-                actions.closePeek()
-                router.actions.push(urls.workflow(created.id, 'workflow'))
+                if (cache.peek === peek) {
+                    actions.closePeek()
+                    router.actions.push(urls.workflow(created.id, 'workflow'))
+                }
             } catch {
                 lemonToast.error("Couldn't duplicate the message. Try again, or duplicate it from its editor.")
-                actions.closePeek()
+                if (cache.peek === peek) {
+                    actions.closePeek()
+                }
+            } finally {
+                actions.setDuplicatingId(null)
             }
         },
     })),

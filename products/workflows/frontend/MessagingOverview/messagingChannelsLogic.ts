@@ -64,6 +64,8 @@ export type messagingChannelsLogicType = MakeLogicType<
     messagingChannelsLogicMeta
 >
 
+const DOMAIN_STATUS_CONCURRENCY = 4
+
 export const messagingChannelsLogic = kea<messagingChannelsLogicType>([
     path(['products', 'workflows', 'frontend', 'MessagingOverview', 'messagingChannelsLogic']),
     connect(() => ({
@@ -80,20 +82,27 @@ export const messagingChannelsLogic = kea<messagingChannelsLogicType>([
             {} as Record<string, EmailDomainStatusApi | null>,
             {
                 loadDomainStatuses: async () => {
-                    const entries = await Promise.all(
-                        values.domainGroupedEmailIntegrations.map(async ({ domain, integrations }) => {
+                    // Each status check can call the email provider and DNS, so a project with many domains checks a few at a time.
+                    const groups = values.domainGroupedEmailIntegrations
+                    const statuses: Record<string, EmailDomainStatusApi | null> = {}
+                    let next = 0
+                    const checkNext = async (): Promise<void> => {
+                        while (next < groups.length) {
+                            const { domain, integrations } = groups[next++]
                             try {
-                                const status = await integrationsEmailStatusRetrieve(
+                                statuses[domain] = await integrationsEmailStatusRetrieve(
                                     String(values.currentTeamId),
                                     integrations[0].id
                                 )
-                                return [domain, status] as const
                             } catch {
-                                return [domain, null] as const
+                                statuses[domain] = null
                             }
-                        })
+                        }
+                    }
+                    await Promise.all(
+                        Array.from({ length: Math.min(DOMAIN_STATUS_CONCURRENCY, groups.length) }, checkNext)
                     )
-                    return Object.fromEntries(entries)
+                    return statuses
                 },
             },
         ],

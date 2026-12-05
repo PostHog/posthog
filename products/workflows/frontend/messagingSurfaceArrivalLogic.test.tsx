@@ -13,8 +13,10 @@ import { sceneLogic } from 'scenes/sceneLogic'
 import { Scene } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
 
+import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
+import { MessagingOverviewScene } from './MessagingOverview/MessagingOverviewScene'
 import { MESSAGING_NAV_TAB_KEYS, MessagingNavTabKey } from './messagingTabs'
 import { useMessagingSurfaceArrival } from './useMessagingSurfaceArrival'
 
@@ -49,11 +51,6 @@ function WorkflowsScene(): JSX.Element {
 function TransactionalScene(): JSX.Element {
     useMessagingSurfaceArrival(Scene.Transactional, 'transactional')
     return <h1>Transactional</h1>
-}
-
-function MessagingOverviewScene(): JSX.Element {
-    useMessagingSurfaceArrival(Scene.MessagingOverview, 'overview')
-    return <h1>Messaging</h1>
 }
 
 function DashboardsScene(): JSX.Element {
@@ -138,6 +135,7 @@ describe('messagingSurfaceArrivalLogic', () => {
     }
 
     beforeEach(async () => {
+        useMocks({ get: { '/api/projects/:team_id/hog_flows/messaging_overview/': () => [500, {}] } })
         jest.mocked(posthog.capture).mockClear()
         workflowsSuspends = null
         transactionalLoads = Promise.resolve()
@@ -199,16 +197,6 @@ describe('messagingSurfaceArrivalLogic', () => {
             ['calendar'],
         ],
         [
-            'the overview is its own surface, and its filters stay on it',
-            [
-                { push: urls.messaging() },
-                { push: `${urls.messaging()}?tab=live` },
-                { push: urls.broadcasts() },
-                { push: urls.messaging() },
-            ],
-            ['overview', 'broadcasts', 'overview'],
-        ],
-        [
             'leaving for a non-messaging scene resets it',
             [{ push: urls.workflows('calendar') }, { push: urls.dashboards() }, { push: urls.workflows('calendar') }],
             ['calendar', 'calendar'],
@@ -231,6 +219,22 @@ describe('messagingSurfaceArrivalLogic', () => {
 
         expect(arrivedSurfaces()).toEqual(surfaces)
         expect(homeFlagExposures()).toEqual([])
+    })
+
+    it.each<[string, string[], string[]]>([
+        [
+            'is its own surface, and its filters stay on it',
+            [FEATURE_FLAGS.EMAIL_MESSAGING_HOME],
+            ['overview', 'broadcasts', 'overview'],
+        ],
+        ['records no arrival while the home flag is off', [], ['broadcasts']],
+    ])('the overview %s', async (_, flags, surfaces) => {
+        setFlags(flags)
+        for (const url of [urls.messaging(), `${urls.messaging()}?tab=live`, urls.broadcasts(), urls.messaging()]) {
+            await navigate({ push: url })
+        }
+
+        expect(arrivedSurfaces()).toEqual(surfaces)
     })
 
     it.each<[string, boolean, string | null, string[]]>([
