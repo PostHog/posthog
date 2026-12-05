@@ -1,4 +1,5 @@
-from typing import Literal
+from collections.abc import Mapping
+from typing import Any, Literal
 
 import structlog
 from prometheus_client import Counter
@@ -30,14 +31,14 @@ def _compiled_keys_in(value: object) -> set[str]:
 
 
 def report_client_compiled_keys(
-    body: object,
+    body: Mapping[str, Any] | list[Any],
     *,
     route: Literal["hog_function", "hog_flow"],
     user_id: int | None,
     credential_type: str,
 ) -> None:
     """Counts and logs a test invocation request body that carries compiled keys. Call it before validation strips them."""
-    configuration = body.get("configuration") if isinstance(body, dict) else None
+    configuration = body.get("configuration") if isinstance(body, Mapping) else None
     keys = _compiled_keys_in(configuration)
     if not keys:
         return
