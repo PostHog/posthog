@@ -1,7 +1,7 @@
-import { areaFlag } from 'products/workflows/mcp/messagingPlacements'
+import type { GuidanceCall } from '@/hono/guidance/engine'
+import type { GuidanceRule } from '@/hono/guidance/rule-schema'
 
-import type { GuidanceCall } from '../engine'
-import type { GuidanceRule } from '../rule-schema'
+import { areaFlag } from '../messagingPlacements'
 
 function createsStaticCohort({ args }: GuidanceCall): boolean {
     return (args?.is_static ?? args?.isStatic) === true

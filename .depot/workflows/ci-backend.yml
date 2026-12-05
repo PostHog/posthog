@@ -720,6 +720,7 @@ jobs:
                         - 'services/mcp/definitions/prompts/**/*.md'
                         - 'products/*/mcp/**/*.yaml'
                         - 'products/*/mcp/prompts/**/*.md'
+                        - 'products/*/mcp/tools/definitions.json'
                         - 'services/mcp/schema/tool-definitions.json'
                         - 'services/mcp/src/tools/generated/**/*'
                         - 'services/mcp/schema/generated-tool-definitions.json'

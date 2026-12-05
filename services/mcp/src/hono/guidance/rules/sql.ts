@@ -4,14 +4,20 @@ export const MCP_GUIDANCE_REPLAY_VISION_FLAG = 'mcp-guidance-replay-vision'
 export const MCP_GUIDANCE_SQL_SCHEMA_FLAG = 'mcp-guidance-sql-schema'
 export const MCP_GUIDANCE_SQL_TYPED_RUNNER_FLAG = 'mcp-guidance-sql-typed-runner'
 
-const TYPED_RUNNER_TOOLS = [
-    'query-trends',
-    'query-funnel',
-    'query-retention',
-    'query-stickiness',
-    'query-paths',
-    'query-lifecycle',
+const TYPED_RUNNER_KINDS = [
+    'TrendsQuery',
+    'FunnelsQuery',
+    'RetentionQuery',
+    'StickinessQuery',
+    'PathsQuery',
+    'LifecycleQuery',
 ]
+
+function typedRunnerSentence(trendsTool: string | undefined, funnelTool: string | undefined): string {
+    return trendsTool === funnelTool
+        ? `Before you report these numbers, run the same calculation with \`${trendsTool}\` as a \`TrendsQuery\`, or as a \`FunnelsQuery\` for conversion between steps, and report that result.`
+        : `Before you report these numbers, run the same calculation with \`${trendsTool}\`, or with \`${funnelTool}\` for conversion between steps, and report that result.`
+}
 
 // A query with any of these constructs needs SQL, so the typed-runner hint stays silent. A first or
 // last timestamp grouped by event is an event inventory, which `read-data-schema` answers. The scans
@@ -96,17 +102,19 @@ const rules: GuidanceRule[] = [
         },
         threshold: 1,
         maxPerSession: 1,
-        suppressIfCalled: TYPED_RUNNER_TOOLS,
-        requiresTool: ['query-trends', 'query-funnel', 'read-data-schema'],
-        text: [
-            'This SQL is a simple aggregate over events.',
-            'Before you report these numbers, run the same calculation with `query-trends`,',
-            'or with `query-funnel` for conversion between steps, and report that result.',
-            "The typed runner applies the project's default test account filter, which raw SQL does not apply,",
-            'so the numbers can differ.',
-            'Keep this SQL only when the user asked for SQL or the runners cannot express the calculation.',
-            'To only check that an event or property exists, use `read-data-schema`.',
-        ].join(' '),
+        suppressIfCalled: [],
+        suppressIfQueryKindCalled: TYPED_RUNNER_KINDS,
+        requiresTool: ['read-data-schema'],
+        requiresQueryKind: ['TrendsQuery', 'FunnelsQuery'],
+        text: (_call, queryTools) =>
+            [
+                'This SQL is a simple aggregate over events.',
+                typedRunnerSentence(queryTools.TrendsQuery, queryTools.FunnelsQuery),
+                "The typed runner applies the project's default test account filter, which raw SQL does not apply,",
+                'so the numbers can differ.',
+                'Keep this SQL only when the user asked for SQL or the runners cannot express the calculation.',
+                'To only check that an event or property exists, use `read-data-schema`.',
+            ].join(' '),
     },
 ]
 

@@ -199,6 +199,7 @@ PATCH, POST and PUT vary too much (a PATCH can be a soft delete or non-idempoten
 
 When a tool needs custom logic around the request, set `hooks: <path under src/tools/>` and default-export an object with `beforeRequest`, `afterResponse` or `onError` from that module, written `export default { onError } satisfies ToolHooks<Params>` so a typo fails typecheck (see `ToolHooks` in `src/tools/tool-hooks.ts`).
 Use it to read state before a write or to turn a known error into a result, rather than shadowing the generated tool with a hand-written one.
+When codegen cannot express a tool at all, write it by hand in `products/<product>/mcp/tools/` as [the hand-written tools guide](../../../services/mcp/src/tools/README.md) describes.
 
 Unknown keys are rejected at build time (Zod `.strict()`).
 

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
 import { ToolCatalog, toMcpInputSchema } from '@/hono/tool-catalog'
+import { getToolsForFeatures } from '@/tools/toolDefinitions'
 import type { ToolBase, ZodObjectAny } from '@/tools/types'
 
 type FakeDefinition = {
@@ -80,13 +81,7 @@ vi.mock('@/tools/toolDefinitions', () => ({
         }
         return def
     },
-    getToolsForFeatures: (options?: {
-        features?: string[]
-        tools?: string[]
-        readOnly?: boolean
-        aiConsentGiven?: boolean
-        featureFlags?: Record<string, boolean>
-    }) => {
+    getToolsForFeatures: vi.fn((options?: { features?: string[]; readOnly?: boolean }) => {
         let names = Object.keys(DEFINITIONS)
         if (options?.features?.length) {
             names = names.filter((n) => {
@@ -101,7 +96,7 @@ vi.mock('@/tools/toolDefinitions', () => ({
             })
         }
         return names
-    },
+    }),
 }))
 
 describe('ToolCatalog', () => {
@@ -238,25 +233,11 @@ describe('ToolCatalog', () => {
             expect(toolB?.infoFieldDescriptions).toEqual({ url: 'Run `schema tool-b url`.' })
         })
 
-        it('should exclude tools by name', () => {
-            const tools = catalog.getFilteredTools({
-                scopes: ['project:read', 'action:write'],
-                excludeTools: ['tool-b'],
-            })
-            const names = tools.map((t) => t.name).sort()
-            expect(names).toEqual(['gen-tool-c', 'tool-a'])
-        })
-
-        it('should filter by scopes', () => {
-            const tools = catalog.getFilteredTools({ scopes: ['project:read'] })
-            const names = tools.map((t) => t.name).sort()
-            expect(names).toEqual(['tool-a', 'tool-b'])
-        })
-
-        it('should exclude tools when scopes are missing', () => {
-            const tools = catalog.getFilteredTools({ scopes: [] })
-            const names = tools.map((t) => t.name)
-            expect(names).toEqual(['tool-b'])
+        it('passes the scope and exclude filters to getToolsForFeatures', () => {
+            catalog.getFilteredTools({ scopes: ['project:read'], excludeTools: ['tool-b'] })
+            expect(getToolsForFeatures).toHaveBeenLastCalledWith(
+                expect.objectContaining({ scopes: ['project:read'], excludeTools: ['tool-b'] })
+            )
         })
 
         it('should filter by readOnly when passed through to getToolsForFeatures', () => {

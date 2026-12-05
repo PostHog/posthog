@@ -22,7 +22,7 @@ export function storedExplanation(data: ExplainChartData): ExplainChartData {
         ...chart,
         chapters: data.chapters.map((chapter) => ({
             ...chapter,
-            evidence: chapter.evidence.map((item) =>
+            evidence: chapter.evidence.map(({ redraw: _redraw, ...item }) =>
                 item.query || item.insightShortId ? { ...item, url: null } : item
             ),
         })),

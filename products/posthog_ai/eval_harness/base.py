@@ -39,6 +39,7 @@ from .engines.types import CaseHooks, CaseSpec, ExperimentResult, ExperimentSpec
 from .harness.kernel_sandboxes import reclaim_kernels
 from .harness.reporting import CasePhase
 from .harness.retries import infrastructure_retry_delay
+from .harness.services import run_mcp_flag_overrides
 from .harness.trial_stats import trial_stats
 from .log_sink import append_case_scores, build_case_dir, write_case_logs
 from .offline_results import OfflineEvalPublisher, OfflineEvalSettings, OfflineEvalSuite, OfflineUploadError
@@ -802,7 +803,7 @@ class _SandboxedEvalRun(_BaseEvalRun):
         ).model_dump()
 
     def _experiment_metadata(self) -> RunMetadata:
-        return {
+        metadata: RunMetadata = {
             **super()._experiment_metadata(),
             "agent_runtime": self.ctx.agent_runtime,
             "skill_delivery": self.ctx.skill_delivery,
@@ -810,6 +811,9 @@ class _SandboxedEvalRun(_BaseEvalRun):
             "service_tier": self.ctx.service_tier,
             "eval_surface": self.ctx.surface,
         }
+        if flag_overrides := run_mcp_flag_overrides():
+            metadata["mcp_flag_overrides"] = orjson.dumps(flag_overrides, option=orjson.OPT_SORT_KEYS).decode()
+        return metadata
 
 
 async def SandboxedEval(

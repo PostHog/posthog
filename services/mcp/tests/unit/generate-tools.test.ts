@@ -1,12 +1,19 @@
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
+    addProductToolDefinitions,
     buildResponseFilter,
     composeToolSchema,
+    discoverProductGuidance,
+    discoverProductTools,
     extractPathParams,
     generateBarrelCode,
     generateCategoryFile,
     generateDefinitionsJson,
+    generateProductToolsCode,
     generateQueryWrapperDefinitionsJson,
     generateQueryWrapperFile,
     generateToolCode,
@@ -2981,6 +2988,16 @@ describe('combined query wrappers', () => {
         )
     })
 
+    it('lists the wrappers it combines in its definition', () => {
+        const definitions = generateQueryWrapperDefinitionsJson(
+            { category: 'Query wrappers', feature: 'product_analytics', wrappers: {} },
+            [['query-analytics', combined(['query-trends', 'query-web-overview'])]],
+            '/tmp'
+        ) as Record<string, { combines?: string[] }>
+
+        expect(definitions['query-analytics']?.combines).toEqual(['query-trends', 'query-web-overview'])
+    })
+
     it('requires every scope of the wrappers it combines', () => {
         const resolved = resolveCombinedWrapper(
             'query-analytics',
@@ -3035,5 +3052,79 @@ describe('combined query wrappers', () => {
         ['a wrapper hidden when the comparison flag is on', combined(['query-trends', 'query-web-overview'])],
     ])('accepts %s', (_description, config) => {
         expect(() => resolveCombinedWrapper('query-analytics', config, wrappers)).not.toThrow()
+    })
+})
+
+describe('handwritten tools in products', () => {
+    function productsDir(files: Record<string, string>): string {
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'product-tools-'))
+        for (const [file, content] of Object.entries(files)) {
+            fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
+            fs.writeFileSync(path.join(root, file), content)
+        }
+        return root
+    }
+
+    const definition = { title: 'Explain this chart' }
+
+    it('finds a tool from its definition and the module named after it', () => {
+        const root = productsDir({
+            'insights/mcp/tools/definitions.json': JSON.stringify({ 'explain-chart': definition }),
+            'insights/mcp/tools/explain-chart.ts': 'export default () => ({})',
+        })
+
+        expect(discoverProductTools(root)).toEqual([
+            { name: 'explain-chart', module: 'products/insights/mcp/tools/explain-chart', definition },
+        ])
+    })
+
+    it('rejects a definition without a module', () => {
+        const root = productsDir({
+            'insights/mcp/tools/definitions.json': JSON.stringify({ 'explain-chart': definition }),
+        })
+
+        expect(() => discoverProductTools(root)).toThrow('explain-chart.ts is missing')
+    })
+
+    it.each([
+        ['combines', ['query-trends']],
+        ['always_available', true],
+    ])('rejects a definition that sets %s', (key, value) => {
+        const root = productsDir({
+            'insights/mcp/tools/definitions.json': JSON.stringify({
+                'explain-chart': { ...definition, [key]: value },
+            }),
+            'insights/mcp/tools/explain-chart.ts': 'export default () => ({})',
+        })
+
+        expect(() => discoverProductTools(root)).toThrow(`\`${key}\``)
+    })
+
+    it('registers each tool under its name in the barrel', () => {
+        const code = generateProductToolsCode([
+            { name: 'explain-chart', module: 'products/insights/mcp/tools/explain-chart', definition },
+        ])
+
+        expect(code).toContain("import explainChart from 'products/insights/mcp/tools/explain-chart'")
+        expect(code).toContain("'explain-chart': explainChart,")
+    })
+
+    it.each([
+        ['a generated tool', { 'explain-chart': {} }, new Set<string>()],
+        ['a tool in tool-definitions.json', {}, new Set(['explain-chart'])],
+    ])('rejects a name %s already uses', (_description, generated, handwritten) => {
+        const tool = { name: 'explain-chart', module: 'products/insights/mcp/tools/explain-chart', definition }
+
+        expect(() => addProductToolDefinitions(generated, handwritten, [tool])).toThrow('already defined')
+    })
+
+    it('finds guidance rule files, skipping tests and folders that start with an underscore', () => {
+        const root = productsDir({
+            'logs/mcp/guidance/logs.ts': 'export default []',
+            'logs/mcp/guidance/logs.test.ts': '',
+            '_template/mcp/guidance/example.ts': 'export default []',
+        })
+
+        expect(discoverProductGuidance(root)).toEqual(['products/logs/mcp/guidance/logs'])
     })
 })

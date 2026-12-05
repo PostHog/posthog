@@ -1116,3 +1116,15 @@ async def test_periodic_progress_stops_with_its_context(monkeypatch: pytest.Monk
         await sleeping.wait()
     assert len(lines) == 1 and lines[0].startswith("PROGRESS")
     assert cancelled.is_set()
+
+
+def test_sandboxed_eval_metadata_records_the_run_mcp_flag_overrides(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(base, "build_case_dir", MagicMock(return_value=tmp_path))
+    monkeypatch.setenv("EVAL_MCP_FLAG_OVERRIDES", '{"b-flag": "test", "a-flag": false}')
+    run = base._SandboxedEvalRun(
+        experiment_name="flag-overrides-test", cases=[], scorers=[], ctx=MagicMock(posthog_client=None)
+    )
+
+    assert run._experiment_metadata()["mcp_flag_overrides"] == '{"a-flag":false,"b-flag":"test"}'

@@ -1,6 +1,7 @@
 import tsconfigPaths from 'vite-tsconfig-paths'
 import { defineConfig } from 'vitest/config'
 
+import { productToolsPaths } from './tests/vitest-product-tools-paths'
 import { textLoader } from './tests/vitest-text-loader'
 
 // Two projects run under a single `pnpm test` invocation:
@@ -17,7 +18,7 @@ export default defineConfig({
         globalSetup: ['tests/global-setup.ts'],
         projects: [
             {
-                plugins: [tsconfigPaths({ root: '.' }), textLoader],
+                plugins: [tsconfigPaths({ root: '.' }), productToolsPaths, textLoader],
                 test: {
                     name: 'unit',
                     globals: true,

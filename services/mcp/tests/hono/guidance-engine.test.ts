@@ -1,4 +1,4 @@
-import { readdirSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient } from '@/api/client'
@@ -9,6 +9,8 @@ import { GUIDANCE_RULES, MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hon
 import { withSelfDrivingStatusNotes } from '@/hono/guidance/self-driving-status-note'
 import type { ResolvedState } from '@/hono/request-state-resolver'
 import { MCPClientProfile } from '@/lib/client-detection'
+import { GENERATED_TOOLS } from '@/tools/generated/query-wrappers'
+import { createCombinedQueryWrapper } from '@/tools/query-wrapper-factory'
 
 import { areaFlag } from 'products/workflows/mcp/messagingPlacements'
 
@@ -301,6 +303,82 @@ describe('GuidanceEngine', () => {
             undefined,
             undefined,
         ])
+    })
+
+    it.each([
+        [
+            'the typed runners',
+            [GENERATED_TOOLS['query-trends']!, GENERATED_TOOLS['query-funnel']!],
+            'Before you report these numbers, run the same calculation with `query-trends`, or with `query-funnel` for conversion between steps, and report that result.',
+        ],
+        [
+            'a combined query tool',
+            [
+                createCombinedQueryWrapper({
+                    name: 'query-analytics',
+                    combines: [GENERATED_TOOLS['query-trends']!, GENERATED_TOOLS['query-funnel']!],
+                }),
+            ],
+            'Before you report these numbers, run the same calculation with `query-analytics` as a `TrendsQuery`, or as a `FunnelsQuery` for conversion between steps, and report that result.',
+        ],
+    ])('the sql-aggregate-to-typed-runner notice names %s', async (_label, queryTools, expected) => {
+        const typedRunnerRule = GUIDANCE_RULES.find((r) => r.id === 'sql-aggregate-to-typed-runner')!
+        const state = makeToolExecutorState(
+            [{ name: 'execute-sql' }, { name: 'read-data-schema' }, ...queryTools.map((make) => make())],
+            { toolFeatureFlags: { [typedRunnerRule.flag]: true }, suppressAnalytics: false }
+        )
+        const notice = await new GuidanceEngine(makeGuidanceRedis(), [typedRunnerRule]).evaluate(state, {
+            toolName: 'execute-sql',
+            args: { query: 'SELECT count() FROM events' },
+            isError: false,
+        })
+        expect(notice?.text).toContain(expected)
+    })
+
+    it.each([
+        ['shows the notice after', 'InsightActorsQuery', 'sql-aggregate-to-typed-runner:shown'],
+        ['stays silent after', 'TrendsQuery', 'sql-aggregate-to-typed-runner:suppressed'],
+    ])('the sql-aggregate-to-typed-runner rule %s a combined tool runs a %s', async (_label, kind, expected) => {
+        const typedRunnerRule = GUIDANCE_RULES.find((r) => r.id === 'sql-aggregate-to-typed-runner')!
+        const combined = createCombinedQueryWrapper({
+            name: 'query-analytics',
+            combines: [
+                GENERATED_TOOLS['query-trends']!,
+                GENERATED_TOOLS['query-funnel']!,
+                GENERATED_TOOLS['query-trends-actors']!,
+            ],
+        })
+        const state = makeToolExecutorState([{ name: 'execute-sql' }, { name: 'read-data-schema' }, combined()], {
+            toolFeatureFlags: { [typedRunnerRule.flag]: true },
+            suppressAnalytics: false,
+        })
+        const engine = new GuidanceEngine(makeGuidanceRedis(), [typedRunnerRule])
+        await engine.evaluate(state, { toolName: 'query-analytics', args: { query: { kind } }, isError: false })
+        const notice = await engine.evaluate(state, {
+            toolName: 'execute-sql',
+            args: { query: 'SELECT count() FROM events' },
+            isError: false,
+        })
+        expect(notice && `${notice.ruleId}:${notice.outcome}`).toBe(expected)
+    })
+
+    it.each([
+        ['stays silent after a call to', ['query-trends', 'query-funnel'], 'query-trends', 'suppressed'],
+        ['stays out of a roster without', ['query-funnel'], 'query-funnel', undefined],
+    ])('the sql-aggregate-to-typed-runner rule %s query-trends', async (_label, roster, called, expected) => {
+        const typedRunnerRule = GUIDANCE_RULES.find((r) => r.id === 'sql-aggregate-to-typed-runner')!
+        const state = makeToolExecutorState(
+            [{ name: 'execute-sql' }, { name: 'read-data-schema' }, ...roster.map((name) => GENERATED_TOOLS[name]!())],
+            { toolFeatureFlags: { [typedRunnerRule.flag]: true }, suppressAnalytics: false }
+        )
+        const engine = new GuidanceEngine(makeGuidanceRedis(), [typedRunnerRule])
+        await engine.evaluate(state, { toolName: called, args: { series: [] }, isError: false })
+        const notice = await engine.evaluate(state, {
+            toolName: 'execute-sql',
+            args: { query: 'SELECT count() FROM events' },
+            isError: false,
+        })
+        expect(notice?.outcome).toBe(expected)
     })
 
     it('shows the notice to a scout when the rule lists the scout preset', async () => {
@@ -806,18 +884,31 @@ describe('GuidanceEngine', () => {
         expect(triggerMatches(rule, { toolName: 'execute-sql', args, isError: false })).toBe(false)
     })
 
-    it('registers the rules of every file in the rules folder', async () => {
-        const folder = new URL('../../src/hono/guidance/rules/', import.meta.url)
-        const files = readdirSync(folder).filter((file) => file !== 'index.ts')
+    it('registers the rules of every core and product rule file', async () => {
+        const coreFolder = new URL('../../src/hono/guidance/rules/', import.meta.url)
+        const productsFolder = new URL('../../../../products/', import.meta.url)
+        const files = [
+            ...readdirSync(coreFolder)
+                .filter((file) => file !== 'index.ts')
+                .map((file) => new URL(file, coreFolder)),
+            ...readdirSync(productsFolder).flatMap((product) => {
+                const folder = new URL(`${product}/mcp/guidance/`, productsFolder)
+                return existsSync(folder)
+                    ? readdirSync(folder)
+                          .filter((file) => !file.endsWith('.test.ts'))
+                          .map((file) => new URL(file, folder))
+                    : []
+            }),
+        ]
         const registered = new Set(GUIDANCE_RULES.map((r) => r.id))
         for (const file of files) {
-            const rules: GuidanceRule[] = (await import(new URL(file, folder).href)).default
+            const rules: GuidanceRule[] = (await import(file.href)).default
             expect(
                 rules.filter((r) => !registered.has(r.id)).map((r) => r.id),
-                file
+                `${file.pathname} is not registered: run pnpm --filter=@posthog/mcp run generate-tools`
             ).toEqual([])
         }
-        expect(files.length).toBeGreaterThan(0)
+        expect(files.filter((file) => file.pathname.includes('/products/')).length).toBeGreaterThan(0)
     })
 
     it('ships every rule with a distinct id', () => {

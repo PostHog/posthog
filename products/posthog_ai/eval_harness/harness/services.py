@@ -306,6 +306,8 @@ def provision_ai_gateway_mint_key(team_id: int, *, agent_model: str) -> str:
 
 
 MCP_FLAG_OVERRIDES_ENV = "EVAL_MCP_FLAG_OVERRIDES"
+# start_mcp_server writes these after the run's overrides, so an override of one never takes effect.
+HARNESS_SET_MCP_FLAGS = frozenset({MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG})
 
 
 def run_mcp_flag_overrides() -> dict[str, bool | str]:
@@ -323,6 +325,8 @@ def run_mcp_flag_overrides() -> dict[str, bool | str]:
         raise ValueError(f"{MCP_FLAG_OVERRIDES_ENV} is not valid JSON: {error}") from error
     if not isinstance(overrides, dict) or not all(isinstance(value, bool | str) for value in overrides.values()):
         raise ValueError(f"{MCP_FLAG_OVERRIDES_ENV} must be a JSON object of flag key to a boolean or a variant key")
+    if forced := sorted(overrides.keys() & HARNESS_SET_MCP_FLAGS):
+        raise ValueError(f"{MCP_FLAG_OVERRIDES_ENV} cannot set {', '.join(forced)}, because the harness always sets it")
     return overrides
 
 
