@@ -1,3 +1,4 @@
+import clsx from 'clsx'
 import { useActions, useValues } from 'kea'
 
 import { LemonBanner, LemonSkeleton } from '@posthog/lemon-ui'
@@ -35,12 +36,15 @@ function LoadError(): JSX.Element {
 }
 
 function OverviewBody({ overview }: { overview: MessagingOverviewApi }): JSX.Element {
-    const { overviewFailed } = useValues(messagingOverviewLogic)
+    const { overviewFailed, overviewLoading } = useValues(messagingOverviewLogic)
+    const stale = overviewLoading || overviewFailed
     return (
         <div className="flex flex-col gap-4" data-attr="messaging-overview">
             <MessagingOverviewToolbar options={overview.filter_options} />
             {overviewFailed && <LoadError />}
-            <MessagingSentChart overview={overview} />
+            <div className={clsx('transition-opacity', stale && 'opacity-50')} aria-busy={overviewLoading}>
+                <MessagingSentChart overview={overview} />
+            </div>
         </div>
     )
 }

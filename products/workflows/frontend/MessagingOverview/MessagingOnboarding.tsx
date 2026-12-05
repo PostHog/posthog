@@ -3,7 +3,10 @@ import { useValues } from 'kea'
 import { IconCheckCircle, IconCode, IconDecisionTree, IconMegaphone } from '@posthog/icons'
 import { LemonBanner, LemonButton, LemonSkeleton, Link } from '@posthog/lemon-ui'
 
+import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { urls } from 'scenes/urls'
+
+import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { messagingSetupStatusLogic } from './messagingSetupStatusLogic'
 
@@ -34,6 +37,11 @@ const STARTERS = [
     },
 ]
 
+function appPath(appUrl: string): string {
+    const url = new URL(appUrl, window.location.origin)
+    return `${url.pathname}${url.search}${url.hash}`
+}
+
 function SetupSteps(): JSX.Element {
     const { setupStatus, setupStatusLoading } = useValues(messagingSetupStatusLogic)
 
@@ -42,7 +50,8 @@ function SetupSteps(): JSX.Element {
             <LemonSkeleton className="h-24" />
         ) : (
             <LemonBanner type="warning">
-                Couldn't load your channel setup. Open the channels page to check it.
+                Couldn't load your channel setup. Check it on the{' '}
+                <Link to={urls.workflows('channels')}>channels page</Link>.
             </LemonBanner>
         )
     }
@@ -68,7 +77,10 @@ function SetupSteps(): JSX.Element {
                             {!step.done && step.key === setupStatus.next_open_step && (
                                 <span className="flex flex-wrap gap-x-1 text-xs text-secondary">
                                     <span>{step.next_step}</span>
-                                    <Link to={step.app_url} data-attr="messaging-overview-onboarding-next-step">
+                                    <Link
+                                        to={appPath(step.app_url)}
+                                        data-attr="messaging-overview-onboarding-next-step"
+                                    >
                                         Open
                                     </Link>
                                 </span>
@@ -89,7 +101,7 @@ function WaitingPreview(): JSX.Element {
         >
             <div className="flex items-center justify-between gap-2">
                 <h4 className="m-0 text-sm font-semibold">Waiting for your first send</h4>
-                <span className="text-xs text-tertiary">Sends show up here as they happen</span>
+                <span className="text-xs text-tertiary">Refresh the page after your first send</span>
             </div>
             <div className="flex h-24 items-end gap-1 opacity-40" aria-hidden>
                 {['h-6', 'h-10', 'h-8', 'h-14', 'h-12', 'h-16', 'h-14', 'h-20'].map((height, index) => (
@@ -105,6 +117,7 @@ function WaitingPreview(): JSX.Element {
 }
 
 export function MessagingOnboarding(): JSX.Element {
+    const disabledReason = getAccessControlDisabledReason(AccessControlResourceType.Workflow, AccessControlLevel.Editor)
     return (
         <section className="flex flex-col gap-3" data-attr="messaging-overview-onboarding">
             <div>
@@ -130,6 +143,7 @@ export function MessagingOnboarding(): JSX.Element {
                                     type="secondary"
                                     size="small"
                                     to={starter.to}
+                                    disabledReason={disabledReason}
                                     className="mt-auto self-start"
                                     data-attr={starter.dataAttr}
                                 >

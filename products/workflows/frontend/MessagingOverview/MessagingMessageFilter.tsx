@@ -21,7 +21,10 @@ export function MessagingMessageFilter({ options }: { options: MessagingFilterOp
     const { params } = useValues(messagingOverviewLogic)
     const { setWorkflowIds } = useActions(messagingOverviewLogic)
     const [search, setSearch] = useState('')
-    const selected = new Set(params.workflowIds ?? options.map((option) => option.workflow_id))
+    const optionIds = options.map((option) => option.workflow_id)
+    const selectedIds = params.workflowIds?.filter((id) => optionIds.includes(id)) ?? []
+    const selected = new Set(selectedIds.length > 0 ? selectedIds : optionIds)
+    const allSelected = selected.size === options.length
     const query = search.trim().toLowerCase()
     const matches = options.filter((option) => option.name.toLowerCase().includes(query))
 
@@ -32,12 +35,10 @@ export function MessagingMessageFilter({ options }: { options: MessagingFilterOp
         } else {
             next.delete(workflowId)
         }
-        setWorkflowIds(
-            next.size === options.length ? null : options.map((o) => o.workflow_id).filter((id) => next.has(id))
-        )
+        setWorkflowIds(next.size === options.length ? null : optionIds.filter((id) => next.has(id)))
     }
 
-    const label = params.workflowIds === null ? `All (${options.length})` : `${selected.size} of ${options.length}`
+    const label = allSelected ? `All (${options.length})` : `${selected.size} of ${options.length}`
 
     return (
         <LemonDropdown
@@ -58,7 +59,7 @@ export function MessagingMessageFilter({ options }: { options: MessagingFilterOp
                         <LemonButton
                             size="xsmall"
                             type="secondary"
-                            active={params.workflowIds === null}
+                            active={allSelected}
                             onClick={() => setWorkflowIds(null)}
                             data-attr="messaging-overview-message-filter-all"
                         >
@@ -88,6 +89,7 @@ export function MessagingMessageFilter({ options }: { options: MessagingFilterOp
                         {matches.map((option) => (
                             <li key={option.workflow_id}>
                                 <LemonCheckbox
+                                    fullWidth
                                     checked={selected.has(option.workflow_id)}
                                     onChange={(checked) => toggle(option.workflow_id, checked)}
                                     disabledReason={
@@ -99,7 +101,7 @@ export function MessagingMessageFilter({ options }: { options: MessagingFilterOp
                                               ) ?? undefined)
                                     }
                                     label={
-                                        <span className="flex min-w-0 items-baseline gap-2">
+                                        <span className="flex min-w-0 flex-1 items-baseline gap-2">
                                             <span className="truncate">{option.name}</span>
                                             <span className="shrink-0 text-xs text-tertiary">
                                                 {KIND_LABELS[option.kind]}

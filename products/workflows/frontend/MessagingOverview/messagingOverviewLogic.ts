@@ -4,9 +4,10 @@ import { actionToUrl, router, urlToAction } from 'kea-router'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
-import { projectLogic } from 'scenes/projectLogic'
+import { isUUIDLike } from 'lib/utils/guards'
 import { withForwardedSearchParams } from 'scenes/sceneLogic'
 import { forwardedRedirectQueryParams } from 'scenes/scenes'
+import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { hogFlowsMessagingOverviewRetrieve } from 'products/workflows/frontend/generated/api'
@@ -43,13 +44,16 @@ export const DEFAULT_MESSAGING_PARAMS: MessagingOverviewParams = {
 export function paramsFromSearchParams(searchParams: Record<string, any>): MessagingOverviewParams {
     const dateRange = MESSAGING_DATE_RANGES.find((range) => range === searchParams.date_from) ?? DEFAULT_DATE_RANGE
     const tab = MESSAGING_TABS.find((value) => value === searchParams.tab) ?? 'all'
-    const ids = typeof searchParams.messages === 'string' ? searchParams.messages.split(',').filter(Boolean) : []
+    const ids =
+        typeof searchParams.messages === 'string'
+            ? [...new Set(searchParams.messages.split(',').filter(isUUIDLike))]
+            : []
     const page = Number(searchParams.page)
     return {
         dateRange,
-        workflowIds: ids.length > 0 ? ids : null,
+        workflowIds: ids.length > 0 && ids.length <= MESSAGING_MAX_SELECTED ? ids : null,
         tab,
-        page: Number.isInteger(page) && page > 1 ? page : 1,
+        page: page > 1 && Number.isSafeInteger(page * MESSAGING_PAGE_SIZE) ? page : 1,
     }
 }
 
@@ -82,7 +86,7 @@ export function requestFromParams(params: MessagingOverviewParams): HogFlowsMess
 export interface messagingOverviewLogicValues {
     featureFlags: FeatureFlagsSet // featureFlagLogic
     receivedFeatureFlags: boolean // featureFlagLogic
-    currentProjectId: number | null // projectLogic
+    currentTeamId: number | null // teamLogic
     flagResolved: boolean
     hasNoMessages: boolean
     overview: MessagingOverviewApi | null
@@ -155,7 +159,7 @@ export type messagingOverviewLogicType = MakeLogicType<
 export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
     path(['products', 'workflows', 'frontend', 'MessagingOverview', 'messagingOverviewLogic']),
     connect(() => ({
-        values: [featureFlagLogic, ['featureFlags', 'receivedFeatureFlags'], projectLogic, ['currentProjectId']],
+        values: [featureFlagLogic, ['featureFlags', 'receivedFeatureFlags'], teamLogic, ['currentTeamId']],
         actions: [featureFlagLogic, ['setFeatureFlags']],
     })),
     actions({
@@ -171,15 +175,20 @@ export const messagingOverviewLogic = kea<messagingOverviewLogicType>([
             null as MessagingOverviewApi | null,
             {
                 loadOverview: async (_: void, breakpoint) => {
-                    if (!values.overviewEnabled || !values.currentProjectId) {
+                    if (!values.overviewEnabled || !values.currentTeamId) {
                         return values.overview
                     }
-                    const response = await hogFlowsMessagingOverviewRetrieve(
-                        String(values.currentProjectId),
-                        requestFromParams(values.params)
-                    )
-                    breakpoint()
-                    return response
+                    try {
+                        const response = await hogFlowsMessagingOverviewRetrieve(
+                            String(values.currentTeamId),
+                            requestFromParams(values.params)
+                        )
+                        breakpoint()
+                        return response
+                    } catch (error) {
+                        breakpoint()
+                        throw error
+                    }
                 },
             },
         ],

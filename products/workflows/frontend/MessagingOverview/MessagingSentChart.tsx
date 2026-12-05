@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
 import { Series, TimeSeriesLineChart } from '@posthog/quill-charts'
 
@@ -20,22 +20,17 @@ const LAYERS: { key: keyof Omit<MessagingSeriesApi, 'labels'>; label: string; co
 ]
 
 function sentChartSeries(series: MessagingSeriesApi, colors: string[]): Series[] {
-    return LAYERS.map((layer, index) => {
-        const data = series[layer.key]
-        const below = LAYERS[index + 1] ? series[LAYERS[index + 1].key] : null
-        return {
-            key: layer.key,
-            label: layer.label,
-            data,
-            color: colors[index],
-            fill: below ? { lowerData: data.map((value, i) => Math.min(value, below[i] ?? 0)) } : {},
-        }
-    })
+    return LAYERS.map((layer, index) => ({
+        key: layer.key,
+        label: layer.label,
+        data: series[layer.key],
+        color: colors[index],
+        ...(layer.key === 'sent' ? { fill: { gradient: true } } : {}),
+    }))
 }
 
 export function MessagingSentChart({ overview }: { overview: MessagingOverviewApi }): JSX.Element {
     const theme = useChartTheme()
-    const [hiddenKeys, setHiddenKeys] = useState<string[]>([])
     const series = useMemo(
         () =>
             sentChartSeries(
@@ -90,15 +85,7 @@ export function MessagingSentChart({ overview }: { overview: MessagingOverviewAp
                     config={{
                         xAxis: { timezone: 'UTC', interval: overview.interval },
                         yAxis: { format: 'short' },
-                        legend: {
-                            show: true,
-                            position: 'bottom',
-                            hiddenKeys,
-                            onToggleSeries: (key: string) =>
-                                setHiddenKeys((keys) =>
-                                    keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key]
-                                ),
-                        },
+                        legend: { show: true, position: 'bottom', interactive: true },
                     }}
                 />
             </div>
