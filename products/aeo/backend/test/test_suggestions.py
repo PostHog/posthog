@@ -1,4 +1,7 @@
+import os
+import sys
 import json
+import subprocess
 from typing import Any
 
 import pytest
@@ -299,3 +302,14 @@ class TestSuggestPrompts(BaseTest):
             SuggestedCompetitor(name="Pcloud", domain="pcloud.com"),
             SuggestedCompetitor(name="Sync", domain=""),
         )
+
+
+def test_suggestions_imports_before_the_modules_that_import_it() -> None:
+    # A fresh interpreter, because this process has already imported the cycle through the imports above.
+    result = subprocess.run(
+        [sys.executable, "-c", "import django; django.setup(); import products.aeo.backend.suggestions"],
+        capture_output=True,
+        text=True,
+        env=os.environ.copy(),
+    )
+    assert result.returncode == 0, result.stderr
