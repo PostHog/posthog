@@ -3,6 +3,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
@@ -14,6 +15,7 @@ from django.utils import timezone
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.api.oauth.client_assertion import load_jwks
 from posthog.email import WORKFLOWS_TEMPLATE_ID_MAP
 from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
@@ -21,9 +23,11 @@ from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.models.workload_trust_policy import WorkloadTrustPolicy, WorkloadTrustPolicyRequest
+from posthog.security.json_documents import JSONDocumentFetchError
 from posthog.tasks.email import send_workload_trust_policy_changed
 from posthog.tasks.test.utils_email_tests import mock_email_messages
-from posthog.workload_identity.providers import ConditionCompanions, WorkloadClaim
+from posthog.workload_identity.custom_issuer import _DISCOVERY_LOCK_PREFIX, discover_jwks_uri
+from posthog.workload_identity.providers import CUSTOM_OIDC, ConditionCompanions, WorkloadClaim
 from posthog.workload_identity.subjects import (
     ResolvedWorkloadSubject,
     WorkloadSubjectLookupUnavailable,
@@ -40,6 +44,10 @@ from posthog.workload_identity.trust_policy import (
     normalize_workload_conditions,
     workload_providers_data,
 )
+
+# A valid P-256 public key, so the JWKS a custom issuer publishes parses.
+_EC_X = "WKn-ZIGevcwGIyyrzFoZNBdaq9_TsqzGl96oc0CWuis"
+_EC_Y = "y77t-RvAHRKTsSGdIYUfweuOvwrvDD-Q3Hv5J0fSKbE"
 
 REF_NEEDS_ENVIRONMENT = (ConditionCompanions(claims=("ref",), companions=("environment",), reason="Why."),)
 
@@ -720,3 +728,238 @@ class TestWorkloadTrustPolicyRequestAPI(APIBaseTest):
 
         assert throttled.status_code == status.HTTP_429_TOO_MANY_REQUESTS
         assert other_member_response.status_code == status.HTTP_201_CREATED
+
+
+_CUSTOM_ISSUER = "https://idp.acme.example.com/workloads"
+
+
+def _custom_payload(**overrides: Any) -> dict[str, Any]:
+    return {
+        "name": "Billing sync",
+        "provider": "custom_oidc",
+        "issuer": _CUSTOM_ISSUER,
+        "subject": "app:billing-sync",
+        "conditions": {"https://acme.example.com/env": "production"},
+        "scopes": ["annotation:write"],
+        **overrides,
+    }
+
+
+@with_fake_workload_provider()
+class TestCustomIssuerPolicyAPI(APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        cache.clear()
+        self.url = f"/api/projects/{self.team.id}/workload_trust_policies/"
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        self.organization.available_product_features = [{"key": "custom_oidc_issuers", "name": "Custom OIDC issuers"}]
+        self.organization.save()
+        self.discovery_document: dict[str, Any] = {"issuer": _CUSTOM_ISSUER, "jwks_uri": f"{_CUSTOM_ISSUER}/keys"}
+        self.flag_enabled = True
+        patchers = [
+            patch(
+                "posthog.workload_identity.custom_issuer.fetch_json_document",
+                side_effect=lambda *args, **kwargs: (self.discovery_document, None),
+            ),
+            patch(
+                "posthog.api.oauth.client_assertion.fetch_json_document",
+                return_value=({"keys": [{"kty": "EC", "crv": "P-256", "x": _EC_X, "y": _EC_Y, "kid": "k1"}]}, None),
+            ),
+            patch(
+                "posthog.workload_identity.custom_issuer.posthog_feature_flag_enabled",
+                side_effect=lambda *args, **kwargs: self.flag_enabled,
+            ),
+        ]
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_admin_trusts_their_own_issuer_by_its_subject(self) -> None:
+        response = self.client.post(self.url, _custom_payload(issuer=f"{_CUSTOM_ISSUER}/"), format="json")
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        body = response.json()
+        assert (body["provider"], body["issuer"]) == ("custom_oidc", _CUSTOM_ISSUER)
+        assert body["subject_name"] == body["subject"] == "app:billing-sync"
+        assert body["conditions"] == {"https://acme.example.com/env": "production"}
+
+    @parameterized.expand(
+        [
+            ("plan_without_custom_issuers", {}, {"plan": []}, "provider"),
+            ("rollout_flag_off", {}, {"flag": False}, "provider"),
+            ("plain_http_issuer", {"issuer": "http://idp.acme.example.com"}, {}, "issuer"),
+            ("ip_address_issuer", {"issuer": "https://203.0.113.7"}, {}, "issuer"),
+            ("issuer_with_a_query", {"issuer": f"{_CUSTOM_ISSUER}?tenant=1"}, {}, "issuer"),
+            (
+                "issuer_with_an_empty_query",
+                {"issuer": f"{_CUSTOM_ISSUER}?"},
+                {"discovery_issuer": f"{_CUSTOM_ISSUER}?"},
+                "issuer",
+            ),
+            (
+                "issuer_with_an_empty_fragment",
+                {"issuer": f"{_CUSTOM_ISSUER}#"},
+                {"discovery_issuer": f"{_CUSTOM_ISSUER}#"},
+                "issuer",
+            ),
+            (
+                "registry_providers_issuer",
+                {"issuer": FAKE_WORKLOAD_ISSUER},
+                {"discovery_issuer": FAKE_WORKLOAD_ISSUER},
+                "issuer",
+            ),
+            ("discovery_names_another_issuer", {}, {"discovery_issuer": "https://idp.other.example.com"}, "issuer"),
+            ("condition_on_a_verified_claim", {"conditions": {"aud": "https://posthog.test"}}, {}, "conditions"),
+            ("claim_name_with_a_space", {"conditions": {"env name": "production"}}, {}, "conditions"),
+        ]
+    )
+    def test_refuses_a_custom_issuer_policy(
+        self, _name: str, overrides: dict[str, Any], setup: dict[str, Any], field: str
+    ) -> None:
+        if "plan" in setup:
+            self.organization.available_product_features = setup["plan"]
+            self.organization.save()
+        self.flag_enabled = setup.get("flag", True)
+        if "discovery_issuer" in setup:
+            self.discovery_document["issuer"] = setup["discovery_issuer"]
+
+        response = self.client.post(self.url, _custom_payload(**overrides), format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"] == field
+        assert not WorkloadTrustPolicy.objects.for_team(self.team.id).exists()
+
+    @parameterized.expand(
+        [
+            ("disable", {"enabled": False}, status.HTTP_200_OK),
+            ("rename", {"name": "Old billing sync"}, status.HTTP_200_OK),
+            (
+                "rename_with_the_unchanged_fields_the_form_sends",
+                {**_custom_payload(), "name": "Old billing sync"},
+                status.HTTP_200_OK,
+            ),
+            (
+                "condition_change",
+                {"conditions": {"https://acme.example.com/env": "staging"}},
+                status.HTTP_400_BAD_REQUEST,
+            ),
+            ("provider_change", {"provider": FAKE_WORKLOAD_PROVIDER.key}, status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_after_a_downgrade_a_custom_policy_can_only_be_disabled_or_renamed(
+        self, _name: str, change: dict[str, Any], expected_status: int
+    ) -> None:
+        created = self.client.post(self.url, _custom_payload(), format="json").json()
+        self.organization.available_product_features = []
+        self.organization.save()
+
+        response = self.client.patch(f"{self.url}{created['id']}/", change, format="json")
+
+        assert response.status_code == expected_status, response.json()
+        policy = WorkloadTrustPolicy.objects.for_team(self.team.id).get(pk=created["id"])
+        assert (policy.provider, policy.conditions) == ("custom_oidc", {"https://acme.example.com/env": "production"})
+
+    @parameterized.expand(
+        [
+            ("subject", {"subject": "app:invoices"}, "app:invoices"),
+            ("subject_name_alone", {"subject_name": "app:invoices"}, "app:billing-sync"),
+        ]
+    )
+    def test_the_subject_name_follows_the_subject_without_fetching_the_issuer(
+        self, _name: str, change: dict[str, Any], expected_subject: str
+    ) -> None:
+        created = self.client.post(self.url, _custom_payload(), format="json").json()
+        self.discovery_document["issuer"] = "https://idp.other.example.com"
+
+        response = self.client.patch(f"{self.url}{created['id']}/", change, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert (response.json()["subject"], response.json()["subject_name"]) == (expected_subject, expected_subject)
+
+    @parameterized.expand(
+        [
+            ("discovery_broken", {"issuer": "https://idp.other.example.com"}),
+            ("new_key_url_broken", {"jwks_uri": f"{_CUSTOM_ISSUER}/new-keys"}),
+        ]
+    )
+    def test_a_failed_save_keeps_the_issuers_cached_key_url(self, _name: str, change: dict[str, str]) -> None:
+        with time_machine.travel(timezone.now(), tick=False) as traveller:
+            self.client.post(self.url, _custom_payload(), format="json")
+            traveller.shift(61)
+            self.discovery_document.update(change)
+
+            with patch(
+                "posthog.api.oauth.client_assertion.fetch_json_document",
+                side_effect=JSONDocumentFetchError("The JWKS endpoint did not return HTTP 200"),
+            ):
+                response = self.client.post(self.url, _custom_payload(subject="app:invoices"), format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert discover_jwks_uri(_CUSTOM_ISSUER) == f"{_CUSTOM_ISSUER}/keys"
+
+    def test_a_save_while_an_exchange_reads_the_issuer_asks_to_retry_until_the_read_ends(self) -> None:
+        lock = f"{_DISCOVERY_LOCK_PREFIX}{_CUSTOM_ISSUER}"
+        cache.add(lock, True)
+
+        refused = self.client.post(self.url, _custom_payload(), format="json")
+        cache.delete(lock)
+        retried = self.client.post(self.url, _custom_payload(), format="json")
+
+        assert refused.status_code == status.HTTP_400_BAD_REQUEST, refused.json()
+        assert "Try again in a minute" in refused.json()["detail"]
+        assert retried.status_code == status.HTTP_201_CREATED, retried.json()
+
+    @parameterized.expand([("a_minute_later", 61, ["k2"]), ("within_the_minute", 0, ["k1"])])
+    def test_enabling_a_policy_drops_keys_the_issuer_removed_at_most_once_a_minute(
+        self, _name: str, seconds_later: int, expected_keys: list[str]
+    ) -> None:
+        with time_machine.travel(timezone.now(), tick=False) as traveller:
+            created = self.client.post(self.url, _custom_payload(), format="json").json()
+            self.client.patch(f"{self.url}{created['id']}/", {"enabled": False}, format="json")
+            rotated = {"keys": [{"kty": "EC", "crv": "P-256", "x": _EC_X, "y": _EC_Y, "kid": "k2"}]}
+            traveller.shift(seconds_later)
+
+            with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(rotated, None)):
+                response = self.client.patch(f"{self.url}{created['id']}/", {"enabled": True}, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        cached = load_jwks(f"{_CUSTOM_ISSUER}/keys", max_keys=CUSTOM_OIDC.jwks_max_keys)
+        assert [key.key_id for key in cached.keys] == expected_keys
+
+    def test_a_retry_within_a_minute_of_a_failed_read_is_refused(self) -> None:
+        with time_machine.travel(timezone.now(), tick=False) as traveller:
+            created = self.client.post(self.url, _custom_payload(), format="json").json()
+            self.client.patch(f"{self.url}{created['id']}/", {"enabled": False}, format="json")
+            traveller.shift(61)
+            self.discovery_document["issuer"] = "https://idp.other.example.com"
+            self.client.patch(f"{self.url}{created['id']}/", {"enabled": True}, format="json")
+            self.discovery_document["issuer"] = _CUSTOM_ISSUER
+
+            response = self.client.patch(f"{self.url}{created['id']}/", {"enabled": True}, format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert "Try again in a minute" in response.json()["detail"]
+        assert WorkloadTrustPolicy.objects.for_team(self.team.id).get(pk=created["id"]).enabled is False
+
+    def test_a_registry_policy_cannot_become_a_custom_issuer_policy(self) -> None:
+        policy = WorkloadTrustPolicy.objects.for_team(self.team.id).create(
+            team=self.team, provider=FAKE_WORKLOAD_PROVIDER.key, **_payload()
+        )
+
+        response = self.client.patch(
+            f"{self.url}{policy.id}/", {"provider": "custom_oidc", "issuer": _CUSTOM_ISSUER}, format="json"
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"] == "provider"
+
+    def test_a_request_cannot_ask_for_a_custom_issuer(self) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/workload_trust_policy_requests/",
+            {**_custom_payload(), "subject_name": "app:billing-sync"},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"] == "issuer"

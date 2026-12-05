@@ -831,7 +831,7 @@ class WorkloadAccessTokenAuthentication(ActivityCredentialMixin, authentication.
         cached = get_safe_cache(cache_key)
         if cached is not None:
             return cached
-        # The exchange only mints tokens for a project's own team, so the id is already canonical.
+        # Every team is its own project, so the id is already canonical.
         policy = (
             WorkloadTrustPolicy.objects.for_team(team_id, canonical=True).filter(pk=policy_id, enabled=True).first()
         )

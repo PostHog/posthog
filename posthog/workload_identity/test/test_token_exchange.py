@@ -9,10 +9,14 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
 from django.core.cache import cache
+from django.db import connection
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 import jwt
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from oauth2_provider.utils import jwk_from_pem
 from parameterized import parameterized
 from rest_framework import status
@@ -30,6 +34,7 @@ from posthog.settings.utils import generate_rsa_private_key_pem
 from posthog.test.authentication_checks import covers_authentication
 from posthog.token_bucket import Budget, TEST_reset_scripts
 from posthog.workload_identity import token_exchange
+from posthog.workload_identity.custom_issuer import CustomIssuerError, discover_jwks_uri
 from posthog.workload_identity.grant_types import TOKEN_EXCHANGE_GRANT_TYPE
 from posthog.workload_identity.test.fixtures import (
     FAKE_WORKLOAD_ISSUER,
@@ -336,6 +341,35 @@ class TestWorkloadTokenExchange(APIBaseTest):
 
         assert response.json()["error_code"] == "workload_token_invalid"
 
+    @parameterized.expand(
+        [
+            ("short_rsa_key", 1024, {"use": "sig"}, "at least 2048 bits"),
+            ("encryption_key", 2048, {"use": "enc"}, "isn't published for signing"),
+            ("key_ops_without_verify", 2048, {"key_ops": ["encrypt"]}, "isn't published for signing"),
+            ("malformed_key_ops", 2048, {"key_ops": None}, "isn't published for signing"),
+        ]
+    )
+    def test_exchange_refuses_an_unusable_signing_key(
+        self, _name: str, key_size: int, jwk_fields: dict[str, Any], message: str
+    ) -> None:
+        key_pem = (
+            _PROVIDER_KEY_PEM
+            if key_size == 2048
+            else rsa.generate_private_key(public_exponent=65537, key_size=key_size)
+            .private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()
+            )
+            .decode()
+        )
+        public_jwk = json.loads(jwk_from_pem(key_pem).export_public())
+        keys = {"keys": [{**public_jwk, "kid": _PROVIDER_KEY_ID, "alg": "RS256", **jwk_fields}]}
+
+        with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(keys, None)):
+            response = self._exchange(_oidc_token(signing_key=key_pem))
+
+        assert response.json()["error_code"] == "workload_token_invalid", response.json()
+        assert message in response.json()["error_description"]
+
     def test_exchange_matches_only_policies_of_the_named_project(self) -> None:
         other_team = Team.objects.create(organization=self.organization, name="Other")
         self.policy.delete()
@@ -343,14 +377,6 @@ class TestWorkloadTokenExchange(APIBaseTest):
 
         response = self._exchange()
 
-        assert response.json()["error_code"] == "workload_no_matching_policy"
-
-    def test_an_environment_id_reads_like_a_project_without_a_policy(self) -> None:
-        environment = Team.objects.create(organization=self.organization, project=self.project, name="Staging")
-
-        response = self._exchange(resource=f"{_SITE_URL}/api/projects/{environment.id}")
-
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["error_code"] == "workload_no_matching_policy"
 
     def test_exchange_points_to_a_pending_request(self) -> None:
@@ -593,3 +619,202 @@ class TestWorkloadTokenExchange(APIBaseTest):
         assert workload_body["api_token"] == self.team.api_token
         assert not secret_fields & set(workload_body)
         assert secret_fields <= set(pat_body)
+
+
+_CUSTOM_ISSUER = "https://idp.acme.example.com/workloads"
+_CUSTOM_JWKS_URI = "https://idp.acme.example.com/workloads/keys"
+
+
+def _discovery_document(issuer: str = _CUSTOM_ISSUER) -> dict[str, Any]:
+    return {"issuer": issuer, "jwks_uri": _CUSTOM_JWKS_URI}
+
+
+def _custom_token(*, key_pem: str = _PROVIDER_KEY_PEM, kid: str = _PROVIDER_KEY_ID, **overrides: Any) -> str:
+    now = int(time.time())
+    claims = {
+        "iss": _CUSTOM_ISSUER,
+        "aud": _SITE_URL,
+        "iat": now,
+        "exp": now + 300,
+        "sub": "app:billing-sync",
+        "https://acme.example.com/env": "production",
+        **overrides,
+    }
+    return jwt.encode(claims, key_pem, algorithm="RS256", headers={"kid": kid})
+
+
+@override_settings(SITE_URL=_SITE_URL, OIDC_RSA_PRIVATE_KEY=_POSTHOG_KEY_PEM)
+class TestCustomIssuerTokenExchange(APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        cache.clear()
+        TEST_clear_clients()
+        TEST_reset_scripts()
+        jwks_patcher = patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(_jwks(), None))
+        jwks_patcher.start()
+        self.addCleanup(jwks_patcher.stop)
+        discovery_patcher = patch(
+            "posthog.workload_identity.custom_issuer.fetch_json_document", return_value=(_discovery_document(), None)
+        )
+        self.discovery = discovery_patcher.start()
+        self.addCleanup(discovery_patcher.stop)
+        self.organization.available_product_features = [{"key": "custom_oidc_issuers", "name": "Custom OIDC issuers"}]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.OWNER
+        self.organization_membership.save()
+        self.policy = self._create_policy()
+
+    def _create_policy(self, team: Team | None = None, **overrides: Any) -> WorkloadTrustPolicy:
+        target = team or self.team
+        fields: dict[str, Any] = {
+            "name": "Billing sync",
+            "provider": "custom_oidc",
+            "issuer": _CUSTOM_ISSUER,
+            "subject_name": "app:billing-sync",
+            "subject": "app:billing-sync",
+            "conditions": {"https://acme.example.com/env": "production"},
+            "scopes": ["annotation:write"],
+            **overrides,
+        }
+        return WorkloadTrustPolicy.objects.for_team(target.id).create(team=target, **fields)
+
+    def _exchange(self, subject_token: str) -> Any:
+        self.client.logout()
+        return self.client.post(
+            "/oauth/token/",
+            {
+                "grant_type": TOKEN_EXCHANGE_GRANT_TYPE,
+                "subject_token": subject_token,
+                "subject_token_type": "urn:ietf:params:oauth:token-type:id_token",
+                "resource": f"{_SITE_URL}/api/projects/{self.team.id}",
+            },
+        )
+
+    def test_a_trusted_custom_issuer_gets_a_token_that_names_its_subject(self) -> None:
+        response = self._exchange(_custom_token())
+        token = response.json()["access_token"]
+        self.client.logout()
+        created = self.client.post(
+            f"/api/projects/{self.team.id}/annotations/",
+            {"content": "Synced", "date_marker": "2026-01-01T00:00:00Z", "scope": "project"},
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["scope"] == "annotation:write"
+        assert self.discovery.call_args.args[0] == f"{_CUSTOM_ISSUER}/.well-known/openid-configuration"
+        assert created.status_code == status.HTTP_201_CREATED, created.json()
+        entry = ActivityLog.objects.filter(scope="Annotation", item_id=str(created.json()["id"])).get()
+        assert entry.client == "workload:app:billing-sync"
+        assert entry.detail is not None
+        trigger_payload = entry.detail["trigger"]["payload"]
+        assert (trigger_payload["provider_name"], trigger_payload["actor_label"]) == (
+            "Custom OIDC issuer",
+            "app:billing-sync",
+        )
+
+    @parameterized.expand(
+        [
+            (
+                "no_policy_names_the_issuer",
+                {"issuer": "https://idp.other.example.com"},
+                {},
+                "workload_issuer_not_allowed",
+            ),
+            ("policy_disabled", {"enabled": False}, {}, "workload_issuer_not_allowed"),
+            ("policy_in_another_project", {"team": "other"}, {}, "workload_issuer_not_allowed"),
+            ("plan_without_custom_issuers", {"plan": []}, {}, "workload_issuer_not_allowed"),
+            ("issuer_with_a_nul", {}, {"iss": f"{_CUSTOM_ISSUER}/\x00"}, "workload_issuer_not_allowed"),
+            ("other_subject", {}, {"sub": "app:other"}, "workload_no_matching_policy"),
+            ("condition_claim_differs", {}, {"https://acme.example.com/env": "staging"}, "workload_no_matching_policy"),
+            (
+                "lives_longer_than_an_hour",
+                {},
+                {"iat": int(time.time()), "exp": int(time.time()) + 3601},
+                "workload_token_invalid",
+            ),
+            (
+                "more_claims_than_posthog_reads",
+                {},
+                {f"https://acme.example.com/claim-{index}": "x" for index in range(100)},
+                "workload_token_invalid",
+            ),
+        ]
+    )
+    def test_exchange_refuses(
+        self, _name: str, setup: dict[str, Any], claim_overrides: dict[str, Any], error_code: str
+    ) -> None:
+        if "plan" in setup:
+            self.organization.available_product_features = setup["plan"]
+            self.organization.save()
+        elif setup.get("team") == "other":
+            self.policy.delete()
+            other_team = Team.objects.create(organization=self.organization, name="Other project")
+            self._create_policy(team=other_team)
+        elif setup:
+            WorkloadTrustPolicy.objects.for_team(self.team.id).filter(pk=self.policy.pk).update(**setup)
+
+        response = self._exchange(_custom_token(**claim_overrides))
+
+        assert response.status_code >= 400
+        assert response.json()["error_code"] == error_code, response.json()
+        if error_code == "workload_issuer_not_allowed":
+            self.discovery.assert_not_called()
+
+    def test_claims_too_long_to_match_a_condition_stay_out_of_the_policy_lookup(self) -> None:
+        long_value = "v" * 100_000
+        token = _custom_token(**{"https://acme.example.com/blob": long_value, "n" * 100_000: "x"})
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self._exchange(token)
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert not any(long_value[:1000] in query["sql"] or "n" * 1000 in query["sql"] for query in queries)
+
+    def test_an_exchange_while_the_issuer_is_being_read_does_not_read_it_again(self) -> None:
+        nested: list[Any] = []
+
+        def read_discovery(*args: Any, **kwargs: Any) -> tuple[dict, None]:
+            if not nested:
+                nested.append(self._exchange(_custom_token()))
+            return _discovery_document(), None
+
+        self.discovery.side_effect = read_discovery
+
+        response = self._exchange(_custom_token())
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert nested[0].json()["error_code"] == "workload_issuer_not_allowed"
+
+    def test_a_failed_read_of_another_issuer_does_not_hold_this_issuers_lock(self) -> None:
+        self.discovery.return_value = (_discovery_document("https://idp.other.example.com"), None)
+        with self.assertRaises(CustomIssuerError):
+            discover_jwks_uri(f"{_CUSTOM_ISSUER}:fetching")
+        self.discovery.return_value = (_discovery_document(), None)
+
+        response = self._exchange(_custom_token())
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+
+    @parameterized.expand(
+        [
+            ("discovery_names_another_issuer", {"discovery_issuer": "https://idp.other.example.com"}),
+            ("signed_by_another_key", {"key_pem": _POSTHOG_KEY_PEM}),
+            ("unknown_key_id", {"kid": "not-a-published-key"}),
+            ("issuer_with_a_trailing_slash", {"kid": "not-a-published-key", "iss": f"{_CUSTOM_ISSUER}/"}),
+        ]
+    )
+    def test_before_its_signature_checks_out_a_token_reads_like_one_from_an_untrusted_issuer(
+        self, _name: str, case: dict[str, str]
+    ) -> None:
+        if "discovery_issuer" in case:
+            self.discovery.return_value = (_discovery_document(case.pop("discovery_issuer")), None)
+        token = _custom_token(**case)
+
+        response = self._exchange(token)
+        WorkloadTrustPolicy.objects.for_team(self.team.id).filter(pk=self.policy.pk).update(enabled=False)
+        untrusted = self._exchange(token)
+
+        assert (response.status_code, response.json()) == (untrusted.status_code, untrusted.json())
+        assert response.json()["error_code"] == "workload_issuer_not_allowed"

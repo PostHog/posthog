@@ -31,6 +31,7 @@ interface ConditionRowView {
 export function QuillWorkloadConditionRows({
     rows,
     options,
+    freeClaims,
     onChoose,
     onUpdate,
     onRemove,
@@ -38,6 +39,8 @@ export function QuillWorkloadConditionRows({
 }: {
     rows: ConditionRowView[]
     options: ConditionOptionGroup[]
+    /** Each row names its claim in a text field instead of choosing one. */
+    freeClaims: boolean
     onChoose: (index: number, value: string) => void
     onUpdate: (index: number, row: WorkloadConditionRow) => void
     onRemove: (index: number) => void
@@ -50,35 +53,46 @@ export function QuillWorkloadConditionRows({
             {rows.map(({ row, value, takesValue, placeholder, helpText }, index) => (
                 <div key={index} className="flex flex-col gap-1">
                     <div className="flex flex-wrap gap-2 items-start">
-                        <Select
-                            items={items}
-                            value={value}
-                            onValueChange={(next: string | null) => {
-                                if (next) {
-                                    onChoose(index, next)
-                                }
-                            }}
-                        >
-                            <SelectTrigger
-                                className="min-w-60 flex-1"
-                                aria-label="Condition"
-                                data-attr="workload-trust-policy-condition-preset"
+                        {freeClaims ? (
+                            <Input
+                                value={row.claim ?? ''}
+                                onChange={(event) => onUpdate(index, { ...row, claim: event.target.value })}
+                                placeholder="Claim name"
+                                aria-label="Claim name"
+                                className="min-w-40 flex-1"
+                                data-attr="workload-trust-policy-condition-claim"
+                            />
+                        ) : (
+                            <Select
+                                items={items}
+                                value={value}
+                                onValueChange={(next: string | null) => {
+                                    if (next) {
+                                        onChoose(index, next)
+                                    }
+                                }}
                             >
-                                <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                                {options.map((group) => (
-                                    <SelectGroup key={group.title}>
-                                        <SelectGroupLabel>{group.title}</SelectGroupLabel>
-                                        {group.options.map((option) => (
-                                            <SelectItem key={option.value} value={option.value}>
-                                                {option.label}
-                                            </SelectItem>
-                                        ))}
-                                    </SelectGroup>
-                                ))}
-                            </SelectContent>
-                        </Select>
+                                <SelectTrigger
+                                    className="min-w-60 flex-1"
+                                    aria-label="Condition"
+                                    data-attr="workload-trust-policy-condition-preset"
+                                >
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    {options.map((group) => (
+                                        <SelectGroup key={group.title}>
+                                            <SelectGroupLabel>{group.title}</SelectGroupLabel>
+                                            {group.options.map((option) => (
+                                                <SelectItem key={option.value} value={option.value}>
+                                                    {option.label}
+                                                </SelectItem>
+                                            ))}
+                                        </SelectGroup>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                        )}
                         {takesValue ? (
                             <Input
                                 value={row.value}

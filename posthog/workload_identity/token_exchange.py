@@ -3,7 +3,8 @@ project token. The incoming token is the subject token and PostHog acts as the s
 IETF WIMSE and SPIFFE call the caller a workload.
 
 The workload names the project in `resource`. The exchange verifies the OIDC token against the issuer's
-keys from the workload provider registry, finds the project's trust policy that matches the token's claims,
+keys, from the workload provider registry or, for a custom OIDC issuer the project trusts, from the issuer's
+discovery document. It then finds the project's trust policy that matches the token's claims,
 and mints a workload access token (`posthog.auth.WorkloadAccessTokenAuthentication`) that acts as the oldest
 owner of the project's organization and carries the policy's whole scope ceiling. No refresh token
 is issued: the workload exchanges again when it needs a new token.
@@ -36,6 +37,8 @@ from posthog.dataclasses import frozen
 from posthog.jwt import ASYMMETRIC_SIGNING_ALGORITHMS
 from posthog.models import OrganizationMembership, Team, User
 from posthog.models.workload_trust_policy import (
+    CLAIM_NAME_MAX_LENGTH,
+    CONDITION_VALUE_MAX_LENGTH,
     WorkloadTrustPolicy,
     WorkloadTrustPolicyRequest,
     workload_trust_policy_grantable_scopes,
@@ -46,9 +49,12 @@ from posthog.rate_limit import IPThrottle
 from posthog.scopes.catalog import translate_renamed_scopes
 from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, consume
 from posthog.utils import get_trusted_client_ip
+from posthog.workload_identity.custom_issuer import CustomIssuerError, custom_issuer_provider_for
 from posthog.workload_identity.providers import (
+    RESERVED_CONDITION_CLAIMS,
     WorkloadClaim,
     WorkloadProvider,
+    WorkloadProviderKey,
     get_supported_workload_providers,
     get_workload_provider_by_issuer,
     normalize_issuer,
@@ -66,8 +72,6 @@ ISSUED_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"
 
 WORKLOAD_ACCESS_TOKEN_MAX_LIFETIME_SECONDS = 600
 WORKLOAD_TOKEN_CLOCK_SKEW_SECONDS = 30
-# The registry pins every JWKS URL, so a provider's key set may be larger than one a client registers.
-REGISTRY_JWKS_MAX_KEYS = 32
 WORKLOAD_IDENTITY_DOCS_URL = "https://posthog.com/docs/api/oidc"
 
 _RESOURCE_PATH = re.compile(r"^/api/projects/(\d+)/?$")
@@ -222,7 +226,32 @@ def _team_id_from_resource(resource: str) -> int:
     return int(match.group(1))
 
 
-def _provider_for(subject_token: str) -> WorkloadProvider:
+def _issuer_not_allowed(issuer: str) -> WorkloadExchangeError:
+    # Normalized, so a trailing slash can't tell an issuer a policy trusts from one no policy names.
+    issuer = normalize_issuer(issuer)
+    supported = [provider.name for provider in get_supported_workload_providers()]
+    return WorkloadExchangeError(
+        WorkloadExchangeErrorCode.ISSUER_NOT_ALLOWED,
+        f"PostHog doesn't trust OIDC tokens from issuer {issuer!r}. Only the supported providers, and custom "
+        "issuers that a policy in this project trusts, are trusted. A custom issuer's token must be signed by one "
+        "of the keys the issuer publishes.",
+        details={"issuer": issuer[:255], "supported_providers": supported},
+    )
+
+
+def _custom_issuer_provider(team: Team | None, issuer: str) -> WorkloadProvider | None:
+    if team is None:
+        return None
+    try:
+        return custom_issuer_provider_for(team, issuer)
+    except CustomIssuerError as e:
+        # Until the token's signature checks out, the caller is anonymous, so a broken issuer answers like an
+        # untrusted one. Otherwise the answer would tell anyone which issuers a project trusts.
+        logger.info("workload_custom_issuer_unreadable", team_id=team.id, error=str(e))
+        raise _issuer_not_allowed(issuer)
+
+
+def _provider_for(subject_token: str, team: Team | None) -> WorkloadProvider:
     try:
         # The issuer picks which provider's keys verify the token, so it has to be read before the
         # signature can be checked. Nothing else from this unverified read is trusted: the verified
@@ -232,14 +261,11 @@ def _provider_for(subject_token: str) -> WorkloadProvider:
     except jwt.PyJWTError:
         raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, "subject_token is not a readable JWT.")
     issuer = str(unverified.get("iss") or "")
-    provider = get_workload_provider_by_issuer(issuer)
+    # A project that doesn't exist reads like one that doesn't trust the issuer, so the exchange can't be used
+    # to find out which ids exist.
+    provider = get_workload_provider_by_issuer(issuer) or _custom_issuer_provider(team, issuer)
     if provider is None:
-        supported = [provider.name for provider in get_supported_workload_providers()]
-        raise WorkloadExchangeError(
-            WorkloadExchangeErrorCode.ISSUER_NOT_ALLOWED,
-            f"PostHog doesn't trust OIDC tokens from issuer {issuer!r}. Only the supported providers are trusted.",
-            details={"issuer": issuer[:255], "supported_providers": supported},
-        )
+        raise _issuer_not_allowed(issuer)
     return provider
 
 
@@ -254,6 +280,30 @@ def _claim_string(value: Any) -> str | None:
     if isinstance(value, str) and value and "\x00" not in value:
         return value
     return None
+
+
+MIN_RSA_KEY_BITS = 2048
+
+# Bounds the lookup a token with many claims can cause. A custom issuer's workload tokens carry far fewer.
+FREE_CONDITION_CLAIMS_MAX = 100
+
+
+def _free_condition_claims(token_claims: dict[str, Any]) -> dict[str, str]:
+    names = [name for name in token_claims if name not in RESERVED_CONDITION_CLAIMS]
+    # Refused rather than cut, because a cut could drop a claim a policy requires and match nothing silently.
+    if len(names) > FREE_CONDITION_CLAIMS_MAX:
+        raise WorkloadExchangeError(
+            WorkloadExchangeErrorCode.TOKEN_INVALID,
+            f"The OIDC token has {len(names)} claims, and PostHog reads at most {FREE_CONDITION_CLAIMS_MAX} from a "
+            "custom issuer's token.",
+        )
+    values = {str(name): _claim_string(token_claims[name]) for name in names}
+    # No stored condition is longer than these limits, so a longer claim can't match and only grows the query.
+    return {
+        name: value
+        for name, value in values.items()
+        if value is not None and len(name) <= CLAIM_NAME_MAX_LENGTH and len(value) <= CONDITION_VALUE_MAX_LENGTH
+    }
 
 
 def _claims_by_name(token_claims: dict[str, Any], wanted: tuple[WorkloadClaim, ...]) -> dict[str, str]:
@@ -273,7 +323,7 @@ def _required_claim(token_claims: dict[str, Any], claim: WorkloadClaim) -> str:
 
 def _signing_key(provider: WorkloadProvider, subject_token: str) -> PyJWK:
     try:
-        key = select_signing_key(provider.jwks_url, subject_token, max_keys=REGISTRY_JWKS_MAX_KEYS)
+        key = select_signing_key(provider.jwks_url, subject_token, max_keys=provider.jwks_max_keys)
     except JWKSUnavailableError:
         raise WorkloadExchangeError(
             WorkloadExchangeErrorCode.PROVIDER_UNAVAILABLE,
@@ -291,12 +341,31 @@ def _signing_key(provider: WorkloadProvider, subject_token: str) -> PyJWK:
         raise WorkloadExchangeError(
             WorkloadExchangeErrorCode.TOKEN_INVALID, "The OIDC token's signing key isn't an RSA or EC key."
         )
+    # PyJWT reads neither field, so a key the issuer marked for encryption would otherwise verify signatures.
+    jwk_data = key._jwk_data
+    key_ops = jwk_data.get("key_ops", ["verify"])
+    if jwk_data.get("use", "sig") != "sig" or not isinstance(key_ops, list) or "verify" not in key_ops:
+        raise WorkloadExchangeError(
+            WorkloadExchangeErrorCode.TOKEN_INVALID, "The OIDC token's signing key isn't published for signing."
+        )
+    # PyJWT accepts any RSA key size unless told otherwise.
+    if isinstance(key.key, RSAPublicKey) and key.key.key_size < MIN_RSA_KEY_BITS:
+        raise WorkloadExchangeError(
+            WorkloadExchangeErrorCode.TOKEN_INVALID,
+            f"The OIDC token's RSA signing key must be at least {MIN_RSA_KEY_BITS} bits long.",
+        )
     return key
 
 
 def _verify_subject_token(subject_token: str, provider: WorkloadProvider) -> tuple[VerifiedWorkload, int]:
     """Verify the OIDC token and return what it says about the workload and its expiry, or raise."""
-    key = _signing_key(provider, subject_token)
+    is_custom = provider.key == WorkloadProviderKey.CUSTOM_OIDC
+    try:
+        key = _signing_key(provider, subject_token)
+    except WorkloadExchangeError:
+        if is_custom:
+            raise _issuer_not_allowed(provider.issuer)
+        raise
     audience = workload_site_url()
     try:
         claims = jwt.decode(
@@ -320,6 +389,9 @@ def _verify_subject_token(subject_token: str, provider: WorkloadProvider) -> tup
         raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, f"The OIDC token has no {e.claim} claim.")
     except jwt.PyJWTError as e:
         logger.info("workload_token_exchange_rejected", provider=provider.key, error_type=type(e).__name__)
+        # PyJWT checks the signature before the claims, so the errors above all come from a signed token.
+        if is_custom:
+            raise _issuer_not_allowed(provider.issuer)
         raise WorkloadExchangeError(WorkloadExchangeErrorCode.TOKEN_INVALID, "The OIDC token could not be verified.")
 
     if normalize_issuer(str(claims.get("iss") or "")) != normalize_issuer(provider.issuer):
@@ -329,6 +401,14 @@ def _verify_subject_token(subject_token: str, provider: WorkloadProvider) -> tup
         raise WorkloadExchangeError(
             WorkloadExchangeErrorCode.TOKEN_INVALID, "The OIDC token's exp claim must be numeric."
         )
+    max_lifetime = provider.max_token_lifetime_seconds
+    if max_lifetime is not None:
+        issued_at = claims["iat"]
+        if not isinstance(issued_at, int | float) or expires_at - issued_at > max_lifetime:
+            raise WorkloadExchangeError(
+                WorkloadExchangeErrorCode.TOKEN_INVALID,
+                f"The OIDC token must expire at most {max_lifetime // 60} minutes after it was issued.",
+            )
 
     subject = _required_claim(claims, provider.subject_claim)
     name = provider.subject_also_in_claim
@@ -341,7 +421,11 @@ def _verify_subject_token(subject_token: str, provider: WorkloadProvider) -> tup
     workload = VerifiedWorkload(
         subject=subject,
         subject_name=_required_claim(claims, provider.subject_name_claim),
-        condition_claims=_claims_by_name(claims, provider.condition_claims),
+        condition_claims=(
+            _free_condition_claims(claims)
+            if provider.free_condition_claims
+            else _claims_by_name(claims, provider.condition_claims)
+        ),
         recorded_claims=_claims_by_name(claims, provider.recorded_claims),
     )
     return workload, int(expires_at)
@@ -439,15 +523,11 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
             oauth_error="invalid_request",
         )
     team_id = _team_id_from_resource(resource)
-    provider = _provider_for(subject_token)
+    team = Team.objects.select_related("organization").filter(pk=team_id).first()
+    provider = _provider_for(subject_token, team)
     workload, oidc_expires_at = _verify_subject_token(subject_token, provider)
 
-    team = Team.objects.select_related("organization").filter(pk=team_id).first()
-    if team is not None and team.project_id != team.id:
-        # Policies live on a project's own team, so an environment id never has one.
-        team = None
-
-    # A project that doesn't exist, or an environment id, reads like a project without a matching policy,
+    # A project that doesn't exist reads like a project without a matching policy,
     # so the exchange can't be used to find out which ids exist.
     policy = find_matching_policy(team.id, provider, workload) if team is not None else None
     if team is None or policy is None:
@@ -460,9 +540,14 @@ def exchange_workload_token(*, subject_token: str, subject_token_type: str, reso
                 f"A workload trust policy for this job is waiting for an admin to approve it: {approval_url}",
                 details={"approval_url": approval_url, "project_id": team_id, "claims": claims_sent},
             )
+        next_step = (
+            "Ask an admin to add one in the project's trusted workloads settings."
+            if provider.key == WorkloadProviderKey.CUSTOM_OIDC
+            else "Run `hog ci setup` to request one."
+        )
         raise WorkloadExchangeError(
             WorkloadExchangeErrorCode.NO_MATCHING_POLICY,
-            f"No workload trust policy in project {team_id} matches this workload. Run `hog ci setup` to request one.",
+            f"No workload trust policy in project {team_id} matches this workload. {next_step}",
             details={"project_id": team_id, "claims": claims_sent},
         )
 

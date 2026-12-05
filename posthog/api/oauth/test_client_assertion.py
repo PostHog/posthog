@@ -29,10 +29,13 @@ from posthog.api.oauth.client_assertion import (
     ResolvedClientAssertion,
     extract_client_assertion,
     load_jwks,
+    refresh_jwks,
+    select_signing_key,
     verify_client_assertion,
 )
 from posthog.models.oauth import OAuthApplication, TokenEndpointAuthMethod
 from posthog.security.json_documents import JSONDocumentFetchError
+from posthog.workload_identity.providers import REGISTRY_JWKS_MAX_KEYS
 
 CLIENT_ID = "https://partner.example.com/.well-known/oauth-client-metadata.json"
 JWKS_URI = "https://partner.example.com/.well-known/jwks.json"
@@ -171,7 +174,7 @@ class TestClientAssertion(BaseTest):
         jwk = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(private_key))
         jwk.update({"kid": KID, "alg": "ES256"})
         self.jwks = {"keys": [jwk]}
-        with self.assertRaisesMessage(ClientAssertionError, "must be an RSA or EC public key"):
+        with self.assertRaisesMessage(ClientAssertionError, "JWKS contains a private key"):
             self._verify(self._assertion(key=private_key, algorithm="ES256"))
 
     def test_unsigned_assertion_is_rejected(self):
@@ -225,6 +228,18 @@ class TestClientAssertion(BaseTest):
             # Initial load plus the one allowed rotation refresh: the second bogus kid must
             # not produce a third outbound fetch.
             assert fetch.call_count == 2
+
+    def test_a_refresh_under_one_key_cap_leaves_the_refresh_under_another_free(self):
+        with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(self.jwks, None)):
+            load_jwks(JWKS_URI, max_keys=REGISTRY_JWKS_MAX_KEYS)
+        rotated = _jwks_for(self.private_key, kid="rotated-key")
+
+        with patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(rotated, None)):
+            with self.assertRaises(ClientAssertionError):
+                select_signing_key(JWKS_URI, self._assertion(kid="bogus-kid"))
+            key = select_signing_key(JWKS_URI, self._assertion(kid="rotated-key"), max_keys=REGISTRY_JWKS_MAX_KEYS)
+
+        assert key.key_id == "rotated-key"
 
     @parameterized.expand([("iat",), ("exp",)])
     def test_numeric_string_timestamp_is_rejected(self, field):
@@ -287,6 +302,13 @@ class TestClientAssertion(BaseTest):
                 assert not isinstance(ctx.exception, JWKSUnavailableError)
                 assert str(ctx.exception).startswith(THROWAWAY_JWKS_HOST_MESSAGE)
             fetch.assert_not_called()
+
+    def test_a_fresh_read_refuses_a_throwaway_host(self):
+        with (
+            patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=(self.jwks, None)),
+            self.assertRaisesMessage(ClientAssertionError, THROWAWAY_JWKS_HOST_MESSAGE),
+        ):
+            refresh_jwks("https://x0.at/oXXP.json")
 
     def test_stored_cimd_jwks_uri_on_another_domain_is_refused_before_any_fetch(self):
         self.app.is_cimd_client = True
