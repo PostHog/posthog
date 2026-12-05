@@ -216,6 +216,7 @@ import {
     MCP_FEATURE_FLAGS_LAUNCH_FLAG,
     MCP_SELF_DRIVING_NUDGE_FLAG,
     MCP_SERVED_SKILLS_LIST_FLAG,
+    MCP_STAMPED_EXPERIMENT_FLAGS,
 } from '@/hono/constants'
 import { MCP_GET_STARTED_FLAG } from '@/hono/get-started'
 import { GUIDANCE_RULE_FLAGS } from '@/hono/guidance/rules'
@@ -935,12 +936,12 @@ describe('RequestStateResolver MCP client contexts', () => {
         }
     })
 
-    it('keeps the feature flags launch flag off on a local stack', async () => {
+    it.each(MCP_STAMPED_EXPERIMENT_FLAGS)('keeps the stamped experiment flag %s off on a local stack', async (flag) => {
         vi.stubEnv('POSTHOG_API_BASE_URL', 'http://localhost:8000')
         try {
             const result = await makeResolver().resolve(makeProps())
 
-            expect(result.toolFeatureFlags?.[MCP_FEATURE_FLAGS_LAUNCH_FLAG]).toBe(false)
+            expect(result.toolFeatureFlags?.[flag]).toBe(false)
         } finally {
             vi.unstubAllEnvs()
         }
