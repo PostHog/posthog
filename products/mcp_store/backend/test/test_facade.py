@@ -134,12 +134,12 @@ class TestGetActiveInstallations(BaseTest):
 
         assert results[0].name == "Custom Template"
 
-    def test_name_falls_back_to_url(self) -> None:
-        self._create_installation(display_name="", url="https://mcp.notion.com/mcp")
+    def test_name_falls_back_to_url_origin(self) -> None:
+        self._create_installation(display_name="", url="https://user:pass@mcp.notion.com/mcp?key=secret")
 
         results = get_active_installations(self.team.id, self.user.id)
 
-        assert results[0].name == "https://mcp.notion.com/mcp"
+        assert results[0].name == "https://mcp.notion.com"
 
     def test_returns_description_for_agent_discovery(self) -> None:
         # Agents match a never-connected MCP server on this text alone, so an empty

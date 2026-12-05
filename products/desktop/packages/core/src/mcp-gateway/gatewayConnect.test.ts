@@ -147,15 +147,15 @@ describe("canSubmitGatewayConnect", () => {
 
 describe("connectGatewayServer", () => {
   const template = {
+    id: "server-linear",
     template_id: "t1",
     name: "Linear",
-    url: "https://mcp.linear.app",
     description: "",
   };
   const custom = {
+    id: "server-wiki",
     template_id: null,
     name: "Internal Wiki",
-    url: "https://mcp.example.com/sse",
     description: "Wiki tools",
   };
 
@@ -203,7 +203,7 @@ describe("connectGatewayServer", () => {
     );
     expect(client.installCustomMcpServer).toHaveBeenCalledWith({
       name: "Internal Wiki",
-      url: "https://mcp.example.com/sse",
+      gateway_server_id: "server-wiki",
       description: "Wiki tools",
       auth_type: "api_key",
       api_key: "sk-2",

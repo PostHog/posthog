@@ -51,7 +51,13 @@ from ..agents import (
     get_built_in_agent_spec,
     sync_built_in_agents,
 )
-from ..gateway import installation_for_agent_access, installation_for_agent_grant, members_can_manage_agent_access
+from ..gateway import (
+    gateway_server_url_for_viewer,
+    installation_for_agent_access,
+    installation_for_agent_grant,
+    is_project_admin,
+    members_can_manage_agent_access,
+)
 from ..models import (
     AGENT_GRANT_SCOPE_CHOICES,
     APPROVAL_STATES,
@@ -164,20 +170,10 @@ def raise_for_policies_above_team_ceiling(tool_names: list[str]) -> None:
 
 
 class GatewayAdminMixin:
-    """Admin gate shared by gateway viewsets.
-
-    Mirrors MCPServerInstallationViewSet._is_project_admin: organization
-    admins/owners, or users explicitly granted admin on this project.
-    `explicit=True` keeps open-project defaults from making every member an
-    effective admin.
-    """
+    """Admin gate shared by gateway viewsets, as defined by `is_project_admin`."""
 
     def _is_project_admin(self) -> bool:
-        if self.user_access_control.is_organization_admin:  # type: ignore[attr-defined]
-            return True
-        return bool(
-            self.user_access_control.check_access_level_for_object(self.team, "admin", explicit=True)  # type: ignore[attr-defined]
-        )
+        return is_project_admin(self.request.user.id, self.team_id)  # type: ignore[attr-defined]
 
     def _require_project_admin(self) -> None:
         if not self._is_project_admin():
@@ -253,6 +249,11 @@ def _installation_needs_reauth(installation: MCPServerInstallation) -> bool:
     return bool((installation.sensitive_configuration or {}).get("needs_reauth"))
 
 
+def _request_user_id(context: dict[str, Any]) -> int | None:
+    request = context.get("request")
+    return request.user.id if request is not None else None
+
+
 def _connection_payload(installation: MCPServerInstallation) -> dict[str, Any]:
     return {
         "installation_id": installation.id,
@@ -319,6 +320,12 @@ class MCPGatewayServerSerializer(serializers.ModelSerializer):
     is_team_enabled = serializers.SerializerMethodField(
         help_text="True when this server is enabled and available to the project."
     )
+    url = serializers.SerializerMethodField(
+        help_text=(
+            "MCP server URL. Project admins and the member who registered the server get the full URL; "
+            "other members get only its scheme and host."
+        )
+    )
 
     class Meta:
         model = MCPGatewayServer
@@ -348,7 +355,6 @@ class MCPGatewayServerSerializer(serializers.ModelSerializer):
         read_only_fields = [
             "id",
             "name",
-            "url",
             "description",
             "category",
             "is_team_enabled",
@@ -365,6 +371,12 @@ class MCPGatewayServerSerializer(serializers.ModelSerializer):
     @extend_schema_field(serializers.BooleanField())
     def get_is_team_enabled(self, obj: MCPGatewayServer) -> bool:
         return obj.is_team_enabled
+
+    @extend_schema_field(serializers.CharField())
+    def get_url(self, obj: MCPGatewayServer) -> str:
+        return gateway_server_url_for_viewer(
+            obj, viewer_id=_request_user_id(self.context), viewer_is_admin=bool(self.context.get("is_admin"))
+        )
 
     @extend_schema_field(serializers.IntegerField())
     def get_tool_count(self, obj: MCPGatewayServer) -> int:
@@ -645,7 +657,10 @@ class MCPServiceAccountServerSerializer(serializers.Serializer):
     name = serializers.CharField(help_text="Server display name.")
     description = serializers.CharField(help_text="Server description.")
     url = serializers.CharField(
-        help_text="MCP server URL. Clients derive a brand icon from it when icon_domain is empty."
+        help_text=(
+            "MCP server URL. Clients derive a brand icon from it when icon_domain is empty. Project admins and the "
+            "member who registered the server get the full URL; other members get only its scheme and host."
+        )
     )
     icon_key = serializers.CharField(help_text="Deprecated brand icon key. Empty for custom servers.")
     icon_domain = serializers.CharField(help_text="Brand domain. Empty for custom servers.")
@@ -717,6 +732,8 @@ class MCPServiceAccountSerializer(serializers.ModelSerializer):
         eligible_owner_ids = eligible_credential_owners(
             {access.user_id for access in accesses if access.user_id is not None}, obj.team_id
         )
+        viewer_id = _request_user_id(self.context)
+        viewer_is_admin = bool(self.context.get("is_admin"))
         for access in accesses:
             server = access.gateway_server
             installation = installation_for_agent_access(access)
@@ -737,7 +754,7 @@ class MCPServiceAccountSerializer(serializers.ModelSerializer):
                     "scope": access.scope,
                     "name": server.name,
                     "description": server.description,
-                    "url": server.url,
+                    "url": gateway_server_url_for_viewer(server, viewer_id=viewer_id, viewer_is_admin=viewer_is_admin),
                     "icon_key": server.template.icon_key if server.template else "",
                     "icon_domain": server.template.icon_domain if server.template else "",
                     "connection_state": connection_state,
@@ -1371,6 +1388,12 @@ class MCPServiceAccountViewSet(
         if self.action in ("update", "partial_update"):
             return MCPServiceAccountUpdateSerializer
         return MCPServiceAccountSerializer
+
+    def get_serializer_context(self) -> dict[str, Any]:
+        context = super().get_serializer_context()
+        if not getattr(self, "swagger_fake_view", False):
+            context["is_admin"] = self._is_project_admin()
+        return context
 
     def perform_update(self, serializer: serializers.BaseSerializer) -> None:
         self._require_project_admin()

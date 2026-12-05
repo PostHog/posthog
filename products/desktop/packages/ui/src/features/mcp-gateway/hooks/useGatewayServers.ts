@@ -5,6 +5,7 @@ import type {
 } from "@posthog/api-client/posthog-client";
 import {
   connectGatewayServer,
+  connectGatewayTemplate,
   type GatewayConnectCredentials,
 } from "@posthog/core/mcp-gateway/gatewayConnect";
 import { recommendedCatalogTemplates } from "@posthog/core/mcp-gateway/gatewayServers";
@@ -200,17 +201,7 @@ export function useGatewayServers() {
         credentials?: GatewayConnectCredentials;
       },
     ) =>
-      connectGatewayServer(
-        client,
-        oauth,
-        {
-          template_id: vars.template.id,
-          name: vars.template.name,
-          url: vars.template.url,
-          description: vars.template.description ?? "",
-        },
-        vars.credentials,
-      ),
+      connectGatewayTemplate(client, oauth, vars.template.id, vars.credentials),
     {
       onSuccess: (data, vars) => {
         if (data && "success" in data && data.success) {

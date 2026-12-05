@@ -14070,7 +14070,10 @@ export namespace Schemas {
          */
         icon_domain: string;
         display_name?: string | undefined;
-        url?: string | undefined;
+        /**
+         * URL of the MCP server. Only the installation owner and project admins get the full URL, which can carry a credential. Everyone else gets its origin (scheme and host). Match an installation to its server by gateway_server_id or template_id, not by URL.
+         */
+        url: string;
         /**
          * Installation description, falling back to the linked template description.
          */

@@ -281,11 +281,15 @@ describe('mcpGatewayLogic', () => {
             String(MOCK_DEFAULT_TEAM.id),
             expect.objectContaining({
                 name: server.name,
-                url: server.url,
+                gateway_server_id: server.id,
                 auth_type: 'api_key',
                 api_key: 'sk-custom',
                 scope: 'personal',
             })
+        )
+        expect(mockInstallCustom).toHaveBeenCalledWith(
+            String(MOCK_DEFAULT_TEAM.id),
+            expect.not.objectContaining({ url: expect.anything() })
         )
     })
 

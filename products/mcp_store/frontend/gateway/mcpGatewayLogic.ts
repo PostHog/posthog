@@ -1432,7 +1432,7 @@ export const mcpGatewayLogic = kea<mcpGatewayLogicType>([
                       })
                     : await mcpServerInstallationsInstallCustomCreate(projectId, {
                           name: server.name,
-                          url: server.url,
+                          gateway_server_id: server.id,
                           auth_type: authType,
                           api_key: authType === 'api_key' ? apiKey || undefined : undefined,
                           description: server.description || '',

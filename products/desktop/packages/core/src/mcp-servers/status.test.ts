@@ -12,6 +12,7 @@ function makeInstallation(
     name: "Test",
     icon_key: "",
     icon_domain: "",
+    url: "https://mcp.example.com/mcp",
     description: "",
     scope: "personal",
     is_owner: true,

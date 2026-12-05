@@ -507,6 +507,7 @@ export interface GatewayAgentAccessApi {
 export interface MCPGatewayServerApi {
     readonly id: string
     readonly name: string
+    /** MCP server URL. Project admins and the member who registered the server get the full URL; other members get only its scheme and host. */
     readonly url: string
     readonly description: string
     readonly category: MCPServerCategoryEnumApi
@@ -782,7 +783,7 @@ export interface MCPServiceAccountServerApi {
     name: string
     /** Server description. */
     description: string
-    /** MCP server URL. Clients derive a brand icon from it when icon_domain is empty. */
+    /** MCP server URL. Clients derive a brand icon from it when icon_domain is empty. Project admins and the member who registered the server get the full URL; other members get only its scheme and host. */
     url: string
     /** Deprecated brand icon key. Empty for custom servers. */
     icon_key: string
@@ -898,8 +899,8 @@ export interface MCPServerInstallationApi {
     readonly icon_domain: string
     /** @maxLength 200 */
     display_name?: string
-    /** @maxLength 2048 */
-    url?: string
+    /** URL of the MCP server. Only the installation owner and project admins get the full URL, which can carry a credential. Everyone else gets its origin (scheme and host). Match an installation to its server by gateway_server_id or template_id, not by URL. */
+    readonly url: string
     /** Installation description, falling back to the linked template description. */
     readonly description: string
     auth_type?: MCPAuthTypeEnumApi
@@ -1124,8 +1125,13 @@ export const MCPInstallationScopeEnumApi = {
 export interface InstallCustomApi {
     /** @maxLength 200 */
     name: string
-    /** @maxLength 2048 */
-    url: string
+    /**
+     * URL of the MCP server to add or connect to. Send either url or gateway_server_id.
+     * @maxLength 2048
+     */
+    url?: string
+    /** ID of a server already registered in this project's gateway, to connect to it without its URL. Send either url or gateway_server_id. */
+    gateway_server_id?: string
     auth_type: InstallCustomAuthTypeEnumApi
     api_key?: string
     description?: string

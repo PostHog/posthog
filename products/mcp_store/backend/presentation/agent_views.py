@@ -41,6 +41,7 @@ from ..gateway import (
     AGENT_GRANT_CREDENTIAL_OWNER_PARAM,
     agent_grant_owner_label,
     agent_grant_proxy_path,
+    gateway_server_url_for_viewer,
     installation_for_agent_access,
     reachable_agent_grants,
 )
@@ -202,7 +203,8 @@ class MCPGatewayAgentViewSet(viewsets.ViewSet):
                 {
                     "id": str(server.id),
                     "name": name,
-                    "url": server.url,
+                    # An agent calls through proxy_path, so a bearer token never needs a custom server's full URL.
+                    "url": gateway_server_url_for_viewer(server, viewer_id=None, viewer_is_admin=False),
                     "description": server.description,
                     "credential_owner_id": access.user_id,
                     "proxy_path": agent_grant_proxy_path(access),

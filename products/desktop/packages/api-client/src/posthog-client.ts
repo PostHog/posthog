@@ -140,6 +140,7 @@ import type {
   McpAuditEvent,
   McpAuditPage,
   McpAuditQuickFilter,
+  McpCustomServerReference,
   McpGatewayInstallSharingOptions,
   McpGatewayMemberSummary,
   McpGatewayPolicyScope,
@@ -6608,7 +6609,6 @@ export class PostHogAPIClient {
   async installCustomMcpServer(
     options: {
       name: string;
-      url: string;
       auth_type: McpAuthType;
       api_key?: string;
       description?: string;
@@ -6616,7 +6616,8 @@ export class PostHogAPIClient {
       client_secret?: string;
       install_source?: "posthog" | "posthog-code";
       posthog_code_callback_url?: string;
-    } & McpGatewayInstallSharingOptions,
+    } & McpCustomServerReference &
+      McpGatewayInstallSharingOptions,
   ): Promise<McpServerInstallation | Schemas.OAuthRedirectResponse> {
     const teamId = await this.getTeamId();
     const apiUrl = new URL(
