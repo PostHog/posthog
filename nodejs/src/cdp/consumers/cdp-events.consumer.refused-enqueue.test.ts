@@ -7,6 +7,7 @@ import { Pool } from 'pg'
 import { HogFlow } from '~/cdp/schema/hogflow'
 import { defaultConfig } from '~/common/config/config'
 import { KafkaConsumerInterface } from '~/common/kafka/consumer'
+import { DependencyUnavailableError } from '~/common/utils/db/error'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { waitForExpect } from '~/tests/helpers/expectations'
 
@@ -268,6 +269,19 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
             },
         },
         {
+            name: 'a later batch failed on a dependency the Kafka consumer does not hold for',
+            retryBudgetMs: LONG_BUDGET_MS,
+            atRefusal: 2,
+            failure: { message: 'Postgres is down' },
+            stop: (consumer: CdpEventsConsumer) => {
+                kafkaConsumerOf(consumer).holdsBatchOnDependencyError.mockReturnValue(false)
+                jest.spyOn(consumer, '_parseKafkaBatch').mockRejectedValueOnce(
+                    new DependencyUnavailableError('Postgres is down', 'Postgres', new Error('down'))
+                )
+                void Promise.resolve(batchHandlerOf(consumer)([])).catch(() => {})
+            },
+        },
+        {
             name: 'the consumer is stopping',
             retryBudgetMs: LONG_BUDGET_MS,
             atRefusal: 2,
@@ -334,6 +348,22 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
         expect(await otherBatch.failure).toMatchObject({ message: 'destination queue down' })
         expect(batch.failure).toMatchObject({ message: 'destination queue down' })
         expect(enqueuesSeen).toBe(2)
+    })
+
+    it('still retries a refused enqueue after the consumer held a batch on a dependency error', async () => {
+        await insertEventFlow()
+        const consumer = await startConsumer({ retryBudgetMs: LONG_BUDGET_MS })
+        jest.spyOn(consumer['hogFlowPipeline'], 'loadHogFlowsForTeams').mockRejectedValueOnce(
+            new DependencyUnavailableError('Postgres is down', 'Postgres', new Error('down'))
+        )
+        const heldBatch = eventsOfDistinctPeople(1).map((event, offset) => createKafkaMessage(event, { offset }))
+        await expect(batchHandlerOf(consumer)(heldBatch)).rejects.toThrow('Postgres is down')
+        plan = { refuses: (enqueue) => enqueue === 0, lostCommitReplies: 0 }
+
+        const batch = await queueBatch(consumer, eventsOfDistinctPeople(1))
+
+        expect(batch.failure).toBeNull()
+        expect(await queuedJobIds()).toEqual(batch.invocations.map((invocation) => invocation.id))
     })
 
     it.each([
