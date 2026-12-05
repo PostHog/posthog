@@ -135,6 +135,15 @@ function optionsFor(ids: string[]): MessagingFilterOptionApi[] {
     }))
 }
 
+const SETUP_STEPS = [
+    ['channel', 'Connect an email channel', '/workflows/onboarding?path=messaging&step=channel'],
+    ['domain', 'Verify your sending domain', '/workflows/onboarding?path=messaging&step=domain'],
+    ['opt-outs', 'Add opt-out categories', '/workflows/onboarding?path=messaging&step=opt-outs'],
+    ['sending-rules', 'Set a frequency cap', '/settings/environment-workflows#workflows-frequency-cap'],
+    ['email-template', 'Design your first email', '/workflows/library'],
+    ['first-workflow', 'Create your first workflow', '/workflows/onboarding?path=messaging&step=journey'],
+] as const
+
 function overviewFor(
     range: string,
     options: MessagingFilterOptionApi[],
@@ -226,6 +235,7 @@ describe('MessagingOverviewScene', () => {
     let releaseHeld: () => void
     let unmount: (() => void) | null
     let sendingStateWithheld: boolean
+    let failuresLeft: number
 
     function open(url: string, flags: string[] = [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]): void {
         featureFlagLogic.actions.setFeatureFlags(flags, Object.fromEntries(flags.map((flag) => [flag, true])))
@@ -278,6 +288,7 @@ describe('MessagingOverviewScene', () => {
         setupRequests = 0
         unmount = null
         sendingStateWithheld = false
+        failuresLeft = 0
         const held = new Promise<void>((resolve) => {
             releaseHeld = resolve
         })
@@ -288,6 +299,10 @@ describe('MessagingOverviewScene', () => {
                     requests.push(params)
                     if (params.date_from === '24h') {
                         await held
+                        return [500, { detail: 'Server error' }]
+                    }
+                    if (failuresLeft > 0) {
+                        failuresLeft -= 1
                         return [500, { detail: 'Server error' }]
                     }
                     const overview = overviewFor(
@@ -314,18 +329,16 @@ describe('MessagingOverviewScene', () => {
                     return [
                         200,
                         {
-                            steps: [
-                                {
-                                    key: 'channel',
-                                    done: false,
-                                    title: 'Connect a channel',
-                                    next_step: 'Connect an email channel to send from.',
-                                    app_url: `https://app.example.com/project/${MOCK_TEAM_ID}/workflows/onboarding?path=messaging&step=channel`,
-                                },
-                            ],
+                            steps: SETUP_STEPS.map(([key, title, path]) => ({
+                                key,
+                                done: key === 'channel',
+                                title,
+                                next_step: `Next: ${title}.`,
+                                app_url: `https://app.example.com/project/${MOCK_TEAM_ID}${path}`,
+                            })),
                             ready_to_send_email: false,
                             email_sending_paused: false,
-                            next_open_step: 'channel',
+                            next_open_step: 'domain',
                         },
                     ]
                 },
@@ -445,6 +458,18 @@ describe('MessagingOverviewScene', () => {
         expect(screen.queryByText(/Couldn't load your messages/)).not.toBeInTheDocument()
     })
 
+    it('shows the error when the current request fails, and the chart again after Try again', async () => {
+        failuresLeft = 1
+        open('/messaging')
+
+        expect(await screen.findByText(/Couldn't load your messages/)).toBeInTheDocument()
+        expect(document.querySelector('[data-attr="messaging-overview-sent-total"]')).toBeNull()
+        fireEvent.click(element('messaging-overview-retry'))
+
+        await sentTotal('42')
+        expect(screen.queryByText(/Couldn't load your messages/)).not.toBeInTheDocument()
+    })
+
     it.each([
         ['an editor the setup steps', AccessControlLevel.Editor, false, 'Set up a channel to send from', 1, true],
         [
@@ -483,13 +508,11 @@ describe('MessagingOverviewScene', () => {
                 await expectLogic(messagingOverviewLogic).toFinishAllListeners()
                 expect(setupRequests).toEqual(expectedSetupRequests)
                 expect(
-                    document
-                        .querySelector('[data-attr="messaging-overview-onboarding-next-step"]')
-                        ?.getAttribute('href')
+                    [...document.querySelectorAll('[data-attr="messaging-overview-onboarding-next-step"]')].map(
+                        (link) => link.getAttribute('href')
+                    )
                 ).toEqual(
-                    showsNextStep
-                        ? `/project/${MOCK_TEAM_ID}/workflows/onboarding?path=messaging&step=channel`
-                        : undefined
+                    showsNextStep ? [`/project/${MOCK_TEAM_ID}/workflows/onboarding?path=messaging&step=domain`] : []
                 )
             } finally {
                 window.POSTHOG_APP_CONTEXT = priorAppContext
