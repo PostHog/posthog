@@ -129,7 +129,7 @@ export function MessagingMessageFilter({ options }: { options: MessagingFilterOp
                                     onClick={() => setShownCount(shownCount + OPTIONS_PAGE_SIZE)}
                                     data-attr="messaging-overview-message-filter-more"
                                 >
-                                    Show more ({matches.length - shown.length} left)
+                                    {`Show more (${matches.length - shown.length} left)`}
                                 </LemonButton>
                             </li>
                         )}
