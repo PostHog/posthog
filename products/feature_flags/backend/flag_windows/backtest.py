@@ -57,7 +57,7 @@ from products.feature_flags.backend.flag_windows.baseline import (
 )
 from products.feature_flags.backend.flag_windows.errors import ErrorBucket, ErrorCounts, errors_by_bucket
 from products.feature_flags.backend.flag_windows.exposure import ExposureBucket, exposure_by_bucket
-from products.feature_flags.backend.flag_windows.history import FlagHistory, FlagVersion
+from products.feature_flags.backend.flag_windows.history import FlagHistory, FlagVersion, config_before
 from products.feature_flags.backend.flag_windows.last_values import LastValueBucket, last_values_by_bucket
 from products.feature_flags.backend.flag_windows.opening import watched_edit
 from products.feature_flags.backend.flag_windows.query import ConditionMatch, QueryLimits, WatchedEdit, query_limits
@@ -192,7 +192,7 @@ def find_candidates(
         for index, version in enumerate(history.versions):
             if version.since is None or not start <= version.since < end or version.config is None:
                 continue
-            before = _config_before(history.versions[index - 1].config if index else None, version.config)
+            before = config_before(history.versions[index - 1].config if index else None, version.config)
             try:
                 change = classify_exposure_change(before=before, after=version.config)
                 directions[index] = change.direction
@@ -219,11 +219,6 @@ def find_candidates(
             and _follows_edit(history, index, directions, parameters.rollback_within)
         ]
     return Candidates(windows=tuple(windows), misses=tuple(misses), unreadable=unreadable)
-
-
-def _config_before(previous: FlagExposureConfig | None, after: FlagExposureConfig) -> FlagExposureConfig:
-    # A flag created in the range served nobody before.
-    return previous if previous is not None else replace(after, active=False)
 
 
 def _window(
