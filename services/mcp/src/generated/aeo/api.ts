@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 46 enabled ops
+ * PostHog API - MCP 45 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -205,30 +205,6 @@ export const AeoBrandsDetailQueryParams = () => zod.object({
         .describe(
             'Only count checks that ran with this prompt topic. A prompt moved to another topic keeps its past checks under the old one. An empty value counts the checks of prompts that had no topic. Omit to count every topic.'
         ),
-})
-
-/**
- * Lists suggested brands that are likely competitors, from the answers of the last 7 days. A brand is a candidate when answers to non-branded prompts both name it and cite its domain. Brands that are the project's own, confirmed or ignored are left out. Brands already labeled competitors, such as the ones setup found, come first; within each group the list is ordered by the smaller of the two counts, highest first. Nothing is saved: confirm a candidate as a competitor or ignore it with aeo_brands_partial_update.
- * @summary List likely AEO competitors
- */
-export const AeoBrandsCompetitorCandidatesParams = () => zod.object({
-    project_id: zod
-        .string()
-        .describe(
-            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
-        ),
-})
-
-export const aeoBrandsCompetitorCandidatesQueryLimitDefault = 20
-export const aeoBrandsCompetitorCandidatesQueryLimitMax = 100
-
-export const AeoBrandsCompetitorCandidatesQueryParams = () => zod.object({
-    limit: zod
-        .number()
-        .min(1)
-        .max(aeoBrandsCompetitorCandidatesQueryLimitMax)
-        .default(aeoBrandsCompetitorCandidatesQueryLimitDefault)
-        .describe('How many candidates to return, at most 100.'),
 })
 
 /**

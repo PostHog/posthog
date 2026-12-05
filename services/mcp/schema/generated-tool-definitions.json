@@ -775,22 +775,6 @@
         },
         "feature_entitlement": "audit_logs"
     },
-    "aeo-brands-competitor-candidates": {
-        "description": "List suggested brands that recent answers to non-branded prompts both name and cite, so they are likely competitors, most likely first. Confirm one as a competitor or ignore it with `aeo-brands-update`.",
-        "category": "AI citation tracking",
-        "feature": "aeo",
-        "summary": "List likely competitors in the AI citation catalog",
-        "title": "List likely competitors in the AI citation catalog",
-        "required_scopes": ["web_analytics:read"],
-        "api_operations": ["GET /api/projects/{project_id}/aeo_brands/competitor_candidates/"],
-        "annotations": {
-            "destructiveHint": false,
-            "idempotentHint": true,
-            "openWorldHint": true,
-            "readOnlyHint": true
-        },
-        "feature_flag": "web-analytics-content-autopilot"
-    },
     "aeo-brands-create": {
         "description": "Add one brand to the project's AI citation brand catalog from its `domain` (a domain or a URL on it, stored as its registrable domain), with a required `kind` (own, competitor, publisher or unknown), an optional `name` (guessed from the domain when empty) and optional `aliases`. The brand is added as confirmed. Only brands with `kind: own` count as the project in citations and mentions, and the daily run skips a project without one, so add the project's own site first. Fails when the catalog already has the domain: find that brand with `aeo-brands-list` and change it with `aeo-brands-update` instead. Ask the user before you label a brand as a competitor.",
         "category": "AI citation tracking",
