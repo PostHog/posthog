@@ -12,12 +12,13 @@
 # $HOME, the OS / node module resolver / getcwd must still lstat+readdir the
 # directory chain between $HOME and the repo to reach it. We compute that chain
 # at runtime (it depends where each dev cloned the repo) and append read-allows
-# for those specific dir nodes to a rendered copy of the profile — their non-repo
+# for those specific dir nodes to the profile text passed to sandbox-exec — their non-repo
 # contents (~/.ssh, ~/.aws, ...) stay denied.
 #
 # Failure policy:
-#   - non-macOS / sandbox-exec missing / profile missing / render fails -> passthrough
-#   - sandbox-exec cannot initialize the profile -> fail OPEN, loud warning
+#   - non-macOS / sandbox-exec missing -> passthrough
+#   - the profile is missing, cannot be built, or sandbox-exec cannot start it -> refuse to run,
+#     and say how to opt out. Running unsandboxed would let code that breaks the profile opt out.
 #     (a working sandbox that merely *denies* a path is left to surface normally)
 
 set -euo pipefail
@@ -40,9 +41,15 @@ base_profile="$project/bin/dev-sandbox.sb"
 # Passthrough runs the developer's own command, so it gets the real PATH back.
 run_unsandboxed() { PATH="$inherited_path" exec /bin/bash -c "$cmd"; }
 
-if [[ "$(uname -s)" != "Darwin" ]] || [[ ! -x /usr/bin/sandbox-exec ]] || [[ ! -f "$base_profile" ]]; then
+refuse() { # $1 = reason
+    printf '❌ dev sandbox: %s, so it will not run.\nFix that, or set POSTHOG_DEV_SANDBOX=0 in .env.local (and export it in your shell for manual uv/pnpm installs) to run without the sandbox.\n' "$1" >&2
+    exit 1
+}
+
+if [[ "$(uname -s)" != "Darwin" ]] || [[ ! -x /usr/bin/sandbox-exec ]]; then
     run_unsandboxed
 fi
+[[ -f "$base_profile" ]] || refuse "its profile $base_profile is missing"
 
 # When run from a git worktree, the main repo's .git lives outside $project; allow
 # reads there too so git-aware tooling keeps working. Defaults to $project.
@@ -56,15 +63,6 @@ if [[ -f "$gitfile" ]]; then
     esac
 fi
 
-# Effective-profile path, keyed on every input that affects its contents: the
-# base profile + this wrapper (via the mtime checks below) and the ancestor chain
-# + SSH socket (via this hash). Any change yields a new path or fails a freshness
-# check, so a cache hit is never stale. Keying lets the ~13 services phrocs starts
-# concurrently reuse one render instead of each re-rendering identical bytes.
-# TMPDIR is canonicalized so the profile's self-write-deny (rendered below) matches
-# the physical path Seatbelt enforces against (/var/folders -> /private/var/...).
-tmpdir="$(cd "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P || echo "${TMPDIR:-/tmp}")"
-
 # Held in variables because matching a literal backslash in a `case` pattern
 # otherwise needs a shellcheck pragma (SC1003).
 _dq='"' _bs=$'\\'
@@ -72,7 +70,7 @@ _dq='"' _bs=$'\\'
 # Can this path be rendered inside an SBPL (literal "…")? One owner, so every
 # emitter agrees on the answer. Quotes and backslashes are the cases that matter,
 # for two different reasons: a double quote closes the literal early and fails the
-# whole profile to parse (loud, but the wrapper then runs unsandboxed), while a
+# whole profile to parse (loud, and the wrapper then refuses to run), while a
 # backslash is eaten as an SBPL string escape, so the deny silently binds to a
 # different path than intended and the real one stays writable. Tabs and newlines
 # are legal in filenames and render correctly, so they are not rejected. Empty means
@@ -106,23 +104,17 @@ done
 # the .git/hooks denies close off. It is not worktree-only: git honors a commondir
 # in any git dir, including a plain clone's.
 gitcfg_wdeny=()
+gitdirs=() # physical git dirs, whose folder chains render_profile denies renaming
 for _gd in "$mainrepo/.git" ${gitdir:+"$gitdir"}; do
     [[ -d "$_gd" ]] || continue
     _raw="$_gd"
     _gd="$(cd "$_gd" 2>/dev/null && pwd -P || true)" # physical path: Seatbelt matches that
-    # Dropping the whole render over one git dir would leave the developer with no
-    # sandbox at all, so skip just this deny — but say so, since the config it would
-    # have protected stays writable.
     if unrenderable_path "$_gd"; then
-        echo "⚠️  dev sandbox: cannot deny writes to $_raw/config (path unresolvable or unrenderable)" >&2
-        continue
+        refuse "cannot deny writes to $_raw/config (path unresolvable or unrenderable)"
     fi
     gitcfg_wdeny+=("$_gd/config" "$_gd/config.worktree" "$_gd/commondir")
+    gitdirs+=("$_gd")
 done
-
-cache_key="$(printf '%s\0' "$project" "$mainrepo" "$HOME" "${SSH_AUTH_SOCK:-}" ${gitcfg_targets[@]+"${gitcfg_targets[@]}"} "--" ${gitcfg_wdeny[@]+"${gitcfg_wdeny[@]}"} | /usr/bin/shasum -a256 | cut -c1-16)"
-rendered="$tmpdir/posthog-dev-sandbox-$cache_key.sb"
-stamp="$rendered.ok" # touched once the rendered profile passes the init preflight
 
 # One SBPL rule over N path literals. A rule with no filters matches EVERYTHING —
 # a bare `(deny file-write*)` denies every write — so an empty list emits nothing.
@@ -136,13 +128,17 @@ emit_rule() { # emit_rule <operation> <path>...
 }
 
 # Render = base profile + ancestor read-allows ($HOME down to each repo root, so
-# the OS/node/getcwd can lstat+readdir into the repo) + the SSH-agent socket deny.
+# the OS/node/getcwd can lstat+readdir into the repo) + rename denies for the repo,
+# its git dirs, the git config targets, the SSH agent socket and every folder above
+# them + read-allows for the git config targets + the git dir config denies + the
+# SSH agent socket deny.
 # Parameter expansion (no dirname forks) since this is on the per-service path.
-# Written to a unique temp and atomically renamed in (concurrent launches share
-# the path; a half-written profile would make sandbox-exec fail open).
+# Printed to stdout and passed inline with `sandbox-exec -p`, never stored in a file:
+# writes are broadly allowed in the sandbox, so a stored profile could be rewritten
+# by one sandboxed run and loaded by the next.
 render_profile() {
-    local -a ancestors=()
-    local r p _a tmp sock_dir
+    local -a ancestors=() rename_denied=()
+    local r p _a sock_dir sock
     for r in "$project" "$mainrepo"; do
         p="${r%/*}"
         while [[ "$p" != "$HOME" && "$p" != "/" && -n "$p" ]]; do
@@ -151,72 +147,66 @@ render_profile() {
         done
     done
     ancestors+=("$HOME")
-    # These paths carry the read-allows the stack needs, so unlike a single git-dir
-    # deny they cannot be dropped individually — fail the render and run without a
-    # sandbox, loudly, rather than emit a profile missing part of what it grants.
-    for _a in "${ancestors[@]}" "$rendered" "$stamp" ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}; do
+    # Every write deny names a path, and Seatbelt checks the path a file has at the
+    # moment of the write. Renaming any folder above a denied file, and putting
+    # another in its place, would move the file out from under its deny. So for each
+    # place the denies depend on, the path and every folder above it up to / are
+    # write-denied as nodes. Entries inside those folders stay writable.
+    deny_renames() { # $1 = path whose location must not change
+        p="$1"
+        while [[ "$p" != "/" && -n "$p" ]]; do
+            rename_denied+=("$p")
+            p="${p%/*}"
+        done
+    }
+    deny_renames "$project"
+    deny_renames "$mainrepo"
+    for r in ${gitdirs[@]+"${gitdirs[@]}"} ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}; do deny_renames "$r"; done
+    # Deny the SSH agent socket (path varies per agent: Secretive, 1Password,
+    # launchd, gpg). Seatbelt matches the socket's physical path, so resolve every
+    # symlink, the socket's own included. When the socket is missing, resolve its
+    # folder instead; failing that, use the raw path.
+    # The path the variable names, with its symlinks, also must not be renamed.
+    if [[ "${SSH_AUTH_SOCK:-}" == /* ]]; then
+        sock="$(/usr/bin/readlink -f "$SSH_AUTH_SOCK" 2>/dev/null || true)"
+        if [[ -z "$sock" ]]; then
+            sock_dir="$(cd "${SSH_AUTH_SOCK%/*}" 2>/dev/null && pwd -P || true)"
+            sock="${sock_dir:+$sock_dir/${SSH_AUTH_SOCK##*/}}"
+            sock="${sock:-$SSH_AUTH_SOCK}"
+        fi
+        deny_renames "$sock"
+        deny_renames "$SSH_AUTH_SOCK"
+    fi
+    # A profile missing any of these rules would grant less or deny less than intended.
+    for _a in "${ancestors[@]}" ${rename_denied[@]+"${rename_denied[@]}"}; do
         if unrenderable_path "$_a"; then
-            echo "⚠️  dev sandbox: path is unrenderable, running WITHOUT sandbox: $_a" >&2
+            echo "dev sandbox: path is unrenderable: $_a" >&2
             return 1
         fi
     done
-    tmp="$(mktemp "$tmpdir/posthog-dev-sandbox.XXXXXX")" || return 1
-    if {
-        cat "$base_profile"
-        emit_rule 'allow file-read*' "${ancestors[@]}"
-        # Physical targets of symlinked git configs (resolved above): readable like
-        # the configs themselves, write-denied for the same hooksPath escape reason.
-        emit_rule 'allow file-read*' ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}
-        emit_rule 'deny file-write*' ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}
-        # Physical git-dir config paths (collected above), which the profile's
-        # PROJECT/MAINREPO literals miss for a worktree or a symlinked .git.
-        emit_rule 'deny file-write*' ${gitcfg_wdeny[@]+"${gitcfg_wdeny[@]}"}
-        # Deny the SSH agent socket (path varies per agent: Secretive, 1Password,
-        # launchd, gpg). Canonicalize its dir — Seatbelt matches the kernel's
-        # physical path (e.g. /tmp -> /private/tmp); fall back to the raw path.
-        if [[ "${SSH_AUTH_SOCK:-}" == /* ]]; then
-            sock_dir="$(cd "${SSH_AUTH_SOCK%/*}" 2>/dev/null && pwd -P || true)"
-            if [[ -n "$sock_dir" ]]; then
-                printf '(deny network-outbound (literal "%s/%s"))\n' "$sock_dir" "${SSH_AUTH_SOCK##*/}"
-            else
-                printf '(deny network-outbound (literal "%s"))\n' "$SSH_AUTH_SOCK"
-            fi
-        fi
-        # Deny the sandboxed process from rewriting its own cached profile + stamp.
-        # They sit in TMPDIR (outside $HOME, hence writable by default); poisoning
-        # them would bypass the sandbox on the next cache hit, which re-runs neither
-        # render nor preflight. The legit render here runs outside the sandbox, so
-        # it is unaffected. Literals are canonical (TMPDIR resolved above).
-        emit_rule 'deny file-write*' "$rendered" "$stamp"
-    } >"$tmp" 2>/dev/null && mv -f "$tmp" "$rendered"; then
-        rm -f "$stamp" # new contents: force a fresh init preflight
-        return 0
-    fi
-    rm -f "$tmp"
-    return 1
+    cat "$base_profile" || return 1
+    emit_rule 'allow file-read*' "${ancestors[@]}"
+    emit_rule 'deny file-write*' ${rename_denied[@]+"${rename_denied[@]}"}
+    # Physical targets of symlinked git configs (resolved above): readable like
+    # the configs themselves, write-denied for the same hooksPath escape reason.
+    emit_rule 'allow file-read*' ${gitcfg_targets[@]+"${gitcfg_targets[@]}"}
+    # Physical git-dir config paths (collected above), which the profile's
+    # PROJECT/MAINREPO literals miss for a worktree or a symlinked .git.
+    emit_rule 'deny file-write*' ${gitcfg_wdeny[@]+"${gitcfg_wdeny[@]}"}
+    [[ -z "${sock:-}" ]] || printf '(deny network-outbound (literal "%s"))\n' "$sock"
 }
 
-# Render on a cache miss: no rendered file, or the base profile / this wrapper is
-# newer than the cache. The wrapper check means a render-logic change (e.g. on git
-# pull) self-invalidates every stale profile — no version token to bump.
-if [[ ! -f "$rendered" || "$base_profile" -nt "$rendered" || "$project/bin/dev-sandbox" -nt "$rendered" ]]; then
-    render_profile || run_unsandboxed
-fi
+profile="$(render_profile)" || refuse "the sandbox profile could not be built"
 
 # Absolute path: the final exec below hands the child's PATH to `env`, and that PATH
 # deliberately keeps the repo's own writable bins — so a bare name here would let
 # sandboxed code plant the very binary that creates the sandbox.
-sandbox=(/usr/bin/sandbox-exec -f "$rendered" -D HOME="$HOME" -D PROJECT="$project" -D MAINREPO="$mainrepo")
+sandbox=(/usr/bin/sandbox-exec -p "$profile" -D HOME="$HOME" -D PROJECT="$project" -D MAINREPO="$mainrepo")
 
-# Init preflight, once per rendered profile (the stamp records that it passed).
-# Fail OPEN if it can't initialize (e.g. the profile won't compile on this OS).
-if [[ "$rendered" -nt "$stamp" ]]; then
-    if "${sandbox[@]}" /usr/bin/true >/dev/null 2>&1; then
-        touch "$stamp" 2>/dev/null || true
-    else
-        echo "⚠️  dev sandbox failed to initialize — running WITHOUT sandbox. Set POSTHOG_DEV_SANDBOX=0 to silence." >&2
-        run_unsandboxed
-    fi
+# Init preflight, so a profile this macOS cannot compile fails with a clear message.
+if ! _init_err="$("${sandbox[@]}" /usr/bin/true 2>&1 >/dev/null)"; then
+    [[ -z "$_init_err" ]] || printf '%s\n' "$_init_err" >&2
+    refuse "the sandbox failed to start"
 fi
 
 # Drop $HOME PATH entries the sandbox denies, so bare-command spawns keep working.

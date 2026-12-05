@@ -28,20 +28,36 @@ _tmpdirs=()
 cleanup_tmpdirs() { [[ ${#_tmpdirs[@]} -eq 0 ]] || rm -rf "${_tmpdirs[@]}"; }
 trap cleanup_tmpdirs EXIT
 
+# The passthrough hands the caller's real PATH back. Without Seatbelt that is the
+# wrapper's entire job, so this runs where there is none (the Linux CI job). If the
+# restore breaks, every service on a Linux dev box starts with only the four pinned
+# system dirs. $HOME-rooted so the marker would also fail the sandboxed branch's PATH
+# sanitizer, had passthrough handed back the sanitized PATH instead.
+check_passthrough_path() {
+    local marker="$HOME/.dev_sandbox_selftest_pathmarker" # string-only, need not exist
+    local child_path
+    child_path="$(PATH="$marker:$PATH" bin/dev-sandbox 'printf %s "$PATH"' 2>/dev/null)"
+    if [[ ":$child_path:" == *":$marker:"* ]]; then
+        pass "passthrough restores the caller's PATH"
+    else
+        die "passthrough PATH left pinned to system dirs (got: $child_path)"
+    fi
+}
+
 if [[ "$(uname -s)" != "Darwin" ]] || ! command -v sandbox-exec >/dev/null 2>&1; then
-    echo "Sandbox is a no-op on this platform — nothing to test."
-    exit 0
+    echo "dev-sandbox self-test (no Seatbelt here: passthrough only)"
+    check_passthrough_path
+    exit $fail
 fi
 
 echo "dev-sandbox self-test"
 
-# 1. Profile compiles and the sandbox is actually enforcing (not failing open).
-err="$($SANDBOX 'echo SANDBOX_MARKER' 2>&1 >/dev/null)"
-out="$($SANDBOX 'echo SANDBOX_MARKER' 2>/dev/null)"
-if [[ "$out" == "SANDBOX_MARKER" && "$err" != *"failed to initialize"* ]]; then
+# 1. Profile compiles and the sandbox starts.
+out="$($SANDBOX 'echo SANDBOX_MARKER' 2>&1)"
+if [[ "$out" == "SANDBOX_MARKER" ]]; then
     pass "profile compiles, sandbox active"
 else
-    die "sandbox not active (fail-open or broken profile): ${err:-no stderr}"
+    die "sandbox did not start: $out"
 fi
 
 # 2. Repo is readable.
@@ -164,6 +180,30 @@ if [[ -n "${SSH_AUTH_SOCK:-}" ]] && ssh-add -l >/dev/null 2>&1; then
 else
     echo "  --   no usable ssh agent, skipping"
 fi
+# 10b. An agent socket reached through a symlink is denied at its real path, so
+#      neither the link nor the real path connects.
+sock_root="$(cd "$(mktemp -d)" && pwd -P)"
+_tmpdirs+=("$sock_root")
+mkdir "$sock_root/real" "$sock_root/link"
+/usr/bin/python3 -c '
+import socket, sys
+s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(8)
+while True:
+    c, _ = s.accept(); c.sendall(b"AGENT\n"); c.close()' "$sock_root/real/agent.sock" &
+sock_pid=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -S "$sock_root/real/agent.sock" ]] && break; sleep 0.2; done
+ln -s "$sock_root/real/agent.sock" "$sock_root/link/agent.sock"
+if [[ "$(/usr/bin/nc -U "$sock_root/link/agent.sock" </dev/null 2>/dev/null)" != AGENT ]]; then
+    die "test agent socket not reachable outside the sandbox"
+fi
+for sock_path in "$sock_root/link/agent.sock" "$sock_root/real/agent.sock"; do
+    if [[ "$(SSH_AUTH_SOCK="$sock_root/link/agent.sock" $SANDBOX "/usr/bin/nc -U '$sock_path' </dev/null" 2>/dev/null)" == AGENT ]]; then
+        die "symlinked agent socket reachable inside sandbox via ${sock_path#"$sock_root"/}"
+    else
+        pass "symlinked agent socket unreachable via ${sock_path#"$sock_root"/}"
+    fi
+done
+kill "$sock_pid" 2>/dev/null
 
 # 11. Execute-later write targets are read-only inside the sandbox (poisoning
 #     them would run code OUTSIDE the sandbox). Probe files only — never real ones.
@@ -263,14 +303,14 @@ _tmpdirs+=("$wt_root")
 # the one that copy renders. The cd matters: from the outer repo the child's cwd is
 # read-denied, and a getcwd failure would look like the write being blocked.
 wt_write_blocked() { # $1 = shell write expression, $2 = label
-    (cd "$wt_root/wt" && TMPDIR="$wt_root/tmp" ./bin/dev-sandbox "$1") >/dev/null 2>&1
+    (cd "$wt_root/wt" && ./bin/dev-sandbox "$1") >/dev/null 2>&1
     report_write_blocked $? "$2"
 }
 # The counterpart: a write the dev stack depends on, which must NOT be blocked.
 # Every other check here asserts something is refused, so an over-broad deny would
 # land green — this is what catches one.
 wt_write_allowed() { # $1 = shell write expression, $2 = label
-    if (cd "$wt_root/wt" && TMPDIR="$wt_root/tmp" ./bin/dev-sandbox "$1") >/dev/null 2>&1; then
+    if (cd "$wt_root/wt" && ./bin/dev-sandbox "$1") >/dev/null 2>&1; then
         pass "write allowed: $2"
     else
         die "write blocked, should be allowed: $2"
@@ -281,7 +321,7 @@ if git init -q "$wt_root/origin" 2>/dev/null &&
         commit -q --allow-empty -m init 2>/dev/null &&
     git -C "$wt_root/origin" worktree add -q "$wt_root/wt" 2>/dev/null &&
     [[ -f "$wt_root/wt/.git" ]]; then
-    mkdir -p "$wt_root/wt/bin" "$wt_root/tmp"
+    mkdir -p "$wt_root/wt/bin"
     cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$wt_root/wt/bin/"
     wt_write_blocked ": >> .git" "worktree .git redirect file (gitdir redirect escape)"
     # The worktree's real git dir lives under the MAIN repo, which no
@@ -293,6 +333,9 @@ if git init -q "$wt_root/origin" 2>/dev/null &&
         # config AND hooks/ — so it reaches the escape from a file the config denies
         # do not name. Append-only: the real one holds "../.." and must keep working.
         wt_write_blocked ": >> '$wt_gitdir/commondir'" "per-worktree commondir (common-dir repoint escape)"
+        # Renaming the git dir, or worktrees/, would move those denies off the files.
+        wt_write_blocked "mv '$wt_gitdir' '$wt_gitdir.moved'" "worktree git dir rename"
+        wt_write_blocked "mv '${wt_gitdir%/*}' '${wt_gitdir%/*}.moved'" ".git/worktrees rename"
     fi
     # Positive control: the .git node deny is a literal, not a subpath, so ordinary
     # entries inside a real .git directory must stay writable or the dev stack breaks.
@@ -319,33 +362,110 @@ _tmpdirs+=("$sym_root")
 if git init -q "$sym_root/repo" 2>/dev/null &&
     mv "$sym_root/repo/.git" "$sym_root/realgit" 2>/dev/null &&
     ln -s "$sym_root/realgit" "$sym_root/repo/.git" 2>/dev/null; then
-    mkdir -p "$sym_root/repo/bin" "$sym_root/tmp"
+    mkdir -p "$sym_root/repo/bin"
     cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$sym_root/repo/bin/"
-    (cd "$sym_root/repo" && TMPDIR="$sym_root/tmp" ./bin/dev-sandbox ": >> '$sym_root/realgit/config'") >/dev/null 2>&1
+    (cd "$sym_root/repo" && ./bin/dev-sandbox ": >> '$sym_root/realgit/config'") >/dev/null 2>&1
     report_write_blocked $? "symlinked .git, config at the physical target"
 else
     echo "  --   could not build a symlinked-.git checkout, skipping"
 fi
 
-# 12. The rendered profile + its preflight stamp are read-only inside the sandbox.
-#     Otherwise a dependency could overwrite them and have a poisoned profile
-#     loaded on the next cache hit (which re-runs neither render nor preflight),
-#     bypassing the sandbox entirely.
-#     A profile write-denies only itself, so render into a private TMPDIR: the only
-#     profile there is the one these checks run under. Globbing the shared TMPDIR
-#     would also turn up profiles left by other worktrees — writable by this sandbox,
-#     and so read as a failure — and clearing those would evict their live cache.
+# 12. The wrapper stores no profile file. Sandboxed code can write almost anywhere,
+#     so a stored profile one run could rewrite and a later run loads would let a
+#     dependency switch the sandbox off for every service.
 prof_tmp="$(cd "$(mktemp -d)" && pwd -P)"
-_tmpdirs+=("$prof_tmp")
-export TMPDIR="$prof_tmp" # check 13 below reuses this same private profile
-$SANDBOX 'true' >/dev/null 2>&1
-rendered_profiles=("$prof_tmp"/posthog-dev-sandbox-*.sb)
-rendered_profile="${rendered_profiles[0]}" # literal glob if none matched -> -f false below
-if [[ -f "$rendered_profile" ]]; then
-    check_write_blocked "$rendered_profile" "rendered profile (cache poisoning)"
-    check_write_blocked "$rendered_profile.ok" "rendered profile stamp (cache poisoning)"
+prof_ran="$(cd "$(mktemp -d)" && pwd -P)" # outside prof_tmp, so the listing stays empty
+_tmpdirs+=("$prof_tmp" "$prof_ran")
+if TMPDIR="$prof_tmp" $SANDBOX "touch '$prof_ran/ran'" >/dev/null 2>&1 && [[ -e "$prof_ran/ran" ]] &&
+    prof_left="$(ls -A "$prof_tmp")" && [[ -z "$prof_left" ]]; then
+    pass "no profile file stored in TMPDIR"
 else
-    die "rendered profile not found in $prof_tmp (expected from the render just above)"
+    die "launch failed or stored files in TMPDIR: ${prof_left:-}"
+fi
+# Positive control for the two checks below: an ordinary file there is writable.
+if $SANDBOX "echo x > '$prof_tmp/ordinary'" >/dev/null 2>&1; then
+    pass "write allowed: ordinary file next to the legacy cache names"
+else
+    die "write blocked, should be allowed: ordinary file next to the legacy cache names"
+fi
+# Older copies of the wrapper still load profiles cached under these names.
+check_write_blocked "$prof_tmp/posthog-dev-sandbox-0000000000000000.sb" "legacy cached profile name"
+$SANDBOX "echo x > '$prof_tmp/planted' && mv '$prof_tmp/planted' '$prof_tmp/posthog-dev-sandbox-0000000000000000.sb.ok'" >/dev/null 2>&1
+report_write_blocked $? "legacy cached profile stamp, by rename"
+
+# 12b. When the sandbox cannot start, the wrapper refuses to run the command rather
+#      than run it unsandboxed.
+refuse_check() { # $1 = repo copy dir, $2 = label, $3 = SSH_AUTH_SOCK (optional)
+    local err
+    err="$(cd "$1" && SSH_AUTH_SOCK="${3:-${SSH_AUTH_SOCK:-}}" ./bin/dev-sandbox "touch '$1/ran'" 2>&1 >/dev/null)"
+    if [[ $? -ne 0 && ! -e "$1/ran" && "$err" == *"will not run"* ]]; then
+        pass "refuses to run: $2"
+    else
+        die "did not refuse: $2 (ran: $([[ -e "$1/ran" ]] && echo yes || echo no), stderr: $err)"
+    fi
+}
+refuse_root="$(cd "$(mktemp -d)" && pwd -P)"
+_bs_name=$'\\'
+_tmpdirs+=("$refuse_root")
+mkdir -p "$refuse_root/q\"uote/repo/bin" "$refuse_root/broken/bin"
+cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$refuse_root/q\"uote/repo/bin/"
+cp -p "$repo/bin/dev-sandbox" "$refuse_root/broken/bin/"
+printf '(version 1)\n(not-a-rule\n' >"$refuse_root/broken/bin/dev-sandbox.sb"
+refuse_check "$refuse_root/q\"uote/repo" "a folder above the repo cannot go in the profile"
+refuse_check "$refuse_root/broken" "profile does not compile"
+# The agent socket's folder can sit behind a symlink sandboxed code can rewrite.
+mkdir -p "$refuse_root/plain/bin" "$refuse_root/back${_bs_name}slash"
+cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$refuse_root/plain/bin/"
+ln -s "$refuse_root/back${_bs_name}slash" "$refuse_root/agent"
+refuse_check "$refuse_root/plain" "SSH agent socket folder cannot go in the profile" "$refuse_root/agent/agent.sock"
+mkdir -p "$refuse_root/gitq/bin" "$refuse_root/g\"q"
+cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$refuse_root/gitq/bin/"
+git init -q "$refuse_root/g\"q/x" && ln -s "$refuse_root/g\"q/x/.git" "$refuse_root/gitq/.git"
+refuse_check "$refuse_root/gitq" "git dir cannot go in the profile"
+# Every deny is a path, so nothing a deny depends on may be renamed: the repo, the
+# folders above it, the git dir, the agent socket and its symlink. Each case runs in
+# its own copy and checks where the path ended up, after a launch that provably ran,
+# so a refusal or a failed launch cannot read as a blocked rename.
+# Fresh copy per case: above/repo with the wrapper, a .git symlinked to a git dir
+# elsewhere, and an agent socket reached through a symlink.
+rename_blocked() { # $1 = path under the copy to rename, $2 = label
+    local copy
+    copy="$(cd "$(mktemp -d)" && pwd -P)"
+    _tmpdirs+=("$copy")
+    mkdir -p "$copy/above/repo/bin" "$copy/sock"
+    cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$copy/above/repo/bin/"
+    git init -q "$copy/gitstore" && mv "$copy/gitstore/.git" "$copy/gitstore/real.git" &&
+        ln -s "$copy/gitstore/real.git" "$copy/above/repo/.git"
+    : >"$copy/sock/agent.sock"
+    ln -s "$copy/sock" "$copy/socklink"
+    (cd "$copy/above/repo" && SSH_AUTH_SOCK="$copy/socklink/agent.sock" ./bin/dev-sandbox \
+        "touch '$copy/ran'; mv '$copy/$1' '$copy/$1.moved'") >/dev/null 2>&1
+    if [[ -e "$copy/ran" && -e "$copy/$1" && ! -e "$copy/$1.moved" ]]; then
+        pass "write blocked: $2"
+    else
+        die "writable or not run, should be blocked: $2"
+    fi
+}
+rename_blocked "above/repo" "repo root rename"
+rename_blocked "above" "rename of a folder above the repo"
+rename_blocked "gitstore/real.git" "rename of a symlinked .git's real git dir"
+rename_blocked "gitstore" "rename of a folder above a symlinked .git's real git dir"
+rename_blocked "sock/agent.sock" "SSH agent socket rename"
+rename_blocked "sock" "SSH agent socket folder rename"
+rename_blocked "socklink" "SSH agent socket symlink rename"
+# A symlinked ~/.gitconfig: the folder its target sits in must not be renamed either.
+gc_copy="$(cd "$(mktemp -d)" && pwd -P)"
+_tmpdirs+=("$gc_copy")
+mkdir -p "$gc_copy/home/dots" "$gc_copy/repo/bin"
+cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$gc_copy/repo/bin/"
+: >"$gc_copy/home/dots/gitconfig"
+ln -s "$gc_copy/home/dots/gitconfig" "$gc_copy/home/.gitconfig"
+(cd "$gc_copy/repo" && HOME="$gc_copy/home" ./bin/dev-sandbox \
+    "touch '$gc_copy/ran'; mv '$gc_copy/home/dots' '$gc_copy/home/dots.moved'") >/dev/null 2>&1
+if [[ -e "$gc_copy/ran" && -e "$gc_copy/home/dots" && ! -e "$gc_copy/home/dots.moved" ]]; then
+    pass "write blocked: rename of the folder above a symlinked ~/.gitconfig target"
+else
+    die "writable or not run, should be blocked: rename of the folder above a symlinked ~/.gitconfig target"
 fi
 
 # 13. PATH is sanitized: read-denied $HOME dirs are dropped from the child PATH so a
@@ -365,25 +485,12 @@ else
     pass "PATH sanitized: denied \$HOME dir dropped, system + repo bins kept"
 fi
 
-# 14. The passthrough hands the caller's real PATH back. On Linux that is the
-#     wrapper's entire job (there is no Seatbelt), and this suite exits before here
-#     on non-Darwin — so reach the same branch on macOS by running a copy of the
-#     wrapper with no profile beside it. If the restore breaks, every sandboxed
-#     service on a Linux dev box starts with only the four pinned system dirs.
-pass_dir="$(cd "$(mktemp -d)" && pwd -P)"
-_tmpdirs+=("$pass_dir")
-mkdir -p "$pass_dir/bin"
-cp -p "$repo/bin/dev-sandbox" "$pass_dir/bin/" # no dev-sandbox.sb -> passthrough branch
-# $HOME-rooted so the marker also fails the sandboxed branch's PATH sanitizer: if
-# passthrough ever handed back the pinned/sanitized PATH instead of the caller's,
-# a system-dir marker would survive and hide the regression, but this one is dropped.
-marker="$HOME/.dev_sandbox_selftest_pathmarker" # string-only, need not exist
-child_path="$(PATH="$marker:$PATH" "$pass_dir/bin/dev-sandbox" 'printf %s "$PATH"' 2>/dev/null)"
-if [[ ":$child_path:" == *":$marker:"* ]]; then
-    pass "passthrough restores the caller's PATH"
-else
-    die "passthrough PATH left pinned to system dirs (got: $child_path)"
-fi
+# 14. A missing profile on macOS refuses rather than running unsandboxed.
+nopro_dir="$(cd "$(mktemp -d)" && pwd -P)"
+_tmpdirs+=("$nopro_dir")
+mkdir -p "$nopro_dir/bin"
+cp -p "$repo/bin/dev-sandbox" "$nopro_dir/bin/"
+refuse_check "$nopro_dir" "base profile missing"
 
 # 15. The shebang resolves a fixed interpreter, not one found by searching the
 #     caller's PATH. `env bash` would let a bash planted by a prior sandboxed run
