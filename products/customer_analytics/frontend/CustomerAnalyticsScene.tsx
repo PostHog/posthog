@@ -95,11 +95,11 @@ function CustomerAnalyticsSceneContent(): JSX.Element {
         reportCustomerAnalyticsViewed()
     })
 
-    // Accounts, Notes, Announcements and Feed are gated by CUSTOMER_ANALYTICS_CSP; without it the
-    // tabs do not exist, so guessed `/customer_analytics/{accounts,notes,announcements,feed}` URLs
-    // are 404s.
+    // Notes, Announcements and Feed are gated by CUSTOMER_ANALYTICS_CSP; without it the tabs do not
+    // exist, so guessed `/customer_analytics/{notes,announcements,feed}` URLs are 404s. The accounts
+    // URL redirects to the dashboard instead, in customerAnalyticsSceneLogic.
     if (
-        (activeTab === 'accounts' || activeTab === 'notes' || activeTab === 'announcements' || activeTab === 'feed') &&
+        (activeTab === 'notes' || activeTab === 'announcements' || activeTab === 'feed') &&
         !featureFlags[FEATURE_FLAGS.CUSTOMER_ANALYTICS_CSP]
     ) {
         return <NotFound object="page" />
