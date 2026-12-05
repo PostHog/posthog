@@ -3,6 +3,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 import time_machine
@@ -29,6 +30,7 @@ from posthog.schema import (
     TrendsQuery,
 )
 
+from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.parser import parse_select
@@ -50,6 +52,7 @@ from products.product_analytics.backend.facade.contracts import (
 )
 from products.product_analytics.backend.hogql_queries.trends.series_values_rewrite import (
     SeriesValuesRewrite,
+    _CountQuery,
     precomputed_series_values,
     rewriting_series_values,
 )
@@ -504,3 +507,61 @@ class TestSeriesValuesRewriteRequest(SimpleTestCase):
     def test_a_building_rewrite_rejects_the_settled_guard(self) -> None:
         with pytest.raises(ValueError):
             SeriesValuesRewrite(mode="serve", settled_seconds=3600)
+
+    @parameterized.expand(
+        [
+            ("the count query trends writes", {}, "UTC", "toStartOfDay"),
+            (
+                "a second lower bound",
+                {"extra_condition": ", timestamp >= toDateTime('2024-01-09 00:00:00')"},
+                "UTC",
+                Blocker.UNSUPPORTED_TIME_RANGE,
+            ),
+            (
+                "a two day floor",
+                {"lower": "toStartOfInterval(assumeNotNull(toDateTime('2024-01-08 00:00:00')), toIntervalDay(2))"},
+                "UTC",
+                Blocker.UNSUPPORTED_TIME_RANGE,
+            ),
+            (
+                "a bound that moves with the clock",
+                {"lower": "now() - toIntervalDay(7)"},
+                "UTC",
+                Blocker.UNSUPPORTED_TIME_RANGE,
+            ),
+            (
+                "a wall clock time that a clock change skips",
+                {"lower": "assumeNotNull(toDateTime('2024-03-10 02:30:00'))"},
+                "America/New_York",
+                Blocker.UNSUPPORTED_TIME_RANGE,
+            ),
+            ("a having clause", {"extra_clause": " HAVING total > 0"}, "UTC", Blocker.UNSUPPORTED_CLAUSE),
+            ("a third column", {"extra_column": ", 1 AS extra"}, "UTC", Blocker.UNSUPPORTED_CLAUSE),
+        ]
+    )
+    def test_a_count_query_with_a_range_or_clause_it_cannot_store_is_declined(
+        self, _name: str, parts: dict[str, str], timezone: str, expected: str | Blocker
+    ) -> None:
+        written = """
+            SELECT count() AS total, toStartOfDay(timestamp) AS day_start{extra_column}
+            FROM events
+            WHERE and(
+                timestamp >= {lower},
+                timestamp <= assumeNotNull(toDateTime('2024-01-15 23:59:59')){extra_condition}
+            )
+            GROUP BY day_start{extra_clause}
+        """.format(
+            **{
+                "lower": "toStartOfInterval(assumeNotNull(toDateTime('2024-01-08 00:00:00')), toIntervalDay(1))",
+                "extra_column": "",
+                "extra_condition": "",
+                "extra_clause": "",
+                **parts,
+            }
+        )
+        node = parse_select(written)
+        assert isinstance(node, ast.SelectQuery)
+
+        matched = _CountQuery.match(node, ZoneInfo(timezone))
+
+        assert (matched.bucket_function if isinstance(matched, _CountQuery) else matched) == expected
