@@ -35,6 +35,7 @@ from posthog.permissions import get_authenticator_scopes, scopes_missing_after_l
 from posthog.slack.formatting import channel_id_from_target
 from posthog.temporal.oauth import SCOUT_DEFAULT_WRITE_SCOPES, SCOUT_GRANTABLE_WRITE_SCOPES
 
+from products.mcp_store.backend.facade import api as mcp_store_facade
 from products.signals.backend.activity_summary.search import MAX_MEMBER_ACTIVITY_OBJECTS, MAX_MEMBERS_WITH_ACTIVITY
 from products.signals.backend.artefact_schemas import (
     MAX_PULL_REQUESTS_PER_WRITE,
@@ -4014,9 +4015,9 @@ def _validate_scout_model(value: str | None, context: dict, current: str | None 
 MAX_SCOUT_MCP_GATEWAY_SERVERS = 100
 
 _MCP_GATEWAY_SERVER_IDS_HELP = (
-    "MCP gateway servers (by id) this scout's runs may use, chosen from the connections "
-    "members shared to the whole team. Selection is per scout: an empty list gives the "
-    "scout no MCP servers. Applies from the scout's next run."
+    "MCP gateway servers (by id) this scout's runs may use. Each must be shared with the "
+    "whole project for the Scout agent, or the write fails. An empty list gives the scout "
+    "no MCP servers. Applies from the scout's next run."
 )
 
 
@@ -4033,6 +4034,39 @@ def _mcp_gateway_server_ids_field(*, read_only: bool = False) -> serializers.Lis
 def _normalize_mcp_gateway_server_ids(value: list[UUID]) -> list[str]:
     # The JSON column stores canonical strings — UUID instances aren't JSON-serializable.
     return [str(server_id) for server_id in value]
+
+
+def validate_scout_mcp_gateway_server_ids(
+    value: list[UUID], context: dict, *, current: list[str] | None = None
+) -> list[str]:
+    """Normalize the selected MCP servers and refuse one a scout run cannot mount.
+
+    A scout run mounts only servers that a member shared with the whole project for the Scout
+    agent (see `runner.py`), so any other id would save and then do nothing. An id the config
+    already holds is not checked again: a whole-config resend must not fail because a share
+    changed after the save. A selection saved by installation id is stored as its server's id,
+    because the run matches the selection against server ids.
+    """
+    server_ids = _normalize_mcp_gateway_server_ids(value)
+    saved = set(current or [])
+    new_ids = [server_id for server_id in server_ids if server_id not in saved]
+    if not new_ids:
+        return server_ids
+    team = _team_from_context(context)
+    team_id = team.parent_team_id or team.id
+    resolved = mcp_store_facade.resolve_agent_gateway_server_ids(
+        team_id, agent_key="scout", credential_owner_id=None, connector_ids=new_ids
+    )
+    unusable = [server_id for server_id in new_ids if resolved.get(server_id) is None]
+    if unusable:
+        names = mcp_store_facade.gateway_server_names(team_id, unusable)
+        labels = ", ".join(f'"{names[server_id]}"' if server_id in names else server_id for server_id in unusable)
+        raise serializers.ValidationError(
+            f"A scout can't use these MCP servers: {labels}. A scout uses an MCP server only when it is "
+            'turned on for this project and its Scout agent share is set to "Everyone in this project". '
+            "Change the share on the MCP servers page, then select the server again."
+        )
+    return list(dict.fromkeys(resolved.get(server_id) or server_id for server_id in server_ids))
 
 
 # Matches the cap on a task's repositories: a scout's sandbox provisions through the same clone
@@ -4111,13 +4145,17 @@ def validate_scout_repositories(value: list[str], context: dict, *, current: lis
         return repositories
     if current is not None and repositories == [repository.lower() for repository in current]:
         return repositories
+    assert_scout_repositories_reachable(_team_from_context(context), repositories)
+    return repositories
+
+
+def _team_from_context(context: dict) -> Team:
     get_team = context.get("get_team")
     # Some create paths pass a `team` object instead of the routed `get_team` lambda.
     team = get_team() if callable(get_team) else context.get("team")
     if not isinstance(team, Team):
-        raise RuntimeError("Scout config repository validation requires team in its context")
-    assert_scout_repositories_reachable(team, repositories)
-    return repositories
+        raise RuntimeError("Scout config validation requires team in its context")
+    return team
 
 
 # Sorted so the help text, the error message, and the picker all name the scopes in one order.
@@ -4955,7 +4993,8 @@ class _ScoutConfigCapabilityFieldsMixin(serializers.Serializer):
         return _validate_structured_output_schema(value)
 
     def validate_mcp_gateway_server_ids(self, value: list[UUID]) -> list[str]:
-        return _normalize_mcp_gateway_server_ids(value)
+        current = self.instance.mcp_gateway_server_ids if isinstance(self.instance, SignalScoutConfig) else None
+        return validate_scout_mcp_gateway_server_ids(value, self.context, current=current)
 
     def validate_repositories(self, value: list[str]) -> list[str]:
         current = self.instance.repositories if isinstance(self.instance, SignalScoutConfig) else None

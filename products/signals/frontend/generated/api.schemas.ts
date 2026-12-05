@@ -9049,7 +9049,7 @@ export interface SignalScoutConfigOptionsApi {
      */
     structured_output_schema?: SignalScoutConfigOptionsApiStructuredOutputSchema
     /**
-     * MCP gateway servers (by id) this scout's runs may use, chosen from the connections members shared to the whole team. Selection is per scout: an empty list gives the scout no MCP servers. Applies from the scout's next run.
+     * MCP gateway servers (by id) this scout's runs may use. Each must be shared with the whole project for the Scout agent, or the write fails. An empty list gives the scout no MCP servers. Applies from the scout's next run.
      * @maxItems 100
      */
     mcp_gateway_server_ids?: string[]
@@ -9520,7 +9520,7 @@ export interface SignalScoutConfigApi {
      */
     readonly custom_image_id: string | null
     /**
-     * MCP gateway servers (by id) this scout's runs may use, chosen from the connections members shared to the whole team. Selection is per scout: an empty list gives the scout no MCP servers. Applies from the scout's next run.
+     * MCP gateway servers (by id) this scout's runs may use. Each must be shared with the whole project for the Scout agent, or the write fails. An empty list gives the scout no MCP servers. Applies from the scout's next run.
      * @maxItems 100
      */
     readonly mcp_gateway_server_ids: readonly string[]
@@ -9767,7 +9767,7 @@ export interface SignalScoutConfigCreateApi {
      */
     structured_output_schema?: SignalScoutConfigCreateApiStructuredOutputSchema
     /**
-     * MCP gateway servers (by id) this scout's runs may use, chosen from the connections members shared to the whole team. Selection is per scout: an empty list gives the scout no MCP servers. Applies from the scout's next run.
+     * MCP gateway servers (by id) this scout's runs may use. Each must be shared with the whole project for the Scout agent, or the write fails. An empty list gives the scout no MCP servers. Applies from the scout's next run.
      * @maxItems 100
      */
     mcp_gateway_server_ids?: string[]
@@ -9960,7 +9960,7 @@ export interface PatchedSignalScoutConfigUpdateApi {
      */
     tags?: string[]
     /**
-     * MCP gateway servers (by id) this scout's runs may use, chosen from the connections members shared to the whole team. Selection is per scout: an empty list gives the scout no MCP servers. Applies from the scout's next run.
+     * MCP gateway servers (by id) this scout's runs may use. Each must be shared with the whole project for the Scout agent, or the write fails. An empty list gives the scout no MCP servers. Applies from the scout's next run.
      * @maxItems 100
      */
     mcp_gateway_server_ids?: string[]

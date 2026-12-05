@@ -2540,7 +2540,7 @@ export const SignalsScoutCreateBody = () => zod
                     .max(signalsScoutCreateBodyConfigOneMcpGatewayServerIdsMax)
                     .optional()
                     .describe(
-                        "MCP gateway servers (by id) this scout's runs may use, chosen from the connections members shared to the whole team. Selection is per scout: an empty list gives the scout no MCP servers. Applies from the scout's next run."
+                        "MCP gateway servers (by id) this scout's runs may use. Each must be shared with the whole project for the Scout agent, or the write fails. An empty list gives the scout no MCP servers. Applies from the scout's next run."
                     ),
                 repositories: zod
                     .array(zod.string().max(signalsScoutCreateBodyConfigOneRepositoriesItemMax))
@@ -2861,7 +2861,7 @@ export const SignalsScoutConfigCreateBody = () => zod
             .max(signalsScoutConfigCreateBodyMcpGatewayServerIdsMax)
             .optional()
             .describe(
-                "MCP gateway servers (by id) this scout's runs may use, chosen from the connections members shared to the whole team. Selection is per scout: an empty list gives the scout no MCP servers. Applies from the scout's next run."
+                "MCP gateway servers (by id) this scout's runs may use. Each must be shared with the whole project for the Scout agent, or the write fails. An empty list gives the scout no MCP servers. Applies from the scout's next run."
             ),
         repositories: zod
             .array(zod.string().max(signalsScoutConfigCreateBodyRepositoriesItemMax))
@@ -3370,7 +3370,7 @@ export const SignalsScoutConfigUpdateBody = () => zod
             .max(signalsScoutConfigUpdateBodyMcpGatewayServerIdsMax)
             .optional()
             .describe(
-                "MCP gateway servers (by id) this scout's runs may use, chosen from the connections members shared to the whole team. Selection is per scout: an empty list gives the scout no MCP servers. Applies from the scout's next run."
+                "MCP gateway servers (by id) this scout's runs may use. Each must be shared with the whole project for the Scout agent, or the write fails. An empty list gives the scout no MCP servers. Applies from the scout's next run."
             ),
         repositories: zod
             .array(zod.string().max(signalsScoutConfigUpdateBodyRepositoriesItemMax))
