@@ -22,6 +22,7 @@ UNION_MEMBER = re.compile(r"^ {4}(?!//|\})(\S.*)$", re.MULTILINE)
 UNION_MEMBER_TYPE = re.compile(r"^ {8}type: z\.literal\((['\"])([^'\"]+)\1\),$", re.MULTILINE)
 STRING_ARRAY = re.compile(r"\s*(['\"][^'\"]+['\"]\s*,\s*)*(['\"][^'\"]+['\"]\s*,?\s*)?")
 QUOTED = re.compile(r"['\"]([^'\"]+)['\"]")
+COMMENT_STARTS = ("//", "/*", "*")
 SCENE_LINE = re.compile(r"^ {8}(?:(\w+): \{|\},)$")
 
 
@@ -63,7 +64,7 @@ def catalog_channels() -> set[str]:
 def scenes() -> set[str]:
     keys = set()
     for line in block(MANIFEST.read_text(), "\n    scenes: {\n", "\n    },\n", MANIFEST).splitlines():
-        if line.startswith(" " * 8) and not line.startswith(" " * 9):
+        if line.startswith(" " * 8) and not line.startswith(" " * 9) and not line.lstrip().startswith(COMMENT_STARTS):
             matched = SCENE_LINE.match(line)
             if matched is None:
                 raise UnreadableSource(f"`{line.strip()}` in the scenes of {relative(MANIFEST)} is not a scene key")
@@ -85,28 +86,46 @@ def routes() -> tuple[set[str], set[str]]:
     webhooks: set[str] = set()
     for path in ROUTE_FILES:
         tree = ast.parse(path.read_text())
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "register":
-                router = node.func.value
-                if not isinstance(router, ast.Attribute):
-                    raise UnreadableSource(
-                        f"the register call on line {node.lineno} of {relative(path)} names no router"
-                    )
-                api_routes.add(f"{router.attr}:{literal_first_argument(node, path)}")
-            if isinstance(node, ast.AnnAssign | ast.Assign):
-                targets = [node.target] if isinstance(node, ast.AnnAssign) else node.targets
-                if any(isinstance(target, ast.Name) and target.id.endswith("urlpatterns") for target in targets):
-                    webhooks.update(url_pattern_paths(node.value, path))
+        api_routes |= registered_routes(tree, path)
+        webhooks |= url_pattern_paths(tree, path)
     return api_routes, webhooks
 
 
-def url_pattern_paths(patterns: ast.expr | None, path: Path) -> set[str]:
-    calls = patterns.elts if isinstance(patterns, ast.List) else [patterns]
+def registered_routes(tree: ast.Module, path: Path) -> set[str]:
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "register":
+            router = node.func.value
+            if not isinstance(router, ast.Attribute):
+                raise UnreadableSource(f"the register call on line {node.lineno} of {relative(path)} names no router")
+            found.add(f"{router.attr}:{literal_first_argument(node, path)}")
+    return found
+
+
+def is_url_pattern_list(node: ast.AST) -> bool:
+    return isinstance(node, ast.Name) and node.id.endswith("urlpatterns")
+
+
+def url_pattern_paths(tree: ast.Module, path: Path) -> set[str]:
+    assignments = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AnnAssign)
+        and is_url_pattern_list(node.target)
+        or isinstance(node, ast.Assign)
+        and any(is_url_pattern_list(target) for target in node.targets)
+    ]
+    if sum(map(is_url_pattern_list, ast.walk(tree))) != len(assignments):
+        raise UnreadableSource(f"a URL pattern list in {relative(path)} is used or changed after its assignment")
     paths = set()
-    for call in calls:
-        if not isinstance(call, ast.Call):
-            raise UnreadableSource(f"the URL patterns in {relative(path)} are not a list of calls")
-        paths.add(literal_first_argument(call, path))
+    for assignment in assignments:
+        calls = assignment.value.elts if isinstance(assignment.value, ast.List) else [assignment.value]
+        for call in calls:
+            if not isinstance(call, ast.Call):
+                raise UnreadableSource(
+                    f"the URL patterns on line {assignment.lineno} of {relative(path)} are not calls"
+                )
+            paths.add(literal_first_argument(call, path))
     return paths
 
 
