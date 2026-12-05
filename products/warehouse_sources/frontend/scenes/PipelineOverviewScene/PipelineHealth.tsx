@@ -99,7 +99,13 @@ export function PipelineHealth(): JSX.Element {
                     width: 140,
                     render: (_, issue) =>
                         issue.failed_at ? (
-                            <TZLabel time={issue.failed_at} />
+                            issue.status === 'disabled' ? (
+                                <span>
+                                    Halted <TZLabel time={issue.failed_at} />
+                                </span>
+                            ) : (
+                                <TZLabel time={issue.failed_at} />
+                            )
                         ) : (
                             <span className="text-muted">Never</span>
                         ),

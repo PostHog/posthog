@@ -35,6 +35,10 @@ MAX_SCHEMAS_PER_DIGEST_EMAIL = 30
 SCHEMA_STOPPED_BY_USER = Q(should_sync=False, auto_disabled_at__isnull=True)
 
 
+def is_schema_stopped_by_user(*, should_sync: bool, auto_disabled_at: dt.datetime | None) -> bool:
+    return not should_sync and auto_disabled_at is None
+
+
 def get_team_ids_with_recent_sync_failures(lookback: dt.timedelta = dt.timedelta(hours=26)) -> list[int]:
     """Teams with still-failing schemas that need a digest.
 
