@@ -2444,7 +2444,11 @@ class SignalReportSearchQuerySerializer(serializers.Serializer):
         ),
     )
     created_after = serializers.DateTimeField(
-        required=False, help_text="ISO 8601 datetime. Keeps reports created at or after this time."
+        required=False,
+        help_text=(
+            "ISO 8601 datetime. Keeps reports created at or after this time. Defaults to 30 days ago. Pass an "
+            "earlier time to search older reports."
+        ),
     )
     limit = serializers.IntegerField(
         min_value=1,
