@@ -1,7 +1,8 @@
 import { z } from 'zod'
 
 import type { FilterSpec } from '../../filters/filterSpec'
-import { chartFilters, rejectedOverrideCount } from './chartSpec'
+import { type ChartConfig, chartFilters, chartRequests, rejectedOverrideCount } from './chartSpec'
+import { tableSpec } from './viz/table/tableSpec'
 
 const kind = (type: string, configSchema: z.ZodType<unknown>): FilterSpec => ({
     type,
@@ -15,7 +16,7 @@ const dashboardCountry = { id: 'country', type: 'property', config: { key: 'coun
 const dashboardBreakdown = { id: 'breakdown', type: 'breakdown', config: {}, value: 'browser' }
 const ownService = { type: 'property', config: { key: 'service' }, value: 'checkout' }
 
-describe('chartFilters', () => {
+describe('chartSpec', () => {
     it.each([
         ['stacks its own onto the dashboard filters', undefined, [], ['US', 'browser', 'checkout']],
         ['replaces the dashboard filters', true, [], ['checkout']],
@@ -49,5 +50,19 @@ describe('chartFilters', () => {
         }
         expect(chartFilters([], own, [], kinds).map((filter) => filter.value)).toEqual(expected)
         expect(rejectedOverrideCount(own, kinds)).toBe(rejected)
+    })
+
+    it.each([
+        ['SQL text', { language: 'hogql', query: 'select 1' }, 'table'],
+        [
+            'a SQL insight',
+            { language: 'query', query: { kind: 'DataVisualizationNode', source: { kind: 'HogQLQuery' } } },
+            'table',
+        ],
+        ['a span aggregation', { language: 'query', query: { kind: 'TraceSpansAggregationQuery' } }, undefined],
+        ['a retention query', { language: 'query', query: { kind: 'RetentionQuery' } }, undefined],
+    ])('asks a table chart over %s for its format', (_, query, format) => {
+        const config = { query, viz: { type: 'table' } } as ChartConfig
+        expect(chartRequests(config, tableSpec, undefined, [])[0].format).toBe(format)
     })
 })

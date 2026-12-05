@@ -3,7 +3,7 @@ import { z } from 'zod'
 
 import type { ChartDisplayIcon } from 'lib/components/ChartFilter/chartDisplayOptions'
 
-import type { DataFrame } from '../../query/queryTypes'
+import type { DataFrame, QueryRequest } from '../../query/queryTypes'
 import { type PanelSize } from '../core/panelSpec'
 import type { ChartClick } from './chartClick'
 
@@ -32,6 +32,8 @@ export type VizSpec<Options = unknown> = {
     drawsPrevious?: boolean
     /** Whether it calls `onItemClick`, so its tile offers a choice of what a click does. */
     clickable?: boolean
+    /** `table` asks for a SQL result as its own rows and columns, instead of one series per string column. */
+    queryFormat?: QueryRequest['format']
 }
 
 /**

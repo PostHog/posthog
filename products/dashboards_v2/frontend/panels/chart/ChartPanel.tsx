@@ -25,6 +25,7 @@ import { ChartClickMenu, type OpenChartClick } from './ChartClickMenu'
 import {
     type ChartConfig,
     chartFilters,
+    chartRequests,
     chartTargets,
     chartTimeOverride,
     hasNoOwnRange,
@@ -149,18 +150,7 @@ function ChartData({
     )
     const ignoresTime = ignoredTypes.includes(TIME_FILTER_TYPE)
     const time = chartTimeOverride(panel.config) ?? (ignoresTime ? undefined : surroundingTime)
-    const targets = chartTargets(panel.config)
-    // Filters are left out when empty, so a chart's cached result from before any filter existed still matches.
-    const results = useQueryFrames(
-        targets.map(({ query, legend, project = panel.config.project }) => ({
-            query,
-            time,
-            ...(project ? { project } : {}),
-            ...(legend ? { legend } : {}),
-            ...(filters.length > 0 ? { filters } : {}),
-        })),
-        runQuery
-    )
+    const results = useQueryFrames(chartRequests(panel.config, viz, time, filters), runQuery)
     // Rebuilt only when a result arrives, so the chart keeps its frames, and skips a redraw, on every other render.
     const result = useMemo(
         () => combineTargetResults(chartTargets(panel.config), results, !!panel.config.targets),
