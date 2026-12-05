@@ -3425,7 +3425,7 @@ def _git_repack_lock(common_dir: Path) -> IO[str] | None:
 
 
 def _spawn_background_repack(
-    main_worktree: Path, common_dir: Path, geometric: bool = False
+    main_worktree: Path, common_dir: Path, *, geometric: bool
 ) -> subprocess.Popen[bytes] | None:
     """Start the repack detached, at background priority.
 
