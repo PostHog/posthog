@@ -51,6 +51,7 @@ It captures their labels as an `aeo sentiment shadow` event per answer in the te
 Each label stores the labeler version that wrote it (`SENTIMENT_LABELER` in `sentiment.py`).
 After a change to how sentiment is labeled, bump the version: the sentiment run then scores the rows in its 30-day window again, competitors before other brands and newest first, and keeps the old labels until it replaces them.
 A backlog pass that writes scores starts the next one at once, so the worker scores until nothing is left.
+Each backlog pass first checks the gate the scheduled task uses (active prompts and citation tracking on for an active organization), and a pass that fails it reads nothing and ends the chain.
 Each citation run ends with the same reconcile, which repairs checks recorded while the own domains changed and any recompute that failed to queue or finish.
 
 ## Usage

@@ -40,7 +40,14 @@ from products.ml_inference.backend.facade.contracts import ChoiceAnswer, Decisio
 
 _MODULE = "products.aeo.backend.temporal.brand_sentiment"
 _ASPECT = "products.aeo.backend.aspect_model"
+_TRACKING_FLAG = "products.aeo.backend.tasks.tasks.feature_enabled_or_false"
 _CURRENT_KEY = own_domains_key(["example.com"])
+
+
+@pytest.fixture(autouse=True)
+def _citation_tracking_flag_on() -> Iterator[None]:
+    with patch(_TRACKING_FLAG, return_value=True):
+        yield
 
 
 def _team() -> Team:
@@ -422,6 +429,43 @@ async def test_answers_naming_the_brand_only_in_links_are_marked_so_the_backlog_
 )
 def test_a_backlog_pass_goes_on_only_while_it_writes_scores(run_id, result, expected) -> None:
     assert backlog_continues(AEOBrandSentimentInputs(team_id=1, run_id=run_id), result) is expected
+
+
+def _make_ineligible(team: Team, state: str) -> None:
+    if state == "prompts_paused":
+        with team_scope(team.pk):
+            AEOPrompt.objects.filter(team=team).update(active=False)
+    elif state == "org_pending_deletion":
+        Organization.objects.filter(id=team.organization_id).update(is_pending_deletion=True)
+
+
+@pytest.mark.parametrize("state", ["prompts_paused", "flag_off", "org_pending_deletion"])
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_backlog_pass_for_a_team_that_lost_eligibility_scores_nothing_and_stops(settings, state: str) -> None:
+    team = await sync_to_async(_team)()
+    await sync_to_async(create_own_brand)(team, "example.com")
+    await sync_to_async(_seed_run)(team)
+    await sync_to_async(_make_ineligible)(team, state)
+    classify = MagicMock(
+        side_effect=lambda texts, aspect: [_result(positive=0.6, neutral=0.3, negative=0.1) for _ in texts]
+    )
+
+    def labels() -> list[tuple]:
+        return list(
+            AEOCitationCheck.objects.for_team(team.id)
+            .order_by("id")
+            .values_list("id", "brand_sentiment", "brand_sentiment_labeler")
+        )
+
+    before = await sync_to_async(labels)()
+    inputs = AEOBrandSentimentInputs(team_id=team.id)
+    with _aspect_model(classify), patch(_TRACKING_FLAG, return_value=state != "flag_off"):
+        result = await ActivityEnvironment().run(classify_aeo_brand_sentiment, inputs)
+
+    classify.assert_not_called()
+    assert await sync_to_async(labels)() == before
+    assert not backlog_continues(inputs, result)
 
 
 _SHADOW = "products.aeo.backend.sentiment_shadow"

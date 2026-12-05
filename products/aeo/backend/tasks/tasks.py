@@ -118,6 +118,14 @@ def citation_checks_can_run(team: Team) -> bool:
     return True
 
 
+def sentiment_backlog_can_run(team: Team) -> bool:
+    """The gate for backlog sentiment scoring. The dispatcher checks it before it starts a backlog workflow, and
+    every backlog pass checks it again, since a backlog workflow continues as new without the dispatcher."""
+    if not AEOPrompt.objects.for_team(team.id).filter(active=True, archived_at__isnull=True).exists():
+        return False
+    return citation_tracking_enabled(team)
+
+
 def _teams_with_active_prompts() -> list[Team]:
     active = AEOPrompt.objects.unscoped().filter(active=True, archived_at__isnull=True).values("team_id")
     return list(Team.objects.filter(id__in=active).select_related("organization").order_by("id"))
@@ -138,7 +146,7 @@ def score_aeo_sentiment_backlog_task() -> None:
     """Beat entrypoint: scores each enabled team's unscored answers, so answers that no run's scoring
     covered (a failed pass, or ones recorded before scoring existed) don't wait for the next run."""
     for team in _teams_with_active_prompts():
-        if not citation_tracking_enabled(team):
+        if not sentiment_backlog_can_run(team):
             continue
         try:
             start_backlog_sentiment_scoring(team.id)

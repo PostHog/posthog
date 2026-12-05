@@ -29,6 +29,7 @@ from temporalio.common import RetryPolicy, WorkflowIDConflictPolicy, WorkflowIDR
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from posthog.exceptions_capture import capture_exception
+from posthog.models.team import Team
 from posthog.onnx_model_integrity import ModelIntegrityError
 from posthog.sync import database_sync_to_async
 from posthog.temporal.common.base import PostHogWorkflow
@@ -333,6 +334,14 @@ def _write_brand_scores(team_id: int, scored: Mapping[str, AnswerSentiment]) -> 
     return written
 
 
+def _backlog_can_run(team_id: int) -> bool:
+    # The tasks module starts this workflow, so the import cannot sit at the top.
+    from products.aeo.backend.tasks.tasks import sentiment_backlog_can_run  # noqa: PLC0415 -- import cycle
+
+    team = Team.objects.select_related("organization").filter(id=team_id).first()
+    return team is not None and sentiment_backlog_can_run(team)
+
+
 async def _classify(sentences: Sequence[BrandSentence], aspect: str) -> list[dict[str, float]]:
     return await aspect_model.classify_in_executor([sentence.text for sentence in sentences], aspect)
 
@@ -357,6 +366,11 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
     the activity reports it and leaves the rows unscored instead of retrying: the next run picks nothing up
     either, and the rows read as "not scored yet" until the worker image carries the model."""
     started = time.monotonic()
+    if inputs.run_id is None and not await database_sync_to_async(_backlog_can_run, thread_sensitive=False)(
+        inputs.team_id
+    ):
+        logger.info("aeo_brand_sentiment_backlog_ineligible", team_id=inputs.team_id)
+        return {"scored": 0, "answers": 0, "brands_scored": 0, "skipped": "ineligible"}
     batch = await database_sync_to_async(_load_pending, thread_sensitive=False)(inputs)
     pending = batch.answers
     pending_brands = await database_sync_to_async(_load_pending_brands, thread_sensitive=False)(inputs.team_id)
