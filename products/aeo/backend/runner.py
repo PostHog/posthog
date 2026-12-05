@@ -89,14 +89,22 @@ def run_citation_checks(
         ), []
 
     checked_before = run_day_start(timezone.now())
-    run_limit = min(
-        settings.AEO_MAX_PROMPTS_PER_RUN if limit is None else limit, prompt_limit.max_active_prompts(team.id)
-    )
+    # The run day has several dispatches, and each one selects the prompts not yet checked that day. A project with
+    # more prompts on than its limit (on before the limit existed, or kept on when it was lowered) would otherwise get
+    # its limit checked on every dispatch, so the limit counts the prompts the run day already checked.
+    checked_today = AEOPrompt.objects.for_team(team.id).filter(last_checked_at__gte=checked_before).count()
+    day_room = max(0, prompt_limit.max_active_prompts(team.id) - checked_today)
+    run_limit = min(settings.AEO_MAX_PROMPTS_PER_RUN if limit is None else limit, day_room)
     prompts = select_prompts(team, run_limit, checked_before=checked_before)
     if not prompts:
         if not _active_prompts(team).exists():
             logger.warning("aeo_citation_run_no_prompts", team_id=team.id)
             return _empty_summary(team, "no active prompts — run `seed_aeo_prompts` first"), []
+        if day_room == 0:
+            logger.info("aeo_citation_run_day_limit_reached", team_id=team.id, checked_today=checked_today)
+            return _empty_summary(
+                team, f"prompt limit reached: {checked_today} prompts checked since {checked_before.isoformat()}"
+            ), []
         logger.info("aeo_citation_run_nothing_due", team_id=team.id, checked_before=checked_before.isoformat())
         return _empty_summary(
             team, f"nothing due: every active prompt was checked since {checked_before.isoformat()}"

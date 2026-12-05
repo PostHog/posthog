@@ -1,8 +1,9 @@
 """Scheduled entrypoints for the AEO citation runner.
 
-The dispatcher covers the teams with active prompts whose organization is active,
-approved AI data processing, and is in the `aeo-citation-tracking` flag. Only people
-with the early-access flag can add or turn on prompts. Each eligible team gets its own
+The dispatcher covers the teams with active prompts whose organization is active and
+approved AI data processing. Only people with AI visibility access can add or turn on
+prompts, so an active prompt means someone with access set the project up, and the
+project's prompt limit caps what one run checks. Each eligible team gets its own
 long-running task so one slow team can't block another and a worker restart only
 loses one team's in-flight run.
 
@@ -30,7 +31,6 @@ from redis.lock import Lock
 from posthog.celery_queues import CeleryQueue
 from posthog.models.scoping import team_scope
 from posthog.models.team import Team
-from posthog.ph_client import feature_enabled_or_false
 from posthog.redis import get_client
 from posthog.scoping_audit import skip_team_scope_audit
 
@@ -40,7 +40,6 @@ from products.aeo.backend.check_brands import enrich_check_brands, enrich_lock, 
 from products.aeo.backend.check_keywords import enrich_check_keywords, has_pending_keyword_rows, keyword_enrich_lock
 from products.aeo.backend.credits import out_of_ai_credits
 from products.aeo.backend.facade.contracts import (
-    AEO_CITATION_TRACKING_FLAG,
     SETUP_PROMPT_COUNT,
     KeywordSuggestionRequest,
     PromptSuggestionRequest,
@@ -96,16 +95,8 @@ def citation_tracking_enabled(team: Team) -> bool:
     organization = team.organization
     if not organization.is_active or organization.is_pending_deletion:
         return False
-    if not organization.is_ai_data_processing_approved:
-        return False
-    # No person is behind this scheduled run; the team UUID keeps the flag call
-    # well-formed and the organization group lets the flag target teams.
-    return feature_enabled_or_false(
-        AEO_CITATION_TRACKING_FLAG,
-        str(team.uuid),
-        groups={"organization": str(team.organization_id)},
-        group_properties={"organization": {"id": str(team.organization_id)}},
-    )
+    # The field is nullable, and only an explicit approval lets a run make model calls.
+    return bool(organization.is_ai_data_processing_approved)
 
 
 def citation_checks_can_run(team: Team) -> bool:

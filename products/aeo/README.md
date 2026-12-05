@@ -28,14 +28,16 @@ Environment (all default empty — the runner is a no-op until configured):
 | `AEO_ANTHROPIC_MODEL` / `AEO_OPENAI_MODEL` | Engine model overrides. The OpenAI engine defaults to `gpt-6-luna`, the cheapest OpenAI model that supports the `web_search` tool. |
 
 The scheduled tasks cover the teams with active prompts whose organization is active, not pending deletion, and approved AI data processing.
-The API, MCP tools and page are gated per user by the `web-analytics-content-autopilot` flag, which the early-access feature controls, so only those users can add or turn on prompts.
-The `aeo-citation-tracking` feature flag picks which organizations get scheduled runs, evaluated per organization group.
+The API, MCP tools and page are gated per user by the `web-analytics-content-autopilot` flag, which targets PostHog staff and a list of named people, so only those people can add or turn on prompts.
+An active prompt therefore means someone with access set the project up, so a project gets its first run after setup and its scheduled runs with no second flag.
 PostHog pays for every engine call, so each project can keep at most `AEOTeamConfig.max_active_prompts` prompts turned on (100 by default).
 A change that would turn on more is refused with a 400, and setup saves the prompts past the limit paused.
 Prompts already on when the limit was added, or when it was lowered, stay on.
 Staff raise the limit for one project with `python manage.py set_aeo_prompt_limit --team-id <id> --max-active-prompts <n>`.
-Add organizations to the flag by hand and do not roll it out widely.
-Removing an organization from it stops that organization's runs.
+The limit also caps the prompts checked per run day, across all of that day's dispatches, so it bounds a project's daily spend: about \$17.50 a day at 100 prompts on both daily engines (see Costs).
+With more prompts on than the limit, each day checks that many, rotating through them.
+Taking a person's access away stops them changing prompts, not the runs of the prompts already on.
+To stop one project's runs, set its limit to 0 with the command above.
 
 Each project decides which domains count as "us" through its own brands: the rows of its brand catalog with kind `own` that nobody ignored.
 Add one before the first run, with `POST /api/projects/<id>/aeo_brands/` (`{"domain": "example.com", "kind": "own"}`) or the `aeo-brands-create` MCP tool.
