@@ -24988,10 +24988,12 @@
         },
         "input": {
             "aliases": {
-                "id": ["flagId", "flag_id", "feature_flag_id", "featureFlagId"]
+                "id": ["flagId", "flag_id", "feature_flag_id", "featureFlagId"],
+                "version_number": ["version"]
             },
             "casts": {
-                "id": "castStringToInt"
+                "id": "castStringToInt",
+                "version_number": "castStringToInt"
             },
             "validators": []
         }
