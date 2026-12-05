@@ -44,6 +44,7 @@ from posthog.shared_link_user import SharedLinkUser
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
 from products.access_control.backend.models.access_control import AccessControl
+from products.dashboards.backend.facade.testing import create_dashboard
 from products.metrics.backend.facade.enums import AttributeScope, FilterOp, MetricAggregation, MetricType
 from products.metrics.backend.hogql_queries.metrics_query_runner import MetricsQueryRunner
 from products.metrics.backend.tests._seeder import seed_metric
@@ -361,6 +362,32 @@ class TestMetricsQueryRunner(ClickhouseTestMixin, APIBaseTest):
         with patch("posthoganalytics.feature_enabled", return_value=False):
             assert self._runner(query).validate_query_runner_access(self.user) is True
 
+    @parameterized.expand(
+        [
+            ("creator_with_metrics_access_runs", False, True),
+            ("creator_denied_metrics_access_is_refused", True, False),
+        ]
+    )
+    def test_shared_dashboard_checks_access_as_its_creator(
+        self, _name: str, metrics_restricted: bool, allowed: bool
+    ) -> None:
+        if metrics_restricted:
+            AccessControl.objects.create(team=self.team, resource="metrics", access_level="none")
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save()
+        dashboard_id = create_dashboard(team_id=self.team.pk, created_by_id=self.user.pk)
+        sharing_config = SharingConfiguration.objects.create(team=self.team, dashboard_id=dashboard_id, enabled=True)
+        query = MetricsQuery(clauses=[MetricsQueryClause(name="a", metricName="queue_depth", aggregation="sum")])
+        runner = MetricsQueryRunner(query=query, team=self.team, user=cast(User, SharedLinkUser(sharing_config)))
+
+        if allowed:
+            assert runner.calculate().results is not None
+        else:
+            with pytest.raises(UserAccessControlError):
+                runner.calculate()
+
     def test_calculate_allowed_for_shared_link_viewer_without_feature_flag(self) -> None:
         sharing_config = SharingConfiguration.objects.create(team=self.team, enabled=True)
         query = MetricsQuery(clauses=[MetricsQueryClause(name="a", metricName="queue_depth", aggregation="sum")])
@@ -368,6 +395,26 @@ class TestMetricsQueryRunner(ClickhouseTestMixin, APIBaseTest):
 
         with patch("posthoganalytics.feature_enabled", return_value=False):
             assert runner.calculate().results is not None
+
+    def test_shared_dashboard_refuses_cached_result_once_creator_loses_access(self) -> None:
+        dashboard_id = create_dashboard(team_id=self.team.pk, created_by_id=self.user.pk)
+        sharing_config = SharingConfiguration.objects.create(team=self.team, dashboard_id=dashboard_id, enabled=True)
+        share_viewer = cast(User, SharedLinkUser(sharing_config))
+        query = MetricsQuery(clauses=[MetricsQueryClause(name="a", metricName="queue_depth", aggregation="sum")])
+        MetricsQueryRunner(query=query, team=self.team).run(
+            execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS, user=share_viewer
+        )
+
+        AccessControl.objects.create(team=self.team, resource="metrics", access_level="none")
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+
+        with pytest.raises(UserAccessControlError):
+            MetricsQueryRunner(query=query, team=self.team).run(
+                execution_mode=ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE, user=share_viewer
+            )
 
     def test_validate_query_runner_access_denied_without_resource_access(self) -> None:
         AccessControl.objects.create(team=self.team, resource="metrics", access_level="none")

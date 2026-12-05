@@ -2105,6 +2105,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
     response: R
     cached_response: CR
     query_id: Optional[str]
+    shared_link_checks_creator_access: bool = False
 
     team: Team
     user: Optional[User]
@@ -2851,10 +2852,15 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             ) as slo:
                 try:
                     # Abort early if the user doesn't have access to the query runner.
-                    # We'll proceed as usual if there's no user connected to this request, or for an
-                    # anonymous principal (SharedLinkUser) - the share link is its authorization.
+                    # We'll proceed as usual if there's no user connected to this request. For an
+                    # anonymous principal (SharedLinkUser) the share link is its authorization, unless
+                    # the runner opts into validate_shared_link_access checking the creator.
                     # We're capturing the error for analytics purposes, but we reraise the same one
-                    if user is not None and not user.is_anonymous:
+                    # `user` is typed Optional[User] but shared renders pass a SharedLinkUser at runtime.
+                    share_viewer = cast("Optional[User | SharedLinkUser]", user)
+                    if isinstance(share_viewer, SharedLinkUser):
+                        self.validate_shared_link_access(share_viewer)
+                    elif user is not None and not user.is_anonymous:
                         try:
                             self.validate_query_runner_access(user)
                         except UserAccessControlError as error:
@@ -3681,6 +3687,19 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         interval = query_date_range.interval_name if query_date_range else "minute"
         mode = ThresholdMode.LAZY if lazy else ThresholdMode.DEFAULT
         return cache_target_age(interval, last_refresh=last_refresh, mode=mode)
+
+    def validate_shared_link_access(self, user: SharedLinkUser) -> None:
+        """Runs before the cache is read for a share link, so it also gates cached results.
+
+        The share link is the authorization, so by default this passes. A runner that sets
+        `shared_link_checks_creator_access` also requires the person who shared the link to pass
+        `validate_query_runner_access`. A share with no resolvable creator still passes.
+        """
+        if not self.shared_link_checks_creator_access:
+            return
+        creator = user.creator()
+        if creator is not None:
+            self.validate_query_runner_access(creator)
 
     def validate_query_runner_access(self, user: User) -> bool:
         """

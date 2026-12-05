@@ -86,6 +86,8 @@ class MetricsHistogramQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[Metrics
     query: MetricsHistogramQuery
     cached_response: CachedMetricsHistogramQueryResponse
 
+    shared_link_checks_creator_access = True
+
     def validate_query_runner_access(self, user: "User") -> bool:
         user_access_control = UserAccessControl(user=user, team=self.team)
         user_access_control.assert_access_level_for_resource("metrics", "viewer")
