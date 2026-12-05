@@ -38,6 +38,9 @@ from products.warehouse_sources.backend.temporal.data_imports.metrics import (
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.auto_widen_resync import (
     COLUMN_TYPE_WIDENED_KEY,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.history_upsert import (
+    HISTORY_CALL_TOO_LARGE_ERROR,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.memory_governor import get_governor
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.coalescing import (
     CoalesceCaps,
@@ -228,6 +231,8 @@ NON_RETRYABLE_ERROR_PATTERNS: tuple[str, ...] = (
     DESTINATION_CONFIGURATION_ERROR_MARKER,
     # an earlier batch of the run did not load, and a retry of the final batch cannot load it
     INCOMPLETE_RUN_ERROR,
+    # one key's rows and the open history versions they touch are above deltalite's source limit
+    HISTORY_CALL_TOO_LARGE_ERROR,
 )
 
 # The specific upstream shape of a destination connect failing with a dropped connection when an
