@@ -79,6 +79,7 @@ from products.data_warehouse.backend.presentation.pipeline_stats import (
     RunningActivityQuerySerializer,
 )
 from products.managed_warehouse.backend.presentation import views as managed_warehouse
+from products.warehouse_sources.backend.facade.api import redact_source_error_messages
 from products.warehouse_sources.backend.facade.billing import get_rows_synced_for_team
 from products.warehouse_sources.backend.facade.hogql import get_view_or_table_by_name
 from products.warehouse_sources.backend.facade.models import ExternalDataJob, ExternalDataSchema, ExternalDataSource
@@ -242,6 +243,13 @@ FAILING_SCHEMA_STATUSES = [ExternalDataSchemaStatus.FAILED, *BILLING_LIMITED_SCH
 
 # Hoglake credentials: OAuth clients for the managed hoglake catalog (hogtower, /oauth/token).
 _HOGLAKE_CREDENTIAL_ID = r"hlc_[0-9a-f]{8,64}"
+
+
+def _mask_source_job_errors(team_id: int, rows: list[dict]) -> None:
+    sync_rows = [row for row in rows if row["source_id"]]
+    errors = redact_source_error_messages(team_id, [(row["source_id"], row["latest_error"]) for row in sync_rows])
+    for row, error in zip(sync_rows, errors):
+        row["latest_error"] = error
 
 
 class HoglakeCredentialScope(TextChoices):
@@ -701,6 +709,8 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             logger.exception("Database error in running_activity", exc_info=e)
             return Response({"error": "Database error occurred"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
+        _mask_source_job_errors(self.team_id, results)
+
         next_url = None
         prev_url = None
         if has_more:
@@ -835,6 +845,8 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         except Exception as e:
             logger.exception("Database error in completed_activity", exc_info=e)
             return Response({"error": "Database error occurred"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        _mask_source_job_errors(self.team_id, results)
 
         next_url = None
         prev_url = None
@@ -1077,9 +1089,11 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             )
             visible_schema_ids = self._readable_schema_ids(problem_syncs)
 
-            for schema in problem_syncs:
-                if schema.id not in visible_schema_ids:
-                    continue
+            visible_syncs = [schema for schema in problem_syncs if schema.id in visible_schema_ids]
+            errors = redact_source_error_messages(
+                self.team_id, [(schema.source_id, schema.latest_error) for schema in visible_syncs]
+            )
+            for schema, error in zip(visible_syncs, errors):
                 sync_status = "failed"
                 if schema.status in BILLING_LIMITED_SCHEMA_STATUSES:
                     sync_status = "billing_limit"
@@ -1092,7 +1106,7 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                         "type": "external_data_sync",
                         "source_type": schema.source.source_type if schema.source else None,
                         "status": sync_status,
-                        "error": schema.latest_error,
+                        "error": error,
                         # A webhook table is pushed to, never pulled on a schedule, so a surface
                         # about scheduled imports can drop it rather than call it stopped.
                         "sync_type": schema.sync_type,
