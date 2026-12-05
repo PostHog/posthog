@@ -10,8 +10,9 @@ A panel type is the most expensive way to add content, so check the cheaper ones
 Then answer each question, because each answer becomes part of the type's contract:
 
 - **What does the document save?** The `type` and every config field are saved forever. Keep config to what a person or a dashboard written as code sets, and work everything else out at render.
-- **Where does data come from?** The dashboard never fetches. A type that loads data takes the loader from the host through a factory, as `createChartPanel({ runQuery })` does, and supports `sampleData`.
-- **How do filters and the time range apply?** Read them from `FiltersContext`. Decide which kinds the type ignores, and say so to the host. See `filters.md`.
+- **Where does data come from?** The dashboard never fetches. A type that loads data takes the loader from the host through a factory, as `createChartPanel({ runQuery })` does, and supports `sampleData`. A type with its own query kind also needs a backend query runner: follow [query-runner.md](query-runner.md).
+- **How do filters and the time range apply?** A type that runs queries uses `usePanelFilters` from `query/panelFilters.ts`, so a tile gets its own filters, ignored kinds and fixed range the way a chart does. Pass the kinds the type can't use, and say so to the host. See `filters.md`, "Per-panel overrides".
+- **Does it show one product's data?** Gate it as v1 widgets are: its query runner checks the product's access, `PANEL_PRODUCT_ACCESS` in `products/dashboards/backend/v2/boards.py` refuses a save that adds or changes such a tile without access, and the host passes `canView` so the tile says so and the add menu leaves it out.
 - **What does it cost on a 200-tile dashboard?** It mounts only when in view, may mount late after a filter changed, and must not run work per tile on load. See `performance.md`.
 - **What does it look like in each state?** Loading before it mounts, empty, error, sample data, and a broken config. The tile shows the broken config message, and the type supplies the rest.
 - **What does it look like in a snapshot?** Images and printed pages render it without interaction. Use `showOnInteractiveOnly` when it means nothing there.
@@ -47,6 +48,7 @@ So the spec file loads its components with `React.lazy` and never imports one di
 - `menuActions(actions, context)` returns the tile's menu. Append entries to `actions` with a stable `key`, and change the config with `context.setConfig`, which saves one undo step.
 - Add the type to `DEFAULT_PANELS` only when every host should get it. Otherwise a host passes the type in its own list.
 - A pure function in the spec, such as `sizeFor`, gets a unit test.
+- A type with its own filters uses the shared parts in `panels/core/` rather than its own: `PanelFiltersPopover` collapses them behind one button with "Clear all", `SavedItemSelect` picks a saved item the host loads (a collection, a saved filter, a view), and `IgnoredFiltersNote` says how many of the tile's own filters aren't applied.
 
 ## Example: markdown
 
