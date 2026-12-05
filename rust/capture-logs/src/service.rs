@@ -496,7 +496,7 @@ pub async fn export_logs_http(
             .authorizer
             .authorize(&headers, query_params.token.as_deref(), Signal::Logs)?;
 
-    tracing::Span::current().record("token", token);
+    crate::secret_key::record_token_on_span(token);
 
     let max_past =
         resolve_backfill_window(backfill_params.backfill_days, service.max_backfill_days)
@@ -663,7 +663,7 @@ pub async fn export_traces_http(
             .authorizer
             .authorize(&headers, query_params.token.as_deref(), Signal::Traces)?;
 
-    tracing::Span::current().record("token", token);
+    crate::secret_key::record_token_on_span(token);
 
     let body = decode_body_if_gzip_magic(body, service.max_request_body_size_bytes)?;
 
@@ -809,7 +809,7 @@ pub async fn export_metrics_http(
             .authorizer
             .authorize(&headers, query_params.token.as_deref(), Signal::Metrics)?;
 
-    tracing::Span::current().record("token", token);
+    crate::secret_key::record_token_on_span(token);
 
     let body = decode_body_if_gzip_magic(body, service.max_request_body_size_bytes)?;
 
