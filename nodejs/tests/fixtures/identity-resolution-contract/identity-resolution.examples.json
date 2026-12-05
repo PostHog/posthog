@@ -1,0 +1,1733 @@
+{
+  "version": 1,
+  "spec": "openspec/specs/identity-resolution/spec.md",
+  "format": {
+    "case": "Process the `given` events in order, then the `when` events in order, in one project that starts with no persons. Then compare the project with `then`.",
+    "event": "A wire event: `event`, `distinct_id`, optional `properties`, optional ISO 8601 `timestamp`. An event with no `timestamp` takes the time it is processed.",
+    "mirrors": "Optional. The SDK acceptance scenario whose event stream this case replays. The `when` events are the events that scenario expects the SDK to send; the `given` events are a starting state chosen for the case.",
+    "intended": "Optional, on a case with `mirrors`. The outcome the SDK scenario most likely means to produce, in the same shape as `then`, when that differs from what ingestion does. `then` stays the contract. A difference between the two is a gap in the SDK scenario, to close by changing the events it sends.",
+    "config": "Optional deployment settings the case needs. `merge_distinct_id_limit` is the merge limit.",
+    "then.persons": "Every person that owns a distinct ID named in the case. `distinct_ids` is the full set the person owns, in any order. A distinct ID named in the case and listed for no person has no person. `properties`, when present, lists values the person must have; the person may have others. `created_at`, when present, is the exact value.",
+    "then.warnings": "The ingestion warning types that the `when` events emit, in any order. An empty list means none.",
+    "then.when_events": "`dropped` when the `when` events are not stored, `dead_lettered` when they go to the dead-letter queue. Absent when they are stored."
+  },
+  "cases": [
+    {
+      "id": "first-event-creates-person",
+      "requirement": "Events with person processing create a person on first sight",
+      "scenario": "The first event for a distinct ID creates an unidentified person",
+      "given": [],
+      "when": [
+        {
+          "event": "$pageview",
+          "distinct_id": "user_1"
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1"
+            ],
+            "is_identified": false
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "personless-event-creates-no-person",
+      "requirement": "Events with person processing create a person on first sight",
+      "scenario": "An event with person processing off creates no person",
+      "given": [],
+      "when": [
+        {
+          "event": "$pageview",
+          "distinct_id": "user_1",
+          "properties": {
+            "$process_person_profile": false
+          }
+        }
+      ],
+      "then": {
+        "persons": [],
+        "warnings": []
+      }
+    },
+    {
+      "id": "identify-without-anon-id-links-nothing",
+      "requirement": "Events with person processing create a person on first sight",
+      "scenario": "An identify event with no anonymous ID sets properties and links nothing",
+      "given": [],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "$set": {
+              "email": "user@example.com"
+            }
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1"
+            ],
+            "is_identified": false,
+            "properties": {
+              "email": "user@example.com"
+            }
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "identify-links-anon-id",
+      "requirement": "Only three events link distinct IDs",
+      "scenario": "An identify event with an anonymous ID links it to the distinct ID",
+      "given": [],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "$anon_distinct_id": "anon_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1",
+              "anon_1"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "create-alias-links-alias",
+      "requirement": "Only three events link distinct IDs",
+      "scenario": "A create alias event links the alias to the distinct ID",
+      "given": [],
+      "when": [
+        {
+          "event": "$create_alias",
+          "distinct_id": "user_1",
+          "properties": {
+            "alias": "anon_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1",
+              "anon_1"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "merge-dangerously-links-alias",
+      "requirement": "Only three events link distinct IDs",
+      "scenario": "A merge dangerously event links the alias to the distinct ID",
+      "given": [],
+      "when": [
+        {
+          "event": "$merge_dangerously",
+          "distinct_id": "user_1",
+          "properties": {
+            "alias": "anon_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1",
+              "anon_1"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "other-events-link-nothing",
+      "requirement": "Only three events link distinct IDs",
+      "scenario": "Another event that carries an anonymous ID links nothing",
+      "given": [],
+      "when": [
+        {
+          "event": "$set",
+          "distinct_id": "user_1",
+          "properties": {
+            "$anon_distinct_id": "anon_1"
+          }
+        },
+        {
+          "event": "signed_up",
+          "distinct_id": "user_2",
+          "properties": {
+            "$anon_distinct_id": "anon_2",
+            "alias": "anon_2"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1"
+            ],
+            "is_identified": false
+          },
+          {
+            "distinct_ids": [
+              "user_2"
+            ],
+            "is_identified": false
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "link-property-on-wrong-event-links-nothing",
+      "requirement": "Only three events link distinct IDs",
+      "scenario": "A link property on the wrong link event links nothing",
+      "given": [],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "alias": "anon_1"
+          }
+        },
+        {
+          "event": "$create_alias",
+          "distinct_id": "user_2",
+          "properties": {
+            "$anon_distinct_id": "anon_2"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1"
+            ],
+            "is_identified": false
+          },
+          {
+            "distinct_ids": [
+              "user_2"
+            ],
+            "is_identified": false
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "identify-only-target-exists",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link attaches an unseen source to the target's person",
+      "given": [
+        {
+          "event": "$set",
+          "distinct_id": "user_1",
+          "properties": {
+            "$set": {
+              "name": "target"
+            }
+          }
+        }
+      ],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "$anon_distinct_id": "anon_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1",
+              "anon_1"
+            ],
+            "is_identified": true,
+            "properties": {
+              "name": "target"
+            }
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "alias-only-target-exists",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link attaches an unseen source to the target's person",
+      "given": [
+        {
+          "event": "$set",
+          "distinct_id": "user_1",
+          "properties": {
+            "$set": {
+              "name": "target"
+            }
+          }
+        }
+      ],
+      "when": [
+        {
+          "event": "$create_alias",
+          "distinct_id": "user_1",
+          "properties": {
+            "alias": "anon_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1",
+              "anon_1"
+            ],
+            "is_identified": true,
+            "properties": {
+              "name": "target"
+            }
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "identify-only-source-exists-unidentified",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link attaches an unseen target to the source's unidentified person",
+      "given": [
+        {
+          "event": "$set",
+          "distinct_id": "anon_1",
+          "properties": {
+            "$set": {
+              "name": "source"
+            }
+          }
+        }
+      ],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "$anon_distinct_id": "anon_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1",
+              "anon_1"
+            ],
+            "is_identified": true,
+            "properties": {
+              "name": "source"
+            }
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "alias-only-source-exists-unidentified",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link attaches an unseen target to the source's unidentified person",
+      "given": [
+        {
+          "event": "$set",
+          "distinct_id": "anon_1",
+          "properties": {
+            "$set": {
+              "name": "source"
+            }
+          }
+        }
+      ],
+      "when": [
+        {
+          "event": "$create_alias",
+          "distinct_id": "user_1",
+          "properties": {
+            "alias": "anon_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1",
+              "anon_1"
+            ],
+            "is_identified": true,
+            "properties": {
+              "name": "source"
+            }
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "identify-only-source-exists-identified",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link from an unseen target to a restricted source is refused",
+      "given": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_0",
+          "properties": {
+            "$anon_distinct_id": "anon_0"
+          }
+        }
+      ],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "$anon_distinct_id": "user_0"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_0",
+              "anon_0"
+            ],
+            "is_identified": true
+          },
+          {
+            "distinct_ids": [
+              "user_1"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": [
+          "cannot_merge_already_identified"
+        ]
+      }
+    },
+    {
+      "id": "alias-only-source-exists-identified",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link from an unseen target to a restricted source is refused",
+      "given": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_0",
+          "properties": {
+            "$anon_distinct_id": "anon_0"
+          }
+        }
+      ],
+      "when": [
+        {
+          "event": "$create_alias",
+          "distinct_id": "user_1",
+          "properties": {
+            "alias": "user_0"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_0",
+              "anon_0"
+            ],
+            "is_identified": true
+          },
+          {
+            "distinct_ids": [
+              "user_1"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": [
+          "cannot_merge_already_identified"
+        ]
+      }
+    },
+    {
+      "id": "identify-both-exist-source-unidentified",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link merges the source's unidentified person into the target's person",
+      "given": [
+        {
+          "event": "$set",
+          "distinct_id": "user_1",
+          "properties": {
+            "$set": {
+              "name": "target"
+            }
+          }
+        },
+        {
+          "event": "$set",
+          "distinct_id": "anon_1",
+          "properties": {
+            "$set": {
+              "name": "source"
+            }
+          }
+        }
+      ],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "$anon_distinct_id": "anon_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1",
+              "anon_1"
+            ],
+            "is_identified": true,
+            "properties": {
+              "name": "target"
+            }
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "alias-both-exist-source-unidentified",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link merges the source's unidentified person into the target's person",
+      "given": [
+        {
+          "event": "$set",
+          "distinct_id": "user_1",
+          "properties": {
+            "$set": {
+              "name": "target"
+            }
+          }
+        },
+        {
+          "event": "$set",
+          "distinct_id": "anon_1",
+          "properties": {
+            "$set": {
+              "name": "source"
+            }
+          }
+        }
+      ],
+      "when": [
+        {
+          "event": "$create_alias",
+          "distinct_id": "user_1",
+          "properties": {
+            "alias": "anon_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1",
+              "anon_1"
+            ],
+            "is_identified": true,
+            "properties": {
+              "name": "target"
+            }
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "identify-both-exist-source-identified",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link between two persons is refused when the source is restricted",
+      "given": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "$anon_distinct_id": "anon_1"
+          }
+        },
+        {
+          "event": "$pageview",
+          "distinct_id": "user_2"
+        }
+      ],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_2",
+          "properties": {
+            "$anon_distinct_id": "user_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1",
+              "anon_1"
+            ],
+            "is_identified": true
+          },
+          {
+            "distinct_ids": [
+              "user_2"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": [
+          "cannot_merge_already_identified"
+        ]
+      }
+    },
+    {
+      "id": "alias-both-exist-source-identified",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link between two persons is refused when the source is restricted",
+      "given": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "$anon_distinct_id": "anon_1"
+          }
+        },
+        {
+          "event": "$pageview",
+          "distinct_id": "user_2"
+        }
+      ],
+      "when": [
+        {
+          "event": "$create_alias",
+          "distinct_id": "user_2",
+          "properties": {
+            "alias": "user_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1",
+              "anon_1"
+            ],
+            "is_identified": true
+          },
+          {
+            "distinct_ids": [
+              "user_2"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": [
+          "cannot_merge_already_identified"
+        ]
+      }
+    },
+    {
+      "id": "identify-same-person",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link between two distinct IDs of one person changes nothing",
+      "given": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "$anon_distinct_id": "anon_1"
+          }
+        }
+      ],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "$anon_distinct_id": "anon_1"
+          }
+        },
+        {
+          "event": "$identify",
+          "distinct_id": "anon_1",
+          "properties": {
+            "$anon_distinct_id": "user_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1",
+              "anon_1"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "alias-same-person",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link between two distinct IDs of one person changes nothing",
+      "given": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "$anon_distinct_id": "anon_1"
+          }
+        }
+      ],
+      "when": [
+        {
+          "event": "$create_alias",
+          "distinct_id": "user_1",
+          "properties": {
+            "alias": "anon_1"
+          }
+        },
+        {
+          "event": "$create_alias",
+          "distinct_id": "anon_1",
+          "properties": {
+            "alias": "user_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1",
+              "anon_1"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "identify-same-string",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link from a distinct ID to itself links nothing",
+      "given": [],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "$anon_distinct_id": "user_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1"
+            ],
+            "is_identified": false
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "merge-properties-and-created-at",
+      "requirement": "A merge keeps the target's properties and the earlier creation time",
+      "scenario": "The target's value wins a property conflict and the source fills the gaps",
+      "given": [
+        {
+          "event": "$set",
+          "distinct_id": "anon_1",
+          "properties": {
+            "$set": {
+              "name": "source",
+              "referrer": "newsletter"
+            }
+          },
+          "timestamp": "2026-01-01T00:00:00Z"
+        },
+        {
+          "event": "$set",
+          "distinct_id": "user_1",
+          "properties": {
+            "$set": {
+              "name": "target",
+              "plan": "pro"
+            }
+          },
+          "timestamp": "2026-01-02T00:00:00Z"
+        }
+      ],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "$anon_distinct_id": "anon_1",
+            "$set": {
+              "email": "user@example.com"
+            },
+            "$set_once": {
+              "plan": "free",
+              "first_seen_on": "web"
+            }
+          },
+          "timestamp": "2026-01-03T00:00:00Z"
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1",
+              "anon_1"
+            ],
+            "is_identified": true,
+            "properties": {
+              "name": "target",
+              "plan": "pro",
+              "referrer": "newsletter",
+              "email": "user@example.com",
+              "first_seen_on": "web"
+            },
+            "created_at": "2026-01-01T00:00:00Z"
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "identify-target-becomes-restricted",
+      "requirement": "A person that was the target of a link cannot be the source of a later link",
+      "scenario": "The target of a link becomes restricted",
+      "given": [],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "$anon_distinct_id": "anon_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1",
+              "anon_1"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "alias-target-becomes-restricted",
+      "requirement": "A person that was the target of a link cannot be the source of a later link",
+      "scenario": "The target of a link becomes restricted",
+      "given": [],
+      "when": [
+        {
+          "event": "$create_alias",
+          "distinct_id": "user_1",
+          "properties": {
+            "alias": "anon_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1",
+              "anon_1"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "refused-link-restricts-target",
+      "requirement": "A person that was the target of a link cannot be the source of a later link",
+      "scenario": "A refused link still restricts the target",
+      "given": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "$anon_distinct_id": "anon_1"
+          }
+        },
+        {
+          "event": "$pageview",
+          "distinct_id": "user_2"
+        }
+      ],
+      "when": [
+        {
+          "event": "$create_alias",
+          "distinct_id": "user_2",
+          "properties": {
+            "alias": "user_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1",
+              "anon_1"
+            ],
+            "is_identified": true
+          },
+          {
+            "distinct_ids": [
+              "user_2"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": [
+          "cannot_merge_already_identified"
+        ]
+      }
+    },
+    {
+      "id": "alias-target-cannot-be-identify-source",
+      "requirement": "A person that was the target of a link cannot be the source of a later link",
+      "scenario": "A distinct ID that was the target of an alias cannot be merged by a later identify",
+      "given": [
+        {
+          "event": "$create_alias",
+          "distinct_id": "anon_1",
+          "properties": {
+            "alias": "tmp_1"
+          }
+        },
+        {
+          "event": "$pageview",
+          "distinct_id": "user_1"
+        }
+      ],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "$anon_distinct_id": "anon_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "anon_1",
+              "tmp_1"
+            ],
+            "is_identified": true
+          },
+          {
+            "distinct_ids": [
+              "user_1"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": [
+          "cannot_merge_already_identified"
+        ]
+      }
+    },
+    {
+      "id": "unlinked-person-merges-as-source",
+      "requirement": "A person that was the target of a link cannot be the source of a later link",
+      "scenario": "A person that received no link stays unrestricted and can be merged as a source",
+      "given": [
+        {
+          "event": "$pageview",
+          "distinct_id": "user_1"
+        },
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "$set": {
+              "email": "user@example.com"
+            }
+          }
+        },
+        {
+          "event": "$set",
+          "distinct_id": "user_1",
+          "properties": {
+            "$set": {
+              "plan": "pro"
+            }
+          }
+        },
+        {
+          "event": "$pageview",
+          "distinct_id": "other_1"
+        }
+      ],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "other_1",
+          "properties": {
+            "$anon_distinct_id": "user_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "other_1",
+              "user_1"
+            ],
+            "is_identified": true,
+            "properties": {
+              "email": "user@example.com",
+              "plan": "pro"
+            }
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "merge-dangerously-merges-identified-source",
+      "requirement": "A person that was the target of a link cannot be the source of a later link",
+      "scenario": "Merge dangerously merges a restricted source",
+      "given": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "$anon_distinct_id": "anon_1"
+          }
+        },
+        {
+          "event": "$identify",
+          "distinct_id": "user_2",
+          "properties": {
+            "$anon_distinct_id": "anon_2"
+          }
+        }
+      ],
+      "when": [
+        {
+          "event": "$merge_dangerously",
+          "distinct_id": "user_2",
+          "properties": {
+            "alias": "user_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1",
+              "anon_1",
+              "user_2",
+              "anon_2"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "blocked-source",
+      "requirement": "Blocked distinct IDs cannot be linked",
+      "scenario": "A link with a blocked source is not performed",
+      "given": [],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "$anon_distinct_id": "anonymous",
+            "$set": {
+              "email": "user@example.com"
+            }
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1"
+            ],
+            "is_identified": false,
+            "properties": {
+              "email": "user@example.com"
+            }
+          }
+        ],
+        "warnings": [
+          "cannot_merge_with_illegal_distinct_id"
+        ]
+      }
+    },
+    {
+      "id": "blocked-target",
+      "requirement": "Blocked distinct IDs cannot be linked",
+      "scenario": "A link with a blocked target is not performed",
+      "given": [],
+      "when": [
+        {
+          "event": "$create_alias",
+          "distinct_id": "guest",
+          "properties": {
+            "alias": "anon_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "guest"
+            ],
+            "is_identified": false
+          }
+        ],
+        "warnings": [
+          "cannot_merge_with_illegal_distinct_id"
+        ]
+      }
+    },
+    {
+      "id": "identify-with-person-processing-off-is-dropped",
+      "requirement": "Link events are dropped when person processing is off",
+      "scenario": "A link event with person processing off is dropped",
+      "given": [],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user_1",
+          "properties": {
+            "$anon_distinct_id": "anon_1",
+            "$process_person_profile": false
+          }
+        }
+      ],
+      "then": {
+        "persons": [],
+        "warnings": [
+          "invalid_event_when_process_person_profile_is_false"
+        ],
+        "when_events": "dropped"
+      }
+    },
+    {
+      "id": "create-alias-with-person-processing-off-is-dropped",
+      "requirement": "Link events are dropped when person processing is off",
+      "scenario": "A link event with person processing off is dropped",
+      "given": [],
+      "when": [
+        {
+          "event": "$create_alias",
+          "distinct_id": "user_1",
+          "properties": {
+            "alias": "anon_1",
+            "$process_person_profile": false
+          }
+        }
+      ],
+      "then": {
+        "persons": [],
+        "warnings": [
+          "invalid_event_when_process_person_profile_is_false"
+        ],
+        "when_events": "dropped"
+      }
+    },
+    {
+      "id": "merge-dangerously-with-person-processing-off-is-dropped",
+      "requirement": "Link events are dropped when person processing is off",
+      "scenario": "A link event with person processing off is dropped",
+      "given": [],
+      "when": [
+        {
+          "event": "$merge_dangerously",
+          "distinct_id": "user_1",
+          "properties": {
+            "alias": "anon_1",
+            "$process_person_profile": false
+          }
+        }
+      ],
+      "then": {
+        "persons": [],
+        "warnings": [
+          "invalid_event_when_process_person_profile_is_false"
+        ],
+        "when_events": "dropped"
+      }
+    },
+    {
+      "id": "source-over-merge-limit",
+      "requirement": "A merge is refused when the source's person owns too many distinct IDs",
+      "scenario": "A source's person over the merge limit is not merged",
+      "config": {
+        "merge_distinct_id_limit": 2
+      },
+      "given": [
+        {
+          "event": "$pageview",
+          "distinct_id": "user_1"
+        },
+        {
+          "event": "$create_alias",
+          "distinct_id": "anon_1",
+          "properties": {
+            "alias": "anon_2"
+          }
+        },
+        {
+          "event": "$create_alias",
+          "distinct_id": "anon_1",
+          "properties": {
+            "alias": "anon_3"
+          }
+        }
+      ],
+      "when": [
+        {
+          "event": "$merge_dangerously",
+          "distinct_id": "user_1",
+          "properties": {
+            "alias": "anon_1"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1"
+            ],
+            "is_identified": true
+          },
+          {
+            "distinct_ids": [
+              "anon_1",
+              "anon_2",
+              "anon_3"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": [
+          "merge_move_limit_exceeded"
+        ],
+        "when_events": "dead_lettered"
+      }
+    },
+    {
+      "id": "sdk-server-identify-explicit-id",
+      "requirement": "Events with person processing create a person on first sight",
+      "scenario": "An identify event with no anonymous ID sets properties and links nothing",
+      "mirrors": {
+        "feature": "acceptance/public/identify.feature",
+        "scenario": "Server identify sends a profile update for explicit distinct id"
+      },
+      "given": [],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user-123",
+          "properties": {
+            "$set": {
+              "email": "user@test.test"
+            }
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user-123"
+            ],
+            "is_identified": false,
+            "properties": {
+              "email": "user@test.test"
+            }
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "sdk-server-identify-personless-uuid",
+      "requirement": "Link events are dropped when person processing is off",
+      "scenario": "An identify event that links nothing is also dropped when person processing is off",
+      "mirrors": {
+        "feature": "acceptance/public/identify.feature",
+        "scenario": "Server identify without explicit or contextual identity generates a personless UUID"
+      },
+      "given": [],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "0193c5e2-7a10-7000-8000-000000000001",
+          "properties": {
+            "$set": {
+              "source": "server"
+            },
+            "$process_person_profile": false
+          }
+        }
+      ],
+      "then": {
+        "persons": [],
+        "warnings": [
+          "invalid_event_when_process_person_profile_is_false"
+        ],
+        "when_events": "dropped"
+      },
+      "intended": {
+        "persons": [],
+        "warnings": []
+      }
+    },
+    {
+      "id": "sdk-client-identify-new-user",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link attaches an unseen target to the source's unidentified person",
+      "mirrors": {
+        "feature": "acceptance/public/identify.feature",
+        "scenario": "Client identify changes the current distinct id and sends identity properties"
+      },
+      "given": [
+        {
+          "event": "$pageview",
+          "distinct_id": "anon-123"
+        }
+      ],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user-123",
+          "properties": {
+            "$anon_distinct_id": "anon-123",
+            "$set": {
+              "email": "user@test.test"
+            }
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user-123",
+              "anon-123"
+            ],
+            "is_identified": true,
+            "properties": {
+              "email": "user@test.test"
+            }
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "sdk-client-identify-returning-user",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link merges the source's unidentified person into the target's person",
+      "mirrors": {
+        "feature": "acceptance/public/identify.feature",
+        "scenario": "Client identify changes the current distinct id and sends identity properties"
+      },
+      "given": [
+        {
+          "event": "$identify",
+          "distinct_id": "user-123",
+          "properties": {
+            "$anon_distinct_id": "anon-000"
+          }
+        },
+        {
+          "event": "$pageview",
+          "distinct_id": "anon-123"
+        }
+      ],
+      "when": [
+        {
+          "event": "$identify",
+          "distinct_id": "user-123",
+          "properties": {
+            "$anon_distinct_id": "anon-123",
+            "$set": {
+              "email": "user@test.test"
+            }
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user-123",
+              "anon-000",
+              "anon-123"
+            ],
+            "is_identified": true,
+            "properties": {
+              "email": "user@test.test"
+            }
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "sdk-client-alias",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link attaches an unseen source to the target's person",
+      "mirrors": {
+        "feature": "acceptance/public/alias.feature",
+        "scenario": "Client alias links the current anonymous identity to a known identity"
+      },
+      "given": [
+        {
+          "event": "$pageview",
+          "distinct_id": "anon-123"
+        }
+      ],
+      "when": [
+        {
+          "event": "$create_alias",
+          "distinct_id": "anon-123",
+          "properties": {
+            "alias": "user-123",
+            "distinct_id": "anon-123"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "anon-123",
+              "user-123"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "sdk-server-alias-user-not-identified",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link merges the source's unidentified person into the target's person",
+      "mirrors": {
+        "feature": "acceptance/public/alias.feature",
+        "scenario": "Server alias links explicit previous and new identities"
+      },
+      "given": [
+        {
+          "event": "$set",
+          "distinct_id": "anon-123",
+          "properties": {
+            "$set": {
+              "name": "anonymous visitor"
+            }
+          }
+        },
+        {
+          "event": "$set",
+          "distinct_id": "user-123",
+          "properties": {
+            "$set": {
+              "name": "known user"
+            }
+          }
+        }
+      ],
+      "when": [
+        {
+          "event": "$create_alias",
+          "distinct_id": "anon-123",
+          "properties": {
+            "alias": "user-123"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "anon-123",
+              "user-123"
+            ],
+            "is_identified": true,
+            "properties": {
+              "name": "anonymous visitor"
+            }
+          }
+        ],
+        "warnings": []
+      },
+      "intended": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "anon-123",
+              "user-123"
+            ],
+            "is_identified": true,
+            "properties": {
+              "name": "known user"
+            }
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "sdk-server-alias-user-identified",
+      "requirement": "The outcome of a link depends on which persons exist",
+      "scenario": "A link between two persons is refused when the source is restricted",
+      "mirrors": {
+        "feature": "acceptance/public/alias.feature",
+        "scenario": "Server alias links explicit previous and new identities"
+      },
+      "given": [
+        {
+          "event": "$identify",
+          "distinct_id": "user-123",
+          "properties": {
+            "$anon_distinct_id": "anon-000"
+          }
+        },
+        {
+          "event": "$pageview",
+          "distinct_id": "anon-123"
+        }
+      ],
+      "when": [
+        {
+          "event": "$create_alias",
+          "distinct_id": "anon-123",
+          "properties": {
+            "alias": "user-123"
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user-123",
+              "anon-000"
+            ],
+            "is_identified": true
+          },
+          {
+            "distinct_ids": [
+              "anon-123"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": [
+          "cannot_merge_already_identified"
+        ]
+      },
+      "intended": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user-123",
+              "anon-000",
+              "anon-123"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": []
+      }
+    },
+    {
+      "id": "sdk-create-person-profile",
+      "requirement": "Events with person processing create a person on first sight",
+      "scenario": "The first event for a distinct ID creates an unidentified person",
+      "mirrors": {
+        "feature": "acceptance/public/create-person-profile.feature",
+        "scenario": "Create person profile emits an empty set event for the current identity"
+      },
+      "given": [],
+      "when": [
+        {
+          "event": "$set",
+          "distinct_id": "anon-123",
+          "properties": {
+            "$set": {},
+            "$set_once": {}
+          }
+        }
+      ],
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "anon-123"
+            ],
+            "is_identified": false
+          }
+        ],
+        "warnings": []
+      }
+    }
+  ],
+  "blocked_source_cases": {
+    "requirement": "Blocked distinct IDs cannot be linked",
+    "when": {
+      "event": "$identify",
+      "distinct_id": "user_1",
+      "properties": {
+        "$anon_distinct_id": "<value>"
+      }
+    },
+    "blocked": {
+      "scenario": "Each blocked distinct ID is refused as a source",
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1"
+            ],
+            "is_identified": false
+          }
+        ],
+        "warnings": [
+          "cannot_merge_with_illegal_distinct_id"
+        ]
+      },
+      "values": [
+        "Anonymous",
+        "GUEST",
+        "distinctId",
+        "distinct_id",
+        "ID",
+        "not_authenticated",
+        "Email",
+        "UNDEFINED",
+        "True",
+        "false",
+        "[object Object]",
+        "NaN",
+        "None",
+        "none",
+        "null",
+        "0",
+        "$posthog_cookieless",
+        "'null'",
+        "\"undefined\"",
+        "   ",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ]
+    },
+    "linkable": {
+      "scenario": "A value that differs only in case from a case-sensitive blocked ID can be linked",
+      "then": {
+        "persons": [
+          {
+            "distinct_ids": [
+              "user_1",
+              "<value>"
+            ],
+            "is_identified": true
+          }
+        ],
+        "warnings": []
+      },
+      "values": [
+        "nan",
+        "NULL",
+        "NONE",
+        "[OBJECT OBJECT]"
+      ]
+    }
+  }
+}
