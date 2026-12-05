@@ -39,6 +39,9 @@ from posthog.resource_limits import LimitKey, check_count_limit
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.board_specs.backend.facade import api as board_specs_api
 from products.dashboards.backend.facade import contracts
 from products.dashboards.backend.facade.contracts import (
@@ -176,10 +179,23 @@ def viewable_dashboard_ref(dashboard_id: int, *, team: "Team", user: User) -> Da
     dashboard = Dashboard.objects.filter(team_id=team.id, pk=dashboard_id).first()
     if dashboard is None:
         return None
-    access = UserAccessControl(user=user, team=team)
-    if not access.has_project_access:
-        return None
-    if access.check_access_level_for_object(dashboard, "viewer") is False:
+    subject = Subject(user_id=user.pk)
+    allowed = authorization.check(
+        [
+            CheckRequest(resource=Resource.project(team.project_id), action=Action.VIEW, subject=subject),
+            CheckRequest(
+                resource=Resource(
+                    type=ResourceType.DASHBOARD,
+                    id=str(dashboard.pk),
+                    project_id=dashboard.team_id,
+                    created_by_id=dashboard.created_by_id,
+                ),
+                action=Action.VIEW,
+                subject=subject,
+            ),
+        ]
+    )
+    if not all(allowed):
         return None
     return DashboardRef(id=dashboard.id, name=dashboard.name)
 
