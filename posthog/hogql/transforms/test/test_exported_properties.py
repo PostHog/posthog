@@ -199,6 +199,11 @@ class TestExportedProperties(BaseTest):
                 f"SELECT JSONExtractRaw(properties, '$feature/test') FROM {BLOB_EVENTS}",
                 True,
             ),
+            (
+                "native_key_with_an_encoded_dot_in_a_json_function",
+                f"SELECT JSONHas(properties, 'a%2Eb') FROM {BLOB_EVENTS}",
+                True,
+            ),
             ("distinct_inner", "SELECT properties.email FROM (SELECT DISTINCT properties FROM events)"),
             ("inner_order_by_alias", "SELECT p.email FROM (SELECT properties AS p FROM events ORDER BY p)"),
             (

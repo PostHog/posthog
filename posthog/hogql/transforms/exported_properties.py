@@ -331,6 +331,10 @@ class _ExportedPropertiesNarrower:
         On the native table a call that reads a feature flag key cannot either. The map holds a flag as a JSON string,
         and the rebuilt document holds a boolean flag as a JSON boolean. A key read trims the quotes and reads both
         the same, and a JSON function does not.
+
+        Nor can a call on the native table whose key holds `%2E`. The table stores the dotted key `a.b` under the path
+        `a%2Eb`, so the map would hold the value of `a.b` for the key `a%2Eb`, and the rebuilt document has no key
+        `a%2Eb`.
         """
         function_reads = self.optimizer.json_function_reads.get((id(node), name))
         if not function_reads:
@@ -339,7 +343,7 @@ class _ExportedPropertiesNarrower:
             return False
         if not self.context.uses_new_events_schema():
             return True
-        return not any(is_virtual_feature_flag_key(read.key) for read in function_reads.values())
+        return not any(is_virtual_feature_flag_key(read.key) or "%2E" in read.key for read in function_reads.values())
 
     @cached_property
     def _calls_in_text_named_columns(self) -> set[int]:
