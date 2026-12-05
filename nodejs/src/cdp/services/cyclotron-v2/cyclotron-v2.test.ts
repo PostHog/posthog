@@ -5226,6 +5226,7 @@ describe('Cyclotron V2', () => {
             let stalledSocketsClosed = 0
 
             afterEach(async () => {
+                jest.restoreAllMocks()
                 jest.useRealTimers()
                 stalledSocketsClosed = 0
                 open.forEach((socket) => socket.destroy())
@@ -5325,15 +5326,21 @@ describe('Cyclotron V2', () => {
                 await waitForWorkerToSettle('the replacement connection to stall', () =>
                     Promise.resolve(startupStalls === 1)
                 )
+                const proxyPort = Number(new URL(dbUrl).port)
+                const destroySocket = Socket.prototype.destroy
+                const janitorSocketsDestroyed = new Set<Socket>()
+                jest.spyOn(Socket.prototype, 'destroy').mockImplementation(function (this: Socket, error?: Error) {
+                    if (this.remotePort === proxyPort) {
+                        janitorSocketsDestroyed.add(this)
+                    }
+                    return destroySocket.call(this, error)
+                })
                 jest.advanceTimersByTime(9_999)
-                const quietUntil = performance.now() + 100
-                while (performance.now() < quietUntil) {
-                    await new Promise((resolve) => setImmediate(resolve))
-                }
-                expect(stalledSocketsClosed).toBe(1)
+                expect(janitorSocketsDestroyed.size).toBe(0)
                 expect(await futureScheduledGaugeValue('queue-stall', 0)).toBeNull()
 
                 jest.advanceTimersByTime(1)
+                expect(janitorSocketsDestroyed.size).toBe(1)
                 await waitForWorkerToSettle('the replacement connection to close at its deadline', () =>
                     Promise.resolve(stalledSocketsClosed === 2)
                 )
