@@ -444,6 +444,25 @@ describe('hogvm execute', () => {
         expect(exec(bytecode).state?.maxMemUsed).toBe(26 + 26 + 125 + 125 + 8)
     })
 
+    test('memory use counts a value that a host function kept and grew on a later call', () => {
+        let kept: any
+        const functions = {
+            keep: (value: any) => (kept = value),
+            grow: () => (kept.extra = 'x'.repeat(100)),
+        }
+        const bytecode = [
+            ...['_H', 1, 33, 0, 2, 'toDateTime', 1, 36, 0, 2, 'keep', 1, 36, 0],
+            ...[2, 'grow', 0, 36, 0, 36, 0, 33, 1, 38],
+        ]
+        const small = exec(['_H', 1, 33, 0, 2, 'toDateTime', 1, 38]).state?.maxMemUsed ?? 0
+        expect(exec(bytecode, { functions }).state?.maxMemUsed).toBeGreaterThan(small * 4 + 200)
+    })
+
+    test.each([[1.5], [0.5], [NaN]])('a callable with the malformed arg count %s still returns', (argCount) => {
+        const bytecode = ['_H', 1, 52, 'f', argCount, 0, 3, 33, 7, 38, 53, 0, 33, 5, 33, 6, 36, 0, 54, 0, 36, 1, 38]
+        expect(exec(bytecode).error).toBeUndefined()
+    })
+
     test.each(
         Object.entries(STL)
             .filter(([, stlFn]) => stlFn.pure)

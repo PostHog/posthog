@@ -326,7 +326,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
     }
     setChunkBytecode()
 
-    // Code outside the VM can only change the values it is handed, and only an object can change in place.
+    // A library function holds no value between calls, so it can only change the objects it is handed.
     function forgetCostsIfShared(args: any[]): void {
         for (let i = 0; i < args.length; i++) {
             if (isObject(args[i])) {
@@ -414,11 +414,13 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
 
     function truncateStack(count: number): void {
         closeUpValuesFrom(count)
-        for (let i = count; i < memStack.length; i++) {
+        // Malformed bytecode can ask for a count that is not an integer. `splice` rounds it the same way.
+        const kept = Math.trunc(count) || 0
+        for (let i = kept; i < memStack.length; i++) {
             memUsed -= memStack[i]
         }
-        memStack.length = count
-        stack.length = count
+        memStack.length = kept
+        stack.length = kept
     }
 
     function unwindThrowStack(): void {
@@ -990,7 +992,8 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
                                           .fill(null)
                                           .map(() => popStack())
                                     : stackKeepFirstElements(stack.length - temp)
-                            forgetCostsIfShared(args)
+                            // A host function can keep a date or a closure from an earlier call and change it on this one.
+                            costs.clear()
                             pushStack(convertJSToHog(options.functions[name](...args.map((v) => convertHogToJS(v)))))
                         } else if (
                             name !== 'toString' &&
