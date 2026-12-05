@@ -1,5 +1,6 @@
 import type { ExperimentApi } from 'products/experiments/frontend/generated/api.schemas'
 
+import type { HogFlow } from '../types'
 import {
     abTestMaturity,
     abTestSplitText,
@@ -7,6 +8,7 @@ import {
     abTestVerdict,
     guardrailWorseFor,
     leadingVariant,
+    listedABTestExperimentId,
     maturityCaption,
 } from './abTestSummary'
 
@@ -186,5 +188,14 @@ describe('abTestSummary', () => {
         ['ready', 10.2, 1215, '10 days in, 1,215 people judged per branch. Enough to call.'],
     ])('caption %s', (_name, ageDays, judged, expected) => {
         expect(maturityCaption(abTestMaturity(ageDays, 1, judged))).toBe(expected)
+    })
+
+    test.each([
+        ['an active workflow with a published test', 'active', { experiment_id: 7 }, 7],
+        ['a disabled workflow with a published test', 'draft', { experiment_id: 7 }, null],
+        ['an active workflow with an unpublished test', 'active', { arms: [] }, null],
+    ])('list pill for %s', (_name, status, config, expected) => {
+        const workflow = { status, actions: [{ type: 'ab_test', config }] } as unknown as HogFlow
+        expect(listedABTestExperimentId(workflow)).toBe(expected)
     })
 })
