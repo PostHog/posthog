@@ -30,7 +30,7 @@ from django.utils import timezone
 from parameterized import parameterized
 
 from posthog.hogql import ast
-from posthog.hogql.database.database import access_controlled_posthog_tables, current_credential_denied_scopes
+from posthog.hogql.database.database import current_credential_denied_scopes
 from posthog.hogql.parser import parse_select
 
 from posthog import redis
@@ -918,6 +918,16 @@ class TestSQLV2Run(APIBaseTest):
                 403,
             ),
             ("key_deleted_after_dispatch", ["notebook:write", "query:read", "tracing:read"], "delete", None, 403),
+            (
+                "owner_deactivated_after_dispatch",
+                ["notebook:write", "query:read", "tracing:read"],
+                "deactivate",
+                None,
+                403,
+            ),
+            ("key_rolled_after_dispatch", ["notebook:write", "query:read", "tracing:read"], "roll", None, 403),
+            ("key_moved_to_other_org", ["notebook:write", "query:read", "tracing:read"], "other_org", None, 403),
+            ("key_lost_query_read", ["notebook:write", "query:read", "tracing:read"], "drop_query", None, 403),
         ]
     )
     @patch("products.notebooks.backend.sql_v2_data_plane.get_query_status", return_value=_TRACE_STATUS)
@@ -941,8 +951,18 @@ class TestSQLV2Run(APIBaseTest):
             api_key.save(update_fields=["scopes"])
         elif key_change == "delete":
             api_key.delete()
-        if expected_denied is None:
-            expected_denied = set(access_controlled_posthog_tables().values())
+        elif key_change == "deactivate":
+            self.user.is_active = False
+            self.user.save(update_fields=["is_active"])
+        elif key_change == "roll":
+            api_key.last_rolled_at = timezone.now()
+            api_key.save(update_fields=["last_rolled_at"])
+        elif key_change == "other_org":
+            api_key.scoped_organizations = [str(uuid7())]
+            api_key.save(update_fields=["scoped_organizations"])
+        elif key_change == "drop_query":
+            api_key.scopes = ["notebook:write", "tracing:read"]
+            api_key.save(update_fields=["scopes"])
         # The sandbox fetches without the key, so the run carries what the key may not read.
         token = mint_data_plane_token(self.notebook.short_id, self.team.id, self.user.id, response.json()["run_id"])
         denied_at_enqueue: list[frozenset[str]] = []
@@ -958,7 +978,7 @@ class TestSQLV2Run(APIBaseTest):
                 content_type="application/json",
                 HTTP_AUTHORIZATION=f"Bearer {token}",
             )
-        self.assertEqual(denied_at_enqueue, [frozenset(expected_denied)])
+        self.assertEqual(denied_at_enqueue, [] if expected_denied is None else [frozenset(expected_denied)])
         status = self.client.get("/internal/notebooks/data_plane/query/q1/", HTTP_AUTHORIZATION=f"Bearer {token}")
         self.assertEqual(status.status_code, expected_status)
 

@@ -13,16 +13,20 @@ from uuid import UUID
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import OuterRef, Subquery
+from django.db.models import OuterRef, Q, Subquery
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 import structlog
+from rest_framework.exceptions import PermissionDenied
 
 from posthog.hogql.database.database import access_controlled_posthog_tables
 
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.user import User
 from posthog.query_status_access import credential_denied_read_scopes
+from posthog.scopes.catalog import translate_renamed_scopes
+from posthog.scopes.checks import scopes_not_covered
 
 from products.notebooks.backend.models import KernelRuntime, Notebook, NotebookNodeRun
 from products.notebooks.backend.sql_v2 import _find_running_runtime
@@ -139,43 +143,60 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[
 
     The dispatch snapshot is joined with the key's scopes as they are now, because a run and its data-plane
     token outlive the request by hours, and a key revoked or narrowed since then must not keep its authority.
+    Raises `PermissionDenied` when the key could no longer start the run at all, so the run reads nothing,
+    ungated tables included.
     """
     if not run_id:
         return frozenset()
-    key = PersonalAPIKey.objects.filter(id=OuterRef("credential_personal_api_key_id"), user_id=OuterRef("user_id"))
+    # The same conditions authentication applies, so a key that would be refused now is missing here. A
+    # rolled key's old secret is dead, so a roll after the run started counts as a revocation.
+    key = (
+        PersonalAPIKey.objects.filter(
+            id=OuterRef("credential_personal_api_key_id"), user_id=OuterRef("user_id"), user__is_active=True
+        )
+        .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()))
+        .filter(Q(last_rolled_at__isnull=True) | Q(last_rolled_at__lte=OuterRef("run_started_at")))
+    )
     row = (
         NotebookNodeRun.objects.for_team(team_id)
         .filter(id=run_id)
+        # A whole-notebook run's cells are created as it reaches them, after the request that holds the key.
+        .annotate(run_started_at=Coalesce("notebook_run__created_at", "created_at"))
         .annotate(
             key_scopes=Subquery(key.values("scopes")[:1]),
             key_scoped_teams=Subquery(key.values("scoped_teams")[:1]),
-            key_expires_at=Subquery(key.values("expires_at")[:1]),
+            key_scoped_organizations=Subquery(key.values("scoped_organizations")[:1]),
         )
         .values_list(
             "credential_denied_scopes",
             "credential_personal_api_key_id",
+            "team__organization_id",
             "key_scopes",
             "key_scoped_teams",
-            "key_expires_at",
+            "key_scoped_organizations",
         )
         .first()
     )
     if row is None:
         return frozenset()
-    snapshot, key_id, key_scopes, key_scoped_teams, key_expires_at = row
+    snapshot, key_id, organization_id, key_scopes, key_scoped_teams, key_scoped_organizations = row
+    if key_id is not None and (
+        # `scopes` is never null on a stored key, so a null here means the key is gone or refused above.
+        key_scopes is None
+        or (bool(key_scoped_teams) and team_id not in key_scoped_teams)
+        or (bool(key_scoped_organizations) and str(organization_id) not in key_scoped_organizations)
+        or _key_lacks_query_read(key_scopes)
+    ):
+        raise PermissionDenied("The API key that started this run is no longer valid for it.")
     denied = set(snapshot or ())
     if key_id is not None:
-        # `scopes` is never null on a stored key, so a null here means the key was deleted.
-        key_unusable = (
-            key_scopes is None
-            or (key_expires_at is not None and key_expires_at <= timezone.now())
-            or (bool(key_scoped_teams) and team_id not in key_scoped_teams)
-        )
-        if key_unusable:
-            denied |= set(access_controlled_posthog_tables().values())
-        else:
-            denied |= credential_denied_read_scopes(key_scopes)
+        denied |= credential_denied_read_scopes(key_scopes)
     return frozenset(denied)
+
+
+def _key_lacks_query_read(key_scopes: list[str]) -> bool:
+    held = translate_renamed_scopes(key_scopes)
+    return "*" not in held and bool(scopes_not_covered(held, ["query:read"]))
 
 
 def running_kernel_read_scopes(notebook: Notebook, user: User | None) -> list[str]:
