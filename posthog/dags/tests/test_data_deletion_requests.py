@@ -77,7 +77,7 @@ from posthog.dags.data_deletion_requests import (
 )
 from posthog.dags.deletes import deletes_job
 from posthog.dags.tests.conftest import insert_flag_evaluations
-from posthog.data_deletion import QUERY_BACKED_MAX_EXECUTION_TIME, preview_event_deletion
+from posthog.data_deletion import QUERY_BACKED_MAX_EXECUTION_TIME, compile_event_uuid_query, preview_event_deletion
 from posthog.models.ai_events.test_util import bulk_create_ai_events
 from posthog.models.data_deletion_request import (
     DataDeletionRequest,
@@ -395,6 +395,29 @@ def test_hogql_event_deletion_executor_wraps_compiled_select_and_uses_dedicated_
     assert execute.call_args.kwargs["team_id"] == team.pk
     assert execute.call_args.kwargs["ch_user"].value == "deletion_executor"
     assert execute.call_args.kwargs["settings"]["max_execution_time"] == QUERY_BACKED_MAX_EXECUTION_TIME
+
+
+@pytest.mark.django_db
+def test_query_deletion_reads_the_same_sessions_table_whatever_the_new_org_flag(team, user):
+    team.organization.created_at = datetime(2026, 11, 10, tzinfo=UTC)
+    team.organization.save()
+    team.created_at = datetime(2026, 11, 10, tzinfo=UTC)
+    team.save()
+
+    def compile_with_flag(enabled: bool) -> str:
+        with (
+            patch("posthog.hogql.modifiers.is_cloud", return_value=True),
+            patch("posthog.ph_client.feature_enabled_or_false", return_value=enabled),
+            override_settings(CLOUD_DEPLOYMENT="US"),
+        ):
+            return compile_event_uuid_query(
+                query="SELECT uuid FROM events WHERE session.$entry_utm_source = 'newsletter'",
+                variables={},
+                team=team,
+                user=user,
+            ).sql
+
+    assert compile_with_flag(True) == compile_with_flag(False)
 
 
 @pytest.mark.django_db
