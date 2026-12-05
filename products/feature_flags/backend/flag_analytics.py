@@ -435,12 +435,13 @@ def _count_evaluations_7d_by_team(flag_key: str, tables: dict[int, str]) -> dict
         table: tuple(team_id for team_id, name in tables.items() if name == table)
         for table in sorted(set(tables.values()))
     }
-    # One query reads every source table, so every team's window starts at the same now().
-    query = "UNION ALL".join(
-        _build_cross_project_evals_query(table, f"team_ids_{index}") for index, table in enumerate(team_ids_by_table)
-    )
     params = {f"team_ids_{index}": team_ids for index, team_ids in enumerate(team_ids_by_table.values())}
     try:
+        # One query reads every source table, so every team's window starts at the same now().
+        query = "UNION ALL".join(
+            _build_cross_project_evals_query(table, f"team_ids_{index}")
+            for index, table in enumerate(team_ids_by_table)
+        )
         rows = sync_execute(query, {"flag_key": flag_key, **params})
     except Exception as error:
         capture_exception(error)

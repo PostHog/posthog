@@ -1385,9 +1385,12 @@ class TestCrossProjectEvaluations(ClickhouseTestMixin, APIBaseTest):
     def test_returns_empty_dict_when_no_team_ids(self):
         assert get_evaluations_7d_by_team("any_flag", [], from_flag_evaluations=False) == {}
 
-    def test_returns_none_when_clickhouse_fails(self):
+    @parameterized.expand(
+        [("count_query", "sync_execute"), ("column_metadata", "get_materialized_column_for_property")]
+    )
+    def test_returns_none_when_clickhouse_fails(self, _name, failing_call):
         with patch(
-            "products.feature_flags.backend.flag_analytics.sync_execute",
+            f"products.feature_flags.backend.flag_analytics.{failing_call}",
             side_effect=RuntimeError("boom"),
         ):
             assert get_evaluations_7d_by_team("my_flag", [self.team.id, 99], from_flag_evaluations=False) is None
