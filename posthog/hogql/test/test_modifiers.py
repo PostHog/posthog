@@ -106,6 +106,7 @@ class TestModifiers(BaseTest):
             ),
             ("team_pins_v2", datetime(2026, 12, 1, tzinfo=UTC), True, "US", True, "v2", None, "v2"),
             ("query_pins_v2", datetime(2026, 12, 1, tzinfo=UTC), True, "US", True, None, "v2", "v2"),
+            ("query_auto_keeps_the_team_v2", datetime(2026, 12, 1, tzinfo=UTC), True, "US", True, "v2", "auto", "v2"),
             ("flag_off", datetime(2026, 12, 1, tzinfo=UTC), False, "US", True, None, None, "auto"),
             ("region_without_coverage", datetime(2026, 12, 1, tzinfo=UTC), True, "EU", True, None, None, "auto"),
             ("self_hosted", datetime(2026, 12, 1, tzinfo=UTC), True, None, False, None, None, "auto"),
