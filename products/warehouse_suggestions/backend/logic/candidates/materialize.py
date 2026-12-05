@@ -6,17 +6,20 @@ from uuid import UUID
 
 from posthog.hogql.database.database import Database
 
+from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 
 from products.data_modeling.backend.facade.api import (
     IncrementalConfig,
     MissingDagNodeError,
+    RowCountOutcome,
     SavedQueryFrequencyBounds,
     definition_database,
     dependent_saved_query_ids,
     get_saved_query_columns,
     propose_incremental_config,
+    repeated_keys_are_event_duplicates,
     saved_query_target_bounds,
     upstream_table_refs,
 )
@@ -33,6 +36,7 @@ from ...facade.enums import (
 )
 from ..lineage import recomputing_consumers
 from ..reads import Subject, SubjectReads
+from ..row_counts import count_and_remember_row_count, remembered_row_count
 from ..rules import MaterializeRules
 from ..view_costs import unfinished_measurement
 from .base import (
@@ -137,8 +141,10 @@ class _Consumers:
 class _IncrementalProposer:
     """Proposes incremental keys for one team run, building the team database at most once."""
 
-    def __init__(self, team_id: int) -> None:
+    def __init__(self, team_id: int, rules: MaterializeRules) -> None:
         self._team_id = team_id
+        self._rules = rules
+        self._row_counts_left = rules.incremental_row_counts_per_team
 
     @cached_property
     def _database(self) -> Database | None:
@@ -152,7 +158,22 @@ class _IncrementalProposer:
         if self._database is None:
             return None
         column_types = get_saved_query_columns(self._team_id, saved_query.id)
-        return propose_incremental_config(saved_query.hogql, column_types, database=self._database)
+        config = propose_incremental_config(saved_query.hogql, column_types, database=self._database)
+        if config is None or not repeated_keys_are_event_duplicates(saved_query.hogql, config.unique_key):
+            return config
+        return config if self._fits_the_unique_key_budget(saved_query) else None
+
+    def _fits_the_unique_key_budget(self, saved_query: SavedQueryDefinition) -> bool:
+        remembered = remembered_row_count(self._team_id, saved_query.id, saved_query.hogql)
+        if remembered is not None:
+            return remembered == RowCountOutcome.FITS
+        if self._row_counts_left <= 0:
+            return False
+        self._row_counts_left -= 1
+        outcome = count_and_remember_row_count(
+            self._team_id, saved_query.id, saved_query.hogql, self._rules, workload=Workload.OFFLINE
+        )
+        return outcome == RowCountOutcome.FITS
 
 
 class MaterializeCandidate(Candidate):
@@ -162,7 +183,7 @@ class MaterializeCandidate(Candidate):
         drafts = []
         rejections = []
         unmeasured: list[tuple[Subject, Recomputations]] = []
-        incremental = _IncrementalProposer(context.team_id)
+        incremental = _IncrementalProposer(context.team_id, context.rules.materialize)
         consumers = _Consumers(context)
         for saved_query in context.inventory.saved_queries.values():
             subject = Subject(kind=WarehouseSuggestionSubjectKind.SAVED_QUERY, id=saved_query.id)

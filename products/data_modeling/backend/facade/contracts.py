@@ -736,6 +736,12 @@ class ViewCadenceSnapshot:
     cadences_by_dag: dict[str, dict[str, timedelta | None]]
 
 
+class RowCountOutcome(LabeledStrEnum):
+    FITS = "fits", "Fits"
+    TOO_MANY_ROWS = "too_many_rows", "Too many rows"
+    NOT_FINISHED = "not_finished", "Not finished"
+
+
 class LineageResyncOutcome(LabeledStrEnum):
     CHANGED = "changed", "Changed"
     SKIPPED_SUSPENDED = "skipped_suspended", "Skipped, suspended"
