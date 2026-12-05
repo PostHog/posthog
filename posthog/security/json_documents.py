@@ -15,7 +15,7 @@ import socket
 import threading
 import contextlib
 from contextvars import ContextVar
-from typing import cast
+from typing import Any, cast
 from urllib.parse import urlparse
 
 import urllib3
@@ -135,6 +135,25 @@ class _DeadlineHTTPSConnectionPool(urllib3.HTTPSConnectionPool):
     ConnectionCls = _DeadlineHTTPSConnection
 
 
+_DEADLINE_POOL_CLASSES = {"http": _DeadlineHTTPConnectionPool, "https": _DeadlineHTTPSConnectionPool}
+
+
+def _watch_connections(adapter: HTTPAdapter) -> None:
+    """Make every connection the adapter opens register its socket with the fetch's deadline, directly or through
+    an HTTP proxy such as the egress proxy that `HTTPS_PROXY` names, for which requests builds a separate manager."""
+    adapter.poolmanager.pool_classes_by_scheme = _DEADLINE_POOL_CLASSES
+    proxy_manager_for = adapter.proxy_manager_for
+
+    def watched_proxy_manager_for(proxy: str, **proxy_kwargs: Any) -> urllib3.PoolManager:
+        manager = proxy_manager_for(proxy, **proxy_kwargs)
+        # A SOCKS manager has connection classes of its own, so it keeps only the per-read timeout.
+        if isinstance(manager, urllib3.ProxyManager):
+            manager.pool_classes_by_scheme = _DEADLINE_POOL_CLASSES
+        return manager
+
+    adapter.proxy_manager_for = watched_proxy_manager_for  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
+
+
 def fetch_json_document(
     url: str, *, what: str, max_size: int, timeout_seconds: float, user_agent: str
 ) -> tuple[dict, requests.Response]:
@@ -156,10 +175,7 @@ def fetch_json_document(
 
     try:
         with _FetchDeadline(timeout_seconds * 2) as deadline, pinned_session(url) as session:
-            cast(HTTPAdapter, session.get_adapter(url)).poolmanager.pool_classes_by_scheme = {
-                "http": _DeadlineHTTPConnectionPool,
-                "https": _DeadlineHTTPSConnectionPool,
-            }
+            _watch_connections(cast(HTTPAdapter, session.get_adapter(url)))
             try:
                 response = session.get(
                     url,
