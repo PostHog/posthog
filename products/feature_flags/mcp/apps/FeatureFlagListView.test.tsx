@@ -36,6 +36,7 @@ jest.mock(
         Badge: ({ children }: { children: ReactNode }): ReactElement => <span>{children}</span>,
         Button: ({ children }: { children: ReactNode }): ReactElement => <button>{children}</button>,
         Progress: (): null => null,
+        Text: ({ children }: { children: ReactNode }): ReactElement => <span>{children}</span>,
         Tooltip: (): null => null,
         TooltipContent: (): null => null,
         TooltipProvider: (): null => null,
@@ -73,5 +74,31 @@ describe('FeatureFlagListView', () => {
 
         expect(screen.getByText('100%')).toBeTruthy()
         expect(screen.queryAllByText(/NaN|null|undefined/)).toHaveLength(0)
+    })
+
+    it('shows a remote config flag as remote config instead of a rollout', () => {
+        const condition = { properties: [], rollout_percentage: 100 }
+        render(
+            <FeatureFlagListView
+                data={{
+                    count: 1,
+                    next: null,
+                    previous: null,
+                    results: [
+                        {
+                            id: 8,
+                            key: 'app-theme',
+                            name: 'App theme colors',
+                            active: true,
+                            is_remote_configuration: true,
+                            filters: { groups: [condition] },
+                        },
+                    ],
+                }}
+            />
+        )
+
+        expect(screen.getByText('Remote config')).toBeTruthy()
+        expect(screen.queryByText('100%')).toBeNull()
     })
 })

@@ -9,9 +9,15 @@ jest.mock(
     '@posthog/quill',
     () => ({
         Badge: ({ children }: { children: ReactNode }): ReactElement => <span>{children}</span>,
+        Callout: ({ children }: { children: ReactNode }): ReactElement => <div>{children}</div>,
+        CalloutContent: ({ children }: { children: ReactNode }): ReactElement => <div>{children}</div>,
+        CalloutDescription: ({ children }: { children: ReactNode }): ReactElement => <div>{children}</div>,
         Card: ({ children }: { children: ReactNode }): ReactElement => <div>{children}</div>,
         CardContent: ({ children }: { children: ReactNode }): ReactElement => <div>{children}</div>,
+        Heading: ({ children }: { children: ReactNode }): ReactElement => <h2>{children}</h2>,
         Progress: (): null => null,
+        Separator: (): ReactElement => <hr />,
+        Text: ({ children }: { children: ReactNode }): ReactElement => <span>{children}</span>,
         Tooltip: ({ children }: { children: ReactNode }): ReactElement => <>{children}</>,
         TooltipContent: ({ children }: { children: ReactNode }): ReactElement => <span>{children}</span>,
         TooltipProvider: ({ children }: { children: ReactNode }): ReactElement => <>{children}</>,
@@ -60,6 +66,46 @@ describe('FeatureFlagView', () => {
 
         expect(screen.getByText("This card doesn't show targeting for flags that use rules.")).toBeTruthy()
         expect(screen.queryByText('Release conditions')).toBeNull()
+    })
+
+    it.each<{ label: string; flag: Partial<FeatureFlagData>; shown: string }>([
+        {
+            label: 'its value',
+            flag: { filters: { groups: [], payloads: { true: '{"backgroundColor": "#1d4aff"}' } } },
+            shown: '"backgroundColor": "#1d4aff"',
+        },
+        {
+            label: 'that an encrypted value is hidden',
+            flag: { has_encrypted_payloads: true, filters: { payloads: { true: 'encrypted' } } },
+            shown: "The value is encrypted, so this card can't show it.",
+        },
+        {
+            label: 'that apps read null while it is off',
+            flag: { active: false, filters: { payloads: { true: '{"bannerText": null}' } } },
+            shown: "The flag is off, so apps read null until it's turned on.",
+        },
+    ])('shows a remote config flag with $label instead of release conditions', ({ flag, shown }) => {
+        render(<FeatureFlagView flag={{ ...flagWith([emailCondition]), is_remote_configuration: true, ...flag }} />)
+
+        expect(screen.getByText(shown, { exact: false })).toBeTruthy()
+        expect(screen.queryByText('Release conditions')).toBeNull()
+    })
+
+    it('says a group flag targets groups and where it evaluates', () => {
+        const flag = flagWith([emailCondition])
+        render(
+            <FeatureFlagView
+                flag={{
+                    ...flag,
+                    evaluation_runtime: 'server',
+                    filters: { ...flag.filters, aggregation_group_type_index: 0 },
+                }}
+            />
+        )
+
+        expect(screen.getByText('Targets groups, not people')).toBeTruthy()
+        expect(screen.getByText('Evaluates on the server only')).toBeTruthy()
+        expect(screen.getByText('50% of matching groups will see this flag')).toBeTruthy()
     })
 
     it('shows no rules line for a flag in the classic format', () => {

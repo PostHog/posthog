@@ -1,7 +1,7 @@
 import { type ReactElement, type ReactNode } from 'react'
 
 import { DataTable, type DataTableColumn, ListDetailView, formatDate } from '@posthog/mcp-ui'
-import { Badge, Button } from '@posthog/quill'
+import { Badge, Button, Text } from '@posthog/quill'
 
 import { FeatureFlagView, conditionRollout, type FeatureFlagData } from './FeatureFlagView'
 import { RolloutBar } from './RolloutBar'
@@ -17,6 +17,14 @@ export interface FeatureFlagListData {
 export interface FeatureFlagListViewProps {
     data: FeatureFlagListData
     onFlagClick?: (flag: FeatureFlagData) => Promise<FeatureFlagData | null>
+}
+
+function NoValue(): ReactElement {
+    return (
+        <Text size="sm" variant="muted" render={<span />}>
+            &mdash;
+        </Text>
+    )
 }
 
 export function FeatureFlagListView({ data, onFlagClick }: FeatureFlagListViewProps): ReactElement {
@@ -68,6 +76,10 @@ export function FeatureFlagListView({ data, onFlagClick }: FeatureFlagListViewPr
                             const variants = row.filters?.multivariate?.variants
                             const groups = row.filters?.groups ?? []
 
+                            if (row.is_remote_configuration) {
+                                return <Badge variant="info">Remote config</Badge>
+                            }
+
                             if (variants && variants.length > 0) {
                                 return (
                                     <div className="flex gap-1 flex-wrap">
@@ -84,7 +96,7 @@ export function FeatureFlagListView({ data, onFlagClick }: FeatureFlagListViewPr
                                 return <RolloutBar percentage={conditionRollout(groups[0]!)} className="min-w-25" />
                             }
 
-                            return <span className="text-muted-foreground">&mdash;</span>
+                            return <NoValue />
                         },
                     },
                     {
@@ -98,7 +110,7 @@ export function FeatureFlagListView({ data, onFlagClick }: FeatureFlagListViewPr
                                     ))}
                                 </div>
                             ) : (
-                                <span className="text-muted-foreground">&mdash;</span>
+                                <NoValue />
                             ),
                     },
                     {
@@ -107,9 +119,11 @@ export function FeatureFlagListView({ data, onFlagClick }: FeatureFlagListViewPr
                         sortable: true,
                         render: (row): ReactNode =>
                             row.updated_at ? (
-                                <span className="text-muted-foreground">{formatDate(row.updated_at)}</span>
+                                <Text size="sm" variant="muted" render={<span />}>
+                                    {formatDate(row.updated_at)}
+                                </Text>
                             ) : (
-                                <span className="text-muted-foreground">&mdash;</span>
+                                <NoValue />
                             ),
                     },
                 ]
@@ -118,9 +132,9 @@ export function FeatureFlagListView({ data, onFlagClick }: FeatureFlagListViewPr
                     <div className="p-4">
                         <div className="flex flex-col gap-2">
                             <div className="flex items-center justify-between">
-                                <span className="text-sm text-muted-foreground">
+                                <Text size="sm" variant="muted" render={<span />}>
                                     {data.count} {data.count === 1 ? 'flag' : 'flags'}
-                                </span>
+                                </Text>
                             </div>
                             <DataTable<FeatureFlagData>
                                 columns={columns}
