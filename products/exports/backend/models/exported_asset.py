@@ -22,8 +22,9 @@ from posthog.models.utils import UUIDT
 from posthog.settings import DEBUG
 from posthog.storage import object_storage
 from posthog.storage.object_storage import ObjectStorageError
-from posthog.utils import absolute_uri
+from posthog.utils import absolute_uri, validate_filters_override
 
+from products.exports.backend.facade.contracts import RENDERED_EXPORT_FORMATS
 from products.exports.backend.facade.exporters import DATASET_EXPORT_KIND as DATASET_EXPORT_KIND
 
 logger = structlog.get_logger(__name__)
@@ -98,15 +99,11 @@ class ExportedAsset(models.Model):
 
     # Formats rendered by the Temporal rasterizer (headless Chromium replaying the recording) rather
     # than the browserless image/CSV path. Values are the ffmpeg output format each one renders to.
-    RASTERIZED_FORMATS: dict[str, str] = {
-        ExportFormat.MP4: "mp4",
-        ExportFormat.WEBM: "webm",
-        ExportFormat.GIF: "gif",
-    }
+    RASTERIZED_FORMATS: dict[str, str] = RENDERED_EXPORT_FORMATS
 
     # Relations
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE)
-    dashboard = models.ForeignKey("dashboards.Dashboard", on_delete=models.CASCADE, null=True)
+    dashboard = models.ForeignKey("dashboards.Dashboard", on_delete=models.CASCADE, null=True, related_name="+")
     insight = models.ForeignKey("product_analytics.Insight", on_delete=models.CASCADE, null=True)
 
     # Content related fields
@@ -228,6 +225,14 @@ class ExportedAsset(models.Model):
         if self.is_dataset_export:
             return DATASET_EXPORT_KIND
         return "unknown"
+
+    def get_dashboard_filters(self) -> dict:
+        saved_filters = (self.dashboard.filters if self.dashboard else None) or {}
+        selected_filters = (self.export_context or {}).get("filters_override")
+        if selected_filters is None:
+            return saved_filters
+        validate_filters_override(selected_filters)
+        return {**saved_filters, **selected_filters}
 
     @property
     def export_kind(self) -> str | None:

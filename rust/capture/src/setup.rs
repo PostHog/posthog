@@ -15,8 +15,11 @@ use common_redis::RedisClient;
 use metrics::gauge;
 use tracing::{info, warn};
 
+use crate::ai_event_limits::AI_MAX_EVENT_BYTES_CEILING;
+use crate::ai_event_size_caps::AiEventSizeCaps;
 use crate::config::{CaptureMode, Config};
 use crate::event_restrictions::{EventRestrictionService, Pipeline, RedisRestrictionsRepository};
+use crate::events::ai_byte_limit::ENVELOPE_WEIGHT_BYTES;
 use crate::global_rate_limiter::{ai_byte_limit_window, GlobalRateLimiter};
 use crate::outputs::{Output, OutputRegistry};
 use crate::producers::{self, ProducerConfig, ProducerName, ProducerRegistry};
@@ -31,7 +34,6 @@ use crate::sinks::noop::NoOpSink;
 use crate::sinks::print::PrintSink;
 use crate::sinks::registry::OutputTable;
 use crate::sinks::s3::S3Sink;
-use crate::v1::constants::CAPTURE_V1_LEGACY_PROPERTY_SPLICE;
 use limiters::overflow::OverflowLimiter;
 use limiters::redis::{QuotaResource, RedisLimiter, ServiceName, OVERFLOW_LIMITER_CACHE_KEY};
 use limiters::token_dropper::TokenDropper;
@@ -337,8 +339,9 @@ pub async fn build_components(
     // metrics or state-cleanup tasks of its own: the global rate limiter owns
     // its background tick loop, its cache eviction, and its own metric series
     // (scoped `<mode>_ai_bytes`).
+    let ai_event_size_caps = ai_event_size_caps(&config, ingestion_message_max_bytes);
     if ai_byte_limit_enabled {
-        warn_if_ai_byte_budget_below_max_event(&config);
+        warn_if_ai_byte_budget_below_max_event(&config, ai_event_size_caps.largest_bytes());
     }
     warn_if_ai_ceiling_exceeds_producer_cap(&config, ingestion_message_max_bytes);
     let ai_byte_rate_limiter = ai_byte_limiter_redis.as_ref().map(|redis| {
@@ -370,7 +373,7 @@ pub async fn build_components(
         config.is_mirror_deploy,
         config.verbose_sample_percent,
         config.ai_max_sum_of_parts_bytes,
-        config.ai_max_event_bytes,
+        ai_event_size_caps,
         config.body_chunk_read_timeout_ms,
         config.body_read_chunk_size_kb,
         capture_v1_max_compressed_body_bytes,
@@ -380,7 +383,6 @@ pub async fn build_components(
         ai_byte_rate_limiter,
         replay_overflow_limiter,
         config.capture_v1_scatter_gather_min_batch,
-        config.capture_v1_legacy_property_splice,
         config.ai_gateway_signing_secret.clone(),
         ingestion_warning_emitter,
     );
@@ -388,15 +390,6 @@ pub async fn build_components(
     info!(
         "config: is_mirror_deploy == {:?} ; log_level == {:?}",
         config.is_mirror_deploy, config.log_level
-    );
-    gauge!(CAPTURE_V1_LEGACY_PROPERTY_SPLICE).set(if config.capture_v1_legacy_property_splice {
-        1.0
-    } else {
-        0.0
-    });
-    info!(
-        capture_v1_legacy_property_splice = config.capture_v1_legacy_property_splice,
-        "capture v1 legacy property splice"
     );
 
     CaptureComponents {
@@ -437,6 +430,47 @@ fn ai_ceiling_exceeds_producer_cap(config: &Config, producer_message_max_bytes: 
     let ceiling = config.ai_max_event_bytes;
     // `0` disables the ceiling, so there is no ordering to be wrong about.
     ceiling != 0 && ceiling >= producer_message_max_bytes as u64
+}
+
+fn ai_event_size_caps(config: &Config, producer_message_max_bytes: u32) -> AiEventSizeCaps {
+    let producer_safe_bytes = producer_safe_ai_event_bytes(producer_message_max_bytes);
+    AiEventSizeCaps::parse(
+        ai_default_event_bytes(config, producer_safe_bytes),
+        config
+            .ai_max_event_bytes_overrides_csv
+            .as_deref()
+            .unwrap_or_default(),
+        producer_safe_bytes,
+    )
+}
+
+/// The largest AI event the producer always carries. Capture writes the event
+/// into the Kafka message as an escaped JSON string, which can double its size,
+/// and the message also holds the `CapturedEvent` envelope that the AI byte
+/// limiter charges for.
+fn producer_safe_ai_event_bytes(producer_message_max_bytes: u32) -> u64 {
+    ((producer_message_max_bytes as u64).saturating_sub(ENVELOPE_WEIGHT_BYTES as u64) / 2)
+        .min(AI_MAX_EVENT_BYTES_CEILING)
+}
+
+/// Only capture-ai lowers its default to fit the producer. Other modes pair a
+/// small AI cap with a small producer limit on purpose, and halving their cap
+/// would refuse AI events that they accept now.
+fn ai_default_event_bytes(config: &Config, producer_safe_bytes: u64) -> u64 {
+    let configured = config.ai_max_event_bytes;
+    if !matches!(config.capture_mode, CaptureMode::Ai) || configured <= producer_safe_bytes {
+        return configured;
+    }
+    // `0` disables the cap, so a producer too small for any event refuses every
+    // event instead.
+    let lowered_to = producer_safe_bytes.max(1);
+    warn!(
+        configured,
+        lowered_to,
+        "AI_MAX_EVENT_BYTES is more than KAFKA_INGESTION_PRODUCER_MESSAGE_MAX_BYTES carries \
+         after escaping; lowering the default AI event cap"
+    );
+    lowered_to
 }
 
 const EVENT_PAYLOAD_MAX_BYTES: usize = BATCH_BODY_SIZE * 5;
@@ -484,8 +518,7 @@ fn warn_if_ai_ceiling_exceeds_producer_cap(config: &Config, producer_message_max
 /// every one of them, because the window budget cannot fit even a single event
 /// at the deployment's ceiling. Both sides come from config, so the check stays
 /// correct when either knob moves.
-fn warn_if_ai_byte_budget_below_max_event(config: &Config) {
-    let max_event_bytes = config.ai_max_event_bytes;
+fn warn_if_ai_byte_budget_below_max_event(config: &Config, max_event_bytes: u64) {
     if max_event_bytes == 0 {
         return;
     }
@@ -497,7 +530,7 @@ fn warn_if_ai_byte_budget_below_max_event(config: &Config) {
             window_secs,
             window_budget,
             max_event_bytes,
-            "AI_BYTE_LIMIT_PER_SECOND yields a window budget below AI_MAX_EVENT_BYTES; \
+            "AI_BYTE_LIMIT_PER_SECOND yields a window budget below the largest AI event cap; \
              a token sending full-size events will be limited on nearly every event"
         );
     }
@@ -828,6 +861,7 @@ fn create_event_restriction_service(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai_event_limits::AI_MAX_EVENT_BYTES_DEFAULT;
     use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
     use rstest::rstest;
     use std::collections::HashMap;
@@ -851,36 +885,6 @@ mod tests {
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
         envconfig::Envconfig::init_from_hashmap(&cfg_env).expect("test config")
-    }
-
-    #[rstest]
-    #[case(None, true)]
-    #[case(Some("true"), true)]
-    #[case(Some("false"), false)]
-    fn capture_v1_legacy_property_splice_reads_its_env_var(
-        #[case] value: Option<&str>,
-        #[case] expected: bool,
-    ) {
-        let mut cfg_env: HashMap<String, String> = [
-            ("REDIS_URL", "redis://localhost:6379/"),
-            ("CAPTURE_MODE", "events"),
-            (
-                "CAPTURE_OUTPUT_ANALYTICS_MAIN_TOPIC",
-                "events_plugin_ingestion",
-            ),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-        if let Some(value) = value {
-            cfg_env.insert(
-                "CAPTURE_V1_LEGACY_PROPERTY_SPLICE".to_string(),
-                value.to_string(),
-            );
-        }
-        let config: Config =
-            envconfig::Envconfig::init_from_hashmap(&cfg_env).expect("test config");
-        assert_eq!(config.capture_v1_legacy_property_splice, expected);
     }
 
     /// The emitter gauge as `(reason, value)`, or `None` if never emitted.
@@ -1242,6 +1246,62 @@ mod tests {
             .expect("boot must proceed when the completeness check is disabled");
     }
 
+    #[test]
+    fn the_overrides_env_var_raises_only_its_tokens() {
+        let cfg_env: HashMap<String, String> = [
+            ("REDIS_URL", "redis://localhost:6379/"),
+            ("CAPTURE_MODE", "ai"),
+            ("AI_MAX_EVENT_BYTES_OVERRIDES_CSV", "phc_big=24000000"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let config: Config =
+            envconfig::Envconfig::init_from_hashmap(&cfg_env).expect("test config");
+
+        let caps = ai_event_size_caps(&config, 64_000_000);
+
+        assert_eq!(caps.for_token("phc_big"), 24_000_000);
+        assert_eq!(caps.for_token("phc_other"), config.ai_max_event_bytes);
+    }
+
+    #[rstest]
+    #[case::fits_an_escaped_event_and_the_envelope(1_000_000, 499_744)]
+    #[case::cap_below_the_envelope_raises_nothing(100, 0)]
+    #[case::never_above_the_shared_ceiling(200_000_000, AI_MAX_EVENT_BYTES_CEILING)]
+    fn raised_caps_stay_under_the_producer_cap(#[case] producer_cap: u32, #[case] expected: u64) {
+        assert_eq!(producer_safe_ai_event_bytes(producer_cap), expected);
+    }
+
+    #[rstest]
+    #[case::ai_lowers_a_default_the_producer_cannot_carry("ai", 12_000_000, 10_485_760, 5_242_624)]
+    #[case::ai_keeps_a_default_the_producer_carries("ai", 12_000_000, 25_000_000, 12_000_000)]
+    #[case::ai_keeps_a_disabled_default("ai", 0, 10_485_760, 0)]
+    #[case::ai_never_lowers_a_default_to_disabled("ai", 12_000_000, 100, 1)]
+    #[case::other_modes_keep_the_configured_default("events", 983_040, 1_000_000, 983_040)]
+    fn the_default_cap_fits_an_escaped_event_on_capture_ai(
+        #[case] mode: &str,
+        #[case] configured: u64,
+        #[case] producer_cap: u32,
+        #[case] expected: u64,
+    ) {
+        let cfg_env: HashMap<String, String> = [
+            ("REDIS_URL", "redis://localhost:6379/"),
+            ("CAPTURE_MODE", mode),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let mut config: Config =
+            envconfig::Envconfig::init_from_hashmap(&cfg_env).expect("test config");
+        config.ai_max_event_bytes = configured;
+
+        assert_eq!(
+            ai_event_size_caps(&config, producer_cap).for_token("phc_any"),
+            expected
+        );
+    }
+
     #[rstest]
     #[case::ai_defaults_carry_a_ceiling_sized_event("ai", None, (AI_BODY_SIZE, AI_BODY_SIZE))]
     #[case::ai_keeps_a_configured_value("ai", Some(1_048_576), (1_048_576, 1_048_576))]
@@ -1274,8 +1334,8 @@ mod tests {
     /// A deployment that raises the producer keeps its headroom; one that never
     /// touched it gets told the default is too high for its broker.
     #[rstest::rstest]
-    #[case::default_ceiling_on_a_default_producer(8_388_608, 1_000_000, true)]
-    #[case::default_ceiling_under_a_raised_producer(8_388_608, 10_485_760, false)]
+    #[case::default_ceiling_on_a_default_producer(AI_MAX_EVENT_BYTES_DEFAULT, 1_000_000, true)]
+    #[case::default_ceiling_under_a_raised_producer(AI_MAX_EVENT_BYTES_DEFAULT, 25_000_000, false)]
     #[case::equal_still_warns(1_000_000, 1_000_000, true)]
     #[case::disabled_ceiling_never_warns(0, 1_000_000, false)]
     fn ai_ceiling_is_checked_against_the_producer_cap(

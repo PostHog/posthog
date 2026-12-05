@@ -18,6 +18,8 @@ WRITER_ALLOWED_DOMAINS = (
     "objects.githubusercontent.com",
     "codeload.github.com",
     "registry.npmjs.org",
+    "pypi.org",
+    "files.pythonhosted.org",
     "posthog.com",
 )
 
@@ -50,6 +52,7 @@ WRITER = TaskProfile(
     create_pr=True,
     finish_tool=False,
     done_on_turn_close=False,
+    done_when_pull_requests_close=True,
     idle_minutes=30,
     inactivity_minutes=10,
     tool_call_minutes=None,

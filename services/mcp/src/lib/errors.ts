@@ -124,6 +124,20 @@ function formatPinnedContextSwitchMessage(pinned: {
     )
 }
 
+/**
+ * Returned for `switch-project` and `switch-organization` when the request carries no
+ * MCP session, `conversation_id` or client conversation id. No later request could
+ * find the saved selection, so the server does not apply the switch.
+ */
+export class ContextSwitchWithoutHandleError extends Error {
+    constructor() {
+        super(
+            'Switch not applied. Retry with the returned `conversation_id` and include it on subsequent calls. If your client cannot retain it, pin the project or organization in the connection URL.'
+        )
+        this.name = 'ContextSwitchWithoutHandleError'
+    }
+}
+
 export const SESSION_RESET_REQUIRED_REASON = 'session_reset_required'
 
 /**
@@ -220,6 +234,7 @@ export type ExecCommandErrorReason =
     | 'invalid_regex'
     | 'unknown_learn_topic'
     | 'needs_confirmation'
+    | 'needs_write_tool'
 
 /**
  * Thrown by the `exec` dispatcher when it rejects a command before any inner
@@ -602,8 +617,8 @@ export function findRecoverableApiError(error: unknown): PostHogApiError | PostH
 }
 
 /**
- * PostHog's own reason for refusing a request: the DRF `detail`, with the field for a validation
- * error, and never a raw body. The reason can repeat values from the request, so error messages
+ * PostHog's own reason for refusing a request: the DRF `detail` or a top-level `message`, with the field
+ * for a validation error, and never a raw body. The reason can repeat values from the request, so error messages
  * leave it out. The hosted server returns it to the agent that sent the request. The CLI prints it
  * only outside CI, because CI logs are often public.
  */
@@ -659,13 +674,60 @@ export function parseApiErrorIdentifiers(body: string): ApiErrorIdentifiers {
     }
 }
 
+export function getApiLimitErrorType(error: PostHogApiError): 'rate_limited' | 'memory_limit' | undefined {
+    if (error.status === 429) {
+        return 'rate_limited'
+    }
+    if (error.status === 503) {
+        const { code } = parseApiErrorIdentifiers(error.body)
+        if (code === 'clickhouse_at_capacity' || code === 'query_ran_concurrently' || code === 'query_capacity') {
+            return 'rate_limited'
+        }
+    }
+    if (error.status === 513 && parseApiErrorIdentifiers(error.body).code === 'clickhouse_memory_limit_exceeded') {
+        return 'memory_limit'
+    }
+    return undefined
+}
+
+export function isExpectedApiError(error: unknown): boolean {
+    const apiError = findRecoverableApiError(error)
+    if (apiError instanceof PostHogApiError) {
+        return (
+            (apiError.status >= 400 && apiError.status < 500) ||
+            getApiLimitErrorType(apiError) !== undefined ||
+            isClickHouseQueryTimeout(apiError)
+        )
+    }
+    return apiError instanceof PostHogValidationError || findPostHogPermissionError(error) !== undefined
+}
+
+function isClickHouseQueryTimeout(error: PostHogApiError): boolean {
+    return error.status === 504 && parseApiErrorIdentifiers(error.body).code === 'query_timeout'
+}
+
+/**
+ * The reason from a DRF `detail`, else from a top-level `message` (some endpoints answer
+ * `{"message", "code"}`). A `code` that looks like an identifier is appended. No other field is read.
+ */
 function drfDetail(body: string): string | undefined {
+    let parsed: unknown
     try {
-        const detail = (JSON.parse(body) as { detail?: unknown } | null)?.detail
-        return typeof detail === 'string' && detail ? detail : undefined
+        parsed = JSON.parse(body)
     } catch {
         return undefined
     }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return undefined
+    }
+    const { detail, message, code } = parsed as { detail?: unknown; message?: unknown; code?: unknown }
+    if (typeof detail === 'string' && detail) {
+        return detail
+    }
+    if (typeof message === 'string' && message) {
+        return typeof code === 'string' && API_ERROR_CODE_PATTERN.test(code) ? `${message} (code: ${code})` : message
+    }
+    return undefined
 }
 
 // The reason can quote text that someone other than the caller wrote, such as notebook content, so
@@ -731,7 +793,8 @@ export function handleToolError(
         error instanceof PinnedContextSwitchError ||
         error instanceof ToolInputValidationError ||
         error instanceof ExecCommandError ||
-        (error instanceof MCPToolResultError && ['validation', 'permission'].includes(error.errorType))
+        (error instanceof MCPToolResultError &&
+            ['validation', 'permission', 'memory_limit', 'rate_limited'].includes(error.errorType))
     ) {
         return {
             content: [
@@ -744,52 +807,25 @@ export function handleToolError(
         }
     }
 
-    // Recoverable: 4xx responses from the PostHog API (and validation errors)
-    // are agent-input failures — the LLM passed a bad id, a stale UUID, or a
-    // value the serializer rejected. Returning the typed error message to the
-    // LLM lets it self-correct on the next turn. Capturing these as exceptions
-    // — fingerprinted by tool name — would create a fresh error tracking issue
-    // for every agent slip-up. Reserve `captureException` for 5xx and
-    // unexpected non-HTTP errors, which are genuinely actionable for engineers.
-    const recoverableApiError = findRecoverableApiError(error)
-    if (recoverableApiError) {
-        const isFourXx =
-            recoverableApiError instanceof PostHogValidationError ||
-            (recoverableApiError.status >= 400 && recoverableApiError.status < 500)
-        if (isFourXx) {
-            return {
-                content: [
-                    {
-                        type: 'text',
-                        text: `Error: [${toolName}]: ${withServerDetail(recoverableApiError.message, recoverableApiError)}`,
-                    },
-                ],
-                isError: true,
-            }
+    const apiError = findRecoverableApiError(error)
+    if (apiError && isExpectedApiError(apiError)) {
+        // A transient limit clears by rerunning the same request, so it skips the endpoint's narrow-the-query hint.
+        const retryHint =
+            apiError instanceof PostHogApiError
+                ? getToolRecoveryHint(
+                      getApiLimitErrorType(apiError) === 'rate_limited'
+                          ? { status: apiError.status, retryAfterSeconds: apiError.retryAfterSeconds }
+                          : apiError
+                  )
+                : undefined
+        const message = retryHint ? `${apiError.message}\n\n${retryHint}` : apiError.message
+        return {
+            content: [{ type: 'text', text: `Error: [${toolName}]: ${withServerDetail(message, apiError)}` }],
+            isError: true,
         }
     }
-
     const permissionError = findPostHogPermissionError(error)
     if (permissionError) {
-        const properties: Record<string, any> = {
-            team: 'growth',
-            tool: toolName,
-            is_permission_error: true,
-            suppress_analytics: suppressAnalytics,
-            missing_scope: permissionError.missingScope,
-            $exception_fingerprint: `posthog-permission-error:${toolName}:${permissionError.missingScope ?? 'unknown'}`,
-        }
-
-        if (sessionUuid) {
-            properties.$session_id = sessionUuid
-        }
-
-        try {
-            getPostHogClient().captureException(permissionError, distinctId, properties)
-        } catch {
-            // Never let observability break the request.
-        }
-
         return {
             content: [
                 {
@@ -820,7 +856,7 @@ export function handleToolError(
     }
 
     try {
-        getPostHogClient().captureException(mcpError, distinctId, properties)
+        getPostHogClient().captureException(mcpError, { distinctId, properties })
     } catch {
         // Never let observability break the request.
     }
@@ -829,16 +865,7 @@ export function handleToolError(
     // failed endpoint has a known recovery path (e.g. a logs query that scanned
     // too much data), append a short "here's how to recover" footer so the agent
     // narrows and retries instead of re-issuing the same failing call.
-    // `recoverableApiError` was unwrapped from any `cause` chain above; only 5xx
-    // reach here (4xx short-circuited earlier).
-    const recoveryHint =
-        recoverableApiError instanceof PostHogApiError
-            ? getToolRecoveryHint({
-                  url: recoverableApiError.url,
-                  status: recoverableApiError.status,
-                  retryAfterSeconds: recoverableApiError.retryAfterSeconds,
-              })
-            : undefined
+    const recoveryHint = apiError instanceof PostHogApiError ? getToolRecoveryHint(apiError) : undefined
 
     return {
         content: [

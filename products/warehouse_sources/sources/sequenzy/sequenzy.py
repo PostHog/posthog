@@ -1,5 +1,7 @@
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Optional
+from urllib.parse import quote
 
 from products.warehouse_sources.sources.sdk import (
     BasePaginator,
@@ -13,11 +15,13 @@ from products.warehouse_sources.sources.sdk import (
     SinglePagePaginator,
     SourceResponse,
     build_dependent_resource,
+    format_datetime,
     frozen,
     make_tracked_session,
     rest_api_resource,
 )
 from products.warehouse_sources.sources.sequenzy.settings import (
+    ACCOUNT_PATH_ID_FIELD,
     ENDPOINTS_CONFIG,
     EVENTS_MAX_WINDOW,
     SEQUENZY_BASE_URL,
@@ -48,13 +52,19 @@ def _paginator_state(resume: SequenzyResumeConfig) -> Optional[dict[str, Any]]:
     return state or None
 
 
+def _with_account_path_id(row: dict[str, Any]) -> dict[str, Any]:
+    # The fan-out binds the path with `str.format`, which does not escape a `/` in the ID.
+    return {**row, ACCOUNT_PATH_ID_FIELD: quote(str(row["externalId"]), safe="")}
+
+
+PARENT_DATA_MAPS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "accounts": _with_account_path_id,
+}
+
+
 def _to_utc(value: datetime | str) -> datetime:
     parsed = datetime.fromisoformat(value.replace("Z", "+00:00")) if isinstance(value, str) else value
     return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
-
-
-def _format_timestamp(value: datetime) -> str:
-    return value.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def _time_filter_params(
@@ -72,7 +82,7 @@ def _time_filter_params(
     start = now - EVENTS_MAX_WINDOW
     if should_use_incremental_field and db_incremental_field_last_value:
         start = max(_to_utc(db_incremental_field_last_value), start)
-    return {"start": _format_timestamp(start), "end": _format_timestamp(now)}
+    return {"start": format_datetime(start, "iso_z_millis"), "end": format_datetime(now, "iso_z_millis")}
 
 
 def _make_paginator(config: SequenzyEndpointConfig) -> BasePaginator:
@@ -159,7 +169,7 @@ def sequenzy_source(
     resource: Any
     if endpoint_config.fanout is not None:
         parent_config = ENDPOINTS_CONFIG[endpoint_config.fanout.parent_name]
-        window_end = _format_timestamp(now)
+        window_end = format_datetime(now, "iso_z_millis")
 
         def save_fanout_checkpoint(state: Optional[dict[str, Any]]) -> None:
             if state:
@@ -186,6 +196,7 @@ def sequenzy_source(
                 "data_selector": endpoint_config.data_selector,
             },
             child_params_extra=_request_params(endpoint_config, time_filter_params),
+            parent_data_map=PARENT_DATA_MAPS.get(parent_config.name),
             resume_hook=save_fanout_checkpoint,
             initial_paginator_state=resume_config.fanout_state if resume_config else None,
             resume_parent_pagination=True,

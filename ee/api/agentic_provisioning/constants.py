@@ -3,6 +3,15 @@
 from __future__ import annotations
 
 import re
+from typing import TypeGuard
+
+from django.core.cache import caches
+from django.utils.connection import ConnectionProxy
+
+PROVISIONING_CACHE_ALIAS = "provisioning"
+provisioning_cache = ConnectionProxy(caches, PROVISIONING_CACHE_ALIAS)
+PROVISIONING_MEMO_CACHE_ALIAS = "provisioning_memo"
+provisioning_memo_cache = ConnectionProxy(caches, PROVISIONING_MEMO_CACHE_ALIAS)
 
 AUTH_CODE_CACHE_PREFIX = "provisioning_auth_code:"
 PENDING_AUTH_CACHE_PREFIX = "provisioning_pending_auth:"
@@ -45,10 +54,19 @@ CLIENT_REGISTRATION_IP_RATE_LIMIT_MAX = 120
 # partner traffic reaches, so it leaves room for bulk provisioning while still bounding
 # how many workers one caller can tie up.
 REGION_PROXY_RATE_LIMIT = "300/minute"
+# Forwarding cap while Redis is down. Every process keeps its own count per address, so one caller's total is
+# this times the number of web processes, and it sits well below the per-IP ceiling to keep that total bounded.
+REGION_PROXY_OUTAGE_RATE_LIMIT = "30/minute"
 
 # Matches the state parameter allowed by the auth endpoint's RFC 7636 spec.
 SAFE_STATE_RE = re.compile(r"^[A-Za-z0-9_\-]{1,256}$")
 CODE_CHALLENGE_RE = re.compile(r"[A-Za-z0-9_\-]+")
+SINGLE_USE_TOKEN_RE = re.compile(r"[A-Za-z0-9_\-]{1,128}")
+
+
+def is_well_formed_token(token: object) -> TypeGuard[str]:
+    return isinstance(token, str) and SINGLE_USE_TOKEN_RE.fullmatch(token) is not None
+
 
 # Mirrors PersonalAPIKey.label's CharField(max_length=40) - keep in sync if that ever changes.
 PROVISIONED_PAT_LABEL_MAX_LENGTH = 40
@@ -58,6 +76,22 @@ PROVISIONED_PAT_LABEL_MAX_LENGTH = 40
 # and the team name would disappear from the truncated result.
 PROVISIONED_PAT_LABEL_PREFIX_MAX_LENGTH = 25
 
-# Default access token expiry.
-ACCESS_TOKEN_EXPIRY_SECONDS = 365 * 24 * 3600
+# Wildcard DNS services: every subdomain resolves to an IP address in its own name, or to
+# loopback. Anyone can point one at a server they run and receive mail there, so each gives an
+# unlimited supply of email domains that no disposable-email list covers. Subdomains match too.
+WILDCARD_DNS_EMAIL_DOMAINS: frozenset[str] = frozenset(
+    {
+        "sslip.io",
+        "nip.io",
+        "xip.io",
+        "traefik.me",
+        "backname.io",
+        "localtest.me",
+        "lvh.me",
+        "lacolhost.com",
+        "localhost.direct",
+        "local.gd",
+    }
+)
+
 PARTNER_TOKEN_EXPIRY_SECONDS = 3600

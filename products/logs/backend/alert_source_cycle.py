@@ -14,6 +14,7 @@ logs stack would have said given the same configuration. The lifecycle decision 
 the shared machine configured with this source's policy, not from the logs product.
 """
 
+import os
 import json
 import time
 from collections.abc import Mapping, Sequence
@@ -26,6 +27,9 @@ from uuid import UUID, uuid4
 from django.conf import settings
 
 import structlog
+from pydantic import ValidationError as PydanticValidationError
+
+from posthog.schema import PropertyGroupFilter
 
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.dataclasses import frozen
@@ -108,14 +112,12 @@ from products.logs.backend.alert_group_columns import grouping_problem
 from products.logs.backend.models import LogsAlertConfiguration
 from products.logs.backend.platform_alert_backfill import SETTINGS_FIELDS, platform_upsert_of
 from products.logs.backend.platform_source_config import filters_of, logs_alert_url
-
-# Private to the production activity. Reimplementing it would let this path drift from
-# what the logs stack evaluates. Promoting it to a shared home is the deeper fix.
-from products.logs.backend.temporal.activities import _detect_broken_filter_config
 from products.logs.backend.temporal.batch_slot import LogsBatchAdmission, LogsBatchSlot
-from products.logs.backend.temporal.constants import MAX_ALERT_COHORT_SIZE
 
 logger = structlog.get_logger(__name__)
+
+# Bounds the ClickHouse read and the worker-side materialization of one cohort query.
+MAX_ALERT_COHORT_SIZE = int(os.environ.get("LOGS_ALERTING_MAX_ALERT_COHORT_SIZE", "50"))
 
 # A fleet-wide burst would otherwise return one activity payload over Temporal's ~2 MiB limit,
 # which fails the whole batch rather than truncating it. The bound drops an outcome along with
@@ -201,6 +203,20 @@ class _QuerySubject:
 
 # The snooze lives on the alert row rather than the copy, and no history row states it.
 _LIVE_FIELDS: Final = (*SETTINGS_FIELDS, "snooze_until")
+
+
+def _detect_broken_filter_config(filters: object) -> str | None:
+    """The reason `filters` can never evaluate, or None when the shape is worth a query."""
+    if not isinstance(filters, dict):
+        return f"filters must be a JSON object, got {type(filters).__name__}"
+    filter_group = filters.get("filterGroup")
+    if not filter_group:
+        return None
+    try:
+        PropertyGroupFilter.model_validate(filter_group)
+    except PydanticValidationError as e:
+        return f"Invalid filterGroup shape: {e.errors()[0]['msg']}"
+    return None
 
 
 def _broken_condition(check: PlatformAlertCheckInput) -> str | None:
@@ -501,12 +517,10 @@ def _ungrouped_move(check: PlatformAlertCheckInput, outcome: Outcome) -> dict[st
 
 
 def _has_incident_destination(check: PlatformAlertCheckInput) -> bool:
-    """Whether a destination of this alert follows the incident events, as a HogFunction or as a
-    destination the platform keeps. Read only on a firing edge. A copy's destinations are always
-    HogFunctions, so only an alert with no logs row can have the platform's."""
-    if check.legacy_configuration_id is None and has_incident_destination(
-        team_id=check.team_id, configuration_id=check.id
-    ):
+    """Whether a destination of this alert follows the incident events, as a HogFunction, as a
+    destination the platform keeps, or as a receiver one of its routes sends to. Read only on a
+    firing edge."""
+    if has_incident_destination(team_id=check.team_id, configuration_id=check.id):
         return True
     return bool(
         configured_destination_template_ids(
@@ -688,22 +702,26 @@ def _as_configured_now(
     A copy whose logs alert is gone or disabled stops: the logs stack runs no check for it, so it
     switches itself off, and the next backfill turns it back on if the alert is enabled again.
 
-    A copy the platform owns is not a seed: every edit reaches it directly, from the logs API or the
-    platform's, so it is evaluated as stored. It still needs its logs row on the copy's team. A row in
-    a child environment has its logs there, and the query would read the project's instead.
-
-    An alert the platform created without a logs row is evaluated as stored. It is always on a
-    project, because a create refuses an environment.
+    An alert the platform owns is not a seed: every edit reaches it directly, from the logs API or the
+    platform's, so it is evaluated as stored, and its logs row is not read.
     """
-    legacy_ids = [check.legacy_configuration_id for check in checks if check.legacy_configuration_id is not None]
-    alerts = {alert.id: alert for alert in LogsAlertConfiguration.objects.filter(team_id=team_id, id__in=legacy_ids)}
+    seed_ids = [
+        check.legacy_configuration_id
+        for check in checks
+        if not check.owned_by_platform and check.legacy_configuration_id is not None
+    ]
+    alerts = (
+        {alert.id: alert for alert in LogsAlertConfiguration.objects.filter(team_id=team_id, id__in=seed_ids)}
+        if seed_ids
+        else {}
+    )
     current: list[PlatformAlertCheckInput] = []
     stopped: list[Decision] = []
     for check in checks:
-        alert = alerts.get(check.legacy_configuration_id)
-        if check.owned_by_platform and (check.legacy_configuration_id is None or alert is not None):
+        if check.owned_by_platform:
             current.append(check)
             continue
+        alert = alerts.get(check.legacy_configuration_id)
         if alert is None or not alert.enabled:
             stopped.append(_stopped(check, now=now))
             continue

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from posthog.dataclasses import frozen
 
-from products.tasks.backend.constants import DEFAULT_TRUSTED_DOMAINS
+from products.tasks.backend.constants import DEFAULT_RESUME_SNAPSHOT_TTL_DAYS, DEFAULT_TRUSTED_DOMAINS
 
 if TYPE_CHECKING:
     from posthog.temporal.oauth import PosthogMcpScopes
@@ -82,6 +82,12 @@ class SourceKind(StrEnum):
     LOOP = "loop"
 
 
+class EndsRun(StrEnum):
+    AGENT = "agent"
+    ON_REQUEST = "on_request"
+    CALLER = "caller"
+
+
 @frozen
 class TaskSource:
     kind: SourceKind
@@ -107,10 +113,27 @@ class NetworkPolicy:
     levels: tuple[NetworkAccess, ...]
     allowed_domains: tuple[str, ...] = ()
     include_default_domains: bool = False
+    # False drops the shared `*.posthog.com` and direct provider hosts, keeping only the run's own endpoints.
+    shared_infrastructure: bool = True
+    # A picked environment sets only the network access, never its variables or image.
+    picked_environment_network_only: bool = False
 
     def __post_init__(self) -> None:
         if not self.levels:
             raise TaskProfileError("A network policy needs at least one level")
+
+
+@frozen
+class AgentPolicy:
+    ends_run: EndsRun = EndsRun.AGENT
+    finish_report_required: bool = False
+    report_activity_tool: bool = False
+    pr_thread_link: bool = False
+    # Browser session auth records no client, so such a task counts as created in the web app.
+    web_client_by_default: bool = False
+    expects_system_prompt: bool = False
+    # MCP tools only, with no commands or local file writes. The agent refuses any runtime but codex.
+    tool_only: bool = False
 
 
 @frozen
@@ -200,6 +223,7 @@ class TaskProfile:
     # True gives the agent a finish tool that moves the task to done.
     finish_tool: bool
     done_on_turn_close: bool
+    done_when_pull_requests_close: bool
 
     # How long the sandbox stays up after a turn closes, in case someone replies. After that the
     # task snapshots, releases the sandbox and goes idle. TaskRunOptions.idle_minutes can lower it.
@@ -228,7 +252,9 @@ class TaskProfile:
     # wake and snapshots the task.
     finish_in_flight: bool
 
+    agent_policy: AgentPolicy = AgentPolicy()
     enforced_checks: frozenset[ContractCheck] = frozenset()
+    resume_snapshot_ttl_days: int = DEFAULT_RESUME_SNAPSHOT_TTL_DAYS
 
 
 @frozen
@@ -320,9 +346,27 @@ MAX_MCP_EXCLUDE_TOOLS = 32
 _profiles: dict[str, TaskProfile] = {}
 
 
+def _check_tool_only_profile(profile: TaskProfile) -> None:
+    """A tool-only run pre-approves its PostHog MCP calls, so only the token's scopes bound them."""
+    from posthog.temporal.oauth import MCP_WRITE_SCOPES, resolve_scopes  # noqa: PLC0415
+
+    if not profile.agent_policy.tool_only:
+        return
+    if profile.mcp_store_servers or profile.personal_mcp:
+        raise TaskProfileError(
+            f"Task profile {profile.key!r} is tool-only and cannot mount Store or personal MCP servers"
+        )
+    writes = set(resolve_scopes(profile.mcp_scopes, include_internal_scopes=False)) & set(MCP_WRITE_SCOPES)
+    if writes:
+        raise TaskProfileError(f"Task profile {profile.key!r} is tool-only and cannot take MCP write scopes")
+
+
 def register_task_profile(profile: TaskProfile) -> None:
     if len(profile.mcp_exclude_tools) > MAX_MCP_EXCLUDE_TOOLS:
         raise TaskProfileError(f"Task profile {profile.key!r} hides more than {MAX_MCP_EXCLUDE_TOOLS} MCP tools")
+    if profile.resume_snapshot_ttl_days < 1:
+        raise TaskProfileError(f"Task profile {profile.key!r} must keep resume snapshots for at least one day")
+    _check_tool_only_profile(profile)
     existing = _profiles.get(profile.key)
     if existing is not None and existing != profile:
         raise TaskProfileError(f"Task profile {profile.key!r} is already registered with different values")

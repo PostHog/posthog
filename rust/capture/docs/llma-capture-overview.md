@@ -33,7 +33,10 @@ Authentication is a `Bearer <token>` Authorization header, validated before any 
 ### Size limits
 
 - Event part: 32KB (`MAX_EVENT_SIZE`).
-- Event + properties combined: 960KB (`MAX_COMBINED_SIZE`, 1MB minus 64KB of headroom).
+- Event + properties combined: `AI_MAX_EVENT_BYTES` (default 12 MB, `max_event_bytes_default` in `products/ai_observability/shared/crosslang/ai_event_limits.json`), the same per-event cap every AI path applies.
+  On capture-ai, `AI_MAX_EVENT_BYTES_OVERRIDES_CSV` raises it for listed project tokens to 24 MB or 48 MB (comma-separated `token=bytes`), never above the shared ceiling or half of what the Kafka producer accepts, because escaping the event into the Kafka message can double its size.
+  Invalid entries are logged and skipped. A raised cap is lowered to that bound, and skipped when that leaves it at or below the default, as on capture-analytics. On capture-ai the default is lowered to the same bound.
+  The request body limit below still bounds `/i/v0/ai` at 110% of `AI_MAX_SUM_OF_PARTS_BYTES`.
 - Request body: 110% of `AI_MAX_SUM_OF_PARTS_BYTES` (default 25MB), enforced by the router's body limit and the streaming body reader.
 
 ### Compression

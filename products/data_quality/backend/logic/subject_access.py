@@ -16,10 +16,12 @@ from collections.abc import Callable, Collection, Sequence
 from dataclasses import field
 from functools import cache
 from itertools import batched
-from typing import TYPE_CHECKING, Any, Optional, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 from uuid import UUID
 
 from django.db.models import Exists, OuterRef, Q, QuerySet
+
+from opentelemetry import trace
 
 from posthog.hogql.database.database import Database, system_table_denials
 from posthog.hogql.database.schema.information_schema import DeniedTableMatcher
@@ -28,6 +30,8 @@ from posthog.hogql.database.schema.system import SystemTables
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 
+from products.authorization.backend.facade.contracts import Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.data_catalog.backend.facade import api as data_catalog_facade
 from products.data_catalog.backend.facade.contracts import MetricSummary
 from products.data_modeling.backend.facade import api as data_modeling_facade
@@ -36,8 +40,10 @@ from products.warehouse_sources.backend.facade import api as warehouse_facade
 from ..facade.enums import SubjectType
 from ..models import DataQualityCheck, DataQualityCheckRun
 from . import posthog_tables
+from .access import access_controls_supported, allowed_table_ids, allowed_view_ids, can_access, can_edit_organization
 from .checks import latest_run_ids
 from .contracts import SubjectIdentity, SubjectRef
+from .errors import CheckConfigError
 from .exceptions import SubjectAccessUnverifiable
 from .registry import all_specs, get_spec
 from .spec import CheckTypeSpec
@@ -47,6 +53,8 @@ if TYPE_CHECKING:
     from posthog.models import Team, User
 
     from products.access_control.backend.facade.user_access_control import UserAccessControl
+
+tracer = trace.get_tracer(__name__)
 
 _SUBJECT_TYPE_KEY = "subject_type"
 _SUBJECT_UUID_KEY = "subject_uuid"
@@ -65,7 +73,7 @@ _CHECK_VISIBILITY_FIELDS = (
 )
 
 
-def can_be_object_denied(user_access_control: Optional["UserAccessControl"]) -> bool:
+def can_be_object_denied(team: "Team", subject: Subject | None) -> bool:
     """Whether object-level warehouse denial can apply to this caller at all.
 
     False for an org admin, or an organization without access controls: neither can be denied a
@@ -73,11 +81,7 @@ def can_be_object_denied(user_access_control: Optional["UserAccessControl"]) -> 
     everyone else the set can also be empty *because* the subject they were denied was deleted, so
     this -- never the emptiness of the set -- decides whether a gate applies.
     """
-    return (
-        user_access_control is not None
-        and not user_access_control.is_organization_admin
-        and user_access_control.access_controls_supported
-    )
+    return not can_edit_organization(team, subject) and access_controls_supported(team)
 
 
 @frozen
@@ -161,9 +165,11 @@ class DenialContext:
     database: DeferredDatabase
     metadata: "SubjectMetadata"
     matcher: DeniedTableMatcher = field(init=False, repr=False, compare=False)
+    readable_names: frozenset[str] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "matcher", DeniedTableMatcher(self.denied))
+        object.__setattr__(self, "readable_names", _readable_subject_names(self.readable, self.metadata))
 
 
 @frozen
@@ -220,10 +226,10 @@ class ReferenceGate:
 def reference_gate(
     team: "Team",
     user: "User",
-    user_access_control: "UserAccessControl",
     *,
     references: NoticeReferences,
     unentitled: Collection[str] | None = None,
+    user_access_control: "UserAccessControl | None" = None,
 ) -> ReferenceGate:
     """One person's access to the subjects a single check reads. A few narrow queries, no build.
 
@@ -236,25 +242,22 @@ def reference_gate(
         # left out of the lookup and fails closed in ``ReadableSubjects.contains``.
         if reference.subject_type in referenced and (identifier := _as_uuid(reference.subject_uuid)) is not None:
             referenced[reference.subject_type].add(identifier)
+    subject = Subject(user_id=user.pk)
     matcher = DeniedTableMatcher(system_table_denials(team, user, user_access_control, unentitled=unentitled))
     return ReferenceGate(
         readable=ReadableSubjects(
-            table_ids=warehouse_facade.allowed_table_ids(
-                team.id, user_access_control, ids=referenced[SubjectType.TABLE]
+            table_ids=warehouse_facade.allowed_table_ids_for(team.id, subject, ids=referenced[SubjectType.TABLE]),
+            view_ids=data_modeling_facade.allowed_saved_query_ids_for(
+                team.id, subject, ids=referenced[SubjectType.VIEW]
             ),
-            view_ids=data_modeling_facade.allowed_saved_query_ids(
-                team.id, user_access_control, ids=referenced[SubjectType.VIEW]
-            ),
-            posthog_table_ids=readable_posthog_table_ids(user_access_control, matcher),
+            posthog_table_ids=readable_posthog_table_ids(team, subject, matcher),
         ),
         matcher=matcher,
     )
 
 
-def readable_posthog_table_ids(
-    user_access_control: "UserAccessControl", matcher: DeniedTableMatcher
-) -> frozenset[UUID]:
-    if not user_access_control.check_access_level_for_resource(posthog_tables.RESOURCE, "viewer"):
+def readable_posthog_table_ids(team: "Team", subject: Subject | None, matcher: DeniedTableMatcher) -> frozenset[UUID]:
+    if not can_access(team, subject, ResourceType(posthog_tables.RESOURCE), Action.VIEW):
         return frozenset()
     return frozenset(entry.id for entry in posthog_tables.TABLES if not matcher.matches([entry.name]))
 
@@ -266,6 +269,7 @@ class SubjectMetadata:
     table_names: dict[UUID, str]
     table_keys: dict[UUID, str]
     view_names: dict[UUID, str]
+    hogql_referenceable_view_ids: frozenset[UUID]
     metrics: tuple[MetricSummary, ...]
 
 
@@ -279,8 +283,24 @@ def subject_metadata(team_id: int) -> SubjectMetadata:
         view_names={
             UUID(view_id): name for view_id, name in data_modeling_facade.all_saved_query_names(team_id).items()
         },
+        hogql_referenceable_view_ids=data_modeling_facade.hogql_referenceable_saved_query_ids(team_id),
         metrics=tuple(data_catalog_facade.live_metric_summaries(team_id)),
     )
+
+
+def _readable_subject_names(readable: ReadableSubjects, metadata: SubjectMetadata) -> frozenset[str]:
+    table_names = {
+        spelling
+        for table_id in readable.table_ids
+        if (name := metadata.table_names.get(table_id)) is not None
+        for spelling in (name, metadata.table_keys.get(table_id, name))
+    }
+    view_names = {
+        name
+        for view_id in readable.view_ids & metadata.hogql_referenceable_view_ids
+        if (name := metadata.view_names.get(view_id)) is not None
+    }
+    return frozenset(table_names | view_names)
 
 
 def readable_subjects(
@@ -309,25 +329,14 @@ def readable_subjects(
     )
 
 
-def unreachable_subject_names(
-    team_id: int, user_access_control: Optional["UserAccessControl"], metadata: SubjectMetadata
-) -> set[str]:
+def unreachable_subject_names(team: "Team", subject: Subject | None, metadata: SubjectMetadata) -> set[str]:
     """Every name this caller cannot reach, in both spellings a query can write.
 
     A source table answers to its row name and to its dotted key, and the gate that reads this
-    matches leaf names, so recording only one of the two would let the other spelling through. No
-    access-control context means nothing is reachable, which is how a service token fails closed.
+    matches leaf names, so recording only one of the two would let the other spelling through.
     """
-    allowed_tables = (
-        warehouse_facade.allowed_table_ids(team_id, user_access_control)
-        if user_access_control is not None
-        else frozenset()
-    )
-    allowed_views = (
-        data_modeling_facade.allowed_saved_query_ids(team_id, user_access_control)
-        if user_access_control is not None
-        else frozenset()
-    )
+    allowed_tables = allowed_table_ids(team, subject)
+    allowed_views = allowed_view_ids(team, subject)
     denied = {
         spelling
         for identifier, name in metadata.table_names.items()
@@ -338,15 +347,16 @@ def unreachable_subject_names(
     return denied
 
 
-def denial_context(team_id: int, database: Database, *, metadata: SubjectMetadata | None = None) -> DenialContext:
+def denial_context(
+    team: "Team", subject: Subject | None, database: Database, *, metadata: SubjectMetadata | None = None
+) -> DenialContext:
     """The caller's denial state, from a HogQL database that has already been built for them."""
-    metadata = metadata if metadata is not None else subject_metadata(team_id)
-    access = database.user_access_control
-    denied = set(database._denied_tables) | unreachable_subject_names(team_id, access, metadata)
-    can_read_catalog = access is not None and access.check_access_level_for_resource("data_catalog", "viewer")
+    metadata = metadata if metadata is not None else subject_metadata(team.id)
+    denied = set(database._denied_tables) | unreachable_subject_names(team, subject, metadata)
+    can_read_catalog = can_access(team, subject, ResourceType.DATA_CATALOG, Action.VIEW)
     return DenialContext(
         readable=readable_subjects(
-            team_id,
+            team.id,
             denied,
             can_read_catalog=can_read_catalog,
             metadata=metadata,
@@ -357,12 +367,13 @@ def denial_context(team_id: int, database: Database, *, metadata: SubjectMetadat
     )
 
 
+@tracer.start_as_current_span("data_quality.caller_denial_context")
 def caller_denial_context(
     team: "Team",
     user: "User",
-    user_access_control: "UserAccessControl",
     *,
     metadata: SubjectMetadata | None = None,
+    user_access_control: "UserAccessControl | None" = None,
 ) -> DenialContext:
     """The caller's denial state, read from their grants. Defers the HogQL database build.
 
@@ -371,13 +382,14 @@ def caller_denial_context(
     :class:`DeferredDatabase` for the one verdict that needs the whole name universe.
     """
     try:
+        subject = Subject(user_id=user.pk)
         metadata = metadata if metadata is not None else subject_metadata(team.id)
         denied = set(system_table_denials(team, user, user_access_control))
-        denied.update(unreachable_subject_names(team.id, user_access_control, metadata))
+        denied.update(unreachable_subject_names(team, subject, metadata))
         readable = readable_subjects(
             team.id,
             denied,
-            can_read_catalog=user_access_control.check_access_level_for_resource("data_catalog", "viewer"),
+            can_read_catalog=can_access(team, subject, ResourceType.DATA_CATALOG, Action.VIEW),
             metadata=metadata,
         )
     except Exception as err:
@@ -516,6 +528,7 @@ def readable_check_subjects(
     )
 
 
+@tracer.start_as_current_span("data_quality.visible_check_queryset")
 def visible_check_queryset(
     team_id: int, queryset: QuerySet[DataQualityCheck], context: DenialContext
 ) -> QuerySet[DataQualityCheck]:
@@ -553,6 +566,8 @@ def definition_reads_unreadable_subject(
         return False
     try:
         refs = referenced_subjects(team_id, check_type, config, subject=subject)
+    except CheckConfigError:
+        return True
     except Exception as err:
         capture_exception(err)
         return True
@@ -564,7 +579,10 @@ def definition_reads_unreadable_subject(
         return False
     if context.matcher.matches(refs.names):
         return True
-    return bool(unconfirmable_subject_names(refs.names, context.database.get()))
+    names_outside_the_warehouse = tuple(name for name in refs.names if name not in context.readable_names)
+    if not names_outside_the_warehouse:
+        return False
+    return bool(unconfirmable_subject_names(names_outside_the_warehouse, context.database.get()))
 
 
 def unconfirmable_subject_names(names: tuple[str, ...], database: Database) -> set[str]:
@@ -678,6 +696,8 @@ def pin_referenced_subjects(
         pinned = list(_pin_names(team_id, references.names).values())
         if references.related_subject is not None:
             pinned.append(references.related_subject)
+    except CheckConfigError:
+        return None
     except Exception as err:
         capture_exception(err)
         return None

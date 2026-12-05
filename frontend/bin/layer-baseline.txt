@@ -25,7 +25,6 @@ frontend/src/layout/panel-layout/DatabaseTree/SyncMoreNotice.tsx -> frontend/src
 frontend/src/layout/panel-layout/DatabaseTree/SyncMoreNotice.tsx -> products/data_warehouse/frontend/shared/components/SourceIcon.tsx
 frontend/src/layout/panel-layout/PanelLayout.tsx -> products/conversations/frontend/supportTicketCounterLogic.ts
 frontend/src/layout/panel-layout/ProjectTree/customIconRegistry.tsx -> products/conversations/frontend/components/SupportNavBadge/index.tsx
-frontend/src/layout/panel-layout/ProjectTree/menus/MenuItems.tsx -> frontend/src/scenes/settings/environment/GroupAnalyticsConfig.tsx
 frontend/src/layout/panel-layout/ProjectTree/menus/MenuItems.tsx -> frontend/src/scenes/settings/environment/groupAnalyticsConfigLogic.ts
 frontend/src/layout/panel-layout/ProjectTree/menus/MenuItems.tsx -> frontend/src/scenes/terminal/terminalDockLogic.ts
 frontend/src/layout/panel-layout/ProjectTree/menus/SessionReplayMenuItems.tsx -> frontend/src/scenes/session-recordings/collections/sessionRecordingCollectionsLogic.ts
@@ -47,10 +46,6 @@ frontend/src/layout/today/TodayObjectHoverCard.tsx -> frontend/src/scenes/projec
 frontend/src/layout/today/TodayPanelTaskMenuItems.tsx -> products/posthog_ai/frontend/api/menus.ts
 frontend/src/layout/today/TodayProductsAnalyticsHint.tsx -> frontend/src/scenes/analytics/AnalyticsTypeIcon.tsx
 frontend/src/layout/today/TodayProductsAnalyticsHint.tsx -> frontend/src/scenes/analytics/analyticsUtils.ts
-frontend/src/layout/today/TodaySessionBadges.tsx -> products/tasks/frontend/spaces/TaskPullRequestChip.tsx
-frontend/src/layout/today/TodaySessionBadges.tsx -> products/tasks/frontend/spaces/TaskUserAvatar.tsx
-frontend/src/layout/today/TodaySessionHoverCard.tsx -> products/tasks/frontend/spaces/TaskPullRequestChip.tsx
-frontend/src/layout/today/TodaySessionHoverCard.tsx -> products/tasks/frontend/spaces/TaskUserAvatar.tsx
 frontend/src/layout/today/TodaySessionRow.tsx -> products/posthog_ai/frontend/api/logics.ts
 frontend/src/layout/today/TodaySettingsSidebar.tsx -> frontend/src/scenes/settings/settingsLogic.ts
 frontend/src/layout/today/TodaySettingsSidebar.tsx -> frontend/src/scenes/settings/settingsNavTree.ts
@@ -74,10 +69,6 @@ frontend/src/layout/today/todayShellLogic.ts -> frontend/src/scenes/analytics/an
 frontend/src/layout/today/todayShellLogic.ts -> frontend/src/scenes/library/libraryUtils.ts
 frontend/src/layout/today/todayShellLogic.ts -> frontend/src/scenes/settings/settingsSectionScenes.ts
 frontend/src/layout/today/todaySpacesLogic.ts -> frontend/src/scenes/max/maxGlobalLogic.tsx
-frontend/src/layout/today/todaySpacesLogic.ts -> products/tasks/frontend/spaces/taskPullRequests.ts
-frontend/src/layout/today/todayWorkItems.ts -> products/tasks/frontend/spaces/TaskUserAvatar.tsx
-frontend/src/layout/today/todayWorkItems.ts -> products/tasks/frontend/spaces/spacePresence.ts
-frontend/src/layout/today/todayWorkItems.ts -> products/tasks/frontend/spaces/taskPullRequests.ts
 frontend/src/lib/api.ts -> frontend/src/exporter/exporterViewLogic.ts
 frontend/src/lib/api.ts -> frontend/src/lib/apiRequestTiming.ts
 frontend/src/lib/api.ts -> frontend/src/lib/logic/apiStatusLogic.ts
@@ -168,7 +159,6 @@ frontend/src/lib/components/IngestionControls/TriggerMatchChoice.tsx -> frontend
 frontend/src/lib/components/IngestionControls/triggers/EventTrigger.tsx -> frontend/src/scenes/settings/environment/replayTriggersLogic.ts
 frontend/src/lib/components/IngestionControls/triggers/FlagTrigger/flagTriggerLogic.ts -> frontend/src/scenes/feature-flags/featureFlagLogic.ts
 frontend/src/lib/components/IngestionControls/triggers/UrlConfig.tsx -> frontend/src/scenes/session-recordings/components/AiRegexHelper/AiRegexHelper.tsx
-frontend/src/lib/components/IngestionControls/triggers/triggerGroups/TriggerGroupsEditor.tsx -> frontend/src/scenes/settings/environment/ReplayTriggers.tsx
 frontend/src/lib/components/IngestionControls/triggers/triggerGroups/TriggerGroupsEditor.tsx -> frontend/src/scenes/settings/environment/SessionRecordingSettings.tsx
 frontend/src/lib/components/InsightLabel/index.tsx -> frontend/src/scenes/insights/utils/resultSeries.ts
 frontend/src/lib/components/InsightLabel/index.tsx -> products/product_analytics/frontend/insights/trends/mathsLogic.tsx
@@ -212,7 +202,6 @@ frontend/src/lib/components/Scenes/InsightSubscribeProminentButton.tsx -> produc
 frontend/src/lib/components/Scenes/InsightSubscribeProminentButton.tsx -> products/subscriptions/frontend/components/Subscriptions/utils.tsx
 frontend/src/lib/components/Scenes/SceneMenuBarAddToNotebook.tsx -> frontend/src/scenes/notebooks/NotebookSelectButton/notebookSelectButtonLogic.ts
 frontend/src/lib/components/Scenes/SceneMenuBarAddToNotebook.tsx -> frontend/src/scenes/notebooks/types.ts
-frontend/src/lib/components/Scenes/SceneMenuBarPinItem.tsx -> frontend/src/scenes/analytics/analyticsPinnedLogic.ts
 frontend/src/lib/components/Search/searchItems.tsx -> products/customer_analytics/frontend/components/Accounts/accountStatusTags.ts
 frontend/src/lib/components/Search/searchListsLogic.tsx -> frontend/src/scenes/settings/flagGating.ts
 frontend/src/lib/components/Search/searchListsLogic.tsx -> frontend/src/scenes/settings/organization/organizationIntegrationsLogic.ts
@@ -284,7 +273,6 @@ frontend/src/lib/utils/accessControlUtils.ts -> frontend/src/scenes/sceneTypes.t
 frontend/src/lib/utils/deleteWithUndo.tsx -> frontend/src/layout/panel-layout/ProjectTree/projectTreeLogic.tsx
 frontend/src/lib/utils/deleteWithUndo.tsx -> frontend/src/scenes/dashboard/liveDashboardIds.ts
 frontend/src/lib/utils/eventUsageLogic.ts -> frontend/src/lib/logic/preflightLogic.tsx
-frontend/src/lib/utils/eventUsageLogic.ts -> frontend/src/scenes/product-tours/constants.ts
 frontend/src/lib/utils/eventUsageLogic.ts -> frontend/src/scenes/userLogic.ts
 frontend/src/lib/utils/eventUsageLogic.ts -> products/experiments/frontend/experimentStatus.ts
 frontend/src/lib/utils/events.ts -> frontend/src/taxonomy/taxonomy.tsx
@@ -348,7 +336,6 @@ frontend/src/queries/nodes/DataVisualization/DataVisualization.tsx -> frontend/s
 frontend/src/queries/nodes/DataVisualization/DataVisualization.tsx -> frontend/src/scenes/insights/insightDataLogic.tsx
 frontend/src/queries/nodes/DataVisualization/DataVisualization.tsx -> frontend/src/scenes/insights/insightLogic.tsx
 frontend/src/queries/nodes/DataVisualization/DataVisualization.tsx -> products/alerts/frontend/logic/insightAlertsLogic.ts
-frontend/src/queries/nodes/DataVisualization/DataVisualization.tsx -> products/business_intelligence/frontend/BIChartAxisControls.tsx
 frontend/src/queries/nodes/DataVisualization/DataVisualization.tsx -> products/business_intelligence/frontend/BIChartYearLabels.tsx
 frontend/src/queries/nodes/DataVisualization/DataVisualization.tsx -> products/business_intelligence/frontend/BIComparisonSummary.tsx
 frontend/src/queries/nodes/DataVisualization/DataVisualization.tsx -> products/business_intelligence/frontend/BIDrilldownMenu.tsx

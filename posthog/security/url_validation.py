@@ -3,6 +3,7 @@ import ipaddress
 import urllib.parse as urlparse
 from collections.abc import Iterable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from dataclasses import replace
 from threading import BoundedSemaphore
 
 from django.conf import settings
@@ -24,6 +25,17 @@ class PinnedUrlVerdict:
     allowed: bool
     reason: str | None
     pinned_ips: ResolvedIPs
+    # Set with UNRESOLVED_HOST_REASON when DNS answered that the host does not exist or has no
+    # address, which a retry does not change. A timeout or a server failure leaves it False.
+    host_not_found: bool = False
+
+
+class NoSuchHost(set[ipaddress.IPv4Address | ipaddress.IPv6Address]):
+    """The empty result of a lookup that DNS answered with no such name or no address.
+
+    An empty set to every caller of `resolve_host_ips`, so code and test doubles that expect a
+    plain set still work, and `_validate_url_with_ips` can tell it from a failed lookup.
+    """
 
 
 UNRESOLVED_HOST_REASON = "Could not resolve host"
@@ -74,6 +86,9 @@ def resolve_host_ips(host: str) -> ResolvedIPs:
 
     try:
         answers = dns.resolver.Resolver().resolve_name(host, lifetime=DNS_RESOLUTION_LIFETIME_SECONDS)
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer) as error:
+        logger.warning("url_validation.dns_resolution_failed", host=host, error=str(error))
+        return NoSuchHost()
     except dns.exception.DNSException as error:
         logger.warning("url_validation.dns_resolution_failed", host=host, error=str(error))
         return set()
@@ -203,6 +218,19 @@ def canonicalize_host(host: str) -> str:
 _canonicalize_host = canonicalize_host
 
 
+def browser_host(url: str) -> str | None:
+    """The canonical host a browser contacts for this URL, or None when it has none.
+
+    Browsers drop userinfo and the port, percent-decode the host and apply IDNA mapping, so
+    "https://x@EXAMPLE%2Ecom:443" and "https://example。com" reach the same server as "https://example.com".
+    """
+    try:
+        hostname = urlparse.urlparse(url).hostname
+    except ValueError:
+        return None
+    return canonicalize_host(urlparse.unquote(hostname)) if hostname else None
+
+
 def _host_shape_error(host: str) -> str | None:
     """Reason to reject a host on its form alone, or None when the form is usable.
 
@@ -265,14 +293,11 @@ class BlockedName:
     pattern: str | None = None
 
 
-def _blocked_host_name(host: str) -> BlockedName | None:
-    """Why to reject a host on its name alone, or None when the name is acceptable.
+def internal_host_name(host: str) -> BlockedName | None:
+    """Why a host is inside our network on its name or IP literal alone, or None.
 
-    These checks run before resolution, so they also catch a name that resolves to a public
-    IP: split-horizon DNS, and a registered domain shaped like an internal one.
-
-    Canonicalizes again although every caller does. Matching below is exact or by suffix, so
-    an un-normalized host would fail it open.
+    No lookup, no out-of-band list and no log line, so a caller can inspect stored config
+    without reaching the network.
     """
     host = _canonicalize_host(host)
     if host in METADATA_HOSTS:
@@ -284,6 +309,21 @@ def _blocked_host_name(host: str) -> BlockedName | None:
             return BlockedName(reason=f"Internal domain pattern blocked: {pattern}", pattern=pattern)
     if _is_internal_ip_literal(host):
         return BlockedName(reason="Private IP address not allowed")
+    return None
+
+
+def _blocked_host_name(host: str) -> BlockedName | None:
+    """Why to reject a host on its name alone, or None when the name is acceptable.
+
+    These checks run before resolution, so they also catch a name that resolves to a public
+    IP: split-horizon DNS, and a registered domain shaped like an internal one.
+
+    Canonicalizes again although every caller does. Matching below is exact or by suffix, so
+    an un-normalized host would fail it open.
+    """
+    host = _canonicalize_host(host)
+    if (internal := internal_host_name(host)) is not None:
+        return internal
 
     if is_cloud():
         # These names resolve to ordinary public IPs, so every IP check below passes them. The
@@ -493,7 +533,8 @@ def _validate_url_with_ips(
 
     ips = resolve_host_ips(host) if resolved_ips_by_host is None else resolved_ips_by_host.get(host, empty)
     if not ips:
-        return _blocked(UNRESOLVED_HOST_REASON, host=host)
+        verdict = _blocked(UNRESOLVED_HOST_REASON, host=host)
+        return replace(verdict, host_not_found=isinstance(ips, NoSuchHost))
     for ip in ips:
         if _is_internal_ip(ip):
             return _blocked(f"Disallowed target IP: {ip}", host=host, ip=str(ip))

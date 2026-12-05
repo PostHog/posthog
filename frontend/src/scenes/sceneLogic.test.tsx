@@ -88,6 +88,8 @@ const testScenes: Record<string, () => any> = {
     ScoutTrials: sceneImport,
     ReplayVision: sceneImport,
     [Scene.ProjectFiles]: sceneImport,
+    [Scene.Onboarding]: sceneImport,
+    [Scene.ProjectHomepage]: sceneImport,
     [Scene.Surveys]: (): any => Promise.reject(new Error('scene import failed')),
     [Scene.Cohorts]: (): any => ({ scene: { component: Component, logic: failingLogic } }),
     [Scene.Experiments]: (): any =>
@@ -122,32 +124,6 @@ describe('sceneLogic', () => {
                     Object.keys(obj).filter((key) => preloadedScenes.includes(key as Scene)).length === 3
             ),
         })
-    })
-
-    it('plays when 5 is pressed after the holiday flag arrives', () => {
-        jest.useFakeTimers()
-        jest.setSystemTime(new Date(2026, 9, 22))
-        const play = jest.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
-        const pause = jest.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation()
-        let playsBeforeFlag = 0
-        let playsAfterFlag = 0
-
-        try {
-            window.dispatchEvent(new KeyboardEvent('keydown', { key: '5' }))
-            playsBeforeFlag = play.mock.calls.length
-
-            featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.CHRISTMAS_GOLD_RINGS], {
-                [FEATURE_FLAGS.CHRISTMAS_GOLD_RINGS]: true,
-            })
-            window.dispatchEvent(new KeyboardEvent('keydown', { key: '5' }))
-            playsAfterFlag = play.mock.calls.length
-        } finally {
-            play.mockRestore()
-            pause.mockRestore()
-            jest.useRealTimers()
-        }
-        expect(playsBeforeFlag).toBe(0)
-        expect(playsAfterFlag).toBe(1)
     })
 
     // A scene that never mounts must not leave the address bar on it with the previous scene still
@@ -394,6 +370,28 @@ describe('sceneLogic', () => {
             expect(removeProjectIdIfPresent(router.values.location.pathname)).toEqual(urls.dataWarehouseSourceNew())
         }
     )
+
+    it.each([
+        ['/data-pipelines/overview', urls.sources()],
+        ['/data-pipelines/destinations', urls.destinations()],
+        ['/data-pipelines/transformations', urls.transformations()],
+        ['/data-pipelines/batch-exports', urls.destinations('batch')],
+        ['/data-pipelines/new/destination', urls.dataPipelinesNew('destination')],
+        ['/messaging', urls.workflows()],
+        ['/messaging/campaigns', urls.workflows()],
+        ['/messaging/opt-outs', urls.workflows('opt-outs')],
+        ['/messaging/broadcasts', urls.broadcasts()],
+        [
+            '/messaging/broadcasts/01a1f39d-0000-7000-8000-000000000001',
+            urls.broadcast('01a1f39d-0000-7000-8000-000000000001'),
+        ],
+    ])('redirects the unrouted %s to %s instead of a 404', async (path, expected) => {
+        router.actions.push(path)
+        await expectLogic(logic).delay(1)
+        expect(removeProjectIdIfPresent(router.values.location.pathname) + router.values.location.search).toEqual(
+            expected
+        )
+    })
 
     it('sends a tab-less data warehouse source path to the source instead of a 404', async () => {
         router.actions.push('/data-management/sources/src-1')
@@ -755,6 +753,45 @@ describe('sceneLogic', () => {
         } finally {
             window.POSTHOG_APP_CONTEXT = priorAppContext
         }
+    })
+
+    it.each([
+        ['test keeps the page open', 'test', urls.eventDefinitions(), urls.eventDefinitions()],
+        ['test sends a push to onboarding to the homepage', 'test', urls.onboarding(), urls.projectHomepage()],
+    ] as const)('skip-onboarding experiment: %s', async (_name, variant, target, expectedRoute) => {
+        logic.unmount()
+        initKeaTests(true, {
+            ...MOCK_DEFAULT_TEAM,
+            ingested_event: false,
+            completed_snippet_onboarding: false,
+            has_completed_onboarding_for: {},
+        })
+        await expectLogic(teamLogic).toDispatchActions(['loadCurrentTeamSuccess'])
+        featureFlagLogic.mount()
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.SKIP_ONBOARDING], {
+            [FEATURE_FLAGS.SKIP_ONBOARDING]: variant,
+        })
+        const skipRequests: unknown[] = []
+        useMocks({
+            post: {
+                '/api/users/@me/onboarding/skip/': async ({ request }) => {
+                    skipRequests.push(await request.json())
+                    return [200, MOCK_DEFAULT_USER] as const
+                },
+            },
+        })
+        logic = sceneLogic.build({ scenes: testScenes })
+        logic.mount()
+
+        router.actions.push(target)
+        await expectLogic(logic).delay(1)
+
+        expect(removeProjectIdIfPresent(router.values.location.pathname)).toEqual(
+            removeProjectIdIfPresent(expectedRoute)
+        )
+        // The stored skip keeps the user out of onboarding after the experiment ends.
+        await expectLogic(logic).toFinishAllListeners()
+        expect(skipRequests).toEqual([{ reason: 'other', step_at_skip: 'skip-onboarding-experiment' }])
     })
 
     it.each([

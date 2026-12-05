@@ -18,6 +18,7 @@ const RENDERING: SiteSnapshotApi = {
     page_url: 'https://example.com/pricing',
     viewport_width: 1440,
     site_style: null,
+    unavailable_reason: null,
 }
 
 describe('surveySiteSnapshotLogic', () => {
@@ -28,6 +29,20 @@ describe('surveySiteSnapshotLogic', () => {
 
     afterEach(() => {
         jest.useRealTimers()
+    })
+
+    it.each([10_000, 25_000, 60_000])('shows a render that finishes after %ims within 4s', async (renderMs) => {
+        const startedAt = Date.now()
+        mockRetrieve.mockImplementation(async () =>
+            Date.now() - startedAt >= renderMs ? { ...RENDERING, status: 'ready' } : RENDERING
+        )
+        const logic = surveySiteSnapshotLogic({ surveyId: 'survey-id', device: 'desktop', urlCondition: ':' })
+        logic.mount()
+
+        await jest.advanceTimersByTimeAsync(renderMs + 4_000)
+
+        expect(logic.values.siteSnapshot?.status).toBe('ready')
+        logic.unmount()
     })
 
     it.each([

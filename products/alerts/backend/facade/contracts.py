@@ -8,6 +8,7 @@ an insight alert means, and the hooks other sources use to reach this product's 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import field
 from datetime import datetime
 from enum import StrEnum
 from typing import Any, Final
@@ -159,6 +160,32 @@ class EnabledAlert:
 
 
 @frozen
+class CreatedAlert:
+    id: UUID
+    team_id: int
+    name: str
+    created_at: datetime
+
+
+@frozen
+class AlertSummary:
+    id: UUID
+    name: str
+    enabled: bool
+    state: AlertState
+    calculation_interval: str | None
+    insight_id: int | None
+    created_at: datetime
+
+
+@frozen
+class AlertInventory:
+    total_count: int
+    enabled_count: int
+    recent: tuple[AlertSummary, ...]
+
+
+@frozen
 class ErroredAlert:
     id: UUID
     name: str
@@ -190,6 +217,8 @@ class MovedAlertRuntime:
     state: AlertState
     next_check_at: datetime | None
     last_notified_at: datetime | None
+    # Keyed by the client's name, such as "terraform".
+    managed_via: dict[str, datetime] = field(default_factory=dict)
 
 
 @frozen
@@ -255,6 +284,17 @@ class MovedAlertSettings:
     fields: Mapping[str, Any]
     threshold: dict[str, Any] | None
     schedule_start_time: str | None
+    created_by_id: int | None = None
+    threshold_name: str | None = None
+
+
+@frozen
+class NewAlertThreshold:
+    """The threshold an insight API create asked for, before it is known whether the platform takes the alert."""
+
+    configuration: dict[str, Any]
+    name: str
+    created_by_id: int | None
 
 
 class PlatformCannotOwn(ValueError):
@@ -288,3 +328,25 @@ class ResetDestination:
     destination_id: UUID
     destination_type: DestinationType
     retired_hog_function_ids: tuple[UUID, ...]
+
+
+class AlertWriteRefused(Exception):
+    def __init__(self, detail: str | dict[str, Any], *, code: str = "invalid", status_code: int = 400) -> None:
+        super().__init__(str(detail))
+        self.detail = detail
+        self.code = code
+        self.status_code = status_code
+
+
+@frozen
+class AlertValidationState:
+    id: UUID
+    enabled: bool
+    condition: dict[str, Any] | None
+    config: dict[str, Any] | None
+    threshold_configuration: dict[str, Any] | None
+    calculation_interval: str | None
+    detector_config: dict[str, Any] | None
+    evaluation_delay_intervals: int
+    investigation_agent_enabled: bool
+    investigation_gates_notifications: bool

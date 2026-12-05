@@ -11,6 +11,21 @@ const ActionFiltersSchema = z.object({
     actions: z.array(z.any()).optional(),
 })
 
+const PropertyGroupTypeSchema = z.enum(['AND', 'OR'])
+
+// Keep in sync with PropertyFiltersOrGroupField in products/cdp/backend/validation.py.
+const ConditionFiltersSchema = ActionFiltersSchema.extend({
+    properties: z
+        .union([
+            z.array(z.any()),
+            z.object({
+                type: PropertyGroupTypeSchema,
+                values: z.array(z.object({ type: PropertyGroupTypeSchema, values: z.array(z.any()) })),
+            }),
+        ])
+        .optional(),
+})
+
 const DURATION_STRING = z.string().superRefine((v, ctx) => {
     if (!/\d/.test(v)) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Please enter a duration' })
@@ -31,6 +46,8 @@ const OFFSET_DURATION_STRING = z.string().superRefine((v, ctx) => {
         ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Offset must be a number followed by s, m, h, or d' })
     }
 })
+
+const AB_TEST_ARM_WEIGHT = z.number().int().min(1, 'Each arm needs at least 1%').max(99, 'Each arm needs at least 1%')
 
 const _commonActionFields = {
     id: z.string(),
@@ -95,6 +112,7 @@ export const CyclotronJobInputSchemaTypeSchema = z.object({
         'task_model',
         'task_repository',
         'task_mcp_installations',
+        'task_sandbox_environment',
         'signals_scout',
         'posthog_survey',
         'replay_vision_scan',
@@ -232,11 +250,37 @@ export const HogFlowActionSchema = z.discriminatedUnion('type', [
         config: z.object({
             conditions: z.array(
                 z.object({
-                    filters: ActionFiltersSchema,
+                    filters: ConditionFiltersSchema,
                     name: z.string().optional(), // Custom name for the condition
                 })
             ),
         }),
+    }),
+    z.object({
+        ..._commonActionFields,
+        type: z.literal('ab_test'),
+        // Keep in sync with ABTestConfigSerializer in products/workflows/backend/services/ab_tests.py.
+        config: z
+            .object({
+                arms: z
+                    .tuple([
+                        z.object({ key: z.literal('control'), weight: AB_TEST_ARM_WEIGHT }),
+                        z.object({
+                            key: z.string().regex(/^[a-z0-9_-]{1,64}$/),
+                            weight: AB_TEST_ARM_WEIGHT,
+                            holdout: z.boolean().optional(),
+                        }),
+                    ])
+                    .refine(([control, challenger]) => control.weight + challenger.weight === 100, {
+                        message: 'Arm weights must add up to 100',
+                    }),
+                metric: z.enum(['conversion', 'clicks']),
+                goal: z.any().optional().nullable(),
+            })
+            .refine(({ metric, goal }) => metric !== 'conversion' || goal?.events?.length || goal?.filters?.length, {
+                message: 'Add an event or a property to the goal',
+                path: ['goal'],
+            }),
     }),
     z.object({
         ..._commonActionFields,
@@ -375,6 +419,12 @@ export const HogFlowActionSchema = z.discriminatedUnion('type', [
             tracking_enabled: z.boolean().optional(),
             // When true, links get the UTM tags they don't already carry. Keep in sync with nodejs/src/cdp/schema/hogflow.ts.
             utm_tags_enabled: z.boolean().optional(),
+            // When false, this email's clicks aren't connected to sessions. Keep in sync with nodejs/src/cdp/schema/hogflow.ts.
+            run_link_tag_enabled: z.boolean().optional(),
+            // When true, PostHog stores a placeholder for the body and keeps no subject or variables. Keep in sync with nodejs/src/cdp/schema/hogflow.ts.
+            sensitive: z.boolean().optional(),
+            // Overrides click tracking without turning off opens. Absent defaults to !sensitive. Keep in sync with nodejs/src/cdp/schema/hogflow.ts.
+            click_tracking_enabled: z.boolean().optional(),
             // When true, a marketing send ignores the team's frequency cap. Keep in sync with nodejs/src/cdp/schema/hogflow.ts.
             skip_frequency_cap: z.boolean().optional(),
             // Templates that replace the default tag values. An empty value keeps the default.

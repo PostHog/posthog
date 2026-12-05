@@ -21,6 +21,7 @@ from urllib3.util import parse_url
 from urllib3.util.retry import Retry
 
 from posthog.cloud_utils import is_cloud
+from posthog.security.oob_domains import OOB_DOMAIN_REFUSAL
 
 from products.warehouse_sources.backend.facade.codebase_detection import NOT_DETECTABLE
 from products.warehouse_sources.backend.facade.source_config import (
@@ -1180,6 +1181,7 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
             # manifest is edited, so stop retrying. Match the stable prefix, not the
             # customer's hostname that follows it.
             "Couldn't resolve the host": "A host in the manifest (base_url, token_url, or a resource's URL) could not be resolved via DNS. Check that it's spelled correctly and reachable from the public internet, then try again.",
+            OOB_DOMAIN_REFUSAL: "A host in the manifest uses a domain PostHog does not connect to. Update the manifest to use a host on a domain you control.",
         }
 
     def get_retryable_errors(self) -> set[str]:
@@ -2550,4 +2552,5 @@ def _schema_from_resource(resource: dict[str, Any]) -> SourceSchema:
         supports_append=False,
         incremental_fields=incremental_fields,
         detected_primary_keys=detected_primary_keys,
+        declares_primary_keys=True,
     )

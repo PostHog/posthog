@@ -135,8 +135,13 @@ jobs:
 
         steps:
             - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+              with:
+                  sparse-checkout: |
+                      /rust/
+                      /.gitignore
+                  sparse-checkout-cone-mode: false
 
-            - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+            - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
               with:
                   python-version: '3.12.10' # 3.12.11/.12 binaries lag on macOS
 
@@ -199,7 +204,7 @@ jobs:
                   subject-path: 'dist/*'
 
             - name: Publish package to PyPI
-              uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+              uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
               with:
                   # Attaches the attestations generated above to the PyPI release.
                   attestations: true

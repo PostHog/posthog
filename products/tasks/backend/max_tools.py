@@ -7,14 +7,14 @@ from pydantic import BaseModel, Field
 
 from posthog.egress.limiter.policies import Priority
 from posthog.integrations import IntegrationManager
-from posthog.storage import object_storage
+from posthog.utils import absolute_uri
 
 from products.signals.backend.facade.trial import prepare_task_trial
 
 from ee.hogai.tool import MaxTool
 
 from .facade import api as tasks_facade
-from .facade.access import analytics_context_reader
+from .facade.access import analytics_context_reader, get_posthog_ai_access_decision
 from .logic.services.workflow_dispatch import WorkflowDispatchOptions, enqueue_or_start_workflow
 from .models import Task, TaskRun
 from .task_profiles import USER
@@ -165,6 +165,12 @@ Use this tool when the user wants to:
             admission_task = tasks.first()
             if admission_task is None:
                 return None
+            # This tool starts the run itself, so it applies the PostHog AI 2.0 gate that the run endpoint applies.
+            if (
+                admission_task.origin_product == Task.OriginProduct.POSTHOG_AI
+                and not get_posthog_ai_access_decision(self._user, self._team.organization).allowed
+            ):
+                return {"error": "task_unavailable"}
             trial_admission = prepare_task_trial(
                 team=self._team,
                 origin=admission_task.origin_product,
@@ -193,6 +199,8 @@ Use this tool when the user wants to:
                     task_run = task.create_run(_trial_admission=trial_admission)
                 except tasks_facade.TaskDoneError:
                     return {"error": "task_done"}
+                except tasks_facade.TaskRunAlreadyLiveError:
+                    return {"error": "run_in_progress"}
                 enqueue_or_start_workflow(
                     task_run,
                     start_workflow=lambda **kwargs: async_to_sync(execute_task_processing_workflow_async)(**kwargs),
@@ -216,6 +224,10 @@ Use this tool when the user wants to:
             return "Pi tasks cannot be run through the ACP task workflow.", result
         if result.get("error") == "task_done":
             return str(tasks_facade.TaskDoneError()), result
+        if result.get("error") == "run_in_progress":
+            return str(tasks_facade.TaskRunAlreadyLiveError()), result
+        if result.get("error") == "task_unavailable":
+            return "This task isn't available to you.", result
 
         return (
             f"Started execution of task '{result['title']}' ({result['slug']}).\n"
@@ -363,27 +375,19 @@ Use this tool when the user wants to:
             if "analytics_query_context" in (task_run.state or {}):
                 if not may_read(task_run.state["analytics_query_context"]):
                     return {"error": "permission_denied"}
-                return {
-                    "task_id": str(task.id),
-                    "run_id": str(task_run.id),
-                    "logs_api_url": f"/api/projects/{self._team.id}/tasks/{task.id}/runs/{task_run.id}/logs/",
-                }
 
             return {
                 "task_id": str(task.id),
-                "task_title": task.title,
                 "run_id": str(task_run.id),
-                "status": task_run.status,
-                "status_display": task_run.get_status_display(),
-                "log_url": task_run.log_url,
+                "logs_api_url": absolute_uri(
+                    f"/api/projects/{self._team.id}/tasks/{task.id}/runs/{task_run.id}/log_entries/"
+                ),
             }
 
         result = await get_task_and_run()
 
         if result.get("error") == "permission_denied":
             return "You do not have access to the analytics data in this run.", result
-        if result.get("logs_api_url"):
-            return f"Read this run's logs through the authenticated endpoint: {result['logs_api_url']}", result
 
         if result.get("error") == "not_found":
             return f"Task with ID {task_id} not found", {"error": "not_found"}
@@ -393,23 +397,7 @@ Use this tool when the user wants to:
         if result.get("error") == "no_runs":
             return f"Task '{result['task_title']}' has no runs yet", {"error": "no_runs"}
 
-        presigned_url = object_storage.get_presigned_url(result["log_url"], expiration=3600)
-
-        if not presigned_url:
-            return "Unable to generate log download URL", {"error": "presign_failed"}
-
-        return (
-            f"Logs for task '{result['task_title']}' run {result['run_id']} (status: {result['status_display']}).\n"
-            f"Download logs from: {presigned_url}\n"
-            f"(URL expires in 1 hour)",
-            {
-                "task_id": result["task_id"],
-                "run_id": result["run_id"],
-                "status": result["status"],
-                "log_url": presigned_url,
-                "expires_in": 3600,
-            },
-        )
+        return f"Read this run's logs through the authenticated endpoint: {result['logs_api_url']}", result
 
 
 class ListTasksTool(MaxTool):

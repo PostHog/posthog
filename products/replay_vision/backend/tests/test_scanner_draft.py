@@ -24,7 +24,6 @@ from products.event_definitions.backend.models import EventDefinition
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.posthog_ai.backend.models.assistant import CoreMemory
-from products.replay_vision.backend.billing import FREE_TIER_MONTHLY_CREDITS
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
 from products.replay_vision.backend.models.replay_scanner import ScannerType
 from products.replay_vision.backend.queries.scanner_candidate_query import MIN_SAMPLING_RATE
@@ -34,11 +33,13 @@ from products.replay_vision.backend.scanner_draft import (
     _MAX_BASELINE_EVENTS,
     _MAX_OUTPUT_TOKENS,
     DraftError,
+    UnrepresentableChosenScopeError,
     UnwatchableExperimentError,
     _build_user_content,
     _business_context,
     _CandidateEvent,
     _draft_query,
+    _drafted_targeting,
     _events_for_goal,
     _existing_scanners,
     _ExistingScanner,
@@ -59,12 +60,11 @@ from products.replay_vision.backend.scanner_draft import (
     _start_in_background,
     draft_scanner_from_goal,
 )
-from products.replay_vision.backend.tests.test_api import _VisionAPITestCase
+from products.replay_vision.backend.tests.helpers import TEST_FREE_CREDITS, _VisionAPITestCase
 from products.surveys.backend.models import Survey
 
 _GENERATE_PATH = "products.replay_vision.backend.scanner_draft._generate"
 _MODULE = "products.replay_vision.backend.scanner_draft"
-_API_MODULE = "products.replay_vision.backend.api.scanners"
 _CORE_MEMORY_FLAG_PATH = "products.replay_vision.backend.scanner_draft.is_core_memory_disabled"
 
 
@@ -357,9 +357,12 @@ class TestGenerate:
         with patch(f"{_MODULE}.time.monotonic", side_effect=[0.0, failure_seconds]):
             if expected_calls == 1:
                 with pytest.raises(DraftError):
-                    _generate(user_content="goal", team_id=1, distinct_id="u")
+                    _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False)
             else:
-                assert _generate(user_content="goal", team_id=1, distinct_id="u").name == "Billing give-up"
+                assert (
+                    _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False).name
+                    == "Billing give-up"
+                )
 
         assert generate.call_count == expected_calls
 
@@ -368,7 +371,7 @@ class TestGenerate:
         generate = self._mock_client(mock_client_cls, [RuntimeError("blip"), RuntimeError("blip")])
 
         with pytest.raises(DraftError):
-            _generate(user_content="goal", team_id=1, distinct_id="u")
+            _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False)
 
         assert generate.call_count == 2
 
@@ -377,17 +380,39 @@ class TestGenerate:
         response = MagicMock(text=_draft().model_dump_json())
         generate = self._mock_client(mock_client_cls, [response])
 
-        _generate(user_content="goal", team_id=1, distinct_id="u")
+        _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False)
 
         assert generate.call_args.kwargs["config"].max_output_tokens == _MAX_OUTPUT_TOKENS
         assert generate.call_args.kwargs["config"].thinking_config is None
+
+    @patch("products.replay_vision.backend.scanner_draft.gemini_text_models")
+    def test_the_scope_flag_picks_which_prompt_the_model_sees(self, mock_client_cls):
+        # With a scope carrying the experiment, the prompt must stop telling the model to answer
+        # with the retired type. `_answer_format` would rewrite it to a summarizer, discarding the
+        # scale or vocabulary a scored or classified goal asked for.
+        response = MagicMock(text=_draft().model_dump_json())
+        generate = self._mock_client(mock_client_cls, [response, response])
+
+        _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=True)
+        scoped = generate.call_args.kwargs["config"].system_instruction
+
+        _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False)
+        legacy = generate.call_args.kwargs["config"].system_instruction
+
+        assert "Pick it whenever you set filter_experiment" in legacy
+        assert "Pick it whenever you set filter_experiment" not in scoped
+        assert "does not change which type you pick" in scoped
+        # The filter's own rule has to move with the type paragraph, or the scoped prompt tells the
+        # model both that the filter picks the type and that it does not.
+        assert "Setting it means scanner_type is" in legacy
+        assert "Setting it means scanner_type is" not in scoped
 
     @patch("products.replay_vision.backend.scanner_draft.gemini_text_models")
     def test_a_thinking_budget_reaches_the_model_config(self, mock_client_cls):
         response = MagicMock(text=_draft().model_dump_json())
         generate = self._mock_client(mock_client_cls, [response])
 
-        _generate(user_content="goal", team_id=1, distinct_id="u", thinking_budget=512)
+        _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False, thinking_budget=512)
 
         assert generate.call_args.kwargs["config"].thinking_config.thinking_budget == 512
 
@@ -402,7 +427,7 @@ class TestGenerate:
         self._mock_client(mock_client_cls, [truncated])
 
         with pytest.raises(DraftError) as caught:
-            _generate(user_content="goal", team_id=1, distinct_id="u")
+            _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False)
 
         assert caught.value.reason == "output_truncated"
 
@@ -516,10 +541,10 @@ class TestDraftScannerEndpoint(_VisionAPITestCase):
             "rationale": "A classifier fits because you want the mix of visit intents, not a single yes/no.",
             "query": {"kind": "RecordingsQuery", "filter_test_accounts": True},
             "query_additions": None,
-            "sampling_mode": "comprehensive",
             "sampling_rate": 1.0,
             "model": "gemini-3-flash-preview",
             "estimated_monthly_observations": 300,
+            "scope": None,
             **expected_spend,
         }
 
@@ -744,8 +769,8 @@ class TestDraftScannerEndpoint(_VisionAPITestCase):
 
     @parameterized.expand(
         [
-            ("free_credits_left", FREE_TIER_MONTHLY_CREDITS - 1, 200),
-            ("free_credits_used", FREE_TIER_MONTHLY_CREDITS, 400),
+            ("free_credits_left", TEST_FREE_CREDITS - 1, 200),
+            ("free_credits_used", TEST_FREE_CREDITS, 400),
         ]
     )
     @patch(_GENERATE_PATH)
@@ -791,7 +816,7 @@ class TestDraftScannerEndpoint(_VisionAPITestCase):
         resp = self._post()
 
         assert resp.status_code == status.HTTP_400_BAD_REQUEST
-        assert "allow AI analysis" in resp.content.decode()
+        assert resp.json()["code"] == "ai_data_processing_not_approved"
 
     @patch(_CORE_MEMORY_FLAG_PATH, return_value=False)
     @patch(_GENERATE_PATH)
@@ -1378,7 +1403,7 @@ class TestFinalizeExperiments:
     _EXPERIMENT = _MatchedExperiment(name="AI creation flow", experiment_id=11, variants=("control", "test"))
     _OTHER = _MatchedExperiment(name="Pricing page test", experiment_id=12, variants=("control", "cheaper"))
 
-    def _finalize(self, pinned=None, **overrides):
+    def _finalize(self, pinned=None, scope_enabled=False, **overrides):
         return _finalize(
             _draft(**overrides),
             allowed_pages=[],
@@ -1386,6 +1411,7 @@ class TestFinalizeExperiments:
             team_id=1,
             allowed_experiments=[self._EXPERIMENT, self._OTHER],
             pinned_experiment=pinned,
+            scope_enabled=scope_enabled,
         )
 
     @parameterized.expand(
@@ -1442,6 +1468,215 @@ class TestFinalizeExperiments:
         assert draft.scanner_type == "experiment"
         assert draft.scanner_config["experiment_id"] == 11
         assert draft.scanner_config["variants"] == variants
+
+
+class TestFinalizeExperimentsUnderScope:
+    _EXPERIMENT = _MatchedExperiment(name="AI creation flow", experiment_id=11, variants=("control", "test"))
+
+    def _finalize(self, pinned=None, pinned_variants=None, **overrides):
+        return _finalize(
+            _draft(**overrides),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[self._EXPERIMENT],
+            pinned_experiment=pinned,
+            pinned_variants=pinned_variants,
+            scope_enabled=True,
+        )
+
+    def test_a_chosen_experiment_the_scope_cannot_hold_is_refused_rather_than_widened(self):
+        # The filter gave up its exposure clause for the scope to carry, so a dropped scope leaves
+        # nothing holding the scan to the experiment the person picked.
+        wide = _MatchedExperiment(name="Wide", experiment_id=12, variants=tuple(f"v{i}" for i in range(200)))
+        with pytest.raises(UnrepresentableChosenScopeError) as refused:
+            _finalize(
+                _draft(filter_experiment="Wide"),
+                allowed_pages=[],
+                allowed_events=[],
+                team_id=1,
+                allowed_experiments=[wide],
+                pinned_experiment=wide,
+                scope_enabled=True,
+            )
+
+        assert refused.value.experiment_name == "Wide"
+
+    def test_a_chosen_experiment_is_watched_even_when_its_name_is_padded(self):
+        # A name is stored verbatim and the grounding lookup strips it, so re-reading the person's
+        # own pick by name would drop it and the draft would watch every session.
+        padded = _MatchedExperiment(name=" Checkout ", experiment_id=14, variants=("control", "test"))
+        draft = _finalize(
+            _draft(filter_experiment="something else"),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[padded],
+            pinned_experiment=padded,
+            scope_enabled=True,
+        )
+
+        assert draft.scope is not None
+        assert draft.scope["experiment_id"] == 14
+
+    def test_an_experiment_the_model_chose_still_widens(self):
+        # Nobody asked for this one by name, so an unsavable wizard is the worse outcome.
+        wide = _MatchedExperiment(name="Wide", experiment_id=12, variants=tuple(f"v{i}" for i in range(200)))
+        draft = _finalize(
+            _draft(filter_experiment="Wide"),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[wide],
+            scope_enabled=True,
+        )
+
+        assert draft.scope is None
+
+    @parameterized.expand(
+        [
+            ("monitor", "monitor", {}),
+            ("classifier", "classifier", {"tags": ["Browsing", "Purchasing"], "multi_label": False}),
+            ("scorer", "scorer", {"scale_min": 1, "scale_max": 5, "scale_label": "Effort"}),
+            ("summarizer", "summarizer", {"length": "medium"}),
+            # Not an answer format: it named a sweep, which the scope now names instead.
+            ("experiment", "summarizer", {}),
+        ]
+    )
+    def test_a_grounded_experiment_keeps_the_answer_format_and_moves_to_a_scope(self, scanner_type, expected, config):
+        # The create API refuses the experiment type with the flag on, so a draft that still picked
+        # it would open the wizard on a scanner the save rejects.
+        draft = self._finalize(scanner_type=scanner_type, filter_experiment="AI creation flow", **config)
+
+        assert draft.scanner_type == expected
+        assert "experiment_id" not in draft.scanner_config
+        assert draft.scope == {
+            "kind": "experiment",
+            "experiment_id": 11,
+            "variants": ["control", "test"],
+            "variants_source": "all_at_creation",
+        }
+
+    def test_a_narrowed_list_is_not_the_full_variant_set(self):
+        # `variants_source` describes the list, which is what the API documents it as: only a list
+        # that was the full set is extended on launch. A guessed subset labelled that way would be
+        # widened past the variants the draft was costed against.
+        draft = self._finalize(filter_experiment="AI creation flow", filter_experiment_variant="test")
+
+        assert draft.scope == {
+            "kind": "experiment",
+            "experiment_id": 11,
+            "variants": ["test"],
+            "variants_source": "user",
+        }
+
+    def test_a_variant_a_person_pinned_stays_theirs(self):
+        draft = self._finalize(pinned=self._EXPERIMENT, pinned_variants=("test",))
+
+        assert draft.scope == {
+            "kind": "experiment",
+            "experiment_id": 11,
+            "variants": ["test"],
+            "variants_source": "user",
+        }
+
+    def test_a_pinned_experiment_with_no_picked_variant_watches_every_variant(self):
+        draft = self._finalize(pinned=self._EXPERIMENT, pinned_variants=())
+
+        assert draft.scope == {
+            "kind": "experiment",
+            "experiment_id": 11,
+            "variants": ["control", "test"],
+            "variants_source": "all_at_creation",
+        }
+
+    @parameterized.expand(
+        [
+            # A variant key comes from the flag's JSONB filters, where nothing bounds its length.
+            ("key_too_long", ("control", "x" * 401)),
+            ("too_many_variants", tuple(f"v{i}" for i in range(129))),
+            # The flag stores a key verbatim and the scope serializer trims it, so these save as a
+            # key the experiment does not define, or as blank.
+            ("padded_key", ("control", " test ")),
+            ("blank_key", ("control", "   ")),
+        ]
+    )
+    def test_a_scope_the_api_would_refuse_widens_to_every_session(self, _name, variants):
+        # Opening the wizard on a scanner the save rejects is worse than watching every session and
+        # still asking the goal's question.
+        experiment = _MatchedExperiment(name="Wide", experiment_id=13, variants=variants)
+        draft = _finalize(
+            _draft(filter_experiment="Wide"),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[experiment],
+            scope_enabled=True,
+        )
+
+        assert draft.scope is None
+
+    def test_a_refused_scope_puts_a_dead_event_back_rather_than_scanning_everything(self):
+        # The refused scope leaves no store narrowing to the experiment, so dropping the dead event
+        # inverts the query exactly as it does with no experiment at all.
+        experiment = _MatchedExperiment(name="Wide", experiment_id=15, variants=tuple(f"v{i}" for i in range(200)))
+        with patch(f"{_MODULE}.logger.warning") as warn:
+            draft = _finalize(
+                _draft(filter_experiment="Wide", filter_events=["billing_limit_set"]),
+                allowed_pages=[],
+                allowed_events=[],
+                team_id=1,
+                allowed_experiments=[experiment],
+                excluded_events={"billing_limit_set"},
+                scope_enabled=True,
+            )
+
+        assert draft.scope is None
+        assert draft.query is not None
+        assert [e["id"] for e in draft.query["events"]] == ["billing_limit_set"]
+        assert warn.call_args.kwargs["scans_every_session"] is False
+
+    def test_a_variant_the_flag_repeats_is_watched_once(self):
+        # Nothing makes a flag's variant keys unique, and the API refuses a repeat, so a duplicate
+        # would open the wizard on a scope the save rejects.
+        experiment = _MatchedExperiment(name="Dupes", experiment_id=14, variants=("control", "test", "control"))
+        draft = _finalize(
+            _draft(filter_experiment="Dupes"),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[experiment],
+            scope_enabled=True,
+        )
+
+        assert draft.scope is not None
+        assert draft.scope["variants"] == ["control", "test"]
+
+    def test_costing_reads_the_experiment_off_the_scope(self):
+        # The budget is solved against the sessions the scanner will watch. Reading targeting from
+        # `scanner_config`, which no longer carries it under the flag, would size the scanner
+        # against every session the filters match.
+        draft = self._finalize(filter_experiment="AI creation flow")
+
+        assert _drafted_targeting(draft) == {"experiment_id": 11, "variants": ["control", "test"]}
+
+    def test_no_grounded_experiment_leaves_the_draft_without_a_scope(self):
+        draft = self._finalize(scanner_type="monitor", filter_experiment="Some other test")
+
+        assert draft.scanner_type == "monitor"
+        assert draft.scope is None
+
+    def test_an_experiment_with_no_variants_widens_rather_than_drafting_a_refused_scope(self):
+        draft = _finalize(
+            _draft(filter_experiment="Variantless"),
+            allowed_pages=[],
+            allowed_events=[],
+            team_id=1,
+            allowed_experiments=[_MatchedExperiment(name="Variantless", experiment_id=12, variants=())],
+            scope_enabled=True,
+        )
+
+        assert draft.scope is None
 
 
 class TestFinalize:
@@ -1652,65 +1887,39 @@ class TestFinalize:
         assert "properties" not in draft.query
         assert warn.call_args.kwargs["scans_every_session"] is True
 
-    def test_carries_the_models_sampling_mode_without_costing(self):
-        draft = _finalize(_draft(sampling_mode="focused"), allowed_pages=[], allowed_events=[], team_id=1)
-
-        assert draft.sampling_mode == "focused"
-        assert draft.sampling_rate is None
-        assert draft.estimated_monthly_observations is None
-
 
 class TestSolveBudget(_VisionAPITestCase):
-    def _solve(self, *, budget, model_mode="focused", monthly_by_mode=None, credits_per_observation=1):
-        # Counting is ClickHouse's job with its own tests; these assert the dial arithmetic.
-        monthly_by_mode = monthly_by_mode or {}
-
-        def fake_estimate(*, sampling_mode, **kwargs):
-            matched = monthly_by_mode[str(sampling_mode)]
-            return ScannerVolumeEstimate(matched_sessions=matched, effective_window_days=30)
-
-        with patch(f"{_MODULE}.estimate_scanner_session_volume", side_effect=fake_estimate):
+    def _solve(self, *, budget, monthly, credits_per_observation=1):
+        # Counting is ClickHouse's job with its own tests; these assert the rate arithmetic.
+        with patch(
+            f"{_MODULE}.estimate_scanner_session_volume",
+            return_value=ScannerVolumeEstimate(matched_sessions=monthly, effective_window_days=30),
+        ):
             return _solve_budget(
                 team=self.team,
                 user=self.user,
                 query=None,
                 # Default 1 credit per observation, so the credit budget equals the recording budget
-                # and these assertions stay about the dial arithmetic, not the price conversion.
+                # and these assertions stay about the rate arithmetic, not the price conversion.
                 monthly_credit_budget=budget,
                 credits_per_observation=credits_per_observation,
-                model_mode=model_mode,
             )
 
     def test_a_budget_that_covers_everything_opens_the_floodgates(self):
-        # The user asked for more than exists, so nothing is filtered: a quality mode would only
-        # hide sessions the budget could have paid for — even when the model chose one.
-        solution = self._solve(budget=1000, model_mode="focused", monthly_by_mode={"comprehensive": 50})
+        solution = self._solve(budget=1000, monthly=50)
 
-        assert solution.sampling_mode == "comprehensive"
         assert solution.sampling_rate == 1.0
         assert solution.estimated_monthly_observations == 50
 
-    def test_a_budget_below_the_volume_keeps_the_models_mode_and_solves_the_rate(self):
-        solution = self._solve(
-            budget=1_000, model_mode="focused", monthly_by_mode={"comprehensive": 100_000, "focused": 69_000}
-        )
+    def test_a_budget_below_the_volume_solves_the_rate(self):
+        solution = self._solve(budget=1_000, monthly=69_000)
 
-        assert solution.sampling_mode == "focused"
         # Floored to the rate precision, never rounded up: up would overspend the stated budget.
         assert solution.sampling_rate == 0.0144
         assert solution.estimated_monthly_observations <= 1_000
 
-    def test_a_mode_that_already_fits_the_budget_needs_no_sampling(self):
-        solution = self._solve(
-            budget=1_000, model_mode="focused", monthly_by_mode={"comprehensive": 5_000, "focused": 800}
-        )
-
-        assert solution.sampling_mode == "focused"
-        assert solution.sampling_rate == 1.0
-        assert solution.estimated_monthly_observations == 800
-
     def test_a_tiny_budget_clamps_at_the_minimum_rate(self):
-        solution = self._solve(budget=1, model_mode="comprehensive", monthly_by_mode={"comprehensive": 10_000_000})
+        solution = self._solve(budget=1, monthly=10_000_000)
 
         assert solution.sampling_rate == MIN_SAMPLING_RATE
         # The rate cannot go below the floor, so the projection lands above the budget rather than on
@@ -1721,11 +1930,8 @@ class TestSolveBudget(_VisionAPITestCase):
     def test_a_pricier_model_buys_fewer_recordings_for_the_same_budget(self):
         # 1000 credits at 5 credits/observation buys 200 recordings; the matched pool is larger, so
         # the rate solves down to fit the 200 the budget can actually pay for.
-        solution = self._solve(
-            budget=1_000, credits_per_observation=5, model_mode="comprehensive", monthly_by_mode={"comprehensive": 800}
-        )
+        solution = self._solve(budget=1_000, credits_per_observation=5, monthly=800)
 
-        assert solution.sampling_mode == "comprehensive"
         assert solution.sampling_rate < 1.0
         assert solution.estimated_monthly_observations <= 200
 
@@ -1761,7 +1967,6 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
         draft = self._run(estimate_error=True)
 
         assert draft.name
-        assert draft.sampling_mode is None
         assert draft.sampling_rate is None
         assert draft.estimated_monthly_observations is None
         # The credit cap and model are the guardrail, so they survive a costing failure.
@@ -1791,7 +1996,7 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
         assert draft.query == {"kind": "RecordingsQuery", "filter_test_accounts": True}
 
     def _estimate_by_query(self, dead_when):
-        def estimate(*, team, query, user, sampling_mode, budget):
+        def estimate(*, team, query, user, budget):
             matched = 0 if dead_when(query) else 300
             return ScannerVolumeEstimate(matched_sessions=matched, effective_window_days=30)
 
@@ -1907,21 +2112,21 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
     )
     def test_a_chosen_query_is_the_starting_point(self, _name, chosen, drafted_events, matched, extended, refusal):
         EventDefinition.objects.create(team=self.team, name="billing_limit_set", last_seen_at=timezone.now())
-        checked: list[str] = []
+        checked: list[RecordingsQuery] = []
         estimated: list[RecordingsQuery] = []
 
-        def has_match(*, team, user, query, sampling_mode):
-            checked.append(sampling_mode)
+        def has_match(*, team, user, query):
+            checked.append(query)
             if matched is None:
                 raise RuntimeError("clickhouse timeout")
             return matched
 
-        def estimate(*, team, query, user, sampling_mode, budget):
+        def estimate(*, team, query, user, budget):
             estimated.append(query)
             return ScannerVolumeEstimate(matched_sessions=300, effective_window_days=30)
 
         draft = self._drafted_with(
-            _draft(filter_events=drafted_events, rationale="Watches billing sessions.", sampling_mode="focused"),
+            _draft(filter_events=drafted_events, rationale="Watches billing sessions."),
             estimate,
             chosen_query=chosen,
             has_match=has_match,
@@ -1938,7 +2143,7 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
             assert draft.query == chosen
             assert draft.query_additions is None
         assert draft.rationale.endswith("This watches the recordings you picked.") == (refusal is not None)
-        assert checked == (["focused"] if drafted_events and refusal != "or_operand" else [])
+        assert len(checked) == (1 if drafted_events and refusal != "or_operand" else 0)
         assert len(estimated) == 1
         assert bool(estimated[0].events) == extended
 
@@ -2107,7 +2312,7 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
         experiment_id = _launched_experiment(self.team, self.user, "Billing upgrade prompt")
         counted: list[RecordingsQuery] = []
 
-        def estimate(*, team, query, user, sampling_mode, budget):
+        def estimate(*, team, query, user, budget):
             counted.append(query)
             return ScannerVolumeEstimate(matched_sessions=300, effective_window_days=30)
 
@@ -2141,11 +2346,10 @@ class TestDraftScannerFromGoal(_VisionAPITestCase):
             )
         generate.assert_not_called()
 
-    def test_solved_dials_reach_the_draft(self):
+    def test_solved_rate_reaches_the_draft(self):
         draft = self._run(pages=("/billing",), generate=_draft(filter_pages=["/billing"]))
 
         assert draft.query is not None
-        assert draft.sampling_mode == "comprehensive"
         assert draft.sampling_rate == 1.0
         assert draft.estimated_monthly_observations == 300
 

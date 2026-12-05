@@ -25,7 +25,8 @@ function boundsWithCeiling(ceiling: DataModelingSyncInterval): SyncFrequencyBoun
             speeds_up_withheld: false,
         })),
         floor: null,
-        ceiling: { label: '6 hours', blocker: CONSUMER },
+        plan_floor: null,
+        ceiling: { label: '6 hours', blocker: CONSUMER, pinned: false },
         best_effort_sources: [],
         best_effort_sources_withheld: false,
     } as SyncFrequencyBoundsApi
@@ -55,7 +56,7 @@ const meta: Meta<typeof SyncFrequencyStory> = {
     component: SyncFrequencyStory,
     args: { onChange: () => {}, onUnpin: () => {} },
     parameters: {
-        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
         testOptions: { snapshotBrowsers: [] },
     },
 }

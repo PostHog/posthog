@@ -12,11 +12,15 @@ import type {
     DataCatalogMetricNameConflictApi,
     DataCatalogMetricNameConflictExistingApi,
 } from './generated/api.schemas'
-import type { NewMetricPrefill } from './proposedRows'
+import type { NewMetricPrefill } from './suggestedMetrics'
+
+export const DATA_CATALOG_DOCS_URL = 'https://posthog.com/docs/semantic-layer'
 
 export const METRIC_NAME_REGEX = /^[A-Za-z][A-Za-z0-9_]*$/
 
 export const HOGQL_METRIC_DEFINITION_KIND = 'HogQLQuery'
+
+export const CATALOG_LAYOUT = 'restructured'
 
 /** Values typed in the new metric modal, carried into the SQL editor's "Save as metric" dialog. */
 export interface MetricFormPrefill {
@@ -44,6 +48,11 @@ export function humanizeDefinitionKind(kind: string | null): string {
         return 'Markdown'
     }
     return kind
+}
+
+/** A metric with no query definition has no lineage to fetch. */
+export function metricHasExecutableDefinition(metric: DataCatalogMetricApi | null): boolean {
+    return !!metric?.definition_kind && metric.definition_kind !== 'MarkdownDefinition'
 }
 
 /** The form values travel in the hash, because a query can outgrow what a URL path should carry to the server.

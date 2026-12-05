@@ -9,6 +9,7 @@ import { apiMutator } from '../../../../frontend/src/lib/api-orval-mutator'
  * OpenAPI spec version: 1.0.0
  */
 import type {
+    CatalogAttentionApi,
     CertificationCreateApi,
     DataCatalogCertificationApi,
     DataCatalogCertificationsListParams,
@@ -26,6 +27,7 @@ import type {
     DataCatalogMetricsRunCreateParams,
     DataCatalogRelationshipProposalApi,
     DataCatalogRelationshipProposalsListParams,
+    DataCatalogUsageSuggestedMetricsRetrieveParams,
     MetricAvailabilityApi,
     MetricUsageApi,
     PaginatedDataCatalogCertificationListApi,
@@ -34,6 +36,7 @@ import type {
     PatchedDataCatalogMetricApi,
     PendingReviewCountsApi,
     RelationshipRejectApi,
+    SuggestedMetricsPageApi,
     UsageSnapshotApi,
     UsageSnapshotSummaryApi,
 } from './api.schemas'
@@ -54,6 +57,23 @@ type NonReadonly<T> = [T] extends [UnionToIntersection<T>]
           [P in keyof Writable<T>]: T[P] extends object ? NonReadonly<NonNullable<T[P]>> : T[P]
       }
     : DistributeReadOnlyOverUnions<T>
+
+export const getDataCatalogAttentionRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/data_catalog/attention/`
+}
+
+/**
+ * The review and model counts of the catalog's navigation badge. Each part you can't read counts 0.
+ */
+export const dataCatalogAttentionRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<CatalogAttentionApi> => {
+    return apiMutator<CatalogAttentionApi>(getDataCatalogAttentionRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
 
 export const getDataCatalogCertificationsListUrl = (
     projectId: string,
@@ -488,7 +508,7 @@ export const getDataCatalogPendingReviewRetrieveUrl = (projectId: string) => {
 }
 
 /**
- * How many items wait in each review queue, counted as the list of that queue shows them to you.
+ * How many items wait in each review queue, as its list shows them to you, up to ten minutes behind an access change.
  */
 export const dataCatalogPendingReviewRetrieve = async (
     projectId: string,
@@ -670,5 +690,39 @@ export const dataCatalogUsageRecomputeCreate = async (
     return apiMutator<UsageSnapshotSummaryApi>(getDataCatalogUsageRecomputeCreateUrl(projectId), {
         ...options,
         method: 'POST',
+    })
+}
+
+export const getDataCatalogUsageSuggestedMetricsRetrieveUrl = (
+    projectId: string,
+    params?: DataCatalogUsageSuggestedMetricsRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/data_catalog/usage/suggested_metrics/?${stringifiedParams}`
+        : `/api/projects/${projectId}/data_catalog/usage/suggested_metrics/`
+}
+
+/**
+ * One page of the newest finished scan's Suggested list: proposals and measures that no metric covers,
+ * ranked, without the rows that the reader may not see.
+ */
+export const dataCatalogUsageSuggestedMetricsRetrieve = async (
+    projectId: string,
+    params?: DataCatalogUsageSuggestedMetricsRetrieveParams,
+    options?: RequestInit
+): Promise<SuggestedMetricsPageApi> => {
+    return apiMutator<SuggestedMetricsPageApi>(getDataCatalogUsageSuggestedMetricsRetrieveUrl(projectId, params), {
+        ...options,
+        method: 'GET',
     })
 }

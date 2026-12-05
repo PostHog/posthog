@@ -64,6 +64,7 @@ import {
     rulesV2DraftErrors,
     rulesV2ShadowingRules,
     withReturnType,
+    withTextConditionValues,
 } from './featureFlagRulesV2Draft'
 
 export interface FeatureFlagRulesV2Draft {
@@ -121,7 +122,13 @@ export function rulesV2WriteBody(draft: FeatureFlagRulesV2Draft): RulesV2WriteBo
         key: draft.key,
         name: draft.name,
         tags: draft.tags,
-        filters: draft.config,
+        filters: {
+            ...draft.config,
+            rules: draft.config.rules.map((rule) => ({
+                ...rule,
+                targeting: { ...rule.targeting, properties: rule.targeting.properties.map(withTextConditionValues) },
+            })),
+        },
         ...(draft.version != null ? { version: draft.version } : {}),
     }
 }
@@ -223,10 +230,12 @@ export interface featureFlagRulesV2EditorLogicActions {
         payload?:
             | {
                   afterAgentChange?: boolean
+                  afterConflict?: boolean
               }
             | undefined
     ) => {
         afterAgentChange?: boolean
+        afterConflict?: boolean
     } // featureFlagLogic
     setRulesV2DraftDirty: (dirty: boolean) => {
         dirty: boolean

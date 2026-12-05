@@ -38,6 +38,7 @@ const MOCK_DASHBOARD: DashboardType = {
     tags: [],
     created_at: '2020-01-01T00:00:00Z',
     created_by: {
+        type: 'human',
         id: 1,
         first_name: 'Test',
         last_name: 'User',
@@ -235,7 +236,7 @@ describe('DashboardHeader', () => {
 
     it.each([
         { placement: DashboardPlacement.Builtin, isShared: true, visible: true },
-        { placement: DashboardPlacement.ProjectHomepage, isShared: true, visible: true },
+        { placement: DashboardPlacement.ProjectHomepage, isShared: true, visible: false },
         { placement: DashboardPlacement.Builtin, isShared: false, visible: false },
         { placement: DashboardPlacement.Public, isShared: true, visible: false },
         { placement: DashboardPlacement.Export, isShared: true, visible: false },

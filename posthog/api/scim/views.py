@@ -1,8 +1,9 @@
 import time
 import dataclasses
+from collections.abc import Callable
 from typing import cast
 
-from django.db.models import Q, QuerySet
+from django.db.models import Model, Q, QuerySet
 
 import structlog
 from django_scim import constants
@@ -83,12 +84,11 @@ def _parse_scim_pagination(request: Request) -> ScimPagination:
     return ScimPagination(start_index=start_index, count=count)
 
 
-def _build_scim_list_response(
-    queryset: QuerySet,
+def _build_scim_list_response[Resource: Model](
+    queryset: QuerySet[Resource],
     *,
     pagination: ScimPagination,
-    adapter_cls: type[PostHogSCIMUser] | type[PostHogSCIMGroup],
-    config: IdentityProviderConfig,
+    serialize_page: Callable[[QuerySet[Resource]], list[dict]],
 ) -> dict:
     total_results = queryset.count()
 
@@ -96,8 +96,7 @@ def _build_scim_list_response(
         resources: list[dict] = []
     else:
         offset = pagination.start_index - 1
-        page = queryset[offset : offset + pagination.count]
-        resources = [adapter_cls(obj, config).to_dict() for obj in page]
+        resources = serialize_page(queryset[offset : offset + pagination.count])
 
     return {
         "schemas": [constants.SchemaURI.LIST_RESPONSE],
@@ -288,14 +287,15 @@ class PostHogUserFilterQuery(UserFilterQuery):
             scim_user_ids = (
                 SCIMProvisionedUser.objects.for_config(config).filter(q_obj).values_list("user_id", flat=True)
             )
-            return User.objects.filter(id__in=scim_user_ids).order_by("id")
+            return User.objects.humans().filter(id__in=scim_user_ids).order_by("id")
 
         raw_queryset = super().search(filter_query, request)
         user_ids = [user.id for user in raw_queryset]
-        return User.objects.filter(
-            id__in=user_ids,
-            organization_membership__organization=config.organization,
-        ).order_by("id")
+        return (
+            User.objects.humans()
+            .filter(id__in=user_ids, organization_membership__organization=config.organization)
+            .order_by("id")
+        )
 
 
 class PostHogGroupFilterQuery(GroupFilterQuery):
@@ -344,7 +344,11 @@ class SCIMUsersView(SCIMBaseView):
             queryset = PostHogSCIMUser.get_queryset_for_organization(config)
 
         return Response(
-            _build_scim_list_response(queryset, pagination=pagination, adapter_cls=PostHogSCIMUser, config=config)
+            _build_scim_list_response(
+                queryset,
+                pagination=pagination,
+                serialize_page=lambda page: [PostHogSCIMUser(user, config).to_dict() for user in page],
+            )
         )
 
     def post(self, request: Request, scim_slug: str | None = None) -> Response:
@@ -385,12 +389,16 @@ class SCIMUsersView(SCIMBaseView):
 class SCIMUserDetailView(SCIMBaseView):
     def get_object(self, user_id: int) -> PostHogSCIMUser:
         config = cast(IdentityProviderConfig, self.request.auth)
-        user = User.objects.filter(
-            Q(organization_membership__organization=config.organization)
-            | Q(scim_provisions__identity_provider_config=config)
-            | Q(scim_provisions__organization_domain__in=config.organization_domains),
-            id=user_id,
-        ).first()
+        user = (
+            User.objects.humans()
+            .filter(
+                Q(organization_membership__organization=config.organization)
+                | Q(scim_provisions__identity_provider_config=config)
+                | Q(scim_provisions__organization_domain__in=config.organization_domains),
+                id=user_id,
+            )
+            .first()
+        )
         if not user:
             raise User.DoesNotExist()
         return PostHogSCIMUser(user, config)
@@ -513,7 +521,11 @@ class SCIMGroupsView(SCIMBaseView):
             queryset = PostHogSCIMGroup.get_queryset_for_organization(config)
 
         return Response(
-            _build_scim_list_response(queryset, pagination=pagination, adapter_cls=PostHogSCIMGroup, config=config)
+            _build_scim_list_response(
+                queryset,
+                pagination=pagination,
+                serialize_page=lambda page: PostHogSCIMGroup.serialize_page(page, config),
+            )
         )
 
     def post(self, request: Request, scim_slug: str | None = None) -> Response:

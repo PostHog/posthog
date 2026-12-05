@@ -23,6 +23,7 @@ from products.warehouse_sources.sources.sdk import (
     ExternalDataSourceType,
     ExternalWebhookInfo,
     FieldType,
+    ProductKey,
     ReleaseStatus,
     ResumableSource,
     ResumableSourceManager,
@@ -62,6 +63,7 @@ class MailgunSource(
         go=("github.com/mailgun/mailgun-go",),
         maven=("com.mailgun:mailgun-java",),
         rubygems=("mailgun-ruby",),
+        alternative_to=(ProductKey.WORKFLOWS,),
     )
 
     lists_tables_without_credentials = True  # static endpoint catalog — safe for public docs
@@ -101,6 +103,17 @@ class MailgunSource(
             # hits the same domains with the same result. Keep the raw message: it names the HTTP
             # status per domain, which tells disabled domains apart from a key without access.
             "request for every sending domain": None,
+            # /v3/ip_pools takes no parameters we construct, so a 400 here isn't a malformed
+            # request on our side — Mailgun rejects it on accounts without the Dedicated IP Pools
+            # feature on their plan, and every retry would hit the same account-level rejection.
+            "400 Client Error: Bad Request for url: https://api.mailgun.net/v3/ip_pools": (
+                "Mailgun rejected the IP pools request. This table needs the Dedicated IP Pools "
+                "feature on your Mailgun plan; disable it if your plan doesn't include dedicated IPs."
+            ),
+            "400 Client Error: Bad Request for url: https://api.eu.mailgun.net/v3/ip_pools": (
+                "Mailgun rejected the IP pools request. This table needs the Dedicated IP Pools "
+                "feature on your Mailgun plan; disable it if your plan doesn't include dedicated IPs."
+            ),
         }
 
     @property

@@ -1,23 +1,23 @@
-import { BindLogic, useActions, useValues } from 'kea'
+import { BindLogic, useValues } from 'kea'
 import { router } from 'kea-router'
 import posthog from 'posthog-js'
-import { useEffect } from 'react'
 
 import * as explorerPng from '@posthog/brand/hoggies/png/explorer'
-import { IconDocument, IconGear, IconHeadset } from '@posthog/icons'
-import { LemonButton, LemonSegmentedButton, Link } from '@posthog/lemon-ui'
+import { IconGear, IconHeadset, IconUpload } from '@posthog/icons'
+import { LemonButton, Link } from '@posthog/lemon-ui'
 import { Button } from '@posthog/quill'
 import { PostHogCaptureOnViewed } from '@posthog/react'
 
 import { pngHoggie } from 'lib/brand/hoggies'
 import { AccessControlAction } from 'lib/components/AccessControlAction'
+import { FeedbackSurveyButton } from 'lib/components/FeedbackSurveyButton/FeedbackSurveyButton'
 import { Shortcut } from 'lib/components/Shortcuts/Shortcut'
 import { keyBinds } from 'lib/components/Shortcuts/shortcuts'
+import { REPLAY_LAYOUT_FEEDBACK_SURVEY_ID } from 'lib/constants'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { lemonBannerLogic } from 'lib/lemon-ui/LemonBanner/lemonBannerLogic'
 import { LemonTab, LemonTabs } from 'lib/lemon-ui/LemonTabs'
-import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { Spinner } from 'lib/lemon-ui/Spinner/Spinner'
 import { preflightLogic } from 'lib/logic/preflightLogic'
@@ -26,25 +26,21 @@ import { cn } from 'lib/utils/css-classes'
 import { sceneConfigurations } from 'scenes/scenes'
 import { Scene, SceneExport } from 'scenes/sceneTypes'
 import { LiveRecordingsCount } from 'scenes/session-recordings/components/LiveRecordingsCount'
+import { ReplayLayoutSwitch } from 'scenes/session-recordings/components/ReplayLayoutSwitch'
+import { ReplayQuickStartButton } from 'scenes/session-recordings/components/ReplayQuickStartButton'
 import { playerSettingsLogic } from 'scenes/session-recordings/player/playerSettingsLogic'
-import { playerSidebarLogic } from 'scenes/session-recordings/player/sidebar/playerSidebarLogic'
-import { ReplayLayout, STAFF_REPLAY_LAYOUTS, isNewReplayLayout } from 'scenes/session-recordings/playlist/replayLayout'
+import { isNewReplayLayout } from 'scenes/session-recordings/playlist/replayLayout'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
+import { userLogic } from 'scenes/userLogic'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { ScenePanel, ScenePanelActionsSection } from '~/layout/scenes/SceneLayout'
 import { ProductKey } from '~/queries/schema/schema-general'
-import {
-    AccessControlLevel,
-    AccessControlResourceType,
-    ReplayTab,
-    ReplayTabs,
-    SessionRecordingSidebarTab,
-} from '~/types'
+import { AccessControlLevel, AccessControlResourceType, AvailableFeature, ReplayTab, ReplayTabs } from '~/types'
 
-import { sessionReplayEmptyState } from 'products/replay/frontend/emptyState/sessionReplayEmptyState'
+import { sessionReplayEmptyState } from 'products/session_replay/frontend/emptyState/sessionReplayEmptyState'
 
 import { SessionRecordingCollections } from './collections/SessionRecordingCollections'
 import { useNewCollection } from './collections/useNewCollection'
@@ -58,59 +54,55 @@ import { SCENE_PLAYLIST_LOGIC_PROPS, humanFriendlyTabName, sessionReplaySceneLog
 
 const HedgehogExplorer = pngHoggie(explorerPng)
 
-const STAFF_REPLAY_LAYOUT_LABELS: Partial<Record<ReplayLayout, string>> = {
-    classic: 'Legacy',
-    compact: 'Compact',
-    youtube: 'YouTube',
-}
-
 function Header(): JSX.Element {
     const { tab } = useValues(sessionReplaySceneLogic)
     const { currentTeam } = useValues(teamLogic)
     const { watchLayoutOffered, replayLayout, canOverrideLayout } = useValues(playerSettingsLogic)
-    const { setPreferClassicReplayLayout, setStaffLayoutOverride } = useActions(playerSettingsLogic)
     const recordingsDisabled = currentTeam && !currentTeam?.session_recording_opt_in
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const quill = todayRailNav || isNewReplayLayout(replayLayout)
+    const { hasAvailableFeature } = useValues(userLogic)
+    const filePlaybackAvailable = hasAvailableFeature(AvailableFeature.RECORDINGS_FILE_EXPORT)
     const { createCollection: handleNewPlaylist, creating: loading } = useNewCollection()
 
     return (
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 @max-2xl/main-content:contents [&>*]:self-center">
+            {isNewReplayLayout(replayLayout) && !todayRailNav && <ReplayQuickStartButton />}
             {tab === ReplayTabs.Home && !recordingsDisabled && (
                 <>
-                    {canOverrideLayout ? (
-                        <LemonSegmentedButton
-                            size="small"
-                            value={replayLayout}
-                            onChange={setStaffLayoutOverride}
-                            options={STAFF_REPLAY_LAYOUTS.map((layout) => ({
-                                value: layout,
-                                label: STAFF_REPLAY_LAYOUT_LABELS[layout] ?? layout,
-                                'data-attr': `replay-layout-override-${layout}`,
-                            }))}
+                    <ReplayLayoutSwitch />
+                    {watchLayoutOffered && !canOverrideLayout && isNewReplayLayout(replayLayout) && (
+                        <FeedbackSurveyButton
+                            quill
+                            surveyId={REPLAY_LAYOUT_FEEDBACK_SURVEY_ID}
+                            properties={{ replay_layout: replayLayout, trigger: 'button' }}
+                            data-attr="replay-layout-feedback-button"
                         />
-                    ) : watchLayoutOffered ? (
-                        <LemonSegmentedButton
-                            size="small"
-                            value={replayLayout === 'classic' ? 'classic' : 'new'}
-                            onChange={(value) => setPreferClassicReplayLayout(value === 'classic')}
-                            options={[
-                                { value: 'new', label: 'New layout', 'data-attr': 'replay-layout-switch-new' },
-                                { value: 'classic', label: 'Legacy', 'data-attr': 'replay-layout-switch-classic' },
-                            ]}
-                        />
-                    ) : null}
+                    )}
                     <LiveRecordingsCount />
+                    {filePlaybackAvailable &&
+                        (quill ? (
+                            <Button
+                                variant="outline"
+                                render={<LinkPrimitive to={urls.replayFilePlayback()} />}
+                                data-attr="replay-open-file-playback"
+                            >
+                                <IconUpload />
+                                Load recording file
+                            </Button>
+                        ) : (
+                            <LemonButton
+                                icon={<IconUpload />}
+                                type="secondary"
+                                size="small"
+                                to={urls.replayFilePlayback()}
+                                data-attr="replay-open-file-playback"
+                            >
+                                Load recording file
+                            </LemonButton>
+                        ))}
                     <ScenePanel>
                         <ScenePanelActionsSection>
-                            <Link
-                                data-attr="replay-open-file-playback"
-                                to={urls.replayFilePlayback()}
-                                buttonProps={{
-                                    menuItem: true,
-                                }}
-                            >
-                                <IconDocument /> Playback from PostHog JSON file
-                            </Link>
                             <Link
                                 data-attr="replay-open-kiosk"
                                 to={urls.replayKiosk()}
@@ -137,7 +129,7 @@ function Header(): JSX.Element {
                         interaction="click"
                         scope={Scene.Replay}
                     >
-                        {todayRailNav ? (
+                        {quill ? (
                             <Button
                                 variant="primary"
                                 onClick={handleNewPlaylist}
@@ -163,7 +155,7 @@ function Header(): JSX.Element {
                 </AccessControlAction>
             )}
 
-            {todayRailNav ? (
+            {quill ? (
                 <Button
                     variant="outline"
                     render={<LinkPrimitive to={urls.replaySettings()} />}
@@ -190,39 +182,6 @@ function Header(): JSX.Element {
 const REPLAY_VISION_PROMO_DISMISS_KEY = 'replay-vision-launch-promo'
 // Pinned: a localStorage key. Renaming it shows the banner again to everyone who closed it.
 const FIELD_GUIDE_DISMISS_KEY = 'replay-field-guide-callout'
-
-function DebugHintToast(): null {
-    const { debugHintShown, debugMode } = useValues(playerSettingsLogic)
-    const { setDebugMode, dismissDebugHint } = useActions(playerSettingsLogic)
-    const { setTab } = useActions(playerSidebarLogic)
-
-    useEffect(() => {
-        if (!debugHintShown) {
-            return
-        }
-        lemonToast.info(
-            'Looking for the inspector, network waterfall or linked issues? They are under the Dev mode button above the player now.',
-            {
-                toastId: 'replay-debug-hint',
-                autoClose: false,
-                onClose: () => dismissDebugHint(),
-                button: debugMode
-                    ? undefined
-                    : {
-                          label: 'Turn on dev mode',
-                          dataAttr: 'player-debug-hint-open',
-                          action: () => {
-                              posthog.capture('session recording mode changed', { mode: 'debug', source: 'hint' })
-                              setDebugMode(true)
-                              setTab(SessionRecordingSidebarTab.INSPECTOR)
-                          },
-                      },
-            }
-        )
-    }, [debugHintShown, debugMode, setDebugMode, dismissDebugHint, setTab])
-
-    return null
-}
 
 function ReplayVisionPromoBanner(): JSX.Element | null {
     const { isDismissed } = useValues(lemonBannerLogic({ dismissKey: REPLAY_VISION_PROMO_DISMISS_KEY }))
@@ -307,7 +266,6 @@ function MainPanel(): JSX.Element {
 
     return (
         <div className={cn('flex flex-col gap-y-4', ReplayTabs.Home === tab && 'grow')}>
-            {tab === ReplayTabs.Home && <DebugHintToast />}
             <ReplayVisionPromoBanner />
             {tab === ReplayTabs.Home && <FieldGuideBanner />}
 
@@ -375,6 +333,11 @@ export function SessionRecordingsPageTabs(): JSX.Element | null {
     )
 }
 
+const NARROW_TITLE_CLASS = cn(
+    '@max-xl/main-content:[&_h1[data-attr=scene-name]>span.truncate]:sr-only',
+    '@max-2xl/main-content:[&_.scene-name]:sr-only'
+)
+
 function ReplayTitleSection(): JSX.Element {
     const { tab } = useValues(sessionReplaySceneLogic)
     const { replayLayout } = useValues(playerSettingsLogic)
@@ -383,6 +346,9 @@ function ReplayTitleSection(): JSX.Element {
     return (
         <SceneTitleSection
             name={collectionsUnderRecordings ? humanFriendlyTabName(tab) : replayName}
+            nameCopyable={false}
+            hideProductSetupButton={isNewReplayLayout(replayLayout)}
+            className={collectionsUnderRecordings ? undefined : NARROW_TITLE_CLASS}
             resourceType={{
                 type: sceneConfigurations[Scene.Replay].iconType || 'default_icon_type',
             }}

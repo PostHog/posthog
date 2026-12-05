@@ -116,6 +116,14 @@ impl MockPersonHogService {
 
 #[tonic::async_trait]
 impl PersonHogService for MockPersonHogService {
+    async fn get_flag_context(
+        &self,
+        _req: Request<personhog_proto::personhog::types::v1::GetFlagContextRequest>,
+    ) -> Result<Response<personhog_proto::personhog::types::v1::GetFlagContextResponse>, Status>
+    {
+        Err(Status::unimplemented("not exercised by this mock"))
+    }
+
     async fn fence_person(
         &self,
         _req: Request<personhog_proto::personhog::types::v1::FencePersonRequest>,
@@ -287,6 +295,12 @@ impl PersonHogService for MockPersonHogService {
     ) -> Result<Response<DeleteCohortMembersBulkResponse>, Status> {
         Err(Status::unimplemented(""))
     }
+    async fn delete_cohort_members_by_person_ids(
+        &self,
+        _: Request<DeleteCohortMembersByPersonIdsRequest>,
+    ) -> Result<Response<DeleteCohortMembersByPersonIdsResponse>, Status> {
+        Err(Status::unimplemented(""))
+    }
     async fn insert_cohort_members(
         &self,
         _: Request<InsertCohortMembersRequest>,
@@ -445,12 +459,6 @@ impl PersonHogService for MockPersonHogService {
     ) -> Result<Response<SetPersonDistinctIdVersionFloorResponse>, Status> {
         Err(Status::unimplemented(""))
     }
-    async fn set_person_version_floor(
-        &self,
-        _: Request<SetPersonVersionFloorRequest>,
-    ) -> Result<Response<SetPersonVersionFloorResponse>, Status> {
-        Err(Status::unimplemented(""))
-    }
 
     async fn ensure_person_version_floors(
         &self,
@@ -463,6 +471,13 @@ impl PersonHogService for MockPersonHogService {
         &self,
         _: Request<GetDistinctIdRowsRequest>,
     ) -> Result<Response<GetDistinctIdRowsResponse>, Status> {
+        Err(Status::unimplemented(""))
+    }
+
+    async fn resolve_person_ids(
+        &self,
+        _: Request<ResolvePersonIdsRequest>,
+    ) -> Result<Response<ResolvePersonIdsResponse>, Status> {
         Err(Status::unimplemented(""))
     }
 

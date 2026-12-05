@@ -29,6 +29,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.b
     BIGQUERY_NO_CREDENTIALS_ERROR,
     BIGQUERY_ON_DEMAND_RATIO_EXCEEDED_ERROR,
     BIGQUERY_OWNERSHIP_UNVERIFIED_ERROR_PREFIX,
+    BIGQUERY_PROJECT_NOT_FOUND_ERROR,
     BIGQUERY_READ_TIMEOUT_ERROR,
     BIGQUERY_RESOURCES_EXCEEDED_ERROR,
     BIGQUERY_SERVICE_ACCOUNT_NOT_FOUND_ERROR,
@@ -66,6 +67,14 @@ _INCOMPLETE_KEY_FILE_ERROR = (
     "That file is not a complete Google Cloud service account key. Upload the JSON key file "
     "exactly as you downloaded it, then try again."
 )
+
+# The full sync-path message for "Not found: Project" (query-job path) and "Make sure it
+# references valid GCP project" (direct REST get_table path) below, which both name the same
+# condition: the configured GCP project doesn't exist. Built on the shared
+# BIGQUERY_PROJECT_NOT_FOUND_ERROR text that `classify_bigquery_validation_error` also returns for
+# the connection check, plus the reconnect step every other non-retryable sync message ends with,
+# which that check's wizard context (no established source yet) doesn't need.
+_BIGQUERY_PROJECT_NOT_FOUND_SYNC_ERROR = BIGQUERY_PROJECT_NOT_FOUND_ERROR + " Then reconnect the source."
 
 
 @SourceRegistry.register
@@ -365,6 +374,12 @@ class BigQuerySource(SQLSource[BigQuerySourceConfig]):
             # Deterministic IAM config problem; retrying can't grant the permission. Matched on the
             # stable permission name, not the volatile project/location/connection id.
             "bigquery.connections.use": "BigQuery denied access to a BigQuery connection that a table or view being synced depends on (used for federated queries or external/BigLake tables). Please grant your service account the bigquery.connections.use permission (for example the BigQuery Connection User role) on that connection, then reconnect the source.",
+            # An external table backed by a Google Sheet or Drive file fails with "Access Denied:
+            # BigQuery BigQuery: Permission denied while getting Drive credentials" when the file is
+            # not shared with the service account. We already request the Drive scope
+            # (`BIGQUERY_SCOPES`), so the fix is Drive sharing, not an IAM role. Keep this key above
+            # "Access Denied:" or the customer is told to grant Data Viewer, which can't share a file.
+            "Permission denied while getting Drive credentials": "BigQuery couldn't read a table backed by a Google Sheet or Google Drive file because that file isn't shared with your service account. Share the file with your service account's email address (Viewer access is enough), or stop syncing that table, then reconnect the source.",
             # BigQuery prefixes every IAM/permission failure with "Access Denied:" — e.g.
             # "Access Denied: Table <id>: Permission bigquery.tables.getData denied on table <id>
             # (or it may not exist).". The matched string above only covers the REST client's
@@ -394,6 +409,18 @@ class BigQuerySource(SQLSource[BigQuerySourceConfig]):
             # and retries forever. Matched on BigQuery's stable "failed to parse view" wording rather
             # than the volatile view/column names.
             "failed to parse view": "BigQuery couldn't read a view it was importing because its definition no longer matches the underlying data — a column it references was renamed or removed (for federated query views, in the upstream database). Please update the view definition (or restore the column), then reconnect the source.",
+            # Raised as a 400 BadRequest from job polling (the same `_wait_for_job` in `bigquery.py`
+            # that "failed to parse view" above covers) when a BigQuery external table backed by
+            # CSV files in Cloud Storage hits a line with more fields than the table's schema
+            # declares, e.g. "Error while reading table: <project>.<dataset>.<table>, error message:
+            # Too many values in line. Found 23 column(s) when expecting 21.; line_number: 2
+            # byte_offset_to_start_of_line: 291 File: gs://<bucket>/<object>". This is a malformed
+            # row in the customer's underlying CSV export, not anything our query shapes — retrying
+            # the same file fails identically every time, so it just spams error tracking. The
+            # customer must fix or remove the offending file (or widen the external table's schema)
+            # before the table can be read again. Matched on BigQuery's stable "Too many values in
+            # line" wording, not the volatile column counts, line/byte offsets, or GCS object path.
+            "Too many values in line": "BigQuery couldn't read an external table because one of its underlying CSV files in Cloud Storage has a line with more columns than the table's schema expects (\"Too many values in line\"). Please fix or remove the malformed file in the external table's source data (or widen the table's schema to match), then re-enable the source.",
             # Raised from the Storage Read API's `create_read_session` (see `get_rows` in
             # `bigquery.py`) when the service account is missing the `bigquery.readsessions.create`
             # permission the Read API requires. The google.api_core PermissionDenied stringifies as
@@ -414,6 +441,16 @@ class BigQuerySource(SQLSource[BigQuerySourceConfig]):
             # Read Session User role grants both. Matched on the stable permission name rather than the
             # volatile session/stream ids.
             "bigquery.readsessions.getData": "BigQuery denied access to the Storage Read API: your service account is missing the bigquery.readsessions.getData permission needed to read data from a read session. Please grant it (for example via the BigQuery Read Session User role) on the project you're syncing, then reconnect the source.",
+            # Raised from the Storage Read API's `create_read_session` (see `get_rows` in
+            # `bigquery.py`) when the BigQuery Storage API itself is disabled on the project the read
+            # bills to — a project-level setting, distinct from the IAM permission denials above,
+            # which all assume the API is already enabled. The google.api_core PermissionDenied
+            # stringifies as "403 BigQuery Storage API has not been used in project <id> before or it
+            # is disabled. Enable it by visiting https://console.developers.google.com/apis/api/
+            # bigquerystorage.googleapis.com/overview?project=<id> then retry. ...", so match only the
+            # stable prefix before the volatile project id. Retrying can't enable the API; the
+            # customer must enable it in the Google Cloud console.
+            "BigQuery Storage API has not been used in project": "BigQuery denied access because the BigQuery Storage API is disabled on the project your read bills to. Enable the BigQuery Storage API for that project in the Google Cloud console, then reconnect the source.",
             # Raised from query jobs when the configured dataset/table doesn't exist in the location
             # we query — the dataset was deleted or renamed, or it lives in a different region than the
             # one we run against. The google exception stringifies as "404 Not found: Dataset ... was
@@ -424,6 +461,15 @@ class BigQuerySource(SQLSource[BigQuerySourceConfig]):
             # carrying this exact wording (so the create/validate path shows it instead of the raw
             # 404). Match it here too so the discovery activity treats it as non-retryable.
             BIGQUERY_DATASET_NOT_FOUND_ERROR: BIGQUERY_DATASET_NOT_FOUND_ERROR,
+            # Raised as a `NotFound` from `_wait_for_job` (`job.result()` in `bigquery.py`) when the
+            # project a query job runs against doesn't exist in BigQuery, e.g. "Not found: Project
+            # <id>; reason: notFound, message: Not found: Project <id>". This is the query-job-path
+            # twin of "Make sure it references valid GCP project" (the direct REST `get_table` 404):
+            # a wrong or deleted project id in the service account key file or the dataset-project
+            # override. This is a deterministic config error, so the same project reference fails
+            # identically on every retry. Matched on the stable "Not found: Project" wording rather
+            # than the volatile project id.
+            "Not found: Project": _BIGQUERY_PROJECT_NOT_FOUND_SYNC_ERROR,
             # `bq_client.get_table(...)` in `_build_source_response` (see `bigquery.py`) issues a
             # direct REST GET rather than a query job, so a dataset deleted or renamed after schema
             # discovery surfaces as "GET .../tables/<table>?prettyPrint=false: Not found: Dataset
@@ -473,8 +519,11 @@ class BigQuerySource(SQLSource[BigQuerySourceConfig]):
             # project that hasn't been deleted.", which the table/dataset "Not found" keys don't cover, so
             # it slips through and retries forever. Retrying can't conjure a missing project; the user
             # must fix the project reference. Matched on the stable guidance wording rather than the
-            # volatile project id that appears earlier in the message.
-            "Make sure it references valid GCP project": "BigQuery couldn't find the Google Cloud project this source references — it may have been deleted, or the Project ID in your service account key file (or the configured dataset project) may be incorrect. Verify the project exists in Google Cloud and correct the project details in your source configuration, then reconnect the source.",
+            # volatile project id that appears earlier in the message. The connection check's
+            # `list_tables` call raises the same `NotFound`, which `classify_bigquery_validation_error`
+            # maps to the shared `BIGQUERY_PROJECT_NOT_FOUND_ERROR` constant that
+            # `_BIGQUERY_PROJECT_NOT_FOUND_SYNC_ERROR` above is built on.
+            "Make sure it references valid GCP project": _BIGQUERY_PROJECT_NOT_FOUND_SYNC_ERROR,
             # Raised as a 403 Forbidden by `bq_client.get_table(...)` in `_build_source_response` (and
             # other direct REST calls) when the GCP project the source runs against has been deleted,
             # e.g. "... Project #898288516447 has been deleted.". Unlike the "Make sure it references

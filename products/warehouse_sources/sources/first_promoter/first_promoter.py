@@ -150,11 +150,19 @@ def _report_row_mapper(
 
     The overview already returns one bucket per period. Grouped reports return one row per
     dimension value, carrying whole-window totals in `data` and the per-period buckets in
-    `sub_data`; the totals are dropped since they're the sum of the buckets.
+    `sub_data`; the totals are dropped since they're the sum of the buckets. A report without
+    per-period buckets keeps the totals as the dimension value's only row.
     """
     dimension = report.dimension
     if dimension is None:
         return _report_metrics
+
+    if not report.per_period:
+
+        def _totals(row: dict[str, Any]) -> dict[str, Any]:
+            return {**_report_dimension(row, dimension), **(row.get("data") or {})}
+
+        return _totals
 
     def _explode(row: dict[str, Any]) -> list[dict[str, Any]]:
         identity = _report_dimension(row, dimension)

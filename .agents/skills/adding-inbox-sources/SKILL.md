@@ -81,7 +81,7 @@ Run `node scripts/build.js` once to confirm the skill bundles.
 
 `ExternalDataSource.created_via` is set server-side from the request transport (`get_event_source` in `posthog/event_usage.py`).
 Callers cannot set it, and a new source needs no wiring.
-The upgrade from `mcp` to `self_driving` lives in `_create_external_data_source` in `products/warehouse_sources/backend/presentation/views/external_data_source.py`.
+The upgrade from `mcp` to `self_driving` lives in `_create_external_data_source` in `products/warehouse_sources/backend/presentation/views/external_data_source/source_setup.py`.
 
 ## PR conventions
 

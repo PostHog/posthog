@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken'
 
 export enum PosthogJwtAudience {
     RECORDING_API = 'posthog:recording_api',
+    RECORDING_API_STAFF = 'posthog:recording_api:staff',
     // Must match PosthogJwtAudience.REPLAY_BLOCKS in posthog/jwt.py exactly.
     REPLAY_BLOCKS = 'posthog:replay:blocks',
     SUBSCRIPTION_PREFERENCES = 'posthog:messaging:subscription_preferences',
@@ -14,6 +15,7 @@ export enum PosthogJwtAudience {
     WORKFLOWS_MANAGE_TRANSACTIONAL_EMAIL = 'posthog:workflows:manage_transactional_email',
     WORKFLOWS_RESUME_BATCH = 'posthog:workflows:resume_batch',
     WORKFLOWS_SANDBOX_EMAIL_TEST = 'posthog:workflows:sandbox_email_test',
+    WORKFLOWS_SCHEDULED_RUNS = 'posthog:workflows:scheduled_runs',
     CUSTOMER_TASKS_CREATE = 'posthog:customer-tasks:create',
     TASKS_CREATE = 'posthog:tasks:create',
     WORKFLOW_SCOUT_RUN = 'posthog:workflows:scout_run',
@@ -24,10 +26,14 @@ export enum PosthogJwtAudience {
     WORKFLOW_ADD_TO_STATIC_COHORT = 'posthog:workflows:add_to_static_cohort',
     // Must match PosthogJwtAudience.WORKFLOW_MESSAGE_OPT_OUT in posthog/jwt.py exactly.
     WORKFLOW_MESSAGE_OPT_OUT = 'posthog:workflows:message_opt_out',
+    // Must match PosthogJwtAudience.WORKFLOW_SLACK_DM_TEAM_MEMBER in posthog/jwt.py exactly.
+    WORKFLOW_SLACK_DM_TEAM_MEMBER = 'posthog:workflows:slack_dm_team_member',
     // Must match PosthogJwtAudience.CONVERSATIONS_TICKETS in posthog/jwt.py exactly.
     CONVERSATIONS_TICKETS = 'posthog:conversations:tickets',
     // Must match PosthogJwtAudience.CUSTOMER_ANALYTICS_ACCOUNTS in posthog/jwt.py exactly.
     CUSTOMER_ANALYTICS_ACCOUNTS = 'posthog:customer_analytics:accounts',
+    // Must match PosthogJwtAudience.CDP_LIQUID_VALIDATE in posthog/jwt.py exactly.
+    CDP_LIQUID_VALIDATE = 'posthog:cdp:liquid_validate',
 }
 
 export class JWT {

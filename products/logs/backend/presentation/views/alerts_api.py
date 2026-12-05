@@ -12,9 +12,10 @@ from django.utils import timezone
 
 from drf_spectacular.utils import extend_schema, extend_schema_field, extend_schema_view
 from pydantic import ValidationError as PydanticValidationError
-from rest_framework import serializers, viewsets
+from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import APIException, NotFound, ValidationError
+from rest_framework.fields import empty
 from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -27,13 +28,17 @@ from posthog.api.fields import RepeatedOrCommaSeparatedListField
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
 from posthog.dataclasses import frozen
-from posthog.event_usage import report_user_action
+from posthog.event_usage import get_event_source, report_user_action
 from posthog.exceptions import as_drf_validation_error
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.models.user import User
-from posthog.permissions import posthog_feature_flag_enabled
+from posthog.permissions import (
+    get_authenticator_scopes,
+    posthog_feature_flag_enabled,
+    scopes_missing_after_legacy_fallback,
+)
 from posthog.queryset_paging import stable_queryset_ordering
 from posthog.utils import relative_date_parse
 
@@ -56,12 +61,15 @@ from products.alerts_platform.backend.facade.api import (
     history_by_public_id,
     list_source_destinations,
     recent_destination_sends,
+    record_managed_request,
     record_source_destination,
     redact_destination_data as redact_platform_destination_data,
     reset_broken,
     runtime_by_public_id,
 )
 from products.alerts_platform.backend.facade.contracts import (
+    MANAGED_READ_HEADER,
+    MANAGED_VIA_HELP,
     AlertDestinationData,
     AlertDestinationValidationError,
     DestinationType,
@@ -75,7 +83,7 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformAlertHistory,
     PlatformAlertRuntime,
 )
-from products.alerts_platform.backend.facade.enums import DeliveryPath, PlatformAlertState
+from products.alerts_platform.backend.facade.enums import DeliveryPath, ManagedClient, PlatformAlertState
 from products.alerts_platform.backend.facade.scheduling import validate_and_normalize_schedule_restriction
 from products.alerts_platform.backend.presentation.views.platform_alert import (
     RULE_ANNOTATIONS_HELP,
@@ -83,6 +91,12 @@ from products.alerts_platform.backend.presentation.views.platform_alert import (
     GroupingSerializer,
 )
 from products.alerts_platform.backend.presentation.views.schedule_restriction import ScheduleRestrictionField
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource as AuthorizationResource
+from products.authorization.backend.facade.enums import (
+    Action as AuthorizationAction,
+    ResourceType,
+)
 from products.logs.backend.alert_check_query import AlertCheckQuery, BucketedCount
 from products.logs.backend.alert_destinations import (
     LOGS_ALERT_EVENT_IDS,
@@ -120,7 +134,6 @@ from products.logs.backend.facade.api import (
     claim_alert_slot,
     close_incident_on_commit,
     first_check_at,
-    follow_logs_alert,
     has_any_filter,
     logs_state_of_platform,
     next_allowed_check_at,
@@ -137,9 +150,9 @@ from products.logs.backend.facade.platform_ownership import (
     native_alert_view,
     native_alert_views,
     on_created,
-    on_updated,
     owned_copy_alert_keys,
     owned_copy_views,
+    refuse_platform_only_settings,
     update_native,
 )
 from products.logs.backend.facade.queries import validate_nested_filter_groups
@@ -148,6 +161,9 @@ from products.logs.backend.models import MAX_EVALUATION_PERIODS, LogsAlertConfig
 MAX_SIMULATE_LOOKBACK_DAYS = 30
 MAX_SIMULATE_BUCKETS = 15_000
 MAX_DESTINATION_IDS_PER_DELETE_REQUEST = 100
+
+
+_MANAGED_CLIENT_SOURCES: Final = frozenset(client.value for client in ManagedClient)
 
 
 class LogsAlertListQuerySerializer(serializers.Serializer):
@@ -231,6 +247,17 @@ class LogsAlertFiltersField(serializers.JSONField):
 
 class LogsAlertDestinationResponseSerializer(serializers.Serializer):
     hog_function_ids = serializers.ListField(child=serializers.UUIDField())
+
+
+class LogsAlertCreatedDestinationResponseSerializer(LogsAlertDestinationResponseSerializer):
+    id = serializers.UUIDField(
+        allow_null=True,
+        help_text=(
+            "The new destination's ID on the alerts platform, the `id` that listing the alert's destinations "
+            "shows. Delete the destination by passing it in `destination_ids`. Null when the alert is not on "
+            "the alerts platform, in which case `hog_function_ids` identifies the destination."
+        ),
+    )
 
 
 class LogsAlertDestinationConfigSerializer(LogsAlertDestinationResponseSerializer):
@@ -425,6 +452,10 @@ class LogsAlertConfigurationListSerializer(serializers.ListSerializer):
 _PLATFORM_CHANGE: Final = "platform_change"
 _SNOOZE_EXPIRY: Final = "snooze_expiry"
 _SNOOZE_KINDS: Final = (LogsAlertEvent.Kind.SNOOZE, LogsAlertEvent.Kind.UNSNOOZE)
+# From the platform's oldest change on, a logs row of one of these kinds is a second copy of a
+# platform row. A handback is not one of them, because the platform holds one only as a copy.
+_PLATFORM_RECORDED_KINDS: Final = PLATFORM_CONTROL_KINDS - {LogsAlertEvent.Kind.HANDBACK}
+
 _PLATFORM_TIMELINE_LOGS_KINDS: Final = (
     LogsAlertEvent.Kind.ENABLE,
     LogsAlertEvent.Kind.DISABLE,
@@ -457,6 +488,17 @@ class PlatformCopyDictField(serializers.DictField):
     # the empty value with the platform copy's value for an alert the platform owns.
     def get_attribute(self, instance: LogsAlertConfiguration) -> dict[str, str]:
         return {}
+
+
+class PlatformCopyBooleanField(serializers.BooleanField):
+    # The logs row has no column for this field, and the logs stack always sends a resolve.
+    # `to_representation` of the alert serializer replaces it with the platform copy's value for an
+    # alert the platform owns.
+    # A form body that leaves the field out keeps the stored value. DRF would otherwise read it as false.
+    default_empty_html = empty
+
+    def get_attribute(self, instance: LogsAlertConfiguration) -> bool:
+        return True
 
 
 class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
@@ -622,6 +664,16 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
             "update to keep the current annotations. A value replaces all of them."
         ),
     )
+    send_resolved = PlatformCopyBooleanField(
+        required=False,
+        help_text=(
+            "Whether the alert's destinations get a message when the alert resolves. Incident destinations "
+            "such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts "
+            "platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on "
+            "update to keep the current value."
+        ),
+    )
+    managed_via = serializers.SerializerMethodField(help_text=MANAGED_VIA_HELP)
     platform_owned = serializers.BooleanField(
         read_only=True,
         help_text=(
@@ -675,7 +727,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
             event
             for event in self._timeline_events(obj, window_start)
             if event.kind in _PLATFORM_TIMELINE_LOGS_KINDS
-            and (control is None or event.kind not in PLATFORM_CONTROL_KINDS or event.created_at < control.oldest_at)
+            and (control is None or event.kind not in _PLATFORM_RECORDED_KINDS or event.created_at < control.oldest_at)
         ]
         if control is not None:
             logs_events.extend(change for change in control.changes if change.kind in _PLATFORM_TIMELINE_LOGS_KINDS)
@@ -853,7 +905,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         data = super().to_representation(instance)
         if not instance.platform_owned:
             return data
-        # The platform evaluates an alert it owns, so the logs row stops moving once the shadow ends.
+        # The platform evaluates an alert it owns, so its logs row does not move.
         runtimes = self.context.get(_PLATFORM_RUNTIME_CONTEXT_KEY)
         if runtimes is None:
             runtimes = _platform_runtime_of([instance])
@@ -867,6 +919,10 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         data["grouping"] = self.fields["grouping"].to_representation(runtime.grouping)
         data["labels"] = self.fields["labels"].to_representation(runtime.labels)
         data["annotations"] = self.fields["annotations"].to_representation(runtime.annotations)
+        data["send_resolved"] = runtime.send_resolved
+        data["managed_via"] = {
+            client: self.fields["created_at"].to_representation(at) for client, at in runtime.managed_via.items()
+        }
         data["next_check_at"] = self.fields["next_check_at"].to_representation(runtime.next_check_at)
         data["last_notified_at"] = self.fields["last_notified_at"].to_representation(runtime.last_notified_at)
 
@@ -921,6 +977,8 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
             "grouping",
             "labels",
             "annotations",
+            "send_resolved",
+            "managed_via",
             "platform_owned",
             "first_enabled_at",
             "created_at",
@@ -944,6 +1002,11 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
             "created_by",
             "updated_at",
         ]
+
+    @extend_schema_field(serializers.DictField(child=serializers.DateTimeField()))
+    def get_managed_via(self, obj: LogsAlertConfiguration) -> dict[str, str]:
+        # `to_representation` fills it from the platform for an alert the platform owns.
+        return {}
 
     def validate(self, attrs: dict) -> dict:
         filters = attrs.get("filters", getattr(self.instance, "filters", None) or {})
@@ -1006,22 +1069,26 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         if "name" in validated_data and not validated_data.get("name", "").strip():
             validated_data["name"] = "Untitled alert"
 
-        # Before the edit writes its logs history row, so the platform's row of the same change is no
-        # later and the events list counts that logs row as a copy of it.
-        edited_at = timezone.now()
         snooze_data = validated_data.pop("snooze_until", _SENTINEL)
         grouping: Grouping | None = validated_data.pop("grouping", None)
         labels: dict[str, str] | None = validated_data.pop("labels", None)
         annotations: dict[str, str] | None = validated_data.pop("annotations", None)
-        if instance.has_no_logs_row:
+        send_resolved: bool | None = validated_data.pop("send_resolved", None)
+        if instance.platform_owned:
             return self._update_native(
                 instance,
                 validated_data,
                 grouping=grouping,
                 labels=labels,
                 annotations=annotations,
+                send_resolved=send_resolved,
                 snooze_data=snooze_data,
             )
+        _write_platform_edit(
+            lambda: refuse_platform_only_settings(
+                grouping=grouping, labels=labels, annotations=annotations, send_resolved=send_resolved
+            )
+        )
 
         threshold_or_filter_fields = {
             "threshold_count",
@@ -1099,23 +1166,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
                 else:
                     instance.clear_next_check()
 
-            updated = super().update(instance, validated_data)
-            _write_platform_edit(
-                lambda: on_updated(
-                    team_id=updated.team_id,
-                    alert_id=updated.id,
-                    snooze_changed=snooze_data is not _SENTINEL,
-                    grouping=grouping,
-                    labels=labels,
-                    annotations=annotations,
-                    at=edited_at,
-                )
-            )
-            if not updated.platform_owned and enabled_change is True:
-                transaction.on_commit(
-                    lambda: follow_logs_alert(team_id=updated.team_id, alert_id=updated.id), robust=True
-                )
-            return updated
+            return super().update(instance, validated_data)
 
     def _update_native(
         self,
@@ -1125,6 +1176,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         grouping: Grouping | None,
         labels: dict[str, str] | None,
         annotations: dict[str, str] | None,
+        send_resolved: bool | None,
         snooze_data: object,
     ) -> LogsAlertConfiguration:
         snooze_changed = snooze_data is not _SENTINEL
@@ -1136,13 +1188,14 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
                 grouping=grouping,
                 labels=labels,
                 annotations=annotations,
+                send_resolved=send_resolved,
                 snooze_until=cast(datetime | None, snooze_data) if snooze_changed else None,
                 snooze_changed=snooze_changed,
             )
         )
         if updated is None:
             raise NotFound()
-        return _platform_alert(updated, team_id=instance.team_id)
+        return _platform_alert(updated, team_id=instance.team_id, row=None if instance.has_no_logs_row else instance)
 
     def create(self, validated_data: dict) -> LogsAlertConfiguration:
         validated_data["team_id"] = self.context["team_id"]
@@ -1156,8 +1209,11 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         grouping: Grouping | None = validated_data.pop("grouping", None)
         labels: dict[str, str] | None = validated_data.pop("labels", None)
         annotations: dict[str, str] | None = validated_data.pop("annotations", None)
+        send_resolved: bool | None = validated_data.pop("send_resolved", None)
         if creates_native_alert(validated_data["team_id"]):
-            return _write_platform_edit(lambda: _create_native_alert(validated_data, grouping, labels, annotations))
+            return _write_platform_edit(
+                lambda: _create_native_alert(validated_data, grouping, labels, annotations, send_resolved)
+            )
 
         with transaction.atomic():
             try:
@@ -1177,13 +1233,10 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
                     grouping=grouping,
                     labels=labels,
                     annotations=annotations,
+                    send_resolved=send_resolved,
                 )
             ):
                 created.refresh_from_db(fields=["owner", "owner_changed_at"])
-            elif created.enabled:
-                transaction.on_commit(
-                    lambda: follow_logs_alert(team_id=created.team_id, alert_id=created.id), robust=True
-                )
             return created
 
 
@@ -1192,6 +1245,7 @@ def _create_native_alert(
     grouping: Grouping | None,
     labels: dict[str, str] | None,
     annotations: dict[str, str] | None,
+    send_resolved: bool | None,
 ) -> LogsAlertConfiguration:
     team_id = validated_data["team_id"]
     snooze_until = validated_data.get("snooze_until")
@@ -1206,6 +1260,7 @@ def _create_native_alert(
                 grouping=grouping,
                 labels=labels,
                 annotations=annotations,
+                send_resolved=send_resolved,
                 created_by_id=validated_data["created_by"].id,
             )
         except PlatformAlertCreateRefused as error:
@@ -1219,6 +1274,7 @@ def _create_native_alert(
                     grouping=None,
                     labels=None,
                     annotations=None,
+                    send_resolved=None,
                     snooze_until=snooze_until,
                     snooze_changed=True,
                 )
@@ -1672,20 +1728,33 @@ def _with_platform_history(
     logs_events = events
     if reads_checks:
         logs_events = logs_events.exclude(kind=LogsAlertEvent.Kind.CHECK, created_at__gte=cutover_at)
+    # The platform holds a check from before the cutover only as a copy of a logs row, so the copies
+    # are read once the logs rows are gone, as for handbacks.
+    copies_before = (
+        reads_checks and not events.filter(kind=LogsAlertEvent.Kind.CHECK, created_at__lt=cutover_at).exists()
+    )
     checks = (
         _read_platform_history(
-            lambda: platform_check_rows(team_id=alert.team_id, alert_id=alert.id, since=cutover_at, limit=rows_needed)
+            lambda: platform_check_rows(
+                team_id=alert.team_id,
+                alert_id=alert.id,
+                since=cutover_at,
+                limit=rows_needed,
+                copies_before=copies_before,
+            )
         )
         if reads_checks and cutover_at is not None
         else None
     )
+    control_kinds = PLATFORM_CONTROL_KINDS if kind is None else {kind}
+    # The platform holds a handback only as a copy of a logs row, so while the logs rows remain they
+    # are shown and the copies are not. Hiding them by time instead would hide a handback not yet copied.
+    if LogsAlertEvent.Kind.HANDBACK in control_kinds and events.filter(kind=LogsAlertEvent.Kind.HANDBACK).exists():
+        control_kinds = control_kinds - {LogsAlertEvent.Kind.HANDBACK}
     changes = (
         _read_platform_history(
             lambda: platform_control_rows(
-                team_id=alert.team_id,
-                alert_id=alert.id,
-                kinds=PLATFORM_CONTROL_KINDS if kind is None else [kind],
-                limit=rows_needed,
+                team_id=alert.team_id, alert_id=alert.id, kinds=control_kinds, limit=rows_needed
             )
         )
         if reads_changes
@@ -1694,7 +1763,7 @@ def _with_platform_history(
     if (reads_checks and checks is None) or (reads_changes and changes is None):
         return events
     if changes is not None and changes.oldest_at is not None:
-        logs_events = logs_events.exclude(kind__in=PLATFORM_CONTROL_KINDS, created_at__gte=changes.oldest_at)
+        logs_events = logs_events.exclude(kind__in=_PLATFORM_RECORDED_KINDS, created_at__gte=changes.oldest_at)
     # The viewset adds the same tie-break to a queryset it pages, which this merge bypasses.
     logs_events = stable_queryset_ordering(logs_events)
     merged: list[LogsAlertEvent] = [*logs_events[:rows_needed]]
@@ -1744,6 +1813,50 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     queryset = LogsAlertConfiguration.objects.all().order_by("-created_at")
     serializer_class = LogsAlertConfigurationSerializer
     lookup_field = "id"
+
+    def finalize_response(self, request: Request, response: Response, *args: Any, **kwargs: Any) -> Response:
+        response = super().finalize_response(request, response, *args, **kwargs)
+        # A failed request may have no team to resolve, such as an anonymous `@current` request.
+        if not status.is_success(response.status_code):
+            return response
+        alert_id = str(response.data["id"]) if isinstance(response.data, dict) and "id" in response.data else None
+        event_source = get_event_source(request).value
+        token_can_write = False
+        # Only a read uses it. The response already succeeded, so a failed lookup drops the stamp
+        # rather than failing a create or edit that Terraform would then retry.
+        if alert_id is not None and event_source in _MANAGED_CLIENT_SOURCES and request.method in ("GET", "HEAD"):
+            try:
+                token_can_write = self._token_can_write(request, alert_id)
+            except Exception as error:
+                capture_exception(error, additional_properties={"team_id": self.team_id, "action": self.action})
+        record_managed_request(
+            team_id=self.team_id,
+            action=self.action,
+            status_code=response.status_code,
+            alert_id=alert_id,
+            event_source=event_source,
+            method=request.method,
+            managed_read_header=request.headers.get(MANAGED_READ_HEADER),
+            token_can_write=token_can_write,
+        )
+        return response
+
+    def _token_can_write(self, request: Request, alert_id: str) -> bool:
+        # Session auth carries no scopes. A declarative client such as Terraform always sends a token.
+        scopes = get_authenticator_scopes(request.successful_authenticator)
+        if scopes is None:
+            return False
+        if "*" not in scopes and scopes_missing_after_legacy_fallback(
+            request, self, scopes, [f"{self.scope_object}:write"]
+        ):
+            return False
+        # A token's scopes do not limit what its user may do, and a user restricted to viewer can still
+        # create a key with write scopes. Access control refuses that user's writes, so require edit
+        # access to this alert, which an editor grant on the alert itself also gives.
+        return authorization.check(
+            resource=AuthorizationResource(type=ResourceType(self.scope_object), id=alert_id, project_id=self.team_id),
+            action=AuthorizationAction.EDIT,
+        )
 
     def get_serializer_class(self) -> type[LogsAlertConfigurationSerializer]:
         # Only a single-alert read carries the destinations. Every other action would pay
@@ -1842,8 +1955,25 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             row.id: row for row in rows.filter(id__in=[alert_id for _, alert_id, native in listed if not native])
         }
         native_ids = [alert_id for _, alert_id, native in listed if native]
+        copies_without_team_rows = [
+            alert_id
+            for _, alert_id, native in listed
+            if not native and alert_id in owned_ids and alert_id not in loaded
+        ]
+        rows_on_other_teams = (
+            set(LogsAlertConfiguration.objects.filter(id__in=copies_without_team_rows).values_list("id", flat=True))
+            if copies_without_team_rows
+            else set()
+        )
+        rowless_copy_ids = [alert_id for alert_id in copies_without_team_rows if alert_id not in rows_on_other_teams]
         for alert in _with_creators(
-            [_platform_alert(view, team_id=self.team_id) for view in native_alert_views(self.team_id, native_ids)]
+            [
+                _platform_alert(view, team_id=self.team_id)
+                for view in (
+                    *native_alert_views(self.team_id, native_ids),
+                    *owned_copy_views(self.team_id, rowless_copy_ids).values(),
+                )
+            ]
         ):
             loaded[alert.id] = alert
         # An alert deleted since its key was read drops out of the page rather than failing it.
@@ -1878,6 +2008,9 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         partial = kwargs.pop("partial", False)
         with transaction.atomic():
             instance = self._get_locked_alert()
+            if instance.platform_owned and not instance.has_no_logs_row:
+                # The edit validates against the copy's settings, because the logs row keeps its old ones.
+                (instance,) = _shown_from_copies([instance])
             serializer = self.get_serializer(instance, data=request.data, partial=partial)
             serializer.is_valid(raise_exception=True)
             self.perform_update(serializer)
@@ -1890,7 +2023,7 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
     @extend_schema(
         request=LogsAlertCreateDestinationSerializer,
-        responses={201: LogsAlertDestinationResponseSerializer},
+        responses={201: LogsAlertCreatedDestinationResponseSerializer},
         description=(
             "Create a notification destination for this alert. One HogFunction is created per alert event kind "
             "(firing, resolved, ...) atomically. A PagerDuty destination gets the incident opened and incident closed "
@@ -1917,7 +2050,7 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                     allowed_event_ids=LOGS_ALERT_EVENT_IDS,
                 )
                 # The HogFunctions send while they exist. Rollback to the logs stack reads only them.
-                record_source_destination(
+                stored = record_source_destination(
                     team_id=alert.team_id,
                     public_id=alert.id,
                     data=data,
@@ -1936,7 +2069,9 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             {"alert_id": str(alert.id), "type": data["type"], "event_kinds": event_kinds},
             request=request,
         )
-        response = LogsAlertDestinationResponseSerializer({"hog_function_ids": list(hog_function_ids)})
+        response = LogsAlertCreatedDestinationResponseSerializer(
+            {"id": stored.id if stored else None, "hog_function_ids": list(hog_function_ids)}
+        )
         return Response(response.data, status=201)
 
     @extend_schema(
@@ -2176,13 +2311,13 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     @action(detail=True, methods=["POST"], url_path="reset", required_scopes=["logs:write"])
     def reset(self, request: Request, *args: object, **kwargs: object) -> Response:
         with transaction.atomic():
-            # The logs row first, then the platform copy: the cutover and rollback take the two
-            # locks in that order, and the opposite order deadlocks against them.
+            # The logs row first, then the platform copy: an edit takes the two locks in that order, and the
+            # opposite order deadlocks against it.
             alert = self._get_locked_alert()
             previous_failures = alert.consecutive_failures
             if alert.platform_owned:
-                # The platform skips a broken alert, so the reset has to reach its copy. Its state
-                # decides, because the logs row stops moving once the shadow ends.
+                # The platform skips a broken alert, so the reset has to reach its copy. Its state decides,
+                # because the logs row of an alert the platform owns does not move.
                 platform_failures = reset_broken(team_id=alert.team_id, public_id=alert.id, at=timezone.now())
                 if platform_failures is None:
                     raise ValidationError({"state": "Only broken alerts can be reset."})
@@ -2224,19 +2359,17 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
     @staticmethod
     def _reset_logs_row(alert: LogsAlertConfiguration) -> None:
-        try:
-            outcome = apply_user_reset(alert.to_snapshot())
-        except InvalidTransition:
-            if not alert.platform_owned:
+        if not alert.platform_owned:
+            try:
+                outcome = apply_user_reset(alert.to_snapshot())
+            except InvalidTransition:
                 raise ValidationError({"state": "Only broken alerts can be reset."})
-            outcome = None
-        if outcome is not None:
             update_fields = apply_outcome(alert, outcome, kind=LogsAlertEvent.Kind.RESET)
             update_fields.extend(alert.clear_next_check())
             alert.save(update_fields=update_fields)
         else:
-            # The logs row did not move, so nothing else records the reset that the alert's
-            # timeline needs. The platform's history writes no row for it either.
+            # The platform's copy is the alert, so its logs row keeps its state. Nothing else records the
+            # reset that the alert's timeline needs, because the platform's history writes no row for it.
             LogsAlertEvent.objects.create(
                 alert=alert,
                 kind=LogsAlertEvent.Kind.RESET,

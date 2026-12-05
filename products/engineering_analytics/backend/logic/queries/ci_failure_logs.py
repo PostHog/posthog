@@ -147,9 +147,6 @@ def query_run_failure_logs(
     # The Logs table is team-scoped, not source-scoped. Without proof that the run exists in the
     # caller's authorized source, a known run id would leak another source's logs.
     run = query_workflow_run(curated=curated, run_id=run_id, ci_engine=ci_engine)
-    if run is None:
-        return RunFailureLogs(run_id=run_id, logs_available=False, jobs=[], truncated=False)
-
     response = curated.run(
         _SELECT,
         query_type="engineering_analytics.run_failure_logs",

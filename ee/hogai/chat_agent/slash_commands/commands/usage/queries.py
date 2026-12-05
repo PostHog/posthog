@@ -76,29 +76,65 @@ def _get_billing_config_payload() -> dict | None:
     return None
 
 
-def get_ai_free_tier_credits(team_id: int) -> int:
-    """
-    Get the AI free tier credits limit for a team.
-    Falls back to DEFAULT_FREE_TIER_CREDITS if not configured.
-    """
+def _get_free_tier_credits_override(team_id: int) -> int | None:
     region = get_instance_region()
     if not region:
-        return DEFAULT_FREE_TIER_CREDITS
+        return None
 
     payload = _get_billing_config_payload()
     if not payload:
-        return DEFAULT_FREE_TIER_CREDITS
+        return None
 
     region_config = payload.get(region)
     if not region_config or not isinstance(region_config, dict):
-        return DEFAULT_FREE_TIER_CREDITS
+        return None
 
     team_id_str = str(team_id)
     if team_id_str in region_config:
         try:
             return int(region_config[team_id_str])
         except (ValueError, TypeError):
-            return DEFAULT_FREE_TIER_CREDITS
+            return None
+
+    return None
+
+
+def _get_free_tier_credits_from_organization(team: "Team") -> int | None:
+    organization = team.organization
+    usage = organization.usage
+    if not isinstance(usage, dict):
+        return None
+
+    ai_credits = usage.get("ai_credits")
+    if not isinstance(ai_credits, dict):
+        return None
+
+    free_tier_units = ai_credits.get("free_tier_units")
+    if isinstance(free_tier_units, int) and not isinstance(free_tier_units, bool) and free_tier_units >= 0:
+        return free_tier_units
+
+    if organization.has_active_subscription is not False:
+        return None
+
+    limit = ai_credits.get("limit")
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+        return None
+
+    return limit
+
+
+def get_ai_free_tier_credits(team: "Team") -> int:
+    """
+    Get the AI free tier credits limit for a team.
+    Falls back to the free allowance that billing synced to the organization, then to DEFAULT_FREE_TIER_CREDITS.
+    """
+    override = _get_free_tier_credits_override(team.id)
+    if override is not None:
+        return override
+
+    organization_free_tier_credits = _get_free_tier_credits_from_organization(team)
+    if organization_free_tier_credits is not None:
+        return organization_free_tier_credits
 
     return DEFAULT_FREE_TIER_CREDITS
 
@@ -455,7 +491,7 @@ def format_usage_message(
         lines.append(f"**Remaining**: {remaining:,} credits\n")
     else:
         overage = abs(remaining)
-        lines.append(f"**Overage**: {overage:,} credits over limit\n")
+        lines.append(f"**Overage**: {overage:,} credits over the free tier\n")
 
     # Conversation start (optional context)
     if conversation_start:

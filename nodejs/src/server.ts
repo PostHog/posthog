@@ -8,7 +8,7 @@ import { KafkaProducerRegistry } from '~/common/outputs/kafka-producer-registry'
 import { createPersonHogClient } from '~/common/personhog'
 import { PersonHogGroupReadRepository } from '~/common/personhog/personhog-group-read-repository'
 import { PersonHogPersonReadRepository } from '~/common/personhog/personhog-person-read-repository'
-import { PersonReadRepository } from '~/common/persons/repositories/person-repository'
+import { ConsistentPersonReader, PersonReadRepository } from '~/common/persons/repositories/person-repository'
 import { InternalCaptureService } from '~/common/services/internal-capture'
 import { InternalFetchService } from '~/common/services/internal-fetch'
 import { QuotaLimiting } from '~/common/services/quota-limiting.service'
@@ -30,7 +30,7 @@ import { CdpCohortMembershipConsumer } from './cdp/consumers/cdp-cohort-membersh
 import { CdpCyclotronDeadLetterWorker } from './cdp/consumers/cdp-cyclotron-dead-letter-worker.consumer'
 import { CdpCyclotronWorkerBatchResolve } from './cdp/consumers/cdp-cyclotron-worker-batch-resolve.consumer'
 import { CdpCyclotronWorkerEmailSandbox } from './cdp/consumers/cdp-cyclotron-worker-email-sandbox.consumer'
-import { CdpCyclotronWorkerEmail } from './cdp/consumers/cdp-cyclotron-worker-email.consumer'
+import { EMAIL_QUEUE_CONSUMERS } from './cdp/consumers/cdp-cyclotron-worker-email.consumer'
 import { CdpCyclotronWorkerHogFlow } from './cdp/consumers/cdp-cyclotron-worker-hogflow.consumer'
 import { CdpCyclotronWorker } from './cdp/consumers/cdp-cyclotron-worker.consumer'
 import { CdpDatawarehouseEventsConsumer } from './cdp/consumers/cdp-data-warehouse-events.consumer'
@@ -50,13 +50,14 @@ import { CyclotronV2JanitorService, CyclotronV2Manager, CyclotronV2Worker } from
 import { HogFlowScheduleService } from './cdp/services/hogflow-schedule/hogflow-schedule.service'
 import { HOGFLOW_BATCH_RESOLVE_QUEUE } from './cdp/services/hogflows/batch-resolver.types'
 import { HogFlowBatchPersonQueryService } from './cdp/services/hogflows/hogflow-batch-person-query.service'
-import { createIdempotencyValkeyPool } from './cdp/services/hogflows/idempotency-keys'
+import { assertTransactionalApiConfig } from './cdp/services/hogflows/transactional-api-config'
 import { CyclotronJobQueueKafka } from './cdp/services/job-queue/job-queue-kafka'
 import { CyclotronJobQueuePostgresV2 } from './cdp/services/job-queue/job-queue-postgres-v2'
 import {
     CyclotronJobQueueRateLimitedPostgresV2,
     sesRateLimitedQueueOptions,
 } from './cdp/services/job-queue/job-queue-rate-limited-postgres-v2'
+import { createEmailAttachmentsValkeyPool } from './cdp/services/messaging/attachment-uploads'
 import { createFrequencyCapValkeyPool } from './cdp/services/messaging/frequency-cap-valkey-pool'
 import { hasEmailSigningKey } from './cdp/services/messaging/helpers/tracking-code'
 import { SandboxEmailEvents } from './cdp/services/messaging/sandbox/sandbox-email-events'
@@ -66,7 +67,7 @@ import { sandboxTestSendBucket } from './cdp/services/messaging/sandbox/sandbox-
 import { HogInvocationResultsService } from './cdp/services/monitoring/hog-invocation-results.service'
 import { createCrashGuardSettings } from './cdp/services/poison-batch/crash-guard'
 import { createSesRateLimiterValkeyPool } from './cdp/services/rate-limiter/rate-limiter-valkey-pool'
-import { DEAD_LETTER_QUEUE } from './cdp/types'
+import { CYCLOTRON_QUEUE_ROLES, DEAD_LETTER_QUEUE } from './cdp/types'
 import { EncryptedFields } from './cdp/utils/encryption-utils'
 import { PosthogJwtAudience } from './cdp/utils/jwt-utils'
 import { ScopedServiceJwt } from './cdp/utils/scoped-service-jwt'
@@ -110,6 +111,10 @@ export class PluginServer implements NodeServer {
 
         const capabilities = getPluginServerCapabilities(this.config)
 
+        if (capabilities.cdpApiTransactional) {
+            assertTransactionalApiConfig(this.config)
+        }
+
         const needsCdp = !!(
             capabilities.cdpProcessedEvents ||
             capabilities.cdpDataWarehouseEvents ||
@@ -120,6 +125,7 @@ export class PluginServer implements NodeServer {
             capabilities.cdpPersonUpdates ||
             capabilities.cdpLegacyOnEvent ||
             capabilities.cdpApi ||
+            capabilities.cdpApiTransactional ||
             capabilities.cdpCyclotronWorker ||
             capabilities.cdpCyclotronWorkerHogFlow ||
             capabilities.cdpCyclotronWorkerEmail ||
@@ -143,7 +149,10 @@ export class PluginServer implements NodeServer {
         // 2. Services shared by CDP (geoip, repos, encryption)
         let cdpServices: Awaited<ReturnType<typeof this.createCdpSharedServices>> | undefined
         if (needsCdpProducer) {
-            this.cdpProducerRegistry = await createCdpProducerRegistry(this.config.KAFKA_CLIENT_RACK).build(this.config)
+            this.cdpProducerRegistry = await createCdpProducerRegistry(
+                this.config.KAFKA_CLIENT_RACK,
+                this.config.KAFKA_MSK_CDP_INTAKE_PRODUCER_METADATA_BROKER_LIST
+            ).build(this.config)
         }
         if (needsCdp) {
             // Only cdp-api looks up GeoIP: its test invocations run transformations, such as the GeoIP
@@ -177,6 +186,7 @@ export class PluginServer implements NodeServer {
                   cdpProducerRegistry: this.cdpProducerRegistry!,
                   internalCaptureService: cdpServices!.internalCaptureService,
                   personRepository: cdpServices!.personRepository,
+                  consistentPersonReader: cdpServices!.consistentPersonReader,
                   geoipService: cdpServices!.geoipService,
                   groupRepository: cdpServices!.groupRepository,
                   quotaLimiting: cdpQuotaServices!.quotaLimiting,
@@ -271,19 +281,51 @@ export class PluginServer implements NodeServer {
                           rescheduleChunkSize: this.config.CYCLOTRON_NODE_RESCHEDULE_CHUNK_SIZE,
                           rescheduleMaxChunksPerCall: this.config.CYCLOTRON_NODE_RESCHEDULE_MAX_CHUNKS_PER_CALL,
                           rescheduleChunkSleepMs: this.config.CYCLOTRON_NODE_RESCHEDULE_CHUNK_SLEEP_MS,
+                          ...CYCLOTRON_QUEUE_ROLES,
                       })
                     : null
                 const api = new CdpApi(
                     this.config,
                     {
                         ...cdpDeps!,
-                        idempotencyValkey: createIdempotencyValkeyPool(this.config),
+                        emailAttachmentsValkey: createEmailAttachmentsValkeyPool(this.config),
                         emailValidationValkey: createSesRateLimiterValkeyPool(this.config, 'email-mx-validation', {
                             optional: true,
                         }),
                     },
                     { hogQueue: kafkaQueue, hogflowQueue: postgresV2Queue },
                     batchResolverProducer
+                )
+                this.lifecycle.expressApp.use('/', api.router())
+                await api.start()
+                return api.service
+            })
+        }
+
+        if (capabilities.cdpApiTransactional) {
+            serviceLoaders.push(async () => {
+                const transactionalQueue = new CyclotronJobQueuePostgresV2(
+                    this.config.CONSUMER_BATCH_SIZE,
+                    this.config,
+                    {
+                        poolName: 'transactional_writer',
+                        maxConnections: this.config.CDP_TRANSACTIONAL_CYCLOTRON_MAX_CONNECTIONS,
+                        idleTimeoutMs: this.config.CYCLOTRON_NODE_IDLE_TIMEOUT_MS,
+                        statementTimeoutMs: this.config.CDP_TRANSACTIONAL_CYCLOTRON_STATEMENT_TIMEOUT_MS,
+                        connectionTimeoutMs: this.config.CDP_TRANSACTIONAL_CYCLOTRON_CONNECTION_TIMEOUT_MS,
+                    }
+                )
+                const api = new CdpApi(
+                    this.config,
+                    {
+                        ...cdpDeps!,
+                        emailValidationValkey: createSesRateLimiterValkeyPool(this.config, 'email-mx-validation', {
+                            optional: true,
+                        }),
+                    },
+                    { hogQueue: kafkaQueue, hogflowQueue: transactionalQueue },
+                    null,
+                    { mode: 'transactional', isStopping: () => this.lifecycle.stopping }
                 )
                 this.lifecycle.expressApp.use('/', api.router())
                 await api.start()
@@ -406,28 +448,29 @@ export class PluginServer implements NodeServer {
         }
 
         if (capabilities.cdpCyclotronWorkerEmail) {
-            serviceLoaders.push(async () => {
-                // Dedicated queue instance — see note on cdpCyclotronWorkerHogFlow above.
-                // When the SES rate-limiter Valkey is configured, use the rate-limited
-                // variant so dequeue is gated by a Valkey-backed token bucket. Without
-                // the env var (typical for local dev outside k8s) we fall back to the
-                // plain queue and dequeue is unthrottled.
-                //
-                // Fair dequeue (per-team round-robin) is intrinsic to the email queue —
-                // the worker derives it from its queue name — and applies regardless of
-                // whether rate limiting is on.
-                const sesValkey = createSesRateLimiterValkeyPool(this.config)
-                const queue = sesValkey
-                    ? new CyclotronJobQueueRateLimitedPostgresV2(
-                          this.config.CONSUMER_BATCH_SIZE,
-                          this.config,
-                          sesRateLimitedQueueOptions(this.config, sesValkey)
-                      )
-                    : new CyclotronJobQueuePostgresV2(this.config.CONSUMER_BATCH_SIZE, this.config)
-                const worker = new CdpCyclotronWorkerEmail(this.config, this.withEmailActionValkeys(cdpDeps!), queue)
-                await worker.start()
-                return worker.service
-            })
+            for (const EmailWorker of Object.values(EMAIL_QUEUE_CONSUMERS)) {
+                serviceLoaders.push(async () => {
+                    // Dedicated queue instance — see note on cdpCyclotronWorkerHogFlow above.
+                    // When the SES rate-limiter Valkey is configured, use the rate-limited
+                    // variant so dequeue is gated by a Valkey-backed token bucket. Without
+                    // the env var (typical for local dev outside k8s) we fall back to the
+                    // plain queue and dequeue is unthrottled.
+                    //
+                    // Fair dequeue (per-team round-robin) comes from the queue's traits and
+                    // applies regardless of whether rate limiting is on.
+                    const sesValkey = createSesRateLimiterValkeyPool(this.config)
+                    const queue = sesValkey
+                        ? new CyclotronJobQueueRateLimitedPostgresV2(
+                              this.config.CONSUMER_BATCH_SIZE,
+                              this.config,
+                              sesRateLimitedQueueOptions(this.config, sesValkey)
+                          )
+                        : new CyclotronJobQueuePostgresV2(this.config.CONSUMER_BATCH_SIZE, this.config)
+                    const worker = new EmailWorker(this.config, this.withEmailActionValkeys(cdpDeps!), queue)
+                    await worker.start()
+                    return worker.service
+                })
+            }
         }
 
         if (capabilities.cdpCyclotronWorkerEmailSandbox) {
@@ -515,6 +558,7 @@ export class PluginServer implements NodeServer {
                         maxConnections: 10,
                     },
                     queueName: HOGFLOW_BATCH_RESOLVE_QUEUE,
+                    fairDequeueQueues: CYCLOTRON_QUEUE_ROLES.fairDequeueQueues,
                     pollDelayMs: 100,
                     pollDelayMaxMs: this.config.CDP_CYCLOTRON_BATCH_DELAY_MAX_MS,
                     heartbeatTimeoutMs: this.config.CDP_HOG_FLOW_BATCH_AUDIENCE_FETCH_TIMEOUT_MS + 30_000,
@@ -523,6 +567,8 @@ export class PluginServer implements NodeServer {
                     // the janitor's stall sweep reclaims them. Same shape as the rerun worker.
                     batchMaxSize: 1,
                     boundedPolls: this.config.CDP_CYCLOTRON_BOUNDED_POLLS,
+                    releaseWriteRetry: this.config.CDP_CYCLOTRON_RELEASE_WRITE_RETRY,
+                    releaseWriteRetryUntilLimitTeams: this.config.CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS,
                 })
                 const internalFetchService = new InternalFetchService(
                     this.config.INTERNAL_API_BASE_URL,
@@ -611,6 +657,7 @@ export class PluginServer implements NodeServer {
     private async createCdpSharedServices({ geoipMode }: { geoipMode: MmdbMode }): Promise<{
         geoipService: GeoIPService
         personRepository: PersonReadRepository
+        consistentPersonReader: ConsistentPersonReader | undefined
         groupRepository: GroupReadRepository
         encryptedFields: EncryptedFields
         integrationManager: IntegrationManagerService
@@ -631,6 +678,12 @@ export class PluginServer implements NodeServer {
 
         const personRepository = new PersonHogPersonReadRepository(personhogClient, clientLabel)
         const groupRepository = new PersonHogGroupReadRepository(personhogClient, clientLabel)
+        // Its own client name keeps the connection metrics of the two routers apart.
+        const leaderLabel = `${clientLabel}-leader`
+        const personhogLeaderClient = createPersonHogClient(this.config, {
+            addr: this.config.PERSONHOG_LEADER_ADDR,
+            clientName: leaderLabel,
+        })
 
         const encryptedFields = new EncryptedFields(this.config.ENCRYPTION_SALT_KEYS)
         const integrationManager = new IntegrationManagerService(
@@ -642,6 +695,9 @@ export class PluginServer implements NodeServer {
         return {
             geoipService,
             personRepository,
+            consistentPersonReader: personhogLeaderClient
+                ? new PersonHogPersonReadRepository(personhogLeaderClient, leaderLabel)
+                : undefined,
             groupRepository,
             encryptedFields,
             integrationManager,

@@ -30,14 +30,14 @@ export const getGoogleSteps = (ctx: OnboardingComponentsContext): StepDefinition
                                 language: 'bash',
                                 file: 'Python',
                                 code: dedent`
-                                    pip install "posthog<8" google-genai
+                                    pip install posthog~=8.0 google-genai
                                 `,
                             },
                             {
                                 language: 'bash',
                                 file: 'Node',
                                 code: dedent`
-                                    npm install @posthog/ai@8 posthog-node@5 @google/genai
+                                    npm install @posthog/ai@8 posthog-node@6 @google/genai
                                 `,
                             },
                             GO_OTEL_TAB,
@@ -245,7 +245,7 @@ export const getGoogleSteps = (ctx: OnboardingComponentsContext): StepDefinition
                                         start = time.time()
                                         result = run_tool(call.name, call.args)
 
-                                        posthog.capture(
+                                        posthog.capture_ai(
                                             distinct_id="user_123",
                                             event="$ai_span",
                                             properties={
@@ -268,7 +268,7 @@ export const getGoogleSteps = (ctx: OnboardingComponentsContext): StepDefinition
                                       const start = Date.now()
                                       const result = await runTool(call.name, call.args)
 
-                                      posthog.capture({
+                                      posthog.captureAi({
                                         distinctId: 'user_123',
                                         event: '$ai_span',
                                         properties: {

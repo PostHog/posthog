@@ -41,12 +41,20 @@ const SCOPED_AUTH_PATH_PATTERNS = [
     // CdpApi.postTransactionalEmail, verified against WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET, audience-pinned.
     /^\/api\/projects\/[^/]+\/hog_flows\/[^/]+\/transactional_email$/,
     /^\/api\/projects\/[^/]+\/hog_flows\/[^/]+\/transactional_email\/send$/,
+    // CdpApi.postTransactionalEmailBatch, one token kind per route.
+    /^\/api\/projects\/[^/]+\/hog_flows\/[^/]+\/transactional_email\/batch$/,
+    /^\/api\/projects\/[^/]+\/hog_flows\/[^/]+\/transactional_email\/send\/batch$/,
     /^\/api\/projects\/[^/]+\/transactional_email\/attachments\/uploads$/,
     /^\/api\/projects\/[^/]+\/transactional_emails\/[^/]+\/cancel$/,
     /^\/api\/projects\/[^/]+\/transactional_emails\/[^/]+\/reschedule$/,
+    // CdpApi.postTransactionalPush, verified against WORKFLOWS_TRANSACTIONAL_PUSH_JWT_SECRET, audience-pinned, single use.
+    /^\/api\/projects\/[^/]+\/hog_flows\/[^/]+\/transactional_push$/,
     // CdpApi.postHogFlowManualInvocation, verified against WORKFLOWS_CANCEL_JWT_SECRET, audience-pinned.
     /^\/api\/projects\/[^/]+\/hog_flows\/[^/]+\/manual_invocations$/,
     /^\/api\/projects\/[^/]+\/sandbox_email\/test_send$/,
+    /^\/api\/hog_flows\/scheduled_invocations$/,
+    // CdpApi.postLiquidValidate, verified against CDP_LIQUID_VALIDATE_JWT_SECRET, audience-pinned.
+    /^\/api\/projects\/[^/]+\/liquid\/validate$/,
 ]
 
 export interface InternalApiAuthOptions {

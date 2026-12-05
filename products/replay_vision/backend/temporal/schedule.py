@@ -72,7 +72,6 @@ logger = structlog.get_logger(__name__)
 _FINGERPRINT_FIELDS = (
     "scanner_version",
     "sampling_rate",
-    "sampling_mode",
     "model",
     "provider",
     "query",
@@ -83,9 +82,9 @@ _FINGERPRINT_FIELDS = (
 _CADENCE_FIELDS = (
     "created_at",
     "updated_at",
-    "last_found_candidates_at",
-    "sweep_paused_until",
-    "sweep_throttle_factor",
+    "sweep_state__last_found_candidates_at",
+    "sweep_state__sweep_paused_until",
+    "sweep_state__sweep_throttle_factor",
     "sweep_throttle_factor_override",
 )
 
@@ -147,10 +146,11 @@ def _schedule_states(scanners: "QuerySet[ReplayScanner]") -> dict[UUID, ScannerS
             SweepCadenceInputs(
                 created_at=row["created_at"],
                 updated_at=row["updated_at"],
-                last_found_candidates_at=row["last_found_candidates_at"],
-                sweep_paused_until=row["sweep_paused_until"],
+                last_found_candidates_at=row["sweep_state__last_found_candidates_at"],
+                sweep_paused_until=row["sweep_state__sweep_paused_until"],
+                # A scanner with no sweep-state row reads as unthrottled, so its own tick fails rather than every scanner's schedule.
                 throttle_factor=scheduled_sweep_throttle_factor(
-                    row["sweep_throttle_factor"], row["sweep_throttle_factor_override"]
+                    row["sweep_state__sweep_throttle_factor"] or 1, row["sweep_throttle_factor_override"]
                 ),
                 has_enabled_alert=row["has_enabled_alert"],
             ),

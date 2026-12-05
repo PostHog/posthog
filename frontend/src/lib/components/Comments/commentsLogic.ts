@@ -7,7 +7,9 @@ import { lemonToast } from '@posthog/lemon-ui'
 
 import api, { ApiError } from 'lib/api'
 import { JSONContent, RichContentEditorType } from 'lib/components/RichContentEditor/types'
+import { FEATURE_FLAGS } from 'lib/constants'
 import { slackChannelId } from 'lib/integrations/slackChannel'
+import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { deleteWithUndo } from 'lib/utils/deleteWithUndo'
 import { isEmptyObject } from 'lib/utils/guards'
 import { teamLogic } from 'scenes/teamLogic'
@@ -18,7 +20,11 @@ import { membersLogic } from '~/models/membersLogic'
 import { ActivityScope, CommentType } from '~/types'
 import type { OrganizationMemberType, UserType } from '~/types'
 
-import { commentsSendToSlackCreate } from 'products/platform_features/frontend/generated/api'
+import {
+    commentsRetrieve,
+    commentsSendToSlackCreate,
+    commentsUnlinkSlackThreadCreate,
+} from 'products/platform_features/frontend/generated/api'
 
 import { sendCommentToSlackLogic } from './sendCommentToSlackLogic'
 import { discussionsSlug, getTextContent } from './utils'
@@ -44,8 +50,41 @@ export type CommentContext = {
 /** Draft slot for the footer composer; thread composers use their thread id (a UUID, so no collision) */
 const FOOTER_COMPOSER_TARGET = 'footer'
 
+// While a linked Slack thread's earlier replies import, the discussion refreshes so they show up, waiting
+// twice as long each time from 5 seconds up to a minute. It stops once nothing is pending, after the
+// limit, or on a failed refresh. Conversations refreshes a ticket anyway; other panels would otherwise
+// show neither the replies nor the end of the import until they reopen.
+const SLACK_IMPORT_POLL_FIRST_MS = 5000
+const SLACK_IMPORT_POLL_MAX_MS = 60_000
+export const SLACK_IMPORT_POLL_LIMIT = 15
+
+/** What `fetchComments` needs to fill in the opening comments the newest page leaves out. */
+type MissingRoots = {
+    /** Copies already on screen, reused unless their Slack import is still running. Null fetches them all. */
+    onScreen: CommentType[] | null
+    /** Ones found deleted, so they aren't asked for again. */
+    deleted: Set<string>
+}
+
+// Filling in opening comments that fell off the page is part of linking Slack threads, whose imported history
+// pushes them off routinely, so it stays behind that flag.
+function missingRoots(
+    values: { featureFlags: FeatureFlagsSet },
+    cache: Record<string, any>,
+    onScreen: CommentType[] | null
+): MissingRoots | null {
+    if (!values.featureFlags[FEATURE_FLAGS.DISCUSSIONS_SLACK_SYNC]) {
+        return null
+    }
+    return { onScreen, deleted: (cache.deletedRootIds ??= new Set<string>()) }
+}
+
 /** Shared by `loadComments` and `refreshComments`, which differ only in what happens after they land. */
-async function fetchComments(props: CommentsLogicProps): Promise<CommentType[]> {
+async function fetchComments(
+    props: CommentsLogicProps,
+    projectId: string,
+    missingRoots: MissingRoots | null
+): Promise<CommentType[]> {
     if (!props.item_id) {
         // A per-item discussion must target a specific item. Listing with only a scope makes the
         // backend return every comment in that scope across the team, so fail closed rather than
@@ -58,11 +97,45 @@ async function fetchComments(props: CommentsLogicProps): Promise<CommentType[]> 
         item_id: props.item_id,
     })
 
-    return response.results
+    if (!missingRoots) {
+        return response.results
+    }
+    // Only the newest page is read, so a long thread's replies can push its opening comment off it (a
+    // linked Slack thread's imported history does that routinely). Fill those in, so each thread keeps its
+    // head, and with it its Slack import note and its menu. One already on screen is reused, unless its
+    // import is still running and its note may change. A deleted one is remembered, and any other failure
+    // leaves the thread without its head until a later refresh rather than failing the list.
+    const ids = new Set(response.results.map((comment) => comment.id))
+    const onScreen = new Map((missingRoots.onScreen ?? []).map((comment) => [comment.id, comment]))
+    const missingRootIds = new Set(
+        response.results
+            .filter((comment) => !comment.item_context?.is_emoji)
+            .map((comment) => comment.source_comment)
+            .filter((id): id is string => !!id && !ids.has(id) && !missingRoots.deleted.has(id))
+    )
+    const roots = await Promise.all(
+        [...missingRootIds].map(async (id) => {
+            const known = onScreen.get(id)
+            if (known && known.item_context?.slack_import_state !== 'pending') {
+                return known
+            }
+            try {
+                return (await commentsRetrieve(projectId, id)) as unknown as CommentType
+            } catch (error) {
+                if (error instanceof ApiError && error.status === 404) {
+                    missingRoots.deleted.add(id)
+                    return null
+                }
+                return known ?? null
+            }
+        })
+    )
+    return [...response.results, ...roots.filter((root): root is CommentType => !!root)]
 }
 
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface commentsLogicValues {
+    featureFlags: FeatureFlagsSet // featureFlagLogic
     meFirstMembers: OrganizationMemberType[] // membersLogic
     currentProjectId: number | string // teamLogic
     user: UserType | null // userLogic
@@ -205,6 +278,9 @@ export interface commentsLogicActions {
         payload?: {
             value: true
         }
+    }
+    pollWhileSlackImports: () => {
+        value: true
     }
     refreshComments: () => {
         value: true
@@ -351,8 +427,35 @@ export interface commentsLogicActions {
         expanded: boolean
         threadId: string
     }
+    slackThreadLinked: () => {
+        value: true
+    }
     startNewComment: () => {
         value: true
+    }
+    syncEditingCommentDraft: (isEmpty: boolean) => {
+        isEmpty: boolean
+    }
+    unlinkSlackThread: (comment: CommentType) => {
+        comment: CommentType
+    }
+    unlinkSlackThreadFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    unlinkSlackThreadSuccess: (
+        comments: CommentType[] | null,
+        payload?: {
+            comment: CommentType
+        }
+    ) => {
+        comments: CommentType[] | null
+        payload?: {
+            comment: CommentType
+        }
     }
 }
 
@@ -397,7 +500,16 @@ export const commentsLogic = kea<commentsLogicType>([
             membersLogic,
             ['ensureAllMembersLoaded'],
         ],
-        values: [userLogic, ['user'], membersLogic, ['meFirstMembers'], teamLogic, ['currentProjectId']],
+        values: [
+            userLogic,
+            ['user'],
+            membersLogic,
+            ['meFirstMembers'],
+            teamLogic,
+            ['currentProjectId'],
+            featureFlagLogic,
+            ['featureFlags'],
+        ],
     })),
 
     actions({
@@ -409,8 +521,12 @@ export const commentsLogic = kea<commentsLogicType>([
         persistEditedComment: true,
         onRichContentEditorUpdate: (isEmpty: boolean) => ({ isEmpty }),
         onEditingCommentRichContentEditorUpdate: (isEmpty: boolean) => ({ isEmpty }),
+        syncEditingCommentDraft: (isEmpty: boolean) => ({ isEmpty }),
         sendEmojiReaction: (emoji: string, sourceCommentId: string) => ({ emoji, sourceCommentId }),
         deleteComment: (comment: CommentType) => ({ comment }),
+        unlinkSlackThread: (comment: CommentType) => ({ comment }),
+        slackThreadLinked: true,
+        pollWhileSlackImports: true,
         completeComment: (comment: CommentType) => ({ comment }),
         reopenComment: (comment: CommentType) => ({ comment }),
         setEditingComment: (comment: CommentType | null) => ({ comment }),
@@ -474,6 +590,8 @@ export const commentsLogic = kea<commentsLogicType>([
             {
                 // Deliberately not reset on send: the composer stays open for follow-up replies
                 setReplyingComment: (_, { commentId }) => commentId,
+                // An unlinked thread leaves the list, so its reply composer has nowhere to render
+                unlinkSlackThreadSuccess: (state, { payload }) => (state === payload?.comment.id ? null : state),
             },
         ],
         selectedCommentId: [
@@ -540,6 +658,8 @@ export const commentsLogic = kea<commentsLogicType>([
             {
                 setEditingComment: (_, { comment }) => comment,
                 persistEditedCommentSuccess: () => null,
+                unlinkSlackThreadSuccess: (state, { payload }) =>
+                    state && [state.id, state.source_comment].includes(payload?.comment.id) ? null : state,
             },
         ],
         editingCommentRichContentEditor: [
@@ -576,7 +696,8 @@ export const commentsLogic = kea<commentsLogicType>([
         comments: [
             null as CommentType[] | null,
             {
-                loadComments: async () => await fetchComments(props),
+                loadComments: async () =>
+                    await fetchComments(props, String(values.currentProjectId), missingRoots(values, cache, null)),
                 // Same fetch, but nothing follows it: no scroll to the newest comment and no deep-link
                 // reveal. Callers that poll in the background use this so a refresh never takes the
                 // reader's place in the thread away from them. `loadComments` stays the one to call
@@ -589,7 +710,11 @@ export const commentsLogic = kea<commentsLogicType>([
                     // own message vanish. Comparing the array identity catches that: any local write
                     // replaces the array, so a changed reference means our snapshot is the stale one.
                     const before = values.comments
-                    const results = await fetchComments(props)
+                    const results = await fetchComments(
+                        props,
+                        String(values.currentProjectId),
+                        missingRoots(values, cache, before)
+                    )
                     return values.comments === before ? results : values.comments
                 },
                 sendComposedContent: async ({ asTask }) => {
@@ -733,12 +858,23 @@ export const commentsLogic = kea<commentsLogicType>([
                     return [...existingComments.filter((c) => c.id !== editedComment.id), updatedComment]
                 },
 
+                // A linked Slack thread's whole discussion goes: PostHog deletes its opening comment
+                // and every reply that came in, and stops the sync. The thread stays in Slack.
+                unlinkSlackThread: async ({ comment }) => {
+                    await commentsUnlinkSlackThreadCreate(String(values.currentProjectId), comment.id)
+                    return (
+                        values.comments?.filter((c) => c.id !== comment.id && c.source_comment !== comment.id) ?? null
+                    )
+                },
+
                 deleteComment: async ({ comment }) => {
                     await deleteWithUndo({
                         endpoint: `projects/${values.currentProjectId}/comments`,
                         object: { name: comment.item_context?.is_emoji ? 'Reaction' : 'Comment', id: comment.id },
                         callback: (isUndo) => {
                             if (isUndo) {
+                                // A refresh while it was deleted remembered it as gone. It's back, so fetch it again.
+                                cache.deletedRootIds?.delete(comment.id)
                                 actions.loadCommentsSuccess([
                                     ...(values.comments?.filter((c) => c.id !== comment.id) ?? []),
                                     comment,
@@ -843,6 +979,47 @@ export const commentsLogic = kea<commentsLogicType>([
                 actions.loadComments()
             }
         },
+        unlinkSlackThreadSuccess: () => {
+            lemonToast.success('Slack thread unlinked')
+        },
+        slackThreadLinked: () => {
+            // A new import gets the full set of refreshes, whatever an older pending thread used up.
+            cache.slackImportPolls = 0
+            cache.slackImportPollScheduled = false
+            cache.disposables.dispose('slackImportPoll')
+            // A refresh rather than a load: the opening comment is dated when it was sent in Slack, so it
+            // can land mid-list, and a load would scroll the reader to the bottom instead.
+            actions.refreshComments()
+            actions.incrementCommentCount()
+        },
+        refreshCommentsSuccess: () => actions.pollWhileSlackImports(),
+        pollWhileSlackImports: () => {
+            const importing = values.comments?.some((comment) => comment.item_context?.slack_import_state === 'pending')
+            if (!importing) {
+                cache.slackImportPolls = 0
+                cache.slackImportPollScheduled = false
+                cache.disposables.dispose('slackImportPoll')
+                return
+            }
+            // A refresh from elsewhere (a ticket page refreshes itself every 20 seconds) leaves a scheduled
+            // one alone, so only this timer's own refreshes count toward the limit.
+            const polls: number = cache.slackImportPolls ?? 0
+            if (cache.slackImportPollScheduled || polls >= SLACK_IMPORT_POLL_LIMIT) {
+                return
+            }
+            const delay = Math.min(SLACK_IMPORT_POLL_FIRST_MS * 2 ** polls, SLACK_IMPORT_POLL_MAX_MS)
+            cache.slackImportPollScheduled = true
+            cache.disposables.add(() => {
+                const timer = setTimeout(() => {
+                    // One-shot: left registered, showing the tab again would re-run it.
+                    cache.disposables.dispose('slackImportPoll')
+                    cache.slackImportPollScheduled = false
+                    cache.slackImportPolls = polls + 1
+                    actions.refreshComments()
+                }, delay)
+                return () => clearTimeout(timer)
+            }, 'slackImportPoll')
+        },
         // After the ⋯-menu "Send to Slack" modal mirrors a comment, refresh so its tracked state
         // (the Slack icon) shows immediately instead of after a reload. The composer flow reloads
         // itself in the send loader. The modal logic is a singleton while this logic is keyed per
@@ -876,6 +1053,13 @@ export const commentsLogic = kea<commentsLogicType>([
                 }
             }
         },
+        syncEditingCommentDraft: ({ isEmpty }) => {
+            const editor = values.editingCommentRichContentEditor
+            if (editor && values.editingComment) {
+                actions.setEditingComment({ ...values.editingComment, rich_content: editor.getJSON() })
+                actions.onEditingCommentRichContentEditorUpdate(isEmpty)
+            }
+        },
         setSelectedComment: ({ commentId, reveal }) => {
             // Revealing is deep-link behavior. Local click-selection (the highlight wash) must
             // not expand collapsed threads - e.g. clicking a comment's emoji reaction button.
@@ -894,11 +1078,16 @@ export const commentsLogic = kea<commentsLogicType>([
             }
         },
         loadCommentsSuccess: () => {
+            actions.pollWhileSlackImports()
             // A deep link can select a comment before comments have loaded - re-run the reveal now
             if (cache.revealSelectedCommentOnLoad) {
                 actions.revealSelectedComment()
             }
-            actions.scrollToLastComment()
+            // A revealed comment scrolls itself into view, and the jump to the bottom would undo that.
+            const revealed = !cache.revealSelectedCommentOnLoad && !!values.selectedCommentId
+            if (!revealed) {
+                actions.scrollToLastComment()
+            }
         },
     })),
 

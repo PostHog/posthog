@@ -330,6 +330,9 @@ pub const FLAG_REALTIME_COHORT_DB_QUERY_TIME: &str = "flags_realtime_cohort_db_q
 pub const FLAG_GROUP_QUERY_TIME: &str = "flags_group_query_time";
 pub const FLAG_GROUP_PROCESSING_TIME: &str = "flags_group_processing_time";
 pub const FLAG_DB_CONNECTION_TIME: &str = "flags_db_connection_time";
+// Wall time of the preparation join in `evaluate_flags_with_overrides`, in fractional ms.
+// docs/internal/feature-flags/database-interaction-patterns.md defines its labels.
+pub const FLAG_DB_PREP_DURATION_MS: &str = "flags_db_prep_duration_ms";
 
 // Flag request kludges (to see how often we have to massage our request data to be able to parse it)
 pub const FLAG_REQUEST_KLUDGE_COUNTER: &str = "flags_request_kludge_total";
@@ -370,6 +373,10 @@ pub const REMOTE_CONFIG_REQUESTS_COUNTER: &str = "flags_remote_config_requests_t
 // split decides redact-vs-decrypt, so the mix is worth watching during the phase 2/3 cutover.
 pub const REMOTE_CONFIG_AUTH_COUNTER: &str = "flags_remote_config_auth_total";
 
+// Remote config access control denials for personal-key callers
+// Labels: check (flags = the project or feature flags in general, flag = the requested flag)
+pub const REMOTE_CONFIG_ACCESS_DENIED_COUNTER: &str = "flags_remote_config_access_denied_total";
+
 // Remote config ETag metrics
 // Labels: result (hit = 304, miss = 200 with stale etag, none = request sent no
 // If-None-Match; the 200 still carries an etag since it is computed per request). Unlike flag
@@ -388,6 +395,11 @@ pub const FLAG_DEFINITIONS_CACHE_MISS_COUNTER: &str = "flags_flag_definitions_ca
 // redis_missing = Redis answered and held no etag key,
 // redis_error = the etag read failed or the stored value did not decode)
 pub const FLAG_DEFINITIONS_ETAG_COUNTER: &str = "flags_flag_definitions_etag_total";
+
+// Labels: requested (v2 = a single `v` that decodes to `2`, legacy = everything else), served
+// (v2 = the v2 entry answered, legacy = the request went on to the legacy path, whatever that
+// path then answered), library (the SDK name). A stale-ETag 429 in the v2 step is not counted.
+pub const FLAG_DEFINITIONS_FEED_COUNTER: &str = "flags_flag_definitions_feed_total";
 
 // Billing decision for a /flags/definitions 304. Labels: outcome (billable, not_billable,
 // unknown = the payload was unreadable, slow, or not served from Redis, so the poll went
@@ -409,13 +421,8 @@ pub const FLAG_DEFINITIONS_REBUILD_REQUESTED_COUNTER: &str =
     "flags_flag_definitions_rebuild_requested_total";
 
 // Flag definitions auth method
-// Labels: method (secret_api_key, personal_api_key) — Rust only supports these two; Python also tracks oauth, jwt, session, other
+// Labels: method (project_secret_api_key, personal_api_key) — Rust only supports these two; Python also tracks oauth, jwt, session, other
 pub const FLAG_DEFINITIONS_AUTH_COUNTER: &str = "flags_flag_definitions_auth_total";
-
-// Transitional (#66179): background comparison of legacy-token auth against the
-// backfilled PSAK mirror rows. Labels: result = match | missing | team_mismatch |
-// revoked (leak-revoked, must stay without a row) | error | timeout | skipped (cap).
-pub const LEGACY_TOKEN_MIRROR_SHADOW_COUNTER: &str = "flags_legacy_token_mirror_shadow_total";
 
 // Counter for /flags requests classified as bot traffic. Fires regardless
 // of whether the request was actually short-circuited, so dashboards can

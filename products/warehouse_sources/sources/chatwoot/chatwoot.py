@@ -217,7 +217,16 @@ def _read_capped_body(response: requests.Response) -> bytes:
 
 
 @retry(
-    retry=retry_if_exception_type((ChatwootRetryableError, requests.ReadTimeout, requests.ConnectionError)),
+    retry=retry_if_exception_type(
+        (
+            ChatwootRetryableError,
+            requests.ReadTimeout,
+            requests.ConnectionError,
+            # A connection reset mid-body-stream (in _read_capped_body's iter_content) surfaces from
+            # requests as ChunkedEncodingError, a sibling of ConnectionError rather than a subclass.
+            requests.exceptions.ChunkedEncodingError,
+        )
+    ),
     stop=stop_after_attempt(MAX_RETRIES),
     wait=wait_exponential_jitter(initial=1, max=30),
     reraise=True,
@@ -703,6 +712,8 @@ def get_rows(
     if config.kind == "single":
         url = _build_url(base_url, config.path, dict(config.params))
         items = _extract_items(_fetch_json(session, url, logger), config.data_path, url)
+        if config.excluded_fields:
+            items = [{k: v for k, v in item.items() if k not in config.excluded_fields} for item in items]
         if items:
             yield items
         return

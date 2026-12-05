@@ -7,14 +7,13 @@ from typing import Any
 
 import pytest
 import time_machine
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from django.conf import settings
 from django.core.cache import cache, caches
-from django.test import RequestFactory
+from django.test import RequestFactory, override_settings
 
 import requests
-from django_redis.exceptions import ConnectionInterrupted
 from temporalio import activity
 from temporalio.client import WorkflowFailureError
 from temporalio.exceptions import ApplicationError
@@ -36,6 +35,7 @@ from products.knowledge_writer.backend.facade import finished_check_hooks
 from products.knowledge_writer.backend.facade.contracts import DocsCommandRequest, IntakeOutcome
 from products.knowledge_writer.backend.facade.enums import DocsRequestSource, MergeCheckFailure
 from products.knowledge_writer.backend.facade.finished_check_hooks import FinishedDocsCheck
+from products.knowledge_writer.backend.feature_flags import WRITER_FLAG, WriterFlagUnreadable
 from products.knowledge_writer.backend.temporal.client import (
     docs_check_id,
     merge_check_workflow_id,
@@ -47,7 +47,6 @@ from products.knowledge_writer.backend.temporal.merge_workflow import (
     MergeCheckWorkflow,
     check_merge,
     merge_check_budget_key,
-    reused_report_key,
     tell_docs_check_waiters_activity,
 )
 from products.knowledge_writer.backend.temporal.reconcile_workflow import (
@@ -70,6 +69,8 @@ KNOWLEDGE_WRITER_ENABLED = "products.knowledge_writer.backend.settings.is_writer
 RECONCILE_MODULE = "products.knowledge_writer.backend.temporal.reconcile_workflow"
 MERGE_WORKFLOW_MODULE = "products.knowledge_writer.backend.temporal.merge_workflow"
 TEMPORAL_CONNECT = "products.knowledge_writer.backend.temporal.client.async_connect"
+SIGNAL_PULL_REQUEST_CLOSED = "products.knowledge_writer.backend.temporal.client.signal_pull_request_closed"
+WRITER_BRANCH = "knowledge-writer/0123456789ab"
 
 
 @pytest.fixture
@@ -94,7 +95,7 @@ def github_webhook_view():
     dispatcher = WebhookDispatcher(ConsumerRegistry(providers=SPECS, consumers=WEBHOOK_CONSUMERS))
     with (
         patch("posthog.ingress.views.get_dispatcher", return_value=dispatcher),
-        patch("posthog.credentials_service.instance_settings.get_instance_setting", return_value=WEBHOOK_SECRET),
+        override_settings(GITHUB_WEBHOOK_SECRET=WEBHOOK_SECRET),
     ):
         yield build_webhook_view(build_github_provider("posthog"))
     reset_consumer_registry()
@@ -108,6 +109,7 @@ def _merged_pull_request_delivery(
     repository: str = "PostHog/posthog",
     is_private: bool = False,
     installation_id: int | None = LINKED_INSTALLATION_ID,
+    head_branch: str = "feat/flag-banner",
 ) -> dict[str, object]:
     delivery: dict[str, object] = {
         "action": action,
@@ -119,6 +121,7 @@ def _merged_pull_request_delivery(
             "merged_at": "2026-11-09T12:00:00Z" if is_merged else None,
             "merge_commit_sha": MERGE_COMMIT_SHA,
             "base": {"ref": "stack/parent-branch"},
+            "head": {"ref": head_branch, "repo": {"full_name": repository}},
         },
         "repository": {"full_name": repository, "default_branch": "master", "private": is_private},
     }
@@ -144,27 +147,48 @@ def _post_signed(view, payload: dict[str, object], *, delivery_id: str = "delive
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "delivery, starts_merge_check",
+    "delivery, starts_merge_check, signals_writer_pull_request",
     [
-        pytest.param(_merged_pull_request_delivery(), True, id="merged_into_a_stack_parent_branch"),
-        pytest.param(_merged_pull_request_delivery(is_merged=False), False, id="closed_without_merging"),
-        pytest.param(_merged_pull_request_delivery(action="synchronize"), False, id="not_closed"),
-        pytest.param(_merged_pull_request_delivery(is_private=True), False, id="private_repository"),
-        pytest.param(_merged_pull_request_delivery(repository="PostHog/posthog.com"), False, id="unlisted_repository"),
-        pytest.param(_merged_pull_request_delivery(installation_id=None), False, id="no_installation"),
+        pytest.param(_merged_pull_request_delivery(), True, False, id="merged_into_a_stack_parent_branch"),
+        pytest.param(_merged_pull_request_delivery(is_merged=False), False, False, id="closed_without_merging"),
+        pytest.param(_merged_pull_request_delivery(action="synchronize"), False, False, id="not_closed"),
+        pytest.param(_merged_pull_request_delivery(is_private=True), False, False, id="private_repository"),
+        pytest.param(
+            _merged_pull_request_delivery(repository="PostHog/posthog.com"), False, False, id="unlisted_repository"
+        ),
+        pytest.param(_merged_pull_request_delivery(installation_id=None), False, False, id="no_installation"),
+        pytest.param(
+            _merged_pull_request_delivery(repository="PostHog/posthog.com", head_branch=WRITER_BRANCH),
+            False,
+            True,
+            id="writer_docs_pull_request_closed",
+        ),
+        pytest.param(
+            _merged_pull_request_delivery(repository="PostHog/posthog.com", head_branch=WRITER_BRANCH, action="opened"),
+            False,
+            False,
+            id="writer_docs_pull_request_opened",
+        ),
+        pytest.param(
+            _merged_pull_request_delivery(head_branch=WRITER_BRANCH), True, False, id="writer_branch_in_a_source"
+        ),
     ],
 )
 def test_a_signed_merged_pull_request_starts_the_merge_check(
-    team, writer_env, github_webhook_view, delivery, starts_merge_check
+    team, writer_env, github_webhook_view, delivery, starts_merge_check, signals_writer_pull_request
 ) -> None:
     with (
         patch(KNOWLEDGE_WRITER_ENABLED, return_value=True) as is_writer_enabled,
         patch(START_MERGE_CHECK) as start_merge_check,
+        patch(SIGNAL_PULL_REQUEST_CLOSED) as signal_pull_request_closed,
     ):
         response = _post_signed(github_webhook_view, delivery)
 
     assert response.status_code == 202
     is_writer_enabled.assert_not_called()
+    assert signal_pull_request_closed.call_args_list == (
+        [call("PostHog/posthog.com", PULL_REQUEST_NUMBER)] if signals_writer_pull_request else []
+    )
     if not starts_merge_check:
         start_merge_check.assert_not_called()
         return
@@ -215,6 +239,15 @@ def test_a_redelivered_merged_pull_request_starts_one_merge_check(team, writer_e
             id="writer_disabled",
         ),
         pytest.param(
+            str(LINKED_INSTALLATION_ID),
+            PULL_REQUEST_NUMBER,
+            WriterFlagUnreadable(WRITER_FLAG),
+            False,
+            ("merge_check_failed", "admission_lookup_failed"),
+            DocsRequestSource.REPO_MERGE,
+            id="writer_flag_unreadable",
+        ),
+        pytest.param(
             None,
             PULL_REQUEST_NUMBER,
             False,
@@ -254,9 +287,9 @@ def test_a_merge_check_reads_github_only_for_a_numbered_pull_request_of_the_link
         origin=origin,
     )
     with (
-        patch(KNOWLEDGE_WRITER_ENABLED, return_value=is_writer_enabled),
+        patch(KNOWLEDGE_WRITER_ENABLED, side_effect=[is_writer_enabled]),
         patch(f"{MERGE_WORKFLOW_MODULE}.docs_github", return_value=None) as docs_github,
-        patch(f"{MERGE_WORKFLOW_MODULE}.intake.submit") as submit,
+        patch(f"{MERGE_WORKFLOW_MODULE}.intake.submit_to_queue") as submit,
     ):
         check_merge(inputs, is_final_attempt=True)
 
@@ -298,7 +331,9 @@ def test_a_docs_command_check_judges_the_merge_its_pull_request_names_and_return
         patch(
             f"{MERGE_WORKFLOW_MODULE}.run_merge_check", return_value=no_docs_report(LANDED, title="", reason="judge")
         ) as run_merge_check,
-        patch(f"{MERGE_WORKFLOW_MODULE}.intake.submit", return_value=IntakeOutcome(status="no_docs")) as submit,
+        patch(
+            f"{MERGE_WORKFLOW_MODULE}.intake.submit_to_queue", return_value=IntakeOutcome(status="no_docs")
+        ) as submit,
     ):
         finished = check_merge(inputs, is_final_attempt=True)
 
@@ -309,7 +344,9 @@ def test_a_docs_command_check_judges_the_merge_its_pull_request_names_and_return
         pull_request_dedupe_id("PostHog/posthog", PULL_REQUEST_NUMBER),
         failure_reason,
     )
-    assert finished == FinishedDocsCheck(status="no_docs", failure_reason=failure_reason, pull_request_url=None)
+    assert finished == FinishedDocsCheck(
+        status="no_docs", failure_reason=failure_reason, pull_request_url=None, reason=verdict.reason
+    )
 
 
 @pytest.mark.parametrize(
@@ -371,47 +408,15 @@ async def test_every_docs_command_that_joins_a_running_check_hears_how_it_ended(
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize(
-    "report_reason, cache_error, expected_check_count",
-    [
-        pytest.param("judge", None, 1, id="decided_report_reused"),
-        pytest.param("no_pull_request", None, 2, id="undecided_report_checked_again"),
-        pytest.param("judge", ConnectionInterrupted("redis down"), 2, id="cache_down_checks_again"),
-    ],
-)
-def test_a_repeat_check_of_the_same_merge_reuses_only_a_decided_report_and_still_reaches_intake(
-    team, writer_env, report_reason, cache_error, expected_check_count
-) -> None:
-    inputs = MergeCheckInputs(commit_sha=MERGE_COMMIT_SHA, team_id=team.id, pull_request_number=PULL_REQUEST_NUMBER)
-    cache.delete(reused_report_key(LANDED))
-    broken_cache = MagicMock(**{"get.side_effect": cache_error, "set.side_effect": cache_error})
-    with (
-        patch(f"{MERGE_WORKFLOW_MODULE}.cache", broken_cache if cache_error else cache),
-        patch(f"{MERGE_WORKFLOW_MODULE}.docs_github", return_value=MagicMock()),
-        patch(f"{MERGE_WORKFLOW_MODULE}.judge_client", return_value=MagicMock()),
-        patch(
-            f"{MERGE_WORKFLOW_MODULE}.run_merge_check",
-            return_value=no_docs_report(LANDED, title="", reason=report_reason),
-        ) as run_merge_check,
-        patch(f"{MERGE_WORKFLOW_MODULE}.intake.submit", return_value=IntakeOutcome(status="no_docs")) as submit,
-    ):
-        check_merge(inputs, is_final_attempt=True)
-        check_merge(inputs, is_final_attempt=True)
-
-    assert (run_merge_check.call_count, submit.call_count) == (expected_check_count, 2)
-
-
-@pytest.mark.django_db
 def test_a_team_past_its_check_budget_records_capped_merges_without_reading_github(team, writer_env) -> None:
     inputs = MergeCheckInputs(commit_sha=MERGE_COMMIT_SHA, team_id=team.id, pull_request_number=PULL_REQUEST_NUMBER)
     get_client().delete(merge_check_budget_key(team.id))
-    cache.delete(reused_report_key(LANDED))
     with (
         patch(f"{MERGE_WORKFLOW_MODULE}.MERGE_CHECK_BUDGET", Budget(burst=1, per_hour=1)),
         patch(f"{MERGE_WORKFLOW_MODULE}.docs_github", side_effect=[MagicMock(), None]) as docs_github,
         patch(f"{MERGE_WORKFLOW_MODULE}.judge_client", return_value=MagicMock()),
         patch(f"{MERGE_WORKFLOW_MODULE}.run_merge_check", side_effect=CheckDeadlineExceeded()),
-        patch(f"{MERGE_WORKFLOW_MODULE}.intake.submit") as submit,
+        patch(f"{MERGE_WORKFLOW_MODULE}.intake.submit_to_queue") as submit,
     ):
         with pytest.raises(CheckDeadlineExceeded):
             check_merge(inputs, is_final_attempt=False)
@@ -507,6 +512,7 @@ async def test_the_hourly_reconcile_starts_a_numbered_check_for_each_pull_reques
     older_page = [_closed_pull_request(7, merged_hours_ago=10, updated_hours_ago=10)]
     github = ClosedPullRequests({"PostHog/posthog": [[*recently_updated, *filler], older_page]})
     temporal = MagicMock(start_workflow=AsyncMock())
+    temporal.get_workflow_handle.return_value.signal = AsyncMock()
 
     with (
         patch.dict(
@@ -522,6 +528,7 @@ async def test_the_hourly_reconcile_starts_a_numbered_check_for_each_pull_reques
         reconciled_at = cache.get(reconciled_at_cache_key("PostHog/posthog"))
 
     assert github.requested_pages == [("PostHog/posthog", 1), ("PostHog/posthog", 2)]
+    temporal.get_workflow_handle.return_value.signal.assert_awaited_once_with("recheck", args=())
     async_connect.assert_awaited_once()
     started = [
         (call.kwargs["id"], call.args[1].repository, call.args[1].pull_request_number)

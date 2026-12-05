@@ -400,56 +400,61 @@ Once workflows and activities are finished, there are a few more steps required 
 
 Once your workflow and activities have been written, it's time to decide which workers will run them. At PostHog, we have multiple sets of Temporal workers running. Each set of workers listens to a particular task queue, which is how we coordinate which workflows and activities will each worker run: By executing your workflows and activities in a certain task queue, only workers from the set of workers configured to poll that task queue will pick up the work.
 
-Since each product has its own requirements when it comes to worker resources and behavior, each product has its own set of workers, and the product team manages the deployment of said workers. For in-development workflows and activities, there exists a set of workers listening on a shared task queue (called `general-purpose-task-queue`). Anybody may use this general task queue, so you can assign your workflows to it while they are still in development. Once your workflows have moved past the prototyping stage, I recommend looking in the [charts](https://github.com/PostHog/charts) repository for the `temporal-worker` package you can use to create your own deployment. With your own set of workers, you can define resource limits of your own, and avoid conflicts with other workflows running in the shared task queue.
+Since each product has its own requirements when it comes to worker resources and behavior, each product has its own set of workers, and the product team manages the deployment of said workers. For in-development workflows and activities, there exists a set of workers listening on a shared task queue (called `general-purpose-task-queue`). Anybody may use this general task queue, so you can assign your workflows to it while they are still in development. Once your workflows have moved past the prototyping stage, declare your own worker deployment in the [Charts](https://github.com/PostHog/charts) repository (see [Deploy workers](#deploy-workers)). With your own set of workers, you can define resource limits of your own, and avoid conflicts with other workflows running in the shared task queue.
 
-Regardless of which task queue and workers are chosen to run your workflows, all workers are configured right here in the code. So, you need to get your workflow classes and your activity functions in the worker configuration based on the task queue you have chosen. This is done by adding your workflows and activities to mappings in the `posthog/management/command/start_temporal_worker.py` script. I recommend that you group all your workflows and activities in a single collection at the top level `__init__.py` of your product package, so that then they can be imported in `start_temporal_worker.py` and added to the mappings.
+Regardless of which task queue and workers are chosen to run your workflows, the worker learns about them from code in this repository.
 
-For example, let's say I have implemented a product in `products/travelling_salesman_solver/` my `products/travelling_salesman_solver/__init__.py` looks like:
-
-```python
-from products.travelling_salesman_solver.temporal.workflows import MyWorkflow
-from products.travelling_salesman_solver.temporal.activity import my_first_activity, my_second_activity
-
-WORKFLOWS = [MyWorkflow]
-ACTIVITIES = [my_first_activity, my_second_activity]
-```
-
-Then, I can import these in `start_temporal_worker.py` and add them to `WORKFLOWS_DICT` and `ACTIVITIES_DICT`:
+A product declares its workflows, activities, schedules, interceptors and metric buckets in one value, `TEMPORAL`, in `products/<product>/backend/facade/temporal.py`. Core finds every declaration, validates it, and adds it to the worker of each queue the declaration binds to. Do not add product code to `start_temporal_worker.py` or `schedule.py`. See `products/architecture.md` § Temporal for the rules, and `products/review_hog/backend/facade/temporal.py` for a small example:
 
 ```python
-from products.travelling_salesman_solver import WORKFLOWS as TS_WORKFLOWS, ACTIVITIES as TS_ACTIVITIES
+from posthog.temporal.common.registration import QueueBinding, TemporalRegistration
 
-...
+from products.travelling_salesman_solver.backend.temporal import ACTIVITIES, WORKFLOWS
+from products.travelling_salesman_solver.backend.temporal.schedule import create_solver_schedule
 
-WORKFLOWS_DICT = {
-    ...
-    # Or, use a product-specific task queue if it already has its own deployment!
-    GENERAL_PURPOSE_TASK_QUEUE: TS_WORKFLOWS
-    + ...
-}
-
-ACTIVITIES_DICT = {
-    ...
-    # Or, use a product-specific task queue if it already has its own deployment!
-    GENERAL_PURPOSE_TASK_QUEUE: TS_ACTIVITIES
-    + ...
-}
+TEMPORAL = TemporalRegistration(
+    # Use a product-specific task queue if it already has its own deployment.
+    queues=(QueueBinding(queue_setting="GENERAL_PURPOSE_TASK_QUEUE", workflows=tuple(WORKFLOWS), activities=tuple(ACTIVITIES)),),
+    schedules=(create_solver_schedule,),
+)
 ```
+
+Workflows whose domain is core live under `posthog/temporal/` and go into `_task_queue_specs` in `posthog/management/commands/start_temporal_worker.py`.
 
 Once the workers are deployed, they will be able to run your workflows and activities.
 
-### Trigger deployments for workers
+### Deploy workers
 
-This step is not optional, and it is not a follow-up: the charts deployment's image pointer (`state/<worker>.yaml` in the charts repo) is hand-seeded when the fleet is created and is only ever updated by the trigger step in this repository's `container-images-cd.yml` workflow. Without a trigger step your fleet stays pinned at its seed digest forever — and if the seed was taken before your feature merged, you ship a fleet running an image that does not contain your code. A worker started with a task queue that has no registered workflows in its image crash-loops on `ValueError: At least one activity, Nexus service, or workflow must be specified`. Land the trigger step before (or with) the charts fleet PR, and make sure the seed digest postdates your feature's merge commit.
+Declare a new worker in the [Charts](https://github.com/PostHog/charts) repository using `platformctl`, which generates its Argo CD application and Kargo project.
+Kargo promotes a new image to dev and then to production.
+Do not add a Charts state file or a deploy trigger step in `.github/workflows/container-images-cd.yml` for a new worker.
 
-To add one, edit the `container-images-cd.yml` GitHub workflow and copy an existing narrow worker's check + trigger step pair (the `release` name must match the charts state-file key).
+Next, decide which image source the worker follows.
+Kargo creates Freight from the newest ordered release tag in the image repository the worker follows:
 
-Notice that every trigger step comes after a check step. This step ensures that only certain module changes trigger a worker re-deployment, and not every single change. This is done because restarting workers can be disruptive to workflows running in it, so as a general rule try to minimize the changes that will trigger a re-deployment of workers. You will probably only need the common temporal modules + your product specific modules in the check — including modules your code imports from elsewhere in the repo (grep your entrypoint's imports).
+- **A release channel of its own:** An image repository for this worker that receives a build of the common application image only when a file the worker runs has changed.
+  This avoids unrelated restarts, at the cost of maintaining a path filter where a missed path leaves the worker on an old image without any error until a later build matches the filter or the channel is forced.
+- **Every common-image build:** Follow the common application image repository directly when the worker must always run the same code as the web application, as an explicit choice rather than a default.
+  Every build of `master` can become Freight for the worker, and each promotion restarts the workers and disrupts running workflows.
+  On stages that promote automatically, a worker with a long graceful shutdown timeout may never finish one rollout before the next begins.
 
-After the first deployment, verify by execution, not by dashboard health: temporal worker deployments disable liveness/readiness probes, so a crash-looping fleet still shows Healthy in ArgoCD, and Python startup tracebacks reach the logs pipeline at info severity (no error-level signal). Check the fleet's logs (`service.name = <worker>`) for the startup banner repeating every few minutes, and confirm one real workflow completed end to end.
+A release channel has three parts:
+
+1. **Destination image repository:** Open a pull request in the PostHog infrastructure repository to create the new ECR repository.
+2. **Channel entry and path filter:** Added by you in [`.github/shared-image-releases.yaml`](../../.github/shared-image-releases.yaml) in this repository, starting with `*sharedWorkerBase` plus the code for your worker's queue and what it imports from elsewhere in the repository (see the [channel filter rules](../../.agents/skills/gating-production-deploys/references/ordered-image-releases.md#channel-filters-and-the-shared-worker-base)).
+3. **Charts values:** Updated by you to point `image.repository` in the worker's Charts values (including any regional overrides) at that repository, after the channel is seeded and ready.
+
+Follow the [ordered image releases guide](../../.agents/skills/gating-production-deploys/references/ordered-image-releases.md) and the [gating production deploys overview](../../.agents/skills/gating-production-deploys/SKILL.md) for the full onboarding procedure, including [how a new channel gets its first image](../../.agents/skills/gating-production-deploys/references/ordered-image-releases.md#bootstrap-and-activation) (a new channel starts empty and must be seeded before ordinary publication runs) and the Charts consumer-binding check.
+Make sure the first image seeded into the channel (or promoted from the common repository) includes the commit that registers your workflows and activities.
+A worker started on an image with nothing registered for its queue fails on start with `ValueError: At least one activity, Nexus service, or workflow must be specified`.
+
+After the first deployment, verify the worker by execution instead of relying on Argo CD health.
+Shared worker deployments keep liveness and readiness probes off unless a worker opts in, and enable a startup probe on the worker's health port.
+When `TEMPORAL_HEALTH_PORT` and `TEMPORAL_HEALTH_MAX_IDLE_SECONDS` are set, `start_temporal_worker` opens that port only after imports succeed and `create_worker` connects to Temporal and initializes the worker, so a startup crash fails the rollout instead of showing Healthy.
+A worker that starts and then does no useful work still looks Healthy, so check the worker's logs (`service.name = <worker>`) and confirm one real workflow completes end to end.
 
 > [!NOTE]
-> Temporal workers stop polling for new tasks when a shutdown is initiated, and the deployments can configure a timeout for the shutdown, which can give time for all workflows currently running to finish. Configuring this correctly can minimize the disruption caused by triggering new deployments, but it can be hard to find the right timeout that ensures everything has time to finish without waiting forever.
+> Temporal workers stop polling for new tasks when a shutdown is initiated, and the deployments can configure a timeout for the shutdown, which can give time for all workflows currently running to finish. Configuring this correctly can minimize the disruption caused by rolling out new deployments, but it can be hard to find the right timeout that ensures everything has time to finish without waiting forever.
 
 ### Execute workflows
 

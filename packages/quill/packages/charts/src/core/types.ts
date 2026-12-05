@@ -45,6 +45,8 @@ export interface Series<Meta = unknown> {
     key: string
     /** Human-readable name shown in tooltips and legends. */
     label: string
+    /** Short pill after the label in the legend only, e.g. "Previous" on a comparison series. */
+    legendTag?: string
     /** Numeric values for each x-axis label. Must be the same length as the labels array. */
     data: number[]
     /** CSS color string (hex, rgb) for the line and associated fill/points. Line, area, and bar
@@ -407,6 +409,10 @@ export interface TooltipConfig extends Pick<DefaultTooltipProps, 'labelRenderer'
      *  as the cursor moves between data points; `cursor` tracks the mouse, so the tooltip sits
      *  beside the cursor and the hovered bar (chart.js-style) rather than at a fixed anchor. */
     placement?: 'follow-data' | 'top' | 'cursor'
+    /** Inside a `<ChartHoverSync>`, also show this chart's tooltip and point highlights at the x
+     *  another chart is hovering, so every chart reads out its values at that moment. Defaults to
+     *  false, which draws only the crosshair. */
+    showWhenSynced?: boolean
     // Built-in DefaultTooltip content, applied only when no `tooltip` render prop is given. See
     // DefaultTooltipProps for semantics — these mirror it.
     /** Second arg is the row's `seriesData` entry, for per-series formatting. */

@@ -35,6 +35,7 @@ from .aws import (
     AWSRoleBasedIntegration,
     AWSS3Integration,
     AWSS3RoleBasedIntegration,
+    AWSWarehouseSourcesRoleBasedIntegration,
     DuplicateNameError,
     RedshiftProvisionedCluster,
     RedshiftServerlessWorkgroup,
@@ -56,7 +57,10 @@ from .common import (
 from .databricks import DatabricksIntegration, DatabricksIntegrationError
 from .email import EmailIntegration, cleanup_ses_identity_on_integration_delete
 from .external_issues import (
+    EXTERNAL_ISSUE_IDENTIFIER_FIELDS,
     SUPPORTED_EXTERNAL_ISSUE_PROVIDERS,
+    InvalidExternalIssueIdentifiers,
+    clean_external_issue_identifiers,
     external_issue_url,
     is_supported_external_issue_provider,
 )
@@ -65,13 +69,14 @@ from .github import (
     GITHUB_REPOSITORY_REFRESH_COOLDOWN_SECONDS,
     GitHubInstallationAccess,
     GitHubInstallationAccessFetchError,
+    GitHubInstallationUnavailableError,
     GitHubIntegration,
     GitHubIntegrationError,
     GitHubUserAuthorization,
     github_account_type,
     invalidate_github_repository_caches_for_installation,
 )
-from .gitlab import GitLabIntegration, GitLabIntegrationError
+from .gitlab import GitLabIntegration, GitLabIntegrationError, GitLabOverwriteNotAllowed
 from .google_ads import (
     GoogleAdsIntegration,
     GoogleAdsQuotaExhaustedError,
@@ -251,6 +256,9 @@ __all__ = [
     "LinearIntegrationError",
     "LinearRateLimitedError",
     "SUPPORTED_EXTERNAL_ISSUE_PROVIDERS",
+    "EXTERNAL_ISSUE_IDENTIFIER_FIELDS",
+    "InvalidExternalIssueIdentifiers",
+    "clean_external_issue_identifiers",
     "external_issue_url",
     "is_supported_external_issue_provider",
     "JiraIntegration",
@@ -262,8 +270,10 @@ __all__ = [
     "invalidate_github_repository_caches_for_installation",
     "github_account_type",
     "GitHubIntegration",
+    "GitHubInstallationUnavailableError",
     "GitHubIntegrationError",
     "GitLabIntegrationError",
+    "GitLabOverwriteNotAllowed",
     "Assignee",
     "AssigneeLookupFailed",
     "ReconnectRequired",
@@ -290,6 +300,7 @@ __all__ = [
     "validate_aws_credentials",
     "AWSRoleBasedIntegration",
     "AWSS3RoleBasedIntegration",
+    "AWSWarehouseSourcesRoleBasedIntegration",
     "AWSRedshiftRoleBasedIntegration",
     "AWSCredentialsIntegration",
     "AWSS3Integration",

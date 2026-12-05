@@ -71,6 +71,30 @@ describe('HogFlowActionSchema', () => {
                 },
             },
         ],
+        [
+            'conditional_branch with filter groups',
+            {
+                id: 'action_conditional_branch_abc123',
+                name: 'Branch',
+                type: 'conditional_branch',
+                description: '',
+                config: {
+                    conditions: [
+                        {
+                            filters: {
+                                properties: {
+                                    type: 'OR',
+                                    values: [
+                                        { type: 'AND', values: [{ key: 'plan', value: 'pro', type: 'person' }] },
+                                        { type: 'AND', values: [{ key: 'id', value: 42, type: 'cohort' }] },
+                                    ],
+                                },
+                            },
+                        },
+                    ],
+                },
+            },
+        ],
     ])('validates %s action without created_at/updated_at', (_label, action) => {
         const result = HogFlowActionSchema.safeParse(action)
         expect(result.success).toBe(true)
@@ -209,5 +233,40 @@ describe('HogFlowActionSchema', () => {
             config: { timezone: 'UTC', day: [], time: 'any' },
         })
         expect(result.error?.issues.map((issue) => issue.message)).toEqual(['Choose at least one day'])
+    })
+
+    it.each([
+        [
+            'a weight error on the arm that causes it',
+            [100, 0],
+            'clicks',
+            [
+                ['config.arms.0.weight', 'Each arm needs at least 1%'],
+                ['config.arms.1.weight', 'Each arm needs at least 1%'],
+            ],
+        ],
+        [
+            'a missing goal under the goal',
+            [50, 50],
+            'conversion',
+            [['config.goal', 'Add an event or a property to the goal']],
+        ],
+    ])('places %s', (_name, [control, challenger], metric, expected) => {
+        const result = HogFlowActionSchema.safeParse({
+            id: 'ab_node',
+            name: 'A/B test',
+            type: 'ab_test',
+            description: '',
+            config: {
+                arms: [
+                    { key: 'control', weight: control },
+                    { key: 'challenger', weight: challenger },
+                ],
+                metric,
+            },
+        })
+        expect(result.error?.issues.map(({ path, message }) => [path.join('.'), message])).toEqual(
+            expect.arrayContaining(expected)
+        )
     })
 })

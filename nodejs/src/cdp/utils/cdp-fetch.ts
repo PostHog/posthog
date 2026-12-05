@@ -158,13 +158,29 @@ export function loggableOrigin(url: string): string | undefined {
 function scrubUrlFromError(error: unknown, url: string, replacement: string): void {
     const errors = error instanceof AggregateError ? error.errors : []
     for (const e of [error, (error as { cause?: unknown } | null)?.cause, ...errors]) {
-        if (e instanceof Error) {
-            e.message = e.message.split(url).join(replacement)
-            if (e.stack) {
-                e.stack = e.stack.split(url).join(replacement)
-            }
+        // Not `instanceof Error`, which is false for a DOMException created in another realm, such as under Jest.
+        if (typeof e === 'object' && e !== null) {
+            replaceInErrorProperty(e, 'message', url, replacement)
+            replaceInErrorProperty(e, 'stack', url, replacement)
         }
     }
+}
+
+// A DOMException, such as the TimeoutError from AbortSignal.timeout, has a getter-only `message`, so an assignment
+// throws and the fetch error escapes cdpTrackedFetch. Defining an own property on the instance shadows the getter.
+// If the error is frozen, the URL stays in it, because a failed scrub must not stop the caller from getting the error.
+function replaceInErrorProperty(error: object, key: 'message' | 'stack', url: string, replacement: string): void {
+    const value = (error as Partial<Record<typeof key, unknown>>)[key]
+    if (typeof value !== 'string' || !value.includes(url)) {
+        return
+    }
+    try {
+        Object.defineProperty(error, key, {
+            value: value.split(url).join(replacement),
+            writable: true,
+            configurable: true,
+        })
+    } catch {}
 }
 
 export async function cdpTrackedFetch({
@@ -258,7 +274,35 @@ export const isFetchResponseRetriable = (response: FetchResponse | null, error: 
     return canRetry
 }
 
-export const getNextRetryTime = (backoffBaseMs: number, backoffMaxMs: number, tries: number): DateTime => {
-    const backoffMs = Math.min(backoffBaseMs * tries + Math.floor(Math.random() * backoffBaseMs), backoffMaxMs)
-    return DateTime.utc().plus({ milliseconds: backoffMs })
+const MAX_RETRY_AFTER_MS = 5 * 60 * 1000
+
+const DELTA_SECONDS = /^(\d+(\.\d*)?|\.\d+)$/
+const LEAP_SECOND = /(\d{2}:\d{2}):60(?= )/
+
+function retryAfterDelayMs(header: string): number {
+    if (DELTA_SECONDS.test(header)) {
+        return Number(header) * 1000
+    }
+    const leapSecondMs = LEAP_SECOND.test(header) ? 1000 : 0
+    const date = DateTime.fromHTTP(header.replace(LEAP_SECOND, '$1:59'))
+    return date.isValid ? date.toMillis() + leapSecondMs - Date.now() : NaN
+}
+
+export function parseRetryAfterMs(response: FetchResponse | null | undefined): number | undefined {
+    const header = response?.headers?.['retry-after']?.trim()
+    const delayMs = header ? retryAfterDelayMs(header) : NaN
+    return delayMs > 0 ? Math.min(delayMs, MAX_RETRY_AFTER_MS) : undefined
+}
+
+export const getNextRetryTime = (
+    backoffBaseMs: number,
+    backoffMaxMs: number,
+    tries: number,
+    retryAfterMs?: number
+): DateTime => {
+    const jitterMs = Math.floor(Math.random() * backoffBaseMs)
+    const backoffMs = Math.min(backoffBaseMs * tries + jitterMs, backoffMaxMs)
+    const retryAfterWithJitterMs =
+        retryAfterMs === undefined ? 0 : Math.min(retryAfterMs + jitterMs, MAX_RETRY_AFTER_MS)
+    return DateTime.utc().plus({ milliseconds: Math.max(backoffMs, retryAfterWithJitterMs) })
 }

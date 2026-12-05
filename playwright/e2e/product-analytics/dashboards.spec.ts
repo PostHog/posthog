@@ -77,7 +77,7 @@ test.describe('Dashboards', () => {
             await insight.editName(updatedName)
             await expect(insight.topBarName).toContainText(updatedName)
             await expect(insight.saveButton).toBeEnabled()
-            await insight.save()
+            await insight.save({ returnsTo: dashboardUrl })
         })
 
         await test.step('navigate to dashboard and verify the updated insight', async () => {
@@ -196,14 +196,15 @@ test.describe('Dashboards', () => {
             // The editor attaches the variable to the query through a short debounce, so a
             // fast first Run can execute before {variables.test_number} is substituted.
             // Saving is allowed during execution, so an enabled save button cannot prove completion.
-            const saveAsInsight = page.getByRole('button', { name: 'Save as insight' })
+            const saveAsButton = page.getByTestId('sql-editor-save-options-button')
             await expect(async () => {
                 await page.getByRole('button', { name: 'Run' }).click()
-                await expect(saveAsInsight.getByTestId('sql-editor-save-warning')).toBeHidden({ timeout: 15000 })
+                await expect(saveAsButton.getByTestId('sql-editor-save-warning')).toBeHidden({ timeout: 15000 })
                 await page.getByText('Results', { exact: true }).click()
                 await expect(page.getByRole('gridcell', { name: '5', exact: true })).toBeVisible({ timeout: 15000 })
             }).toPass({ timeout: 60000 })
-            await saveAsInsight.click()
+            await saveAsButton.click()
+            await page.getByTestId('sql-editor-save-as-insight').click()
 
             const saveModal = page.locator('.LemonModal').filter({ hasText: 'Save as new insight' })
             await expect(saveModal).toBeVisible()
@@ -240,7 +241,11 @@ test.describe('Dashboard compact cards and inline editing', () => {
     let workspace: PlaywrightWorkspaceSetupResult | null = null
 
     test.beforeAll(async ({ playwrightSetup }) => {
-        workspace = await playwrightSetup.createWorkspace({ use_current_time: true, skip_onboarding: true })
+        workspace = await playwrightSetup.createWorkspace({
+            use_current_time: true,
+            skip_onboarding: true,
+            no_demo_data: true,
+        })
     })
 
     test.beforeEach(async ({ page, playwrightSetup }) => {

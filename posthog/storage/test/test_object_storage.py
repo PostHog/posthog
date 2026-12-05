@@ -7,10 +7,12 @@ from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
 
+import boto3
 import requests
 from boto3 import resource
 from botocore.client import Config
 from botocore.exceptions import ClientError
+from botocore.stub import Stubber
 from parameterized import parameterized
 
 import posthog.storage.object_storage as object_storage_module
@@ -24,6 +26,8 @@ from posthog.storage.object_storage import (
     MULTIPART_MIN_PART_BYTES,
     ObjectStorage,
     ObjectStorageError,
+    ObjectStorageRangeNotSatisfiable,
+    StoredObjectSummary,
     UnavailableStorage,
     append,
     copy_objects,
@@ -353,6 +357,141 @@ class TestObjectStorageStrictHead(SimpleTestCase):
 
         with self.assertRaises(ObjectStorageError):
             storage.head_object_strict("test-bucket", "test-key")
+
+
+class TestObjectStorageListObjectSummaries(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("empty_prefix", [{"KeyCount": 0, "IsTruncated": False}], []),
+            (
+                "paginated",
+                [
+                    {
+                        "Contents": [{"Key": "p/a.md", "ETag": '"aa"', "Size": 1}],
+                        "IsTruncated": True,
+                        "NextContinuationToken": "page-2",
+                    },
+                    {"Contents": [{"Key": "p/b.md", "ETag": '"bb"', "Size": 2}], "IsTruncated": False},
+                ],
+                [
+                    StoredObjectSummary(key="p/a.md", etag='"aa"', size=1),
+                    StoredObjectSummary(key="p/b.md", etag='"bb"', size=2),
+                ],
+            ),
+        ]
+    )
+    def test_lists_every_page(self, _name: str, responses: list[dict], expected: list[StoredObjectSummary]) -> None:
+        mock_client = MagicMock()
+        mock_client.list_objects_v2.side_effect = responses
+        storage = ObjectStorage(mock_client)
+
+        assert storage.list_object_summaries("test-bucket", "p/") == expected
+        if len(responses) > 1:
+            assert mock_client.list_objects_v2.call_args_list[1].kwargs["ContinuationToken"] == "page-2"
+
+    def test_stops_paginating_at_the_limit(self) -> None:
+        mock_client = MagicMock()
+        mock_client.list_objects_v2.side_effect = [
+            {
+                "Contents": [{"Key": f"p/{name}.md", "ETag": '"aa"', "Size": 1} for name in ("a", "b", "c")],
+                "IsTruncated": True,
+                "NextContinuationToken": "page-2",
+            },
+        ]
+        storage = ObjectStorage(mock_client)
+
+        summaries = storage.list_object_summaries("test-bucket", "p/", limit=2)
+
+        assert [summary.key for summary in summaries] == ["p/a.md", "p/b.md"]
+        assert mock_client.list_objects_v2.call_count == 1
+
+    def test_raises_instead_of_reporting_an_empty_prefix_on_failure(self) -> None:
+        mock_client = MagicMock()
+        mock_client.list_objects_v2.side_effect = TimeoutError("object storage timed out")
+        storage = ObjectStorage(mock_client)
+
+        with self.assertRaises(ObjectStorageError):
+            storage.list_object_summaries("test-bucket", "p/")
+
+
+class TestObjectStorageOpenObject(SimpleTestCase):
+    def test_passes_range_and_does_not_read_body(self) -> None:
+        body = MagicMock()
+        body.iter_chunks.return_value = iter([b"ab", b"cd"])
+        mock_client = MagicMock()
+        mock_client.get_object.return_value = {
+            "Body": body,
+            "ContentType": "video/mp4",
+            "ContentLength": 4,
+            "ContentRange": "bytes 0-3/10",
+        }
+
+        stream = ObjectStorage(mock_client).open_object("test-bucket", "test-key", byte_range="bytes=0-3")
+
+        assert stream is not None
+        assert mock_client.get_object.call_args.kwargs == {
+            "Bucket": "test-bucket",
+            "Key": "test-key",
+            "Range": "bytes=0-3",
+        }
+        body.read.assert_not_called()
+        assert (stream.content_type, stream.content_length, stream.content_range) == ("video/mp4", 4, "bytes 0-3/10")
+        assert list(stream.chunks) == [b"ab", b"cd"]
+        stream.close()
+        body.close.assert_called_once()
+
+    def test_omits_range_when_not_requested(self) -> None:
+        mock_client = MagicMock()
+        mock_client.get_object.return_value = {"Body": MagicMock()}
+
+        stream = ObjectStorage(mock_client).open_object("test-bucket", "test-key")
+
+        assert stream is not None
+        assert mock_client.get_object.call_args.kwargs == {"Bucket": "test-bucket", "Key": "test-key"}
+        assert (stream.content_type, stream.content_length, stream.content_range) == (None, None, None)
+
+    def test_missing_key_is_none(self) -> None:
+        mock_client = MagicMock()
+        mock_client.get_object.side_effect = ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+
+        assert ObjectStorage(mock_client).open_object("test-bucket", "gone") is None
+
+    @parameterized.expand(
+        [
+            (
+                "access_denied",
+                ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject"),
+                ObjectStorageError,
+            ),
+            ("connection_failure", ConnectionError("connection reset"), ObjectStorageError),
+        ]
+    )
+    def test_errors_raise(self, _name: str, error: Exception, expected: type[Exception]) -> None:
+        mock_client = MagicMock()
+        mock_client.get_object.side_effect = error
+
+        with self.assertRaises(expected) as raised:
+            ObjectStorage(mock_client).open_object("test-bucket", "test-key", byte_range="bytes=99-")
+        assert type(raised.exception) is expected
+
+    @parameterized.expand(
+        [
+            ("size_reported", {"ActualObjectSize": "10"}, 10),
+            ("size_missing", None, None),
+        ]
+    )
+    def test_invalid_range_carries_the_object_size(
+        self, _name: str, error_meta: dict[str, str] | None, expected_size: int | None
+    ) -> None:
+        s3 = boto3.client("s3", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+
+        with Stubber(s3) as stubber, self.assertRaises(ObjectStorageRangeNotSatisfiable) as raised:
+            stubber.add_client_error("get_object", "InvalidRange", http_status_code=416, service_error_meta=error_meta)
+            ObjectStorage(s3).open_object("test-bucket", "test-key", byte_range="bytes=99-")
+        assert raised.exception.object_size == expected_size
+
+    def test_unavailable_storage_has_nothing_to_open(self) -> None:
+        assert UnavailableStorage().open_object("test-bucket", "test-key") is None
 
 
 class TestObjectStorageClientFactory(SimpleTestCase):

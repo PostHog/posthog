@@ -18,9 +18,7 @@ import { PropertyFilters } from 'lib/components/PropertyFilters/PropertyFilters'
 import { RestrictionScope, useRestrictedArea } from 'lib/components/RestrictedArea'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { SESSION_REPLAY_MINIMUM_DURATION_OPTIONS, TeamMembershipLevel } from 'lib/constants'
-import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 import { LemonField } from 'lib/lemon-ui/LemonField'
-import { TRIGGER_GROUPS_MIN_SDK_VERSION } from 'scenes/settings/environment/ReplayTriggers'
 import { Since } from 'scenes/settings/environment/SessionRecordingSettings'
 
 import {
@@ -28,51 +26,23 @@ import {
     SessionRecordingTriggerGroup,
     TriggerPropertyFilter,
 } from '~/lib/components/IngestionControls/types'
-import { AnyPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types'
 
 import { CreateFromLegacyModal } from './CreateFromLegacyModal'
 import { replayTriggersV2Logic } from './replayTriggersV2Logic'
 import { TriggerGroupCard } from './TriggerGroupCard'
 import { triggerGroupFormLogic } from './triggerGroupFormLogic'
+import {
+    confirmDeleteTriggerGroup,
+    propertyFiltersToTriggerFilters,
+    SUPPORTED_OPERATORS,
+    triggerFiltersToPropertyFilters,
+    triggerGroupDisplayName,
+    urlMatchesAnyPattern,
+    withAddedEvents,
+} from './triggerGroupHelpers'
+import { TRIGGER_GROUPS_MIN_MOBILE_SDK_VERSIONS, TRIGGER_GROUPS_MIN_SDK_VERSION } from './triggerGroupSdkVersions'
 
-/** Operators supported by the SDK for trigger property evaluation */
-const SUPPORTED_OPERATORS: PropertyOperator[] = [
-    PropertyOperator.Exact,
-    PropertyOperator.IsNot,
-    PropertyOperator.IContains,
-    PropertyOperator.NotIContains,
-    PropertyOperator.Regex,
-    PropertyOperator.NotRegex,
-    PropertyOperator.GreaterThan,
-    PropertyOperator.LessThan,
-]
-
-/** Convert our trigger property filters to the AnyPropertyFilter format PropertyFilters component expects */
-function triggerFiltersToPropertyFilters(filters: TriggerPropertyFilter[]): AnyPropertyFilter[] {
-    return filters.map(
-        (f) =>
-            ({
-                key: f.key,
-                type: f.type === 'person' ? PropertyFilterType.Person : PropertyFilterType.Event,
-                operator: (f.operator as PropertyOperator) || PropertyOperator.Exact,
-                value: f.value ?? '',
-            }) as AnyPropertyFilter
-    )
-}
-
-/** Convert PropertyFilters output back to our trigger property filter format */
-function propertyFiltersToTriggerFilters(filters: AnyPropertyFilter[]): TriggerPropertyFilter[] {
-    return filters
-        .filter((f) => f.key)
-        .map((f) => ({
-            key: f.key!,
-            type: f.type === PropertyFilterType.Person ? ('person' as const) : ('event' as const),
-            operator: 'operator' in f ? (f.operator as TriggerPropertyFilter['operator']) : 'exact',
-            value: 'value' in f ? (f.value as TriggerPropertyFilter['value']) : undefined,
-        }))
-}
-
-export function TriggerGroupsEditor(): JSX.Element {
+export function TriggerGroupsEditor({ showLegacyMigration = true }: { showLegacyMigration?: boolean }): JSX.Element {
     const {
         triggerGroups,
         isAddingGroup,
@@ -101,28 +71,8 @@ export function TriggerGroupsEditor(): JSX.Element {
         minimumAccessLevel: TeamMembershipLevel.Admin,
     })
 
-    const handleDeleteTriggerGroup = (id: string): void => {
-        if (triggerGroups.length === 1) {
-            setDeleteModalGroupId(id)
-        } else {
-            // Standard confirmation for non-last groups
-            const group = triggerGroups.find((g) => g.id === id)
-            const displayName = group?.name || `Trigger group ${id.slice(0, 8)}`
-
-            LemonDialog.open({
-                title: 'Delete trigger group?',
-                description: `Are you sure you want to delete "${displayName}"? This cannot be undone.`,
-                primaryButton: {
-                    children: 'Delete',
-                    status: 'danger',
-                    onClick: () => deleteTriggerGroup(id),
-                },
-                secondaryButton: {
-                    children: 'Cancel',
-                },
-            })
-        }
-    }
+    const handleDeleteTriggerGroup = (id: string): void =>
+        confirmDeleteTriggerGroup(triggerGroups, id, setDeleteModalGroupId, deleteTriggerGroup)
 
     return (
         <div className="space-y-4">
@@ -130,12 +80,18 @@ export function TriggerGroupsEditor(): JSX.Element {
                 <div className="flex items-center gap-2">
                     <LemonLabel className="text-base py-2">
                         Trigger groups
-                        <Since web={{ version: TRIGGER_GROUPS_MIN_SDK_VERSION }} />
+                        <Since
+                            web={{ version: TRIGGER_GROUPS_MIN_SDK_VERSION }}
+                            ios={{ version: TRIGGER_GROUPS_MIN_MOBILE_SDK_VERSIONS.ios }}
+                            android={{ version: TRIGGER_GROUPS_MIN_MOBILE_SDK_VERSIONS.android }}
+                            reactNative={{ version: TRIGGER_GROUPS_MIN_MOBILE_SDK_VERSIONS.reactNative }}
+                            flutter={{ version: TRIGGER_GROUPS_MIN_MOBILE_SDK_VERSIONS.flutter }}
+                        />
                     </LemonLabel>
                 </div>
                 {!isAddingGroup && !editingGroupId && (
                     <div className="flex gap-2">
-                        {hasLegacyTriggers && (
+                        {showLegacyMigration && hasLegacyTriggers && (
                             <LemonButton
                                 type="secondary"
                                 size="small"
@@ -162,10 +118,10 @@ export function TriggerGroupsEditor(): JSX.Element {
 
             <p className="text-xs text-muted">
                 Configure custom recording triggers with individual sampling rates per group. Recording will start if
-                any of the recording trigger groups match.
+                any of the recording trigger groups match. Groups apply to web and mobile.
             </p>
 
-            {shouldShowMigrationBanner && (
+            {showLegacyMigration && shouldShowMigrationBanner && (
                 <LemonBanner type="info">
                     <strong>You're using legacy recording triggers</strong>
                     <p className="mt-1">
@@ -238,10 +194,10 @@ export function TriggerGroupsEditor(): JSX.Element {
                         deleteTriggerGroup(deleteModalGroupId)
                     }
                 }}
-                groupName={
-                    triggerGroups.find((g) => g.id === deleteModalGroupId)?.name ||
-                    `Trigger group ${deleteModalGroupId?.slice(0, 8)}`
-                }
+                groupName={triggerGroupDisplayName(
+                    triggerGroups.find((g) => g.id === deleteModalGroupId)?.name,
+                    deleteModalGroupId
+                )}
             />
         </div>
     )
@@ -332,9 +288,7 @@ function GroupForm({ group, onSave, onCancel }: GroupFormProps): JSX.Element {
     } = useActions(logic)
 
     const handleAddEvent = (events: string[]): void => {
-        const existingNames = new Set(triggerGroup.events.map((e) => e.name))
-        const newEvents = events.filter((name) => !existingNames.has(name)).map((name) => ({ name }))
-        setTriggerGroupValue('events', [...triggerGroup.events, ...newEvents])
+        setTriggerGroupValue('events', withAddedEvents(triggerGroup.events, events))
     }
 
     return (
@@ -357,7 +311,11 @@ function GroupForm({ group, onSave, onCancel }: GroupFormProps): JSX.Element {
                     </div>
 
                     <div className="flex-1">
-                        <LemonField name="minDurationMs" label="Minimum duration (seconds)">
+                        <LemonField
+                            name="minDurationMs"
+                            label="Minimum duration (seconds)"
+                            help={`On React Native, this also needs @posthog/react-native-plugin ${TRIGGER_GROUPS_MIN_MOBILE_SDK_VERSIONS.reactNativePlugin} or later and a native rebuild. Older plugins ignore it.`}
+                        >
                             <LemonSelect options={SESSION_REPLAY_MINIMUM_DURATION_OPTIONS} fullWidth />
                         </LemonField>
                     </div>
@@ -407,10 +365,11 @@ function GroupForm({ group, onSave, onCancel }: GroupFormProps): JSX.Element {
                     <div className="mb-4">
                         <div className="flex items-center gap-2 justify-between mb-2">
                             <div>
-                                <LemonLabel>URL patterns (regex)</LemonLabel>
+                                <LemonLabel>URL or screen name patterns (regex)</LemonLabel>
                                 <p className="text-xs text-muted mt-0.5 mb-0">
-                                    Matches if the user visits a matching URL at any point during the session. For more
-                                    control, use a <strong>$pageview</strong> event trigger with property filters.
+                                    Matches if the user visits a matching URL (web) or screen name (mobile) at any point
+                                    during the session. For more control, use a <strong>$pageview</strong> (web) or{' '}
+                                    <strong>$screen</strong> (mobile) event trigger with property filters.
                                 </p>
                             </div>
                             <LemonButton
@@ -439,7 +398,9 @@ function GroupForm({ group, onSave, onCancel }: GroupFormProps): JSX.Element {
                                     Patterns are wrapped in <code className="inline">^</code> and{' '}
                                     <code className="inline">$</code> and matched against the full URL, so a path on its
                                     own never matches. Write the full URL, e.g.{' '}
-                                    <code className="inline">https://example.com/checkout.*</code>
+                                    <code className="inline">https://example.com/checkout.*</code>. On mobile, patterns
+                                    match the full screen name, for example{' '}
+                                    <code className="inline">CheckoutScreen.*</code>.
                                 </LemonBanner>
                                 <LemonLabel>Matching regex:</LemonLabel>
                                 <div className="flex gap-2 mt-1">
@@ -461,7 +422,7 @@ function GroupForm({ group, onSave, onCancel }: GroupFormProps): JSX.Element {
                                 {triggerGroup.urls.length > 0 && (
                                     <div className="mt-3 pt-3 border-t">
                                         <LemonLabel className="text-xs mb-1 block">
-                                            Test a full URL against existing patterns:
+                                            Test a full URL or screen name against existing patterns:
                                         </LemonLabel>
                                         <LemonInput
                                             value={testUrl}
@@ -472,19 +433,12 @@ function GroupForm({ group, onSave, onCancel }: GroupFormProps): JSX.Element {
                                         />
                                         {testUrl && (
                                             <div className="text-xs mt-1">
-                                                {triggerGroup.urls.some((urlConfig) => {
-                                                    try {
-                                                        const regex = new RegExp(urlConfig.url)
-                                                        return regex.test(testUrl)
-                                                    } catch {
-                                                        return false
-                                                    }
-                                                }) ? (
+                                                {urlMatchesAnyPattern(triggerGroup.urls, testUrl) ? (
                                                     <span className="text-success">Matches at least one pattern</span>
                                                 ) : (
                                                     <span className="text-danger">
-                                                        Doesn't match any patterns. Patterns match the full URL, so a
-                                                        path on its own never matches.
+                                                        Doesn't match any patterns. Patterns must match the whole URL
+                                                        (web) or the whole screen name (mobile).
                                                     </span>
                                                 )}
                                             </div>

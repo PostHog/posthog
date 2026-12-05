@@ -1378,10 +1378,10 @@ export function defineCatalogFilterTests(
             const { tools } = await listToolsWithQuery(harness, '?features=this-feature-does-not-exist')
             expect(Array.isArray(tools)).toBe(true)
             // `always_available` utility tools (e.g. agent-feedback, gated by its
-            // own feature flag) bypass feature filtering by design, so an unknown
-            // feature yields only those — assert no feature-gated tool leaked,
-            // rather than a hard-empty list.
-            const featureGated = tools.filter((t) => t.name !== 'agent-feedback')
+            // own feature flag) and the tools-mode `learn` tool bypass feature
+            // filtering by design, so an unknown feature yields only those — assert
+            // no feature-gated tool leaked, rather than a hard-empty list.
+            const featureGated = tools.filter((t) => !['agent-feedback', 'learn'].includes(t.name))
             expect(featureGated).toHaveLength(0)
         })
 
@@ -1541,6 +1541,33 @@ export function defineResourceCatalogTests(
             expect(malformed).toEqual([])
         })
 
+        it.each([
+            ['?resources=none', {}, []],
+            ['', { 'x-posthog-mcp-resources': 'docs' }, []],
+            ['?resources=apps', {}, ['ui://']],
+        ])(
+            'lists resources for %s with headers %j by URI scheme %j and still reads apps',
+            async (search, headers, schemes) => {
+                const url = new URL('/mcp', harness.baseUrl)
+                url.search = search
+                const transport = new StreamableHTTPClientTransport(url, {
+                    fetch: harness.fetch,
+                    requestInit: { headers: { Authorization: `Bearer ${harness.token}`, ...headers } },
+                })
+                const filtered = new Client({ name: 'resource-filter-test', version: '0.0.0' }, { capabilities: {} })
+                try {
+                    await filtered.connect(transport as ConnectableTransport)
+                    const { resources } = await filtered.listResources()
+                    const read = await filtered.readResource({ uri: 'ui://posthog/debug.html' })
+
+                    expect([...new Set(resources.map((r) => r.uri.split('//')[0] + '//'))]).toEqual(schemes)
+                    expect(read.contents[0]?.uri).toBe('ui://posthog/debug.html')
+                } finally {
+                    await safeClose(filtered)
+                }
+            }
+        )
+
         // Reading two different resources in sequence — catches a regression
         // where one read mutates shared catalog state and corrupts the next
         // lookup.
@@ -1657,6 +1684,19 @@ export function defineExecModeTests(
             // web/desktop); this generic test client isn't one, so the cli-mode roster
             // collapses to just `exec`.
             expect(tools.map((t) => t.name).sort()).toEqual(['exec'])
+        })
+
+        it.each([
+            ['Replay Vision', 'use Replay Vision instead of SQL over the replay tables'],
+            ['endpoint', 'offer to save the query as an endpoint'],
+        ])('gives a cli client the %s routing in its exec schema and in learn analytics', async (_, line) => {
+            const { tools } = await client.listTools()
+            const schema = JSON.stringify(tools.find((tool) => tool.name === 'exec')?.inputSchema)
+            const learned = await client.callTool({ name: 'exec', arguments: { command: 'learn analytics' } })
+            const guide = (learned.content as Array<{ type: string; text: string }>)[0]?.text ?? ''
+
+            expect(schema).toContain(line)
+            expect(guide).toContain(line)
         })
 
         it('exec "tools" lists available inner tools', async () => {

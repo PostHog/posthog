@@ -2,20 +2,22 @@
 
 // Discovers which products need testing and builds a GitHub Actions matrix.
 //
-// Isolation detection: products that declare a backend:contract-check script
-// (with narrowed inputs in their own turbo.json) are considered isolated —
-// they can be tested alone when only their non-contract files change.
-// Products changed by Turbo's Git affectedness query are selected for product tests.
-// Products without contract-check are non-isolated: any change in them
-// triggers the full test suite (all products + Django).
+// Isolation detection: `hoglint watched` judges the Isolated level for every
+// product and names the ones that pass it, with each one's watched files.
+// Nothing in a product marks it; the ledger's `level:isolated` lines record
+// which products pass. An isolated product can be tested alone when the diff changes none
+// of its watched files. Products changed by Turbo's Git affectedness query are
+// selected for product tests. Any change in a product that is not isolated
+// triggers the full test suite (all products + Django), and so does an
+// answer Hoglint could not give.
 //
 // Lib packages are the other kind of workspace package with a backend:test task:
 // the Python distributions under packages/ (@posthog/owners-yaml and the like). They
 // never become matrix entries, because their own tests run in ci-python.yml.
-// They matter here as cascade sources. Each one is a uv distribution, so tach
+// They matter here as cascade sources. Each one is a uv distribution, so Hoglint
 // resolves an import of it as third-party and records no edge to it, which means
 // nothing declares who its consumers are. A changed lib's direct consumers come
-// from scanning products/ for its import statements, and the tach map then
+// from scanning products/ for its import statements, and the Hoglint map then
 // supplies the product-to-product closure over those consumers. The same scan
 // covers posthog/, ee/ and common/, where an importer has no product id to
 // select, so the only sound answer there is the full suite.
@@ -26,21 +28,32 @@
 // DEDICATED_BUCKET_PRODUCTS opt out of grouping and always run alone.
 //
 // Backend test selection: the selector's output (SELECTION_JSON) decides which
-// Django tests run and, on a legacy diff, which products stay in the matrix. One
-// verdict feeds both, so the two matrices can never disagree about whether the
-// selection is trustworthy.
+// Django tests run and, on a legacy diff or a product cascade, which products stay in the
+// matrix. One verdict feeds both, so the two matrices can never disagree about whether the
+// selection is trustworthy. A ready PR's product cascade with a usable selection runs the
+// subset in place of the full matrices, because the merge queue gates it, see decideSelection.
 //
 // Input:  LEGACY_CHANGED env var ("true"/"false")
 //         SCHEMA_CHANGED env var ("true"/"false") — when set and LEGACY_CHANGED
 //         is false, schema-impact.js narrows the matrix to products that
 //         depend on the affected posthog.schema types.
 //         SELECTION_JSON — path to the backend test selector's output, empty when
-//         it did not run or failed.
+//         it did not run or failed. It runs on a legacy diff, and on a ready PR's
+//         product-only diff too.
 //         SELECTION_APPLIES ("true"/"false") — whether this run is one that selects
 //         at all; false leaves the Django matrix alone.
 //         SELECTION_DISABLED ("true"/"false") — the DISABLE_BACKEND_TEST_SELECTION
 //         kill switch.
 //         PR_DRAFT ("true"/"false") — what an untrusted selection falls back to.
+//         FULL_RUN_ALREADY_PASSED ("true"/"false") — a full run passed on an earlier head of
+//         this PR (backend-full-run-state.js), so a selector full-run request runs the
+//         selected subset.
+//         QUEUE_KICK_REARMED ("true"/"false") — a failed merge queue attempt asks for a full
+//         run, so a product cascade falls back to the full matrices again.
+//         QUEUE_KICK_STATE_READ ("true"/"false") — the lookup of that state succeeded. Without
+//         it a product cascade falls back to the full matrices too.
+//         QUEUE_GATED_CASCADES_DISABLED ("true"/"false") — puts ready product cascades back
+//         on the full fallback without turning off the rest of selection.
 //         .github/new-events-schema-targets.txt — the test paths of the events_json leg,
 //         which runs them against the native-JSON events table.
 // Output: JSON on stdout: { matrix, run_legacy, django_shards, selection }
@@ -50,7 +63,19 @@ const { execFileSync } = require('child_process')
 const fs = require('fs')
 const path = require('path')
 const { analyzeSchemaImpact, readBaseSchema } = require('./schema-impact')
-const { loadContractSurfaces } = require('./trunk-impacted-targets')
+const {
+    PRODUCTS_DIR,
+    importDependents,
+    linkedPaths,
+    loadImportGraph,
+    loadWatchedSets,
+    moduleToProduct,
+    parseWatchedAnswer,
+    productOfFile,
+    productToModule,
+    touchesPath,
+    watchedTelemetry,
+} = require('./hoglint-evidence')
 
 // --- Product shard sizing (same Amdahl shape as Django below) ---
 // The test pool is not fungible across products, so a product is the unit of
@@ -67,10 +92,11 @@ const { loadContractSurfaces } = require('./trunk-impacted-targets')
 // sizing bounds the slowest shard at the target rather than the average, so a
 // 12-minute shard target puts a full PR run near 18 minutes end to end.
 const TARGET_WALL_SECONDS = 12 * 60
-// Per-product cost within a runner: turbo dispatch, pytest collection, Django
-// init. First product pays ~45s, subsequent ~15s; use 60s as a conservative
-// average that also absorbs the amortized portion of runner startup.
-const PRODUCT_PER_PRODUCT_OVERHEAD_SECONDS = 60
+// Per-product cost within a runner that the junit-scaled durations do not hold:
+// turbo dispatch, pytest collection, Django init for each later product in a
+// bucket. The first product's share is in PRODUCT_JOB_BASE_OVERHEAD_SECONDS.
+// Fitted Nov 2026 from step logs of full PR runs (20-23s per later leg).
+const PRODUCT_PER_PRODUCT_OVERHEAD_SECONDS = 20
 // Headroom on a packed bucket, covering error in the recorded durations alone.
 // A bucket runs its products sequentially, so its wall is the sum of its parts
 // and it needs no allowance for an uneven split. That allowance belongs to the
@@ -79,18 +105,18 @@ const PRODUCT_BUCKET_SAFETY_FACTOR = 1.1
 // No headroom constant for a split product: the gap between the mean shard that
 // sizing solves for and the max shard that sets the wall is derived per product
 // in productSplitShards below.
-// Fitted per-shard overhead for a split product job. Two measured parts, from
-// run 32717208712: the job base (docker stack, deps, turbo dispatch) is
-// mean(job wall - JUnit suite time), 247-413s across 12 bucket jobs (median
-// 282s, 263s over the 17 warehouse-sources shards); the session cost
-// (collection, session fixtures) is re-paid in full by every shard of a split
-// and grows with suite size (128s/shard on warehouse-sources, ~15s on small
-// products). Only large products split, so the constant carries a large
-// product's session: ~270 base + ~130 session.
-const PRODUCT_JOB_OVERHEAD_SECONDS = 400
+// Per-shard overhead for a split product job: the job base (runner start, docker
+// stack, deps, post steps) plus the session cost (collection, session fixtures)
+// that every shard of a split pays again, which grows with suite size. Fitted
+// Nov 2026 against job walls of full PR runs: a split shard ran
+// 135-200s (p50) past its share of the junit-scaled work, and ~55s more at p90.
+// The constant sits at that p90 so the slowest shards still land on the target.
+const PRODUCT_JOB_OVERHEAD_SECONDS = 260
 // The base alone, for packed buckets: their products are small, so the session
-// share is the per-product overhead below rather than a large suite's collection.
-const PRODUCT_JOB_BASE_OVERHEAD_SECONDS = 270
+// share is the per-product overhead above rather than a large suite's collection.
+// Fitted from the same runs: a packed job of 2 to 7 products ran ~175s (p50) and
+// ~230s (p90) past its junit-scaled work.
+const PRODUCT_JOB_BASE_OVERHEAD_SECONDS = 200
 // Sentinel entry the timing workflow writes into .test_durations after it scales
 // the product entries to their JUnit-measured totals (see
 // optimize_test_durations.py). Product jobs record call-only durations, which
@@ -203,21 +229,6 @@ function isProductPackage(pkg) {
 
 function packageToProduct(pkg) {
     return pkg.replace(PRODUCT_PACKAGE_PREFIX, '')
-}
-
-// A product that ships the contract-check script but no turbo.json of its own
-// inherits the root task, whose inputs are the product's whole backend. Every
-// backend edit then reads as a contract change, so the isolation it claims can
-// never pay out. Requiring the narrowed declaration keeps "isolated" meaning
-// what turbo-discover uses it for, and reading it through loadContractSurfaces
-// keeps this reader and the Trunk lane reader on one definition.
-function getIsolatedProducts(contractTasks, repoRoot = process.cwd()) {
-    const products = contractTasks.map((t) => packageToProduct(t.package))
-    // Package names use dashes, product directories use underscores; the surface
-    // reader resolves products/<dir>/turbo.json, so look up the directory form.
-    const toDir = (product) => product.replace(/-/g, '_')
-    const surfaces = loadContractSurfaces(repoRoot, products.map(toDir))
-    return new Set(products.filter((product) => surfaces.has(toDir(product))))
 }
 
 function getAffectedTaskProducts(tasks) {
@@ -350,189 +361,99 @@ function dropProducts(products, allProducts, names, label) {
     return remaining
 }
 
-// --- Dependent cascade (tach map) ---
-// When a product's contract changes, Turbo's graph has no edges to the
-// products that depend on it (no workspace deps, no `dependsOn`), so those
-// dependents never get retested — see #70556. `tach map` is the graph we
-// actually have: it walks the real imports of every Python file under
-// tach.toml's source roots, the same imports `tach check --dependencies`
-// enforces in CI, so it can't drift from what's importable. It reads the files
-// rather than the declared depends_on lists, so an import the declaration
-// misses (a module path in a string, a test that imports another product's
-// facade) still cascades. Reuse it to compute who transitively depends on a
-// changed product's contract.
-//
-// tach_map.py pins tach in its PEP 723 block and runs under `uv run
-// --no-project`, so the callers need uv and nothing from the Python project.
-const TACH_MAP_SCRIPT = path.join(__dirname, 'tach_map.py')
-const PRODUCTS_DIR = 'products/'
+// A product whose backend:test only echoes a message runs no test, yet a matrix
+// entry for it still pays the whole Docker stack and dependency setup.
+function testlessProducts(testTasks) {
+    return new Set(
+        testTasks
+            .filter((t) => isProductPackage(t.package) && /^echo[ \t][^;&|`$()<>\n\r]*$/.test(t.command.trim()))
+            .map((t) => packageToProduct(t.package))
+    )
+}
 
-// Turbo package names are dashed; product directories are underscored. Every
-// boundary crossing goes through these, so the convention is stated once
-// rather than re-derived at each call site.
-const productToModule = (product) => product.replace(/-/g, '_')
-const moduleToProduct = (module) => module.replace(/_/g, '-')
+// Markdown in a product's prompts/ directory is a prompt that product code sends to a model, or that
+// its tests read, so a change to it reaches the product. Any other Markdown is documentation.
+// The product_prompts_read_at_runtime filter in ci-backend.yml starts this workflow for the same
+// files, because the backend filter's Markdown exclude drops them.
+const PRODUCT_PROMPT_MARKDOWN = /^products\/[^/]+\/(?!frontend\/)(.+\/)?prompts\/.+\.md$/
 
-// The product that owns a file path from the map, or null for a file outside
-// products/ (posthog, ee, common, tools) and for the loose files directly under
-// products/ (conftest.py, __init__.py).
-function productOfFile(file) {
-    if (!file.startsWith(PRODUCTS_DIR)) {
-        return null
+function isProductPromptMarkdown(file) {
+    return PRODUCT_PROMPT_MARKDOWN.test(file)
+}
+
+// Core Markdown that Django reads at runtime. posthog/views.py renders the llms.txt template.
+// Keep in step with the core_markdown_read_at_runtime filter in ci-backend.yml, which sets
+// LEGACY_CHANGED for these files.
+const CORE_MARKDOWN_READ_AT_RUNTIME = ['posthog/templates/llms_txt.md']
+
+// A file in a product's skills/ directory other than Python: Markdown, templates, data. Product code
+// reads these at runtime, and no code outside products/ reads them, so core cannot reach a change
+// to one. It runs the suites of the products that read it, its own and CROSS_PRODUCT_SKILLS_READERS,
+// and never Django. Python under skills/ is code that Turbo and the selector see like any other.
+const PRODUCT_SKILLS_DATA = /^products\/[^/]+\/skills\/.+(?<!\.py)$/
+
+function isProductSkillsData(file) {
+    return PRODUCT_SKILLS_DATA.test(file)
+}
+
+// The products whose backend reads another product's skills at runtime, with the path each one reads.
+// A skills file reaches its own product, and every reader whose path it sits under. A product that
+// reads only its own skills, such as context_layer, needs no entry.
+// The product_skills_read_at_runtime filter in ci-backend.yml starts this workflow for every skills file.
+const CROSS_PRODUCT_SKILLS_READERS = [
+    // tasks/backend/logic/services/local_skills.py walks and hashes every products/*/skills tree to
+    // build the skills that task sandboxes get.
+    { path: 'products/', reader: 'tasks' },
+    // skills/backend/bundled_skills.py reads the name of every products/*/skills skill.
+    { path: 'products/', reader: 'skills' },
+    // signals/backend/scout_harness/lazy_seed.py seeds this skill into each team's scout skills.
+    { path: 'products/replay_vision/skills/exploring-replay-vision-observations/', reader: 'signals' },
+]
+
+function skillsReadersOf(file) {
+    if (!isProductSkillsData(file)) {
+        return []
     }
-    const [product, rest] = file.slice(PRODUCTS_DIR.length).split('/', 2)
-    return rest === undefined ? null : product
+    return CROSS_PRODUCT_SKILLS_READERS.filter(({ path }) => file.startsWith(path)).map(({ reader }) => reader)
 }
 
 const UNDECLARED_PRODUCT_INPUT = /^products\/([^/]+)\/(backend|skills)\/(.+)$/
 
+function isUndeclaredProductInput(file) {
+    if (isProductPromptMarkdown(file)) {
+        return true
+    }
+    const match = UNDECLARED_PRODUCT_INPUT.exec(file)
+    if (!match) {
+        return false
+    }
+    const [, , root, rest] = match
+    return !rest.includes('__pycache__/') && !(root === 'backend' && rest.endsWith('.md'))
+}
+
 function productsWithUndeclaredInputChanges(changedFiles, allProductSet) {
     const products = new Set()
     for (const file of changedFiles) {
-        const match = UNDECLARED_PRODUCT_INPUT.exec(file)
-        if (!match) {
+        if (!isUndeclaredProductInput(file)) {
             continue
         }
-        const [, directory, root, rest] = match
-        if (rest.includes('__pycache__/') || (root === 'backend' && rest.endsWith('.md'))) {
-            continue
-        }
-        const product = moduleToProduct(directory)
-        if (allProductSet.has(product)) {
-            products.add(product)
+        for (const product of [moduleToProduct(productOfFile(file)), ...skillsReadersOf(file)]) {
+            if (allProductSet.has(product)) {
+                products.add(product)
+            }
         }
     }
     return [...products].sort()
 }
 
+// `-z` keeps each path as written. Without it git quotes a non-ASCII path ("products/x/caf\303\251.py"),
+// which matches no watched file.
 function listChangedFiles(base, head) {
-    return execFileSync('git', ['diff', '--name-only', '--no-renames', base, head], TURBO_EXEC_OPTS)
-        .split('\n')
+    return execFileSync('git', ['diff', '--name-only', '--no-renames', '-z', base, head], TURBO_EXEC_OPTS)
+        .split('\0')
         .filter(Boolean)
 }
 
-// Collapse tach's file map ({ file: [files that import it] }) into
-// product -> [products it imports]. Keys and values are product directory
-// names (underscores); callers normalize to/from Turbo's dashed names. Every
-// product that owns a file in the map is a key, with or without cross-product
-// imports, so a reader can tell "no importers" from "not walked".
-//
-// Files outside products/ (posthog, ee, common) are dropped on both sides
-// deliberately. See tachDependents for why routing through them would be
-// wrong, not just inconvenient. Test files stay in: a test that imports
-// another product's facade depends on that product as much as production
-// code does.
-function productGraphFromTachMap(fileMap) {
-    const graph = new Map()
-    const node = (product) => {
-        if (!graph.has(product)) {
-            graph.set(product, new Set())
-        }
-        return graph.get(product)
-    }
-    for (const [imported, importers] of Object.entries(fileMap)) {
-        const importedProduct = productOfFile(imported)
-        if (importedProduct !== null) {
-            node(importedProduct)
-        }
-        for (const importer of importers) {
-            const importerProduct = productOfFile(importer)
-            if (importerProduct === null) {
-                continue
-            }
-            const deps = node(importerProduct)
-            if (importedProduct !== null && importedProduct !== importerProduct) {
-                deps.add(importedProduct)
-            }
-        }
-    }
-    return new Map([...graph].map(([product, deps]) => [product, [...deps].sort()]))
-}
-
-// Reverse transitive closure over the product graph: who (transitively)
-// depends on any of `changedProducts`? Input/output are Turbo-style names
-// (dashes); moduleGraph keys/values are directory names (underscores) — convert
-// at the boundary in both directions, since a mismatch here doesn't error,
-// it just silently returns nothing (a false negative — exactly the bug this
-// is fixing).
-//
-// Deliberately never traverses through posthog/ee (moduleGraph has already
-// dropped them as nodes): routing through core degenerates the cascade to
-// "every product" — most products depend on core and core depends on most
-// products, so any path through it reaches the whole graph. Core's own tests
-// aren't at risk either way — a contract change already forces runLegacy so
-// the full Django suite runs. The accepted gap is the mediated path (product
-// A -> a core wrapper -> product X's facade); measurement showed it's mostly
-// either unreachable (no product imports the file) or funnels through a few
-// composition-root hubs where "imports Team" doesn't mean "depends on a
-// product's behavior" — the residual after excluding those is a handful of
-// narrow wrappers reaching at most a few products each.
-//
-// `direct` stops the walk after the first hop. Test selection must stay
-// transitive, because a change in A can break C's tests through B without C
-// ever importing A. Merge-queue lane assignment asks a narrower question and
-// passes direct: true; see trunk-impacted-targets.js for why one hop is the
-// boundary there.
-function tachDependents(changedProducts, moduleGraph, { direct = false } = {}) {
-    const reverse = new Map()
-    for (const [product, deps] of moduleGraph) {
-        for (const dep of deps) {
-            if (!reverse.has(dep)) {reverse.set(dep, [])}
-            reverse.get(dep).push(product)
-        }
-    }
-
-    const changedSet = new Set(changedProducts.map(productToModule))
-    const visited = new Set()
-    const queue = [...changedSet]
-    while (queue.length > 0) {
-        const current = queue.shift()
-        for (const dependent of reverse.get(current) || []) {
-            if (visited.has(dependent) || changedSet.has(dependent)) {continue}
-            visited.add(dependent)
-            if (!direct) {queue.push(dependent)}
-        }
-    }
-    return [...visited].map(moduleToProduct)
-}
-
-// Runs tach_map.py in repoRoot and returns the product graph, or null when uv
-// is missing, the run fails, or it prints something that is not the map. Callers
-// must treat null as "unknown dependents" and widen the matrix — never as "no
-// dependents", which would silently under-test exactly the contract changes
-// this cascade guards.
-//
-// tach map exits 0 and drops a file it cannot parse, so a syntax error hides
-// that file's imports. That cannot under-test here: a file broken on master
-// fails ruff and every import of it, and a file the PR broke sits in a product
-// Turbo already selects.
-//
-// The run walks every Python file and takes seconds, so the result is kept per
-// process; a second caller gets the same graph, a failure included.
-const tachModuleGraphByRoot = new Map()
-
-function loadTachModuleGraph(repoRoot = process.cwd()) {
-    if (!tachModuleGraphByRoot.has(repoRoot)) {
-        tachModuleGraphByRoot.set(repoRoot, runTachMap(repoRoot))
-    }
-    return tachModuleGraphByRoot.get(repoRoot)
-}
-
-function runTachMap(repoRoot) {
-    let raw
-    try {
-        raw = execFileSync('uv', ['run', '--no-project', TACH_MAP_SCRIPT], { ...TURBO_EXEC_OPTS, cwd: repoRoot })
-    } catch (e) {
-        console.error(`::warning::tach map failed (${e.message}) — the dependent cascade widens to every product`)
-        return null
-    }
-    try {
-        return productGraphFromTachMap(JSON.parse(raw))
-    } catch (e) {
-        console.error(`::warning::Could not parse the tach map (${e.message}) — the dependent cascade widens to every product`)
-        return null
-    }
-}
 
 // Python files under products/ that the diff deleted, or null when the diff
 // cannot be read. Renames count as deletions of the old path. Empty without a
@@ -541,7 +462,7 @@ function runTachMap(repoRoot) {
 // The map is read from the head tree, so a deleted file is not a key in it and
 // an importer of that file has no edge left; the importer's suite would be the
 // one that fails on the missing module. Any such file makes the cascade
-// unknown, so callers widen on it as they do on an unreadable map.
+// unknown, so callers widen on it as they do on an unreadable graph.
 function deletedProductPythonFiles() {
     const base = process.env.TURBO_SCM_BASE
     if (!base) {
@@ -550,10 +471,10 @@ function deletedProductPythonFiles() {
     try {
         return execFileSync(
             'git',
-            ['diff', '--name-only', '--no-renames', '--diff-filter=D', `${base}...HEAD`, '--', 'products/'],
+            ['diff', '--name-only', '--no-renames', '-z', '--diff-filter=D', `${base}...HEAD`, '--', 'products/'],
             TURBO_EXEC_OPTS
         )
-            .split('\n')
+            .split('\0')
             .filter((file) => file.endsWith('.py') && productOfFile(file) !== null)
     } catch (e) {
         console.error(`::warning::Could not list deleted files against ${base} (${e.message}) — the dependent cascade widens to every product`)
@@ -561,22 +482,233 @@ function deletedProductPythonFiles() {
     }
 }
 
-// Products that transitively depend on `products` per the tach map, or null when
-// the map cannot be read. Callers treat null as "unknown dependents" and widen.
-function tachDependentProducts(products, allProductSet) {
+// Whether a contract change cascades to direct dependents only. On a selecting
+// PR run it does: a direct importer is the only product that can reference the
+// changed symbols, and a product further out sees only its importer's unchanged
+// code, the same exposure an isolated product's internal edit gives its
+// dependents, which retests none of them. The product cycle in the import map
+// makes the transitive walk reach most products from any seed inside it. The
+// merge queue and master do not select, so they keep the transitive walk and
+// catch a break mediated through an intermediate product before it lands.
+function contractCascadeIsDirect({ applies, disabled }) {
+    return applies && !disabled
+}
+
+// Products that depend on `products` per Hoglint's product graph, transitively
+// unless `direct`, or null when the graph cannot be read. Callers treat null as
+// "unknown dependents" and widen.
+function importDependentProducts(products, allProductSet, { direct = false } = {}) {
     const deleted = deletedProductPythonFiles()
     if (deleted === null) {
         return null
     }
     if (deleted.length > 0) {
-        console.error(`Deleted product files have no importer edges in the tach map: ${JSON.stringify(deleted)} — the dependent cascade widens to every product`)
+        console.error(`Deleted product files have no importer edges in the hoglint map: ${JSON.stringify(deleted)} — the dependent cascade widens to every product`)
         return null
     }
-    const tachGraph = loadTachModuleGraph()
-    if (tachGraph === null) {
+    const importGraph = loadImportGraph()
+    if (importGraph === null) {
         return null
     }
-    return tachDependents(products, tachGraph).filter((p) => allProductSet.has(p))
+    return importDependents(products, importGraph, { direct }).filter((p) => allProductSet.has(p))
+}
+
+// The files that make Hoglint's policy or engine. A diff that changes one would be
+// judged by watched sets that its own change computed.
+const WATCHED_POLICY_FILES = ['hoglint.toml', 'pyproject.toml', '.github/scripts/hoglint_run.py']
+const WATCHED_POLICY_DIRS = ['tools/hoglint/']
+
+function watchedPolicyChanges(changedFiles) {
+    return (changedFiles ?? []).filter(
+        (file) => WATCHED_POLICY_FILES.includes(file) || WATCHED_POLICY_DIRS.some((dir) => file.startsWith(dir))
+    )
+}
+
+// A file under a product that the product's code, or core's, can run or read: anything outside
+// its frontend and test directories, other than Markdown that is not a prompt. Skills data is not
+// one either: productsWithUndeclaredInputChanges adds its readers apart from any core cascade.
+const NOT_PRODUCT_INPUT_DIRS = ['frontend', 'tests', 'test', '__pycache__']
+
+function isProductInputFile(file) {
+    if (productOfFile(file) === null || isProductSkillsData(file)) {
+        return false
+    }
+    if (file.endsWith('.md') && !isProductPromptMarkdown(file)) {
+        return false
+    }
+    const directories = file.split('/').slice(2, -1)
+    return !directories.some((directory) => NOT_PRODUCT_INPUT_DIRS.includes(directory))
+}
+
+// A non-Python product input: a seed, a template or a manifest that product or core code reads,
+// or the product's package.json or turbo.json, which decide what Turbo selects. Hoglint watches
+// Python modules only, so a change to one counts as a watched change.
+function isProductDataFile(file) {
+    return !file.endsWith('.py') && isProductInputFile(file)
+}
+
+// The products (dashed names, among allProducts) that a product input or a product test input of
+// the diff sits in. Turbo's affected query sees only a product's declared backend:test inputs,
+// and a product's own turbo.json can narrow those, so it can report none of these.
+// Skills data is left out: core cannot reach it, so it must not start a product's cascade into
+// Django. The script adds its readers' suites after the cascade.
+function productsReachedByFiles(changedFiles, allProducts, repoRoot = process.cwd()) {
+    const allProductSet = new Set(allProducts)
+    const inputProducts = (changedFiles ?? [])
+        .filter(isProductInputFile)
+        .map((file) => moduleToProduct(productOfFile(file)))
+        .filter((product) => allProductSet.has(product))
+    const testInputProducts = productsWithUndeclaredInputChanges(
+        (changedFiles ?? []).filter((file) => !isProductSkillsData(file)),
+        allProductSet
+    )
+    const links = linksToChangedFiles(changedFiles ?? [], repoRoot)
+    if (links === null) {
+        console.error('::warning::git ls-files failed, so a changed symlink target is unknown — reaching every product')
+        return [...allProducts].sort()
+    }
+    const linkProducts = links
+        .map(productOfFile)
+        .filter((product) => product !== null)
+        .map(moduleToProduct)
+        .filter((product) => allProductSet.has(product))
+    return [...new Set([...inputProducts, ...testInputProducts, ...linkProducts])].sort()
+}
+
+// The tracked symlinks under products/ whose target the diff changed, or null when git cannot list
+// them. A symlink runs or reads its target, and the target can sit where a change reaches no
+// product (tests/, frontend/).
+function linksToChangedFiles(changedFiles, repoRoot) {
+    if (changedFiles.length === 0) {
+        return []
+    }
+    let listing
+    try {
+        // The listing of every file under products/ runs to megabytes, past execFileSync's 1 MB default.
+        listing = execFileSync('git', ['ls-files', '-s', '-z', '--', PRODUCTS_DIR], {
+            cwd: repoRoot,
+            encoding: 'utf8',
+            maxBuffer: 256 * 1024 * 1024,
+        })
+    } catch {
+        return null
+    }
+    const links = []
+    for (const entry of listing.split('\0')) {
+        if (!entry.startsWith('120000 ')) {
+            continue
+        }
+        const link = entry.slice(entry.indexOf('\t') + 1)
+        const linked = linkedPaths(link, repoRoot)
+        if (linked.some((runPath) => changedFiles.some((file) => touchesPath(file, runPath)))) {
+            links.push(link)
+        }
+    }
+    return links
+}
+
+// The products among `products` (dashed names) whose watched set the diff touched: a
+// changed file in the set, a data file of the product, or a deleted or renamed-away
+// file under the product. A deleted file is in no set of the head tree, so any deletion
+// counts. Without a list of changed files every product counts.
+function productsWithWatchedChanges(products, changedFiles, deletedFiles, watched) {
+    if (changedFiles === null) {
+        return [...products].sort()
+    }
+    return products
+        .filter((product) => {
+            const prefix = `${PRODUCTS_DIR}${productToModule(product)}/`
+            const files = watched.get(productToModule(product)) ?? new Set()
+            return changedFiles.some(
+                (file) =>
+                    files.has(file) ||
+                    (file.startsWith(prefix) && (deletedFiles.has(file) || isProductDataFile(file))) ||
+                    // A changed directory symlink sits above the watched paths it redirects.
+                    [...files].some((runPath) => runPath.startsWith(`${file}/`))
+            )
+        })
+        .sort()
+}
+
+// What a diff with no legacy edit runs for the products it reached: the ones Turbo's affected
+// query reports, and every product a changed product file sits in.
+// Pure: Hoglint's answer, the diff and the dependent cascade come in as arguments.
+//   affectedProducts  the products Turbo's affected query reports, dashed names
+//   allProducts       every product
+//   watched           parseWatchedAnswer's result
+//   changedFiles      the diff's files, or null when there is no base to diff against
+//   deletedFiles      the diff's files the head tree no longer has, as a Set
+//   direct            whether a watched change cascades to direct dependents only
+//   dependentsOf      (products, { direct }) => the products that depend on them, or null
+//                     when unknown
+// Returns { products, runLegacy, runLegacyReason, diffProducts, dependentCascade }.
+// diffProducts is the set the diff reached when a cascade widened the matrix, else null.
+function decideProductChange({ affectedProducts, allProducts, watched, changedFiles, deletedFiles, direct, dependentsOf }) {
+    const none = { runLegacyReason: '', diffProducts: null, dependentCascade: '' }
+    const everything = (runLegacyReason) => ({ ...none, products: allProducts, runLegacy: true, runLegacyReason })
+    // Before the empty check: a policy-only diff reaches no product, yet it changes every watched set.
+    const policyChanges = watchedPolicyChanges(changedFiles)
+    if (policyChanges.length > 0) {
+        console.error(
+            `hoglint's policy or engine changed (${JSON.stringify(policyChanges)}) — the watched sets come from this diff, so all products + Django run`
+        )
+        return everything('watched_policy')
+    }
+    // A file directly under products/ (the package's __init__.py, the shared conftest.py,
+    // db_routing.yaml that settings read) belongs to no one product and runs for all of them.
+    // So does a symlink there whose target changed.
+    const isLooseRoot = (f) => f.startsWith(PRODUCTS_DIR) && !f.slice(PRODUCTS_DIR.length).includes('/')
+    const links = linksToChangedFiles(changedFiles ?? [], process.cwd())
+    if (links === null) {
+        console.error('git ls-files failed, so a changed symlink target under products/ is unknown — testing all products + Django')
+        return everything('products_root')
+    }
+    const looseRoot = [...(changedFiles ?? []).filter((f) => isLooseRoot(f) && !f.endsWith('.md')), ...links.filter(isLooseRoot)]
+    if (looseRoot.length > 0) {
+        console.error(`Shared files under products/ changed (${JSON.stringify(looseRoot)}) — testing all products + Django`)
+        return everything('products_root')
+    }
+    const reached = [...new Set([...affectedProducts, ...productsReachedByFiles(changedFiles, allProducts)])].sort()
+    if (reached.length === 0) {
+        console.error('No product changes detected')
+        return { ...none, products: [], runLegacy: false }
+    }
+    if (watched.status !== 'ok') {
+        console.error(`hoglint gave no complete watched answer (${watched.status}) — testing all products + Django`)
+        return everything('watched_unavailable')
+    }
+    const nonIsolated = reached.filter((p) => !watched.isolated.has(productToModule(p)))
+    if (nonIsolated.length > 0) {
+        console.error(`Non-isolated products changed: ${JSON.stringify(nonIsolated)} — testing all products + Django`)
+        // Products that import the changed product's internals keep their events_json paths too.
+        const dependents = dependentsOf(nonIsolated, { direct: false })
+        return {
+            ...everything('non_isolated_product'),
+            diffProducts: dependents === null ? null : [...new Set([...reached, ...dependents])].sort(),
+        }
+    }
+    const touched = productsWithWatchedChanges(reached, changedFiles, deletedFiles, watched.watched)
+    if (touched.length === 0) {
+        console.error('Only unwatched files of isolated products changed — Django can be skipped')
+        return { ...none, products: reached, runLegacy: false }
+    }
+    console.error(`Watched files of isolated products changed: ${JSON.stringify(touched)} — Django will run`)
+    const dependentCascade = direct ? 'direct' : 'transitive'
+    const dependents = dependentsOf(touched, { direct })
+    if (dependents === null) {
+        // Fail toward over-testing, like the quarantine loaders above: without the
+        // graph we cannot know which products depend on the changed contract, and
+        // guessing "none" silently recreates the gap this cascade exists to close.
+        console.error('Dependent cascade unavailable — testing all products rather than risk skipping a dependent')
+        return { ...everything('contract_cascade'), dependentCascade }
+    }
+    if (dependents.length > 0) {
+        console.error(
+            `Dependent products cascaded in via hoglint map: ${JSON.stringify(dependents)} (${dependentCascade}ly depend on ${JSON.stringify(touched)})`
+        )
+    }
+    const products = [...new Set([...reached, ...dependents])].sort()
+    return { products, runLegacy: true, runLegacyReason: 'contract_cascade', diffProducts: products, dependentCascade }
 }
 
 // Products a schema change reaches, [] for a purely additive change, or null when
@@ -601,11 +733,11 @@ function schemaAffectedProducts() {
 }
 
 // The products a legacy diff must test whatever the backend test selector reached: the
-// ones Turbo saw change, their tach dependents, and the ones a schema change reaches.
+// ones Turbo saw change, their import dependents, and the ones a schema change reaches.
 // Null when any of that is unknowable, which callers must treat as "do not narrow".
 function legacyMustRunProducts(affectedTasks, allProductSet, schemaChanged) {
     const affected = getAffectedTaskProducts(affectedTasks)
-    const dependents = tachDependentProducts(affected, allProductSet)
+    const dependents = importDependentProducts(affected, allProductSet)
     if (dependents === null) {
         return null
     }
@@ -630,11 +762,11 @@ function loadSelection(path) {
     }
 }
 
-// Products to test on a legacy diff once the selection is trusted: the must-run set
-// plus the products the selector reached through the import graph. Callers narrow only
-// on a `selected` verdict, so the trust rules live in decideSelection, not here.
+// Products to test once the selection is trusted, or once the merge queue gates a product
+// cascade: the must-run set plus the products the selector reached through the import graph.
+// The trust rules live in decideSelection, not here.
 function narrowedProducts(products, mustRunProducts, selection) {
-    const selected = ((selection.combined && selection.combined.products) || []).map(moduleToProduct)
+    const selected = (selection?.combined?.products ?? []).map(moduleToProduct)
     const keep = new Set([...mustRunProducts, ...selected])
     console.error(`Products reached by the backend test selector: ${JSON.stringify(selected)}`)
     return products.filter((p) => keep.has(p))
@@ -760,8 +892,8 @@ function productPrefix(product) {
 }
 
 // --- Lib package consumers (import scan) ---
-// The tach map cannot answer who uses a lib package: the package is a uv
-// distribution, so tach resolves `import owners_yaml` as third-party and records
+// The Hoglint map cannot answer who uses a lib package: the package is a uv
+// distribution, so Hoglint resolves `import owners_yaml` as third-party and records
 // no edge to it. The import statements themselves are the only record, and unlike
 // a declared edge they cannot drift from what the code does.
 //
@@ -1037,11 +1169,7 @@ const DJANGO_SEGMENTS = {
     CorePOE: {
         // Keep in sync with the person-on-events pytest targets in
         // ci-backend.yml's "Run Core tests" step.
-        include: [
-            'posthog/clickhouse/',
-            'posthog/api/test/dashboards/test_dashboard.py',
-            'ee/clickhouse/',
-        ],
+        include: ['posthog/clickhouse/', 'ee/clickhouse/'],
         exclude: [
             'posthog/temporal/',
             'posthog/dags/',
@@ -1209,6 +1337,9 @@ function selectionMetrics(selection) {
         full_run_reasons_count: selection ? (selection.ast?.full_run_reasons ?? []).length : null,
         selected_test_seconds: selection?.durations?.selected_seconds ?? null,
         skipped_test_seconds: selection?.durations?.skipped_seconds ?? null,
+        selected_django_seconds: selection?.durations?.selected_django_seconds ?? null,
+        django_baseline_seconds: selection?.durations?.narrowable_baseline_seconds ?? null,
+        selected_product_seconds: selection?.durations?.selected_product_seconds ?? null,
     }
 }
 
@@ -1230,7 +1361,14 @@ function emptySegments() {
 // and skipping is the cheaper of the two mistakes.
 function fallbackSelection(fallbackMode, reason, selection) {
     console.error(`Backend test selection not used (${reason}) — Django matrix mode=${fallbackMode}`)
-    return { mode: fallbackMode, narrowed: false, skip_reason: reason, ...emptySegments(), ...selectionMetrics(selection) }
+    return {
+        mode: fallbackMode,
+        narrowed: false,
+        skip_reason: reason,
+        waived_full_run_reason: '',
+        ...emptySegments(),
+        ...selectionMetrics(selection),
+    }
 }
 
 // Whether every legacy edit in the diff is Dagster Python under posthog/dags/. ci-dagster.yml runs
@@ -1239,29 +1377,56 @@ function fallbackSelection(fallbackMode, reason, selection) {
 // Dagster code only through its own import, which the selector follows. That makes an empty Django
 // selection correct for such a diff. A deleted file has no imports left to follow, so it does not
 // qualify. Products and Markdown are not legacy edits, so they may sit beside the Dagster files.
+// The core Markdown that Django reads at runtime is the exception.
 function isDagsterOnlyLegacyEdit(changedFiles, fileExists) {
     if (!Array.isArray(changedFiles)) {
         return false
     }
     const isDagsterPython = (file) => file.startsWith('posthog/dags/') && file.endsWith('.py')
+    const isDocumentation = (file) => /\.mdx?$/.test(file) && !CORE_MARKDOWN_READ_AT_RUNTIME.includes(file)
     const dagsterFiles = changedFiles.filter(isDagsterPython)
     return (
         dagsterFiles.length > 0 &&
         dagsterFiles.every((file) => fileExists(file)) &&
-        changedFiles.every((file) => isDagsterPython(file) || file.startsWith('products/') || /\.mdx?$/.test(file))
+        changedFiles.every((file) => isDagsterPython(file) || file.startsWith('products/') || isDocumentation(file))
     )
 }
+
+// The runLegacyReason values of a diff that edited products only. A schema or lib change
+// reaches core directly, so the events_json leg keeps the whole list for those.
+const PRODUCT_CASCADE_REASONS = new Set(['non_isolated_product', 'contract_cascade'])
 
 // Which Django tests this run should execute, and whether the product matrix may narrow.
 // Pure: every input is an argument, so each branch is unit-tested rather than inferred
 // from a workflow run.
+// The merge queue runs the full matrices before anything lands, and it is the gate for what
+// a ready PR's product cascade can break in core. Such a run takes the selector's subset in
+// place of the untrusted fallback, with waived_full_run_reason 'product_cascade'. Everything
+// else still falls back to full: a missing or failed selection, a selector full-run request,
+// a cascade no phase covers (models, migrations, files outside products/), and a cascade
+// whose reach is unknown. A failed queue attempt re-arms the full run, because the PR is
+// then the only place to reproduce the failure before the next attempt.
 //   applies        this run selects at all (a PR, off the merge queue, no force label)
 //   disabled       the DISABLE_BACKEND_TEST_SELECTION kill switch
 //   draft          fall back by skipping rather than by running everything
 //   legacyChanged  the paths filter saw an edit under posthog/ or ee/
 //   dagsterOnlyLegacyEdit  every legacy edit is Dagster Python, see isDagsterOnlyLegacyEdit
 //   runLegacy      whether the Django suite runs, and why
+//   productCascadePhase         see productCascadePhase
+//   trustedProductCascadePhase  the highest phase whose selection is used
 //   selection      the selector's parsed output, null when it did not produce one
+//   fullRunAlreadyPassed  a full run passed on an earlier head of this ready PR, see
+//                  backend-full-run-state.js
+//   queueKickRearmed  a failed merge queue attempt asks this ready PR for a full run, see
+//                  backend-full-run-state.js
+//   queueKickStateRead  the lookup behind queueKickRearmed succeeded. A cascade whose
+//                  re-arm state is unknown keeps the fallback, so a lookup failure can never
+//                  hide a failed queue attempt.
+//   queueGateDisabled  the DISABLE_QUEUE_GATED_PRODUCT_CASCADES switch, which puts ready
+//                  product cascades back on the full fallback and leaves the rest of
+//                  selection as it is
+//   diffProducts   the products a product-only diff reached, or null when a change reaches
+//                  core directly or the reach is unknown
 function decideSelection({
     applies,
     disabled,
@@ -1270,12 +1435,26 @@ function decideSelection({
     dagsterOnlyLegacyEdit,
     runLegacy,
     runLegacyReason,
+    productCascadePhase = null,
+    trustedProductCascadePhase = TRUSTED_PRODUCT_CASCADE_PHASE,
     selection,
+    fullRunAlreadyPassed = false,
+    queueKickRearmed = false,
+    queueKickStateRead = false,
+    queueGateDisabled = false,
+    diffProducts = null,
 }) {
     if (!applies || runLegacy === false) {
         // Nothing to narrow: either the event never selects, or the Django suite is
         // skipped outright. An empty mode leaves every consumer on its own default.
-        return { mode: '', narrowed: null, skip_reason: '', ...emptySegments(), ...selectionMetrics(null) }
+        return {
+            mode: '',
+            narrowed: null,
+            skip_reason: '',
+            waived_full_run_reason: '',
+            ...emptySegments(),
+            ...selectionMetrics(null),
+        }
     }
     const fallbackMode = draft ? 'skip' : 'full'
     if (disabled) {
@@ -1283,21 +1462,53 @@ function decideSelection({
         // distinguishable from a genuine cascade in the selection telemetry.
         return fallbackSelection(fallbackMode, 'disabled', selection)
     }
-    if (runLegacy && runLegacyReason !== 'legacy_changed') {
+    const queueGatesProductCascade =
+        !draft &&
+        !queueGateDisabled &&
+        queueKickStateRead &&
+        !queueKickRearmed &&
+        PRODUCT_CASCADE_REASONS.has(runLegacyReason) &&
+        productCascadePhase !== null &&
+        diffProducts !== null
+    // Once a full run passed on this PR, the full matrices already covered what the
+    // selector's full-run patterns guard against, and the merge queue runs them again
+    // before anything lands. A missing or empty selection stays full: there the subset is
+    // absent, or blind to what changed.
+    const waivesFullRun = fullRunAlreadyPassed && !draft
+    let waivedFullRunReason = ''
+    if (
+        runLegacy &&
+        runLegacyReason !== 'legacy_changed' &&
+        !isTrustedProductCascade(runLegacyReason, productCascadePhase, trustedProductCascadePhase)
+    ) {
         // Legacy impact was inferred from a product, contract, or schema change rather
         // than seen as a direct edit. The diff-based selector cannot see that cascade, so
         // its subset would be incomplete. A direct legacy edit is the selector's home
         // turf and is deliberately trusted — its own FULL_RUN_PATTERNS decide when a
         // legacy change is too broad to narrow.
-        return fallbackSelection(fallbackMode, 'untrusted', selection)
+        if (!queueGatesProductCascade) {
+            return fallbackSelection(fallbackMode, 'untrusted', selection)
+        }
+        waivedFullRunReason = 'product_cascade'
     }
     if (!selection) {
         return fallbackSelection(fallbackMode, 'selector_error', selection)
     }
+    if (PRODUCT_CASCADE_REASONS.has(runLegacyReason) && selection.snob?.status !== 'ok') {
+        // A product cascade has no legacy edit for the empty_selection guard below to catch,
+        // so only the import graph shows which core tests reach the product. A failed Snob
+        // run still exits cleanly with the AST-only subset, which can be no test at all.
+        return fallbackSelection(fallbackMode, 'selector_error', selection)
+    }
     const fullRunReasons = selection.ast?.full_run_reasons ?? []
     if (fullRunReasons.length > 0) {
+        // Some full-run patterns are product files that core reads by a path no import shows,
+        // so a product cascade the merge queue gates still honors the request.
         console.error(`Selector requested a full run:\n  ${fullRunReasons.join('\n  ')}`)
-        return fallbackSelection(fallbackMode, 'full_run_requested', selection)
+        if (!waivesFullRun) {
+            return fallbackSelection(fallbackMode, 'full_run_requested', selection)
+        }
+        waivedFullRunReason = waivedFullRunReason || 'full_run_requested'
     }
     if (!(Number(selection.durations?.total_seconds) > 0)) {
         return fallbackSelection(fallbackMode, 'no_durations', selection)
@@ -1310,7 +1521,8 @@ function decideSelection({
     // The Dagster exemption trusts the import graph. A failed Snob run still exits cleanly, with
     // segments that the graph never filled, so it cannot claim the exemption.
     const dagsterExempt = dagsterOnlyLegacyEdit && selection.snob?.status === 'ok'
-    if (legacyChanged && !dagsterExempt && core.length === 0 && temporal.length === 0) {
+    const selectionMustReachCore = (legacyChanged && !dagsterExempt) || waivedFullRunReason === 'product_cascade'
+    if (selectionMustReachCore && core.length === 0 && temporal.length === 0) {
         // A diff that touched legacy code but selected no Django test at all means the
         // selector had no rule for it, not that there is nothing to run — a non-Python
         // legacy file (C++ parser sources, a JSON config) reaches no import edge.
@@ -1321,10 +1533,16 @@ function decideSelection({
         return fallbackSelection(fallbackMode, 'empty_selection', selection)
     }
     console.error(`Selected: ${core.length} core, ${poe.length} POE-eligible, ${temporal.length} temporal, ${compat.length} compat`)
+    if (waivedFullRunReason === 'product_cascade') {
+        console.error('The merge queue runs the full matrices for this product cascade, so the full fallback is waived')
+    } else if (waivedFullRunReason) {
+        console.error(`A full run already passed on this PR, so the ${waivedFullRunReason} fallback is waived`)
+    }
     return {
         mode: 'selected',
         narrowed: true,
         skip_reason: '',
+        waived_full_run_reason: waivedFullRunReason,
         core_files: core.join(' '),
         poe_files: poe.join(' '),
         temporal_files: temporal.join(' '),
@@ -1333,6 +1551,110 @@ function decideSelection({
         run_temporal: temporal.length > 0,
         segment_shards: selectedShards(selection),
         ...selectionMetrics(selection),
+    }
+}
+
+// The highest product cascade phase whose selection is trusted. A ready PR's cascade in any
+// phase selects while the merge queue gates it, so this decides only a draft, a cascade whose
+// reach is unknown, and a ready PR after a failed queue attempt re-armed the full run. There
+// a cascade in a higher phase still runs the full matrices, and its telemetry reports what the selection would have run
+// (would_trust_phase, shadow_*). See productCascadePhase for the phases.
+const TRUSTED_PRODUCT_CASCADE_PHASE = 1
+
+const PRODUCT_FRONTEND_FILE = /^products\/[^/]+\/frontend\//
+const PRODUCT_MODEL_OR_MIGRATION_FILE = /^products\/[^/]+\/.*\b(models|migrations)(\/|\.py$)/
+
+// Test modules pytest collects, and syrupy snapshots. Nothing else imports a test module.
+// Any other file under a test directory can reach core by a path no import edge shows: a
+// helper loaded by name (warehouse_sources' facade/testing.py loads backend/test/utils.py
+// through __getattr__), or a fixture core tests read from disk (the hogql tests read
+// products/logs/backend/test/test_logs.jsonnd).
+function isProductTestFile(file) {
+    const parts = file.split('/')
+    const name = parts.at(-1) ?? ''
+    if (parts.at(-2) === '__snapshots__') {
+        return name.endsWith('.ambr')
+    }
+    return /^test_.*\.py$/.test(name) || /_test\.py$/.test(name)
+}
+
+// How far a product cascade has to be trusted for the selector's subset to replace the
+// full matrices, or null when no phase covers it.
+// The full matrices exist because core can reach a product's internals through edges no
+// import shows: signal receivers, URL registration, Celery task names. Each phase widens
+// what the selector is trusted to see past them.
+//   1  every changed product file is a test module or a snapshot. Facade files are not here:
+//      core imports many facades inside functions, and the selector's import graph records
+//      module-level imports only, so it cannot see those callers
+//   2  an isolated product's contract cascade
+//   3  a non-isolated product change
+// Phases 2 and 3 exclude a cascade that touches models or migrations.
+// A changed file outside products/ that the backend can read leaves the cascade unclassified,
+// because the cascade logic cannot say what it reaches. Markdown other than a prompt, skills data,
+// and frontend code, cannot.
+function productCascadePhase(runLegacyReason, changedFiles) {
+    if (!PRODUCT_CASCADE_REASONS.has(runLegacyReason) || !Array.isArray(changedFiles)) {
+        return null
+    }
+    const productFiles = []
+    for (const file of changedFiles) {
+        const isDocumentation = /\.mdx?$/.test(file) && !isProductPromptMarkdown(file)
+        if (isDocumentation || isProductSkillsData(file) || file.startsWith('frontend/') || PRODUCT_FRONTEND_FILE.test(file)) {
+            continue
+        }
+        if (productOfFile(file) === null) {
+            return null
+        }
+        productFiles.push(file)
+    }
+    if (productFiles.length > 0 && productFiles.every(isProductTestFile)) {
+        return 1
+    }
+    if (productFiles.some((file) => PRODUCT_MODEL_OR_MIGRATION_FILE.test(file))) {
+        return null
+    }
+    return runLegacyReason === 'contract_cascade' ? 2 : 3
+}
+
+// A trusted product cascade, or one the merge queue gates, keeps the products the diff
+// reached, not every product. Null when the matrix stays as it is.
+function productCascadeMatrix({ products, diffProducts, liftedProducts, runLegacyReason, selectionDecision, selection }) {
+    if (
+        diffProducts === null ||
+        !PRODUCT_CASCADE_REASONS.has(runLegacyReason) ||
+        (selectionDecision.mode !== 'selected' && selectionDecision.waived_full_run_reason !== 'product_cascade')
+    ) {
+        return null
+    }
+    const mustRun = [...new Set([...diffProducts, ...liftedProducts])].sort()
+    console.error(`Products that must run after a product cascade: ${JSON.stringify(mustRun)}`)
+    return narrowedProducts(products, mustRun, selection)
+}
+
+// A product cascade in a trusted phase changed nothing core reaches past an import, so the
+// selector's subset covers it like a direct legacy edit.
+function isTrustedProductCascade(runLegacyReason, phase, trustedPhase) {
+    return PRODUCT_CASCADE_REASONS.has(runLegacyReason) && phase !== null && phase <= trustedPhase
+}
+
+// decideSelection, plus what an untrusted product cascade would have run had its phase been
+// trusted. The shadow fields only reach telemetry, so a phase can be measured before it gates.
+function decideSelectionWithShadow(args) {
+    const decision = decideSelection(args)
+    const phase = args.productCascadePhase ?? null
+    const shadowFields = { would_trust_phase: phase, shadow_mode: '', shadow_skip_reason: '', shadow_selection_size: null }
+    if (phase === null || decision.skip_reason !== 'untrusted') {
+        return { ...decision, ...shadowFields }
+    }
+    console.error(`Shadow selection, had product cascade phase ${phase} been trusted:`)
+    const shadow = decideSelection({ ...args, trustedProductCascadePhase: phase })
+    const djangoFiles = new Set(`${shadow.core_files} ${shadow.temporal_files}`.split(' ').filter(Boolean))
+    return {
+        ...decision,
+        ...shadowFields,
+        shadow_mode: shadow.mode,
+        shadow_skip_reason: shadow.skip_reason,
+        shadow_selection_size: shadow.mode === 'selected' ? djangoFiles.size : null,
     }
 }
 
@@ -1345,10 +1667,6 @@ function isUnderProduct(target, products) {
 function fullRunJsonTargets(targets, skippedProducts) {
     return targets.filter((target) => !isUnderProduct(target, skippedProducts))
 }
-
-// The runLegacyReason values of a diff that edited products only. A schema or lib change
-// reaches core directly, so the events_json leg keeps the whole list for those.
-const PRODUCT_CASCADE_REASONS = new Set(['non_isolated_product', 'contract_cascade'])
 
 // Which events_json paths this run executes. The leg follows the legacy tests. Null means
 // the whole list at the full-run shard count. An array is the list to run, and an empty
@@ -1436,9 +1754,9 @@ function narrowedJsonTargetsShards(paths, durations) {
 
 // The run identity the selection telemetry event carries, from the runner's own env.
 function runContext() {
-    let prNumber = null
+    let pullRequest = null
     try {
-        prNumber = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf-8')).pull_request?.number ?? null
+        pullRequest = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf-8')).pull_request ?? null
     } catch {
         // Not a GitHub run, or no event payload: the fields stay null.
     }
@@ -1446,7 +1764,9 @@ function runContext() {
         event_type: process.env.GITHUB_EVENT_NAME ?? null,
         branch: process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME || null,
         sha: process.env.GITHUB_SHA ?? null,
-        pr_number: prNumber,
+        pr_number: pullRequest?.number ?? null,
+        pr_draft: pullRequest?.draft ?? null,
+        merge_queue: (process.env.GITHUB_HEAD_REF ?? '').startsWith('trunk-merge/'),
         run_id: process.env.GITHUB_RUN_ID ?? null,
     }
 }
@@ -1473,20 +1793,103 @@ function buildDjangoShards(durations, ranNodeIds = {}, jsonTargets = []) {
     return result
 }
 
-// A workflow edit reaches an open PR before this script does, so an entry a
-// single turbo invocation can express keeps the pre-legs {filters, pytest_args}
-// keys beside its leg. An entry with several legs has no such expression and
-// carries legs alone, by which point the workflow reading it is the new one.
-function matrixEntry(group, legs) {
-    const entry = { group, legs }
-    if (legs.length === 1) {
-        entry.filters = legs[0].filters
-        entry.pytest_args = legs[0].pytest_args
-    }
-    return entry
+// Every product leg runs these from its folder. The target is the whole folder, so
+// products/conftest.py decides which subtrees a product run skips.
+// tools/hogli-commands/hogli_commands/test_runner.py holds the same list for
+// `hogli test products/<x>`, so change both.
+const PRODUCT_PYTEST_ARGV = Object.freeze(['-c', '../../pytest.ini', '--rootdir', '../..', '-v', '--tb=short', '.'])
+
+// The folder comes from where the backend:test task list puts the package, never from the product name.
+function getProductDirectories(testTasks) {
+    return new Map(
+        testTasks.filter((t) => isProductPackage(t.package)).map((t) => [packageToProduct(t.package), t.directory])
+    )
 }
 
-function buildMatrix(products, durations, productsScaled = false) {
+// One pytest run of one product: the CI loop runs `pytest <argv> <shard.argv>` from cwd.
+// The split flags stay out of argv because the quarantine rerun reuses argv unsplit.
+function productLeg(product, productDirs, shard = null) {
+    const cwd = productDirs.get(product)
+    if (!cwd) {
+        throw new Error(`product '${product}' has no directory in the backend:test task list`)
+    }
+    const label = shard ? `${product} [shard ${shard.group}/${shard.splits}]` : product
+    return { product, label, cwd, argv: [...PRODUCT_PYTEST_ARGV], shard }
+}
+
+// optimal_chunks (PostHog pytest-split fork) makes the same contiguous,
+// order-preserving cuts as duration_based_chunks but balances them
+// optimally. The greedy rule in duration_based_chunks lets every shard
+// overrun the per-shard average, which on skewed suites starves trailing
+// shards down to zero tests (pytest exit 5, "no tests collected").
+// File granularity keeps that balance but skips the other shards' test files
+// before pytest imports them, so a shard collects only its own share.
+function productShard(group, splits) {
+    return {
+        group,
+        splits,
+        argv: [
+            '--splits',
+            String(splits),
+            '--group',
+            String(group),
+            '--splitting-algorithm',
+            'optimal_chunks',
+            '--split-granularity',
+            'file',
+        ],
+    }
+}
+
+// The CI loop would run a broken matrix wrong without noticing (a product that never runs, two legs writing one
+// report, a split product missing a shard, a leg with no argv, a cwd outside products/), so discover fails loudly.
+function checkMatrix(matrix, products, fileExists = fs.existsSync) {
+    const legsByProduct = new Map()
+    for (const entry of matrix) {
+        const seen = new Set()
+        for (const leg of entry.legs) {
+            // Two legs of one product in one job write the same products/<dir>/junit-product.xml.
+            if (seen.has(leg.product)) {
+                throw new Error(`matrix entry '${entry.group}' holds product '${leg.product}' twice`)
+            }
+            seen.add(leg.product)
+            if (!/^products\/[a-z0-9_]+$/.test(leg.cwd) || !fileExists(path.join(leg.cwd, 'package.json'))) {
+                throw new Error(`leg of '${leg.product}' runs from '${leg.cwd}', which is not a product folder`)
+            }
+            if (!Array.isArray(leg.argv) || leg.argv.length === 0) {
+                throw new Error(`leg of '${leg.product}' has no pytest arguments`)
+            }
+            // A shard without its split flags runs the whole product, once per shard.
+            if (leg.shard !== null && (!Array.isArray(leg.shard.argv) || leg.shard.argv.length === 0)) {
+                throw new Error(`shard leg of '${leg.product}' has no split flags`)
+            }
+            if (!legsByProduct.has(leg.product)) {
+                legsByProduct.set(leg.product, [])
+            }
+            legsByProduct.get(leg.product).push(leg)
+        }
+    }
+    for (const product of products) {
+        const legs = legsByProduct.get(product) ?? []
+        if (legs.length === 0) {
+            throw new Error(`product '${product}' has no leg in the matrix`)
+        }
+        if (legs.length === 1 && legs[0].shard === null) {
+            continue
+        }
+        const splits = legs[0].shard?.splits
+        const shardError = `split product '${product}' does not run shards 1..${splits} exactly once`
+        if (legs.some((leg) => leg.shard === null || leg.shard.splits !== splits)) {
+            throw new Error(shardError)
+        }
+        const groups = legs.map((leg) => leg.shard.group).sort((a, b) => a - b)
+        if (groups.length !== splits || groups.some((group, i) => group !== i + 1)) {
+            throw new Error(shardError)
+        }
+    }
+}
+
+function buildMatrix(products, durations, productsScaled, productDirs) {
     const matrix = []
     const packable = []
     const fillableJobs = []
@@ -1515,20 +1918,9 @@ function buildMatrix(products, durations, productsScaled = false) {
         const shards = productSplitShards(sizing)
         if (shards > 1) {
             console.error(`  ${product}: ${(work / 60).toFixed(1)} min work → split across ${shards} shards`)
-            const filters = `--filter=@posthog/products-${product}`
-            // optimal_chunks (PostHog pytest-split fork) makes the same contiguous,
-            // order-preserving cuts as duration_based_chunks but balances them
-            // optimally. The greedy rule in duration_based_chunks lets every shard
-            // overrun the per-shard average, which on skewed suites starves trailing
-            // shards down to zero tests (pytest exit 5, "no tests collected").
-            // File granularity keeps that balance but skips the other shards' test files
-            // before pytest imports them, so a shard collects only its own share.
             const shardCost = work / shards + maxTest
             for (let i = 1; i <= shards; i++) {
-                const leg = {
-                    filters,
-                    pytest_args: `-- --splits ${shards} --group ${i} --splitting-algorithm optimal_chunks --split-granularity file`,
-                }
+                const leg = productLeg(product, productDirs, productShard(i, shards))
                 // work/shards + maxTest bounds every shard, whichever one
                 // optimal_chunks leaves lightest, so one shard can be offered to the
                 // packer without knowing which. Do not tighten this to work/shards:
@@ -1542,12 +1934,12 @@ function buildMatrix(products, durations, productsScaled = false) {
                         baseOverhead: PRODUCT_JOB_OVERHEAD_SECONDS,
                     })
                 } else {
-                    matrix.push(matrixEntry(`${product} (${i}/${shards})`, [leg]))
+                    matrix.push({ group: `${product} (${i}/${shards})`, legs: [leg] })
                 }
             }
         } else if (DEDICATED_BUCKET_PRODUCTS.has(product)) {
             console.error(`  ${product}: ${(work / 60).toFixed(1)} min work → dedicated job (never shared)`)
-            matrix.push(matrixEntry(product, [{ filters: `--filter=@posthog/products-${product}`, pytest_args: '' }]))
+            matrix.push({ group: product, legs: [productLeg(product, productDirs)] })
         } else {
             packable.push(product)
         }
@@ -1556,14 +1948,9 @@ function buildMatrix(products, durations, productsScaled = false) {
     for (const bucket of packProducts(packable, durations, productsScaled, fillableJobs)) {
         const group = [bucket.label, ...bucket.products].filter(Boolean).join(', ')
         console.error(`  job (${(bucket.cost / 60).toFixed(1)} min effective): ${group}`)
-        const legs = [...bucket.legs]
-        if (bucket.products.length > 0) {
-            legs.push({
-                filters: bucket.products.map((p) => `--filter=@posthog/products-${p}`).join(' '),
-                pytest_args: '',
-            })
-        }
-        matrix.push(matrixEntry(group, legs))
+        // One leg per product, so a failing product does not stop the ones after it.
+        const legs = [...bucket.legs, ...bucket.products.map((p) => productLeg(p, productDirs))]
+        matrix.push({ group, legs })
     }
 
     return matrix
@@ -1571,8 +1958,12 @@ function buildMatrix(products, durations, productsScaled = false) {
 
 // Exported for unit tests.
 module.exports = {
+    runContext,
     narrowedProducts,
     decideSelection,
+    decideSelectionWithShadow,
+    productCascadePhase,
+    productCascadeMatrix,
     isDagsterOnlyLegacyEdit,
     decideJsonTargets,
     loadJsonTargets,
@@ -1583,6 +1974,9 @@ module.exports = {
     getProductDuration,
     resolveProductSizing,
     buildMatrix,
+    checkMatrix,
+    getProductDirectories,
+    PRODUCT_PYTEST_ARGV,
     PRODUCT_JOB_OVERHEAD_SECONDS,
     PRODUCT_BUCKET_SAFETY_FACTOR,
     productSplitShards,
@@ -1593,16 +1987,24 @@ module.exports = {
     DJANGO_FALLBACK_SHARDS,
     narrowedJsonTargetsShards,
     DJANGO_SEGMENTS,
-    getIsolatedProducts,
+    parseWatchedAnswer,
+    productsReachedByFiles,
+    loadWatchedSets,
+    watchedPolicyChanges,
+    productsWithWatchedChanges,
+    decideProductChange,
+    listChangedFiles,
+    deletedProductPythonFiles,
+    testlessProducts,
     collectTestFiles,
     checkProductStaleness,
     productPrefix,
     productEffectiveCost,
     STALENESS_COVERAGE_THRESHOLD,
     STALENESS_FALLBACK_SECONDS_PER_FILE,
-    productGraphFromTachMap,
-    loadTachModuleGraph,
-    tachDependents,
+    loadImportGraph,
+    importDependents,
+    contractCascadeIsDirect,
     getAffectedLibPackages,
     libImportName,
     productsImportingModule,
@@ -1617,12 +2019,9 @@ const legacyChanged = process.env.LEGACY_CHANGED === 'true'
 const schemaChanged = process.env.SCHEMA_CHANGED === 'true'
 const selection = loadSelection(process.env.SELECTION_JSON)
 
-let allTestTasks, affectedTestTasks, affectedContractTasks, contractTasks
+let allTestTasks, affectedTestTasks
 try {
     allTestTasks = parseTurboTasks(runTurbo(['run', 'backend:test', '--dry-run=json']))
-    if (!legacyChanged) {
-        contractTasks = parseTurboTasks(runTurbo(['run', 'backend:contract-check', '--dry-run=json']))
-    }
 } catch (e) {
     console.error(`turbo discovery failed: ${e.message}`)
     if (e.stderr) {
@@ -1634,8 +2033,7 @@ console.error(`Turbo affected base: ${process.env.TURBO_SCM_BASE || '(default)'}
 console.error(`Turbo affected head: ${process.env.TURBO_SCM_HEAD || '(default)'}`)
 if (!legacyChanged) {
     affectedTestTasks = queryAffectedTasks('backend:test')
-    affectedContractTasks = queryAffectedTasks('backend:contract-check')
-    if (affectedTestTasks === null || affectedContractTasks === null) {
+    if (affectedTestTasks === null) {
         console.error('turbo discovery failed')
         process.exit(1)
     }
@@ -1646,6 +2044,20 @@ if (!legacyChanged) {
 }
 const allProducts = getAllProducts(allTestTasks)
 const allProductSet = new Set(allProducts)
+
+// The diff's files, and the ones the head tree no longer has. Null without a base: then
+// every affected isolated product counts as having changed a watched file.
+let changedFiles = null
+let deletedFiles = new Set()
+if (process.env.TURBO_SCM_BASE) {
+    try {
+        changedFiles = listChangedFiles(process.env.TURBO_SCM_BASE, process.env.TURBO_SCM_HEAD || 'HEAD')
+    } catch (e) {
+        console.error(`changed-file listing failed: ${e.message}`)
+        process.exit(1)
+    }
+    deletedFiles = new Set(changedFiles.filter((file) => !fs.existsSync(file)))
+}
 
 let products
 let runLegacy
@@ -1660,6 +2072,8 @@ let mustRunProducts = null
 // The products a product-only diff reached, kept apart from a matrix that a cascade widened
 // to all products. Null when a change reaches core directly or the reach is unknown.
 let diffProducts = null
+// 'direct' or 'transitive' when a contract change cascaded to dependents, else empty.
+let dependentCascade = ''
 
 if (legacyChanged) {
     console.error('Legacy code changed — testing all products')
@@ -1670,61 +2084,34 @@ if (legacyChanged) {
         mustRunProducts = legacyMustRunProducts(affectedTestTasks, allProductSet, schemaChanged)
     }
 } else {
-    const isolatedProducts = getIsolatedProducts(contractTasks)
     const affectedProducts = getAffectedTaskProducts(affectedTestTasks)
-    const nonIsolatedAffectedProducts = affectedProducts.filter((p) => !isolatedProducts.has(p))
-
-    console.error(`Isolated products (have contract-check): ${JSON.stringify([...isolatedProducts].sort())}`)
     console.error(`Affected products: ${JSON.stringify(affectedProducts)}`)
     logAffectedReasons('backend:test', affectedTestTasks)
 
-    if (nonIsolatedAffectedProducts.length > 0) {
-        // Non-isolated product changed — must test everything
-        console.error(
-            `Non-isolated products changed: ${JSON.stringify(nonIsolatedAffectedProducts)} — testing all products + Django`
-        )
-        products = allProducts
-        runLegacy = true
-        runLegacyReason = 'non_isolated_product'
-        // Products that import the changed product's internals keep their events_json paths too.
-        const dependents = tachDependentProducts(nonIsolatedAffectedProducts, allProductSet)
-        diffProducts = dependents === null ? null : [...new Set([...affectedProducts, ...dependents])].sort()
-    } else if (affectedProducts.length > 0) {
-        // Only isolated products changed — check whether their contract surface was affected
-        const affectedProductSet = new Set(affectedProducts)
-        const affectedContracts = getAffectedTaskProducts(affectedContractTasks)
-            .filter((p) => affectedProductSet.has(p))
-        logAffectedReasons('backend:contract-check', affectedContractTasks)
-        if (affectedContracts.length > 0) {
-            console.error(`Isolated product contracts changed: ${JSON.stringify(affectedContracts)} — Django will run`)
-            runLegacy = true
-            runLegacyReason = 'contract_cascade'
-            const dependents = tachDependentProducts(affectedContracts, allProductSet)
-            if (dependents === null) {
-                // Fail toward over-testing, like the quarantine loaders above: without the
-                // graph we cannot know which products depend on the changed contract, and
-                // guessing "none" silently recreates the gap this cascade exists to close.
-                console.error('Dependent cascade unavailable — testing all products rather than risk skipping a dependent')
-                products = allProducts
-            } else {
-                if (dependents.length > 0) {
-                    console.error(
-                        `Dependent products cascaded in via tach map: ${JSON.stringify(dependents)} (transitively depend on ${JSON.stringify(affectedContracts)})`
-                    )
-                }
-                products = [...new Set([...affectedProducts, ...dependents])].sort()
-                diffProducts = products
-            }
-        } else {
-            console.error('Only isolated product internals changed — Django can be skipped')
-            runLegacy = false
-            products = affectedProducts
-        }
-    } else {
-        console.error('No product changes detected')
-        products = []
-        runLegacy = false
+    // Hoglint runs only when a product changed, or below when a lib change reaches one.
+    const watched =
+        affectedProducts.length > 0 || productsReachedByFiles(changedFiles, allProducts).length > 0 ? loadWatchedSets() : null
+    if (watched !== null) {
+        const isolated = [...watched.isolated].map(moduleToProduct).sort()
+        console.error(`Isolated products (hoglint watched, ${watched.status}): ${JSON.stringify(isolated)}`)
     }
+    const decision = decideProductChange({
+        affectedProducts,
+        allProducts,
+        watched,
+        changedFiles,
+        deletedFiles,
+        direct: contractCascadeIsDirect({
+            applies: process.env.SELECTION_APPLIES === 'true',
+            disabled: process.env.SELECTION_DISABLED === 'true',
+        }),
+        dependentsOf: (seeds, { direct }) => importDependentProducts(seeds, allProductSet, { direct }),
+    })
+    products = decision.products
+    runLegacy = decision.runLegacy
+    runLegacyReason = decision.runLegacyReason
+    diffProducts = decision.diffProducts
+    dependentCascade = decision.dependentCascade
 
     // The scan only ever yields product directory names, so a lib package can never
     // reach the matrix, whose filters resolve @posthog/products-* packages.
@@ -1749,7 +2136,7 @@ if (legacyChanged) {
         if (directConsumers.size === 0) {
             console.error('No product imports the changed lib packages — nothing cascaded in')
         } else {
-            const cascaded = tachDependentProducts([...directConsumers], allProductSet)
+            const cascaded = importDependentProducts([...directConsumers], allProductSet)
             if (cascaded === null) {
                 // Fail toward over-testing, like the contract cascade above: without the
                 // graph we cannot know which products depend on the changed package.
@@ -1760,14 +2147,15 @@ if (legacyChanged) {
                 diffProducts = null
             } else {
                 if (cascaded.length > 0) {
-                    console.error(`Products depending on those importers via the tach map: ${JSON.stringify(cascaded)}`)
+                    console.error(`Products depending on those importers via the hoglint map: ${JSON.stringify(cascaded)}`)
                 }
                 const reached = [...new Set([...directConsumers, ...cascaded])].sort()
                 products = [...new Set([...products, ...reached])].sort()
                 if (diffProducts !== null) {
                     diffProducts = [...new Set([...diffProducts, ...reached])].sort()
                 }
-                const nonIsolatedReached = reached.filter((p) => !isolatedProducts.has(p))
+                const isolated = loadWatchedSets().isolated
+                const nonIsolatedReached = reached.filter((p) => !isolated.has(productToModule(p)))
                 if (nonIsolatedReached.length > 0) {
                     console.error(
                         `Non-isolated products cascaded in from a lib change: ${JSON.stringify(nonIsolatedReached)} — Django will run, since core can import their internals`
@@ -1785,7 +2173,9 @@ if (legacyChanged) {
             console.error('Schema diff unavailable — falling back to all products + Django')
             products = allProducts
         } else {
-            products = [...new Set([...products, ...schemaProducts])].sort()
+            // The schema scan walks every products/ folder, including the ones with no backend:test task.
+            const testedSchemaProducts = schemaProducts.filter((p) => allProductSet.has(p))
+            products = [...new Set([...products, ...testedSchemaProducts])].sort()
         }
         // Core (posthog/, ee/, etc.) imports schema heavily; always run Django on schema changes.
         runLegacy = true
@@ -1794,14 +2184,7 @@ if (legacyChanged) {
 }
 
 let undeclaredInputProductsAdded = []
-if (process.env.TURBO_SCM_BASE) {
-    let changedFiles
-    try {
-        changedFiles = listChangedFiles(process.env.TURBO_SCM_BASE, process.env.TURBO_SCM_HEAD || 'HEAD')
-    } catch (e) {
-        console.error(`changed-file listing failed: ${e.message}`)
-        process.exit(1)
-    }
+if (changedFiles !== null) {
     const undeclaredInputProducts = productsWithUndeclaredInputChanges(changedFiles, allProductSet)
     const unselected = undeclaredInputProducts.filter((p) => !products.includes(p))
     if (unselected.length > 0) {
@@ -1855,7 +2238,7 @@ if (process.env.TURBO_SCM_BASE) {
     products.sort()
 }
 
-const selectionDecision = decideSelection({
+const selectionDecision = decideSelectionWithShadow({
     applies: process.env.SELECTION_APPLIES === 'true',
     disabled: process.env.SELECTION_DISABLED === 'true',
     draft: process.env.PR_DRAFT === 'true',
@@ -1863,18 +2246,48 @@ const selectionDecision = decideSelection({
     dagsterOnlyLegacyEdit: isDagsterOnlyLegacyEdit(selection?.changed_files, fs.existsSync),
     runLegacy,
     runLegacyReason,
+    productCascadePhase: productCascadePhase(runLegacyReason, changedFiles),
     selection,
+    fullRunAlreadyPassed: process.env.FULL_RUN_ALREADY_PASSED === 'true',
+    queueKickRearmed: process.env.QUEUE_KICK_REARMED === 'true',
+    queueKickStateRead: process.env.QUEUE_KICK_STATE_READ === 'true',
+    queueGateDisabled: process.env.QUEUE_GATED_CASCADES_DISABLED === 'true',
+    diffProducts,
 })
 
 // Narrow the legacy-diff matrix after every drop and lift above, so narrowing can only
 // remove products. The matrix is then packed from the narrowed list.
 const productCountBeforeNarrowing = products.length
 let productMatrixNarrowed = false
+const cascadeProducts = productCascadeMatrix({
+    products,
+    diffProducts,
+    liftedProducts,
+    runLegacyReason,
+    selectionDecision,
+    selection,
+})
+if (cascadeProducts !== null) {
+    products = cascadeProducts
+    productMatrixNarrowed = true
+}
+let shadowProductCount = null
+if (selectionDecision.shadow_mode === 'selected') {
+    shadowProductCount =
+        diffProducts === null
+            ? products.length
+            : narrowedProducts(products, [...new Set([...diffProducts, ...liftedProducts])], selection).length
+}
 if (mustRunProducts !== null && selectionDecision.mode === 'selected') {
     const mustRun = [...new Set([...mustRunProducts, ...liftedProducts])].sort()
     console.error(`Products that must run if the matrix is narrowed: ${JSON.stringify(mustRun)}`)
     products = narrowedProducts(products, mustRun, selection)
     productMatrixNarrowed = true
+}
+
+const testless = testlessProducts(allTestTasks)
+if (products.some((p) => testless.has(p))) {
+    products = dropProducts(products, allProducts, testless, 'Products whose backend:test runs no tests')
 }
 
 console.error(`Products to test: ${JSON.stringify(products)}`)
@@ -1913,8 +2326,10 @@ if (jsonTargetFiles !== null) {
 
 const { mode, core_files, poe_files, temporal_files, compat_files, run_poe, run_temporal, segment_shards, ...metrics } =
     selectionDecision
+const matrix = buildMatrix(products, durations, productsScaled, getProductDirectories(allTestTasks))
+checkMatrix(matrix, products)
 const result = {
-    matrix: buildMatrix(products, durations, productsScaled),
+    matrix,
     run_legacy: runLegacy,
     run_legacy_reason: runLegacyReason,
     django_shards: djangoShards,
@@ -1946,7 +2361,14 @@ const result = {
         product_matrix_narrowed: productMatrixNarrowed,
         product_count: products.length,
         product_count_full: productCountBeforeNarrowing,
+        shadow_product_count: shadowProductCount,
         undeclared_input_products: undeclaredInputProductsAdded,
+        full_run_already_passed: process.env.FULL_RUN_ALREADY_PASSED === 'true',
+        rearmed_by_queue_kick: process.env.QUEUE_KICK_REARMED === 'true',
+        queue_kick_state_read: process.env.QUEUE_KICK_STATE_READ === 'true',
+        queue_gated_cascades_disabled: process.env.QUEUE_GATED_CASCADES_DISABLED === 'true',
+        dependent_cascade: dependentCascade,
+        ...watchedTelemetry(),
         ...runContext(),
     },
 }

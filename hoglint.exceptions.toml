@@ -1,0 +1,92 @@
+# Reviewed Hoglint exceptions. A person writes each one, and the owners of this file review it.
+# Each [[exception]] needs rule, match, reason, owners, scope ("prod" or "test") and review_by.
+# An exception that matches no finding fails the check. `hoglint help hook` says when to add one.
+schema = 1
+
+[[exception]]
+rule = "no-new-package-cycles"
+match = { "src.package" = "session_replay", "dst.package" = "exports" }
+reason = "Session replay renders video into exports' assets through the exports facade, the intended direction. The cycle closes only through exports' own imports of dashboards and product_analytics. Exit: exports finds the dashboard and insight renderers through the renderer declaration and imports neither product."
+owners = ["team-replay", "team-analytics"]
+scope = "prod"
+review_by = 2027-03-01
+
+[[exception]]
+rule = "no-new-package-cycles"
+match = { "src.package" = "replay_vision", "dst.package" = "session_replay" }
+reason = "Replay vision renders recordings through the session replay facade, the intended direction. The loop back runs through exports' imports of dashboards and product_analytics. Exit: the same exports change that removes the session_replay to exports exception."
+owners = ["team-replay"]
+scope = "prod"
+review_by = 2027-03-01
+
+[[exception]]
+rule = "no-new-package-cycles"
+match = { "src.package" = "dashboards", "dst.package" = "session_replay" }
+reason = "The session replay list widget reads saved filters and collections through the session replay facade, the intended direction. The loop back runs through exports' imports of dashboards. Exit: the same exports change that removes the session_replay to exports exception."
+owners = ["team-replay", "team-dashboards-and-charts"]
+scope = "prod"
+review_by = 2027-03-01
+
+[[exception]]
+rule = "no-new-package-cycles"
+match = { "src.package" = "experiments", "dst.package" = "session_replay" }
+reason = "Experiments checks recording access through the session replay facade, while session replay filters recordings by experiment exposure through the experiments facade. Exit: one side finds the other through a registered declaration, as exports finds the recording renderer."
+owners = ["team-replay", "team-experiments"]
+scope = "prod"
+review_by = 2027-03-01
+
+[[exception]]
+rule = "no-new-package-cycles"
+match = { "src.package" = "surveys", "dst.package" = "session_replay" }
+reason = "Survey site snapshots check recording access through the session replay facade, the intended direction. The loop back runs through session replay's action filters and feature flags' imports of surveys. Exit: either of those imports moves behind a declaration."
+owners = ["team-replay", "conversations"]
+scope = "prod"
+review_by = 2027-03-01
+
+[[exception]]
+rule = "no-new-package-cycles"
+match = { "src.package" = "posthog_ai", "dst.package" = "session_replay" }
+reason = "PostHog AI's HogQL example script builds a recordings listing query from session replay's query code. The loop back runs through session replay's experiment exposure filters, experiments' imports of tasks and tasks' imports of posthog_ai. Exit: the same change that removes the experiments to session_replay exception."
+owners = ["team-replay", "team-surfaces"]
+scope = "prod"
+review_by = 2027-03-01
+
+[[exception]]
+rule = "no-new-package-cycles"
+match = { "src.package" = "session_replay", "dst.package" = "actions" }
+reason = "Session replay resolves action filters through the actions facade, the intended direction. The loop back runs through actions' imports of the experiments facade and experiments' imports of session replay. Exit: the same change that removes the experiments to session_replay exception."
+owners = ["team-replay", "team-analytics"]
+scope = "prod"
+review_by = 2027-03-01
+
+[[exception]]
+rule = "no-new-package-cycles"
+match = { "src.package" = "session_replay", "dst.package" = "cohorts" }
+reason = "Session replay's cohort subquery reads the Cohort model. The loop back runs through cohorts' imports of feature flags, feature flags' imports of dashboards and the dashboards view's imports of session replay's API. Exit: one edge of that loop moves behind a declaration, as exports finds the recording renderer."
+owners = ["team-replay", "team-feature-flags"]
+scope = "prod"
+review_by = 2027-03-01
+
+[[exception]]
+rule = "no-new-package-cycles"
+match = { "src.package" = "session_replay", "dst.package" = "experiments" }
+reason = "The other direction of the experiments to session_replay exception: session replay filters recordings by experiment exposure through the experiments facade, and experiments reads session replay events and retention. Exit: the same as that exception."
+owners = ["team-replay", "team-experiments"]
+scope = "prod"
+review_by = 2027-03-01
+
+[[exception]]
+rule = "unjudged-imports"
+match = { "src.module" = "tools.test_runtime_test_selection", "dst.module" = "tools.runtime_test_map_plugin" }
+reason = "The recorder's tests import the pytest plugin they test. The plugin stays out of discovery because its audit hook makes wiring-watched unreadable. Exit: hoglint reads the plugin, and its exclusion goes."
+owners = ["team-devex"]
+scope = "test"
+review_by = 2027-03-01
+
+[[exception]]
+rule = "model-crossings"
+match = { "dst.symbol" = "products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist", "src.module" = "posthog.models.file_system.unfiled_file_saver", "edge.label" = "registered" }
+reason = "Session replay registers its playlist model with the file system's unfiled saver from ReplayConfig.ready, as actions, canvas, dashboards and experiments do, so core never imports it. The row is new only because the model moved out of core. Exit: the file system takes a facade-level registration instead of a model."
+owners = ["team-replay"]
+scope = "prod"
+review_by = 2027-03-01

@@ -16,6 +16,7 @@ describe('posthog create task template', () => {
         model: { model: 'claude-sonnet-5', reasoning_effort: 'high' },
         repository: ['example-org/example-repo', 'example-org/example-docs'],
         connectors: ['0198c9f1-aaaa-0000-0000-000000000001'],
+        sandbox_environment: '0198c9f1-cccc-0000-0000-000000000001',
         skills: ['error-triage', 'db-runbook'],
         posthog_mcp_scopes: 'full',
         max_parallel_tasks: 3,
@@ -79,6 +80,7 @@ describe('posthog create task template', () => {
             reasoning_effort: 'high',
             repositories: ['example-org/example-repo', 'example-org/example-docs'],
             connectors: ['0198c9f1-aaaa-0000-0000-000000000001'],
+            sandbox_environment: '0198c9f1-cccc-0000-0000-000000000001',
             skills: ['error-triage', 'db-runbook'],
             posthog_mcp_scopes: 'full',
             max_parallel_tasks: 3,
@@ -134,9 +136,9 @@ describe('posthog create task template', () => {
         const response = await tester.invoke({ prompt: 'Judge the PR' }, undefined, { ...workflowOptions, hogFlow })
 
         expect(response.error).toBeUndefined()
-        expect(parseJSON((response.invocation.queueParameters as any).body).output_fields).toEqual({
-            verdict: 'string',
-        })
+        const body = parseJSON((response.invocation.queueParameters as any).body)
+        expect(body.output_fields).toEqual({ verdict: 'string' })
+        expect(body.output_field_descriptions).toEqual({ verdict: 'ship or hold' })
     })
 
     it.each([

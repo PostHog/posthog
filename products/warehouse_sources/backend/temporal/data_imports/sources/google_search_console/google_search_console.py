@@ -112,14 +112,33 @@ class GoogleSearchConsoleQuotaExceededError(Exception):
 
 
 class GoogleSearchConsoleServerError(Exception):
-    """Raised when listing sites/sitemaps hits a transient Google-side 5xx.
+    """Raised when a transient Google-side 5xx outlasts whatever inline retry budget the caller has.
 
-    Unlike `_query_search_analytics`, `list_sites`/`list_sitemaps` have no inline retry
-    budget, so a 5xx otherwise reaches `get_non_retryable_errors`/error tracking as a bare
+    `list_sites`/`list_sitemaps` have no inline retry budget at all; `_query_search_analytics`
+    raises this once its own `QUOTA_MAX_RETRIES` backoff is spent. Either way, a bare
+    `raise_for_status()` would reach `get_non_retryable_errors`/error tracking as an unmarked
     HTTPError. Its messages carry a `(retryable)` marker that `get_retryable_errors`
     matches, so Temporal retries the activity and the self-recovering failure is logged as
     a warning instead of tracked as noise.
     """
+
+
+class GoogleSearchConsoleNetworkError(Exception):
+    """Raised when a network failure outlasts `_query_search_analytics`'s inline retry budget.
+
+    Covers dropped connections, read timeouts, truncated bodies and token-refresh transport
+    failures. Re-raising the original error would reach error tracking as an unmarked exception,
+    even though Temporal retries the activity and the resumable source picks up from the last
+    saved date. The message keeps the original error text and carries the `(retryable)` marker
+    that `get_retryable_errors` matches.
+    """
+
+
+def _network_retries_exhausted(site_url: str, error: Exception) -> GoogleSearchConsoleNetworkError:
+    return GoogleSearchConsoleNetworkError(
+        f"Google Search Console network error querying Search Analytics for '{site_url}' after "
+        f"{QUOTA_MAX_RETRIES} retries ({type(error).__name__}: {error}); retrying (retryable)"
+    )
 
 
 @dataclasses.dataclass
@@ -176,9 +195,12 @@ def normalize_site_url(raw: str) -> str:
 
     # Google lists domain properties as 'sc-domain:<lowercase domain>' and matches byte for byte.
     # Mobile keyboards capitalise the prefix, and domain names are case-insensitive, so rewrite it.
+    # A domain name can't hold a quote, so a stray one (often the closing quote of a value copied
+    # from one of our own error messages) is always safe to drop.
     domain_match = _DOMAIN_PROPERTY_PATTERN.fullmatch(site)
     if domain_match:
-        return "sc-domain:" + domain_match.group(1).strip().rstrip("/").strip().lower()
+        domain = domain_match.group(1).strip().strip(_PASTED_QUOTES).rstrip("/").strip()
+        return "sc-domain:" + domain.lower()
 
     # URL-prefix properties are canonically stored with a lowercase scheme and host and a
     # trailing slash. Schemes and hostnames are case-insensitive, so a value like
@@ -422,15 +444,15 @@ def _query_search_analytics(
         _throttle(site_url)
         try:
             response = session.post(url, json=body)
-        except (requests.ConnectionError, requests.Timeout):
+        except (requests.ConnectionError, requests.Timeout) as e:
             # A dropped connection (RemoteDisconnected / connection reset) or a read timeout is
             # raised before any response, so the quota/5xx handling below never sees it, and the
             # tracked adapter's retry skips it because searchAnalytics.query is a POST. `Timeout`
             # covers `ReadTimeout`, which isn't a `ConnectionError` subclass. Both are transient,
-            # so retry inline like a 5xx; once the inline budget is spent, let it bubble so
+            # so retry inline like a 5xx; once the inline budget is spent, raise it marked so
             # Temporal retries the activity (resuming from the last saved date).
             if attempt == QUOTA_MAX_RETRIES:
-                raise
+                raise _network_retries_exhausted(site_url, e) from e
             wait = QUOTA_BACKOFF_BASE_SECONDS * (2**attempt)
             logger.warning(
                 "GSC request connection/timeout error, backing off",
@@ -445,8 +467,10 @@ def _query_search_analytics(
             # doesn't count as retryable) is raised here while AuthorizedSession refreshes the access
             # token. It clears on its own, so retry inline like a 5xx; permanent failures
             # (invalid_grant / invalid_scope) bubble up so get_non_retryable_errors can stop the sync.
-            if not _is_transient_refresh_error(e) or attempt == QUOTA_MAX_RETRIES:
+            if not _is_transient_refresh_error(e):
                 raise
+            if attempt == QUOTA_MAX_RETRIES:
+                raise _network_retries_exhausted(site_url, e) from e
             wait = QUOTA_BACKOFF_BASE_SECONDS * (2**attempt)
             logger.warning(
                 "GSC token refresh transient error, backing off",
@@ -456,7 +480,7 @@ def _query_search_analytics(
             )
             time.sleep(wait)
             continue
-        except TransportError:
+        except TransportError as e:
             # Raised by AuthorizedSession's internal token-refresh request when the underlying
             # HTTP call itself fails (connection reset, proxy error, DNS failure, timeout) before
             # any response exists — google-auth wraps `requests.RequestException` in this class
@@ -464,7 +488,7 @@ def _query_search_analytics(
             # handling above. Always a network-layer failure, same transient class, so retry
             # inline like a 5xx rather than crashing the activity on the first blip.
             if attempt == QUOTA_MAX_RETRIES:
-                raise
+                raise _network_retries_exhausted(site_url, e) from e
             wait = QUOTA_BACKOFF_BASE_SECONDS * (2**attempt)
             logger.warning(
                 "GSC token refresh transport error, backing off",
@@ -478,14 +502,14 @@ def _query_search_analytics(
         if response.ok:
             try:
                 return response.json().get("rows", [])
-            except requests.exceptions.ChunkedEncodingError:
+            except requests.exceptions.ChunkedEncodingError as e:
                 # The body streams via chunked transfer-encoding and can still be cut off
                 # mid-read after a 200 with a good `response` object — a dropped connection
                 # after headers rather than before, so it lands here instead of the
                 # ConnectionError/Timeout handling above. Same transient class; retry inline,
                 # then let Temporal retry the activity once the inline budget is spent.
                 if attempt == QUOTA_MAX_RETRIES:
-                    raise
+                    raise _network_retries_exhausted(site_url, e) from e
                 wait = QUOTA_BACKOFF_BASE_SECONDS * (2**attempt)
                 logger.warning(
                     "GSC response body truncated, backing off",
@@ -519,9 +543,15 @@ def _query_search_analytics(
 
         if attempt == QUOTA_MAX_RETRIES:
             if _is_server_error(response):
-                # Still 5xx after the inline budget — surface the real HTTPError so Temporal
-                # retries the activity (resuming from the last saved date).
-                response.raise_for_status()
+                # Still 5xx after the inline budget. A bare `raise_for_status()` here would reach
+                # `get_non_retryable_errors`/error tracking as an unmarked HTTPError and get
+                # reported as a bug even though Temporal retries it anyway (resuming from the last
+                # saved date) — same reason `_property_rows` raises `GoogleSearchConsoleServerError`
+                # for its own un-budgeted 5xx.
+                raise GoogleSearchConsoleServerError(
+                    f"Google Search Console server error querying Search Analytics for '{site_url}'; "
+                    "retrying (retryable)"
+                )
             raise GoogleSearchConsoleQuotaExceededError(
                 f"Search Analytics quota for '{site_url}' still exhausted after {QUOTA_MAX_RETRIES} retries (retryable)"
             )
@@ -697,6 +727,20 @@ def _property_rows(
         if e.response is not None and _is_server_error(e.response):
             raise GoogleSearchConsoleServerError(
                 f"Google Search Console server error while listing {resource_name}; retrying (retryable)"
+            ) from e
+        raise
+    except RefreshError as e:
+        # `list_sites`/`list_sitemaps` call out through `AuthorizedSession`, which refreshes the
+        # access token first — a failing token endpoint raises here before any response exists, the
+        # same OAuth-refresh class `_query_search_analytics` retries inline. These two calls have no
+        # inline retry budget of their own, so mark a transient failure (e.g. the token endpoint's own
+        # 502) the same way rather than letting a bare RefreshError fall through and get logged as an
+        # exception. A permanent failure (invalid_grant/invalid_scope) still raises unchanged, so it
+        # keeps reaching `get_non_retryable_errors`.
+        if _is_transient_refresh_error(e):
+            raise GoogleSearchConsoleServerError(
+                f"Google Search Console server error refreshing credentials while listing {resource_name}; "
+                "retrying (retryable)"
             ) from e
         raise
 

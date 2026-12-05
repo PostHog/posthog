@@ -13,13 +13,28 @@ import { VerifyingStep } from './steps/VerifyingStep'
 export interface EmailDomainStepsProps {
     domainLogicKey: string
     onDomainCreated: EmailDomainWizardLogicProps['onCreated']
+    readyNextStep?: JSX.Element
+    readyOffersImport?: boolean
+    existingOpensNewTab?: boolean
 }
 
-export function EmailDomainSteps({ domainLogicKey, onDomainCreated }: EmailDomainStepsProps): JSX.Element {
+export function EmailDomainSteps({
+    domainLogicKey,
+    onDomainCreated,
+    readyNextStep,
+    readyOffersImport,
+    existingOpensNewTab,
+}: EmailDomainStepsProps): JSX.Element {
     const { phase } = useValues(emailDomainLogic)
     switch (phase) {
         case 'domain':
-            return <DomainStep logicKey={domainLogicKey} onCreated={onDomainCreated} />
+            return (
+                <DomainStep
+                    logicKey={domainLogicKey}
+                    onCreated={onDomainCreated}
+                    existingOpensNewTab={existingOpensNewTab}
+                />
+            )
         case 'loading':
             return (
                 <div className="flex flex-col gap-4">
@@ -35,6 +50,6 @@ export function EmailDomainSteps({ domainLogicKey, onDomainCreated }: EmailDomai
         case 'verifying':
             return <VerifyingStep />
         case 'ready':
-            return <ReadyStep />
+            return <ReadyStep nextStep={readyNextStep} offersImport={readyOffersImport} />
     }
 }
