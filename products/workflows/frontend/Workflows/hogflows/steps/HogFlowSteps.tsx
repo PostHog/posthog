@@ -143,6 +143,7 @@ const HogFlowStepConfigs: Partial<{
                     key={node.id}
                     experimentId={node.data.config.experiment_id}
                     holdout={node.data.config.holdout}
+                    arms={node.data.config.arms}
                 />
             ) : (
                 <StepABTestConfiguration key={node.id} node={node as Node<ABTestDraftAction>} />
