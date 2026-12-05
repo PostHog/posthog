@@ -1,0 +1,124 @@
+import { useActions, useValues } from 'kea'
+
+import { IconTrending, IconWarning } from '@posthog/icons'
+import { LemonButton } from '@posthog/lemon-ui'
+
+import { humanFriendlyNumber, percentage } from 'lib/utils/numbers'
+
+import type { MessagingHighlightApi, MessagingOverviewApi } from 'products/workflows/frontend/generated/api.schemas'
+
+import { KIND_LABELS, ratio } from './messagingMetrics'
+import { messagingOverviewLogic } from './messagingOverviewLogic'
+import { messagingPeekLogic } from './messagingPeekLogic'
+
+interface SpotlightCard {
+    key: string
+    title: string
+    tone: 'good' | 'warning' | 'neutral'
+    value: string
+    caption: string
+    highlight: MessagingHighlightApi | null
+}
+
+function spotlightCards(overview: MessagingOverviewApi): SpotlightCard[] {
+    const { highlights, totals } = overview
+    const lead = highlights.top_conversions && highlights.top_conversions.value > 0 ? highlights.top_conversions : null
+    const delivered = ratio(totals.email_delivered, totals.email_sent)
+    const pushOpened = ratio(totals.push_opened, totals.push_sent)
+    return [
+        lead
+            ? {
+                  key: 'top-conversions',
+                  title: 'Most conversions',
+                  tone: 'good',
+                  value: humanFriendlyNumber(lead.value),
+                  caption: lead.name,
+                  highlight: lead,
+              }
+            : {
+                  key: 'top-volume',
+                  title: 'Most sent',
+                  tone: 'neutral',
+                  value: highlights.top_volume ? humanFriendlyNumber(highlights.top_volume.value) : '-',
+                  caption: highlights.top_volume?.name ?? 'Nothing sent in this period',
+                  highlight: highlights.top_volume,
+              },
+        {
+            key: 'top-click-rate',
+            title: 'Best click rate',
+            tone: 'good',
+            value: highlights.top_click_rate ? percentage(highlights.top_click_rate.value, 1) : '-',
+            caption: highlights.top_click_rate?.name ?? 'Needs 20 emails sent to one message',
+            highlight: highlights.top_click_rate,
+        },
+        {
+            key: 'watch-out',
+            title: 'Watch out',
+            tone: highlights.watch_out ? 'warning' : 'neutral',
+            value: highlights.watch_out ? percentage(highlights.watch_out.value, 1) : 'All clear',
+            caption: highlights.watch_out
+                ? `${highlights.watch_out.name} has the most bounces or failures`
+                : 'No message has a bounce or failure problem',
+            highlight: highlights.watch_out,
+        },
+        {
+            key: 'delivery',
+            title: 'Delivery',
+            tone: 'neutral',
+            value: delivered === null ? '-' : percentage(delivered, 1),
+            caption:
+                pushOpened === null
+                    ? 'Of emails sent reached the inbox'
+                    : `Of emails reached the inbox, and ${percentage(pushOpened, 1)} of push was opened`,
+            highlight: null,
+        },
+    ]
+}
+
+export function MessagingSpotlight({ overview }: { overview: MessagingOverviewApi }): JSX.Element {
+    const { openPeek, openPeekForHighlight } = useActions(messagingPeekLogic)
+    const { params } = useValues(messagingOverviewLogic)
+
+    return (
+        <section className="grid gap-3 @min-[48rem]/main-content:grid-cols-4" data-attr="messaging-overview-spotlight">
+            {spotlightCards(overview).map((card) => {
+                const highlight = card.highlight
+                const message = highlight
+                    ? overview.messages.find((candidate) => candidate.workflow_id === highlight.workflow_id)
+                    : undefined
+                return (
+                    <div
+                        key={card.key}
+                        className="flex min-w-0 flex-col gap-1 rounded-lg border bg-surface-primary p-3"
+                    >
+                        <span className="flex items-center gap-1 text-xs text-secondary">
+                            {card.tone === 'warning' ? (
+                                <IconWarning className="text-warning" />
+                            ) : card.tone === 'good' ? (
+                                <IconTrending className="text-success" />
+                            ) : null}
+                            <span>{card.title}</span>
+                        </span>
+                        <span className="text-xl font-semibold tabular-nums">{card.value}</span>
+                        <span className="truncate text-xs text-secondary" title={card.caption}>
+                            {card.caption}
+                        </span>
+                        {highlight && (
+                            <LemonButton
+                                size="xsmall"
+                                type="tertiary"
+                                className="mt-auto self-start"
+                                onClick={() =>
+                                    message ? openPeek(message) : openPeekForHighlight(highlight, params.dateRange)
+                                }
+                                data-attr={`messaging-overview-spotlight-${card.key}`}
+                            >
+                                {`Open ${KIND_LABELS[highlight.kind].toLowerCase()}`}
+                            </LemonButton>
+                        )}
+                    </div>
+                )
+            })}
+        </section>
+    )
+}

@@ -16,12 +16,12 @@ import {
     KIND_LABELS,
     bounceRate,
     clickRate,
-    messageEditorHref,
     noDeviceRate,
     openRate,
     sentCount,
 } from './messagingMetrics'
 import { MESSAGING_PAGE_SIZE, MessagingTab, messagingOverviewLogic } from './messagingOverviewLogic'
+import { messagingPeekLogic } from './messagingPeekLogic'
 
 const TABS: { key: MessagingTab; label: string }[] = [
     { key: 'all', label: 'All' },
@@ -34,6 +34,20 @@ const TABS: { key: MessagingTab; label: string }[] = [
 
 function rateText(rate: number | null): string | null {
     return rate === null ? null : percentage(rate, 1)
+}
+
+function MessagingOpenButton({ message }: { message: MessagingMessageApi }): JSX.Element {
+    const { openPeek } = useActions(messagingPeekLogic)
+    return (
+        <LemonButton
+            size="small"
+            type="secondary"
+            onClick={() => openPeek(message)}
+            data-attr="messaging-overview-row-open"
+        >
+            Open
+        </LemonButton>
+    )
 }
 
 const COLUMNS: LemonTableColumns<MessagingMessageApi> = [
@@ -137,16 +151,7 @@ const COLUMNS: LemonTableColumns<MessagingMessageApi> = [
     {
         key: 'actions',
         width: 0,
-        render: (_, message) => (
-            <LemonButton
-                size="small"
-                type="secondary"
-                to={messageEditorHref(message)}
-                data-attr="messaging-overview-row-open"
-            >
-                Open
-            </LemonButton>
-        ),
+        render: (_, message) => <MessagingOpenButton message={message} />,
     },
 ]
 

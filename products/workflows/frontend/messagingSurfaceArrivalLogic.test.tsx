@@ -51,6 +51,11 @@ function TransactionalScene(): JSX.Element {
     return <h1>Transactional</h1>
 }
 
+function MessagingOverviewScene(): JSX.Element {
+    useMessagingSurfaceArrival(Scene.MessagingOverview, 'overview')
+    return <h1>Messaging</h1>
+}
+
 function DashboardsScene(): JSX.Element {
     return <h1>Dashboards</h1>
 }
@@ -64,6 +69,7 @@ const scenes: any = {
     [Scene.Broadcasts]: () => broadcastsLoads.then(() => sceneModule(BroadcastsScene)),
     [Scene.Workflows]: () => sceneModule(WorkflowsScene),
     [Scene.Transactional]: () => transactionalLoads.then(() => sceneModule(TransactionalScene)),
+    [Scene.MessagingOverview]: () => sceneModule(MessagingOverviewScene),
     [Scene.Dashboards]: () => sceneModule(DashboardsScene),
     [Scene.SavedInsights]: () => insightsLoads.then(() => sceneModule(InsightsScene)),
 }
@@ -193,6 +199,16 @@ describe('messagingSurfaceArrivalLogic', () => {
             ['calendar'],
         ],
         [
+            'the overview is its own surface, and its filters stay on it',
+            [
+                { push: urls.messaging() },
+                { push: `${urls.messaging()}?tab=live` },
+                { push: urls.broadcasts() },
+                { push: urls.messaging() },
+            ],
+            ['overview', 'broadcasts', 'overview'],
+        ],
+        [
             'leaving for a non-messaging scene resets it',
             [{ push: urls.workflows('calendar') }, { push: urls.dashboards() }, { push: urls.workflows('calendar') }],
             ['calendar', 'calendar'],
@@ -302,11 +318,14 @@ describe('messagingSurfaceArrivalLogic', () => {
         expect(arrivedSurfaces()).toEqual(surfaces)
     })
 
-    it('reports the home flag', async () => {
+    it.each([
+        [urls.transactional(), { surface: 'transactional', via: 'legacy', flag_enabled: true }],
+        [urls.messaging(), { surface: 'overview', via: 'home', flag_enabled: true }],
+    ])('reports the home flag and the way in for %s', async (url, arrival) => {
         setFlags([FEATURE_FLAGS.EMAIL_MESSAGING_HOME])
-        await navigate({ push: urls.transactional() })
+        await navigate({ push: url })
 
-        expect(arrivals()).toEqual([{ surface: 'transactional', via: 'legacy', flag_enabled: true }])
+        expect(arrivals()).toEqual([arrival])
     })
 
     it('records an arrival on persisted flags before fresh flags arrive', async () => {
