@@ -2,10 +2,28 @@ import { HedgehogConfig, MinimalHedgehogConfig } from '~/types'
 
 import type { ProfilePictureProps } from './ProfilePicture'
 
+function isOptionalString(value: unknown): boolean {
+    return value === undefined || value === null || typeof value === 'string'
+}
+
 export function profileHedgehogConfig(
     user: ProfilePictureProps['user']
 ): HedgehogConfig | MinimalHedgehogConfig | null {
     const config = user?.hedgehog_config
-    // The generated API types leave hedgehog_config loosely typed, but the server always sends this shape.
-    return config?.use_as_profile ? (config as HedgehogConfig | MinimalHedgehogConfig) : null
+    if (!config?.use_as_profile) {
+        return null
+    }
+    // A user, or a service account's key, saves this config through the API, so a malformed one must fall back
+    // to another picture instead of crashing the hedgehog renderer.
+    const options = ('actor_options' in config ? config.actor_options : config) as Record<string, unknown> | null
+    const accessories = options?.accessories
+    const valid =
+        !!options &&
+        typeof options === 'object' &&
+        (accessories === undefined ||
+            accessories === null ||
+            (Array.isArray(accessories) && accessories.every((item) => typeof item === 'string'))) &&
+        isOptionalString(options.skin) &&
+        isOptionalString(options.color)
+    return valid ? (config as HedgehogConfig | MinimalHedgehogConfig) : null
 }

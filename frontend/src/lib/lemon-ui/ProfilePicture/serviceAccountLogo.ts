@@ -20,7 +20,7 @@ const KNOWN_LOGOS: KnownLogo[] = [
     { names: ['claude', 'anthropic'], file: 'anthropic.svg', invertInDark: true },
     { names: ['openai', 'chatgpt', 'codex', 'gpt'], file: 'openai.svg', invertInDark: true },
     { names: ['gemini', 'jules'], file: 'gemini.svg' },
-    { names: ['cursor'], file: 'cursor.svg' },
+    { names: ['cursor', 'grok build'], file: 'cursor.svg' },
     { names: ['devin'], file: 'devin_ai.png', invertInDark: true },
     { names: ['mistral', 'le chat'], file: 'mistral_ai.svg' },
     { names: ['cohere'], file: 'cohere.png' },

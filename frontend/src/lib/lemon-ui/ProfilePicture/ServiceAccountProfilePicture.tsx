@@ -1,8 +1,6 @@
 import clsx from 'clsx'
 import React from 'react'
 
-import { fullName } from 'lib/utils/strings'
-
 import { ProfileHedgehog } from './ProfileHedgehog'
 import { profileHedgehogConfig } from './profileHedgehogConfig'
 import type { ProfilePictureProps } from './ProfilePicture'
@@ -25,7 +23,8 @@ export interface ServiceAccountProfilePictureProps extends Pick<
  */
 export const ServiceAccountProfilePicture = React.forwardRef<HTMLSpanElement, ServiceAccountProfilePictureProps>(
     function ServiceAccountProfilePicture({ user, ...frameProps }, ref) {
-        const name = fullName(user)
+        // Only the name admins see picks the logo, so an edit to a field they never see cannot change it.
+        const name = user.first_name || user.email || ''
         return (
             <ProfilePictureFrame
                 ref={ref}
