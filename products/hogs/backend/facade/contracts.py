@@ -21,23 +21,10 @@ class FileData:
 
 
 @frozen
-class RoutineStep:
-    id: str
-    kind: str
-    name: str
-    detail: str | None
-    depth: int = 0
-    branch: str | None = None
-
-
-@frozen
 class RoutineDetails:
     manual_run_allowed: bool
     enabled: bool
-    name: str
     trigger: str
-    steps: list[str]
-    graph: list[RoutineStep]
 
 
 @frozen

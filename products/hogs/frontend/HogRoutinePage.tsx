@@ -56,9 +56,6 @@ function runBlockedReason(details: WorkflowDetails, routine: Routine): string | 
     if (!details.manual_run_allowed) {
         return 'Only scheduled or manual routines can run on request. Change its trigger in Workflows.'
     }
-    if (routine.uncertain_manual_run) {
-        return 'The last run request did not confirm that it started. Check its status in Workflows.'
-    }
     if (variantName(routine.health) === 'Failing') {
         return 'This routine is failing. Fix it in Workflows, then run it again.'
     }

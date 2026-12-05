@@ -66,7 +66,7 @@ class TestTopics(APIBaseTest):
                 {
                     "id": str(uuid4()),
                     "topic": topic,
-                    "command": {"kind": "AddTask", "id": task, "title": "Review onboarding"},
+                    "command": {"kind": "AddConfiguredTask", "id": task, "title": "Review onboarding", "start": False},
                 },
                 {"id": str(uuid4()), "topic": topic, "command": {"kind": "RemoveFact", "fact": str(uuid4())}},
             ]
@@ -80,7 +80,6 @@ class TestTopics(APIBaseTest):
         assert page["topics"][0]["revision"] == 2
         assert page["topics"][0]["state"]["tasks"][0]["id"] == task
         assert self.client.get(url + "changes/", {"cursor": page["cursor"]}).json()["topics"] == []
-        assert self.client.get(url + "connections/").json()["connections"][0]["grants"] == [topic]
 
         other = str(uuid4())
         create = {"kind": "CreateTopicWithoutSort", "name": "Churn", "mission": "Explain churn"}
@@ -89,7 +88,7 @@ class TestTopics(APIBaseTest):
             {
                 "id": str(uuid4()),
                 "topic": (topic, other)[n % 2],
-                "command": {"kind": "AddTask", "id": str(uuid4()), "title": f"Task {n}"},
+                "command": {"kind": "AddConfiguredTask", "id": str(uuid4()), "title": f"Task {n}", "start": False},
             }
             for n in range(70)
         ]
@@ -107,7 +106,7 @@ class TestTopics(APIBaseTest):
         assert (compact["cursor"], compact["more"]) == (cursor, False)
         assert {snapshot["state"]["topic"]["id"]: snapshot for snapshot in compact["topics"]} == replayed
 
-    def test_repository_attachment_replay_replace_and_detach(self) -> None:
+    def test_repository_attachment_replay_and_detach(self) -> None:
         topic_id, create_id = uuid4(), uuid4()
         create = {
             "kind": "CreateTopicWithoutSort",
@@ -127,48 +126,23 @@ class TestTopics(APIBaseTest):
             "connection": "github",
             "kind": "repository",
         }
-        add = {
-            "kind": "SelectGithubRepository",
-            "previous": None,
-            "id": source["id"],
-            "repository": source["key"],
-        }
+        add = {"kind": "AddContextSource", "source": source}
         with patch("products.hogs.backend.replication.personal_repository_available", return_value=False):
             with self.assertRaises(ValidationError):
                 apply_command(self.team.id, self.user, uuid4(), topic_id, add)
         topic.refresh_from_db()
+        assert topic.state["topic"]["context_sources"] == []
         assert topic.conversation_id is not None
         with patch("products.hogs.backend.replication.personal_repository_available", return_value=True):
             apply_command(self.team.id, self.user, uuid4(), topic_id, add)
         topic.refresh_from_db()
         assert topic.state["topic"]["context_sources"] == [source]
         assert topic.conversation_id is not None
-        with patch("products.hogs.backend.replication.personal_repository_available", return_value=True):
-            apply_command(
-                self.team.id,
-                self.user,
-                uuid4(),
-                topic_id,
-                {**add, "previous": str(uuid4()), "repository": "example/stale"},
-            )
-            topic.refresh_from_db()
-            assert topic.state["topic"]["context_sources"] == [source]
-            second = {**add, "id": str(uuid4()), "repository": "example/third"}
-            apply_command(self.team.id, self.user, uuid4(), topic_id, second)
-            apply_command(
-                self.team.id,
-                self.user,
-                uuid4(),
-                topic_id,
-                {**second, "id": str(uuid4()), "repository": "Example/Third"},
-            )
-        topic.refresh_from_db()
-        assert [s["key"] for s in topic.state["topic"]["context_sources"]] == ["example/second", "example/third"]
         apply_command(
             self.team.id, self.user, uuid4(), topic_id, {"kind": "RemoveContextSource", "source": source["id"]}
         )
         topic.refresh_from_db()
-        assert [s["key"] for s in topic.state["topic"]["context_sources"]] == ["example/third"]
+        assert topic.state["topic"]["context_sources"] == []
 
     def test_mission_repository_requires_owner_approval(self) -> None:
         topic_id = uuid4()
@@ -215,21 +189,6 @@ class TestTopics(APIBaseTest):
             )
         topic.refresh_from_db()
         assert [w["key"] for w in topic.state["topic"]["context_sources"]] == ["example/atlas"]
-
-    def test_custom_view_endpoints_are_unavailable(self) -> None:
-        view_id = uuid4()
-        endpoints = [
-            ("GET", ""),
-            ("GET", "models/"),
-            ("POST", "commands/"),
-            ("POST", f"{view_id}/sources/"),
-            ("PUT", f"{view_id}/files/sample.txt/"),
-        ]
-        for method, suffix in endpoints:
-            url = f"/api/projects/{self.team.pk}/hogs/v1/views/{suffix}"
-            with self.subTest(method=method, url=url):
-                response = self.client.generic(method, url)
-                assert response.status_code == 404, response.content
 
     def test_chat_creates_one_posthog_task_and_applies_its_reply(self) -> None:
         url = f"/api/projects/{self.team.pk}/hogs/v1/"

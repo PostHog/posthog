@@ -36,7 +36,7 @@ def _topic() -> dict[str, Any]:
 
 
 def _needs_review() -> dict[str, Any]:
-    state = _command(_topic(), "AddTask", id=_TASK, title="Update the onboarding copy")
+    state = _command(_topic(), "AddConfiguredTask", id=_TASK, title="Update the onboarding copy", start=False)
     state = _board(state, "start", "")
     state = _board(state, "question", "Is this ready?")
     state["tasks"][0]["action"] = {
@@ -118,26 +118,3 @@ class TestDomainTasks(SimpleTestCase):
                 rule_id=_RULE,
             )
         assert state == previous
-
-    def test_allowance_must_address_the_exact_approved_action(self) -> None:
-        state = _needs_review()
-        state = _command(
-            state, "Approve", task=_TASK, expected_review=0, edited_draft="Revised", always=False, rule_id=_RULE
-        )
-        assert state["tasks"][0]["draft"] == "Revised"
-
-        with pytest.raises(ValidationError, match="review has changed"):
-            _command(state, "AllowReviewedAction", task=_TASK, expected_review=1, action_kind="merge-pr", rule_id=_RULE)
-
-        state = _command(
-            state, "AllowReviewedAction", task=_TASK, expected_review=1, action_kind="copy-change", rule_id=_RULE
-        )
-        assert state["topic"]["rules"] == [
-            {
-                "id": _RULE,
-                "text": "Always allow copy-only changes.",
-                "effect": {"Allow": "copy-change"},
-                "from_task": _TASK,
-                "created_at": _NOW,
-            }
-        ]

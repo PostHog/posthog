@@ -9,7 +9,6 @@ from products.hogs.backend.topic_domain import context, tasks
 
 _NOW = "2026-12-01T10:00:00Z"
 _TOPIC = "00000000-0000-0000-0000-000000000001"
-_FALLBACK = "system:sort-inbox"
 
 
 @pytest.fixture
@@ -23,14 +22,6 @@ def topic_state() -> dict[str, Any]:
             "facts": [],
             "context_sources": [],
             "routines": [],
-            "fallback": {
-                "id": _FALLBACK,
-                "backend": "system",
-                "external_id": "",
-                "enabled": False,
-                "watches": [],
-            },
-            "settings": {"check_facts": True},
         },
         "threads": [],
         "tasks": [],
@@ -71,7 +62,6 @@ def _routine(routine_id: str) -> dict[str, Any]:
         "external_id": routine_id,
         "name": routine_id,
         "trigger": "Manual",
-        "watches": [],
     }
 
 
@@ -165,33 +155,18 @@ def test_restore_rule_preserves_precedence_and_exact_expiry(topic_state: dict[st
     assert [entry["id"] for entry in topic_state["topic"]["rules"]] == ["first", "second", "third"]
 
 
-def test_repository_retries_preserve_passive_sources_and_watch_owners(topic_state: dict[str, Any]) -> None:
+def test_repository_retries_preserve_passive_sources(topic_state: dict[str, Any]) -> None:
     unrelated = _watch("channel")
-    topic_state["topic"]["fallback"]["watches"] = [unrelated]
     _apply(topic_state, "AddContextSource", source=unrelated)
-    _apply(topic_state, "SelectGithubRepository", previous=None, id="first", repository="Example/Atlas")
+    assert context.select_github_repository(topic_state, None, "first", "Example/Atlas", _NOW)
     saved = deepcopy(topic_state)
-    _apply(topic_state, "SelectGithubRepository", previous=None, id="duplicate", repository="example/atlas")
-    _apply(topic_state, "SelectGithubRepository", previous="stale", id="second", repository="example/app")
+    assert not context.select_github_repository(topic_state, None, "duplicate", "example/atlas", _NOW)
+    assert not context.select_github_repository(topic_state, "stale", "second", "example/app", _NOW)
     assert topic_state == saved
 
-    _apply(topic_state, "SelectGithubRepository", previous="first", id="second", repository="example/app")
+    assert context.select_github_repository(topic_state, "first", "second", "example/app", _NOW)
     _apply(topic_state, "RemoveContextSource", source="second")
     assert topic_state["topic"]["context_sources"] == [unrelated]
-    assert topic_state["topic"]["fallback"]["watches"] == [unrelated]
-
-
-def test_acknowledgement_only_clears_the_current_routine_dispatch(topic_state: dict[str, Any]) -> None:
-    _apply(topic_state, "SetRoutine", routine=_routine("weekly"))
-    routine = topic_state["topic"]["routines"][0]
-    routine["uncertain_manual_run"] = "run-2"
-    with pytest.raises(ValidationError, match="uncertain run changed"):
-        _apply(topic_state, "AcknowledgeRoutineDispatch", routine="weekly", expected="run-1")
-    assert routine["uncertain_manual_run"] == "run-2"
-
-    _apply(topic_state, "AcknowledgeRoutineDispatch", routine="weekly", expected="run-2")
-    assert "uncertain_manual_run" not in routine
-    assert topic_state["activity"][-1]["text"] == "Acknowledged the uncertain run of weekly."
 
 
 def test_rebinding_routine_invalidates_only_its_waiting_reviews(topic_state: dict[str, Any]) -> None:

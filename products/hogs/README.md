@@ -10,6 +10,8 @@ The topic conversation can start independent tasks. Each project member can have
 
 Each rule on a Hog names a kind of action and says Allow, Ask first or Block. The agent gets the Hog's rules with every message and every task it starts. It is told to ask you before an action that a rule marks Ask first, and to skip an action that a rule blocks.
 
+The **Start a follow-up task** rule also covers tasks the topic conversation starts. With Ask first, the task waits in **Needs you** until you approve it, and starts then. With Block, the conversation cannot start tasks, and it tells you which rule stops it. Tasks you start yourself are not affected.
+
 ## Local development
 
 Enable the Tasks and MCP intents with `bin/hogli dev:setup`. From the repository root, start PostHog.

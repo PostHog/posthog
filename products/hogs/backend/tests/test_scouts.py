@@ -14,14 +14,14 @@ from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.temporal.oauth import ARRAY_APP_CLIENT_ID_DEV
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.hogs.backend.models import BoardRun, ChatTurn, Topic
+from products.hogs.backend.models import BoardRun, ChatTurn, ChildWait, Topic
 from products.hogs.backend.routine_results import publish_step_result
 from products.hogs.backend.scouts import _open_reports
 from products.hogs.backend.task_profiles import HOGS, HOGS_MCP_SCOPES
 from products.signals.backend.facade import api as signals
 from products.signals.backend.facade.testing import create_source_scout, file_scout_report
 from products.tasks.backend.facade import api
-from products.workflows.backend.facade.contracts import WorkflowAction, WorkflowSummary
+from products.workflows.backend.facade.contracts import WorkflowSummary
 from products.workflows.backend.facade.models import HogFlow
 
 
@@ -119,6 +119,80 @@ class TestTopicScouts(APIBaseTest):
             == 403
         )
 
+    def test_follow_up_rule_holds_or_blocks_tasks_the_agent_starts(self):
+        web = f"/api/projects/{self.team.pk}/hogs/v1/commands/"
+
+        def person(command: dict) -> None:
+            envelope = {"id": str(uuid4()), "topic": str(self.topic.pk), "command": command}
+            result = self.client.post(web, {"commands": [envelope]}, format="json").json()["results"][0]
+            assert result["status"] == "applied", result
+
+        def rule(effect: str, text: str) -> dict:
+            return {
+                "kind": "AddRule",
+                "rule": {
+                    "id": str(uuid4()),
+                    "text": text,
+                    "effect": {effect: "start-follow-up"},
+                    "created_at": "2026-12-01T10:00:00Z",
+                },
+            }
+
+        def task(item_id: str) -> dict:
+            self.topic.refresh_from_db()
+            return next(t for t in self.topic.state["tasks"] if t["id"] == item_id)
+
+        create = api.create_and_run_task
+        body = {"request_id": str(uuid4()), "title": "Investigate", "brief": "Find the cause."}
+        person(rule("Ask", "Ask before starting new tasks"))
+        with (
+            patch("products.hogs.backend.board.check_access"),
+            patch(
+                "products.hogs.backend.board.api.create_and_run_task",
+                side_effect=lambda **kwargs: create(**kwargs, start_workflow=False),
+            ) as create_child,
+        ):
+            held = self.agent.post(self.url + "tasks/start/", body, format="json")
+            assert held.status_code == 200, held.content
+            item_id = held.json()["item_id"]
+            assert held.json() == {"item_id": item_id, "status": "needs_approval", "task_id": None, "run_id": None}
+            assert self.agent.post(self.url + "tasks/start/", body, format="json").json() == held.json()
+            wait = {"request_id": str(uuid4()), "item_ids": [item_id]}
+            assert self.agent.post(self.url + "tasks/wait/", wait, format="json").json() == {
+                "status": "needs_approval",
+                "item_ids": [item_id],
+            }
+            assert not ChildWait.objects.filter(topic=self.topic).exists()
+            assert create_child.call_count == 0
+            assert (task(item_id)["column"], task(item_id)["result"]) == (
+                "NeedsYou",
+                "A rule asks you to approve new tasks.",
+            )
+
+            person({"kind": "Approve", "task": item_id, "expected_review": 0, "always": False, "rule_id": str(uuid4())})
+            job = BoardRun.objects.get(topic=self.topic, item_id=item_id)
+            assert (job.parent_turn.run_id, str(job.request_id)) == (self.task_run.id, body["request_id"])
+            child = api.get_task_run(job.run_id, self.team.pk)
+            assert child is not None
+            assert child.state["agent_parent_run_id"] == str(self.task_run.id)
+            assert task(item_id)["column"] == "InProgress"
+            started = self.agent.post(self.url + "tasks/start/", body, format="json").json()
+            assert (started["status"], started["run_id"]) == ("started", str(job.run_id))
+
+            person(rule("Deny", "Never start new tasks"))
+            blocked = self.agent.post(self.url + "tasks/start/", {**body, "request_id": str(uuid4())}, format="json")
+            assert blocked.status_code == 400
+            assert blocked.json()["detail"] == (
+                "The rule “Never start new tasks” blocks new tasks in this Hog, so no task was created."
+            )
+            self.topic.refresh_from_db()
+            assert [t["id"] for t in self.topic.state["tasks"]] == [item_id]
+
+            own = str(uuid4())
+            person({"kind": "AddConfiguredTask", "id": own, "title": "My own task"})
+            assert task(own)["column"] == "InProgress"
+            assert create_child.call_count == 2
+
     def test_step_result_is_readable_by_the_bound_topic_after_a_retry(self):
         flow = HogFlow.objects.create(team=self.team, created_by=self.user, actions=[{"id": "read", "name": "Read"}])
         body = {"workflow_id": str(flow.pk), "name": "Read", "trigger": "Manual"}
@@ -155,16 +229,10 @@ class TestTopicScouts(APIBaseTest):
         [routine] = self.agent.get(self.url).json()["context"]["routines"]
         assert routine["external_id"] == str(workflow_id)
         assert "enabled" not in routine
-        with (
-            patch(
-                "products.hogs.backend.routines.workflows.get_workflow_summary",
-                return_value=WorkflowSummary(
-                    id=str(workflow_id), status="draft", name="Daily report", trigger_type="schedule"
-                ),
-            ),
-            patch(
-                "products.hogs.backend.routines.workflows.get_workflow_actions",
-                return_value=[WorkflowAction(id="trigger", kind="trigger", name="Trigger", description=None)],
+        with patch(
+            "products.hogs.backend.routines.workflows.get_workflow_summary",
+            return_value=WorkflowSummary(
+                id=str(workflow_id), status="draft", name="Daily report", trigger_type="schedule"
             ),
         ):
             shown = self.client.get(
@@ -176,9 +244,7 @@ class TestTopicScouts(APIBaseTest):
             )
         assert denied.status_code == 404
         assert shown.status_code == 200, shown.content
-        assert (shown.json()["enabled"], shown.json()["name"]) == (False, "Daily report")
-        assert shown.json()["manual_run_allowed"] is True
-        assert [g["name"] for g in shown.json()["graph"]] == ["Trigger"]
+        assert shown.json() == {"manual_run_allowed": True, "enabled": False, "trigger": "Every day at 09:00 UTC"}
 
     def test_scout_finding_opens_one_inbox_report_however_often_it_is_delivered(self):
         rows = [

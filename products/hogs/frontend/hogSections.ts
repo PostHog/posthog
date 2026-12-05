@@ -112,7 +112,6 @@ export interface HogContext extends Omit<WorkState, 'topic'> {
             goals?: Goal[]
             facts?: Fact[]
             rules?: Rule[]
-            settings?: { check_facts: boolean; scout_feed?: string | null }
             context_sources?: { id: string; key: string; label: string }[]
         }
     removed_facts?: Record<string, Fact>

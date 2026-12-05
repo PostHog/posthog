@@ -293,6 +293,37 @@ export interface HogsTaskStartApi {
     clone?: string[]
 }
 
+/**
+ * * `started` - started
+ * * `needs_approval` - needs_approval
+ */
+export type HogsTaskStartStatusEnumApi = (typeof HogsTaskStartStatusEnumApi)[keyof typeof HogsTaskStartStatusEnumApi]
+
+export const HogsTaskStartStatusEnumApi = {
+    Started: 'started',
+    NeedsApproval: 'needs_approval',
+} as const
+
+export interface HogsTaskStartOutcomeApi {
+    /** The created board item ID. */
+    item_id: string
+    /**
+     * The child task ID, or null while the task waits.
+     * @nullable
+     */
+    task_id: string | null
+    /**
+     * The child run ID, or null while the task waits.
+     * @nullable
+     */
+    run_id: string | null
+    /** started: the task runs now. needs_approval: a rule asks the person to approve new tasks, so the task waits in Needs you and has no run yet. It starts when the person approves it.
+     *
+     * * `started` - started
+     * * `needs_approval` - needs_approval */
+    status: HogsTaskStartStatusEnumApi
+}
+
 export interface HogsTaskWaitApi {
     /**
      * A stable ID for this wait, reused when retrying. Any text up to 200 characters, such as a UUID or a short name like 'signups-report-1'.
@@ -307,7 +338,7 @@ export interface HogsTaskWaitApi {
 }
 
 export interface HogsTaskWaitResultApi {
-    /** The wait status. */
+    /** The wait status: waiting, resumed or cancelled. needs_approval means some selected tasks wait for the person's approval and nothing was registered; item_ids then lists only those tasks. */
     status: string
     /** The selected board item IDs. */
     item_ids: string[]

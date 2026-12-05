@@ -11,7 +11,7 @@ const HogsTaskStartSchema = () => {
     return HogsTopicsStartTaskParams.omit({ project_id: true }).extend(HogsTopicsStartTaskBody.shape)
 }
 
-const hogsTaskStart = (): ToolBase<ReturnType<typeof HogsTaskStartSchema>, Schemas.HogsTaskStartResult> => ({
+const hogsTaskStart = (): ToolBase<ReturnType<typeof HogsTaskStartSchema>, Schemas.HogsTaskStartOutcome> => ({
     name: 'hogs-task-start',
     schema: HogsTaskStartSchema(),
     handler: async (context: Context, params: z.infer<ReturnType<typeof HogsTaskStartSchema>>) => {
@@ -29,7 +29,7 @@ const hogsTaskStart = (): ToolBase<ReturnType<typeof HogsTaskStartSchema>, Schem
         if (params.clone !== undefined) {
             body['clone'] = params.clone
         }
-        const result = await context.api.request<Schemas.HogsTaskStartResult>({
+        const result = await context.api.request<Schemas.HogsTaskStartOutcome>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/hogs/topics/${encodeURIComponent(String(params.id))}/tasks/start/`,
             body,

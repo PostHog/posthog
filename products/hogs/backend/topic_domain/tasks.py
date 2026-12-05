@@ -10,6 +10,7 @@ _STALE_REVIEW = "This task review has changed. Open the current proposal to revi
 _RULE_BLOCKS = "A rule on this Hog blocks this action. Change the rule to allow it."
 _APPROVE_FIRST = "Approve this task before you start it."
 _START_FOLLOW_UP = "start-follow-up"
+_AGENT_START_REVIEW = "A rule asks you to approve new tasks."
 _ACTION_LABELS = {
     _START_FOLLOW_UP: "starting follow-ups",
     "copy-change": "copy-only changes",
@@ -234,10 +235,9 @@ def approve(state: dict[str, Any], task_id: str, draft: str | None, now: str) ->
     _task_in(task, "NeedsYou")
     rules = state["topic"]["rules"]
     if task["review_before_start"]:
-        if (action := _follow_up_action(task)) is not None:
-            verdict, _ = decide(rules, action)
-            if verdict == "Deny":
-                raise ValidationError(_RULE_BLOCKS)
+        verdict, _ = decide(rules, {"kind": _START_FOLLOW_UP})
+        if verdict == "Deny":
+            raise ValidationError(_RULE_BLOCKS)
         task.update(review_before_start=False, action=None, result=None)
         _move_with_log(state, task, "Todo", "User", "Approved starting the task.", now)
         return
@@ -287,19 +287,6 @@ def _approve_command(state: dict[str, Any], task: dict[str, Any], command: dict[
         context.add_rule(state, rule, now)
 
 
-def _allow_command(state: dict[str, Any], task: dict[str, Any], command: dict[str, Any], now: str) -> None:
-    rule_id = command["rule_id"]
-    rule = _rule_from_approval(task, rule_id, now)
-    if rule is None or rule["effect"] != {"Allow": command["action_kind"]} or task.get("approval_rule") != rule_id:
-        raise ValidationError(_STALE_REVIEW)
-    action = _reviewed_action(task)
-    if action is not None:
-        verdict, _ = decide(state["topic"]["rules"], action)
-        if verdict == "Deny":
-            raise ValidationError(_RULE_BLOCKS)
-    context.add_rule(state, rule, now)
-
-
 def _send_back(state: dict[str, Any], task: dict[str, Any], note: str, now: str) -> None:
     _task_in(task, "NeedsYou")
     if task["review_before_start"]:
@@ -345,6 +332,13 @@ def _add_configured(state: dict[str, Any], command: dict[str, Any], now: str) ->
     for field in ("model", "reasoning_effort", "instructions", "billing"):
         if command.get(field) is not None:
             task[field] = command[field]
+    if command.get("by_agent", False):
+        verdict, rule_id = decide(state["topic"]["rules"], {"kind": _START_FOLLOW_UP})
+        if rule_id is not None and verdict == "Deny":
+            rule = lookup(state["topic"]["rules"], rule_id, "rule")
+            raise ValidationError(f"The rule “{rule['text']}” blocks new tasks in this Hog, so no task was created.")
+        if rule_id is not None and verdict == "Ask":
+            task.update(column="NeedsYou", review_before_start=True, result=_AGENT_START_REVIEW)
     insert_task(state, task, now)
 
 
@@ -410,15 +404,12 @@ def board(state: dict[str, Any], envelope: dict[str, Any], now: str) -> None:
 
 def apply(state: dict[str, Any], command: dict[str, Any], now: str) -> bool:
     kind = command["kind"]
-    if kind == "AddTask":
-        add_task(state, command["id"], command["title"], "User", None, now)
-    elif kind == "AddConfiguredTask":
+    if kind == "AddConfiguredTask":
         _add_configured(state, command, now)
     elif kind in (
         "DeleteTask",
         "Approve",
         "SendBack",
-        "AllowReviewedAction",
         "CancelRun",
         "MoveTask",
         "StartTask",
@@ -426,14 +417,12 @@ def apply(state: dict[str, Any], command: dict[str, Any], now: str) -> bool:
         "DeclineFollowUp",
     ):
         task = lookup(state["tasks"], command["task"], "task")
-        if kind in ("Approve", "SendBack", "AllowReviewedAction", "DeclineFollowUp"):
+        if kind in ("Approve", "SendBack", "DeclineFollowUp"):
             _check_review(task, command.get("expected_review"))
         if kind == "DeleteTask":
             _delete_task(state, task, now)
         elif kind == "Approve":
             _approve_command(state, task, command, now)
-        elif kind == "AllowReviewedAction":
-            _allow_command(state, task, command, now)
         elif kind == "SendBack":
             _send_back(state, task, command["note"], now)
         elif kind == "DeclineFollowUp":

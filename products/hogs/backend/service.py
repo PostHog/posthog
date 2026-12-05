@@ -90,12 +90,6 @@ def bind_conversation(team_id: int, owner_id: int, topic_id: UUID, task_id: UUID
     return _details(topic)
 
 
-def cursor(team_id: int, owner_id: int) -> int:
-    return (
-        CommandReceipt.objects.filter(topic__in=_topics(team_id, owner_id)).aggregate(latest=Max("id"))["latest"] or 0
-    )
-
-
 def command(
     team_id: int,
     owner_id: int,
@@ -248,10 +242,6 @@ def stop_chat(team_id: int, owner_id: int, topic_id: UUID, thread_id: UUID) -> d
     return {"status": "stopped"}
 
 
-def grants(team_id: int, owner_id: int) -> list[str]:
-    return [str(pk) for pk in _topics(team_id, owner_id).filter(deleted=False).values_list("pk", flat=True)]
-
-
 def files(team_id: int, owner_id: int, topic_id: UUID) -> list[str]:
     topic = get_object_or_404(_topics(team_id, owner_id), pk=topic_id, deleted=False)
     return list(
@@ -329,9 +319,6 @@ def chat_models(
     return {
         "models": [
             {
-                "id": c.model,
-                "name": c.label,
-                "runtime": c.runtime_adapter,
                 "model": c.model,
                 "display_name": c.label,
                 "runtime_adapter": c.runtime_adapter,
@@ -339,7 +326,6 @@ def chat_models(
                 "cost_multiplier": c.cost_multiplier,
                 "context_window": c.context_window,
                 "allowed": c.allowed,
-                "hogs_tools": True,
             }
             for c in choices
         ],

@@ -148,7 +148,6 @@ def variants(*names: str, **payloads: Decoder) -> Decoder:
 
 
 watch = fields(id=identifier, connection=text, kind=text, key=text, label=text)
-watches = many(watch)
 origin = fields(
     connection=text, channel=text, external_id=nullable(text), thread_hint=nullable(text), author=text, at=timestamp
 )
@@ -206,8 +205,6 @@ COMMANDS = {
     "DeleteFile": fields(path=text),
     "RestoreFact": fields(fact=identifier),
     "RestoreRule": fields(rule=identifier),
-    "AddTask": fields(id=identifier, title=text),
-    "SetScoutFeed": fields(feed=nullable(text)),
     "SetReportVerdict": fields(thread=identifier, outcome=nullable(variants("Resolved", "Dismissed")), reason=text),
     "AddConfiguredTask": fields(
         start=default(flag, True),
@@ -218,6 +215,7 @@ COMMANDS = {
         instructions=nullable(text, omit=True),
         billing=nullable(text, omit=True),
         untitled=default(flag, False),
+        by_agent=default(flag, False),
     ),
     "Answer": fields(
         thread=identifier, expected_review=nullable(unsigned, omit=True), suggestion=suggestion, task_id=identifier
@@ -231,7 +229,6 @@ COMMANDS = {
     ),
     "DeclineFollowUp": fields(task=identifier, expected_review=unsigned),
     "SendBack": fields(task=identifier, expected_review=nullable(unsigned, omit=True), note=text),
-    "AllowReviewedAction": fields(task=identifier, expected_review=unsigned, action_kind=text, rule_id=identifier),
     "CancelRun": fields(task=identifier),
     "MoveTask": fields(task=identifier, column=variants("Todo", "InProgress", "NeedsYou", "Done")),
     "StartTask": fields(task=identifier),
@@ -241,7 +238,6 @@ COMMANDS = {
     "AddRule": fields(rule=rule),
     "RemoveRule": fields(rule=identifier),
     "AddContextSource": fields(source=watch, by_agent=default(flag, False)),
-    "SelectGithubRepository": fields(previous=nullable(identifier), id=identifier, repository=text),
     "RemoveContextSource": fields(source=identifier),
     "ReceiveReport": fields(
         thread=identifier, message=identifier, report_id=text, title=text, summary=text, url=text, at=timestamp
@@ -250,13 +246,8 @@ COMMANDS = {
     "AddFact": fields(fact=fact),
     "RemoveFact": fields(fact=identifier),
     "Chat": fields(message_id=identifier, text=text, task_id=identifier, queue=default(flag, False)),
-    "Reply": fields(thread=identifier, text=text),
-    "Reconnect": fields(connection=text),
-    "SetTopicSetting": fields(key=text, enabled=flag),
-    "AcknowledgeRoutineDispatch": fields(routine=text, expected=identifier),
     "SetRoutine": fields(
         routine=fields(
-            watches=default(watches, []),
             id=text,
             name=text,
             trigger=text,

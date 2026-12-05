@@ -8,7 +8,7 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 
 from posthog.models import Team, User
 
-from products.hogs.backend.facade.contracts import RoutineDetails, RoutineStep
+from products.hogs.backend.facade.contracts import RoutineDetails
 from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.models import CommandReceipt, Topic
 from products.hogs.backend.replication import apply_command
@@ -33,7 +33,6 @@ def bind_topic_routine(
         "trigger": trigger,
         "backend": "posthog",
         "external_id": str(workflow_id),
-        "watches": [],
         "enabled": summary.status == "active",
     }
     # A retry finds the receipt of the first call, so one workflow binds once.
@@ -75,19 +74,14 @@ def routine_details(*, team_id: int, owner_id: int, topic_id: UUID, routine: str
         raise NotFound("Workflow not found in this project.")
     try:
         summary = workflows.get_workflow_summary(team_id=project_id, workflow_id=str(workflow_id))
-        actions = workflows.get_workflow_actions(team_id=project_id, workflow_id=str(workflow_id))
     except workflows.WorkflowNotFound:
         raise NotFound("Workflow not found in this project.")
     workflows.enable_step_results(team_id=project_id, workflow_id=workflow_id, owner_id=owner_id)
     _store_routine_status(topic, {str(workflow_id): summary.status == "active"})
-    graph = [RoutineStep(id=a.id, kind=a.kind, name=a.name, detail=a.description) for a in actions]
     return RoutineDetails(
         manual_run_allowed=summary.trigger_type in {"manual", "schedule"},
         enabled=summary.status == "active",
-        name=summary.name or binding["name"],
         trigger=binding["trigger"],
-        steps=[step.name for step in graph],
-        graph=graph,
     )
 
 

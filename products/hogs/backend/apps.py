@@ -4,8 +4,7 @@ from django.apps import AppConfig
 class HogsConfig(AppConfig):
     default_auto_field = "django.db.models.BigAutoField"
     name = "products.hogs.backend"
-    # Existing installations record this label in django_migrations and use it as their table prefix.
-    label = "meep"
+    label = "hogs"
     verbose_name = "Hogs"
 
     def ready(self) -> None:

@@ -229,31 +229,6 @@ def _set_report_verdict(state: dict[str, Any], thread: dict[str, Any], command: 
     record(state, now, "User", {"Thread": thread_id}, text, [{"ThreadUpdated": thread_id}])
 
 
-def _reply(state: dict[str, Any], thread: dict[str, Any], message_id: str, text: str, now: str) -> None:
-    _check_message_id(state, message_id)
-    thread_id = thread["id"]
-    messages = thread["messages"]
-    to = next(
-        (target for message in reversed(messages) if (target := _reply_target(message)) not in (None, "User")),
-        _reply_target(messages[-1]) if messages else None,
-    )
-    if to is None:
-        raise ValidationError(CHANGED)
-    messages.append(_message(message_id, "User", "You", now, text))
-    thread["outcomes"].append({"Reply": {"to": to, "text": text}})
-    if _choices(thread) is None:
-        thread.update(summary=text, state="Handled")
-    thread.update(updated_at=now, unseen=False)
-    record(
-        state,
-        now,
-        "User",
-        {"Thread": thread_id},
-        "Replied to the thread.",
-        [{"ThreadUpdated": thread_id}, {"MessageReceived": [thread_id, message_id]}],
-    )
-
-
 def _file_choices(thread: dict[str, Any], path: str) -> list[dict[str, Any]]:
     return [
         suggestion["ChooseFileRevision"]
@@ -533,7 +508,7 @@ def close_stale_fact_reviews(state: dict[str, Any], now: str) -> None:
             )
 
 
-def apply(state: dict[str, Any], command: dict[str, Any], now: str, *, command_id: str) -> bool:
+def apply(state: dict[str, Any], command: dict[str, Any], now: str) -> bool:
     kind = command["kind"]
     if kind == "Chat":
         if any(task["id"] == command["task_id"] for task in state["tasks"]):
@@ -545,13 +520,11 @@ def apply(state: dict[str, Any], command: dict[str, Any], now: str, *, command_i
         _receive_report(state, command, now)
     elif kind == "DeleteFile":
         _delete_file(state, command["path"], now)
-    elif kind in {"Answer", "Reply", "MarkSeen", "ArchiveThread", "SetReportVerdict"}:
+    elif kind in {"Answer", "MarkSeen", "ArchiveThread", "SetReportVerdict"}:
         thread_id = command["thread"]
         thread = lookup(state["threads"], thread_id, "thread")
         if kind == "Answer":
             _answer(state, thread, command, now)
-        elif kind == "Reply":
-            _reply(state, thread, command_id, command["text"], now)
         elif kind == "SetReportVerdict":
             _set_report_verdict(state, thread, command, now)
         else:

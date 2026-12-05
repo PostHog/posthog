@@ -37,6 +37,14 @@ Hogs turns a request ID that is not a UUID into a stable UUID for the topic.
 A retry with the same request ID returns the first result and does not start a second task.
 At most three child tasks run at once for each project member, across all of their topics.
 
+The topic's **Start a follow-up task** rule applies to `hogs-task-start`.
+With **Ask first**, the task waits in **Needs you** with the reason "A rule asks you to approve new tasks."
+The result then has the status `needs_approval` and no task or run ID.
+The task starts when the person approves it, and its result comes back in a later turn.
+`hogs-task-wait` returns `needs_approval` for such tasks and registers no wait.
+With **Block**, the call fails with a message that names the rule, and no task is created.
+With no matching rule, the task starts at once.
+
 ## Topic get
 
 `hogs-topic-get` returns the topic ID, title, mission, conversation task ID and creation time, and a `context` object with these keys:

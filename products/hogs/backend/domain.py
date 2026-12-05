@@ -51,25 +51,12 @@ def _new_topic(topic_id: str, name: str, now: str) -> dict:
                 "hedgehog": _PORTRAITS[(key[0] * 256 + key[3]) % len(_PORTRAITS)],
                 "color": _COLORS[(key[1] * 256 + key[2]) % len(_COLORS)],
             },
-            "settings": {"check_facts": True},
             "goals": [],
             "facts": [],
             "rules": [],
             "routines": [],
             "context_sources": [],
-            "fallback": {
-                "id": "system:sort-inbox",
-                "name": "Sort inbox",
-                "trigger": "Source event",
-                "backend": "system",
-                "external_id": "",
-                "enabled": False,
-                "health": "Ok",
-                "last_run": None,
-                "watches": [],
-            },
         },
-        "usage": {"agent_starts": [], "days": {}, "hourly_cap": 0},
         "archived": False,
         "deleted": False,
         "archived_threads": [],
@@ -118,14 +105,12 @@ def _edit_topic(state: dict, envelope: dict, now: str) -> None:
             return
         case "CreateTopic" | "CreateTopicWithoutSort":
             raise ValidationError("This Hog already exists.")
-        case "Reconnect":
-            return
         case _:
             count = len(state["history"])
             if not (
                 context.apply(state, command, now)
                 or tasks.apply(state, command, now)
-                or inbox.apply(state, command, now, command_id=envelope["id"])
+                or inbox.apply(state, command, now)
             ):
                 raise AssertionError(f"Missing transition for {kind}")
             for change in state["history"][count:]:

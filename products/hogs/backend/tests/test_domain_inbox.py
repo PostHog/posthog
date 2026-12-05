@@ -28,29 +28,16 @@ class TestDomainInbox(SimpleTestCase):
             "deleted_files": {},
         }
 
-    def test_chat_and_reply_record_the_command_identity(self) -> None:
+    def test_chat_records_the_message_identity(self) -> None:
         inbox.apply(
             self.state,
             {"kind": "Chat", "message_id": MESSAGE, "task_id": TASK, "text": "\n First line \nDetails"},
             NOW,
-            command_id=TASK,
         )
         (thread,) = self.state["threads"]
         assert thread["subject"] == "First line"
         assert thread["state"] == "Sorting"
         assert self.state["history"][-1]["kind"] == {"MessageReceived": [MESSAGE, MESSAGE]}
-
-        reply_id = str(UUID(int=4))
-        inbox.apply(
-            self.state,
-            {"kind": "Reply", "thread": MESSAGE, "text": "Follow-up"},
-            LATER,
-            command_id=reply_id,
-        )
-        assert thread["messages"][-1]["id"] == reply_id
-        assert thread["outcomes"] == [{"Reply": {"to": "User", "text": "Follow-up"}}]
-        assert thread["state"] == "Handled"
-        assert thread["unseen"] is False
 
     def test_file_head_change_invalidates_the_old_decision(self) -> None:
         path = "notes/activation.md"
@@ -72,10 +59,9 @@ class TestDomainInbox(SimpleTestCase):
                     "suggestion": previous_choice,
                 },
                 LATER,
-                command_id=TASK,
             )
 
-        inbox.apply(self.state, {"kind": "DeleteFile", "path": path}, LATER, command_id=TASK)
+        inbox.apply(self.state, {"kind": "DeleteFile", "path": path}, LATER)
         assert self.state["deleted_files"] == {path: 0}
         assert thread["state"] == "Handled"
         assert thread["review_version"] == 2
@@ -94,7 +80,6 @@ class TestDomainInbox(SimpleTestCase):
                 "at": NOW,
             },
             LATER,
-            command_id=TASK,
         )
         (thread,) = self.state["threads"]
         assert thread["messages"][0]["at"] == NOW
@@ -105,7 +90,6 @@ class TestDomainInbox(SimpleTestCase):
                 self.state,
                 {"kind": "SetReportVerdict", "thread": TOPIC, "outcome": outcome, "reason": "  Reviewed  "},
                 LATER,
-                command_id=TASK,
             )
             if outcome:
                 assert thread["report_sources"]["verdict"] == {"outcome": outcome, "reason": "Reviewed", "at": LATER}

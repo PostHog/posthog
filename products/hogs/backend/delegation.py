@@ -31,6 +31,14 @@ def _parent(team: Team, user: User, parent_task_id: UUID, topic_id: UUID, parent
     return topic
 
 
+def _task(topic: Topic, item_id: str) -> dict | None:
+    return next((item for item in topic.state.get("tasks", []) if item["id"] == item_id), None)
+
+
+def _held(item_id: str) -> dict[str, str | None]:
+    return {"item_id": item_id, "status": "needs_approval", "task_id": None, "run_id": None}
+
+
 @transaction.atomic
 def spawn_child(
     team: Team,
@@ -42,15 +50,24 @@ def spawn_child(
     title: str,
     instructions: str,
     clone: tuple[str, ...] = (),
-) -> dict[str, str]:
+) -> dict[str, str | None]:
     topic = _parent(team, user, parent_task_id, topic_id, parent_run_id)
-    item_id = uuid5(request_id, "hogs-child")
+    item_id = str(uuid5(request_id, "hogs-child"))
     job = topic.board_runs.filter(request_id=request_id).first()
-    if job:
-        item = next((item for item in topic.state.get("tasks", []) if item["id"] == str(job.item_id)), None)
-        if job.item_id != item_id or not item or item.get("title") != title or item.get("instructions") != instructions:
+    item = _task(topic, item_id)
+    if job or item:
+        if (
+            item is None
+            or item.get("title") != title
+            or item.get("instructions") != instructions
+            or (job and str(job.item_id) != item_id)
+        ):
             raise ValidationError("This request ID already names a different task.")
-        return {"item_id": str(job.item_id), "task_id": str(job.task_id), "run_id": str(job.run_id)}
+        if job:
+            return {"item_id": item_id, "status": "started", "task_id": str(job.task_id), "run_id": str(job.run_id)}
+        if item.get("review_before_start"):
+            return _held(item_id)
+        raise ValidationError("The person did not approve this task, so it did not start.")
     turn = topic.turns.filter(finished_at__isnull=True).last()
     if not turn:
         raise ValidationError("The topic conversation is not running.")
@@ -61,34 +78,39 @@ def spawn_child(
         topic_id,
         {
             "kind": "AddConfiguredTask",
-            "id": str(item_id),
+            "id": item_id,
             "title": title,
             "instructions": instructions,
             "model": topic.chat_model or None,
             "reasoning_effort": topic.chat_effort or None,
             "start": True,
+            "by_agent": True,
         },
         delegated_parent=turn,
         clone=clone,
     )
     if result["status"] != "applied":
         raise ValidationError("Could not start the task.")
-    job = BoardRun.objects.get(topic=topic, item_id=item_id)
-    job.parent_turn = turn
-    job.request_id = request_id
-    job.save(update_fields=["parent_turn", "request_id"])
     topic.refresh_from_db()
     target = str(turn.target_message_id or turn.message_id)
-    for item in topic.state.get("tasks", []):
-        if item["id"] == str(item_id):
-            item["from_thread"] = target
-            break
+    item = _task(topic, item_id)
+    if item is None:
+        raise ValidationError("The person removed this task.")
+    item["from_thread"] = target
+    held = bool(item.get("review_before_start"))
+    if held:
+        item["delegated"] = {"turn": turn.pk, "request": str(request_id), "clone": list(clone)}
     for thread in topic.state.get("threads", []):
         if thread["id"] == target:
-            thread.setdefault("outcomes", []).append({"Task": str(item_id)})
+            thread.setdefault("outcomes", []).append({"Task": item_id})
             break
     topic.save(update_fields=["state"])
-    return {"item_id": str(item_id), "task_id": str(job.task_id), "run_id": str(job.run_id)}
+    if held:
+        return _held(item_id)
+    job = BoardRun.objects.get(topic=topic, item_id=item_id)
+    job.request_id = request_id
+    job.save(update_fields=["request_id"])
+    return {"item_id": item_id, "status": "started", "task_id": str(job.task_id), "run_id": str(job.run_id)}
 
 
 @transaction.atomic
@@ -115,6 +137,9 @@ def wait_for_children(
         raise ValidationError("The topic conversation is not running.")
     if ChildWait.objects.filter(turn=turn, parent_run_id=turn.run_id, status="waiting").exists():
         raise ValidationError("This conversation is already waiting for tasks.")
+    held = [item for item in requested if (_task(topic, item) or {}).get("review_before_start")]
+    if held:
+        return {"status": "needs_approval", "item_ids": held}
     jobs = []
     for item in requested:
         job = topic.board_runs.filter(item_id=item, parent_turn__isnull=False).order_by("-id").first()

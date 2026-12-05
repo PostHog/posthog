@@ -74,7 +74,6 @@ export interface Routine {
     enabled: boolean
     external_id: string
     health: Variant
-    uncertain_manual_run?: string
 }
 export interface WorkState {
     topic: { name: string; routines?: Routine[] }

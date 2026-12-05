@@ -215,21 +215,6 @@ def validate_watches(watches: list[JsonObject]) -> set[str]:
     return ids
 
 
-def _destinations(topic: JsonObject) -> list[JsonObject]:
-    return [*topic["routines"], topic["fallback"]]
-
-
-def assign_watches(state: JsonObject, routine_id: str, watches: list[JsonObject]) -> None:
-    ids = validate_watches(watches)
-    destinations = _destinations(state["topic"])
-    lookup(destinations, routine_id, "routine")
-    for routine in destinations:
-        if routine["id"] == routine_id:
-            routine["watches"] = list(watches)
-        else:
-            routine["watches"] = [watch for watch in routine["watches"] if watch["id"] not in ids]
-
-
 def _replace_sources(state: JsonObject, sources: list[JsonObject], actor: Actor, text: str, now: str) -> None:
     validate_watches(sources)
     state["topic"]["context_sources"] = sources
@@ -271,43 +256,15 @@ def select_github_repository(state: JsonObject, previous: str | None, new_id: st
     return True
 
 
-def _set_scout_feed(state: JsonObject, feed: str | None, now: str) -> None:
-    settings = state["topic"]["settings"]
-    if feed is None:
-        settings.pop("scout_feed", None)
-        text = "Stopped PostHog Scout reports."
-    else:
-        feed = feed.strip()[:200]
-        settings["scout_feed"] = feed
-        text = f"Receiving PostHog Scout reports about “{feed}”." if feed else "Receiving PostHog Scout reports."
-    _topic_changed(state, now, text)
-
-
-def _set_topic_setting(state: JsonObject, key: str, enabled: bool, now: str) -> None:
-    if key not in {"check_facts", "system:check-facts"}:
-        raise ValidationError("This setting is not supported.")
-    settings = state["topic"]["settings"]
-    if settings["check_facts"] != enabled:
-        settings["check_facts"] = enabled
-        _topic_changed(state, now, f"Changed {key} to {str(enabled).lower()}")
-
-
 def _set_routine(state: JsonObject, binding: JsonObject, now: str) -> None:
     topic = state["topic"]
     routines = topic["routines"]
     routine_id = binding["id"]
     existing = next((item for item in routines if item["id"] == routine_id), None)
-    if (
-        routine_id == topic["fallback"]["id"]
-        or binding["backend"] in {"local", "system"}
-        or (existing is not None and existing["backend"] == "system")
-    ):
+    if binding["backend"] != "posthog":
         raise ValidationError("This routine cannot be changed.")
-    watches = binding.get("watches", [])
-    validate_watches(watches)
     info = {
         **{field: binding[field] for field in ("id", "name", "trigger", "backend", "external_id")},
-        "watches": list(existing["watches"]) if existing is not None else [],
         "enabled": binding.get("enabled", True),
         "last_run": None,
         "health": "Unknown",
@@ -316,8 +273,6 @@ def _set_routine(state: JsonObject, binding: JsonObject, now: str) -> None:
         routines.append(info)
     else:
         routines[routines.index(existing)] = info
-    if watches:
-        assign_watches(state, routine_id, watches)
     _topic_changed(state, now, f"Linked the routine “{binding['name']}”.")
     held = [
         task["id"]
@@ -331,14 +286,6 @@ def _set_routine(state: JsonObject, binding: JsonObject, now: str) -> None:
 
         for task_id in held:
             routine_review_changed(state, task_id, now)
-
-
-def _acknowledge_dispatch(state: JsonObject, routine_id: str, expected: str, now: str) -> None:
-    routine = lookup(state["topic"]["routines"], routine_id, "routine")
-    if routine.get("uncertain_manual_run") != expected:
-        raise ValidationError("The uncertain run changed. Refresh before acknowledging it.")
-    routine.pop("uncertain_manual_run")
-    _topic_changed(state, now, f"Acknowledged the uncertain run of {routine_id}.")
 
 
 def apply(state: JsonObject, command: JsonObject, now: str) -> bool:
@@ -360,20 +307,12 @@ def apply(state: JsonObject, command: JsonObject, now: str) -> bool:
             _add_source(state, command["source"], command.get("by_agent", False), now)
         case "RemoveContextSource":
             _remove_source(state, command["source"], now)
-        case "SelectGithubRepository":
-            select_github_repository(state, command.get("previous"), command["id"], command["repository"], now)
-        case "SetScoutFeed":
-            _set_scout_feed(state, command.get("feed"), now)
         case "AddFact":
             add_fact(state, command["fact"], now)
         case "RemoveFact":
             _remove_fact(state, command["fact"], now)
         case "RestoreFact":
             _restore_fact(state, command["fact"], now)
-        case "SetTopicSetting":
-            _set_topic_setting(state, command["key"], command["enabled"], now)
-        case "AcknowledgeRoutineDispatch":
-            _acknowledge_dispatch(state, command["routine"], command["expected"], now)
         case "SetRoutine":
             _set_routine(state, command["routine"], now)
         case _:

@@ -209,6 +209,23 @@ class HogsTaskStartResultSerializer(serializers.Serializer):
     run_id = serializers.UUIDField(help_text="The child run ID.")
 
 
+class HogsTaskStartStatus(models.TextChoices):
+    STARTED = "started", "started"
+    NEEDS_APPROVAL = "needs_approval", "needs_approval"
+
+
+class HogsTaskStartOutcomeSerializer(HogsTaskStartResultSerializer):
+    status = serializers.ChoiceField(
+        choices=HogsTaskStartStatus.choices,
+        help_text=(
+            "started: the task runs now. needs_approval: a rule asks the person to approve new tasks, so the task "
+            "waits in Needs you and has no run yet. It starts when the person approves it."
+        ),
+    )
+    task_id = serializers.UUIDField(allow_null=True, help_text="The child task ID, or null while the task waits.")
+    run_id = serializers.UUIDField(allow_null=True, help_text="The child run ID, or null while the task waits.")
+
+
 class HogsTaskWaitSerializer(serializers.Serializer):
     request_id = request_id_field("wait")
     item_ids = serializers.ListField(
@@ -227,7 +244,12 @@ class HogsTaskAnswerSerializer(serializers.Serializer):
 
 
 class HogsTaskWaitResultSerializer(serializers.Serializer):
-    status = serializers.CharField(help_text="The wait status.")
+    status = serializers.CharField(
+        help_text=(
+            "The wait status: waiting, resumed or cancelled. needs_approval means some selected tasks wait for the "
+            "person's approval and nothing was registered; item_ids then lists only those tasks."
+        )
+    )
     item_ids = serializers.ListField(child=serializers.UUIDField(), help_text="The selected board item IDs.")
 
 
@@ -390,7 +412,7 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         return Response(HogsTopicSerializer(topic).data)
 
     @extend_schema(
-        operation_id="hogs_topics_start_task", request=HogsTaskStartSerializer, responses=HogsTaskStartResultSerializer
+        operation_id="hogs_topics_start_task", request=HogsTaskStartSerializer, responses=HogsTaskStartOutcomeSerializer
     )
     @action(methods=["post"], detail=True, url_path="tasks/start", required_scopes=["hogs_task:write"])
     def start_task(self, request: Request, pk: UUID, **kwargs: Any) -> Response:
@@ -408,7 +430,7 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             instructions=payload.validated_data["brief"],
             clone=tuple(payload.validated_data["clone"]),
         )
-        return Response(HogsTaskStartResultSerializer(result).data)
+        return Response(HogsTaskStartOutcomeSerializer(result).data)
 
     @extend_schema(
         operation_id="hogs_topics_wait_tasks", request=HogsTaskWaitSerializer, responses=HogsTaskWaitResultSerializer

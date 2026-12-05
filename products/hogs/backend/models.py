@@ -8,8 +8,8 @@ from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 
 class Topic(TeamScopedRootMixin):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+")
-    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+", db_constraint=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+", db_constraint=False)
     title = models.CharField(max_length=255)
     mission = models.TextField()
     # Version of the Signals projection last announced to replicas. Signals owns the scout and report rows.
@@ -34,7 +34,7 @@ class CommandReceipt(models.Model):
     revision = models.PositiveBigIntegerField()
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["topic", "command_id"], name="meep_unique_topic_command")]
+        constraints = [models.UniqueConstraint(fields=["topic", "command_id"], name="hogs_unique_topic_command")]
 
 
 class ChatTurn(models.Model):
@@ -49,22 +49,7 @@ class ChatTurn(models.Model):
 
     class Meta:
         ordering = ["id"]
-        constraints = [models.UniqueConstraint(fields=["topic", "message_id"], name="meep_unique_topic_message")]
-
-
-class WorkspaceView(TeamScopedRootMixin):
-    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+")
-    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
-    id = models.UUIDField(primary_key=True)
-    state = models.JSONField(default=dict)
-
-
-class ViewReceipt(models.Model):
-    view = models.ForeignKey(WorkspaceView, on_delete=models.CASCADE)
-    command_id = models.UUIDField()
-
-    class Meta:
-        constraints = [models.UniqueConstraint(fields=["view", "command_id"], name="meep_unique_view_command")]
+        constraints = [models.UniqueConstraint(fields=["topic", "message_id"], name="hogs_unique_topic_message")]
 
 
 class FileRevision(models.Model):
@@ -78,19 +63,9 @@ class FileRevision(models.Model):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["topic", "path", "revision"], name="meep_unique_file_revision"),
-            models.UniqueConstraint(fields=["topic", "path", "operation"], name="meep_unique_file_operation"),
+            models.UniqueConstraint(fields=["topic", "path", "revision"], name="hogs_unique_file_revision"),
+            models.UniqueConstraint(fields=["topic", "path", "operation"], name="hogs_unique_file_operation"),
         ]
-
-
-class ViewJob(models.Model):
-    view = models.ForeignKey(WorkspaceView, on_delete=models.CASCADE, related_name="jobs")
-    turn_id = models.UUIDField(unique=True)
-    session = models.UUIDField()
-    task_id = models.UUIDField()
-    run_id = models.UUIDField(unique=True)
-    generation = models.PositiveBigIntegerField()
-    finished = models.BooleanField(default=False)
 
 
 class BoardRun(models.Model):
@@ -105,9 +80,9 @@ class BoardRun(models.Model):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["topic", "request_id"], name="meep_unique_child_request"),
+            models.UniqueConstraint(fields=["topic", "request_id"], name="hogs_unique_child_request"),
             models.UniqueConstraint(
-                fields=["topic", "item_id"], condition=models.Q(finished=False), name="meep_one_live_board_run"
+                fields=["topic", "item_id"], condition=models.Q(finished=False), name="hogs_one_live_board_run"
             ),
         ]
 
@@ -122,4 +97,4 @@ class ChildWait(models.Model):
     status = models.CharField(max_length=16, default="waiting")
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["topic", "request_id"], name="meep_unique_child_wait")]
+        constraints = [models.UniqueConstraint(fields=["topic", "request_id"], name="hogs_unique_child_wait")]

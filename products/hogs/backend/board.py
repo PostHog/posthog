@@ -300,6 +300,7 @@ def start_run(
     delegated_parent: ChatTurn | None = None,
     clone: tuple[str, ...] = (),
     note: str = "",
+    request_id: UUID | None = None,
 ) -> dict:
     item = next(t for t in state["tasks"] if t["id"] == item_id)
     if item.get("billing") == "own-subscription":
@@ -364,7 +365,33 @@ def start_run(
     )
     if not created.latest_run:
         raise RuntimeError("PostHog did not create the board run.")
-    BoardRun.objects.create(topic=topic, item_id=item_id, task_id=created.task_id, run_id=created.latest_run.id)
+    BoardRun.objects.create(
+        topic=topic,
+        item_id=item_id,
+        task_id=created.task_id,
+        run_id=created.latest_run.id,
+        parent_turn=delegated_parent,
+        request_id=request_id,
+    )
+    return state
+
+
+def _start_approved(topic: Topic, state: dict, item_id: str) -> dict:
+    before = next((t for t in topic.state.get("tasks", []) if t["id"] == item_id), None)
+    item = next(t for t in state["tasks"] if t["id"] == item_id)
+    delegated = item.get("delegated")
+    if before is None or not before.get("review_before_start") or item["column"] != "Todo" or not delegated:
+        return state
+    turn = topic.turns.filter(pk=delegated["turn"]).first()
+    state = start_run(
+        topic,
+        state,
+        item_id,
+        delegated_parent=turn,
+        clone=tuple(delegated["clone"]),
+        request_id=UUID(delegated["request"]),
+    )
+    next(t for t in state["tasks"] if t["id"] == item_id).pop("delegated")
     return state
 
 
@@ -390,7 +417,11 @@ def apply_board_action(
         return state
     if kind == "SendBack":
         return send_back(topic, state, item_id, command.get("note") or "")
+    if kind == "Approve":
+        return _start_approved(topic, state, item_id)
     if kind not in ("StartTask", "StartTaskWithInput", "AddConfiguredTask") or command.get("start") is False:
+        return state
+    if next(t for t in state["tasks"] if t["id"] == item_id).get("review_before_start"):
         return state
     return start_run(topic, state, item_id, delegated_parent=delegated_parent, clone=clone)
 
@@ -453,7 +484,6 @@ def topic_artifacts(team_id: int, owner_id: int, topic_id: UUID) -> list[dict[st
                     "id": str(artifact["id"]),
                     "name": str(artifact.get("name") or "file"),
                     "kind": str(artifact.get("type") or "output"),
-                    "version": 0,
                     "size": artifact.get("size") if isinstance(artifact.get("size"), int) else None,
                     "content_type": artifact.get("content_type"),
                     "updated_at": artifact.get("uploaded_at"),

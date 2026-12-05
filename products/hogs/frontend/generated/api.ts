@@ -24,6 +24,7 @@ import type {
     HogsSourceApi,
     HogsTaskAnswerApi,
     HogsTaskStartApi,
+    HogsTaskStartOutcomeApi,
     HogsTaskStartResultApi,
     HogsTaskWaitApi,
     HogsTaskWaitResultApi,
@@ -305,8 +306,8 @@ export const hogsTopicsStartTask = async (
     id: string,
     hogsTaskStartApi: HogsTaskStartApi,
     options?: RequestInit
-): Promise<HogsTaskStartResultApi> => {
-    return apiMutator<HogsTaskStartResultApi>(getHogsTopicsStartTaskUrl(projectId, id), {
+): Promise<HogsTaskStartOutcomeApi> => {
+    return apiMutator<HogsTaskStartOutcomeApi>(getHogsTopicsStartTaskUrl(projectId, id), {
         ...options,
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },

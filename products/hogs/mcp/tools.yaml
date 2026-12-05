@@ -11,7 +11,7 @@ tools:
             destructive: false
             idempotent: true
         title: Start a task
-        description: Start an independent task for this topic. The request ID can be any short text, such as a UUID or a name like 'signups-report-1'. Reuse it when retrying.
+        description: Start an independent task for this topic. The request ID can be any short text, such as a UUID or a name like 'signups-report-1'. Reuse it when retrying. If the result status is needs_approval, a rule asks the person to approve new tasks. The task waits in Needs you and starts when they approve it. Tell the person, and do not wait for it. You get its result in a later turn after it runs. If a rule blocks new tasks, the call fails and no task is created.
     hogs-task-wait:
         operation: hogs_topics_wait_tasks
         enabled: true
@@ -20,7 +20,7 @@ tools:
             destructive: false
             idempotent: true
         title: Wait for tasks
-        description: Wait for the selected tasks. The request ID can be any short text. Reuse it when retrying.
+        description: Wait for the selected tasks. The request ID can be any short text. Reuse it when retrying. If the status is needs_approval, the listed tasks wait for the person's approval and nothing was registered. Tell the person, and wait only for tasks that started.
     hogs-task-answer:
         operation: hogs_topics_answer_task
         enabled: true

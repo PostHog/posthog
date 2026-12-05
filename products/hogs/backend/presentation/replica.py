@@ -39,20 +39,7 @@ class FileParser(BaseParser):
         return {"contents": contents}
 
 
-class HealthSerializer(serializers.Serializer):
-    owner_id = serializers.UUIDField()
-    version = serializers.CharField(default="1")
-    cursor = serializers.IntegerField()
-    posthog = serializers.BooleanField(default=True)
-
-
-class ConnectionsSerializer(serializers.Serializer):
-    connections = serializers.ListField(child=serializers.DictField())
-
-
 class RoutineDetailsSerializer(DataclassSerializer):
-    runs = serializers.ListField(read_only=True, default=list)
-
     class Meta:
         dataclass = RoutineDetails
 
@@ -109,12 +96,6 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         super().initial(request, *args, **kwargs)
         if is_sandbox_oauth_request(request):
             raise PermissionDenied("Use the topic tools for this task.")
-
-    @action(detail=False, methods=["get"], required_scopes=["hogs:read"])
-    def health(self, request: Request, **kwargs: Any) -> Response:
-        return Response(
-            HealthSerializer({"owner_id": request.user.uuid, "cursor": api.cursor(self.team_id, request.user.pk)}).data
-        )
 
     @action(detail=False, methods=["post"], required_scopes=["hogs:write", "task:write"])
     def commands(self, request: Request, **kwargs: Any) -> Response:
@@ -185,31 +166,6 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     )
     def stop_thread(self, request: Request, topic_id: UUID, thread_id: UUID, **kwargs: Any) -> Response:
         return Response(api.stop_chat(self.team_id, request.user.pk, topic_id, thread_id))
-
-    @action(detail=False, methods=["get"], required_scopes=["hogs:read"])
-    def connections(self, request: Request, **kwargs: Any) -> Response:
-        return Response(ConnectionsSerializer({"connections": [self._connection()]}).data)
-
-    def _connection(self) -> dict[str, Any]:
-        return {
-            "id": "posthog",
-            "kind": "posthog",
-            "label": "PostHog",
-            "account": self.team.name,
-            "health": "ok",
-            "summary": "Signed in to PostHog",
-            "grants": api.grants(self.team_id, self.request.user.pk),
-        }
-
-    @action(
-        detail=False,
-        methods=["put"],
-        url_path=r"connections/posthog/topics/(?P<topic_id>[0-9a-fA-F-]{36})",
-        required_scopes=["hogs:write"],
-    )
-    def grant(self, request: Request, topic_id: UUID, **kwargs: Any) -> Response:
-        api.topic_snapshot(self.team_id, request.user.pk, topic_id)
-        return Response(self._connection())
 
     @action(
         detail=False,
@@ -287,12 +243,6 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             team_id=self.team_id, owner_id=request.user.pk, topic_id=topic_id, routine=routine
         )
         return Response(RoutineDetailsSerializer(details).data)
-
-    @routine_details.mapping.put
-    def routine_enable(self, request: Request, topic_id: UUID, routine: str, **kwargs: Any) -> Response:
-        raise serializers.ValidationError(
-            "Ask the topic chat to turn this routine on. It checks the delivery setup first."
-        )
 
     @action(detail=False, methods=["get"], url_path="sources/posthog", required_scopes=["hogs:read", "insight:read"])
     def posthog_sources(self, request: Request, **kwargs: Any) -> Response:
