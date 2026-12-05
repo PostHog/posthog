@@ -22,6 +22,8 @@ from rest_framework.exceptions import PermissionDenied
 
 from posthog.hogql.database.database import access_controlled_posthog_tables
 
+from posthog.constants import AvailableFeature, UserType
+from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.user import User
 from posthog.query_status_access import credential_denied_read_scopes
@@ -170,7 +172,9 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[
         .values_list(
             "credential_denied_scopes",
             "credential_personal_api_key_id",
+            "user_id",
             "team__organization_id",
+            "team__organization__members_can_use_personal_api_keys",
             "key_scopes",
             "key_scoped_teams",
             "key_scoped_organizations",
@@ -179,13 +183,23 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[
     )
     if row is None:
         return frozenset()
-    snapshot, key_id, organization_id, key_scopes, key_scoped_teams, key_scoped_organizations = row
+    (
+        snapshot,
+        key_id,
+        user_id,
+        organization_id,
+        members_can_use_keys,
+        key_scopes,
+        key_scoped_teams,
+        key_scoped_organizations,
+    ) = row
     if key_id is not None and (
         # `scopes` is never null on a stored key, so a null here means the key is gone or refused above.
         key_scopes is None
         or (bool(key_scoped_teams) and team_id not in key_scoped_teams)
         or (bool(key_scoped_organizations) and str(organization_id) not in key_scoped_organizations)
-        or _key_lacks_query_read(key_scopes)
+        or _key_lacks_run_scopes(key_scopes)
+        or (not members_can_use_keys and _organization_bars_member_key(organization_id, user_id))
     ):
         raise PermissionDenied("The API key that started this run is no longer valid for it.")
     denied = set(snapshot or ())
@@ -194,9 +208,25 @@ def run_credential_denied_scopes(team_id: int, run_id: str | None) -> frozenset[
     return frozenset(denied)
 
 
-def _key_lacks_query_read(key_scopes: list[str]) -> bool:
+def _key_lacks_run_scopes(key_scopes: list[str]) -> bool:
+    """Whether the key lost a scope the run endpoints require, so it could not start this run now."""
     held = translate_renamed_scopes(key_scopes)
-    return "*" not in held and bool(scopes_not_covered(held, ["query:read"]))
+    return "*" not in held and bool(scopes_not_covered(held, ["notebook:write", "query:read"]))
+
+
+def _organization_bars_member_key(organization_id: UUID, user_id: int | None) -> bool:
+    """`organization_refuses_human_member_api_key` without a request: the organization turned off personal API
+    keys for members, and the key's owner is a human below admin."""
+    organization = Organization.objects.get(id=organization_id)
+    if not organization.is_feature_available(AvailableFeature.ORGANIZATION_SECURITY_SETTINGS):
+        return False
+    if User.objects.filter(id=user_id, type=UserType.SERVICE_ACCOUNT).exists():
+        return False
+    return (
+        OrganizationMembership.objects.with_effective_level()
+        .filter(organization_id=organization_id, user_id=user_id, resolved_level__lt=OrganizationMembership.Level.ADMIN)
+        .exists()
+    )
 
 
 def running_kernel_read_scopes(notebook: Notebook, user: User | None) -> list[str]:

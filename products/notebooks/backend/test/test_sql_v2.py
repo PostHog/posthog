@@ -928,6 +928,13 @@ class TestSQLV2Run(APIBaseTest):
             ("key_rolled_after_dispatch", ["notebook:write", "query:read", "tracing:read"], "roll", None, 403),
             ("key_moved_to_other_org", ["notebook:write", "query:read", "tracing:read"], "other_org", None, 403),
             ("key_lost_query_read", ["notebook:write", "query:read", "tracing:read"], "drop_query", None, 403),
+            (
+                "org_turned_off_member_keys",
+                ["notebook:write", "query:read", "tracing:read"],
+                "org_bars_keys",
+                None,
+                403,
+            ),
         ]
     )
     @patch("products.notebooks.backend.sql_v2_data_plane.get_query_status", return_value=_TRACE_STATUS)
@@ -963,6 +970,17 @@ class TestSQLV2Run(APIBaseTest):
         elif key_change == "drop_query":
             api_key.scopes = ["notebook:write", "tracing:read"]
             api_key.save(update_fields=["scopes"])
+        elif key_change == "org_bars_keys":
+            self.organization.available_product_features = [
+                {
+                    "key": AvailableFeature.ORGANIZATION_SECURITY_SETTINGS,
+                    "name": AvailableFeature.ORGANIZATION_SECURITY_SETTINGS,
+                }
+            ]
+            self.organization.members_can_use_personal_api_keys = False
+            self.organization.save(update_fields=["available_product_features", "members_can_use_personal_api_keys"])
+            self.organization_membership.level = OrganizationMembership.Level.MEMBER
+            self.organization_membership.save(update_fields=["level"])
         # The sandbox fetches without the key, so the run carries what the key may not read.
         token = mint_data_plane_token(self.notebook.short_id, self.team.id, self.user.id, response.json()["run_id"])
         denied_at_enqueue: list[frozenset[str]] = []
