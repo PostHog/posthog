@@ -16,7 +16,7 @@ import contextlib
 import subprocess
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from urllib.parse import quote_plus
+from urllib.parse import quote
 
 from django.conf import settings
 from django.core.management import call_command
@@ -659,8 +659,8 @@ def start_flags_service() -> Callable[[], None]:
 
 def _default_test_database_url() -> str:
     database = connections["default"].settings_dict
-    user = quote_plus(database.get("USER") or "")
-    password = f":{quote_plus(database['PASSWORD'])}" if database.get("PASSWORD") else ""
+    user = quote(database.get("USER") or "", safe="")
+    password = f":{quote(database['PASSWORD'], safe='')}" if database.get("PASSWORD") else ""
     host = database.get("HOST") or "localhost"
     port = database.get("PORT") or "5432"
     return f"postgres://{user}{password}@{host}:{port}/{database['NAME']}"

@@ -269,7 +269,7 @@ def test_flags_service_reads_only_the_eval_databases(tmp_path: Path) -> None:
     eval_database = SimpleNamespace(
         settings_dict={
             "USER": "posthog",
-            "PASSWORD": "p@ss",
+            "PASSWORD": "p@ss word",
             "HOST": "db",
             "PORT": "5432",
             "NAME": "test_posthog_ai_eval",
@@ -302,7 +302,7 @@ def test_flags_service_reads_only_the_eval_databases(tmp_path: Path) -> None:
     env = start.call_args.kwargs["env"]
     assert start.call_args.kwargs["port"] == FLAGS_SERVICE_PORT
     assert env["ADDRESS"] == f"127.0.0.1:{FLAGS_SERVICE_PORT}"
-    assert env["READ_DATABASE_URL"] == "postgres://posthog:p%40ss@db:5432/test_posthog_ai_eval"
+    assert env["READ_DATABASE_URL"] == "postgres://posthog:p%40ss%20word@db:5432/test_posthog_ai_eval"
     assert env["WRITE_DATABASE_URL"] == env["READ_DATABASE_URL"]
     assert env["PERSONS_READ_DATABASE_URL"] == "postgres://posthog@db:5432/test_posthog_ai_eval_persons"
     assert env["PERSONS_WRITE_DATABASE_URL"] == env["PERSONS_READ_DATABASE_URL"]
