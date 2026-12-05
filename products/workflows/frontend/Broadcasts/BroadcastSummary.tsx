@@ -46,7 +46,7 @@ import { BroadcastRunNotSent } from './BroadcastRunNotSent'
 import { BroadcastSceneHeader } from './BroadcastSceneHeader'
 import { broadcastSendingLogic } from './broadcastSendingLogic'
 import { broadcastSentLogic } from './broadcastSentLogic'
-import { type BroadcastChannel, type BroadcastRunStatus, getRunStatus } from './broadcastsLogic'
+import { type BroadcastChannel, type BroadcastRunStatus, getRunStatus, readsAsArchived } from './broadcastsLogic'
 import { BroadcastStatusTag } from './BroadcastStatusTag'
 import { BroadcastStillToSend } from './BroadcastStillToSend'
 import { broadcastPath } from './broadcastUsage'
@@ -491,7 +491,7 @@ export function BroadcastSummary(): JSX.Element {
         userAccessLevel: broadcast?.user_access_level,
         canMoveToDraft,
         canEditContent,
-        isArchived: broadcast?.status === 'archived',
+        isArchived: !!broadcast && readsAsArchived(broadcast),
         batchJobStatuses: hasLoadedBatchJobs ? batchJobs.map((job) => job.status) : null,
         onMoveToDraft: confirmMoveToDraft,
         onSendAgain: duplicateBroadcast,

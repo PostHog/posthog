@@ -14,7 +14,11 @@ from posthog.exceptions_capture import capture_exception
 from posthog.plugins.plugin_server_api import get_hog_flow_in_flight_count, resume_hog_flow_batch_job
 
 from products.cohorts.backend.models.cohort import Cohort
-from products.workflows.backend.facade.contracts import WorkflowBatchJob, WorkflowBatchJobNotFound
+from products.workflows.backend.facade.contracts import (
+    WorkflowBatchJob,
+    WorkflowBatchJobNotFound,
+    WorkflowNotActiveForBatchRun,
+)
 from products.workflows.backend.facade.enums import HogFlowBatchJobState, HogFlowScheduleStatus
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
@@ -53,15 +57,31 @@ def create_batch_job(
     status: HogFlowBatchJobState | None = None,
 ) -> WorkflowBatchJob:
     """Save the job row. Its post_save receiver dispatches the run to the plugin server."""
-    job = HogFlowBatchJob.objects.create(
-        id=batch_job_id,
-        team_id=team_id,
-        hog_flow_id=hog_flow_id,
-        created_by_id=created_by_id,
-        variables=variables,
-        filters=filters,
-        **({} if status is None else {"status": status}),
-    )
+    dispatch_error: Exception | None = None
+    with transaction.atomic():
+        # Under the workflow's lock, so a stop or the archive of a finished broadcast either commits first
+        # and is seen here, or waits and sees this job.
+        if (
+            not HogFlow.objects.select_for_update()
+            .filter(team_id=team_id, pk=hog_flow_id, status=HogFlow.State.ACTIVE)
+            .exists()
+        ):
+            raise WorkflowNotActiveForBatchRun()
+        try:
+            job = HogFlowBatchJob.objects.create(
+                id=batch_job_id,
+                team_id=team_id,
+                hog_flow_id=hog_flow_id,
+                created_by_id=created_by_id,
+                variables=variables,
+                filters=filters,
+                **({} if status is None else {"status": status}),
+            )
+        except Exception as error:
+            # Keep the saved job when only the dispatch failed: it may still have queued the resolver.
+            dispatch_error = error
+    if dispatch_error is not None:
+        raise dispatch_error
     return to_batch_job(job)
 
 
@@ -164,17 +184,19 @@ def filter_by_broadcast_status(queryset: QuerySet[HogFlow], statuses: Collection
         ),
     )
     live = Q(status=HogFlow.State.ACTIVE)
+    # A broadcast the system archived after its send finished still reads as sent.
+    sent = live | Q(status=HogFlow.State.ARCHIVED, archived_as_sent=True)
     # Only a wizard launch always leaves a schedule or a run. An opened workflow can wait for an API send.
     nothing_to_come = Q(_latest_run_status__isnull=True, _has_pending_schedule=False)
     unfinished_launch = nothing_to_come & Q(origin_product="broadcasts")
     running = [HogFlowBatchJobState.WAITING, HogFlowBatchJobState.QUEUED, HogFlowBatchJobState.ACTIVE]
     conditions = {
         "draft": Q(status=HogFlow.State.DRAFT),
-        "archived": Q(status=HogFlow.State.ARCHIVED),
+        "archived": Q(status=HogFlow.State.ARCHIVED, archived_as_sent=False),
         "sending": live & Q(_latest_run_status__in=running),
-        "sent": live & Q(_latest_run_status=HogFlowBatchJobState.COMPLETED, _has_pending_schedule=False),
+        "sent": sent & Q(_latest_run_status=HogFlowBatchJobState.COMPLETED, _has_pending_schedule=False),
         # Kept apart from failed, because a sender who sees Failed can resend and reach the same people twice.
-        "partially_sent": live
+        "partially_sent": sent
         & Q(_latest_run_status=HogFlowBatchJobState.PARTIALLY_FAILED, _has_pending_schedule=False),
         "scheduled": live
         & (

@@ -2595,6 +2595,15 @@ describe('CDP API', () => {
         let countHogFlow: HogFlow
         let mockCountInFlightJobs: jest.Mock
 
+        // Mirrors Django's mint (posthog/plugins/plugin_server_api.py) with the shared dev/test keys.
+        const countAuth = (
+            teamId: number,
+            hogFlowId: string,
+            { secret = 'local-dev-workflows-cancel-jwt', audience = 'posthog:workflows:in_flight_count' } = {}
+        ) => ({
+            Authorization: `Bearer ${jwt.sign({ team_id: teamId, hog_flow_id: hogFlowId }, secret, { audience, expiresIn: '2m' })}`,
+        })
+
         beforeEach(async () => {
             mockCountInFlightJobs = jest
                 .fn()
@@ -2621,19 +2630,46 @@ describe('CDP API', () => {
         })
 
         it('returns the in-flight job count for a workflow', async () => {
-            const res = await supertest(app).get(
-                `/api/projects/${countHogFlow.team_id}/hog_flows/${countHogFlow.id}/in_flight_count`
-            )
+            const res = await supertest(app)
+                .get(`/api/projects/${countHogFlow.team_id}/hog_flows/${countHogFlow.id}/in_flight_count`)
+                .set(countAuth(countHogFlow.team_id, countHogFlow.id))
 
             expect(res.status).toEqual(200)
             expect(res.body).toEqual({ count: 3, by_action: { delay_1: 2 }, position_unknown: 1 })
             expect(mockCountInFlightJobs).toHaveBeenCalledWith(countHogFlow.team_id, countHogFlow.id)
         })
 
+        it('accepts a token signed with the reschedule key, which the celery worker holds', async () => {
+            const res = await supertest(app)
+                .get(`/api/projects/${countHogFlow.team_id}/hog_flows/${countHogFlow.id}/in_flight_count`)
+                .set(countAuth(countHogFlow.team_id, countHogFlow.id, { secret: 'local-dev-workflows-reschedule-jwt' }))
+
+            expect(res.status).toEqual(200)
+        })
+
+        it.each([
+            ['no token', () => ({})],
+            ['the shared internal secret', () => ({ 'X-Internal-Api-Secret': 'any' })],
+            [
+                'another audience',
+                () => countAuth(countHogFlow.team_id, countHogFlow.id, { audience: 'posthog:workflows:manual_run' }),
+            ],
+            ['another workflow', () => countAuth(countHogFlow.team_id, new UUIDT().toString())],
+            ['an unknown key', () => countAuth(countHogFlow.team_id, countHogFlow.id, { secret: 'not-a-key' })],
+        ])('rejects %s', async (_name, headers) => {
+            const res = await supertest(app)
+                .get(`/api/projects/${countHogFlow.team_id}/hog_flows/${countHogFlow.id}/in_flight_count`)
+                .set(headers())
+
+            expect(res.status).toEqual(401)
+            expect(mockCountInFlightJobs).not.toHaveBeenCalled()
+        })
+
         it('errors if missing hog flow', async () => {
-            const res = await supertest(app).get(
-                `/api/projects/${countHogFlow.team_id}/hog_flows/${new UUIDT().toString()}/in_flight_count`
-            )
+            const missingId = new UUIDT().toString()
+            const res = await supertest(app)
+                .get(`/api/projects/${countHogFlow.team_id}/hog_flows/${missingId}/in_flight_count`)
+                .set(countAuth(countHogFlow.team_id, missingId))
 
             expect(res.status).toEqual(404)
             expect(res.body.error).toEqual('Workflow not found')
@@ -2642,9 +2678,9 @@ describe('CDP API', () => {
         it("errors when requesting another team's hog flow", async () => {
             const otherTeamId = await createTeam(hub.postgres, team.organization_id)
 
-            const res = await supertest(app).get(
-                `/api/projects/${otherTeamId}/hog_flows/${countHogFlow.id}/in_flight_count`
-            )
+            const res = await supertest(app)
+                .get(`/api/projects/${otherTeamId}/hog_flows/${countHogFlow.id}/in_flight_count`)
+                .set(countAuth(otherTeamId, countHogFlow.id))
 
             expect(res.status).toEqual(404)
             expect(res.body.error).toEqual('Workflow not found')
@@ -2654,9 +2690,9 @@ describe('CDP API', () => {
         it('errors if the cyclotron producer is not configured', async () => {
             api['batchResolverProducer'] = null
 
-            const res = await supertest(app).get(
-                `/api/projects/${countHogFlow.team_id}/hog_flows/${countHogFlow.id}/in_flight_count`
-            )
+            const res = await supertest(app)
+                .get(`/api/projects/${countHogFlow.team_id}/hog_flows/${countHogFlow.id}/in_flight_count`)
+                .set(countAuth(countHogFlow.team_id, countHogFlow.id))
 
             expect(res.status).toEqual(503)
         })

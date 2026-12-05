@@ -1176,13 +1176,13 @@ class TestHogFlowAPI(APIBaseTest):
                 },
             ),
             ("sending", {"Sending"}),
-            ("sent", {"Sent", "Sent after a failed run"}),
-            ("partially_sent", {"Some sends errored"}),
+            ("sent", {"Sent", "Sent after a failed run", "Archived after its send"}),
+            ("partially_sent", {"Some sends errored", "Archived after some sends errored"}),
             ("failed", {"Run failed", "Launch never finished"}),
             ("archived", {"Archived"}),
             (
                 "sent,failed",
-                {"Sent", "Sent after a failed run", "Run failed", "Launch never finished"},
+                {"Sent", "Sent after a failed run", "Archived after its send", "Run failed", "Launch never finished"},
             ),
         ]
     )
@@ -1196,9 +1196,15 @@ class TestHogFlowAPI(APIBaseTest):
             runs: tuple[str, ...] = (),
             schedule: str | None = None,
             origin_product: str | None = "broadcasts",
+            archived_as_sent: bool = False,
         ) -> None:
             flow = HogFlow.objects.create(
-                team=self.team, name=name, created_by=self.user, origin_product=origin_product, status=status
+                team=self.team,
+                name=name,
+                created_by=self.user,
+                origin_product=origin_product,
+                status=status,
+                archived_as_sent=archived_as_sent,
             )
             for minutes_ago, run in enumerate(reversed(runs)):
                 job = HogFlowBatchJob.objects.create(
@@ -1217,7 +1223,11 @@ class TestHogFlowAPI(APIBaseTest):
                 )
 
         create("Draft", status="draft")
-        create("Archived", status="archived")
+        create("Archived", status="archived", runs=("completed",))
+        create("Archived after its send", status="archived", runs=("completed",), archived_as_sent=True)
+        create(
+            "Archived after some sends errored", status="archived", runs=("partially_failed",), archived_as_sent=True
+        )
         create("Scheduled", schedule="active")
         create("Recurring between runs", runs=("completed",), schedule="active")
         create("Sending", runs=("active",))
@@ -7443,6 +7453,26 @@ class TestHogFlowAPI(APIBaseTest):
         )
         assert response.status_code == 400, response.json()
         assert "active" in response.json()["detail"].lower()
+
+    @patch(
+        "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
+    )
+    def test_post_hog_flow_batch_jobs_rejects_workflow_archived_after_status_read(self, mock_create_invocation):
+        flow_id = self._create_active_hog_flow()
+
+        def archive_mid_request(*args: Any, **kwargs: Any) -> None:
+            HogFlow.objects.filter(team_id=self.team.id, pk=flow_id).update(status="archived", archived_as_sent=True)
+
+        with patch(
+            "products.workflows.backend.presentation.views.hog_flow.reject_launch_reading_restricted_properties",
+            side_effect=archive_mid_request,
+        ):
+            response = self.client.post(f"/api/projects/{self.team.id}/hog_flows/{flow_id}/batch_jobs", {})
+
+        assert response.status_code == 400, response.json()
+        assert "active" in response.json()["detail"].lower()
+        assert not HogFlowBatchJob.objects.filter(team_id=self.team.id, hog_flow_id=flow_id).exists()
+        mock_create_invocation.assert_not_called()
 
     def test_post_hog_flow_batch_jobs_endpoint_nonexistent_flow(self):
         batch_job_data = {"variables": [{"key": "first_name", "value": "Test"}]}
