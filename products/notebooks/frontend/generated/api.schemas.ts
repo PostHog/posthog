@@ -346,19 +346,18 @@ export interface ReusableWidgetReviewRequestApi {
 }
 
 /**
- * * `claude-haiku-4-5` - claude-haiku-4-5
- * * `claude-sonnet-4-6` - claude-sonnet-4-6
+ * * `claude-haiku-5-5` - claude-haiku-5-5
  * * `claude-sonnet-5` - claude-sonnet-5
- * * `claude-opus-5` - claude-opus-5
+ * * `claude-sonnet-5-5` - claude-sonnet-5-5
+ * * `claude-opus-5-5` - claude-opus-5-5
  */
-export type WidgetGenerateRequestModelEnumApi =
-    (typeof WidgetGenerateRequestModelEnumApi)[keyof typeof WidgetGenerateRequestModelEnumApi]
+export type WidgetModelEnumApi = (typeof WidgetModelEnumApi)[keyof typeof WidgetModelEnumApi]
 
-export const WidgetGenerateRequestModelEnumApi = {
-    ClaudeHaiku45: 'claude-haiku-4-5',
-    ClaudeSonnet46: 'claude-sonnet-4-6',
+export const WidgetModelEnumApi = {
+    ClaudeHaiku55: 'claude-haiku-5-5',
     ClaudeSonnet5: 'claude-sonnet-5',
-    ClaudeOpus5: 'claude-opus-5',
+    ClaudeSonnet55: 'claude-sonnet-5-5',
+    ClaudeOpus55: 'claude-opus-5-5',
 } as const
 
 /**
@@ -384,11 +383,11 @@ export interface WidgetGenerateRequestApi {
     generation_id: string
     /** AI model used to generate the widget.
      *
-     * * `claude-haiku-4-5` - claude-haiku-4-5
-     * * `claude-sonnet-4-6` - claude-sonnet-4-6
+     * * `claude-haiku-5-5` - claude-haiku-5-5
      * * `claude-sonnet-5` - claude-sonnet-5
-     * * `claude-opus-5` - claude-opus-5 */
-    model?: WidgetGenerateRequestModelEnumApi
+     * * `claude-sonnet-5-5` - claude-sonnet-5-5
+     * * `claude-opus-5-5` - claude-opus-5-5 */
+    model?: WidgetModelEnumApi
     /** Whether to generate from scratch or improve the current source.
      *
      * * `initial` - initial
@@ -718,6 +717,18 @@ export interface NotebookVariableApi {
     value?: unknown
 }
 
+/**
+ * * `canvas` - Canvas
+ * * `grid` - Grid
+ */
+export type NotebookAppPresentationEnumApi =
+    (typeof NotebookAppPresentationEnumApi)[keyof typeof NotebookAppPresentationEnumApi]
+
+export const NotebookAppPresentationEnumApi = {
+    Canvas: 'canvas',
+    Grid: 'grid',
+} as const
+
 export interface NotebookAppTabApi {
     /**
      * Stable tab identifier.
@@ -733,6 +744,7 @@ export interface NotebookAppTabApi {
 
 /**
  * * `cell` - Notebook cell
+ * * `widget` - App widget
  * * `text` - Text
  * * `input` - Input
  * * `divider` - Divider
@@ -741,10 +753,24 @@ export type NotebookAppBlockKindEnumApi = (typeof NotebookAppBlockKindEnumApi)[k
 
 export const NotebookAppBlockKindEnumApi = {
     Cell: 'cell',
+    Widget: 'widget',
     Text: 'text',
     Input: 'input',
     Divider: 'divider',
 } as const
+
+export interface NotebookCanvasExportApi {
+    /**
+     * Dataframe slot read by the React canvas.
+     * @maxLength 128
+     */
+    slot: string
+    /**
+     * Stable ID of the notebook SQL cell supplying this slot.
+     * @maxLength 160
+     */
+    source_node_id: string
+}
 
 /**
  * * `auto` - Automatic
@@ -813,6 +839,7 @@ export interface NotebookAppBlockApi {
     /** Type of app component.
      *
      * * `cell` - Notebook cell
+     * * `widget` - App widget
      * * `text` - Text
      * * `input` - Input
      * * `divider` - Divider */
@@ -840,10 +867,14 @@ export interface NotebookAppBlockApi {
      */
     height?: number
     /**
-     * Source notebook cell ID.
+     * Source notebook cell ID or app widget placement ID.
      * @maxLength 160
      */
     node_id?: string
+    /** Generated version frozen in this app release. Assigned by the server on publication. */
+    widget_version_id?: string
+    /** Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data. */
+    canvas_exports?: NotebookCanvasExportApi[]
     /**
      * Markdown for a text component.
      * @maxLength 20000
@@ -905,6 +936,11 @@ export interface NotebookAppBlockApi {
 }
 
 export interface NotebookAppLayoutApi {
+    /** A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.
+     *
+     * * `canvas` - Canvas
+     * * `grid` - Grid */
+    presentation?: NotebookAppPresentationEnumApi
     /**
      * App title, falling back to the notebook title.
      * @maxLength 256
@@ -1853,6 +1889,37 @@ export interface ReusableWidgetForkRequestApi {
     version_id?: string | null
 }
 
+export interface NotebookWidgetGenerateRequestApi {
+    /**
+     * Instructions for the generated widget. Initial and improvement instructions accept up to 20,000 characters; regeneration accepts complete instructions up to 50,000 characters.
+     * @maxLength 50000
+     */
+    prompt: string
+    /** Idempotency key for this generation job. */
+    generation_id: string
+    /** AI model used to generate the widget.
+     *
+     * * `claude-haiku-5-5` - claude-haiku-5-5
+     * * `claude-sonnet-5` - claude-sonnet-5
+     * * `claude-sonnet-5-5` - claude-sonnet-5-5
+     * * `claude-opus-5-5` - claude-opus-5-5 */
+    model?: WidgetModelEnumApi
+    /** Whether to generate from scratch or improve the current source.
+     *
+     * * `initial` - initial
+     * * `regenerate` - regenerate
+     * * `improve` - improve */
+    generation_operation?: GenerationOperationEnumApi
+    /** Current widget version the improvement is based on. Required for improve operations. */
+    expected_current_version_id?: string
+    /**
+     * Exact source dataframe names to inspect for this generation. Use [] for a canvas without data. Omit to use completed notebook dataframes.
+     * @maxItems 32
+     * @items.maxLength 128
+     */
+    dataframes?: string[]
+}
+
 export interface WidgetPinRequestApi {
     /**
      * Immutable version to pin, or null to follow the reusable widget's latest version.
@@ -2124,6 +2191,28 @@ export type NotebooksWidgetSnapshotFrameParams = {
     version_id?: string
 }
 
+export type NotebooksWidgetDraftFrameParams = {
+    /**
+     * Maximum rows to return. Use zero to check the binding and schema only.
+     * @minimum 0
+     * @maximum 500
+     */
+    limit?: number
+    /**
+     * Zero-based row offset.
+     * @minimum 0
+     */
+    offset?: number
+    /**
+     * Completed run selected by the first page request.
+     */
+    run_id?: string
+    /**
+     * Version requesting the data.
+     */
+    version_id?: string
+}
+
 export type NotebooksWidgetFrameParams = {
     /**
      * Maximum rows to return. Use zero to check the binding and schema only.
@@ -2149,6 +2238,13 @@ export type NotebooksWidgetFrameParams = {
 export type NotebooksWidgetSourceParams = {
     /**
      * Immutable widget version whose source should be returned.
+     */
+    version_id?: string
+}
+
+export type NotebooksWidgetStatusParams = {
+    /**
+     * Immutable widget version to read. Defaults to the displayed version.
      */
     version_id?: string
 }

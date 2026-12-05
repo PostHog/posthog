@@ -1,6 +1,6 @@
 import { MOCK_TEAM_ID } from 'lib/api.mock'
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { BindLogic } from 'kea'
 import { expectLogic } from 'kea-test-utils'
 
@@ -19,6 +19,7 @@ import { AccessControlLevel } from '~/types'
 import {
     notebooksWidgetCancel,
     notebooksWidgetFrame,
+    notebooksWidgetGenerate,
     notebooksWidgetPin,
     notebooksWidgetSource,
     notebooksWidgetStatus,
@@ -30,6 +31,7 @@ import { notebookNodeGeneratedWidgetLogic } from './notebookNodeGeneratedWidgetL
 import { NotebookWidgetGenerationModal } from './NotebookWidgetGenerationModal'
 import { NOTEBOOK_FRAME_KEY_PREFIX } from './widgetArtifactBridge'
 import { WidgetFrameSessionContext } from './widgetFrameSession'
+import { NOTEBOOK_APP_MODEL, useWidgetModelOptions, type WidgetModel } from './widgetModels'
 
 jest.mock('scenes/notebooks/Notebook/migrations/migrate', () => {
     const actual = jest.requireActual('scenes/notebooks/Notebook/migrations/migrate')
@@ -52,7 +54,7 @@ jest.mock('react-intersection-observer', () => ({
 }))
 
 const SHORT_ID = 'generated-widget-progress'
-const MARKDOWN = '<Widget showFilters showResults nodeId="globe" prompt="Render a globe" model="claude-sonnet-4-6" />'
+const MARKDOWN = '<Widget showFilters showResults nodeId="globe" prompt="Render a globe" model="claude-sonnet-5-5" />'
 const cachedNotebook = {
     id: 'notebook-id',
     short_id: SHORT_ID,
@@ -98,7 +100,7 @@ describe('NotebookNodeGeneratedWidget', () => {
                 id: '00000000-0000-0000-0000-000000000001',
                 status: 'generating',
                 phase: 'generating_source',
-                model: 'claude-sonnet-4-6',
+                model: 'claude-sonnet-5-5',
                 created_at: '2026-08-27T12:00:00Z',
                 started_at: '2026-08-27T12:00:00Z',
             },
@@ -135,7 +137,22 @@ describe('NotebookNodeGeneratedWidget', () => {
         )
 
         expect(screen.getByText('Widget')).toBeTruthy()
-        await waitFor(() => expect(screen.getAllByText('Regenerating widget…')).toHaveLength(1))
+        await waitFor(() => expect(screen.getAllByText('Updating widget…')).toHaveLength(1))
+    })
+
+    it('offers the app model to enabled projects and preserves an existing selection after rollout ends', () => {
+        const flag = FEATURE_FLAGS.NOTEBOOK_APP_BUILDER
+        const appModel = expect.objectContaining({ value: NOTEBOOK_APP_MODEL })
+        featureFlagLogic.actions.setFeatureFlags([], { [flag]: false })
+        const { result, rerender } = renderHook((selected: WidgetModel | undefined) => useWidgetModelOptions(selected))
+        expect(result.current).not.toContainEqual(appModel)
+
+        act(() => featureFlagLogic.actions.setFeatureFlags([flag], { [flag]: true }))
+        expect(result.current).toContainEqual(appModel)
+
+        act(() => featureFlagLogic.actions.setFeatureFlags([], { [flag]: false }))
+        rerender(NOTEBOOK_APP_MODEL)
+        expect(result.current).toContainEqual(appModel)
     })
 
     it('keeps a markdown widget identity when its instructions are edited', async () => {
@@ -213,8 +230,40 @@ describe('NotebookNodeGeneratedWidget', () => {
             </BindLogic>
         )
 
-        expect(await screen.findByText('Regenerating widget…')).toBeTruthy()
+        expect(await screen.findByText('Updating widget…')).toBeTruthy()
     })
+
+    it.each(['claude-haiku-4-5', 'claude-sonnet-4-6'])(
+        'generates with the default model when settings contain %s',
+        async (model) => {
+            const status = await jest.mocked(notebooksWidgetStatus)('1', SHORT_ID, 'globe')
+            jest.mocked(notebooksWidgetStatus).mockResolvedValue({
+                ...status,
+                lifecycle_status: 'awaiting_generation',
+                current_version_id: null,
+                has_versions: false,
+                active_job: null,
+            })
+            jest.mocked(notebooksWidgetGenerate).mockResolvedValue(status)
+            logic.actions.setLocalContent(buildMarkdownNotebookContent(MARKDOWN.replace('claude-sonnet-5-5', model)))
+            render(
+                <BindLogic logic={notebookLogic} props={logicProps}>
+                    <MarkdownNotebookV2 />
+                </BindLogic>
+            )
+            const settings = (await screen.findByLabelText('Instructions')).parentElement!.parentElement!.parentElement!
+            fireEvent.click(within(settings).getByRole('button', { name: 'Generate widget' }))
+            await waitFor(() =>
+                expect(notebooksWidgetGenerate).toHaveBeenCalledWith(
+                    String(MOCK_TEAM_ID),
+                    SHORT_ID,
+                    'globe',
+                    expect.objectContaining({ model: 'claude-sonnet-5-5' }),
+                    expect.anything()
+                )
+            )
+        }
+    )
 
     it('does not offer initial generation in the settings panel while status is still loading', async () => {
         // The status request never resolves, so `status` stays null through the render.
@@ -253,7 +302,7 @@ describe('NotebookNodeGeneratedWidget', () => {
             notebookShortId: SHORT_ID,
             nodeId: 'globe',
             prompt: 'Render a globe',
-            model: 'claude-sonnet-4-6' as const,
+            model: 'claude-sonnet-5-5' as const,
             isEditable: true,
             persistNotebook: async (): Promise<void> => undefined,
             getContent: () => null,
@@ -310,7 +359,7 @@ describe('NotebookNodeGeneratedWidget', () => {
                         version_operation: 'initial',
                         prompt_delta: 'Render a globe',
                         effective_prompt: 'Render a globe',
-                        model: 'claude-sonnet-4-6',
+                        model: 'claude-sonnet-5-5',
                         created_at: '2026-08-27T12:00:00Z',
                         build_status: 'ready',
                         artifact_url: 'https://example.com/widget.html',
@@ -373,6 +422,7 @@ describe('NotebookNodeGeneratedWidget', () => {
                     String(MOCK_TEAM_ID),
                     SHORT_ID,
                     widgetNodeId,
+                    undefined,
                     expect.objectContaining({ signal: expect.anything() })
                 )
             )
@@ -407,7 +457,7 @@ describe('NotebookNodeGeneratedWidget', () => {
                     details: 'The source sends rows to the parent window without using the approved bridge.',
                 },
             ],
-            model: 'claude-haiku-4-5',
+            model: 'claude-haiku-5-5',
             review_version: '1',
             reviewed_at: '2026-08-31T10:00:00Z',
         }
@@ -437,7 +487,7 @@ describe('NotebookNodeGeneratedWidget', () => {
                     version_operation: 'initial',
                     prompt_delta: 'Render a globe',
                     effective_prompt: 'Render a globe',
-                    model: 'claude-sonnet-4-6',
+                    model: 'claude-sonnet-5-5',
                     created_at: '2026-08-27T12:00:00Z',
                     build_status: 'ready',
                     artifact_url: 'https://example.com/untrusted-widget.html',
@@ -622,7 +672,7 @@ describe('NotebookNodeGeneratedWidget', () => {
             severity: 'none' as const,
             summary: 'No security issues found.',
             findings: [],
-            model: 'claude-haiku-4-5',
+            model: 'claude-haiku-5-5',
             review_version: '1',
             reviewed_at: '2026-08-31T10:00:00Z',
         }
@@ -653,7 +703,7 @@ describe('NotebookNodeGeneratedWidget', () => {
                     version_operation: 'initial',
                     prompt_delta: 'Render a globe',
                     effective_prompt: 'Render a globe',
-                    model: 'claude-sonnet-4-6',
+                    model: 'claude-sonnet-5-5',
                     created_at: '2026-08-31T10:00:00Z',
                     build_status: 'ready',
                     artifact_url: 'https://example.com/reviewed-widget.html',
@@ -749,7 +799,7 @@ describe('NotebookNodeGeneratedWidget', () => {
                     version_operation: 'initial',
                     prompt_delta: 'Render a globe',
                     effective_prompt: 'Render a globe',
-                    model: 'claude-sonnet-4-6',
+                    model: 'claude-sonnet-5-5',
                     created_at: '2026-08-31T10:00:00Z',
                     build_status: 'failed',
                     artifact_url: null,
@@ -768,7 +818,7 @@ describe('NotebookNodeGeneratedWidget', () => {
         const notebookWithoutFilters = {
             ...cachedNotebook,
             content: buildMarkdownNotebookContent(
-                '<Widget showResults nodeId="globe" prompt="Render a globe" model="claude-sonnet-4-6" />'
+                '<Widget showResults nodeId="globe" prompt="Render a globe" model="claude-sonnet-5-5" />'
             ),
         }
         jest.mocked(api.notebooks.get).mockResolvedValue(notebookWithoutFilters)
@@ -816,7 +866,7 @@ describe('NotebookNodeGeneratedWidget', () => {
         const notebookWithoutFilters = {
             ...cachedNotebook,
             content: buildMarkdownNotebookContent(
-                '<Widget showResults nodeId="globe" prompt="Render a globe" model="claude-sonnet-4-6" />'
+                '<Widget showResults nodeId="globe" prompt="Render a globe" model="claude-sonnet-5-5" />'
             ),
         }
         jest.mocked(api.notebooks.get).mockResolvedValue(notebookWithoutFilters)

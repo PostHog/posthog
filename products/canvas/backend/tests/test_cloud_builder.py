@@ -1,5 +1,6 @@
 import os
 import re
+import json
 import hashlib
 import tempfile
 import subprocess
@@ -182,13 +183,284 @@ class TestCanvasCloudBuilder(SimpleTestCase):
     def test_notebook_runtime_hides_state_and_enforces_allowed_frame_names(self) -> None:
         result = run_cloud_builder(self._notebook_project("void ph.readFrame", ["public_df"]))
         runtime = next(file["content"] for file in result["files"] if file["path"] == "assets/canvas-runtime.js")
+        self._check_notebook_runtime(
+            runtime,
+            """
+            if ("state" in ph) throw new Error("state remained public");
+            require("node:assert/strict").throws(() => ph.readFrame("private_df"));
+            ph.readFrame("public_" + "df");
+            process.exit(0);
+        """,
+        )
+
+    def test_notebook_inputs_reflect_rapid_edits_before_the_host_replies(self) -> None:
+        result = run_cloud_builder(self._notebook_project("void ph.watchInput"))
+        runtime = next(file["content"] for file in result["files"] if file["path"] == "assets/canvas-runtime.js")
+        self._check_notebook_runtime(
+            runtime,
+            """
+            const assert = require("node:assert/strict");
+            const seen = [];
+            const channel = "posthog-canvas";
+            const initialized = new Promise((resolve) => ph.watchInput("weeks", value => {
+                if (value !== undefined) { seen.push(value); resolve(); }
+            }));
+            host.on("message", message => {
+                if (message.method !== "stateSet") return;
+                const value = message.payload.value;
+                host.postMessage({channel, type:"data-response", id:message.id,
+                    ok: value <= 6, result: {value}, error: "Out of range"});
+            });
+            host.postMessage({channel, type:"notebook-update", frames:[],
+                inputs:[{name:"weeks", type:"number", label:"Weeks", value:2}]});
+            (async () => {
+                await initialized;
+                const beforeInput = timerId;
+                const forward = ph.setInput("weeks", 3);
+                assert.equal(timerId, beforeInput, "An input change must wait for the user to confirm");
+                const back = ph.setInput("weeks", 2);
+                assert.deepEqual(seen, [2,3,2]);
+                await Promise.all([forward, back]);
+                await assert.rejects(ph.setInput("weeks", 7), /Out of range/);
+                assert.deepEqual(seen, [2,3,2,7,2]);
+                process.exit(0);
+            })().catch(error => { console.error(error); process.exit(1); });
+        """,
+        )
+
+    @parameterized.expand(
+        [
+            (
+                "cleared_date",
+                {"type": "date", "kind": "auto", "value": "2026-01-01"},
+                {"value": "2026-01-02"},
+                "",
+                None,
+            ),
+            (
+                "boolean_dropdown",
+                {"type": "boolean", "kind": "select", "options": ["true", "false"], "value": False},
+                {"options": ["false", "true"], "value": True},
+                "false",
+                False,
+            ),
+            (
+                "query_dropdown",
+                {"type": "string", "kind": "query_select", "options": ["US", "GB"], "value": "GB"},
+                {"options": ["DE", "FR"], "value": "FR"},
+                "DE",
+                "DE",
+            ),
+            (
+                "empty_query_choices",
+                {"type": "string", "kind": "query_select", "options": ["GB"], "value": "GB"},
+                {"options": []},
+                None,
+                None,
+            ),
+            (
+                "missing_list_choices",
+                {"type": "list", "kind": "query_select", "options": ["GB", "FR"], "value": ["GB", "FR"]},
+                {"options": ["US"]},
+                None,
+                [],
+            ),
+            (
+                "list_with_commas",
+                {"type": "list", "kind": "auto", "value": ["New York, NY", "London"]},
+                {"value": ["New York, NY", "London"]},
+                '["New York, NY", "London", "Berlin"]',
+                ["New York, NY", "London", "Berlin"],
+            ),
+        ]
+    )
+    def test_notebook_controls_preserve_values_and_refresh_options(
+        self,
+        _name: str,
+        initial: dict[str, Any],
+        refreshed: dict[str, Any],
+        edit: str | None,
+        expected: Any,
+    ) -> None:
+        result = run_cloud_builder(self._notebook_project("void ph.watchInput"))
+        self.assertEqual(result["status"], "ready", result["diagnostics"])
+        runtime = next(file["content"] for file in result["files"] if file["path"] == "assets/canvas-runtime.js")
+        self._check_notebook_runtime(
+            runtime,
+            f"const scenario = {json.dumps({'initial': initial, 'refreshed': refreshed, 'edit': edit, 'expected': expected})};"
+            + """
+            const assert = require("node:assert/strict");
+            class ControlElement {
+                constructor(tag) {
+                    this.tagName = tag.toUpperCase();
+                    this.children = []; this.style = {}; this.listeners = new Map();
+                    this.attributes = {}; this._value = ""; this._type = "text";
+                }
+                get type() { return this.tagName === "SELECT" ? (this.multiple ? "select-multiple" : "select-one") : this._type; }
+                set type(value) { this._type = value; }
+                get options() { return this.children; }
+                get selectedOptions() { return this.options.filter(option => option.selected); }
+                get value() { return this.tagName === "SELECT" ? this.selectedOptions[0]?.value ?? "" : this._value; }
+                set value(value) {
+                    if (this.tagName === "SELECT") {
+                        this.options.forEach(option => { option.selected = option.value === value; });
+                    } else { this._value = value; }
+                }
+                append(...items) {
+                    this.children.push(...items);
+                    if (this.tagName === "SELECT" && !this.multiple && !this.selectedOptions.length && this.options.length) {
+                        this.options[0].selected = true;
+                    }
+                }
+                prepend(...items) { this.children.unshift(...items); }
+                add(option) { this.append(option); }
+                replaceChildren(...items) { this.children = []; this.append(...items); }
+                setAttribute(name, value) { this.attributes[name] = value; }
+                setCustomValidity(value) { this.validationMessage = value; }
+                addEventListener(type, fn) { this.listeners.set(type, fn); }
+                dispatchEvent(event) { this.listeners.get(event.type)?.(event); }
+                remove() {}
+            }
+            globalThis.Option = class {
+                constructor(text, value) { this.text = text; this.value = value; this.selected = false; }
+            };
+            document.createElement = tag => new ControlElement(tag);
+            document.body = new ControlElement("body");
+            const channel = "posthog-canvas";
+            let checkpoint = 0;
+            function update(input) {
+                const next = ++checkpoint;
+                return new Promise(resolve => {
+                    const unsubscribe = ph.watchInput("checkpoint", value => {
+                        if (value === next) { unsubscribe(); resolve(); }
+                    });
+                    host.postMessage({channel, type:"notebook-update", frames:[], inputs:[
+                        {name:"filter", label:"Filter", ...input},
+                        {name:"checkpoint", type:"number", value:next}
+                    ]});
+                });
+            }
+            function assertControl(field, input) {
+                assert.equal(field.tagName, input.options ? "SELECT" : "INPUT");
+                if (field.multiple) {
+                    assert.deepEqual(field.selectedOptions.map(option => option.value), input.value);
+                } else {
+                    assert.equal(field.value, Array.isArray(input.value) ? JSON.stringify(input.value) : String(input.value));
+                }
+                if (input.options) {
+                    const selected = Array.isArray(input.value) ? input.value : [String(input.value)];
+                    const missing = selected.filter(value => !input.options.includes(value));
+                    assert.deepEqual(field.options.map(option => option.value), [...input.options, ...missing]);
+                    for (const option of field.options) {
+                        assert.equal(option.disabled, missing.includes(option.value));
+                    }
+                }
+            }
+            (async () => {
+                await update(scenario.initial);
+                const field = document.body.children[0].children[0].children[0];
+                assertControl(field, scenario.initial);
+                const refreshed = {...scenario.initial, ...scenario.refreshed};
+                await update(refreshed);
+                assert.equal(document.body.children[0].children[0].children[0], field);
+                assertControl(field, refreshed);
+                const written = new Promise(resolve => host.on("message", message => {
+                    if (message.method !== "stateSet") return;
+                    host.postMessage({channel, type:"data-response", id:message.id, ok:true, result:{value:message.payload.value}});
+                    resolve(message.payload.value);
+                }));
+                if (scenario.edit === null) {
+                    const [_, status, clear] = document.body.children[0].children[0].children;
+                    assert.match(status.textContent, /outside the available choices/);
+                    assert.equal(clear.hidden, false);
+                    clear.dispatchEvent({type:"click"});
+                } else {
+                    field.value = scenario.edit;
+                    field.dispatchEvent({type:"change"});
+                }
+                assert.deepEqual(await written, scenario.expected);
+                process.exit(0);
+            })().catch(error => { console.error(error); process.exit(1); });
+            """,
+        )
+
+    def test_notebook_subscriptions_queue_reads_within_bridge_capacity(self) -> None:
+        frames = [f"frame{index}" for index in range(12)]
+        result = run_cloud_builder(self._notebook_project("void ph.watchFrame", frames))
+        runtime = next(file["content"] for file in result["files"] if file["path"] == "assets/canvas-runtime.js")
+        self._check_notebook_runtime(
+            runtime,
+            f"const frames = {json.dumps(frames)};"
+            + """
+            const assert = require("node:assert/strict");
+            let active = 0;
+            host.on("message", message => {
+                if (message.method !== "stateGet") return;
+                if (++active > 8) { console.error("Bridge capacity exceeded"); process.exit(1); }
+                require("node:timers").setTimeout(() => {
+                    --active;
+                    host.postMessage({channel:"posthog-canvas", type:"data-response", id:message.id,
+                        ok:true, result:{name:message.payload.key.split(":")[1], rows:[[42]]}});
+                }, 10);
+            });
+            Promise.all(frames.map(name => new Promise((resolve, reject) => {
+                ph.watchFrame(name, frame => {
+                    assert.equal(frame.name, name);
+                    assert.deepEqual(frame.rows, [[42]]);
+                    resolve();
+                }, reject);
+            }))).then(() => process.exit(0), error => { console.error(error); process.exit(1); });
+            """,
+        )
+
+    def test_notebook_subscriptions_skip_unmounted_and_superseded_queued_reads(self) -> None:
+        frames = [f"frame{index}" for index in range(6)]
+        result = run_cloud_builder(self._notebook_project("void ph.watchFrame", frames))
+        runtime = next(file["content"] for file in result["files"] if file["path"] == "assets/canvas-runtime.js")
+        self._check_notebook_runtime(
+            runtime,
+            f"const frames = {json.dumps(frames)};"
+            + """
+            const assert = require("node:assert/strict");
+            const reads = [];
+            const held = [];
+            const reply = message => host.postMessage({channel:"posthog-canvas", type:"data-response",
+                id:message.id, ok:true, result:{name:message.payload.key.split(":")[1], rows:[[42]]}});
+            host.on("message", message => {
+                if (message.method !== "stateGet") return;
+                reads.push(message.payload.key.split(":")[1]);
+                if (reads.length <= 4) {
+                    held.push(message);
+                    if (held.length === 4) {
+                        host.postMessage({channel:"posthog-canvas", type:"notebook-update", frames:["frame5"]});
+                        host.postMessage({channel:"posthog-canvas", type:"notebook-update", frames:["frame5"]});
+                        host.postMessage({channel:"posthog-canvas", type:"notebook-update",
+                            inputs:[{name:"release", type:"boolean", value:true}]});
+                    }
+                } else reply(message);
+            });
+            ph.watchInput("release", value => { if (value) held.forEach(reply); });
+            let completed = 0;
+            const unsubscribe = frames.map(name => ph.watchFrame(name, frame => {
+                assert.notEqual(name, "frame4");
+                assert.equal(frame.name, name);
+                if (++completed === 5) {
+                    assert.deepEqual(reads.sort(), ["frame0", "frame1", "frame2", "frame3", "frame5"]);
+                    process.exit(0);
+                }
+            }, error => { console.error(error); process.exit(1); }));
+            unsubscribe[4]();
+            """,
+        )
+
+    def _check_notebook_runtime(self, runtime: str, checks: str) -> None:
         harness = "\n".join(
             [
                 "const listeners = {};",
                 "const timers = new Map();",
                 "let timerId = 0;",
                 "globalThis.window = globalThis;",
-                "globalThis.parent = { postMessage: () => {} };",
+                "globalThis.parent = { postMessage: (_data, _target, ports) => { globalThis.host = ports[0]; } };",
                 'globalThis.document = { readyState: "complete", documentElement: { classList: { toggle: () => {} }, style: {} }, body: {}, head: { appendChild: () => {} }, addEventListener: () => {}, createElement: () => ({}) };',
                 'globalThis.location = { hash: "" };',
                 "globalThis.MutationObserver = class { observe() {} };",
@@ -196,17 +468,11 @@ class TestCanvasCloudBuilder(SimpleTestCase):
                 "globalThis.Event = class { preventDefault() {} };",
                 "globalThis.MessageEvent = class { constructor(_type, init) { Object.assign(this, init); } };",
                 "globalThis.addEventListener = (type, fn) => { (listeners[type] ||= []).push(fn); };",
-                "globalThis.dispatchEvent = (event) => { for (const fn of listeners.message) fn(event); };",
+                "globalThis.dispatchEvent = (event) => { for (const fn of listeners.message ?? []) fn(event); };",
                 "globalThis.setTimeout = (fn) => { timers.set(++timerId, fn); return timerId; };",
                 "globalThis.clearTimeout = (id) => { timers.delete(id); };",
                 runtime,
-                'if ("state" in ph) { console.error("state remained public"); process.exit(1); }',
-                'try { ph.readFrame("private_df"); console.error("private frame was allowed"); process.exit(1); } catch {}',
-                'try { ph.readFrame("public_" + "df"); } catch { console.error("allowed frame was blocked"); process.exit(1); }',
-                "const beforeInput = timerId;",
-                'ph.setInput("weeks", 2);',
-                'if (timerId !== beforeInput) { throw new Error("Shared input started a timer while awaiting the editor"); }',
-                "process.exit(0);",
+                checks,
             ]
         )
 

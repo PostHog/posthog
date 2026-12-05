@@ -14,13 +14,14 @@ import {
 } from '~/types'
 
 import type { NotebookAppLayoutApi } from '../generated/api.schemas'
-import { appSourceCells, isEmptyAppLayout, newAppBlock, pinAppCell } from './notebookAppLayout'
+import { appSourceCells, emptyAppLayout, isEmptyAppLayout, newAppBlock, pinAppCell } from './notebookAppLayout'
 
 export interface LaunchReviewSources {
     flagId: number
     flagKey: string
     flagValue: string
     funnel: FunnelsQuery
+    replaceLayout?: boolean
 }
 
 export function notebookFunnel(cell: NotebookBlockNode): FunnelsQuery | null {
@@ -42,9 +43,10 @@ function hasEventSteps(funnel: FunnelsQuery): boolean {
 
 export function buildLaunchReview(
     markdown: string,
-    layout: NotebookAppLayoutApi,
-    { flagId, flagKey, flagValue, funnel }: LaunchReviewSources
+    existingLayout: NotebookAppLayoutApi,
+    { flagId, flagKey, flagValue, funnel, replaceLayout }: LaunchReviewSources
 ): { markdown: string; layout: NotebookAppLayoutApi; tabId: string } {
+    const layout = replaceLayout ? emptyAppLayout() : existingLayout
     const hasContent = !isEmptyAppLayout(layout)
     if (layout.blocks.length > 97 || (hasContent && layout.tabs.length >= 20)) {
         throw new Error('Make room for a tab and three components before adding a launch review.')

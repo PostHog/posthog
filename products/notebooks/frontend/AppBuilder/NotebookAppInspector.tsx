@@ -10,6 +10,7 @@ import type { NotebookAppBlockApi, NotebookAppLayoutApi } from '../generated/api
 import { NotebookAppBindingSettings } from './NotebookAppBindingSettings'
 import { NotebookAppChoiceSettings } from './NotebookAppChoiceSettings'
 import { appCellTitle } from './notebookAppLayout'
+import { NotebookAppSettings } from './NotebookAppSettings'
 import { NotebookAppSizeControls } from './NotebookAppSizeControls'
 
 const SLIDER_FIELDS = [
@@ -53,32 +54,7 @@ export function NotebookAppInspector({
                 )}
             </div>
             {!block ? (
-                <>
-                    <LemonLabel>App title</LemonLabel>
-                    <LemonInput
-                        value={layout.title ?? ''}
-                        placeholder="Notebook title"
-                        onChange={(title) => onLayout({ ...layout, title })}
-                        aria-label="App title"
-                    />
-                    <LemonLabel>Description</LemonLabel>
-                    <LemonTextArea
-                        value={layout.description ?? ''}
-                        onChange={(description) => onLayout({ ...layout, description })}
-                        maxLength={2000}
-                        placeholder="What can people learn from this app?"
-                        aria-label="App description"
-                    />
-                    <LemonCheckbox
-                        label="Use full width"
-                        checked={!!layout.full_width}
-                        onChange={(full_width) => onLayout({ ...layout, full_width })}
-                    />
-                    <p className="text-xs text-secondary">
-                        Publishing saves the layout, source cells, and default inputs. People need access to this
-                        notebook to open the app.
-                    </p>
-                </>
+                <NotebookAppSettings layout={layout} onChange={onLayout} />
             ) : (
                 <>
                     <LemonLabel>Title</LemonLabel>

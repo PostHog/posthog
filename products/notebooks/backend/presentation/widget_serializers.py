@@ -9,8 +9,8 @@ from products.notebooks.backend.facade.widgets import (
     DEFAULT_WIDGET_MODEL,
     MAX_WIDGET_EFFECTIVE_PROMPT_LENGTH,
     MAX_WIDGET_PROMPT_LENGTH,
-    WIDGET_MODEL_CHOICES,
     LifecycleStatus,
+    WidgetModel,
 )
 
 
@@ -28,7 +28,7 @@ class WidgetGenerateRequestSerializer(serializers.Serializer):
     )
     generation_id = serializers.UUIDField(help_text="Idempotency key for this generation job.")
     model = serializers.ChoiceField(
-        choices=WIDGET_MODEL_CHOICES,
+        choices=WidgetModel.choices,
         default=DEFAULT_WIDGET_MODEL,
         help_text="AI model used to generate the widget.",
     )
@@ -52,6 +52,15 @@ class WidgetGenerateRequestSerializer(serializers.Serializer):
         if operation == "improve" and "expected_current_version_id" not in attrs:
             raise serializers.ValidationError({"expected_current_version_id": "Reload the widget before improving it."})
         return attrs
+
+
+class NotebookWidgetGenerateRequestSerializer(WidgetGenerateRequestSerializer):
+    dataframes = serializers.ListField(
+        child=serializers.CharField(max_length=128),
+        required=False,
+        max_length=32,
+        help_text="Exact source dataframe names to inspect for this generation. Use [] for a canvas without data. Omit to use completed notebook dataframes.",
+    )
 
 
 class WidgetCancelRequestSerializer(serializers.Serializer):
@@ -250,7 +259,7 @@ class WidgetSourceSerializer(serializers.Serializer):
 class WidgetSourceQuerySerializer(serializers.Serializer):
     version_id = serializers.UUIDField(
         required=False,
-        help_text="Immutable widget version whose source should be returned. Defaults to the displayed version.",
+        help_text="Immutable widget version to read. Defaults to the displayed version.",
     )
 
 

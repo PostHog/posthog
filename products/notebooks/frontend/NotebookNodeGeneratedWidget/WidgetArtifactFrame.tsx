@@ -6,11 +6,13 @@ import type { NotebookVariable } from 'scenes/notebooks/Notebook/notebookVariabl
 
 import type { WidgetFrameApi } from 'products/notebooks/frontend/generated/api.schemas'
 
-import { createWidgetHostMessageRouter, readWidgetFrame } from './widgetArtifactBridge'
+import { createWidgetHostMessageRouter, readWidgetFrame, updateCanvasSession } from './widgetArtifactBridge'
+import type { NotebookCanvasSession } from './widgetFrameSession'
 
 export type WidgetArtifactFrameProps = {
     artifactUrl: string
     title?: string
+    canvas?: NotebookCanvasSession
     inputs?: NotebookVariable[]
     onConfirmInput?: (name: string, value: unknown, signal: AbortSignal) => Promise<void>
     onSetInput?: (name: string, value: unknown, signal: AbortSignal) => void | Promise<void>
@@ -34,17 +36,21 @@ export function WidgetArtifactFrame({
     artifactUrl,
     title,
     allowedFrames,
-    inputs,
+    canvas,
+    inputs: notebookInputs,
     onConfirmInput,
     onSetInput,
-    frameUpdates,
-    pendingFrames,
+    frameUpdates: notebookFrames,
+    pendingFrames: notebookPending,
     onStreamingChange,
     onReadFrame,
     onArtifactUnavailable,
     onError,
     onRendered,
 }: WidgetArtifactFrameProps): JSX.Element {
+    const inputs = canvas?.inputs ?? notebookInputs
+    const frameUpdates = canvas?.frames ?? notebookFrames
+    const pendingFrames = canvas ? undefined : notebookPending
     const { isDarkModeOn } = useValues(themeLogic)
     const theme = isDarkModeOn ? 'dark' : 'light'
     const iframeRef = useRef<HTMLIFrameElement>(null)
@@ -55,6 +61,7 @@ export function WidgetArtifactFrame({
     const initialTheme = useRef(theme).current
     const updatePort = useRef<() => void>(() => {})
     const latest = useRef({
+        canvas,
         inputs,
         onConfirmInput,
         onSetInput,
@@ -69,6 +76,7 @@ export function WidgetArtifactFrame({
         theme,
     })
     latest.current = {
+        canvas,
         inputs,
         onConfirmInput,
         onSetInput,
@@ -104,12 +112,13 @@ export function WidgetArtifactFrame({
             window.clearTimeout(renderTimeoutRef.current)
         }
         artifactPortRef.current = port
-        const runIds = new Map<string, { revision: number; runId: string }>()
+        const runIds = new Map<string, { revision: number | string; runId: string }>()
         const initialFrames = new Map<string, Promise<WidgetFrameApi>>()
         const pageRequests = new Map<string, Promise<WidgetFrameApi>>()
         let lastUpdates = latest.current.frameUpdates
         let sentPending = '[]'
         let sentInputs: string | undefined
+        let sentRefresh: string | undefined
         let streaming: WidgetArtifactFrameProps['onStreamingChange']
         updatePort.current = () => {
             const { inputs, frameUpdates } = latest.current
@@ -120,13 +129,18 @@ export function WidgetArtifactFrame({
             const pending = latest.current.pendingFrames ?? []
             const nextPending = JSON.stringify(pending)
             const sendPending = nextPending !== sentPending
-            if (frames.length || sendInputs || sendPending) {
+            const refreshState = latest.current.canvas?.refreshState
+            const nextRefresh = JSON.stringify(refreshState)
+            const sendRefresh = nextRefresh !== sentRefresh
+            if (frames.length || sendInputs || sendPending || sendRefresh) {
+                sentRefresh = nextRefresh
                 sentPending = nextPending
                 sentInputs = serialized
                 port.postMessage({
                     channel: 'posthog-canvas',
                     type: 'notebook-update',
                     frames,
+                    ...(sendRefresh ? { refreshState } : {}),
                     ...(sendPending ? { pending } : {}),
                     ...(sendInputs ? { inputs: inputs ?? [] } : {}),
                 })
@@ -135,11 +149,19 @@ export function WidgetArtifactFrame({
         const router = createWidgetHostMessageRouter(
             (message) => port.postMessage(message),
             () => ({
-                live: !!streaming || !!latest.current.inputs?.length,
-                onConfirmInput: latest.current.onConfirmInput,
-                onSetInput: latest.current.onSetInput,
+                onConfirmInput: latest.current.canvas ? undefined : latest.current.onConfirmInput,
+                live: !!latest.current.canvas || !!streaming || !!latest.current.inputs?.length,
+                onSetInput: latest.current.canvas ? undefined : latest.current.onSetInput,
+                onCanvasCommand: latest.current.canvas
+                    ? (payload) => updateCanvasSession(latest.current.canvas!, payload)
+                    : undefined,
                 onFrameWatch: (name) => {
-                    if (!streaming && latest.current.allowedFrames.includes(name) && latest.current.onStreamingChange) {
+                    if (
+                        !latest.current.canvas &&
+                        !streaming &&
+                        latest.current.allowedFrames.includes(name) &&
+                        latest.current.onStreamingChange
+                    ) {
                         streaming = latest.current.onStreamingChange
                         streaming(true)
                     }
@@ -148,6 +170,9 @@ export function WidgetArtifactFrame({
                     await readWidgetFrame(
                         latest.current.allowedFrames,
                         async (name, offset, limit, requestSignal) => {
+                            if (latest.current.canvas) {
+                                return latest.current.onReadFrame(name, offset, limit, undefined, requestSignal)
+                            }
                             const revision = latest.current.frameUpdates?.[name] ?? 0
                             const cacheKey = JSON.stringify([name, revision])
                             const pinned = runIds.get(name)
@@ -261,6 +286,7 @@ export function WidgetArtifactFrame({
             // prevents a document loaded by a later self-navigation from acquiring the notebook data bridge.
             window.removeEventListener('message', receiveNotebookPort)
             connect(event.ports[0])
+            latest.current.canvas?.setLegacyControls(event.data.notebookRefresh !== 1)
         }
         window.addEventListener('message', receiveNotebookPort)
         iframe.src = themedArtifactHref
@@ -275,7 +301,7 @@ export function WidgetArtifactFrame({
         artifactPortRef.current?.postMessage({ channel: 'posthog-canvas', type: 'set-theme', theme })
     }, [theme])
 
-    useEffect(() => updatePort.current(), [inputs, frameUpdates, pendingFrames])
+    useEffect(() => updatePort.current(), [inputs, frameUpdates, pendingFrames, canvas])
 
     return (
         <iframe

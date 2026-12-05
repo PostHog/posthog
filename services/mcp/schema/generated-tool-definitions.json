@@ -13310,7 +13310,7 @@
         "feature_flag": "metrics-dashboard-import"
     },
     "notebooks-app-get": {
-        "description": "Read a notebook's app draft, published layout, and app_revision. Use notebooks-get to discover source cells, their stable component IDs, variables, dependencies, and results. An app arranges live notebook cells, text, variable inputs, and dividers into tabs and a 12-column layout. Before building or changing an app, read the building-notebook-apps skill. Save with notebooks-app-update using the returned revision.",
+        "description": "Read a notebook's app draft, published layout, and app_revision. Use notebooks-get to discover source cells, their stable component IDs, variables, dependencies, and results. An app arranges live notebook cells, text, variable inputs, and dividers into tabs and a 12-column layout. Before building or changing an app, read the building-notebook-apps skill. For a notebook-backed React canvas, inspect the app root's canvas_exports. Save with notebooks-app-update using the returned revision.",
         "category": "Notebooks",
         "feature": "notebooks",
         "summary": "Get notebook app",
@@ -13326,7 +13326,7 @@
         "feature_flag": "notebook-app-builder"
     },
     "notebooks-app-update": {
-        "description": "Create or update an app by replacing its complete app_draft layout. Read notebooks-app-get first and pass its app_revision; a stale revision returns 409, so re-read and reconcile rather than overwrite. Preserve existing tabs and blocks when making targeted edits. Cell blocks reference stable component node IDs returned by notebooks-get or notebooks-add-cell. Input blocks reference existing notebook variable names; use notebooks-set-variables to create or change those first. Never invent source IDs. To publish when the user asks, send the complete layout as app_published; null unpublishes it. Publishing pins the saved layout, notebook sources, and input defaults. Omitted app fields stay unchanged. This tool does not edit notebook content or run cells. It works with collaborative notebooks.",
+        "description": "Create or update an app by replacing its complete app_draft layout. Read notebooks-app-get first and pass its app_revision; a stale revision returns 409, so re-read and reconcile rather than overwrite. Preserve existing tabs and blocks when making targeted edits. Start a blank canvas draft with presentation: \"canvas\", one tab and a root block with kind: \"widget\", a stable node_id beginning with \"app-widget-\", display: \"output\", and canvas_exports: []. This root is app metadata, not a notebook cell. Keep its ID across design edits. Use presentation: \"grid\" for a grid of notebook cells. Each entry binds a logical slot to a native SQL source_node_id. An empty array allows no data. The same tab can contain variable input blocks. Cell blocks reference stable component node IDs returned by notebooks-get or notebooks-add-cell. Input blocks reference existing notebook variable names; use notebooks-set-variables to create or change those first. Never invent source cell IDs. To publish when the user asks, send the complete layout as app_published; null unpublishes it. Publishing pins the generated app version, saved layout, notebook sources, and input defaults. Omitted app fields stay unchanged. This tool does not edit notebook content or run cells. It works with collaborative notebooks.",
         "category": "Notebooks",
         "feature": "notebooks",
         "summary": "Update notebook app",
@@ -13510,7 +13510,7 @@
         }
     },
     "notebooks-widget-generate": {
-        "description": "Generate or improve an interactive notebook widget from instructions and the notebook's completed SQL and Python dataframes. This tool's availability means generated Widget tags are enabled for the current user. First insert a Widget component with notebooks-add-cell: cell_type=\"component\", tag_name=\"Widget\", props={\"prompt\":\"Describe the visualization\"}, and a short title. If using markdown editing instead, insert <Widget nodeId=\"a-stable-unique-id\" prompt=\"Describe the visualization\" /> into a saved markdown notebook. Insertion alone does not start generation. Run the SQL and Python cells the widget should use first; unrelated unrun cells are skipped. Then call this tool with the notebook short_id, the inserted node_id, prompt, and a fresh UUID generation_id. Reuse that UUID when retrying the same request. Use generation_operation=\"initial\" for a new widget, \"regenerate\" to replace it, or \"improve\" with expected_current_version_id to change the current version. Generation uses AI credits. Poll notebooks-widget-status until lifecycle_status is ready or failed; notebooks-widget-cancel stops an active job. Direct the user to the widget in the notebook to review and run it. Generated previews with dataframe access require the user's approval in the notebook.",
+        "description": "Generate or improve an interactive notebook widget from instructions and the notebook's completed SQL and Python dataframes. This tool's availability means generated Widget tags are enabled for the current user. For a canvas app, first save a kind=\"widget\" root with notebooks-app-update and use its app-widget- node_id here; no Widget cell is needed. For an inline notebook widget, insert a Widget component with notebooks-add-cell: cell_type=\"component\", tag_name=\"Widget\", props={\"prompt\":\"Describe the visualization\"}, and a short title. If using markdown editing instead, insert <Widget nodeId=\"a-stable-unique-id\" prompt=\"Describe the visualization\" /> into a saved markdown notebook. Insertion alone does not start generation. Run the SQL and Python cells the widget should use first; unrelated unrun cells are skipped. Then call this tool with the notebook short_id, the saved placement node_id, prompt, and a fresh UUID generation_id. Reuse that UUID when retrying the same request. Use generation_operation=\"initial\" for a new widget, \"regenerate\" to replace it, or \"improve\" with expected_current_version_id to change the current version. Generation uses AI credits. Poll notebooks-widget-status until lifecycle_status is ready or failed; notebooks-widget-cancel stops an active job. Direct the user to the app builder or inline notebook widget to review and run it. Generated previews with dataframe access require the user's approval in that surface.",
         "category": "Notebooks",
         "feature": "notebooks",
         "summary": "Generate notebook widget",
@@ -13531,7 +13531,7 @@
         "feature": "notebooks",
         "summary": "Get notebook widget generation status",
         "title": "Get notebook widget generation status",
-        "required_scopes": ["notebook:read"],
+        "required_scopes": ["notebook:read", "query:read"],
         "api_operations": ["GET /api/projects/{project_id}/notebooks/{short_id}/widgets/{node_id}/status/"],
         "annotations": {
             "destructiveHint": false,

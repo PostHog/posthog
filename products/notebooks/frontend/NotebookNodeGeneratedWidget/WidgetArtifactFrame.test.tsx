@@ -69,6 +69,61 @@ describe('WidgetArtifactFrame', () => {
         expect(port.close).toHaveBeenCalledTimes(1)
     })
 
+    it('keeps the document, sends only changed slots and confines canvas edits to the viewer', async () => {
+        const props = {
+            artifactUrl: 'https://example.com/app.html',
+            allowedFrames: ['sales', 'counts'],
+            onConfirmInput: jest.fn(),
+            onSetInput: jest.fn(),
+            onReadFrame: jest.fn(),
+            onError: jest.fn(),
+        }
+        const session = {
+            inputs: [{ name: 'weeks', value: 2, type: 'number' as const, label: 'Weeks' }],
+            changeInput: jest.fn(),
+            frames: { sales: 'first', counts: 'constant' },
+            refreshState: { auto: true, busy: false, dirty: false, failed: false },
+            apply: jest.fn(),
+            setAuto: jest.fn(),
+            setLegacyControls: jest.fn(),
+        }
+        const port = new TestMessagePort()
+        const updates: unknown[] = []
+        port.postMessage.mockImplementation((message) => {
+            if (message.type === 'notebook-update') {
+                updates.push([message.frames, message.refreshState])
+            }
+        })
+        const { rerender } = render(<WidgetArtifactFrame {...props} canvas={session} />)
+        const original = screen.getByTitle('Widget') as HTMLIFrameElement
+        sendNotebookPort(original, port)
+        expect(props.onError).not.toHaveBeenCalled()
+        expect(session.setLegacyControls).toHaveBeenCalledWith(true)
+        await port.addEventListener.mock.calls[0][1]({
+            data: {
+                channel: 'posthog-canvas',
+                type: 'data-request',
+                method: 'stateSet',
+                id: 'change',
+                payload: { key: '__posthog_notebook_input__:weeks', value: 4 },
+            },
+        })
+        expect(session.changeInput).toHaveBeenCalledWith('weeks', 4)
+        expect(props.onSetInput).not.toHaveBeenCalled()
+        expect(props.onConfirmInput).not.toHaveBeenCalled()
+        const changed = { ...session, frames: { sales: 'second', counts: 'constant' } }
+        rerender(<WidgetArtifactFrame {...props} canvas={changed} />)
+        rerender(<WidgetArtifactFrame {...props} canvas={{ ...changed }} />)
+        expect(screen.getByTitle('Widget')).toBe(original)
+        const busy = { ...session.refreshState, busy: true }
+        rerender(<WidgetArtifactFrame {...props} canvas={{ ...changed, refreshState: busy }} />)
+        expect(updates).toEqual([
+            [[], session.refreshState],
+            [['sales'], undefined],
+            [[], busy],
+        ])
+    })
+
     it('pins concurrent pages for one dataframe to the first resolved run', async () => {
         const firstFrame: WidgetFrameApi = {
             name: 'pandas_df',

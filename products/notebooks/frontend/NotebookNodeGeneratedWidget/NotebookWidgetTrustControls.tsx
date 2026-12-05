@@ -4,6 +4,7 @@ import type { WidgetSecurityReviewApi } from 'products/notebooks/frontend/genera
 
 export type NotebookWidgetTrustControlsProps = {
     inputNames?: string[]
+    viewerLocal?: boolean
     buildHash: string | null
     isEditable: boolean
     securityReview: WidgetSecurityReviewApi | null
@@ -33,6 +34,7 @@ function severityTagType(severity: WidgetSecurityReviewApi['severity']): LemonTa
 export function NotebookWidgetTrustControls({
     buildHash,
     inputNames,
+    viewerLocal,
     isEditable,
     securityReview,
     variant,
@@ -96,7 +98,12 @@ export function NotebookWidgetTrustControls({
                           : 'This version was generated before automated reviews were available. View its source before deciding whether to run it.'}
                 </div>
                 {inputNames?.length ? (
-                    <div>This widget can read and change these notebook variables: {inputNames.join(', ')}.</div>
+                    <div>
+                        {viewerLocal
+                            ? 'This app can read and change these inputs for your session'
+                            : 'This widget can read and change these notebook variables'}
+                        : {inputNames.join(', ')}.
+                    </div>
                 ) : null}
                 {hasFindings ? (
                     <ul className="m-0 flex list-disc flex-col gap-2 pl-5 text-left">

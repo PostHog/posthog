@@ -5,7 +5,6 @@ from typing import Any
 from django.contrib.auth.models import AnonymousUser
 from django.db import models
 
-import posthoganalytics
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
@@ -13,6 +12,7 @@ from posthog.hogql.errors import BaseHogQLError, ExposedHogQLError
 
 from posthog.exceptions import Conflict
 from posthog.models import Team, User
+from posthog.ph_client import get_feature_flag_or_none
 from posthog.utils import flag_identity, get_safe_cache, safe_cache_set
 
 
@@ -23,7 +23,7 @@ def notebook_app_builder_enabled(user: User | AnonymousUser, team: Team) -> bool
     if identity is None:
         return False
     evaluate = partial(
-        posthoganalytics.feature_enabled,
+        get_feature_flag_or_none,
         "notebook-app-builder",
         identity.distinct_id,
         groups=identity.groups,
@@ -33,7 +33,7 @@ def notebook_app_builder_enabled(user: User | AnonymousUser, team: Team) -> bool
     )
     local = evaluate(only_evaluate_locally=True)
     if local is not None:
-        return local
+        return local is True
 
     cache_key = f"notebooks:app-builder:{team.pk}:{user.pk}"
     cached = get_safe_cache(cache_key)
@@ -54,6 +54,7 @@ def update_app_revision(validated_data: dict[str, Any], current_revision: int) -
 
 class NotebookAppBlockKind(models.TextChoices):
     CELL = "cell", "Notebook cell"
+    WIDGET = "widget", "App widget"
     TEXT = "text", "Text"
     INPUT = "input", "Input"
     DIVIDER = "divider", "Divider"
@@ -109,6 +110,13 @@ class NotebookAppSelectionSerializer(serializers.Serializer):
         return attrs
 
 
+class NotebookCanvasExportSerializer(serializers.Serializer):
+    slot = serializers.CharField(max_length=128, help_text="Dataframe slot read by the React canvas.")
+    source_node_id = serializers.CharField(
+        max_length=160, help_text="Stable ID of the notebook SQL cell supplying this slot."
+    )
+
+
 class NotebookAppBlockSerializer(serializers.Serializer):
     id = serializers.CharField(max_length=80, help_text="Stable component identifier within the app.")
     kind = serializers.ChoiceField(choices=NotebookAppBlockKind.choices, help_text="Type of app component.")
@@ -118,7 +126,18 @@ class NotebookAppBlockSerializer(serializers.Serializer):
     height = serializers.IntegerField(
         min_value=120, max_value=1600, required=False, help_text="Card height in pixels. Omit for automatic height."
     )
-    node_id = serializers.CharField(max_length=160, allow_blank=True, default="", help_text="Source notebook cell ID.")
+    node_id = serializers.CharField(
+        max_length=160, allow_blank=True, default="", help_text="Source notebook cell ID or app widget placement ID."
+    )
+    widget_version_id = serializers.UUIDField(
+        required=False, help_text="Generated version frozen in this app release. Assigned by the server on publication."
+    )
+    canvas_exports: serializers.ListSerializer[dict[str, Any]] = serializers.ListSerializer(
+        child=NotebookCanvasExportSerializer(),
+        required=False,
+        max_length=32,
+        help_text="Make this app widget or existing Widget cell the canvas. Only the listed native SQL outputs may enter it. An empty list grants no data.",
+    )
     text = serializers.CharField(
         max_length=20000, allow_blank=True, default="", help_text="Markdown for a text component."
     )
@@ -163,10 +182,13 @@ class NotebookAppBlockSerializer(serializers.Serializer):
     )
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        attrs.pop("widget_version_id", None)
         if not all(math.isfinite(attrs[field]) for field in ("min", "max", "step")):
             raise serializers.ValidationError("Slider settings must be finite numbers.")
         if attrs["kind"] == "cell" and not attrs["node_id"]:
             raise serializers.ValidationError({"node_id": "Choose a notebook cell."})
+        if attrs["kind"] == "widget":
+            self._validate_app_widget(attrs)
         if attrs["kind"] == "input" and not attrs["variable"]:
             raise serializers.ValidationError({"variable": "Choose a notebook variable."})
         if attrs.get("table_columns"):
@@ -179,13 +201,29 @@ class NotebookAppBlockSerializer(serializers.Serializer):
             raise serializers.ValidationError({"max": "Maximum must be greater than minimum."})
         return attrs
 
+    def _validate_app_widget(self, attrs: dict[str, Any]) -> None:
+        if not attrs["node_id"].startswith("app-widget-") or len(attrs["node_id"]) > 128:
+            raise serializers.ValidationError({"node_id": "Use an app widget ID beginning with app-widget-."})
+        if "canvas_exports" not in attrs:
+            raise serializers.ValidationError("Choose the data exported to this app widget.")
+
 
 class NotebookAppTabSerializer(serializers.Serializer):
     id = serializers.CharField(max_length=80, help_text="Stable tab identifier.")
     title = serializers.CharField(max_length=80, help_text="Tab label.")
 
 
+class NotebookAppPresentation(models.TextChoices):
+    CANVAS = "canvas", "Canvas"
+    GRID = "grid", "Grid"
+
+
 class NotebookAppLayoutSerializer(serializers.Serializer):
+    presentation = serializers.ChoiceField(
+        choices=NotebookAppPresentation.choices,
+        required=False,
+        help_text="A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.",
+    )
     title = serializers.CharField(
         max_length=256, allow_blank=True, default="", help_text="App title, falling back to the notebook title."
     )
@@ -218,6 +256,27 @@ class NotebookAppLayoutSerializer(serializers.Serializer):
                     raise serializers.ValidationError("A result selection must set an input included in the app.")
                 if selection["tab_id"] and selection["tab_id"] not in tab_ids:
                     raise serializers.ValidationError("Choose an existing tab for the result selection.")
+        canvases = [block for block in attrs["blocks"] if "canvas_exports" in block]
+        if attrs.get("presentation") == "grid" and canvases:
+            raise serializers.ValidationError("Switch the draft to canvas to use a full-page widget.")
+        if attrs.get("presentation") == "canvas" and not canvases:
+            if len(tab_ids) != 1 or any(block["kind"] != "input" for block in attrs["blocks"]):
+                raise serializers.ValidationError("Choose a widget for the canvas or use a grid for notebook cells.")
+        if canvases:
+            root = canvases[0]
+            if (
+                len(canvases) != 1
+                or len(tab_ids) != 1
+                or root["kind"] not in ("cell", "widget")
+                or root["display"] != "output"
+                or any(block is not root and block["kind"] != "input" for block in attrs["blocks"])
+            ):
+                raise serializers.ValidationError(
+                    "A canvas app contains one output cell and optional inputs on a single tab."
+                )
+            slots = [item["slot"] for item in root["canvas_exports"]]
+            if len(set(slots)) != len(slots):
+                raise serializers.ValidationError("Each canvas slot must have exactly one source.")
         return attrs
 
 

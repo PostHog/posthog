@@ -1527,7 +1527,11 @@ export const taskTrackerSceneLogic = kea<taskTrackerSceneLogicType>([
             }
             // Consume-once: clear before applying so a re-entrant dispatch can't double-apply/submit.
             actions.consumeSeed()
-            actions.setNewTaskData({ description: seed.prompt, seedContextItems: seed.contextItems })
+            actions.setNewTaskData({
+                description: seed.prompt,
+                seedContextItems: seed.contextItems,
+                ...(seed.model ? { model: seed.model, reasoningEffort: null } : {}),
+            })
             cache.seedHandoff = seed.handoffRequestId ? { id: seed.handoffRequestId, prompt: seed.prompt } : undefined
             if (seed.handoffRequestId) {
                 aiPromptLogic.actions.acknowledgePrompt(seed.handoffRequestId)

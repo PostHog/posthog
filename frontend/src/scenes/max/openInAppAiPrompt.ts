@@ -24,6 +24,7 @@ function buildAiPromptRequest(prompt: string, options: OpenAiPromptOptions): AiP
         prompt,
         autoSubmit: options.autoSubmit ?? true,
         mode: options.mode,
+        model: options.model,
         uiContext: options.uiContext ?? maxContextLogic.findMounted()?.values.compiledContext ?? undefined,
         contextItems:
             options.contextItems ??
