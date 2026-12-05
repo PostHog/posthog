@@ -14,6 +14,7 @@ import { EmailMenuFields } from './EmailMenuFields'
 import { EmailSectionFields } from './EmailSectionFields'
 import { EmailSocialFields } from './EmailSocialFields'
 import { EmailTextFields } from './EmailTextFields'
+import { EmailVideoFields } from './EmailVideoFields'
 import { EmailVisibilityFields } from './EmailVisibilityFields'
 import { EmailAlignField } from './fields/EmailAlignField'
 import { EmailColorField } from './fields/EmailColorField'
@@ -39,6 +40,7 @@ const BLOCK_LABELS: Record<string, string> = {
     emailSpacer: 'Spacer',
     emailMenu: 'Menu',
     emailHtml: 'Custom HTML',
+    emailVideo: 'Video',
     emailSocial: 'Social icons',
 }
 
@@ -370,6 +372,21 @@ export function EmailBlockFields({ editor }: { editor: Editor }): JSX.Element | 
                         set={set}
                         defaultPadding={DEFAULT_TEXT_PADDING}
                         showBackground={false}
+                        showBorder={false}
+                    />
+                </>
+            )
+            break
+        case 'emailVideo':
+            fields = (
+                <>
+                    <EmailVideoFields editor={editor} pos={pos} attrs={node.attrs} style={style} set={set} />
+                    <EmailAlignField value={style.textAlign ?? 'center'} onChange={(textAlign) => set({ textAlign })} />
+                    <EmailBoxFields
+                        key={`box-${pos}`}
+                        style={style}
+                        set={set}
+                        defaultPadding={DEFAULT_TEXT_PADDING}
                         showBorder={false}
                     />
                 </>

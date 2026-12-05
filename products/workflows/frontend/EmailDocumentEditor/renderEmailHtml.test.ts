@@ -87,6 +87,93 @@ describe('renderEmailHtml', () => {
         expect(withVariable).toContain('{{ person.name }}')
     })
 
+    it.each([
+        'https://www.youtube.com/watch?v=aqz-KE-bpKQ&t=30s',
+        'https://youtu.be/aqz-KE-bpKQ',
+        'https://youtube.com/shorts/aqz-KE-bpKQ',
+    ])(
+        'sends a YouTube video at %s as its preview under a play button, linked, with Outlook getting a VML shape',
+        (url) => {
+            const video = doc({ type: 'emailVideo', attrs: { url, alt: 'A "big" bunny', emailStyle: { width: 400 } } })
+
+            const html = renderEmailHtml(video)
+
+            expect(html).toContain(`background="https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg"`)
+            expect(html).toContain('height="225"')
+            expect(html).toContain('/static/email/video/play.png" alt="A &quot;big&quot; bunny"')
+            expect(html).toContain(`<a href="${url.replace(/&/g, '&amp;')}" target="_blank" style="display:block`)
+            expect(html).toContain(
+                '<v:fill type="frame" aspect="atleast" src="https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg"'
+            )
+            expect(html).toContain('.ph-video td { height: auto !important;')
+            // Outlook's link is a plain anchor, so link tagging at send time reaches it.
+            expect(html).toContain(
+                `<div style="text-align:center"><a href="${url.replace(/&/g, '&amp;')}" target="_blank"><img src="`
+            )
+            expect(html).not.toMatch(/<v:rect[^>]*href=/)
+            expect(renderEmailText(video)).toEqual(`A "big" bunny (${url})`)
+        }
+    )
+
+    it('reads a YouTube link typed without its scheme, and keeps a Liquid thumbnail out of the CSS', () => {
+        const typed = renderEmailHtml(doc({ type: 'emailVideo', attrs: { url: 'youtu.be/aqz-KE-bpKQ' } }))
+        expect(typed).toContain('https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg')
+        expect(typed).toContain('<a href="https://youtu.be/aqz-KE-bpKQ"')
+
+        const liquid = renderEmailHtml(
+            doc({
+                type: 'emailVideo',
+                attrs: {
+                    url: 'https://vimeo.com/76979871',
+                    thumbnail: "{{ person.properties.thumb | default: 'https://example.com/a.png' }}",
+                },
+            })
+        )
+        // A recipient's value could close a CSS url(), so a Liquid thumbnail only goes into attributes.
+        expect(liquid).not.toContain('background-image')
+        const inPath = renderEmailHtml(
+            doc({
+                type: 'emailVideo',
+                attrs: {
+                    url: 'https://vimeo.com/76979871',
+                    thumbnail: 'https://img.example.com/{{person.properties.name}}.png',
+                },
+            })
+        )
+        expect(inPath).not.toContain('background-image')
+        expect(inPath).toContain('background="https://img.example.com/{{person.properties.name}}.png"')
+        expect(liquid).toContain(`background="{{ person.properties.thumb | default: 'https://example.com/a.png' }}"`)
+    })
+
+    it.each([
+        { name: 'a Vimeo link with no thumbnail', attrs: { url: 'https://vimeo.com/76979871' } },
+        {
+            name: 'a thumbnail that is not an image link',
+            attrs: { url: 'https://youtu.be/aqz-KE-bpKQ', thumbnail: 'javascript:alert(1)' },
+        },
+    ])('leaves out a video with $name, in the html and the plain text', ({ attrs }) => {
+        const video = doc(paragraph('Intro'), { type: 'emailVideo', attrs })
+
+        expect(renderEmailHtml(video)).not.toContain('<a href')
+        expect(renderEmailText(video)).toEqual('Intro')
+    })
+
+    it.each([false, true])(
+        'sends a thumbnail as a plain image with no play button when its video link is unsafe (play button %s)',
+        (playButton) => {
+            const html = renderEmailHtml(
+                doc({
+                    type: 'emailVideo',
+                    attrs: { url: 'javascript:alert(1)', thumbnail: 'https://example.com/thumb.png', playButton },
+                })
+            )
+
+            expect(html).toContain('<img src="https://example.com/thumb.png" alt=""')
+            expect(html).not.toContain('javascript:')
+            expect(html).not.toContain('play.png')
+        }
+    )
+
     it('renders a menu with escaped text and safe links, hides its separator on phones, and lists each link in the plain text', () => {
         const menu = doc({
             type: 'emailMenu',

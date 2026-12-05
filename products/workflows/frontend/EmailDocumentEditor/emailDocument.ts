@@ -15,6 +15,11 @@ export const EMAIL_DOCUMENT_SOCIAL_VERSION = 3
  * taken by social icons.
  */
 export const EMAIL_DOCUMENT_MENU_VERSION = 4
+/**
+ * Written only for a document with a video, for the same reason: an older editor drops the block it can't read. 3 and
+ * 4 are taken by social icons and menus.
+ */
+export const EMAIL_DOCUMENT_VIDEO_VERSION = 5
 
 /** pinned: stored in saved designs, renaming orphans every document saved under the old key */
 export const EMAIL_DOCUMENT_DESIGN_KEY = 'emailDocument'
@@ -251,6 +256,8 @@ export interface EmailDocument {
 }
 
 const BACKGROUND_POSITION = /^[a-z0-9 .%-]+$/i
+/** A plain address that can sit inside a CSS url(). Liquid is refused: a recipient's value could close the url(). */
+export const CSS_SAFE_URL = /^https?:\/\/[^\s"'()<>\\{}]+$/i
 
 /** A background image someone else may have written, with only what the email can safely use. */
 export function safeBackgroundImage(value: unknown): EmailBackgroundImage | null {
@@ -259,7 +266,7 @@ export function safeBackgroundImage(value: unknown): EmailBackgroundImage | null
     }
     const raw = value as Record<string, unknown>
     const url = typeof raw.url === 'string' ? raw.url.trim() : ''
-    if (!/^https?:\/\/[^\s"'()<>\\]+$/i.test(url)) {
+    if (!CSS_SAFE_URL.test(url)) {
         return null
     }
     return {
@@ -361,12 +368,19 @@ function hasMenu(node: JSONContent): boolean {
     return node.type === 'emailMenu' || (node.content ?? []).some(hasMenu)
 }
 
+function hasVideo(node: JSONContent): boolean {
+    return node.type === 'emailVideo' || (node.content ?? []).some(hasVideo)
+}
+
 function hasSocialIcons(node: JSONContent): boolean {
     return node.type === 'emailSocial' || (node.content ?? []).some(hasSocialIcons)
 }
 
 /** The oldest version that can hold everything in the document, so older editors open every other email as before. */
 export function emailDocumentVersion(doc: JSONContent): number {
+    if (hasVideo(doc)) {
+        return EMAIL_DOCUMENT_VIDEO_VERSION
+    }
     if (hasMenu(doc)) {
         return EMAIL_DOCUMENT_MENU_VERSION
     }
@@ -427,6 +441,7 @@ export function emailDocumentFromValue(value: { html?: string | null; design?: D
             EMAIL_DOCUMENT_SECTION_VERSION,
             EMAIL_DOCUMENT_SOCIAL_VERSION,
             EMAIL_DOCUMENT_MENU_VERSION,
+            EMAIL_DOCUMENT_VIDEO_VERSION,
         ].includes(candidate.version) ||
         !candidate.doc
     ) {
