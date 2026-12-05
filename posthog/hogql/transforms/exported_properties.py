@@ -13,6 +13,16 @@ reader parses that text again; the map reads one subcolumn per key instead. The 
 passes it through to its own reader needs no change, and a reader looks a key up in the map where it extracted it from
 the blob before.
 
+A JSON function with a constant first key reads that key in the same way, where the function returns the same from the
+key's JSON text as from the document and the key (`json_function_key_read`):
+
+    SELECT JSONExtractString(properties, 'email') FROM (SELECT properties FROM events)
+    ->
+    SELECT JSONExtractString(ifNull(properties['email'], ''))
+    FROM (SELECT map('email', JSONExtractRaw(events.properties, 'email')) AS properties FROM events)
+
+Any deeper path stays on the function. A call with a computed key reads the whole blob.
+
 The map holds each key's JSON text as `JSONExtractRaw(blob, key)` returned it. On the native table the property
 resolution pass supplies that text from the key's own stored column (`stored_key_json_text`), or declines when no single
 column holds what the rebuilt document shows, and a declined key keeps the blob. Neither is a property read: a property
@@ -27,20 +37,34 @@ UNION ALL form one group, decided together. The decision runs on the reads `Proj
 after it pruned.
 """
 
+import re
+from functools import cached_property
 from typing import TYPE_CHECKING
 
 from posthog.hogql import ast
 from posthog.hogql.compilation import compilation_budget
+from posthog.hogql.constants import is_virtual_feature_flag_key
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.models import StringJSONDatabaseField
 from posthog.hogql.database.schema.events import EventsTable
 from posthog.hogql.database.schema.util.null_sentinels import null_if_sentinels
-from posthog.hogql.visitor import clone_expr
+from posthog.hogql.functions.clickhouse.json import JSON_KEY_PATH_FUNCTIONS, JSON_TYPED_PATH_FUNCTIONS
+from posthog.hogql.visitor import TraversingVisitor, clone_expr
+
+from posthog.dataclasses import frozen
 
 if TYPE_CHECKING:
     from posthog.hogql.transforms.projection_pushdown import ProjectionPushdownOptimizer, SubqueryNode
 
 _MAP_TYPE_NAME = "Map(String, Nullable(String))"
+
+# The JSON functions that return the same from a key's JSON text as from the document and the key. The map holds the
+# text as `JSONExtractRaw` prints it, and `JSONExtractRaw` prints the float 2.0 as the integer 2. `JSONType` and
+# `JSONExtractBool` return a different answer for a float than for an integer, so they keep the document.
+_KEY_TEXT_JSON_FUNCTIONS = JSON_KEY_PATH_FUNCTIONS - {"JSONType", "JSONExtractBool"}
+# The targets of a typed extraction that convert a number to the same value from a float as from an integer, inside
+# any Nullable or Array. A target that keeps the number's own type, such as Dynamic, has the problem `JSONType` has.
+_NUMBER_CONVERTING_TARGET = re.compile(r"((?:Nullable\(|Array\()*)(?:String|Float64|Int64)(\)*)")
 
 
 def narrow_exported_properties(optimizer: "ProjectionPushdownOptimizer", context: HogQLContext) -> None:
@@ -60,6 +84,63 @@ def document_key_extract(document: ast.Expr, chain: list[str | int]) -> ast.Expr
         args=[null_if_sentinels(extract), ast.Constant(value='^"|"$'), ast.Constant(value="")],
         type=ast.StringType(nullable=True),
     )
+
+
+@frozen
+class JSONFunctionKeyRead:
+    """`f(column, '<key>', ...)`: a JSON function call that reads one key of a column."""
+
+    call: ast.Call
+    column: ast.Field
+    field_type: ast.FieldType
+    key: str
+
+
+def json_function_key_read(node: ast.Call) -> JSONFunctionKeyRead | None:
+    """The key read that `node` is, or None: a JSON function in `_KEY_TEXT_JSON_FUNCTIONS` on a column, with a string
+    constant as the first key. `toString(column)` is the same document as the column."""
+    if node.name not in _KEY_TEXT_JSON_FUNCTIONS or len(node.args) < 2:
+        return None
+    key = node.args[1]
+    if not isinstance(key, ast.Constant) or not isinstance(key.value, str) or not key.value:
+        return None
+    if node.name in JSON_TYPED_PATH_FUNCTIONS and not (len(node.args) > 2 and _converts_numbers(node.args[-1])):
+        # With two arguments the constant is the target type, and the call has no key
+        return None
+    document = _unwrap_hidden_aliases(node.args[0])
+    if isinstance(document, ast.Call) and document.name == "toString" and len(document.args) == 1:
+        document = _unwrap_hidden_aliases(document.args[0])
+    if isinstance(document, ast.Field) and isinstance(document.type, ast.FieldType):
+        return JSONFunctionKeyRead(call=node, column=document, field_type=document.type, key=key.value)
+    return None
+
+
+def _converts_numbers(target: ast.Expr) -> bool:
+    if not isinstance(target, ast.Constant) or not isinstance(target.value, str):
+        return False
+    # One pass over the text: it comes from the query, and nothing has bounded its length yet
+    match = _NUMBER_CONVERTING_TARGET.fullmatch(target.value)
+    return match is not None and match[1].count("(") == len(match[2])
+
+
+def _unwrap_hidden_aliases(expr: ast.Expr) -> ast.Expr:
+    while isinstance(expr, ast.Alias) and expr.hidden:
+        expr = expr.expr
+    return expr
+
+
+class _CallCollector(TraversingVisitor):
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: set[int] = set()
+
+    def visit_call(self, node: ast.Call) -> None:
+        self.calls.add(id(node))
+        super().visit_call(node)
+
+    def visit_field(self, node: ast.Field) -> None:
+        # The default walk goes on into the field's type, which holds no call of the expression
+        pass
 
 
 def _map_type() -> ast.MapType:
@@ -110,6 +191,7 @@ class _ExportedPropertiesNarrower:
                 continue
             for node, name in group:
                 self._rewrite_reads(node, name)
+                self._rewrite_function_reads(node, name)
                 if isinstance(node, ast.SelectQuery) and self._events_source(node, name) is not None:
                     self._rewrite_export(node, name)
 
@@ -207,7 +289,7 @@ class _ExportedPropertiesNarrower:
         place rather than in the pruner's read tracking.
         """
         reads = self.optimizer.reads.get((id(node), name))
-        if reads is not None and reads.whole:
+        if (reads is not None and reads.whole) or not self._function_reads_allow_map(node, name):
             return False
         set_query = self.optimizer.union_of.get(id(node))
         if set_query is not None and not self._lines_up_with_set(set_query, node, name):
@@ -237,6 +319,42 @@ class _ExportedPropertiesNarrower:
             return False
         keys = reads.keys if reads is not None else set()
         return all(_key_json_text(source, key, self.context) is not None for key in keys)
+
+    def _function_reads_allow_map(self, node: "SubqueryNode", name: str) -> bool:
+        """Whether every JSON function that reads a key of the column can read it from the map.
+
+        A call inside an unaliased function column of a subquery cannot. The printer names such a column after its
+        HogQL text, and a field of the enclosing query reads the column by the name the resolver gave it from the same
+        text. A rewrite inside the column changes the text, so the field would name a column the subquery no longer
+        exports.
+
+        On the native table a call that reads a feature flag key cannot either. The map holds a flag as a JSON string,
+        and the rebuilt document holds a boolean flag as a JSON boolean. A key read trims the quotes and reads both
+        the same, and a JSON function does not.
+
+        Nor can a call on the native table whose key holds `%2E`. The table stores the dotted key `a.b` under the path
+        `a%2Eb`, so the map would hold the value of `a.b` for the key `a%2Eb`, and the rebuilt document has no key
+        `a%2Eb`.
+        """
+        function_reads = self.optimizer.json_function_reads.get((id(node), name))
+        if not function_reads:
+            return True
+        if any(id(read.call) in self._calls_in_text_named_columns for read in function_reads.values()):
+            return False
+        if not self.context.uses_new_events_schema():
+            return True
+        return not any(is_virtual_feature_flag_key(read.key) or "%2E" in read.key for read in function_reads.values())
+
+    @cached_property
+    def _calls_in_text_named_columns(self) -> set[int]:
+        collector = _CallCollector()
+        subqueries = {id(node): node for node in self.optimizer.subquery_map.values()}
+        for subquery in subqueries.values():
+            for select in self.optimizer.select_leaves(subquery):
+                for column in select.select:
+                    if isinstance(column, ast.Call):
+                        collector.visit(column)
+        return collector.calls
 
     def _lines_up_with_set(self, set_query: ast.SelectSetQuery, node: "SubqueryNode", name: str) -> bool:
         """Whether the branch column sits at the position of the set query's column it feeds. A set operation pairs
@@ -275,6 +393,18 @@ class _ExportedPropertiesNarrower:
         if isinstance(alias_node.type, ast.FieldAliasType):
             # The resolver shares this type object with the select scope's column and alias maps
             alias_node.type.type = new_expr.type or ast.UnknownType()
+
+    def _rewrite_function_reads(self, node: "SubqueryNode", name: str) -> None:
+        for read in self.optimizer.json_function_reads.get((id(node), name), {}).values():
+            lookup = ast.ArrayAccess(
+                array=read.column, property=ast.Constant(value=read.key), type=ast.StringType(nullable=True)
+            )
+            # A row the export did not produce, such as the default row of an outer join, has an empty document and
+            # no key in the map. The function has to see the empty document there, not the lookup's NULL.
+            document = ast.Call(
+                name="ifNull", args=[lookup, ast.Constant(value="")], type=ast.StringType(nullable=False)
+            )
+            read.call.args = [document, *read.call.args[2:]]
 
     def _rewrite_export(self, node: ast.SelectQuery, name: str) -> None:
         expr = self._select_expr(node, name)
