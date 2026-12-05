@@ -1,3 +1,14 @@
+---
+covers:
+  api_routes:
+    - projects:hog_flows
+    - projects:workflow_sending_rules
+  webhooks:
+    - ses-events
+  scenes:
+    - Workflows
+---
+
 # Deliverability: reputation and sending rules
 
 The user checks sending health and sets limits.

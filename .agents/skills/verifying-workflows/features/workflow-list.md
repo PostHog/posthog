@@ -1,3 +1,14 @@
+---
+covers:
+  api_routes:
+    - projects:hog_flows
+    - projects:hog_flow_templates
+    - root:public_hog_flow_templates
+    - projects:workflow_imports
+  scenes:
+    - Workflows
+---
+
 # Workflow list and creation
 
 The user lists workflows and clicks "New workflow", which opens the "Create a workflow" chooser: blank, template, or the AI composer.

@@ -1,3 +1,31 @@
+---
+covers:
+  action_types:
+    - trigger
+    - conditional_branch
+    - random_cohort_branch
+    - delay
+    - wait_until_condition
+    - wait_until_time_window
+    - function_email
+    - function
+    - function_sms
+    - function_push
+    - exit
+  api_routes:
+    - projects:hog_flows
+    - projects:workflow_email_drafts
+    - projects:workflow_tasks
+    - projects:workflow_classifications
+    - projects:workflow_scout_runs
+    - projects:workflow_vision_requests
+    - projects:workflow_slack_team_member_messages
+    - projects:workflow_static_cohort_members
+    - projects:workflow_message_opt_outs
+  scenes:
+    - Workflow
+---
+
 # Workflow editor and steps
 
 The user builds a graph of steps on a canvas. The right panel has Build, Test, Metrics and Logs tabs.

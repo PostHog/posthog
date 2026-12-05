@@ -649,6 +649,7 @@ jobs:
                         - 'frontend/src/taxonomy/core-filter-definitions-by-group.json'
                         - 'products/aeo/mcp/tools.yaml'
                         - 'products/ai_observability/fixtures/sample_traces/**'
+                        - 'products/workflows/frontend/Channels/channelSummary.ts'
                         # repo-checks fails a test file that a pull request leaves with no team owner,
                         # Jest included, and no other filter matches a new frontend test. The filter
                         # reports a moved file as added. Keep in step with runner_for_path in
@@ -2228,6 +2229,8 @@ jobs:
                     run: python .github/scripts/check-dwh-source-agnostic.py
                   - name: Check operator parity
                     run: python .github/scripts/check-operator-parity.py
+                  - name: Check the Workflows feature map lists every surface
+                    run: python .agents/skills/verifying-workflows/scripts/check_feature_map.py
                   # These guards take the whole repo as input (import graph after
                   # django.setup(), signal registries, repo-wide AST scans), so diff-based
                   # test selection can't pick them and the Django matrix skips them on

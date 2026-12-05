@@ -1,3 +1,12 @@
+---
+covers:
+  api_routes:
+    - projects:hog_flows
+    - projects:workflow_email_log
+  scenes:
+    - Workflow
+---
+
 # Monitoring
 
 After enabling a workflow, the user watches its runs.
