@@ -22,6 +22,11 @@ from products.warehouse_sources.backend.facade.types import ExternalDataSourceTy
 SUPPORTED_SOURCES: list[ExternalDataSourceType] = [ExternalDataSourceType.STRIPE]
 
 
+def list_supported_revenue_sources(team_id: int) -> list[RevenueSource]:
+    """The team's live sources of a type revenue analytics builds views for."""
+    return list_revenue_sources(team_id, source_types=SUPPORTED_SOURCES)
+
+
 def _iter_source_handles(
     team: Team, timings: HogQLTimings, sources: Sequence[RevenueSource] | None = None
 ) -> Iterable[SourceHandle]:
@@ -43,7 +48,7 @@ def _iter_source_handles(
 
     with timings.measure("for_schema_sources", emit_span=True):
         if sources is None:
-            sources = list_revenue_sources(team.pk, source_types=SUPPORTED_SOURCES)
+            sources = list_supported_revenue_sources(team.pk)
         for source in sources:
             if source.enabled and source.source_type in SUPPORTED_SOURCES:
                 with timings.measure(f"source.{source.id}"):

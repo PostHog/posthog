@@ -2851,7 +2851,6 @@ class Database(BaseModel):
         from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
         from products.data_tools.backend.models.expression import DataWarehouseExpression  # noqa: PLC0415
         from products.data_tools.backend.models.join import DataWarehouseJoin  # noqa: PLC0415
-        from products.warehouse_sources.backend.facade.api import list_revenue_sources  # noqa: PLC0415
         from products.warehouse_sources.backend.facade.models import DataWarehouseTable  # noqa: PLC0415
 
         is_direct_query = connection_id is not None
@@ -2966,10 +2965,12 @@ class Database(BaseModel):
         if include_revenue_sources:
             with timings.measure("revenue_sources", emit_span=True):
                 # Function-local: keeps the products off the django.setup() path.
-                from products.revenue_analytics.backend.views.orchestrator import SUPPORTED_SOURCES  # noqa: PLC0415
+                from products.revenue_analytics.backend.facade.api import (  # noqa: PLC0415
+                    list_supported_revenue_sources,
+                )
 
                 try:
-                    revenue_sources = tuple(list_revenue_sources(team.pk, source_types=SUPPORTED_SOURCES))
+                    revenue_sources = tuple(list_supported_revenue_sources(team.pk))
                 except Exception as e:
                     # Revenue views are optional: a failure here must not fail the catalog.
                     capture_exception(e)
