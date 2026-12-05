@@ -72,6 +72,8 @@ from ee.hogai.tool import ApprovalResumePayload, MaxTool
 _EMPTY_RECORDINGS_FILTER = MaxRecordingUniversalFilters.model_validate(
     {"duration": [], "filter_group": {"type": "AND", "values": [{"type": "AND", "values": []}]}}
 )
+_MAX_TOOLS = "products.replay_vision.backend.max_tools"
+_SCANNER_SERIALIZER = "products.replay_vision.backend.api.scanners.scanner_serializer"
 _REFRESH_ESTIMATE_PATH = "products.replay_vision.backend.api.scanners.lifecycle._refresh_estimate_fail_soft"
 _GENERATE_EMBEDDING_PATH = "products.replay_vision.backend.search.generate_embedding"
 _SYNC_EXECUTE_PATH = "products.replay_vision.backend.search.sync_execute"
@@ -1159,6 +1161,186 @@ class TestCreateReplayVisionScannerTool(BaseTest):
         assert scanner.scanner_type == ScannerType.EXPERIMENT
         assert scanner.scanner_config["experiment_id"] == experiment.id
         assert scanner.experiment_targeting is None
+
+    @parameterized.expand(
+        [
+            ("monitor", "monitor", None, None),
+            ("classifier", "classifier", ["abandoned cart"], None),
+            ("the retired experiment type", "experiment", None, "summarizer"),
+            ("a picked subset", "monitor", None, ["control"]),
+        ]
+    )
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_a_scoped_tool_writes_the_experiment_to_the_scope(self, _name, scanner_type, tags, variants_or_type):
+        experiment = await sync_to_async(create_experiment)(
+            self.team, f"scoped-{scanner_type}-flag", self.user, launched=True, variants=["control", "test"]
+        )
+        expected_type = variants_or_type if scanner_type == "experiment" else scanner_type
+        variants = variants_or_type if scanner_type != "experiment" else None
+
+        with (
+            patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=True),
+            patch(f"{_SCANNER_SERIALIZER}.scope_api_enabled", return_value=True),
+        ):
+            tool = await CreateReplayVisionScannerTool.create_tool_class(team=self.team, user=self.user)
+            _, artifact = await tool._arun_impl(
+                name=f"scoped-{scanner_type}",
+                prompt="Did the user check out?",
+                scanner_type=scanner_type,
+                experiment_id=experiment.id,
+                tags=tags,
+                variants=variants,
+            )
+
+        assert "error" not in artifact, artifact
+        scanner = await sync_to_async(ReplayScanner.objects.get)(id=artifact["scanner_id"])
+        assert scanner.scanner_type == expected_type
+        assert "experiment_id" not in scanner.scanner_config
+        scope = scanner.scope
+        assert scope is not None
+        assert scope["experiment_id"] == experiment.id
+        if variants:
+            assert scope["variants"] == variants
+            assert scope["variants_source"] == "user"
+        else:
+            assert scope["variants"] == ["control", "test"]
+            assert scope["variants_source"] == "all_at_creation"
+
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_the_retired_type_falls_back_even_with_no_experiment(self):
+        # The scoped schema does not offer the type, but the model can carry it over from a turn
+        # that predates the flag.
+        with (
+            patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=True),
+            patch(f"{_SCANNER_SERIALIZER}.scope_api_enabled", return_value=True),
+        ):
+            tool = await CreateReplayVisionScannerTool.create_tool_class(team=self.team, user=self.user)
+            _, artifact = await tool._arun_impl(
+                name="carried-over", prompt="Did the user check out?", scanner_type="experiment"
+            )
+
+        assert "error" not in artifact, artifact
+        scanner = await sync_to_async(ReplayScanner.objects.get)(id=artifact["scanner_id"])
+        assert scanner.scanner_type == ScannerType.SUMMARIZER
+        assert scanner.scope is None
+
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_a_draft_experiment_is_refused_for_its_own_reason(self):
+        draft = await sync_to_async(create_experiment)(
+            self.team, "not-launched-flag", self.user, variants=["control", "test"]
+        )
+
+        with (
+            patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=True),
+            patch(f"{_SCANNER_SERIALIZER}.scope_api_enabled", return_value=True),
+        ):
+            tool = await CreateReplayVisionScannerTool.create_tool_class(team=self.team, user=self.user)
+            content, artifact = await tool._arun_impl(
+                name="waiting", prompt="Did the user check out?", experiment_id=draft.id
+            )
+
+        assert artifact == {"error": "experiment_not_watchable"}
+        assert "launched" in content
+        assert not await sync_to_async(ReplayScanner.objects.filter(name="waiting").exists)()
+
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_a_denied_experiment_answers_the_same_as_one_that_does_not_exist(self):
+        experiment = await sync_to_async(create_experiment)(
+            self.team, "secret-flag", self.user, launched=True, variants=["control", "test"]
+        )
+
+        with (
+            patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=True),
+            patch(f"{_SCANNER_SERIALIZER}.scope_api_enabled", return_value=True),
+            patch(f"{_MAX_TOOLS}.is_experiment_accessible", return_value=False),
+        ):
+            tool = await CreateReplayVisionScannerTool.create_tool_class(team=self.team, user=self.user)
+            denied, _ = await tool._arun_impl(
+                name="denied", prompt="Did the user check out?", experiment_id=experiment.id
+            )
+            missing, _ = await tool._arun_impl(
+                name="missing", prompt="Did the user check out?", experiment_id=experiment.id + 10_000
+            )
+
+        assert denied == missing
+
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_variants_without_an_experiment_are_refused_rather_than_dropped(self):
+        with patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=True):
+            tool = await CreateReplayVisionScannerTool.create_tool_class(team=self.team, user=self.user)
+            content, artifact = await tool._arun_impl(
+                name="arms-only", prompt="Did the user check out?", variants=["control"], enabled=True
+            )
+
+        assert artifact == {"error": "variants_without_experiment"}
+        assert "experiment" in content
+        assert not await sync_to_async(ReplayScanner.objects.filter(name="arms-only").exists)()
+
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_the_confirmation_says_an_experiment_narrows_the_sweep(self):
+        with patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=True):
+            tool = await CreateReplayVisionScannerTool.create_tool_class(team=self.team, user=self.user)
+
+        with_experiment = await tool.format_dangerous_operation_preview(name="scoped", experiment_id=7)
+        without = await tool.format_dangerous_operation_preview(name="plain")
+
+        assert "experiment's participants" in with_experiment
+        assert "experiment's participants" not in without
+
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_the_confirmation_does_not_promise_an_experiment_the_create_would_drop(self):
+        # With the flag off a non-experiment type drops `experiment_id` on the way to the serializer,
+        # so a preview promising the experiment approves a project-wide scanner and its spend.
+        with patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=False):
+            tool = await CreateReplayVisionScannerTool.create_tool_class(team=self.team, user=self.user)
+
+        monitor = await tool.format_dangerous_operation_preview(name="wide", scanner_type="monitor", experiment_id=7)
+        retired = await tool.format_dangerous_operation_preview(name="kept", scanner_type="experiment", experiment_id=7)
+
+        assert "experiment's participants" not in monitor
+        assert "experiment's participants" in retired
+
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_the_confirmation_names_the_experiment_and_the_arms_it_watches(self):
+        # The approval prompt renders the preview and nothing else, so an unnamed experiment made
+        # every scoped create read alike to the person approving the spend.
+        experiment = await sync_to_async(create_experiment)(
+            self.team, "preview-flag", self.user, launched=True, variants=["control", "test"]
+        )
+        with patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=True):
+            tool = await CreateReplayVisionScannerTool.create_tool_class(team=self.team, user=self.user)
+
+        every_arm = await tool.format_dangerous_operation_preview(name="all", experiment_id=experiment.id)
+        one_arm = await tool.format_dangerous_operation_preview(
+            name="narrow", experiment_id=experiment.id, variants=["control"]
+        )
+
+        assert "'exp-preview-flag' (control, test)" in every_arm
+        assert "'exp-preview-flag' (control)" in one_arm
+
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_the_tool_offers_the_retired_type_only_while_the_flag_is_off(self):
+        with patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=False):
+            legacy = await CreateReplayVisionScannerTool.create_tool_class(team=self.team, user=self.user)
+        with patch(f"{_MAX_TOOLS}.scope_api_enabled", return_value=True):
+            scoped = await CreateReplayVisionScannerTool.create_tool_class(team=self.team, user=self.user)
+
+        # The schema's own text is the menu the model picks a type from, so the retired one must not
+        # appear there under the flag. The surrounding prose is free to be reworded.
+        legacy_type = legacy.args_schema.model_fields["scanner_type"].description or ""
+        scoped_type = scoped.args_schema.model_fields["scanner_type"].description or ""
+        assert "'experiment'" in legacy_type
+        assert "'experiment'" not in scoped_type
+        assert legacy.description != scoped.description
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
