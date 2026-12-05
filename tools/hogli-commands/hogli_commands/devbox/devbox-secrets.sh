@@ -106,7 +106,7 @@ store() {
   ) 9>"$LOCK_FILE"
   trap - EXIT
   schedule_cleanup "$expires"
-  note_for_agents
+  [ -z "${CODER_WORKSPACE_NAME:-}" ] || note_for_agents
   echo "Stored $count secret(s) in memory."
 }
 
@@ -131,9 +131,12 @@ status() {
 }
 
 run() {
+  local optional=0
+  [ "${1:-}" = "--optional" ] && optional=1 && shift
   [ "${1:-}" = "--" ] && shift
-  [ $# -gt 0 ] || die "usage: devbox-secrets run -- <command>"
+  [ $# -gt 0 ] || die "usage: devbox-secrets run [--optional] -- <command>"
   if expired || [ ! -f "$ENV_FILE" ]; then
+    [ "$optional" = 1 ] && exec "$@"
     die "no secrets lent to this box, or they expired. Ask the owner to run: hogli devbox:secrets:push"
   fi
   # shellcheck disable=SC1090

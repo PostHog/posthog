@@ -2884,6 +2884,7 @@ class CheckStatus(enum.Enum):
     OK = "ok"
     WARNING = "warning"
     ERROR = "error"
+    SKIP = "skip"
 
 
 @dataclass
@@ -3196,12 +3197,14 @@ _STATUS_COLORS = {
     CheckStatus.OK: "green",
     CheckStatus.WARNING: "yellow",
     CheckStatus.ERROR: "red",
+    CheckStatus.SKIP: "white",
 }
 
 _STATUS_LABELS = {
     CheckStatus.OK: "OK",
     CheckStatus.WARNING: "WARNING",
     CheckStatus.ERROR: "ERROR",
+    CheckStatus.SKIP: "SKIP",
 }
 
 
@@ -3226,18 +3229,21 @@ def _run_checks(repo_root: Path) -> list[CheckResult]:
         _check_migrations,
         _check_ports,
     ]
+    return run_checks([(f"Check {index + 1}", check) for index, check in enumerate(checks)])
 
+
+def run_checks(checks: Sequence[tuple[str, Callable[[], CheckResult]]]) -> list[CheckResult]:
     # Each check is I/O-bound and independent, so fan them out across threads.
     results: list[CheckResult | None] = [None] * len(checks)
     with ThreadPoolExecutor(max_workers=len(checks)) as pool:
-        future_to_idx = {pool.submit(fn): i for i, fn in enumerate(checks)}
+        future_to_idx = {pool.submit(fn): i for i, (_name, fn) in enumerate(checks)}
         for future in as_completed(future_to_idx):
             idx = future_to_idx[future]
             try:
                 results[idx] = future.result()
             except Exception as e:
                 results[idx] = CheckResult(
-                    name=f"Check {idx + 1}",
+                    name=checks[idx][0],
                     status=CheckStatus.ERROR,
                     summary=f"Check failed with error: {str(e)}",
                 )

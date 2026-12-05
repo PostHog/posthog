@@ -23,6 +23,8 @@ from hogli_commands.tasks._shared import (
     ALL_PRODUCTS,
     ENV,
     ENV_LOCAL,
+    FUNNEL_API_PORT,
+    FUNNEL_MCP_PORT,
     GATEWAY_PRODUCT,
     GATEWAY_URL,
     LEGACY_KEYS,
@@ -36,6 +38,9 @@ from hogli_commands.tasks._shared import (
     disable_reason,
     echo,
     effective,
+    funnel_urls,
+    lent_secrets,
+    mask_secret,
     mint_token,
     parsed_env,
     print_check,
@@ -53,8 +58,6 @@ ENV_EXAMPLE = ".env.example"
 JWT_KEY = "SANDBOX_JWT_PRIVATE_KEY"
 
 SECRET_KEYS = frozenset({*MODAL_KEYS, TOKEN_KEY})
-LENT_MARKER = "DEVBOX_SECRETS_LENT"
-LENT_NAMES = "DEVBOX_SECRETS_NAMES"
 LENT_REASON = "lent, keep off disk"
 MODAL_REASON = "shared dev token"
 ALL_PRODUCTS_REASON = "all products (DEBUG)"
@@ -327,7 +330,7 @@ def build_plan(
     parsed = parsed_env(texts)
     current = {key: effective(parsed, key) for key in (*MODAL_KEYS, TOKEN_KEY, "SANDBOX_AI_GATEWAY_PRODUCTS")}
     remaining: dict[str, str] = {}
-    lent = _lent(environ)
+    lent = lent_secrets(environ)
 
     desired: dict[str, Desired] = {"SANDBOX_PROVIDER": Desired(PROVIDER, "like production")}
     if not all(key in lent for key in MODAL_KEYS):
@@ -345,8 +348,9 @@ def build_plan(
     if funnel_dns is None:
         remaining["funnel"] = FUNNEL_STEP
     else:
-        desired["SANDBOX_API_URL"] = Desired(f"https://{funnel_dns}", "Tailscale Funnel on port 443")
-        desired["SANDBOX_MCP_URL"] = Desired(f"https://{funnel_dns}:10000/mcp", "Tailscale Funnel on port 10000")
+        urls = funnel_urls(funnel_dns)
+        desired["SANDBOX_API_URL"] = Desired(urls["SANDBOX_API_URL"], f"Tailscale Funnel on port {FUNNEL_API_PORT}")
+        desired["SANDBOX_MCP_URL"] = Desired(urls["SANDBOX_MCP_URL"], f"Tailscale Funnel on port {FUNNEL_MCP_PORT}")
 
     rows = [row for key, want in desired.items() for row in _rows(parsed, key, want, example_values.get(key, []))]
     unsafe = [
@@ -361,13 +365,6 @@ def build_plan(
     remaining.update(_shell_overrides(parsed, environ, desired))
     verified_token = token.value if token is not None and "token" not in remaining else None
     return Plan(rows=tuple(rows), remaining=remaining, funnel_dns=funnel_dns, verified_token=verified_token, lent=lent)
-
-
-def _lent(environ: Mapping[str, str]) -> dict[str, str]:
-    if environ.get(LENT_MARKER) != "1":
-        return {}
-    names = set(environ.get(LENT_NAMES, "").split())
-    return {key: environ[key] for key in SECRET_KEYS & names if environ.get(key)}
 
 
 def _rows(parsed: Mapping[str, Mapping[str, list[str]]], key: str, want: Desired, defaults: list[str]) -> list[Row]:
@@ -614,10 +611,7 @@ def _show(key: str, value: str | None, missing: str) -> str:
         return "(empty)"
     if key not in SECRET_KEYS and key != JWT_KEY:
         return value
-    if len(value) <= 12:
-        return "…"
-    prefix = value[: value.index("_") + 1] if "_" in value[:5] else ""
-    return f"{prefix}…{value[-4:]}"
+    return mask_secret(value)
 
 
 def _confirm(changes: tuple[Row, ...], *, interactive: bool, yes: bool, force: bool) -> None:
