@@ -406,6 +406,11 @@ pub struct Config {
     // Set env var to enable; unset to disable.
     pub http1_header_read_timeout_ms: Option<u64>,
 
+    /// Seconds to keep serving after the pre-stop file appears. 0 shuts down at once.
+    /// Set it equal to the chart's preStop sleep. terminationGracePeriodSeconds must cover this plus 60 s for shutdown.
+    #[envconfig(default = "0")]
+    pub prestop_drain_secs: u64,
+
     // Body chunk read timeout in milliseconds. If a client stops sending data
     // for this duration mid-upload, the request is aborted with 408 to avoid
     // pointless gateway retries of stalled mobile requests that can't succeed.
