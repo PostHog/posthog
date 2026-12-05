@@ -4,7 +4,7 @@ from typing import Any, Optional
 from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType
 
 
-@dataclass
+@dataclass(frozen=True)
 class MailjetEndpointConfig:
     name: str
     path: str  # resource segment under /v3/REST/, e.g. "contact"
@@ -96,7 +96,8 @@ MAILJET_ENDPOINTS: dict[str, MailjetEndpointConfig] = {
     ),
     # One row per list recipient, keyed by `ListRecipientID`; rows have no `ID` to sort on, so pages keep
     # Mailjet's default order. `LastActivityAt` is empty until a recipient's first activity, so a
-    # `MinLastActivityAt` incremental sync would never pick up new recipients: full refresh only.
+    # `MinLastActivityAt` incremental sync would never pick up new recipients: full refresh only. That
+    # re-reads one row per contact-list membership on every sync, the same volume as `listrecipient`.
     "listrecipientstatistics": MailjetEndpointConfig(
         name="listrecipientstatistics",
         path="listrecipientstatistics",

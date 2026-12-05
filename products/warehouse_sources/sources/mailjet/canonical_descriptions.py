@@ -136,8 +136,11 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "columns": {
             "ID": "Unique identifier of the sender.",
             "Email": "The email address or domain of the sender.",
+            "Name": "The display name of the sender.",
+            "EmailType": "The type of email the sender is used for: transactional, bulk or unknown.",
+            "IsDefaultSender": "Whether this is the default sender of the account.",
             "Status": "The status of the sender: Inactive, Active or Deleted.",
-            "DNSID": "The identifier of the DNS domain the sender belongs to.",
+            "DNSID": "The identifier of the DNS domain the sender belongs to. It is -1 when the sender is inactive.",
             "Filename": "The file name Mailjet expects on the domain's web server to validate a sender domain.",
             "CreatedAt": "Time the sender was created.",
         },
