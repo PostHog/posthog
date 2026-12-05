@@ -96,12 +96,28 @@ const MAIL_DOMAIN_STATUS: EmailDomainStatusApi = {
     ],
     records: [
         {
+            kind: 'verification',
+            hostname: '_amazonses.mail.example.com',
+            type: 'TXT',
+            value: 'verification-token',
+            priority: null,
+            status: 'verified',
+        },
+        {
             kind: 'spf',
             hostname: 'mail.example.com',
             type: 'TXT',
             value: 'v=spf1 include:amazonses.com ~all',
             priority: null,
             status: 'found',
+        },
+        {
+            kind: 'mail_from_mx',
+            hostname: 'bounce.mail.example.com',
+            type: 'MX',
+            value: 'feedback-smtp.us-east-1.amazonses.com',
+            priority: 10,
+            status: 'verified',
         },
         {
             kind: 'mail_from_spf',
@@ -125,7 +141,7 @@ const MAIL_DOMAIN_STATUS: EmailDomainStatusApi = {
             type: 'TXT',
             value: 'v=DMARC1; p=none;',
             priority: null,
-            status: 'found',
+            status: 'pending',
         },
     ],
 }
@@ -169,9 +185,12 @@ function overviewFor(
         .map((option, index) => ({ ...option, paused: index % 10 === 9 }))
         .filter((option) => workflowIds.length === 0 || workflowIds.includes(option.workflow_id))
     const paused = sending.filter((option) => option.paused).length
-    const inTab = sending.filter(
-        (option) => tab === 'all' || (tab === 'live' && !option.paused) || (tab === 'paused' && option.paused)
-    )
+    const inTab = sending
+        .filter((option) => tab === 'all' || (tab === 'live' && !option.paused) || (tab === 'paused' && option.paused))
+        .sort(
+            (a, b) =>
+                a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.workflow_id.localeCompare(b.workflow_id)
+        )
     const perMessage = buckets * SENT_PER_BUCKET
     return {
         date_from: labels[0],
@@ -215,7 +234,7 @@ function overviewFor(
             name,
             kind: 'workflow' as const,
             channels: ['email' as const],
-            status: 'active' as const,
+            status: paused ? ('draft' as const) : ('active' as const),
             broadcast_state: null,
             is_code_send: false,
             code_email_id: null,
@@ -270,11 +289,7 @@ describe('MessagingOverviewScene', () => {
     }
 
     function pickerOptionNow(name: string): HTMLElement {
-        const popover = document.querySelector<HTMLElement>('.Popover__content')
-        if (!popover) {
-            throw new Error('The message picker is not open')
-        }
-        return within(popover).getByText(name)
+        return within(element('messaging-overview-message-filter-options')).getByText(name)
     }
 
     function pickerOption(name: string): Promise<HTMLElement> {
@@ -282,9 +297,9 @@ describe('MessagingOverviewScene', () => {
     }
 
     function rowNames(): string[] {
-        return [...element('messaging-overview-table').querySelectorAll('tbody tr')].map(
-            (row) => row.querySelector('td .font-semibold')?.textContent ?? ''
-        )
+        return [
+            ...element('messaging-overview-table').querySelectorAll('[data-attr="messaging-overview-message-name"]'),
+        ].map((name) => name.textContent ?? '')
     }
 
     function shownRequests(): Record<string, string>[] {
@@ -537,7 +552,7 @@ describe('MessagingOverviewScene', () => {
 
         fireEvent.click(document.querySelector('[aria-label="Next page"]') as HTMLElement)
         await waitFor(() =>
-            expect(rowNames()).toEqual(['Message 26', 'Message 27', 'Message 28', 'Message 29', 'Message 30'])
+            expect(rowNames()).toEqual(['Message 5', 'Message 6', 'Message 7', 'Message 8', 'Message 9'])
         )
         expect(router.values.searchParams).toEqual({ page: 2 })
         expect(requests.map(({ tab, offset }) => [tab, offset])).toEqual([

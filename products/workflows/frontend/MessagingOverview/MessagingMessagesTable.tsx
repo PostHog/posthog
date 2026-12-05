@@ -44,7 +44,9 @@ const COLUMNS: LemonTableColumns<MessagingMessageApi> = [
             <div className="flex min-w-0 items-start gap-2 py-1">
                 <MessagingKindIcon kind={message.kind} isCodeSend={message.is_code_send} />
                 <div className="flex min-w-0 flex-col gap-1">
-                    <span className="font-semibold">{message.name}</span>
+                    <span className="font-semibold" data-attr="messaging-overview-message-name">
+                        {message.name}
+                    </span>
                     <div className="flex flex-wrap items-center gap-1">
                         <LemonTag size="small">{KIND_LABELS[message.kind]}</LemonTag>
                         {messageStatusLabel(message) && (

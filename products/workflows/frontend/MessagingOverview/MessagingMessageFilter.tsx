@@ -92,7 +92,10 @@ export function MessagingMessageFilter({ options }: { options: MessagingFilterOp
                             )
                         })}
                     </div>
-                    <ul className="m-0 flex max-h-80 list-none flex-col gap-1 overflow-y-auto p-0">
+                    <ul
+                        className="m-0 flex max-h-80 list-none flex-col gap-1 overflow-y-auto p-0"
+                        data-attr="messaging-overview-message-filter-options"
+                    >
                         {shown.map((option) => (
                             <li key={option.workflow_id}>
                                 <LemonCheckbox

@@ -33,7 +33,9 @@ const BROADCAST_STATUS_LABELS: Partial<Record<MessagingBroadcastStateEnumApi, st
 }
 
 /** The lifecycle tag a row needs, or null for a message that sends or has sent as planned. */
-export function messageStatusLabel(message: MessagingMessageApi): string | null {
+export function messageStatusLabel(
+    message: Pick<MessagingMessageApi, 'paused' | 'broadcast_state' | 'status'>
+): string | null {
     if (message.paused) {
         return 'Paused'
     }
@@ -63,7 +65,9 @@ export function bounceRate(counts: MessagingCountsApi): number | null {
     return ratio(counts.email_bounced, counts.email_sent)
 }
 
-export function noDeviceRate(counts: MessagingCountsApi): number | null {
+export function noDeviceRate(
+    counts: Pick<MessagingCountsApi, 'push_sent' | 'push_skipped' | 'push_failed'>
+): number | null {
     return ratio(counts.push_skipped, counts.push_sent + counts.push_skipped + counts.push_failed)
 }
 
