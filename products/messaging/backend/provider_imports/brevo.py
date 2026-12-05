@@ -56,11 +56,13 @@ from products.messaging.backend.provider_imports.contacts import (
     save_contact_lists,
 )
 from products.messaging.backend.provider_imports.domain_setup import (
-    DOMAIN_SETUP_STEP,
-    SourceDomain,
-    check_domain_setup,
-    save_domain_list,
+    ProviderDomain,
+    can_add,
+    domain_setup_step,
+    plan_domain_setup,
     save_domain_setup,
+    sender_url,
+    senders_by_domain,
 )
 from products.messaging.backend.provider_imports.emails import exact_email, normalized_email
 from products.messaging.backend.provider_imports.imported_senders import apply_sender
@@ -227,25 +229,7 @@ class BrevoImportProvider(ImportProvider):
                 ("subscribed", "Still subscribed, not imported"),
             ),
         ),
-        ImportStepSpec(
-            key=DOMAIN_SETUP_STEP,
-            label="Add sending domains",
-            description=(
-                "Adds each domain Brevo verified to PostHog, so you get the DNS records to publish. Templates from this "
-                "import use it, and can send once PostHog verifies it."
-            ),
-            count_labels=(
-                ("created", "Added to PostHog"),
-                ("ready", "Already in PostHog and ready to send"),
-                ("pending", "Already in PostHog, waiting for DNS records"),
-                ("not_verified", "Not verified in Brevo, left out"),
-                ("over_limit", "Add later, once a domain verifies"),
-                ("rate_limited", "Add later, the hourly limit was reached"),
-                ("failed", "Couldn't be added"),
-            ),
-            opt_in=True,
-            replaces="domains",
-        ),
+        domain_setup_step("Brevo", "Templates from this import use it, and can send once PostHog verifies it."),
         ImportStepSpec(
             key="templates",
             label="Templates",
@@ -311,12 +295,16 @@ class BrevoImportProvider(ImportProvider):
             client.get("/account")
         return ImportCredentials(api_key=_clean_key(api_key))
 
-    def check_domain_setup(self, team_id: int, organization_id: str, api_key: str | None) -> DomainSetupCheck:
+    def check_domain_setup(
+        self, team_id: int, organization_id: str, api_key: str | None, settings: Mapping[str, str]
+    ) -> DomainSetupCheck:
         client = _checking_client(api_key)
         with _translated_errors():
             domains = _domains(client)
-        return check_domain_setup(
-            team_id, organization_id, [domain.name for domain in domains if domain.verified], checked_all=True
+        team_domains = set(senders_by_domain(team_id))
+        return plan_domain_setup(
+            organization_id,
+            [domain.name for domain in domains if domain.verified and can_add(domain.name, team_domains)],
         )
 
     def run_step(self, step: str, context: ImportContext, checkpoint: StepCheckpoint | None) -> Iterator[ImportPage]:
@@ -337,7 +325,7 @@ class BrevoImportProvider(ImportProvider):
                     yield from _fetch_campaigns(client, context, checkpoint)
                 case "domains":
                     domains = _domains(client)
-                    yield ImportPage(processed=len(domains), save=partial(save_domain_list, context, domains, "Brevo"))
+                    yield ImportPage(processed=len(domains), save=partial(_save_domains, context, domains))
                 case "domain_setup":
                     domains = _domains(client)
                     yield ImportPage(processed=len(domains), save=partial(save_domain_setup, context, domains, "Brevo"))
@@ -726,13 +714,34 @@ def _fetch_contacts(client: BrevoClient, context: ImportContext) -> Iterator[Imp
     )
 
 
-def _domains(client: BrevoClient) -> list[SourceDomain]:
+def _domains(client: BrevoClient) -> list[ProviderDomain]:
     domains = client.get("/senders/domains").get("domains") or []
     return [
-        SourceDomain(name=name, verified=domain.get("verified") is True)
+        ProviderDomain(name=name, verified=domain.get("verified") is True)
         for domain in domains
         if isinstance(domain, dict) and (name := _text(domain.get("domain_name")).lower())
     ]
+
+
+def _save_domains(context: ImportContext, domains: list[ProviderDomain]) -> SavedPage:
+    by_domain = senders_by_domain(context.team_id)
+    counts: Counter[str] = Counter()
+    items: list[ImportItem] = []
+    for domain in domains:
+        senders = by_domain.get(domain.name, [])
+        ready = any(sender.config.get("verified") for sender in senders)
+        counts["ready" if ready else "needs_setup"] += 1
+        notes = (
+            ()
+            if ready
+            else (
+                "Waiting for DNS. Check the records on this domain's page."
+                if senders
+                else "Add this domain in PostHog to get its DNS records.",
+            )
+        )
+        items.append(ImportItem(label=domain.name, status="listed", url=sender_url(senders), notes=notes))
+    return SavedPage(imported=0, counts=dict(counts), items=tuple(items))
 
 
 @frozen
