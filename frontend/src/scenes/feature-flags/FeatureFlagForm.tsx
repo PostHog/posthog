@@ -181,6 +181,7 @@ export function FeatureFlagForm({ id }: FeatureFlagLogicProps): JSX.Element {
         alsoCreateInProjects,
         alsoCreateInProjectOptions,
         currentKeyConflict,
+        featureFlagErrors,
     } = useValues(featureFlagLogic)
     // The form never mounts for another config version (FeatureFlag.tsx), so the document is v1.
     const featureFlag = loadedFeatureFlag as FeatureFlagWithV1Config
@@ -992,13 +993,21 @@ export function FeatureFlagForm({ id }: FeatureFlagLogicProps): JSX.Element {
                                                                 <LemonLabel info="Optionally return JSON data when this variant matches.">
                                                                     Payload
                                                                 </LemonLabel>
-                                                                <JSONEditorInput
-                                                                    onChange={(value) =>
-                                                                        updateVariantPayload(index, value)
+                                                                <LemonField.Pure
+                                                                    error={
+                                                                        (featureFlagErrors?.filters as any)?.payloads?.[
+                                                                            index
+                                                                        ]
                                                                     }
-                                                                    value={featureFlag.filters?.payloads?.[index]}
-                                                                    placeholder='{"key": "value"}'
-                                                                />
+                                                                >
+                                                                    <JSONEditorInput
+                                                                        onChange={(value) =>
+                                                                            updateVariantPayload(index, value)
+                                                                        }
+                                                                        value={featureFlag.filters?.payloads?.[index]}
+                                                                        placeholder='{"key": "value"}'
+                                                                    />
+                                                                </LemonField.Pure>
 
                                                                 {variants.length > 1 && <LemonDivider />}
                                                                 {variants.length > 1 && (
