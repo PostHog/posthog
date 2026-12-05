@@ -137,12 +137,8 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
             self.visit(node.having)
         if node.qualify:
             self.visit(node.qualify)
-        if node.order_by:
-            for expr in node.order_by:
-                self.visit(expr)
-        if node.interpolate:
-            for expr in node.interpolate:
-                self.visit(expr)
+        for expr in [*(node.order_by or []), *(node.interpolate or [])]:
+            self.visit(expr)
         if node.limit:
             self.visit(node.limit)
         if node.offset:

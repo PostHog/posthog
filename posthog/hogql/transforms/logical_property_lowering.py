@@ -56,8 +56,7 @@ class LogicalPropertyLowering(CloningVisitor):
         base_field_type = property_type.field_type
         # Only lower reads off a JSON blob column (`properties` / `person_properties`). Struct/array warehouse columns
         # resolve to a non-JSON database field and keep their existing printer handling.
-        # A CTE's column type follows its export, which `exported_properties` narrowed to a map. The column was a JSON
-        # blob before that, so its reads are still lowered.
+        # Narrowing turned this CTE column's type from a JSON blob into a map. Its reads are lowered as before.
         narrowed_cte_column = property_type.from_map and isinstance(
             base_field_type.table_type, ast.CTETableType | ast.CTETableAliasType
         )
