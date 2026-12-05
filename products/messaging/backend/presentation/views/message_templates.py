@@ -229,7 +229,13 @@ class EmailTemplateSenderSerializer(serializers.Serializer):
     def validate(self, data: dict[str, Any]) -> dict[str, Any]:
         integration_id = data.get("integrationId")
         if integration_id is None:
-            if not data.get("email"):
+            template = getattr(self.root, "instance", None)
+            sends_from_own_sender = bool(
+                template is not None
+                and getattr(template, "transactional_hog_flow_id", None)
+                and not getattr(template, "sends_from_test_sender", False)
+            )
+            if not data.get("email") or sends_from_own_sender:
                 raise serializers.ValidationError({"integrationId": "Choose an email sender."})
             return data
         try:

@@ -14,6 +14,7 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import type { IntegrationType } from '~/types'
 
+import { TEST_SENDER_SENSITIVE_REASON } from '../../../Channels/testSenderOffer'
 import { TransactionalEmailWizard } from '../TransactionalEmailWizard'
 import { transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
 
@@ -145,6 +146,16 @@ describe('the transactional email wizard without a verified sender', () => {
             expect(makeTransactionalCalls).toBe(1)
         }
     )
+
+    it('blocks a sensitive email on the PostHog test sender, because the server would refuse it', async () => {
+        await openSenderStep()
+        logic.actions.updateDraft({ sensitive: true })
+
+        fireEvent.click(await screen.findByText('Use the PostHog test sender'))
+
+        expect(nextButton()).toHaveAttribute('aria-disabled', 'true')
+        expect(logic.values.currentStepErrors).toEqual([TEST_SENDER_SENSITIVE_REASON])
+    })
 
     it.each<[string, () => void]>([
         [

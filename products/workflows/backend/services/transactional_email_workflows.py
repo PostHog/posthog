@@ -370,9 +370,12 @@ def update_transactional_email_workflow(
         elif _on_test_sender(flow):
             from_integration_id = _sender_for_address(team_id, content.from_email)
             if from_integration_id is None:
-                if content.sensitive:
+                team = Team.objects.get(id=team_id)
+                # An email already on the test sender stays there when the flag turns off, but not for a blocked
+                # organization or once it is sensitive.
+                if content.sensitive or organization_blocked(team):
                     raise TransactionalEmailSenderUnavailable()
-                provision_sandbox_sender(Team.objects.get(id=team_id), None)
+                provision_sandbox_sender(team, None)
         else:
             from_integration_id = _current_sender(flow) or resolve_transactional_email_sender(team_id, None)
         update_workflow(

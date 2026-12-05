@@ -2,7 +2,9 @@ import { LemonBanner } from '@posthog/lemon-ui'
 
 import { urls } from 'scenes/urls'
 
-export function TestSenderBanner(): JSX.Element {
+import { testSenderMoveNote } from './testSenderMoveNote'
+
+export function TestSenderBanner({ fromAddress }: { fromAddress?: string }): JSX.Element {
     return (
         <div data-attr="transactional-test-sender-banner">
             <LemonBanner
@@ -14,7 +16,7 @@ export function TestSenderBanner(): JSX.Element {
                 }}
             >
                 Using the PostHog test sender. Emails only reach members of your organization until you verify a sending
-                domain. Once you do, this email moves to it.
+                domain. <span>{testSenderMoveNote(fromAddress)}</span>
             </LemonBanner>
         </div>
     )

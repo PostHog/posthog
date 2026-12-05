@@ -65,7 +65,9 @@ export function wizardStepErrors(
     return {
         name: draft.name.trim() ? [] : ['Give the email a name'],
         sender: sendsFromTestSender
-            ? []
+            ? draft.sensitive
+                ? [TEST_SENDER_SENSITIVE_REASON]
+                : []
             : !sender
               ? ['Choose who the email comes from']
               : addressError
@@ -79,7 +81,7 @@ export function wizardStepErrors(
     }
 }
 
-// Without a sender, make_transactional later picks the project's verified default, not a sender set up here.
+// Without a sender, make_transactional puts the email on the test sender, and it moves to the default sender once one is verified.
 function withoutSender(email: EmailTemplate): EmailTemplate {
     return { ...email, from: {} }
 }

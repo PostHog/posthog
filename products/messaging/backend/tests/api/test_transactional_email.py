@@ -30,7 +30,6 @@ from posthog.kafka_client.topics import KAFKA_EMAIL_STATUS
 from posthog.models import OrganizationMembership, ProjectSecretAPIKey, Team, User
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.integration import Integration
-from posthog.models.integration.email import EmailIntegration
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.personal_api_key import PersonalAPIKey, hash_key_value
 from posthog.models.utils import generate_random_token_personal, generate_random_token_secret
@@ -2983,7 +2982,12 @@ class TestTransactionalEmail(APIBaseTest):
             "other_domain": self._test_sender_template({"email": "hello@example.net"}),
         }
         for template in templates.values():
-            make_transactional(self.team.id, template.id, user_id=self.user.id, from_integration_id=None)
+            made = self.client.post(
+                f"/api/projects/{self.team.id}/messaging_templates/{template.id}/make_transactional/", {}, format="json"
+            )
+            assert made.json()["sends_from_test_sender"] is True, made.json()
+        other_domain_flow = MessageTemplate.objects.get(id=templates["other_domain"].id).transactional_hog_flow_id
+        other_domain_version = HogFlow.objects.get(id=other_domain_flow).version
         sender = Integration.objects.create(
             team=self.team,
             kind="email",
@@ -2991,24 +2995,37 @@ class TestTransactionalEmail(APIBaseTest):
             config={"email": "hello@example.org", "domain": "example.org", "provider": "maildev", "verified": False},
         )
 
-        EmailIntegration(sender).verify()
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
 
+        verified = self.client.post(f"/api/projects/{self.team.id}/integrations/{sender.id}/email/verify/")
+
+        assert verified.status_code == status.HTTP_200_OK, verified.json()
         moved = {}
         for name, template in templates.items():
-            template.refresh_from_db()
-            step = self._email_step(template.transactional_hog_flow_id)
-            from_value = step["config"]["inputs"]["email"]["value"].get("from")
-            moved[name] = (step["type"], from_value, template.content["email"].get("from", {}).get("integrationId"))
+            shown = self.client.get(f"/api/projects/{self.team.id}/messaging_templates/{template.id}/").json()
+            moved[name] = (
+                shown["sends_from_test_sender"],
+                shown["content"]["email"].get("from", {}).get("integrationId"),
+            )
         assert moved == {
-            "welcome": (
-                "function_email",
-                {"integrationId": sender.id, "email": "hello@example.org", "name": "Example"},
-                sender.id,
-            ),
-            "billing": ("function_email", {"integrationId": sender.id, "email": "billing@example.org"}, sender.id),
-            "no_address": ("function_email", {"integrationId": sender.id}, sender.id),
-            "other_domain": ("email_sandbox", None, None),
+            "welcome": (False, sender.id),
+            "billing": (False, sender.id),
+            "no_address": (False, sender.id),
+            "other_domain": (True, None),
         }
+        assert HogFlow.objects.get(id=other_domain_flow).version == other_domain_version
+
+    @override_settings(WORKFLOWS_SANDBOX_EMAIL_RUNTIME_ENABLED=True)
+    def test_only_a_test_sender_template_keeps_an_address_without_a_sender(self, mock_post, _flag, _capture):
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/messaging_templates/{self.template.id}/",
+            {"content": {"email": {"subject": "Reset", "html": "<p>Hi</p>", "from": {"email": "hi@example.org"}}}},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"] == "content__email__from__integrationId"
 
     @patch("products.workflows.backend.models.hog_flow.hog_flow.reload_hog_flows_on_workers")
     def test_saving_a_transactional_template_writes_a_new_workflow_version(self, reload, mock_post, _flag, _capture):

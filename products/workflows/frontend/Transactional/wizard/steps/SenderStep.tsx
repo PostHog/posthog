@@ -12,6 +12,7 @@ import { EmailSenderPicker } from 'scenes/hog-functions/email-templater/EmailSen
 
 import { EmailSetupModal } from '../../../Channels/EmailSetup/EmailSetupModal'
 import { sandboxSenderLogic } from '../../../Channels/sandboxSenderLogic'
+import { TEST_SENDER_SENSITIVE_REASON } from '../../../Channels/testSenderOffer'
 import { workflowsEmailSuspensionLogic } from '../../../workflowsEmailSuspensionLogic'
 import { transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
 import { NoVerifiedSender } from './NoVerifiedSender'
@@ -55,6 +56,23 @@ function SenderStepContent({ onAddSender }: { onAddSender: () => void }): JSX.El
         (senders.length === 0 && (sandboxStatusLoading || suspensionStatusLoading))
     ) {
         return <Spinner className="text-lg" />
+    }
+
+    if (sendsFromTestSender && draft.sensitive) {
+        return (
+            <LemonBanner
+                type="warning"
+                className="max-w-200"
+                action={{
+                    children: 'Set up a sending domain',
+                    onClick: onAddSender,
+                    'data-attr': 'transactional-email-wizard-setup-sender',
+                }}
+            >
+                {TEST_SENDER_SENSITIVE_REASON} Turn off Protect sensitive data on the Name step, or set up a sending
+                domain.
+            </LemonBanner>
+        )
     }
 
     if (sendsFromTestSender) {

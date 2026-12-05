@@ -643,7 +643,7 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
                 )}
 
                 {showTransactional && transactionalHogFlowId && originalTemplate.sends_from_test_sender && (
-                    <TestSenderBanner />
+                    <TestSenderBanner fromAddress={senderFrom(originalTemplate.content.email).email} />
                 )}
 
                 {!showTransactional ? (

@@ -15,6 +15,7 @@ from typing import Any, Literal, Protocol, TypeGuard
 from uuid import UUID
 
 from django.db import transaction
+from django.utils import timezone
 
 import requests
 import structlog
@@ -155,7 +156,7 @@ SANDBOX_FALLBACKS = Counter(
 )
 TEMPLATE_TEST_SENDER_SENDS = Counter(
     "messaging_transactional_template_test_sender_sends_total",
-    "Sends of transactional templates that are on the PostHog test sender, by outcome: sent (the pipeline queued a "
+    "Sends of transactional templates that are on the PostHog test sender, by outcome: sandbox (the pipeline queued a "
     "first send; replays are not counted) or recipient_not_member (the pipeline refused the recipient, who is not a "
     "member of the organization).",
     labelnames=["outcome"],
@@ -457,7 +458,8 @@ def sender_address_error(team_id: int, sender: dict[str, Any]) -> str | None:
     if not SENDER_ADDRESS_PATTERN.match(address):
         return "Enter one email address, like hello@example.com."
     integration_id = sender.get("integrationId")
-    # Without a sender there is no domain to check against. The sender field rejects that case on its own.
+    # Without a sender there is no domain to check against. Only a template on the PostHog test sender gets here,
+    # and it moves to a sender for this address once one is verified.
     if integration_id is None:
         return None
     try:
@@ -670,7 +672,18 @@ def _keep_template_sender(template: MessageTemplate, sender_id: int | None) -> N
     if sender_id is None or _template_sender(email).get("integrationId") == sender_id:
         return
     content = {**template.content, "email": {**email, "from": {**_template_sender(email), "integrationId": sender_id}}}
-    MessageTemplate.objects.filter(team_id=template.team_id, id=template.id).update(content=content)
+    # Moving updated_at lets an open editor see the change instead of saving over it.
+    MessageTemplate.objects.filter(team_id=template.team_id, id=template.id).update(
+        content=content, updated_at=timezone.now()
+    )
+
+
+def _has_sender_for(team_id: int, address: str) -> bool:
+    try:
+        code_send_sender_id(team_id=team_id, email=address or None)
+    except (TransactionalEmailSenderUnavailable, TransactionalEmailSenderRequired):
+        return False
+    return True
 
 
 def move_test_sender_emails(team_id: int) -> int:
@@ -679,14 +692,21 @@ def move_test_sender_emails(team_id: int) -> int:
     flow_ids = transactional_workflows_on_test_sender(team_id=team_id)
     if not flow_ids:
         return 0
-    template_ids = MessageTemplate.objects.filter(
+    templates = MessageTemplate.objects.filter(
         team_id=team_id, deleted=False, transactional_hog_flow_id__in=flow_ids
-    ).values_list("id", flat=True)
+    ).values_list("id", "content")
     moved = 0
-    for template_id in template_ids:
+    for template_id, content in templates:
+        address = parseaddr(_template_sender((content or {}).get("email") or {}).get("email") or "")[1]
+        # Only an email that can move is saved, so a verification doesn't write a version for every other one.
+        if not _has_sender_for(team_id, address):
+            continue
         try:
-            if sync_transactional_workflow(team_id, template_id, user_id=None) is not None:
-                moved += 1
+            with transaction.atomic():
+                # The lock orders the move with a save of the same template, so neither writes over the other.
+                lock_transactional_workflow_id(team_id, template_id)
+                if sync_transactional_workflow(team_id, template_id, user_id=None) is not None:
+                    moved += 1
         except Exception as e:
             logger.warning(
                 "transactional_email_test_sender_move_failed",
@@ -941,7 +961,14 @@ def send_email_batch(
 ) -> EmailBatchSent:
     with transactional_email_stage("workflow_lookup"):
         hog_flow_id = _sendable_workflow_id(team.id, template)
-    return _queue_batch(team.id, hog_flow_id, {"variables": message_data}, recipients, run_transactional_workflow_batch)
+    return _queue_batch(
+        team.id,
+        hog_flow_id,
+        {"variables": message_data},
+        recipients,
+        run_transactional_workflow_batch,
+        sandbox_sends=TEMPLATE_TEST_SENDER_SENDS,
+    )
 
 
 def send_code_email_batch(team: Team, email: CodeEmail, recipients: Sequence[BatchRecipient]) -> EmailBatchSent:
@@ -1213,10 +1240,10 @@ def _queue(
     replayed = bool(answer.get("replayed", False))
     if sandbox_warning is not None and not replayed:
         SANDBOX_FALLBACKS.labels(outcome="sandbox").inc()
-    elif sent_from_sandbox:
+    elif sent_from_sandbox and sandbox_warning is None:
         # A template on the PostHog test sender. The caller sees the same warning as a code send that fell back.
         if not replayed:
-            TEMPLATE_TEST_SENDER_SENDS.labels(outcome="sent").inc()
+            TEMPLATE_TEST_SENDER_SENDS.labels(outcome="sandbox").inc()
         sandbox_warning = _sandbox_sender_warning(team_id, ())
     return QueuedEmail(
         message_id=str(answer["invocation_id"]),
@@ -1236,10 +1263,11 @@ def _queue_batch(
     post: _PipelinePost,
     *,
     sandbox_ignored: tuple[str, ...] = (),
+    sandbox_sends: Counter = SANDBOX_FALLBACKS,
 ) -> EmailBatchSent:
     sent = [recipient for recipient in recipients if recipient.refusal is None]
     payload = {**shared, "recipients": [_batch_recipient_payload(recipient) for recipient in sent]}
-    answers = iter(_batch_answers(team_id, hog_flow_id, payload, sent, post) if sent else ())
+    answers = iter(_batch_answers(team_id, hog_flow_id, payload, sent, post, sandbox_sends) if sent else ())
     results = tuple(
         _refused_recipient(team_id, recipient, recipient.refusal) if recipient.refusal is not None else next(answers)
         for recipient in recipients
@@ -1267,7 +1295,12 @@ def _batch_recipient_payload(recipient: BatchRecipient) -> dict[str, Any]:
 
 
 def _batch_answers(
-    team_id: int, hog_flow_id: UUID, payload: dict[str, Any], recipients: Sequence[BatchRecipient], post: _PipelinePost
+    team_id: int,
+    hog_flow_id: UUID,
+    payload: dict[str, Any],
+    recipients: Sequence[BatchRecipient],
+    post: _PipelinePost,
+    sandbox_sends: Counter,
 ) -> tuple[QueuedEmail | EmailNotQueued, ...]:
     started_at = time.monotonic()
     try:
@@ -1284,7 +1317,7 @@ def _batch_answers(
     if response.status_code == 200 and _answers_each(answered, recipients):
         CDP_BATCH_RESULTS.labels(result="success").inc()
         return tuple(
-            _recipient_result(team_id, recipient, result["status"], result["body"], pages)
+            _recipient_result(team_id, recipient, result["status"], result["body"], pages, sandbox_sends)
             for recipient, result in zip(recipients, answered)
         )
     CDP_BATCH_RESULTS.labels(
@@ -1326,13 +1359,14 @@ def _recipient_result(
     status_code: int,
     body: dict[str, Any],
     pages: RefusalPages,
+    sandbox_sends: Counter,
 ) -> QueuedEmail | EmailNotQueued:
     message_id = str(keyed_message_id(team_id, recipient.idempotency_key))
     if status_code == 202:
         from_sandbox = body.get("sender_kind") == SANDBOX_SENDER_KIND
         replayed = body.get("replayed") is True
         if from_sandbox and not replayed:
-            SANDBOX_FALLBACKS.labels(outcome="sandbox").inc()
+            sandbox_sends.labels(outcome="sandbox").inc()
         return QueuedEmail(message_id=message_id, replayed=replayed, sent_from_sandbox=from_sandbox)
     refusal_code = _refusal_code(body)
     error: TransactionalEmailError | DeliveryUnavailable
@@ -1349,7 +1383,7 @@ def _recipient_result(
         )
     elif status_code == 422 and refusal_code in RECIPIENT_REFUSALS:
         if refusal_code == "sandbox_recipient_not_member":
-            SANDBOX_FALLBACKS.labels(outcome="recipient_not_member").inc()
+            sandbox_sends.labels(outcome="recipient_not_member").inc()
         error = _pipeline_refusal(refusal_code, pages)
     else:
         error = DeliveryUnavailable()

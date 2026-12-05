@@ -8,6 +8,7 @@ import {
 import type { EmailTemplateFrom } from 'scenes/hog-functions/email-templater/types'
 
 import { sandboxSenderLogic } from '../Channels/sandboxSenderLogic'
+import { testSenderMoveNote } from './testSenderMoveNote'
 
 export function TemplateTestSenderChoiceProvider({
     onTestSender,
@@ -33,7 +34,7 @@ export function TemplateTestSenderChoiceProvider({
                       onlySender: false,
                       fromLine,
                       onSelect: () => onChangeFrom({ ...from, integrationId: undefined, integrationIds: undefined }),
-                      nextStepNote: 'Once you verify a sending domain, this email moves to it.',
+                      nextStepNote: testSenderMoveNote(from?.email),
                   }
                 : null,
         [onTestSender, selected, fromLine, from, onChangeFrom]
