@@ -150,12 +150,18 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
         assert selected_hidden["messages"] == []
         assert selected_hidden["totals"]["email_sent"] == 0
 
-    @parameterized.expand([("only one workflow allowed", False), ("one workflow denied", True)])
+    @parameterized.expand(
+        [
+            ("only one workflow allowed", False, HogFlow.State.ACTIVE),
+            ("one workflow denied", True, HogFlow.State.ACTIVE),
+            ("one archived workflow denied", True, HogFlow.State.ARCHIVED),
+        ]
+    )
     def test_withholds_project_sending_state_without_leaking_it_into_the_status(
-        self, _name: str, deny_one: bool
+        self, _name: str, deny_one: bool, denied_status: str
     ) -> None:
         visible = self._flow("Visible")
-        denied = self._flow("Denied")
+        denied = self._flow("Denied", status=denied_status)
         TeamWorkflowsConfig.objects.update_or_create(team=self.team, defaults={"email_sending_suspended_at": NOW})
         member = User.objects.create_and_join(self.organization, "member@example.com", "testtest")
         if deny_one:
@@ -214,12 +220,18 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
         assert body["previous_totals"]["email_sent"] == 0
         assert body["sent_delta_pct"] is None
 
-    def test_zero_fills_hourly_buckets_for_the_last_day(self) -> None:
+    @parameterized.expand(
+        [
+            ("preset", {"date_from": "24h"}),
+            ("future_end", {"date_from": "2026-11-19T13:00:00Z", "date_to": "9999-12-31T23:59:59Z"}),
+        ]
+    )
+    def test_zero_fills_hourly_buckets_for_the_last_day(self, _name: str, params: dict[str, str]) -> None:
         flow = self._flow("Hourly")
         self._metric(flow.id, "email_sent", 2, at=NOW - timedelta(hours=3))
         self._metric(flow.id, "email_sent", 1, at=NOW - timedelta(days=2))
 
-        body = self._get(date_from="24h")
+        body = self._get(**params)
 
         assert body["interval"] == "hour"
         assert len(body["series"]["labels"]) == 24
@@ -263,6 +275,8 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
         [
             ("unknown_preset", {"date_from": "12d"}),
             ("past_retention", {"date_from": "2026-07-01T00:00:00Z"}),
+            ("expired_day", {"date_from": "2026-08-22T13:00:00Z"}),
+            ("reversed_within_an_hour", {"date_from": "2026-11-20T10:40:00Z", "date_to": "2026-11-20T10:20:00Z"}),
             ("bad_workflow_id", {"workflow_ids": "not-a-uuid"}),
             ("page_too_large", {"limit": "500"}),
         ]
