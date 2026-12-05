@@ -104,6 +104,9 @@ ACCESS_CONTROL_RESOURCES: tuple[APIScopeObject, ...] = (
     "llm_playground",
 )
 
+# Child resources with no settings row of their own whose object grants still decide whether their scene opens
+NAVIGATION_ONLY_RESOURCES: tuple[APIScopeObject, ...] = ("dashboard_v2_board",)
+
 # Resources whose access comes from membership rather than resource-level AccessControl rows,
 # so nothing sits above an object of this type to fall back to
 RESOURCES_WITHOUT_RESOURCE_LEVEL_CONTROLS: frozenset[APIScopeObject] = frozenset({"organization", "project", "plugin"})
@@ -126,6 +129,8 @@ RESOURCE_INHERITANCE_MAP: dict[APIScopeObject, APIScopeObject] = {
     "experiment_saved_metric": "experiment",
     "experiment_holdout": "experiment",
     "dashboard_template": "dashboard",
+    # Board rules name a UUID, so they sit on their own resource, away from the integer ids of classic dashboards.
+    "dashboard_v2_board": "dashboard",
     # Vision alerts are configured via the scanner's access level rather than a
     # separate resource.
     "vision_alert": "replay_scanner",
@@ -369,6 +374,8 @@ def model_to_resource(model: Model | type[Model]) -> Optional[APIScopeObject]:
         return "replay_scanner"
     if name == "llmskill":
         return "llm_skill"
+    if name == "dashboardv2board":
+        return "dashboard_v2_board"
     if name in ("visionalertconfiguration", "visionalertevent"):
         return "vision_alert"
     # These scopes are served by several viewsets, each with its own model

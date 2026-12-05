@@ -91,8 +91,12 @@ class TestQueriedAccessControlledResources(BaseTest):
             ),
             ("account_non_communication_lazy_join", "select meetings.count from system.accounts", {"account"}),
             # Activity-log rows for canvases and v2 boards are limited to the ones the caller may read, so
-            # the rows follow the caller's canvas and dashboard grants as well as their activity-log access.
-            ("activity_logs", "select * from system.activity_logs", {"activity_log", "canvas", "dashboard"}),
+            # the rows follow the caller's canvas, dashboard and board grants as well as their activity-log access.
+            (
+                "activity_logs",
+                "select * from system.activity_logs",
+                {"activity_log", "canvas", "dashboard", "dashboard_v2_board"},
+            ),
             ("account_tagged_items", "select * from system._account_tagged_items", {"account"}),
             ("account_resource_notebooks", "select * from system._account_resource_notebooks", {"account"}),
             ("ticket_tagged_items", "select * from system._ticket_tagged_items", {"ticket"}),
