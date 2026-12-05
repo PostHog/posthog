@@ -56,6 +56,23 @@ describe('taskade template', () => {
         expect(body.tasks[0].content).toEqual('a'.repeat(2000))
     })
 
+    it('should send text with line breaks as one task', async () => {
+        const response = await tester.invoke({ ...inputs, content: 'first line\n\nsecond line' })
+
+        const body = parseJSON((response.invocation.queueParameters as any).body)
+        expect(body.tasks).toHaveLength(1)
+        expect(body.tasks[0].content).toEqual('first line  second line')
+    })
+
+    it('should not send a request if the task text is empty', async () => {
+        const response = await tester.invoke({ ...inputs, content: ' \n ' })
+
+        expect(response.error).toBeUndefined()
+        expect(response.finished).toBe(true)
+        expect(response.invocation.queueParameters).toBeFalsy()
+        expect(response.logs.some((log) => log.message.includes('The task text is empty. Skipping.'))).toBe(true)
+    })
+
     it('should throw an error if the request fails', async () => {
         let response = await tester.invoke(inputs)
 

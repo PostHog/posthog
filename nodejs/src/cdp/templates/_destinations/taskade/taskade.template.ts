@@ -2,7 +2,7 @@ import { HogFunctionTemplate } from '~/cdp/types'
 
 export const template: HogFunctionTemplate = {
     free: false,
-    status: 'stable',
+    status: 'alpha',
     type: 'destination',
     id: 'template-taskade',
     name: 'Taskade',
@@ -11,9 +11,15 @@ export const template: HogFunctionTemplate = {
     category: ['Productivity'],
     code_language: 'hog',
     code: `
+// Taskade makes a separate task from each line of the content, so join the lines into one task.
 // Taskade refuses the whole request when task content is longer than 2000 characters. A long
 // person name or event property can push the rendered text past that, so cut it here instead.
-let content := substring(inputs.content, 1, 2000)
+let content := replaceAll(replaceAll(inputs.content, '\\r', ''), '\\n', ' ')
+content := substring(content, 1, 2000)
+if (empty(trim(content))) {
+    print('The task text is empty. Skipping.')
+    return
+}
 
 let res := fetch('https://www.taskade.com/api/v2/createTask', {
     'method': 'POST',
@@ -42,7 +48,7 @@ if (res.status < 200 or res.status >= 300) {
             key: 'access_token',
             type: 'string',
             label: 'Personal access token',
-            description: 'Create a personal access token in Taskade under Settings > API.',
+            description: 'Create a personal access token at https://www.taskade.com/settings/api.',
             secret: true,
             required: true,
         },
@@ -50,7 +56,7 @@ if (res.status < 200 or res.status >= 300) {
             key: 'project_id',
             type: 'string',
             label: 'Project ID',
-            description: 'ID of the Taskade project to add tasks to.',
+            description: 'Open the project in Taskade. The project ID is the part of the URL after /d/.',
             secret: false,
             required: true,
         },
@@ -64,4 +70,9 @@ if (res.status < 200 or res.status >= 300) {
             required: true,
         },
     ],
+    filters: {
+        events: [{ id: 'survey sent', name: 'Survey sent', type: 'events', order: 0 }],
+        actions: [],
+        filter_test_accounts: true,
+    },
 }
