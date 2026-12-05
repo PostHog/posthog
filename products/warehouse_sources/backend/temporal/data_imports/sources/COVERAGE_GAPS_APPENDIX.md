@@ -9607,10 +9607,10 @@ Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/medusajs/medus
 - [x] `Return reasons (GET /admin/return-reasons)` — resolve return_reason_id on synced Returns and analyze why items come back (high). Added as `ReturnReasons`.
 - [x] `Refund reasons (GET /admin/refund-reasons)` — resolve refund reason IDs on payment refunds for revenue reconciliation (medium). Added as `RefundReasons` (full refresh: the list route documents no timestamp filters).
 - [x] `Shipping options (GET /admin/shipping-options)` — resolve shipping option IDs on order shipping methods and compare delivery pricing (medium). Added as `ShippingOptions`.
-- [ ] `Tax regions (GET /admin/tax-regions); Tax rates (GET /admin/tax-rates)` — explain tax amounts on orders by country and rate (medium)
-- [ ] `Users (GET /admin/users)` — resolve admin user IDs that appear as creators on orders changes, returns and notes (medium)
-- [ ] `Shipping profiles (GET /admin/shipping-profiles)` — resolve shipping_profile_id on synced Products (low)
-- [ ] `Gift cards (GET /admin/gift-cards)` — track gift card issuance and balances as a liability (low)
+- [x] `Tax regions (GET /admin/tax-regions); Tax rates (GET /admin/tax-rates)` — explain tax amounts on orders by country and rate (medium). Added as `TaxRegions` and `TaxRates`.
+- [x] `Users (GET /admin/users)` — resolve admin user IDs that appear as creators on orders changes, returns and notes (medium). Added as `Users`.
+- [x] `Shipping profiles (GET /admin/shipping-profiles)` — resolve shipping_profile_id on synced Products (low). Added as `ShippingProfiles`.
+- [ ] `Gift cards (GET /admin/gift-cards)` — track gift card issuance and balances as a liability (low). Skipped: the route exists only with the Loyalty Plugin, so a stock Medusa v2 server returns 404.
 - [ ] `Notifications (GET /admin/notifications)` — audit customer emails and messages sent per order (low)
 - [ ] `Currencies (GET /admin/currencies)` — resolve currency codes to symbols and decimal digits for amounts (low)
 
