@@ -1,9 +1,10 @@
 import uuid
 import datetime as dt
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from typing import Any, Optional, cast
 
 from django.db import transaction
+from django.db.models import QuerySet
 
 import structlog
 import temporalio
@@ -71,11 +72,13 @@ from products.warehouse_sources.backend.facade.models import (
     UnsupportedSyncTypeError,
     clear_masked_column_bounds,
     discovered_schema_finder,
+    get_hogql_column_name_mapping,
     is_pinned_schema,
     mark_schema_running_unless_halted,
     request_manual_runs,
     resolve_destinations,
     resolve_sync_type,
+    revenue_analytics_required_columns,
     self_managed_table_ref,
     sync_frequency_interval_to_sync_frequency,
     sync_frequency_to_sync_frequency_interval,
@@ -162,17 +165,60 @@ logger = structlog.get_logger(__name__)
 
 def source_supports_column_selection(source_type: str) -> bool:
     """Column selection is available for every registered source: SQL sources project the
-    selection into their SELECT, everything else is projected generically just before the
-    Delta write. Unknown source types stay False so the UI fails closed.
-
-    Excludes managed-schema sources (Stripe, Paddle, Zendesk): their HogQL tables expose a
-    fixed canonical schema, so dropping a referenced column breaks the query."""
+    selection into their SELECT, and every other source projects generically before the
+    Delta write. Unknown source types stay False so the UI fails closed."""
     try:
-        source = SourceRegistry.get_source(source_type)
+        SourceRegistry.get_source(source_type)
     except Exception as e:
         capture_exception(e)
         return False
-    return not source.has_managed_hogql_schema
+    return True
+
+
+def revenue_analytics_protected_columns(schema: ExternalDataSchema) -> list[str]:
+    """Raw column names that must stay synced and unmasked while Revenue Analytics is enabled."""
+    return list(
+        revenue_analytics_required_columns(
+            schema.source.source_type,
+            schema.name,
+            revenue_analytics_enabled=schema.source.is_revenue_analytics_enabled,
+        )
+    )
+
+
+def revenue_analytics_excluded_columns_error(
+    enabled_columns: Sequence[str],
+    required_columns: Sequence[str],
+    known_columns: Collection[str],
+) -> str | None:
+    if not required_columns:
+        return None
+    known_folded = {fold_column_name(column) for column in known_columns}
+    applicable = [col for col in required_columns if not known_folded or fold_column_name(col) in known_folded]
+    enabled_folded = {fold_column_name(column) for column in enabled_columns}
+    missing = [col for col in applicable if fold_column_name(col) not in enabled_folded]
+    if missing:
+        return (
+            "These columns are required by Revenue analytics and can't be deselected while Revenue analytics is "
+            f"enabled: {sorted(missing)}. Turn off Revenue analytics on this source to exclude them."
+        )
+    return None
+
+
+def revenue_analytics_masked_columns_error(
+    masked_columns: Sequence[str],
+    required_columns: Sequence[str],
+) -> str | None:
+    if not required_columns:
+        return None
+    required_folded = {fold_column_name(column) for column in required_columns}
+    conflicting = [col for col in masked_columns if fold_column_name(col) in required_folded]
+    if conflicting:
+        return (
+            "These columns are required by Revenue analytics and can't be masked while Revenue analytics is "
+            f"enabled: {sorted(conflicting)}. Turn off Revenue analytics on this source to mask them."
+        )
+    return None
 
 
 def source_supports_row_filters(source_type: str) -> bool:
@@ -836,6 +882,12 @@ def masked_key_conflict_error(
     return None
 
 
+WEBHOOK_ONLY_MASKING_ERROR = (
+    "Column masking isn't supported for webhook-only tables because previously synced rows can't be re-synced "
+    "from the source."
+)
+
+
 def masked_columns_error(
     masked_columns: list[str],
     *,
@@ -845,12 +897,14 @@ def masked_columns_error(
     primary_key_columns: Iterable[str] | None,
     incremental_fields: Iterable[str | None],
     partition_keys: Iterable[str] = (),
+    is_webhook_only: bool = False,
 ) -> str | None:
     """Why this mask cannot be saved, or None. `source_columns` is empty when no columns are known yet."""
     # A direct query source never syncs, so a saved mask would protect nothing.
     if is_direct_query:
         return "Column masking is not supported for direct query sources."
-    # A managed-schema source declares fixed column types, which a string digest breaks.
+    if is_webhook_only:
+        return WEBHOOK_ONLY_MASKING_ERROR
     if not source_supports_column_selection(source_type):
         return "Column masking is not supported for this source type."
     if masking_key_unavailable():
@@ -910,7 +964,7 @@ def _validate_masked_columns(
             if isinstance(column, dict) and isinstance(name := column.get("name"), str)
         ]
         synced_columns = (
-            [column["name"] for column in instance.table.get_user_facing_columns()]
+            [column["name"] for column in instance.table.get_user_facing_columns(raw_names=True)]
             if instance.table is not None
             else []
         )
@@ -952,6 +1006,10 @@ def _validate_masked_columns(
             if new_masks
             else None
         ) or masked_key_conflict_error(masked_columns, primary_key_columns, incremental_fields, partition_keys)
+        if not error and mask_in_request:
+            error = revenue_analytics_masked_columns_error(
+                masked_columns, revenue_analytics_protected_columns(instance)
+            )
         if error:
             raise ValidationError(error)
         if mask_in_request:
@@ -1288,6 +1346,12 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         "source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back "
         "to the synced table's columns. Empty only before the first successful sync/refresh.",
     )
+    revenue_analytics_protected_columns = serializers.SerializerMethodField(
+        read_only=True,
+        help_text=(
+            "Raw column names that must stay synced and unmasked while Revenue Analytics is enabled on this source."
+        ),
+    )
     source_column_metadata_available = serializers.SerializerMethodField(
         read_only=True,
         help_text="Whether exact source-side column metadata is available for safe source-query projection.",
@@ -1367,6 +1431,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "row_filters",
             "row_filter_columns",
             "available_columns",
+            "revenue_analytics_protected_columns",
             "source_column_metadata_available",
             "history_table_name",
             "drop_history_table",
@@ -1396,6 +1461,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "description",
             "row_filter_columns",
             "available_columns",
+            "revenue_analytics_protected_columns",
             "source_column_metadata_available",
             "history_table_name",
             "registered_history_table_name",
@@ -1422,6 +1488,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                 "type": "object",
                 "properties": {
                     "name": {"type": "string"},
+                    "hogql_name": {"type": "string", "nullable": True},
                     "data_type": {"type": "string"},
                     "is_nullable": {"type": "boolean"},
                     "sensitivity": SENSITIVITY_SCHEMA,
@@ -1431,16 +1498,32 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         }
     )
     def get_available_columns(self, schema: ExternalDataSchema) -> list[dict[str, Any]]:
+        table = schema.table
+        table_name_without_prefix = (
+            table.table_name_without_prefix()
+            if table is not None
+            else f"{schema.source.source_type.lower()}_{schema.name.lower()}"
+        )
+        hogql_by_raw = get_hogql_column_name_mapping(table_name_without_prefix)
+
+        def _with_hogql_name(entry: dict[str, Any]) -> dict[str, Any]:
+            mapped = hogql_by_raw.get(entry["name"])
+            if mapped and mapped != entry["name"]:
+                return {**entry, "hogql_name": mapped}
+            return entry
+
         metadata = schema.schema_metadata or {}
         columns = metadata.get("columns") if isinstance(metadata, dict) else None
         if isinstance(columns, list):
             sql_columns = [
-                {
-                    "name": column["name"],
-                    "data_type": column.get("data_type"),
-                    "is_nullable": column.get("is_nullable"),
-                    "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type")),
-                }
+                _with_hogql_name(
+                    {
+                        "name": column["name"],
+                        "data_type": column.get("data_type"),
+                        "is_nullable": column.get("is_nullable"),
+                        "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type")),
+                    }
+                )
                 for column in columns
                 if isinstance(column, dict) and isinstance(column.get("name"), str)
             ]
@@ -1451,11 +1534,16 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         # non-SQL sources. So it's empty for non-SQL sources and for SQL schemas discovered/added later
         # or not yet reloaded. Fall back to the synced table's universal column store so the Descriptions
         # UI can still list columns (and surface their existing annotations) and let users edit them.
-        table = schema.table
         return [
-            {**column, "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type"))}
-            for column in (table.get_user_facing_columns() if table is not None else [])
+            _with_hogql_name(
+                {**column, "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type"))}
+            )
+            for column in (table.get_user_facing_columns(raw_names=True) if table is not None else [])
         ]
+
+    @extend_schema_field(serializers.ListField(child=serializers.CharField()))
+    def get_revenue_analytics_protected_columns(self, schema: ExternalDataSchema) -> list[str]:
+        return revenue_analytics_protected_columns(schema)
 
     def get_source_column_metadata_available(self, schema: ExternalDataSchema) -> bool:
         metadata = schema.schema_metadata or {}
@@ -1631,8 +1719,15 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
     def get_table(self, schema: ExternalDataSchema) -> Optional[dict]:
         from products.data_warehouse.backend.presentation.views.table import SimpleTableSerializer
 
-        if schema.table and schema.table.deleted:
+        if schema.table is None or schema.table.deleted:
             return None
+
+        if "_active_external_data_schemas" not in schema.table.__dict__:
+            by_table = self.context.get("schemas_by_table_id")
+            active_schemas = by_table.get(schema.table.id) if isinstance(by_table, dict) else None
+            schema.table.__dict__["_active_external_data_schemas"] = (
+                active_schemas if active_schemas is not None else ([] if schema.deleted else [schema])
+            )
 
         # Serializing table columns requires the full HogQL Database, which is expensive to build.
         # Callers that don't need columns (e.g. the source list) set include_columns=False so we skip it.
@@ -1818,8 +1913,6 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         if "enabled_columns" in validated_data:
             enabled_columns = validated_data["enabled_columns"]
             if enabled_columns is not None:
-                # Managed-schema sources expose a fixed canonical HogQL schema; dropping a
-                # referenced column breaks the query, so column selection isn't offered for them.
                 if not source_supports_column_selection(instance.source.source_type):
                     raise ValidationError("Column selection is not supported for this source type.")
                 if not isinstance(enabled_columns, list) or not all(isinstance(c, str) for c in enabled_columns):
@@ -1860,8 +1953,17 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
                     raise ValidationError(
                         "Column metadata is unavailable. Run `Pull new schemas` before selecting source columns."
                     )
+                known_for_ra: set[str] = {name for name in known if isinstance(name, str)}
+                if not known_for_ra and instance.table is not None:
+                    known_for_ra = {column["name"] for column in instance.table.get_user_facing_columns(raw_names=True)}
+                if ra_error := revenue_analytics_excluded_columns_error(
+                    enabled_columns, revenue_analytics_protected_columns(instance), known_for_ra
+                ):
+                    raise ValidationError(ra_error)
 
         masked_columns_changed = _validate_masked_columns(instance, validated_data, data)
+        if masked_columns_changed and self._is_webhook_only_schema_cached(instance):
+            raise ValidationError(WEBHOOK_ONLY_MASKING_ERROR)
         # A masking rebuild leaves the history table's past values readable. Only a CDC table that keeps history
         # reseeds it; elsewhere the request must delete it with `drop_history_table`.
         stored_masks = {fold_column_name(column) for column in instance.masked_columns or []}
@@ -2751,12 +2853,6 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
     def _is_webhook_only_schema(self, schema: ExternalDataSchema) -> bool:
         source = schema.source
         try:
-            source_inputs = SourceInputsStore.load(source)
-        except UnreadableSourceInputsError:
-            return False
-        if not source_inputs:
-            return False
-        try:
             source_type = known_source_key(source.source_type)
             source_impl = SourceRegistry.get_source(source_type)
         except Exception:
@@ -2764,13 +2860,31 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         # Only a webhook source reports webhook-only tables, so other sources skip the discovery call.
         if not isinstance(source_impl, WebhookSource):
             return False
+        api_version = source_impl.resolve_api_version(self._effective_probe_api_version(schema, source_impl))
+        if source_impl.lists_tables_without_credentials:
+            try:
+                source_schemas = source_impl.get_schemas(
+                    source_impl._placeholder_config(),
+                    team_id=schema.team_id,
+                    names=[schema.name],
+                    api_version=api_version,
+                )
+                return any(s.name == schema.name and s.webhook_only for s in source_schemas)
+            except Exception:
+                pass
+        try:
+            source_inputs = SourceInputsStore.load(source)
+        except UnreadableSourceInputsError:
+            return False
+        if not source_inputs:
+            return False
         try:
             config = source_impl.parse_config(source_inputs)
             source_schemas = discover_existing_schema(
                 source_impl,
                 config,
                 schema,
-                api_version=source_impl.resolve_api_version(self._effective_probe_api_version(schema, source_impl)),
+                api_version=api_version,
             )
         except Exception:
             return False
@@ -2864,7 +2978,13 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         # pre-transaction warm step can't drift apart and push the network call back into the
         # transaction. Reads `initial_data` (the raw request payload), like update() does.
         data = self.initial_data if isinstance(self.initial_data, dict) else {}
-        return "sync_type" in data and data.get("sync_type") != ExternalDataSchema.SyncType.WEBHOOK
+        if "sync_type" in data and data.get("sync_type") != ExternalDataSchema.SyncType.WEBHOOK:
+            return True
+        if "masked_columns" in data:
+            incoming = data.get("masked_columns") or []
+            current = (self.instance.masked_columns or []) if self.instance is not None else []
+            return incoming != current
+        return False
 
     def _is_webhook_only_schema_cached(self, schema: ExternalDataSchema) -> bool:
         if "_webhook_only_result" not in self.__dict__:
@@ -3423,14 +3543,14 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         context["include_history_table"] = self.action in ("retrieve", "update", "partial_update")
         return context
 
-    def safely_get_queryset(self, queryset):
+    def safely_get_queryset(self, queryset: QuerySet[ExternalDataSchema]) -> QuerySet[ExternalDataSchema]:
         # `table__external_data_source` is read on every schema serialization (SimpleTableSerializer
         # derives the dotted HogQL name from it), and `source` by `get_api_version_deprecation` for
         # any schema carrying a version override — join both for all actions to avoid per-row queries.
         queryset = (
             queryset.exclude(deleted=True)
             .prefetch_related("created_by")
-            .select_related("source", "table__external_data_source")
+            .select_related("source__revenue_analytics_config", "table__external_data_source")
         )
         if self.action == "retrieve":
             # retrieve additionally embeds the table credential.

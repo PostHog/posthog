@@ -80,6 +80,7 @@ from products.warehouse_sources.backend.models.util import (
     validate_warehouse_table_url_pattern,
 )
 from products.warehouse_sources.backend.source_status import effective_source_status, latest_source_error
+from products.warehouse_sources.backend.temporal.data_imports.naming_convention import fold_column_name
 from products.warehouse_sources.backend.temporal.data_imports.query_folder_state import query_folder_staged_at
 from products.warehouse_sources.backend.types import ExternalDataSourceType, WarehouseColumnAnnotationDescriptionSource
 from products.warehouse_sources.backend.view_consumers import saved_queries_feeding_consumers
@@ -218,7 +219,20 @@ def _to_revenue_source(source: _ExternalDataSource) -> contracts.RevenueSource:
             contracts.RevenueSourceSchema(
                 name=schema.name,
                 table=(
-                    contracts.RevenueSourceTable(id=schema.table.id, name=schema.table.name)
+                    contracts.RevenueSourceTable(
+                        id=schema.table.id,
+                        name=schema.table.name,
+                        columns=(
+                            frozenset(schema.table.columns.keys())
+                            if isinstance(schema.table.columns, dict) and schema.table.columns
+                            else None
+                        ),
+                        masked_columns=frozenset(
+                            fold_column_name(column)
+                            for column in (schema.masked_columns or ())
+                            if isinstance(column, str)
+                        ),
+                    )
                     if schema.table is not None and schema.table.team_id == schema.team_id
                     else None
                 ),

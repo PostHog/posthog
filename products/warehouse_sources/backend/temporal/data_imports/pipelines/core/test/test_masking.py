@@ -159,3 +159,13 @@ class TestMaskTableIfConfigured:
         )
 
         assert masked.column("updated_at").to_pylist() == [mask_value(3, "2026-01-01")]
+
+    async def test_fails_the_sync_when_extra_protected_column_is_masked(self) -> None:
+        with pytest.raises(NonRetryableException):
+            await mask_table_if_configured(
+                pa.table({"id": [1], "currency": ["usd"]}),
+                _schema(["currency"]),
+                _RESOURCE,
+                ["id", "currency"],
+                extra_protected_columns=("currency",),
+            )

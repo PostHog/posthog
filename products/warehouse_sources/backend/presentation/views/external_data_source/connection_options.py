@@ -10,6 +10,7 @@ from django.db.models import Q
 from drf_spectacular.utils import extend_schema, extend_schema_field
 from opentelemetry import trace
 from rest_framework import serializers, status
+from rest_framework.exceptions import ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
@@ -28,8 +29,10 @@ from products.warehouse_sources.backend.facade.models import (
     ExternalDataSchema,
     ExternalDataSource,
     ExternalDataSourceDestination,
+    revenue_analytics_required_columns,
 )
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore, UnreadableSourceInputsError
+from products.warehouse_sources.backend.facade.source_management import fold_column_name
 from products.warehouse_sources.backend.facade.types import DataWarehouseManagedViewSetKind
 from products.warehouse_sources.backend.presentation.views.destination_links import (
     DestinationLinkSerializer,
@@ -42,6 +45,98 @@ from products.warehouse_sources.backend.presentation.views.public_source_configs
 from . import base, helpers
 
 tracer = trace.get_tracer(__name__)
+
+
+def _table_revenue_analytics_conflicts(
+    schema: ExternalDataSchema,
+    applicable: list[str],
+    excluded_set: set[str],
+) -> list[str]:
+    table = schema.table
+    if table is None or table.deleted:
+        return []
+
+    parts: list[str] = []
+    if schema.reset_pipeline:
+        parts.append("resync pending")
+    elif not schema.initial_sync_complete and schema.status in (
+        ExternalDataSchema.Status.RUNNING,
+        ExternalDataSchema.Status.FAILED,
+    ):
+        parts.append("resync in progress" if schema.status == ExternalDataSchema.Status.RUNNING else "resync failed")
+
+    table_columns = table.columns if isinstance(table.columns, dict) else None
+    if not table_columns:
+        return parts
+
+    synced_folded = {fold_column_name(col) for col in table_columns}
+    not_yet_synced = sorted(
+        col for col in applicable if col not in excluded_set and fold_column_name(col) not in synced_folded
+    )
+    if not_yet_synced:
+        parts.append(f"not yet synced: {', '.join(not_yet_synced)}")
+
+    return parts
+
+
+def _schema_revenue_analytics_conflicts(source: ExternalDataSource, schema: ExternalDataSchema) -> list[str]:
+    required = revenue_analytics_required_columns(
+        source.source_type,
+        schema.name,
+        revenue_analytics_enabled=True,
+    )
+    if not required:
+        return []
+
+    metadata = schema.schema_metadata or {}
+    metadata_columns = metadata.get("columns") if isinstance(metadata, dict) else None
+    known: set[str] = (
+        {
+            column["name"]
+            for column in metadata_columns
+            if isinstance(column, dict) and isinstance(column.get("name"), str)
+        }
+        if isinstance(metadata_columns, list)
+        else set()
+    )
+    if not known and schema.table is not None:
+        known = {column["name"] for column in schema.table.get_user_facing_columns(raw_names=True)}
+    known_folded = {fold_column_name(column) for column in known}
+    applicable = [col for col in required if not known_folded or fold_column_name(col) in known_folded]
+
+    parts: list[str] = []
+    excluded_set: set[str] = set()
+    if schema.enabled_columns is not None:
+        enabled_folded = {fold_column_name(column) for column in schema.enabled_columns if isinstance(column, str)}
+        excluded = sorted(col for col in applicable if fold_column_name(col) not in enabled_folded)
+        if excluded:
+            excluded_set = set(excluded)
+            parts.append(f"excluded: {', '.join(excluded)}")
+
+    if schema.masked_columns:
+        masked_folded = {fold_column_name(column) for column in schema.masked_columns if isinstance(column, str)}
+        masked = sorted(col for col in required if fold_column_name(col) in masked_folded)
+        if masked:
+            parts.append(f"masked: {', '.join(masked)}")
+
+    parts.extend(_table_revenue_analytics_conflicts(schema, applicable, excluded_set))
+    return parts
+
+
+def _revenue_analytics_enable_error(source: ExternalDataSource, schemas: list[ExternalDataSchema]) -> str | None:
+    """Return an actionable error when any schema lacks synced, unmasked columns Revenue analytics requires."""
+    conflicts: list[str] = []
+    for schema in schemas:
+        parts = _schema_revenue_analytics_conflicts(source, schema)
+        if parts:
+            conflicts.append(f"{schema.name} ({'; '.join(parts)})")
+
+    if not conflicts:
+        return None
+    return (
+        "Can't enable Revenue analytics until required columns are synced and unmasked: "
+        f"{', '.join(conflicts)}. Wait for any pending resync to finish, then enable Revenue analytics."
+    )
 
 
 class ExternalDataSourceRevenueAnalyticsConfigSerializer(serializers.ModelSerializer):
@@ -365,6 +460,17 @@ class ExternalDataSourceConnectionOptionsMixin(base.ExternalDataSourceViewSetBas
 
         config_serializer = ExternalDataSourceRevenueAnalyticsConfigSerializer(config, data=request.data, partial=True)
         config_serializer.is_valid(raise_exception=True)
+
+        if config_serializer.validated_data.get("enabled") is True and not config.enabled:
+            schemas = list(
+                ExternalDataSchema.objects.filter(team_id=self.team_id, source=external_data_source)
+                .exclude(deleted=True)
+                .select_related("table")
+                .order_by("name")
+            )
+            if error := _revenue_analytics_enable_error(external_data_source, schemas):
+                raise ValidationError({"enabled": error})
+
         config_serializer.save()
 
         table_prefix = external_data_source.prefix or ""

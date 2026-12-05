@@ -593,20 +593,22 @@ def apply_enabled_columns_projection(
     primary_keys: list[str] | None,
     incremental_field: str | None,
     partition_keys: list[str] | None,
+    protected_columns: Collection[str] | None = None,
 ) -> tuple[pa.Table, list[str]]:
     """Drop table columns not selected in `enabled_columns`. Returns `(table, dropped_names)`.
 
     Delta-write-side counterpart of the SQL sources' SELECT projection, for sources that can't
     push the projection into the fetch. `None` means all columns sync. Primary keys, the active
-    incremental field, partition-key source columns, and the pipeline's own internal columns
-    (`INTERNAL_COLUMN_NAMES`) are always retained — matched by exact name, not prefix, so an
-    upstream source can't smuggle a deselected column past the projection by naming it e.g.
-    `_ph_secret` or `_dlt_secret`. Both sides are folded through the dlt naming convention: the table has already been
-    through `normalize_table_column_names` while `enabled_columns`/primary keys arrive in the
-    source namespace, so a raw comparison would drop every non-lowercase column. If the
-    projection would drop every user-facing column, the table is returned unchanged (mirrors the
-    empty-projection fallback in `filter_dwh_columns_by_enabled_columns`) — an empty table is
-    never the intended result of a column selection.
+    incremental field, partition-key source columns, protected columns (such as Revenue Analytics
+    dependencies), and the pipeline's own internal columns (`INTERNAL_COLUMN_NAMES`) are always
+    retained, matched by exact name rather than prefix so an upstream source can't smuggle a
+    deselected column past the projection by naming it e.g. `_ph_secret` or `_dlt_secret`. Both
+    sides are folded through the dlt naming convention: the table has already been through
+    `normalize_table_column_names` while `enabled_columns`/primary keys arrive in the source
+    namespace, so a raw comparison would drop every non-lowercase column. If the projection would
+    drop every user-facing column, the table is returned unchanged (mirrors the empty-projection
+    fallback in `filter_dwh_columns_by_enabled_columns`), because an empty table is never the
+    intended result of a column selection.
     """
     if enabled_columns is None:
         return table, []
@@ -618,6 +620,8 @@ def apply_enabled_columns_projection(
         retained.add(fold_column_name(incremental_field))
     for partition_key in partition_keys or []:
         retained.add(fold_column_name(partition_key))
+    for protected in protected_columns or ():
+        retained.add(fold_column_name(protected))
 
     kept_names = [
         name for name in table.column_names if name in INTERNAL_COLUMN_NAMES or fold_column_name(name) in retained
@@ -639,6 +643,8 @@ async def observe_and_project_table(
     observed_columns: dict[str, dict[str, Any]],
     logger: FilteringBoundLogger,
     log_message: str,
+    *,
+    protected_columns: Collection[str] | None = None,
 ) -> pa.Table:
     """Shared observe-then-project step for `_uses_delta_write_column_selection` pipelines.
 
@@ -650,7 +656,12 @@ async def observe_and_project_table(
         observed_columns[observed_column["name"]] = observed_column
 
     table, dropped_names = apply_enabled_columns_projection(
-        table, enabled_columns, primary_keys, incremental_field, partition_keys
+        table,
+        enabled_columns,
+        primary_keys,
+        incremental_field,
+        partition_keys,
+        protected_columns=protected_columns,
     )
     if dropped_names:
         await logger.adebug(f"{log_message}: {dropped_names}")
@@ -661,12 +672,8 @@ def source_uses_delta_write_column_selection(source_type: str) -> bool:
     """True when the pipeline applies `enabled_columns` by dropping columns before the Delta
     write (and captures the observed columns into `schema_metadata`).
 
-    False for:
-    - SQL sources — they project `enabled_columns` into their SELECT and own
-      `schema_metadata["columns"]` via schema introspection;
-    - managed-schema sources (Stripe/Paddle/Zendesk) — column selection is disabled for them
-      (their canonical HogQL schema needs the full physical column set), so the pipeline must
-      never drop their columns even if a stale `enabled_columns` is still persisted.
+    False for SQL sources, which project `enabled_columns` into their SELECT and own
+    `schema_metadata["columns"]` via schema introspection, and for unknown source types.
     """
     # Imported lazily: the registry pulls in every source's (often heavy) dependencies on first use.
     from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import (
@@ -677,7 +684,7 @@ def source_uses_delta_write_column_selection(source_type: str) -> bool:
         source = SourceRegistry.get_source(source_type)
     except Exception:
         return False
-    return not source.supports_column_selection and not source.has_managed_hogql_schema
+    return not source.supports_column_selection
 
 
 def observed_schema_metadata_columns(schema: pa.Schema) -> list[dict[str, Any]]:

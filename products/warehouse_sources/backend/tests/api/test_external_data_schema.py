@@ -6094,13 +6094,14 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
     @parameterized.expand(
         [
             # source_type, expected — column selection is available for every registered source
-            # (SQL projects in its SELECT, others drop before the Delta write) EXCEPT managed-schema
-            # sources (Stripe/Paddle/Zendesk), whose canonical HogQL schema needs the full column set.
+            # (SQL projects in its SELECT, others drop before the Delta write).
             (ExternalDataSourceType.POSTGRES, True),
             (ExternalDataSourceType.SNOWFLAKE, True),
             (ExternalDataSourceType.CLICKHOUSE, True),
             (ExternalDataSourceType.HUBSPOT, True),
-            (ExternalDataSourceType.STRIPE, False),
+            (ExternalDataSourceType.STRIPE, True),
+            (ExternalDataSourceType.PADDLE, True),
+            (ExternalDataSourceType.ZENDESK, True),
         ]
     )
     def test_source_supports_column_selection_flag(self, source_type: ExternalDataSourceType, expected: bool):
@@ -6112,22 +6113,231 @@ class TestAvailableColumnsAcrossSqlSources(APIBaseTest):
         assert response.status_code == 200, response.json()
         assert response.json()["supports_column_selection"] is expected
 
-    def test_enabled_columns_rejected_for_managed_schema_source(self):
-        # Stripe/Paddle/Zendesk expose a fixed canonical HogQL schema; dropping a referenced
-        # column makes the s3() structure miss it and the query fails to resolve the field.
-        # Reject the selection at save so column selection can't corrupt those tables.
+    @parameterized.expand(
+        [
+            ("stripe_non_revenue_table", ExternalDataSourceType.STRIPE, "Payout", ["id", "status", "description"]),
+            ("paddle_customers", ExternalDataSourceType.PADDLE, "customers", ["id", "email", "status"]),
+            ("zendesk_tickets", ExternalDataSourceType.ZENDESK, "tickets", ["id", "subject", "status"]),
+        ]
+    )
+    def test_managed_schema_sources_accept_enabled_and_masked_columns(
+        self, _name: str, source_type: ExternalDataSourceType, schema_name: str, columns: list[str]
+    ):
+        source = ExternalDataSource.objects.create(team=self.team, source_type=source_type)
+        schema = ExternalDataSchema.objects.create(
+            name=schema_name,
+            team=self.team,
+            source=source,
+            sync_type_config={
+                "schema_metadata": {
+                    "columns": [{"name": col, "data_type": "string", "is_nullable": True} for col in columns]
+                }
+            },
+        )
+        with mock.patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
+        ):
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+                data={"enabled_columns": columns[:2], "masked_columns": [columns[1]]},
+            )
+        assert response.status_code == 200, response.json()
+        schema.refresh_from_db()
+        assert schema.enabled_columns == columns[:2]
+        assert schema.masked_columns == [columns[1]]
+
+    def test_stripe_revenue_analytics_protects_required_columns_when_enabled_and_allows_pii(self):
         source = ExternalDataSource.objects.create(
             team=self.team,
             source_type=ExternalDataSourceType.STRIPE,
             job_inputs={"auth_method": {"selection": "api_key", "stripe_secret_key": "123"}},
         )
-        schema = ExternalDataSchema.objects.create(name="Payout", team=self.team, source=source)
-        response = self.client.patch(
-            f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
-            data={"enabled_columns": ["id", "status"]},
+        charge_cols = ["id", "created", "customer", "invoice", "currency", "amount_captured", "status", "receipt_email"]
+        charge = ExternalDataSchema.objects.create(
+            name="Charge",
+            team=self.team,
+            source=source,
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_type_config={
+                "schema_metadata": {
+                    "columns": [{"name": col, "data_type": "string", "is_nullable": True} for col in charge_cols]
+                }
+            },
         )
-        assert response.status_code == 400
-        assert "Column selection is not supported" in str(response.json())
+        customer_cols = ["id", "created", "name", "email", "phone", "address", "metadata"]
+        customer = ExternalDataSchema.objects.create(
+            name="Customer",
+            team=self.team,
+            source=source,
+            sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+            sync_type_config={
+                "schema_metadata": {
+                    "columns": [{"name": col, "data_type": "string", "is_nullable": True} for col in customer_cols]
+                }
+            },
+        )
+
+        detail = self.client.get(f"/api/environments/{self.team.pk}/external_data_schemas/{charge.id}/").json()
+        assert set(detail["revenue_analytics_protected_columns"]) == {
+            "id",
+            "created",
+            "customer",
+            "invoice",
+            "currency",
+            "amount_captured",
+            "status",
+        }
+
+        exclude_required = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_schemas/{charge.id}",
+            data={"enabled_columns": ["id", "created", "customer", "invoice", "currency", "status"]},
+        )
+        assert exclude_required.status_code == 400
+        assert "amount_captured" in str(exclude_required.json())
+
+        mask_required = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_schemas/{charge.id}",
+            data={"masked_columns": ["currency"]},
+        )
+        assert mask_required.status_code == 400
+        assert "currency" in str(mask_required.json())
+
+        with mock.patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
+        ):
+            drop_and_mask_pii = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{customer.id}",
+                data={"enabled_columns": ["id", "created", "email"], "masked_columns": ["email"]},
+            )
+            mask_charge_pii = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{charge.id}",
+                data={"masked_columns": ["receipt_email"]},
+            )
+        assert drop_and_mask_pii.status_code == 200, drop_and_mask_pii.json()
+        assert mask_charge_pii.status_code == 200, mask_charge_pii.json()
+
+        source.revenue_analytics_config_safe.enabled = False
+        source.revenue_analytics_config_safe.save()
+
+        detail_disabled = self.client.get(f"/api/environments/{self.team.pk}/external_data_schemas/{charge.id}/").json()
+        assert detail_disabled["revenue_analytics_protected_columns"] == []
+
+        with mock.patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
+        ):
+            unlocked = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_schemas/{charge.id}",
+                data={"enabled_columns": ["id", "created", "currency"], "masked_columns": ["currency"]},
+            )
+        assert unlocked.status_code == 200, unlocked.json()
+
+    def test_stripe_available_columns_fallback_uses_raw_physical_names(self) -> None:
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
+        table = DataWarehouseTable.objects.create(
+            name="stripe_charge",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/data/*",
+            external_data_source=source,
+            columns={
+                "id": {"clickhouse": "String"},
+                "created": {"clickhouse": "Int64"},
+                "customer": {"clickhouse": "Nullable(String)"},
+                "_dlt_id": {"clickhouse": "String"},
+            },
+        )
+        schema = ExternalDataSchema.objects.create(
+            name="Charge", team=self.team, source=source, table=table, should_sync=True
+        )
+
+        response = self.client.get(f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}/")
+        assert response.status_code == 200, response.json()
+        by_name = {col["name"]: col for col in response.json()["available_columns"]}
+        assert set(by_name) == {"id", "created", "customer"}
+        assert by_name["created"]["hogql_name"] == "created_at"
+        assert by_name["customer"]["hogql_name"] == "customer_id"
+        assert "hogql_name" not in by_name["id"]
+
+        schema.sync_type_config = {
+            "schema_metadata": {
+                "columns": [
+                    {"name": "id", "data_type": "string", "is_nullable": False},
+                    {"name": "created", "data_type": "int64", "is_nullable": False},
+                    {"name": "customer", "data_type": "string", "is_nullable": True},
+                ]
+            }
+        }
+        schema.save(update_fields=["sync_type_config"])
+
+        from_metadata = self.client.get(f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}/")
+        assert from_metadata.status_code == 200, from_metadata.json()
+        meta_by_name = {col["name"]: col for col in from_metadata.json()["available_columns"]}
+        assert meta_by_name["created"]["hogql_name"] == "created_at"
+        assert meta_by_name["customer"]["hogql_name"] == "customer_id"
+        assert "hogql_name" not in meta_by_name["id"]
+
+    def test_stripe_source_detail_preloads_schema_masks_without_extra_table_queries(self) -> None:
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
+        for schema_name, table_name in (("Charge", "stripe_charge"), ("Customer", "stripe_customer")):
+            table = DataWarehouseTable.objects.create(
+                name=table_name,
+                format="DeltaS3Wrapper",
+                team=self.team,
+                url_pattern=f"https://bucket.s3/{table_name}/*",
+                external_data_source=source,
+                columns={
+                    "id": {"clickhouse": "String"},
+                    "created": {"clickhouse": "Int64"},
+                },
+            )
+            ExternalDataSchema.objects.create(
+                name=schema_name, team=self.team, source=source, table=table, should_sync=True
+            )
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/")
+
+        assert response.status_code == 200, response.json()
+        masked_fallback_queries = [
+            q["sql"]
+            for q in queries
+            if q["sql"].lstrip().lower().startswith('select "posthog_externaldataschema"."masked_columns" from')
+        ]
+        assert masked_fallback_queries == []
+
+    @parameterized.expand(["Discount", "CustomerPaymentMethodHistory"])
+    def test_stripe_webhook_only_schema_rejects_masked_columns(self, schema_name: str) -> None:
+        source = ExternalDataSource.objects.create(team=self.team, source_type=ExternalDataSourceType.STRIPE)
+        schema = ExternalDataSchema.objects.create(
+            name=schema_name,
+            team=self.team,
+            source=source,
+            sync_type=ExternalDataSchema.SyncType.WEBHOOK,
+            sync_type_config={
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "customer", "data_type": "string", "is_nullable": True},
+                    ]
+                }
+            },
+        )
+
+        masked_resp = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+            data={"masked_columns": ["customer"]},
+        )
+        assert masked_resp.status_code == 400
+        assert "webhook-only" in str(masked_resp.json())
+
+        selected_resp = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}",
+            data={"enabled_columns": ["id"]},
+        )
+        assert selected_resp.status_code == 200, selected_resp.json()
 
 
 class TestExternalDataSchemaRetrieveSource(APIBaseTest):
@@ -6147,8 +6357,7 @@ class TestExternalDataSchemaRetrieveSource(APIBaseTest):
         [
             # source_type, expected supports_column_selection, expected supports_row_filters, direct_query_enabled,
             # whether the self-managed table migration made the source.
-            # Stripe is a managed-schema source (no column selection); row filters are SQL-only.
-            (ExternalDataSourceType.STRIPE, False, False, False, False),
+            (ExternalDataSourceType.STRIPE, True, False, False, False),
             (ExternalDataSourceType.POSTGRES, True, True, True, False),
             (ExternalDataSourceType.AMAZONS3, True, False, False, True),
         ]
@@ -6711,11 +6920,13 @@ class TestMaskedColumnsError(SimpleTestCase):
             ("partition_column", ["region"], "can't be masked"),
             ("two_source_columns_fold_to_one_name", ["Email"], "collide after normalization"),
             ("direct_query_source", ["password"], "direct query", ExternalDataSourceType.POSTGRES, True),
+            ("webhook_only_schema", ["password"], "webhook-only", ExternalDataSourceType.STRIPE, False, True),
+            ("managed_schema_source_allowed", ["password"], None, ExternalDataSourceType.STRIPE),
             (
-                "managed_schema_source",
+                "unknown_source_type",
                 ["password"],
                 "not supported for this source type",
-                ExternalDataSourceType.STRIPE,
+                "UnknownSource",
             ),
         ]
     )
@@ -6726,6 +6937,7 @@ class TestMaskedColumnsError(SimpleTestCase):
         expected: str | None,
         source_type: str = ExternalDataSourceType.POSTGRES,
         is_direct_query: bool = False,
+        is_webhook_only: bool = False,
     ) -> None:
         error = masked_columns_error(
             masked_columns,
@@ -6735,6 +6947,7 @@ class TestMaskedColumnsError(SimpleTestCase):
             primary_key_columns=["id"],
             incremental_fields=["created_at"],
             partition_keys=["region"],
+            is_webhook_only=is_webhook_only,
         )
         if expected is None:
             assert error is None

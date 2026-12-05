@@ -58037,6 +58037,8 @@ export namespace Schemas {
 
     export type ExternalDataSchemaAvailableColumnsItem = {
       name: string;
+      /** @nullable */
+      hogql_name?: string | null;
       data_type?: string;
       is_nullable?: boolean;
       /**
@@ -58309,6 +58311,8 @@ export namespace Schemas {
       readonly row_filter_columns: readonly RowFilterColumn[] | null;
       /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh. */
       readonly available_columns: readonly ExternalDataSchemaAvailableColumnsItem[];
+      /** Raw column names that must stay synced and unmasked while Revenue Analytics is enabled on this source. */
+      readonly revenue_analytics_protected_columns: readonly string[];
       /** Whether exact source-side column metadata is available for safe source-query projection. */
       readonly source_column_metadata_available: boolean;
       /**
@@ -98667,6 +98671,8 @@ export namespace Schemas {
 
     export type PatchedExternalDataSchemaAvailableColumnsItem = {
       name: string;
+      /** @nullable */
+      hogql_name?: string | null;
       data_type?: string;
       is_nullable?: boolean;
       /**
@@ -98849,6 +98855,8 @@ export namespace Schemas {
       readonly row_filter_columns?: readonly RowFilterColumn[] | null;
       /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh. */
       readonly available_columns?: readonly PatchedExternalDataSchemaAvailableColumnsItem[];
+      /** Raw column names that must stay synced and unmasked while Revenue Analytics is enabled on this source. */
+      readonly revenue_analytics_protected_columns?: readonly string[];
       /** Whether exact source-side column metadata is available for safe source-query projection. */
       readonly source_column_metadata_available?: boolean;
       /**

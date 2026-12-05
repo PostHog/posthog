@@ -73,6 +73,11 @@ from products.warehouse_sources.backend.models.external_data_source import (
     get_direct_external_data_source_for_connection,
     is_managed_warehouse_connection_ready,
 )
+from products.warehouse_sources.backend.models.external_table_definitions import (
+    STRIPE_REVENUE_ANALYTICS_REQUIRED_COLUMNS,
+    get_hogql_column_name_mapping,
+    revenue_analytics_required_columns,
+)
 from products.warehouse_sources.backend.models.pending_source_credential import (
     PENDING_CREDENTIAL_TTL,
     PendingSourceCredential,
@@ -118,6 +123,9 @@ __all__ = [
     "MANAGED_WAREHOUSE_SOURCE_PREFIX",
     "MAX_FULL_REFRESH_INTERVAL_DAYS",
     "PENDING_CREDENTIAL_TTL",
+    "STRIPE_REVENUE_ANALYTICS_REQUIRED_COLUMNS",
+    "get_hogql_column_name_mapping",
+    "revenue_analytics_required_columns",
     "PendingSourceCredential",
     "SCHEMA_DELETED_JOB_ERROR",
     "SCHEMA_PINNED_METADATA_KEY",

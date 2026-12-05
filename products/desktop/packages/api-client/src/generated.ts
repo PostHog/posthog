@@ -12527,6 +12527,7 @@ export namespace Schemas {
          */
         available_columns: Array<{
             name: string;
+            hogql_name?: (string | null) | undefined;
             data_type?: string | undefined;
             is_nullable?: boolean | undefined;
             sensitivity?:
@@ -12547,6 +12548,10 @@ export namespace Schemas {
                   )
                 | undefined;
         }>;
+        /**
+         * Raw column names that must stay synced and unmasked while Revenue Analytics is enabled on this source.
+         */
+        revenue_analytics_protected_columns: Array<string>;
         /**
          * Whether exact source-side column metadata is available for safe source-query projection.
          */

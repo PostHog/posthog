@@ -1046,7 +1046,9 @@ def _get_models(
     # repeatedly through the run by `DeltaTableRef._get_delta_table_uri`) never triggers a lazy
     # relation load later on a pooled connection the transaction pooler may have dropped mid-sync,
     # which raises a transient `OperationalError`/DNS failure.
-    job = ExternalDataJob.objects.select_related("schema", "schema__table", "schema__source").get(id=job_id)
+    job = ExternalDataJob.objects.select_related(
+        "schema", "schema__table", "schema__source", "pipeline__revenue_analytics_config"
+    ).get(id=job_id)
     schema: ExternalDataSchema | None = job.schema
     source: ExternalDataSource | None = job.pipeline
     if schema is None:

@@ -339,6 +339,14 @@ class ExternalDataSource(ModelActivityMixin, CreatedMetaFields, UpdatedMetaField
         return not self.is_direct_query
 
     @property
+    def is_revenue_analytics_enabled(self) -> bool:
+        """Whether Revenue Analytics is enabled on this source, without creating a config row on read."""
+        if self.source_type != ExternalDataSourceType.STRIPE:
+            return False
+        config = getattr(self, "revenue_analytics_config", None)
+        return config.enabled if config is not None else True
+
+    @property
     def revenue_analytics_config_safe(self):
         """
         Safely access revenue_analytics_config with automatic creation fallback.
