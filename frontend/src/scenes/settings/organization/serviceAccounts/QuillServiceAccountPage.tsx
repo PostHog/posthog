@@ -20,8 +20,6 @@ import {
 
 import { TZLabel } from 'lib/components/TZLabel'
 import { dayjs } from 'lib/dayjs'
-import { IconKey } from 'lib/lemon-ui/icons'
-import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { isExpired } from 'scenes/settings/shared/apiKeyExpiration'
 import { QuillOptionalTime } from 'scenes/settings/shared/QuillOptionalTime'
@@ -37,6 +35,7 @@ import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { QuillServiceAccountKeyActions } from './QuillServiceAccountKeyActions'
 import { ServiceAccountKeyModal } from './ServiceAccountKeyModal'
 import { ServiceAccountLogicProps, serviceAccountLogic } from './serviceAccountLogic'
+import { serviceAccountResourceType } from './serviceAccountResourceType'
 
 export function QuillServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element {
     const logic = serviceAccountLogic(props)
@@ -196,11 +195,7 @@ export function QuillServiceAccountPage(props: ServiceAccountLogicProps): JSX.El
         <SceneContent className="pb-8">
             <SceneTitleSection
                 name={account?.name ?? 'Service account'}
-                resourceType={{
-                    type: 'service_account',
-                    forceIcon: account ? <ProfilePicture user={account.user} size="md" /> : <IconKey />,
-                    iconLeadsName: !!account,
-                }}
+                resourceType={serviceAccountResourceType(account)}
                 forceBackTo={{
                     key: 'service-accounts',
                     name: 'Service accounts',

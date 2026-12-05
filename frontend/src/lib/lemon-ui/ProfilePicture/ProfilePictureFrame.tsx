@@ -19,16 +19,12 @@ export interface ProfilePictureFrameProps extends Pick<
 > {
     /** The name, with the email when there is one. The quill initial and the name's tooltip use it. */
     nameAndEmail?: string
-    /** Shown beside the picture when `showName` is set. */
     displayName: string
     gravatarUrl?: string
-    /** Drawn in place of the initial or gravatar. */
     customAvatar?: React.ReactNode
-    /** The LemonUI picture when there is no custom avatar. */
     children?: React.ReactNode
 }
 
-/** The round frame and the optional name beside it, in LemonUI or quill depending on the surface. */
 export const ProfilePictureFrame = React.forwardRef<HTMLSpanElement, ProfilePictureFrameProps>(
     function ProfilePictureFrame(
         {

@@ -16,7 +16,6 @@ export interface UserProfilePictureProps extends ProfilePictureProps {
     currentUserEmail?: string
 }
 
-/** A person's Gravatar, their hedgehog when they use it as their picture, or their initial. */
 export const UserProfilePicture = React.forwardRef<HTMLSpanElement, UserProfilePictureProps>(
     function UserProfilePicture(
         { user, name, size, showName, className, index, title, type = 'person', refreshKey, currentUserEmail },
@@ -39,7 +38,6 @@ export const UserProfilePicture = React.forwardRef<HTMLSpanElement, UserProfileP
             if (hedgehogConfig || inStorybookTestRunner()) {
                 return // There are no guarantees on how long it takes to fetch a Gravatar, so we skip this in snapshots
             }
-            // Check if Gravatar exists
             const identifier = email || (name?.includes('@') ? name : undefined)
             if (identifier) {
                 return buildGravatarUrl(identifier, refreshKey)
@@ -50,7 +48,6 @@ export const UserProfilePicture = React.forwardRef<HTMLSpanElement, UserProfileP
             const controller = new AbortController()
             const img = imgRef.current
             if (img) {
-                // Check if already loaded before attaching listeners
                 if (img.complete) {
                     if (img.naturalHeight !== 0) {
                         setGravatarLoaded(true)

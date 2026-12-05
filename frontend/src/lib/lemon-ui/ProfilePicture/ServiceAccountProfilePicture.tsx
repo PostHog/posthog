@@ -20,9 +20,8 @@ export interface ServiceAccountProfilePictureProps extends Pick<
 }
 
 /**
- * A service account's picture: the hedgehog an admin picked for it, else the logo of the tool it is named
- * after, else a robot hedgehog generated from its address. It never looks up a Gravatar, because nothing
- * receives mail at a service account's generated address.
+ * The hedgehog an admin picked, else the logo of the tool the account is named after, else a generated robot
+ * hedgehog. Never a Gravatar, because nothing receives mail at a service account's generated address.
  */
 export const ServiceAccountProfilePicture = React.forwardRef<HTMLSpanElement, ServiceAccountProfilePictureProps>(
     function ServiceAccountProfilePicture({ user, ...frameProps }, ref) {
