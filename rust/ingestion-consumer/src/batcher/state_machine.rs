@@ -14,6 +14,7 @@
 //! instead of growing lag.
 
 use std::collections::HashMap;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -23,7 +24,7 @@ use metrics::{counter, gauge, histogram};
 use super::drains::PartitionDrains;
 use super::governor::{Adaptation, Governor, GovernorSettings, GovernorSnapshot};
 use super::in_flight::{InFlightRequest, InFlightRequests, RequestId, SentMessage};
-use super::key_queues::{KeyQueues, KeyRun, Settlement};
+use super::key_queues::{KeyQueues, KeyRun, Settlement, Timing};
 use super::packer::Packer;
 use super::request::{Request, RequestClass};
 use super::retry_policy::{RetryPolicy, RetryReason};
@@ -44,6 +45,28 @@ pub enum FailureCause {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RequestBudget {
     pub soft_budget: Duration,
+    pub adaptive_run_size: AdaptiveRunSize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AdaptiveRunSize {
+    #[default]
+    Off,
+    On,
+}
+
+impl FromStr for AdaptiveRunSize {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_lowercase().as_str() {
+            "off" => Ok(AdaptiveRunSize::Off),
+            "on" => Ok(AdaptiveRunSize::On),
+            other => Err(format!(
+                "unknown adaptive run size '{other}' (expected 'on' or 'off')"
+            )),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -140,6 +163,7 @@ impl BatcherStateMachine {
             stall_timeout,
             last_progress: now,
             soft_budget: None,
+            adaptive_run_size: false,
             governor,
             reconnecting: HashMap::new(),
             drains: PartitionDrains::default(),
@@ -151,6 +175,8 @@ impl BatcherStateMachine {
         match self {
             BatcherStateMachine::Running(active) => BatcherStateMachine::Running(ActiveState {
                 soft_budget: budget.map(|budget| budget.soft_budget),
+                adaptive_run_size: budget
+                    .is_some_and(|budget| budget.adaptive_run_size == AdaptiveRunSize::On),
                 ..active
             }),
             other => other,
@@ -344,6 +370,7 @@ pub struct ActiveState {
     stall_timeout: Duration,
     last_progress: Instant,
     soft_budget: Option<Duration>,
+    adaptive_run_size: bool,
     governor: Governor,
     /// Workers whose stream a failure fenced, with the time of that failure.
     /// The stream reconnects after a backoff, so a request sent since then
@@ -428,6 +455,7 @@ impl ActiveState {
             self.last_progress = now;
         }
         let assignment_epoch = sent.class.assignment_epoch;
+        let timing = self.timing(&sent, now);
         let runs = sent.accepted();
         effects.completions =
             completions(assignment_epoch, runs.iter().flat_map(|run| &run.messages));
@@ -440,7 +468,12 @@ impl ActiveState {
             )
         }));
         for run in runs {
-            self.settle_key(&run.routing_key, Settlement::Done, now, &mut effects)?;
+            self.settle_key(
+                &run.routing_key,
+                Settlement::Done { timing },
+                now,
+                &mut effects,
+            )?;
         }
         self.advance(now, workers, draining, &mut effects)?;
         Ok(effects)
@@ -467,6 +500,7 @@ impl ActiveState {
             self.last_progress = now;
         }
         let assignment_epoch = sent.class.assignment_epoch;
+        let timing = self.timing(&sent, now);
         let unfinished_count = unfinished.len();
         let sent_count = sent.message_count;
         let partial_runs = sent.partially_accepted(accepted, unfinished)?;
@@ -494,11 +528,13 @@ impl ActiveState {
         let retry_at = (accepted == 0).then(|| self.retry.retry_at(now, RetryReason::Busy));
         for run in partial_runs {
             let settlement = if run.unfinished.is_empty() {
-                Settlement::Done
+                Settlement::Done { timing }
             } else {
                 Settlement::Unfinished {
+                    finished: run.accepted.len(),
                     messages: run.unfinished,
                     retry_at,
+                    timing,
                 }
             };
             self.settle_key(&run.routing_key, settlement, now, &mut effects)?;
@@ -616,6 +652,15 @@ impl ActiveState {
         }
     }
 
+    /// `None` leaves the key's run size.
+    fn timing(&self, sent: &InFlightRequest, now: Instant) -> Option<Timing> {
+        let soft_budget = self.soft_budget.filter(|_| self.adaptive_run_size);
+        soft_budget.map(|soft_budget| Timing {
+            elapsed: now.saturating_duration_since(sent.sent_at),
+            soft_budget,
+        })
+    }
+
     fn record_duration(&self, sent: &InFlightRequest, now: Instant, outcome: &'static str) {
         let budgeted = self.soft_budget.is_some();
         histogram!(
@@ -649,6 +694,13 @@ impl ActiveState {
             .keys
             .settle(routing_key, settlement, now)
             .map_err(|err| err.to_string())?;
+        if let Some(direction) = settled.resized {
+            counter!(
+                "ingestion_consumer_run_size_adjustments_total",
+                "direction" => direction.as_str()
+            )
+            .increment(1);
+        }
         if settled.evicted {
             effects.evicted_keys.push(Arc::clone(routing_key));
         }
@@ -726,6 +778,10 @@ impl ActiveState {
         histogram!("ingestion_consumer_request_events").record(request.message_count as f64);
         histogram!("ingestion_consumer_request_keys").record(request.runs.len() as f64);
         histogram!("ingestion_consumer_request_bytes").record(request.bytes as f64);
+        let run_size = histogram!("ingestion_consumer_run_size");
+        for run in &request.runs {
+            run_size.record(run.messages.len() as f64);
+        }
         histogram!("ingestion_consumer_request_queue_wait_seconds", "kind" => kind).record(
             now.saturating_duration_since(request.oldest_arrival)
                 .as_secs_f64(),
@@ -908,8 +964,17 @@ mod tests {
     }
 
     fn budgeted_batcher(events: usize, now: Instant) -> BatcherStateMachine {
+        budgeted_batcher_with(events, AdaptiveRunSize::Off, now)
+    }
+
+    fn budgeted_batcher_with(
+        events: usize,
+        adaptive_run_size: AdaptiveRunSize,
+        now: Instant,
+    ) -> BatcherStateMachine {
         packing_batcher(events, Duration::ZERO, 4, now).with_request_budget(Some(RequestBudget {
             soft_budget: BUDGET,
+            adaptive_run_size,
         }))
     }
 
@@ -2325,6 +2390,63 @@ mod tests {
         );
         assert_eq!(finished_ratios, vec![1.0 / 3.0, 0.0, 1.0]);
         assert_eq!(bounces, vec![1]);
+    }
+
+    #[test]
+    fn with_adaptive_run_size_on_a_keys_runs_follow_the_time_they_take() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let mut now = Instant::now();
+        let workers = pool(&["w"]);
+        let backlog: Vec<i64> = (0..600).collect();
+        let (mut batcher, mut effects) = budgeted_batcher_with(200, AdaptiveRunSize::On, now)
+            .on_groups(now, &workers, 0, vec![run("a", &backlog)]);
+
+        let mut sizes = Vec::new();
+        for (elapsed, unfinished) in [(BUDGET, 100), (BUDGET, 0), (BUDGET / 10, 0), (BUDGET, 0)] {
+            let send = &effects.sends[0];
+            let sent = sent_messages(send);
+            sizes.push(sent.len());
+            now += elapsed;
+            (batcher, effects) = if unfinished > 0 {
+                let accepted = (sent.len() - unfinished) as u32;
+                let rest = sent[sent.len() - unfinished..].to_vec();
+                batcher.on_request_partial(now, &workers, send.request, accepted, rest)
+            } else {
+                batcher.on_request_succeeded(now, &workers, send.request, sent.len() as u32)
+            };
+        }
+        sizes.push(sent_messages(&effects.sends[0]).len());
+        assert_eq!(sizes, vec![200, 100, 100, 200, 100]);
+
+        let mut run_sizes = Vec::new();
+        let mut adjustments = Vec::new();
+        for (key, _, _, value) in snapshotter.snapshot().into_vec() {
+            match (key.key().name(), value) {
+                ("ingestion_consumer_run_size", DebugValue::Histogram(samples)) => {
+                    run_sizes.extend(samples.iter().map(|sample| sample.into_inner()));
+                }
+                ("ingestion_consumer_run_size_adjustments_total", DebugValue::Counter(count)) => {
+                    let labels: Vec<_> = key
+                        .key()
+                        .labels()
+                        .map(|label| (label.key().to_string(), label.value().to_string()))
+                        .collect();
+                    adjustments.push((labels, count));
+                }
+                _ => {}
+            }
+        }
+        adjustments.sort();
+        assert_eq!(run_sizes, vec![200.0, 100.0, 100.0, 200.0, 100.0]);
+        assert_eq!(
+            adjustments,
+            vec![
+                (labels(&[("direction", "grow")]), 1),
+                (labels(&[("direction", "shrink")]), 1),
+            ]
+        );
     }
 
     #[test]

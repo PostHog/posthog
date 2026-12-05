@@ -185,6 +185,13 @@ async fn async_main(config: Config) -> Result<()> {
             )
             .expect("request_budget_finished_ratio buckets")
             .set_buckets_for_metric(
+                Matcher::Full("ingestion_consumer_run_size".into()),
+                &[
+                    1.0, 10.0, 50.0, 100.0, 250.0, 500.0, 1_000.0, 2_500.0, 5_000.0,
+                ],
+            )
+            .expect("run_size buckets")
+            .set_buckets_for_metric(
                 Matcher::Full("ingestion_consumer_request_bytes".into()),
                 &[
                     1_024.0,

@@ -10,7 +10,7 @@ use crate::batcher::governor::{Adaptation, GovernorSettings};
 use crate::batcher::key_queues::RunCap;
 use crate::batcher::packer::{PackTargets, Packer};
 use crate::batcher::retry_policy::RetryPolicy;
-use crate::batcher::state_machine::{BatcherStateMachine, RequestBudget};
+use crate::batcher::state_machine::{AdaptiveRunSize, BatcherStateMachine, RequestBudget};
 use crate::batcher::worker_assigner::WorkerAssigner;
 use crate::charge_limit::ChargeLimit;
 use crate::discovery::DiscoveryMode;
@@ -196,6 +196,11 @@ pub struct Config {
     /// bounds against the ack and stall timeouts.
     #[envconfig(from = "INGESTION_REQUEST_SOFT_BUDGET_MS", default = "0")]
     pub request_soft_budget_ms: u64,
+
+    /// `off` (default) or `on`: fit each key's run size to the soft budget
+    /// by the time its runs take. `on` needs `INGESTION_REQUEST_SOFT_BUDGET_MS`.
+    #[envconfig(from = "INGESTION_ADAPTIVE_RUN_SIZE", default = "off")]
+    pub adaptive_run_size: AdaptiveRunSize,
 
     /// `off` (default) keeps the governor observing: it measures request
     /// round-trip time and reports the permit pool it would run, while free
@@ -605,6 +610,12 @@ impl Config {
     pub fn request_budget(&self) -> Result<Option<RequestBudget>, String> {
         let budget_ms = self.request_soft_budget_ms;
         if budget_ms == 0 {
+            if self.adaptive_run_size == AdaptiveRunSize::On {
+                return Err(
+                    "INGESTION_ADAPTIVE_RUN_SIZE=on needs INGESTION_REQUEST_SOFT_BUDGET_MS"
+                        .to_string(),
+                );
+            }
             return Ok(None);
         }
         // Below this the worker's fixed work per frame outlasts the budget, so
@@ -650,6 +661,7 @@ impl Config {
         }
         Ok(Some(RequestBudget {
             soft_budget: Duration::from_millis(budget_ms),
+            adaptive_run_size: self.adaptive_run_size,
         }))
     }
 
@@ -786,25 +798,33 @@ mod tests {
 
     #[rstest]
     #[case::unset(&[], None)]
-    #[case::set(&[("INGESTION_REQUEST_SOFT_BUDGET_MS", "250")], Some(250))]
-    #[case::at_the_floor(&[("INGESTION_REQUEST_SOFT_BUDGET_MS", "100")], Some(100))]
+    #[case::set(&[("INGESTION_REQUEST_SOFT_BUDGET_MS", "250")], Some((250, AdaptiveRunSize::Off)))]
+    #[case::at_the_floor(&[("INGESTION_REQUEST_SOFT_BUDGET_MS", "100")], Some((100, AdaptiveRunSize::Off)))]
     #[case::just_below_half_the_stall_timeout_with_the_retry(
         &[("INGESTION_REQUEST_SOFT_BUDGET_MS", "29799")],
-        Some(29799)
+        Some((29799, AdaptiveRunSize::Off))
     )]
     #[case::just_below_half_the_stall_timeout_with_the_pack_latency(
         &[
             ("INGESTION_REQUEST_SOFT_BUDGET_MS", "19799"),
             ("INGESTION_PACK_LATENCY_BUDGET_MS", "10000"),
         ],
-        Some(19799)
+        Some((19799, AdaptiveRunSize::Off))
+    )]
+    #[case::with_adaptive_run_size(
+        &[
+            ("INGESTION_REQUEST_SOFT_BUDGET_MS", "250"),
+            ("INGESTION_ADAPTIVE_RUN_SIZE", "on"),
+        ],
+        Some((250, AdaptiveRunSize::On))
     )]
     fn a_valid_request_budget_is_read(
         #[case] vars: &[(&str, &str)],
-        #[case] expected: Option<u64>,
+        #[case] expected: Option<(u64, AdaptiveRunSize)>,
     ) {
-        let expected = expected.map(|budget_ms| RequestBudget {
+        let expected = expected.map(|(budget_ms, adaptive_run_size)| RequestBudget {
             soft_budget: Duration::from_millis(budget_ms),
+            adaptive_run_size,
         });
         assert_eq!(config(vars).request_budget(), Ok(expected));
     }
@@ -826,6 +846,9 @@ mod tests {
     #[case::at_half_the_stall_timeout_with_the_pack_latency(&[
         ("INGESTION_REQUEST_SOFT_BUDGET_MS", "19800"),
         ("INGESTION_PACK_LATENCY_BUDGET_MS", "10000"),
+    ])]
+    #[case::adaptive_run_size_without_a_soft_budget(&[
+        ("INGESTION_ADAPTIVE_RUN_SIZE", "on"),
     ])]
     fn an_invalid_request_budget_is_rejected(#[case] vars: &[(&str, &str)]) {
         assert!(config(vars).request_budget().is_err());
