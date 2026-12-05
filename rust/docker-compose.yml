@@ -52,7 +52,7 @@ services:
         # SeaweedFS, S3-compatible object storage on objectstorage:19000.
         # The bootstrap loop registers the canonical dev credentials and deletes the
         # anonymous identity earlier versions registered, so unsigned requests are refused.
-        # It also deletes bucket policies and bucket CORS. No browser app uses this stack, so
+        # It also deletes bucket policies and bucket CORS, and blocks public ACLs. No browser app uses this stack, so
         # CORS answers only http://localhost: the dev key is public, and a web page could sign
         # its own requests. A signed form POST still writes; see docker-compose.base.yml.
         # See docker-compose.base.yml `objectstorage` for full rationale (incl. the >= 4.05
@@ -72,6 +72,10 @@ services:
                             -X DELETE "http://127.0.0.1:19000/$$1?$$SETTING")
                         { [ "$$STATUS" = 204 ] || [ "$$STATUS" = 404 ]; } || return 1
                     done
+                    [ "$$(curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3 \
+                        --user object_storage_root_user:object_storage_root_password -X PUT \
+                        --data '<PublicAccessBlockConfiguration><BlockPublicAcls>true</BlockPublicAcls><IgnorePublicAcls>true</IgnorePublicAcls><BlockPublicPolicy>true</BlockPublicPolicy><RestrictPublicBuckets>true</RestrictPublicBuckets></PublicAccessBlockConfiguration>' \
+                        "http://127.0.0.1:19000/$$1?publicAccessBlock")" = 200 ]
                 }
                 foreign_origin_refused() {
                     ! curl -s -o /dev/null -D - -X OPTIONS -H 'Origin: http://example.com' \

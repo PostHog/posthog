@@ -389,9 +389,9 @@ services:
             # request.
             # Earlier versions of this file registered an `anonymous` Admin identity, and
             # SeaweedFS keeps identities, bucket policies and bucket CORS on the data volume.
-            # A policy can grant unsigned reads, and a bucket CORS rule overrides
-            # -s3.allowedOrigins, so each start deletes the identity and both settings on the
-            # fixed buckets. 404 means the bucket had none.
+            # A policy or a public ACL can grant unsigned reads, and a bucket CORS rule overrides
+            # -s3.allowedOrigins, so each start deletes the identity, the policy and the CORS
+            # rule on the fixed buckets, and blocks public ACLs. 404 means the bucket had none.
             - |
                 cleared() {
                     for SETTING in policy cors; do
@@ -400,6 +400,10 @@ services:
                             -X DELETE "http://127.0.0.1:19000/$$1?$$SETTING")
                         { [ "$$STATUS" = 204 ] || [ "$$STATUS" = 404 ]; } || return 1
                     done
+                    [ "$$(curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3 \
+                        --user object_storage_root_user:object_storage_root_password -X PUT \
+                        --data '<PublicAccessBlockConfiguration><BlockPublicAcls>true</BlockPublicAcls><IgnorePublicAcls>true</IgnorePublicAcls><BlockPublicPolicy>true</BlockPublicPolicy><RestrictPublicBuckets>true</RestrictPublicBuckets></PublicAccessBlockConfiguration>' \
+                        "http://127.0.0.1:19000/$$1?publicAccessBlock")" = 200 ]
                 }
                 foreign_origin_refused() {
                     ! curl -s -o /dev/null -D - -X OPTIONS -H 'Origin: http://example.com' \
