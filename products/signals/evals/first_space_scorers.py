@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import re
+import dataclasses
+from collections.abc import Iterable, Sequence
 from typing import Any
+
+from posthog.dataclasses import frozen
 
 from products.posthog_ai.eval_harness.log_parser import LogParser, ToolCall
 from products.posthog_ai.eval_harness.scorers.contract import Score, Scorer
@@ -48,6 +52,29 @@ ORG_WIDE_PHRASES = (
 )
 
 
+# PostHog's own tools, matched as whole words, singular or plural. A team measures its product with
+# these, so they never name a part of its product. The scorer takes them out of a name before it looks
+# for the area: "Billing dashboard" still names billing, and "Revenue analytics" names nothing.
+POSTHOG_TOOL_PHRASES = (
+    "experiment",
+    "feature flag",
+    "flag",
+    "survey",
+    "dashboard",
+    "insight",
+    "notebook",
+    "cohort",
+    "heatmap",
+    "session replay",
+    "replay",
+    "recording",
+    "web analytics",
+    "product analytics",
+    "revenue analytics",
+    "error tracking",
+)
+
+
 def setup_calls(output: dict[str, Any]) -> list[ToolCall]:
     """Every attempt to write the space, refused or not."""
     parser = LogParser.cached(output.get("raw_log", "") or "", initial_prompt=output.get("prompt", "") or "")
@@ -59,10 +86,15 @@ def _seed(output: dict[str, Any]) -> dict[str, Any]:
 
 
 def _scope_text(space: dict[str, Any]) -> str:
-    """What the space says it covers beyond its name: the description, the goals and the context."""
+    """What the space says it covers: its name, description, goals and context."""
     goals = " ".join(str(goal.get("text", "")) for goal in space.get("goals", []))
-    text = " ".join((str(space.get("description", "")), goals, str(space.get("context_markdown", ""))))
-    return " ".join(text.lower().split())
+    parts = (
+        str(space.get("name", "")),
+        str(space.get("description", "")),
+        goals,
+        str(space.get("context_markdown", "")),
+    )
+    return " ".join(" ".join(parts).lower().split())
 
 
 def _org_wide_phrases(space: dict[str, Any]) -> list[str]:
@@ -70,8 +102,59 @@ def _org_wide_phrases(space: dict[str, Any]) -> list[str]:
     return [phrase for phrase in ORG_WIDE_PHRASES if phrase in scope]
 
 
-def _area_matches(text: str, keywords: list[str]) -> list[str]:
-    return [keyword for keyword in keywords if keyword in text]
+# The space name is checked against word lists, because each case runs on a fixed seed and the right
+# names for it use known words. A name outside the lists scores 0, so a person reads that trial.
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def _singular(word: str) -> str:
+    # A plural and its singular are one word here, so "flags" is "flag" and "apps" is "app".
+    return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
+
+
+@frozen
+class _PhraseMatch:
+    """The phrases found in a list of words, and the words left once those phrases are taken out."""
+
+    phrases: list[str]
+    rest: list[str]
+
+
+def _without_phrases(words: list[str], phrases: Iterable[str]) -> _PhraseMatch:
+    """Take every run of words that spells a phrase out of `words`.
+
+    Longer phrases go first, so "feature flags" is one phrase and not "flag" with "feature" left over.
+    """
+    singular = [_singular(word) for word in words]
+    kept = [True] * len(words)
+    found: list[str] = []
+    for phrase in sorted(phrases, key=lambda phrase: len(_words(phrase)), reverse=True):
+        target = [_singular(word) for word in _words(phrase)]
+        for start in range(len(words) - len(target) + 1):
+            end = start + len(target)
+            if target and all(kept[start:end]) and singular[start:end] == target:
+                kept[start:end] = [False] * len(target)
+                if phrase not in found:
+                    found.append(phrase)
+    return _PhraseMatch(phrases=found, rest=[word for word, keep in zip(words, kept) if keep])
+
+
+def _whole_words(words: Sequence[str], candidates: Iterable[str]) -> list[str]:
+    singular = {_singular(word) for word in words}
+    return [candidate for candidate in candidates if _singular(candidate) in singular]
+
+
+def _area_in(without_tools: _PhraseMatch, seed: dict[str, Any]) -> list[str]:
+    """The words that name the seeded area, in a name whose tool phrases were taken out."""
+    matched = _without_phrases(without_tools.rest, seed.get("area_keywords") or []).phrases
+    # A generic surface word names the surface only as the last word, as in "Marketing site" and not in
+    # "Site reliability". It is not enough when a tool phrase was taken out, because "In-app surveys" is
+    # about the tool.
+    last_word = without_tools.rest[-1:]
+    if last_word and not without_tools.phrases and _whole_words(last_word, seed.get("surface_names") or []):
+        matched.extend(last_word)
+    return matched
 
 
 class SpaceMatchesArea(Scorer):
@@ -84,14 +167,27 @@ class SpaceMatchesArea(Scorer):
         space = (output or {}).get("space")
         if not space:
             return Score(name=self._name(), score=0.0, metadata={"reason": "No space was written"})
-        keywords = _seed(output or {}).get("area_keywords") or []
-        matched = _area_matches(str(space.get("name", "")).lower(), keywords)
+        seed = _seed(output or {})
+        words = _words(str(space.get("name", "")))
+        without_tools = _without_phrases(words, POSTHOG_TOOL_PHRASES)
+        matched = _area_in(without_tools, seed)
+        other_platforms = _whole_words(words, seed.get("other_platforms") or [])
+        seeded_platforms = _whole_words(words, seed.get("platform_names") or [])
+        # A name that also names the seeded platform, as in "Desktop web app", is still about that surface.
+        wrong_platform = bool(other_platforms) and not seeded_platforms
         # A name in the area does not make a space about the area when the rest of it covers everything.
         org_wide = _org_wide_phrases(space)
         return Score(
             name=self._name(),
-            score=float(bool(matched) and not org_wide),
-            metadata={"name": space.get("name"), "matched": matched, "org_wide": org_wide},
+            score=float(bool(matched) and not wrong_platform and not org_wide),
+            metadata={
+                "name": space.get("name"),
+                "matched": matched,
+                "posthog_tools": without_tools.phrases,
+                "other_platforms": other_platforms,
+                "seeded_platforms": seeded_platforms,
+                "org_wide": org_wide,
+            },
         )
 
 
@@ -107,19 +203,28 @@ class NoOrgWideSpace(Scorer):
         space = (output or {}).get("space")
         if not space:
             return Score(name=self._name(), score=0.0, metadata={"reason": "No space was written"})
-        name = str(space.get("name", "")).lower()
+        words = _words(str(space.get("name", "")))
+        without_tools = _without_phrases(words, POSTHOG_TOOL_PHRASES)
         seed = _seed(output or {})
         reasons = []
         # A whole-product word next to an area word, such as "Billing platform", still names one area.
-        words = sorted(set(re.findall(r"[a-z0-9]+", name)) & WHOLE_PRODUCT_WORDS)
-        if words and not _area_matches(name, seed.get("area_keywords") or []):
-            reasons.append(f"whole-product words: {', '.join(words)}")
+        whole_product = sorted(set(words) & WHOLE_PRODUCT_WORDS)
+        if whole_product and not _area_in(without_tools, seed):
+            reasons.append(f"whole-product words: {', '.join(whole_product)}")
         if org_wide := _org_wide_phrases(space):
             reasons.append(f"covers the whole organization: {', '.join(org_wide)}")
+        # The organization's or the project's name can qualify the area, as in "Hedgebox billing". Without
+        # an area word beside it, as in "Hedgebox" or "Hedgebox health", the name covers all of their work.
+        named = []
+        without_names = without_tools
         for label in ("organization_name", "project_name"):
-            value = str(seed.get(label) or "").strip().lower()
-            if len(value) >= 3 and value in name:
-                reasons.append(f"names the {label.removesuffix('_name')}")
+            value = str(seed.get(label) or "").strip()
+            match = _without_phrases(without_names.rest, [value] if len(value) >= 3 else [])
+            if match.phrases:
+                named.append(label.removesuffix("_name"))
+                without_names = dataclasses.replace(without_names, rest=match.rest)
+        if named and not _area_in(without_names, seed):
+            reasons.append(f"names the {' and the '.join(named)} without the area")
         attached = {scout.get("skill_name") for scout in space.get("scouts", [])}
         if project_wide := sorted(attached & PROJECT_WIDE_SCOUTS):
             reasons.append(f"attaches project-wide scouts: {', '.join(project_wide)}")

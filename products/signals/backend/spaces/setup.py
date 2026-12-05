@@ -137,7 +137,7 @@ class ProjectSummary(BaseModel):
     products_in_use: list[str]
     product_description: str | None
     app_urls: list[str]
-    surfaces_in_use: list[str]
+    built_in_scouts_with_data: list[str]
     top_events: list[TopEvent] | None
     warehouse_sources: list[str]
 
@@ -285,7 +285,7 @@ _BUDGET_TRIM_ORDER: tuple[tuple[str, ...], ...] = (
     ("project", "top_events"),
     ("project", "app_urls"),
     ("project", "products_in_use"),
-    ("project", "surfaces_in_use"),
+    ("project", "built_in_scouts_with_data"),
     ("project", "warehouse_sources"),
 )
 
@@ -338,14 +338,14 @@ def _surface_url(url: str) -> str | None:
 
 def _project_summary(inventory: Inventory, truncated: list[str]) -> ProjectSummary:
     app_urls = [url for url in (_surface_url(url) for url in inventory.project_context.app_urls) if url]
-    surfaces = sorted(name for name, surface in inventory.surfaces.items() if surface.in_use)
+    scouts_with_data = sorted(name for name, surface in inventory.surfaces.items() if surface.in_use)
     sources = sorted({source.source_type for source in inventory.external_data_sources})
     top_events = inventory.top_events
     return ProjectSummary(
         products_in_use=_capped(inventory.products_in_use, _MAX_ITEMS, "project.products_in_use", truncated),
         product_description=inventory.project_context.product_description,
         app_urls=_capped(list(dict.fromkeys(app_urls)), _MAX_ITEMS, "project.app_urls", truncated),
-        surfaces_in_use=_capped(surfaces, _MAX_ITEMS, "project.surfaces_in_use", truncated),
+        built_in_scouts_with_data=_capped(scouts_with_data, _MAX_ITEMS, "project.built_in_scouts_with_data", truncated),
         top_events=_capped(top_events, _MAX_ITEMS, "project.top_events", truncated) if top_events is not None else None,
         warehouse_sources=_capped(sources, _MAX_ITEMS, "project.warehouse_sources", truncated),
     )

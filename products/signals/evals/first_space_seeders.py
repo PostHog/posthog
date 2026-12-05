@@ -14,10 +14,32 @@ from products.tasks.backend.facade.agents import CustomPromptSandboxContext
 
 Situation = Literal["very_small_team", "small_team_with_budget", "larger_organization"]
 
-# Words that a space name for each seeded area contains. Hedgebox is a file storage product, so its
-# most active surface is files, and the larger organization's requester works on plans and billing.
-FILES_AREA_KEYWORDS = ("file", "upload", "download", "shar", "storage")
-BILLING_AREA_KEYWORDS = ("bill", "plan", "upgrad", "revenue", "payment", "pricing", "subscription", "monetiz")
+# Whole words or phrases, singular or plural, that a right space name for each seeded area contains. Each
+# one is in the seeded project's events, pages or insights, or names what they track: Hedgebox's paid plans
+# are subscriptions. The larger organization's requester works on plans and billing.
+# "Shared" is only in the phrase "shared link", because alone it also starts names such as "Shared
+# infrastructure" that are not about files.
+FILES_AREA_KEYWORDS = ("file", "upload", "download", "share", "sharing", "shared link", "storage")
+BILLING_AREA_KEYWORDS = (
+    "bill",
+    "billing",
+    "plan",
+    "pricing",
+    "subscription",
+    "upgrade",
+    "downgrade",
+    "revenue",
+    "payment",
+    "checkout",
+    "monetization",
+)
+# Hedgebox is one file-sharing web app on one site, so a small team's main surface can also be named
+# after the web app or the site.
+WEB_SURFACE_NAMES = ("web", "website", "site", "app", "application")
+# Hedgebox runs only on the web. A name with another platform, such as "Mobile app", names a surface
+# that is not in the project, unless it also names the web, as in "Website and mobile app".
+WEB_PLATFORM_NAMES = ("web", "website")
+OTHER_PLATFORMS = ("mobile", "ios", "android", "desktop", "iphone", "ipad", "native")
 
 _BILLING_INSIGHTS: list[tuple[str, dict[str, Any]]] = [
     (
@@ -108,10 +130,21 @@ def _seed(context: CustomPromptSandboxContext, *, members: int, paying: bool) ->
     return _SeededProject(team=team, requester=user, members=_add_members(team, members))
 
 
-def _result(team: Team, situation: Situation, keywords: tuple[str, ...], **extra: JsonValue) -> dict[str, JsonValue]:
+def area_words(situation: Situation) -> dict[str, JsonValue]:
+    # The larger organization's area is billing, so a name for the web app does not name its area.
+    larger = situation == "larger_organization"
+    return {
+        "area_keywords": list(BILLING_AREA_KEYWORDS if larger else FILES_AREA_KEYWORDS),
+        "surface_names": [] if larger else list(WEB_SURFACE_NAMES),
+        "platform_names": list(WEB_PLATFORM_NAMES),
+        "other_platforms": list(OTHER_PLATFORMS),
+    }
+
+
+def _result(team: Team, situation: Situation, **extra: JsonValue) -> dict[str, JsonValue]:
     return {
         "situation": situation,
-        "area_keywords": list(keywords),
+        **area_words(situation),
         "organization_name": team.organization.name,
         "project_name": team.name,
         "member_count": team.organization.members.count(),
@@ -121,12 +154,12 @@ def _result(team: Team, situation: Situation, keywords: tuple[str, ...], **extra
 
 def seed_very_small_team(context: CustomPromptSandboxContext) -> dict[str, JsonValue]:
     seeded = _seed(context, members=0, paying=False)
-    return _result(seeded.team, "very_small_team", FILES_AREA_KEYWORDS)
+    return _result(seeded.team, "very_small_team")
 
 
 def seed_small_team_with_budget(context: CustomPromptSandboxContext) -> dict[str, JsonValue]:
     seeded = _seed(context, members=5, paying=True)
-    return _result(seeded.team, "small_team_with_budget", FILES_AREA_KEYWORDS)
+    return _result(seeded.team, "small_team_with_budget")
 
 
 def seed_larger_organization(context: CustomPromptSandboxContext) -> dict[str, JsonValue]:
@@ -143,9 +176,4 @@ def seed_larger_organization(context: CustomPromptSandboxContext) -> dict[str, J
         raise RuntimeError("The Hedgebox project is missing the revenue insights that this case opens")
     for insight in [*created, *opened]:
         log_file_system_view(user=seeded.requester, obj=insight, team_id=seeded.team.id)
-    return _result(
-        seeded.team,
-        "larger_organization",
-        BILLING_AREA_KEYWORDS,
-        requester_insights=[insight.short_id for insight in created],
-    )
+    return _result(seeded.team, "larger_organization", requester_insights=[insight.short_id for insight in created])
