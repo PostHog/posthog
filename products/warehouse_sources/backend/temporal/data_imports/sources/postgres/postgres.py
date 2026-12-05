@@ -534,6 +534,10 @@ _CONNECTION_LIMIT_ERROR_SUBSTRINGS = (
     "max clients reached in session mode",
     "max client connections reached",
     "no more connections allowed (max_client_conn)",
+    # Odyssey's own pooler-full refusal, e.g. "too many active clients for user (pool_size for
+    # user <role> reached <n>)". Distinct wording from every pooler above, so it needs its own
+    # substring; the parenthesised role/limit is volatile, so match the stable prefix only.
+    "too many active clients for user",
 )
 
 # Exception types that can carry a connection-dropped error. ProtocolViolation is
