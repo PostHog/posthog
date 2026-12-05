@@ -264,7 +264,7 @@ export const getFlutterSteps = (ctx: OnboardingComponentsContext): StepDefinitio
                     - Restoring obfuscated Dart exception class names
                     - Capturing native C/C++ exceptions on Android (Java/Kotlin only)
 
-                    For symbolicated native Android and iOS stack traces, see the [Flutter debug symbols guide](https://posthog.com/docs/error-tracking/upload-source-maps/flutter). \`posthog_flutter\` 6.0.0 and later upload iOS symbols with hog, through posthog-ios 4.2.4 or later.
+                    For symbolicated native Android and iOS stack traces, see the [Flutter debug symbols guide](https://posthog.com/docs/error-tracking/upload-source-maps/flutter). \`posthog_flutter\` 6.x uses posthog-ios 4.x through Swift Package Manager, and its upload script uses hog from posthog-ios 4.2.4. If Xcode resolved an older 4.x version, update the posthog-ios package.
                 `}
             </Markdown>
         ),
