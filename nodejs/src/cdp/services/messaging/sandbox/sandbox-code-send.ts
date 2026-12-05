@@ -1,4 +1,3 @@
-import { HogFlow } from '~/cdp/schema/hogflow'
 import { PostgresRouter } from '~/common/utils/db/postgres'
 
 import { IntegrationType } from '../../../types'
@@ -48,18 +47,6 @@ export function senderOfCodeSend(
         return { kind: 'refused', refusal: 'sandbox_fields_unsupported' }
     }
     return { kind: 'email_sandbox' }
-}
-
-// The email step of a workflow that sends a transactional email template, as Django writes it.
-const TEMPLATE_EMAIL_ACTION_ID = 'transactional_email'
-
-// A template made transactional before its project verified a sender sends from the PostHog test sender. Its sends
-// then refuse recipients outside the organization up front, as code sends from the test sender do.
-export function senderOfTemplateSend(hogFlow: Pick<HogFlow, 'actions'>): CodeSendSender {
-    const onTestSender = hogFlow.actions.some(
-        (action) => action.id === TEMPLATE_EMAIL_ACTION_ID && action.type === 'email_sandbox'
-    )
-    return onTestSender ? { kind: 'email_sandbox' } : { kind: 'own' }
 }
 
 export async function refuseSandboxCodeSends(
