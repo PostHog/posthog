@@ -43,27 +43,28 @@ Before changing code, get the baseline:
 hogli product:maturity <name>               # scores models and codegen
 hogli product:lint <name>                   # structural lint: product.yaml, root files, markers, backend:test
 hogli product:isolate:scan <name>           # the recon: import map, coupling gate, preflight (see below)
-rg -F 'products.<name>.' hoglint.ledger     # the product's blocking boundary debt, one line per finding
-hoglint check --all --rule public-surface | rg -F 'products.<name>.'  # crossings into it (report only)
+rg -F 'products.<name>.' hoglint.ledger     # the product's blocking boundary debt (core-internals lines included), one line per finding
+hoglint check --all --rule public-surface | rg -F 'products.<name>.'  # crossings from other products into it (report only)
 ```
 
 **First, read the baseline to learn which migration phase you're in — you don't start
 knowing whether this is untouched or mid-flight, and that decides where you pick up.**
 The signals are all in the output above; there is no status file to consult (a hand-kept
-one would drift). The product's rows _are_ the status: its `public-surface` rows, which
-only report and so live in Hoglint's output rather than the ledger, and its lines in
-`hoglint.ledger`. Both shrink as modules finish:
+one would drift). The product's rows _are_ the status: its lines in `hoglint.ledger`,
+where core imports of its internals show as `core-internals` lines, and the
+`public-surface` rows from other products, which only report and so live in Hoglint's
+output rather than the ledger. Both shrink as modules finish:
 
-- **Fresh** — no `backend/facade/`, and `public-surface` reports code that reaches the
-  product's internals. Start at step 1.
+- **Fresh** — no `backend/facade/`, and `core-internals` lines or `public-surface` rows
+  show code that reaches the product's internals. Start at step 1.
 - **Mid-sweep** — `facade/contracts.py` + `facade/api.py` exist but core still imports
-  internals (scan still lists model-access/etc., or `public-surface` still reports rows
-  into the product). The facade design is settled; continue migrating callers (step 4) —
+  internals (scan still lists model-access/etc., or `hoglint.ledger` still holds
+  `core-internals` lines for the product). The facade design is settled; continue migrating callers (step 4) —
   don't redesign it.
 - **Mid presentation-wave** — the sweep is done, but the ledger still holds
   `presentation-uses-facade` lines for the product. Resume the presentation wave on
   exactly those deferred modules.
-- **Effectively done** — no `public-surface` rows into the product and no
+- **Effectively done** — no `public-surface` rows or `core-internals` lines into the product and no
   `presentation-uses-facade` lines left for it. Verify against the done criteria instead of changing anything.
 
 The scan does the recon that would otherwise cost a dozen ad-hoc greps, and is the
@@ -168,12 +169,13 @@ sender is a string. Three moves, by case:
 - _Either direction_ — never do slow or external work in a receiver body. Use
   `transaction.on_commit` to dispatch a task instead.
 
-**Test-infrastructure coupling.** Hoglint's `public-surface` rule judges tests
-like production code. A test may import any product's facade, and CI reports a
-new test import of another product's internals the same way it reports
-production code. Such a test gets one of the moves below. When the product
-cannot offer the move yet, the import stays, `public-surface` keeps reporting
-it, and `reached-watched` puts the file it reaches in the product's
+**Test-infrastructure coupling.** Hoglint judges tests like production code. A
+test may import any product's facade. A core test that imports or patches a
+product's internals is a `core-internals` finding and blocks: add the facade
+function in the same change. A test in another product gets a `public-surface`
+row instead, which only reports. Such a test gets one of the moves below.
+Existing core test couplings stay as `core-internals` lines in `hoglint.ledger`,
+and `reached-watched` puts the file they reach in the product's
 watched set. Never hand the internals out from a facade module under a sanctioned
 name to clear the finding. Core tests reach into the product's test helpers,
 which no facade re-export naturally covers:
@@ -182,7 +184,8 @@ which no facade re-export naturally covers:
   (e.g. `posthog/test/base.py` patches `execute_hogql_query` on each runner
   module). Re-export the **module object** through the facade
   (`facade/queries.py` re-exports `web_overview`, not just its class) and point
-  the patch at the facade path.
+  the patch at the facade path, or patch where your own package looks the name
+  up.
 - _Shared fixtures / base classes_ — a core test subclasses the product's test
   base. Decide ownership: if the fixture is infrastructure for a **core**
   concern (a preaggregated-table test base, and the tables live in core), move
@@ -195,7 +198,8 @@ which no facade re-export naturally covers:
   one; that is the same move a production caller makes. A helper that
   only fixtures need goes in a `facade/testing.py` submodule: the facade
   exports it to tests, and a test that reaches any other module past the
-  facade is a `public-surface` finding. Never
+  facade is a `core-internals` finding (a `public-surface` row from another
+  product). Never
   `apps.get_model("<label>", "<Model>")` at module scope: it is the same
   dependency with the import edge removed.
   Hoglint's `get-model` rule skips tests, mypy and LSP stop seeing it, and
@@ -206,9 +210,11 @@ which no facade re-export naturally covers:
 
 **Surfaces outside `backend/`.** A product can expose non-Django surfaces at its
 root — Dagster assets under `products/<name>/dags/`, for instance — that core
-imports directly. The scan only walks `backend.*`, so it won't list them, and
-Hoglint reports the core import as a `public-surface` row, and as an unwatched
-file in the product's watched set (`reached-watched`). Re-export them through a facade submodule (`facade/dags.py`
+imports directly. The scan only walks `backend.*`, so it won't list them. Core's
+Dagster code locations (`posthog/dags/locations/**`) are registration points and
+may still import them as wiring. Any other core import is a `core-internals`
+finding that blocks, and the file it reaches joins the product's watched set
+(`reached-watched`). Re-export them through a facade submodule (`facade/dags.py`
 re-exporting the asset modules) and reroute the core importer, exactly like
 the temporal and query-runner wiring.
 
@@ -265,13 +271,14 @@ Test modules stay out of the rule, which is a blind spot, not permission: a core
 test fixture that reaches a model this way is uncounted and unselected (see
 "Test-infrastructure coupling" above). Migrations stay out too: the historical
 registry is the only way a migration can reach a model. Production code must not
-add a call; the rule reports each one.
+add a call; the rule blocks a new one, and `hoglint.ledger` holds the existing ones.
 
-`hoglint check --all --rule model-crossings` lists the disallowed uses. The
-crossing rules (`public-surface`, `model-crossings`, `get-model`) only report:
-the fix often needs facade work from the owning team, so CI lists a new use for
-that team instead of blocking it, and the ledger keeps no line for it. A
-reviewer still asks for the move. See `products/architecture.md` § Wiring
+`hoglint check --all --rule model-crossings` lists the disallowed uses. Only
+`public-surface` (one product reaching into another) reports: the fix often needs
+facade work from the owning team, so CI lists a new crossing for that team instead
+of blocking it, and the ledger keeps no line for it. `model-crossings` and
+`get-model` block: existing uses are debt in `hoglint.ledger`, and a new one needs a
+facade function. A reviewer still asks for the move. See `products/architecture.md` § Wiring
 couplings.
 
 ## Guardrails
@@ -410,7 +417,7 @@ couplings.
      reroute a frozen migration or move the module. For this, the `permanent`
      assign in the Hoglint preset (`tools/hoglint/presets/posthog.toml`) lists
      those modules. The assign tells Hoglint the module is a declared,
-     irreducible exposure, **not** debt: `public-surface` lets core production
+     irreducible exposure, **not** debt: `core-internals` lets core production
      code (not tests) reach it past the facade. Soundness is preserved by
      the watched set: `wiring-watched` puts every permanent module in it
      (e.g. `backend/sql.py`), so a change
@@ -436,8 +443,9 @@ couplings.
    - Verify with `hoglint check` (boundaries and the Isolated level) and
      `hogli product:lint <name>` (structure).
    - Use `hogli product:maturity <name>` for the models and codegen scores, and
-     the product's `public-surface` rows and lines in `hoglint.ledger` for the
-     boundary work that remains.
+     the product's `public-surface` rows and its lines in `hoglint.ledger`
+     (`core-internals`, `facade-bypass` and the rest) for the boundary work that
+     remains.
    - Run focused tests for changed files, then product-level backend tests.
 
 ### Legacy leaks during migration
@@ -447,10 +455,11 @@ across teams (see PR strategy below). With the single-PR default, all core calle
 land in the same PR and this state never needs to exist.
 
 If `posthog/` or `ee/` still imports product internals (`backend.models`,
-`backend.oauth`, …) while the team-sliced PRs land, those imports stay, and
-`public-surface` reports each one. Each slice removes some, and CI lists any
-new import of an internal for the product's team. The final cleanup PR leaves
-no `public-surface` row into the product. Do not narrow
+`backend.oauth`, …) while the team-sliced PRs land, those imports stay as
+`core-internals` debt in `hoglint.ledger`. Each slice removes some and shrinks the
+ledger. A new core import of an internal blocks: it needs a facade function in
+the same change. The final cleanup PR leaves no `core-internals` line for the
+product. Do not narrow
 the inputs until then: the Isolated level would ask the product to watch every
 file that core still reaches (`reached-watched`).
 
@@ -503,7 +512,7 @@ when the sweep must be sliced.** Gate on the core-coupling count from the baseli
   - parity tests first — that standalone review is meaningful here, because every slice
     is about to code against it — then slice the sweep by who owns the calling code (the
     consuming team/area, not the product's own owner), reviewed in parallel, never
-    serially by capability. Core's remaining imports stay as `public-surface` rows (above) while
+    serially by capability. Core's remaining imports stay as `core-internals` lines in `hoglint.ledger` while
     slices land, and the product's watched set holds every file core still reaches,
     so the skip pays little. The final cleanup PR drops the last of those imports,
     dead adapters, and shims, which shrinks the watched set. The CI payoff for this
@@ -561,8 +570,9 @@ Treat migration as complete only when:
 - Facade returns/accepts contracts, not ORM.
 - Presentation layer no longer encodes business logic.
 - Tests cover facade and presentation boundaries.
-- `public-surface` reports no row for code outside the product that reaches its
-  internals.
+- `public-surface` reports no row for another product's code that reaches its
+  internals, and `hoglint.ledger` holds no `core-internals` or `facade-bypass`
+  line for the product.
 - `hoglint.ledger` holds **no `presentation-uses-facade` line for this product**. Those
   lines are tracked architectural debt from deferred view modules; the presentation
   wave removes them.
