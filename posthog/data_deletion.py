@@ -66,6 +66,7 @@ def compile_event_uuid_query(
     team: Team,
     user: User,
     ch_user: ClickHouseUser = ClickHouseUser.DEFAULT,
+    session_table_version: SessionTableVersion | None = None,
 ) -> EmbeddedClickHouseQuery:
     try:
         parsed_variables = {key: HogQLVariable.model_validate(value) for key, value in variables.items()}
@@ -80,7 +81,7 @@ def compile_event_uuid_query(
         # A deletion must reach every stored row, including rows past the retention or coverage floor.
         context=HogQLContext(team_id=team.pk, user=user, apply_events_retention_floor=False),
         variables=parsed_variables,
-        modifiers=_deletion_modifiers(team),
+        modifiers=HogQLQueryModifiers(sessionTableVersion=session_table_version) if session_table_version else None,
         workload=Workload.OFFLINE,
         ch_user=ch_user,
         limit_context=None,
@@ -104,14 +105,14 @@ def compile_event_uuid_query(
     return selected
 
 
-def _deletion_modifiers(team: Team) -> HogQLQueryModifiers | None:
-    # The reviewed count and the deletion job compile the query at different times. The new-organization
-    # default for the sessions table follows a feature flag, which can change in between, and a session filter
-    # can then select other events than the reviewed ones. So a deletion reads the version the project stores, or v2.
+def stored_session_table_version(request_version: str | None, team: Team) -> SessionTableVersion:
+    # A request submitted before the version was stored was reviewed on the project's stored version, or on v2.
+    if request_version:
+        return SessionTableVersion(request_version)
     stored = team.modifiers.get("sessionTableVersion") if isinstance(team.modifiers, dict) else None
-    if stored not in (None, SessionTableVersion.AUTO.value):
-        return None
-    return HogQLQueryModifiers(sessionTableVersion=SessionTableVersion.V2)
+    if stored in {version.value for version in SessionTableVersion} - {SessionTableVersion.AUTO.value}:
+        return SessionTableVersion(stored)
+    return SessionTableVersion.V2
 
 
 MISSES_FLAG_CALLS_ERROR = (
@@ -253,6 +254,7 @@ def count_query_backed_deletion(request: DataDeletionRequest) -> int:
         team=team,
         user=user,
         ch_user=ClickHouseUser.META,
+        session_table_version=stored_session_table_version(request.hogql_session_table_version, team),
     )
     return _count_selected_uuids(
         selected,
@@ -294,13 +296,19 @@ def create_event_deletion_request(
         if active_count >= MAX_ACTIVE_REQUESTS_PER_TEAM:
             raise DataDeletionActiveRequestLimit
 
-        compile_event_uuid_query(query=query, variables=variables, team=team, user=user)
+        # The editor and the preview read the project's default sessions table, so the request keeps that version.
+        selected = compile_event_uuid_query(query=query, variables=variables, team=team, user=user)
+        session_table_version = selected.context.modifiers.sessionTableVersion
+        if session_table_version in (None, SessionTableVersion.AUTO):
+            # The database reads "auto" as v2.
+            session_table_version = SessionTableVersion.V2
 
         deletion_request = DataDeletionRequest(
             team_id=team.id,
             request_type=RequestType.HOGQL_EVENT_REMOVAL,
             hogql_query=query,
             hogql_variables=variables,
+            hogql_session_table_version=session_table_version.value,
             submission_id=submission_id,
             created_by=user,
             created_by_staff=user.is_staff,
