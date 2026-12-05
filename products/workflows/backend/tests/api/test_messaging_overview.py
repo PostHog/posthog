@@ -4,10 +4,13 @@ from typing import Any
 import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
 
+from django.test import override_settings
+
 from parameterized import parameterized
 from rest_framework import status
 
 from posthog.constants import AvailableFeature
+from posthog.models.instance_setting import override_instance_config
 from posthog.models.organization import OrganizationMembership
 from posthog.models.user import User
 from posthog.test.fixtures import create_app_metric2
@@ -135,6 +138,17 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
         assert sum(body["series"]["sent"]) == 121
         assert body["highlights"]["top_volume"]["name"] == "Launch"
         assert len(body["filter_options"]) == 6
+
+    @override_settings(CLICKHOUSE_EVENTS_ONLINE_HOST="events-cluster.invalid")
+    def test_reads_metrics_from_the_main_cluster_when_the_project_reads_the_native_events_table(self) -> None:
+        flow = self._flow("Onboarding")
+        self._metric(flow.id, "email_sent", 3)
+
+        with override_instance_config("CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS", str(self.team.pk)):
+            body = self._get()
+
+        assert body["totals"]["email_sent"] == 3
+        assert sum(self._rows(body)["Onboarding"]["sent_series"]) == 3
 
     def test_a_workflow_the_member_cannot_view_counts_nowhere(self) -> None:
         visible = self._flow("Visible")

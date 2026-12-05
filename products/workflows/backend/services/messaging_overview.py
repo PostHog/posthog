@@ -517,6 +517,8 @@ class _MetricsReader:
         return "toStartOfHour(timestamp)" if self.window.interval == "hour" else "toStartOfDay(timestamp, 'UTC')"
 
     def _execute(self, sql: str, **params: object) -> list[tuple]:
+        # No team_id argument: it routes a project on the native events table to the events cluster,
+        # which has no app_metrics2.
         rows = sync_execute(
             sql,
             {
@@ -528,7 +530,6 @@ class _MetricsReader:
                 **params,
             },
             workload=Workload.ONLINE,
-            team_id=self.team_id,
         )
         if not isinstance(rows, list):
             raise ValueError("Unexpected results from ClickHouse")
