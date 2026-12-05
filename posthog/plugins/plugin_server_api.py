@@ -7,6 +7,7 @@ from typing import Any, Optional, Union
 
 import requests
 import structlog
+from requests.adapters import HTTPAdapter
 
 from posthog.jwt import PosthogJwtAudience
 from posthog.models.utils import UUIDT
@@ -18,22 +19,15 @@ from posthog.settings import CDP_API_URL, INTERNAL_API_SECRET, PLUGINS_RELOAD_RE
 logger = structlog.get_logger(__name__)
 
 
-class _ConnectionPerCall:
-    def request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
-        with internal_requests_session() as session:
-            return session.request(method, url, **kwargs)
-
-    def get(self, url: str, **kwargs: Any) -> requests.Response:
-        return self.request("GET", url, **kwargs)
-
-    def post(self, url: str, **kwargs: Any) -> requests.Response:
-        return self.request("POST", url, **kwargs)
-
-    def patch(self, url: str, **kwargs: Any) -> requests.Response:
-        return self.request("PATCH", url, **kwargs)
+def _session_that_opens_a_connection_per_call() -> requests.Session:
+    session = internal_requests_session()
+    no_cached_pools = HTTPAdapter(pool_connections=0)
+    session.mount("http://", no_cached_pools)
+    session.mount("https://", no_cached_pools)
+    return session
 
 
-internal_requests = _ConnectionPerCall()
+internal_requests = _session_that_opens_a_connection_per_call()
 
 # NOTE: Any message publishing to the workers should be done here so that it is easy to find and update if needed
 
