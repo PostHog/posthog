@@ -239,10 +239,12 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
                             \`@Generable\` values as JSON. Results of other types are left out.
 
                             To leave content out, turn privacy mode on for the session. Events then don't include prompts,
-                            responses, or tool arguments and results, and an error is reported by its type and case only,
-                            such as \`GenerationError.exceededContextWindowSize\`, because an error's description can
-                            contain the prompt. Token counts, latency, and tool names and definitions are still sent –
-                            tool definitions come from your app's code, not from your users.
+                            responses, or tool arguments and results, and an error is reported without its message, which
+                            can contain the prompt: a Swift error by its type and case, such as
+                            \`GenerationError.exceededContextWindowSize\`, and an \`NSError\` – for example when the model
+                            fails to load – by its domain and code plus those of its innermost underlying error. Token
+                            counts, latency, and tool names and definitions are still sent – tool definitions come from
+                            your app's code, not from your users.
                         `}
                     </Markdown>
                     <CodeBlock
