@@ -15,9 +15,10 @@ from posthog.models.app_metrics2.sql import APP_METRICS2_TTL_DAYS
 from posthog.permissions import filter_visible_project_objects
 from posthog.schema_enums import ProductKey
 
-from products.authorization.backend.facade.contracts import Subject
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.messaging.backend.facade.api import code_email_ids_by_workflow
-from products.workflows.backend.facade.api import get_workflow_view_access
 from products.workflows.backend.facade.enums import (
     HogFlowOriginProduct,
     MessageChannel,
@@ -348,8 +349,9 @@ class _Flow:
 def _sees_every_flow(team_id: int, viewer_user_id: int | None) -> bool:
     if viewer_user_id is None:
         return True
-    access = get_workflow_view_access(team_id=team_id, subject=Subject(user_id=viewer_user_id))
-    return access.can_view_deleted and not access.blocked_ids
+    resource = Resource(type=ResourceType.HOG_FLOW, project_id=team_id)
+    view = authorization.list_objects(resource=resource, action=Action.VIEW, subject=Subject(user_id=viewer_user_id))
+    return view.complete and view.excluded and not view.ids
 
 
 def _visible_messaging_flows(team_id: int, viewer_user_id: int | None) -> list[_Flow]:

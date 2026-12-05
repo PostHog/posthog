@@ -160,15 +160,20 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
             ("one workflow denied", True, HogFlow.State.ACTIVE),
             ("one archived workflow denied", True, HogFlow.State.ARCHIVED),
             ("one deleted workflow denied", True, "deleted"),
+            ("an admin denied one deleted workflow", True, "deleted", OrganizationMembership.Level.ADMIN),
         ]
     )
     def test_withholds_project_sending_state_without_leaking_it_into_the_status(
-        self, _name: str, deny_one: bool, denied_status: str
+        self,
+        _name: str,
+        deny_one: bool,
+        denied_status: str,
+        member_level: OrganizationMembership.Level = OrganizationMembership.Level.MEMBER,
     ) -> None:
         visible = self._flow("Visible")
         denied = self._flow("Denied", status=HogFlow.State.ARCHIVED if denied_status == "deleted" else denied_status)
         TeamWorkflowsConfig.objects.update_or_create(team=self.team, defaults={"email_sending_suspended_at": NOW})
-        member = User.objects.create_and_join(self.organization, "member@example.com", "testtest")
+        member = User.objects.create_and_join(self.organization, "member@example.com", "testtest", level=member_level)
         if deny_one:
             self._deny(member, denied)
             if denied_status == "deleted":
