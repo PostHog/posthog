@@ -123,10 +123,12 @@ export function setNestedValue(obj: any, chain: any[], value: any): void {
 
 // Recursively convert objects to maps
 export function convertJSToHog(x: any, found?: Map<any, any>): any {
+    if (typeof x !== 'object' || x === null) {
+        return x
+    }
     if (!found) {
         found = new Map()
-    }
-    if (found.has(x)) {
+    } else if (found.has(x)) {
         return found.get(x)
     }
     if (Array.isArray(x)) {
@@ -135,30 +137,30 @@ export function convertJSToHog(x: any, found?: Map<any, any>): any {
         x.forEach((v) => obj.push(convertJSToHog(v, found)))
         found.delete(x)
         return obj
-    } else if (typeof x === 'object' && x !== null) {
-        if (x.__hogDateTime__) {
-            return toHogDateTime(x.dt, x.zone)
-        } else if (x.__hogDate__) {
-            return toHogDate(x.year, x.month, x.day)
-        } else if (x.__hogClosure__ || x.__hogCallable__) {
-            return x
-        }
-        const map = new Map()
-        found.set(x, map)
-        for (const key in x) {
-            map.set(key, convertJSToHog(x[key], found))
-        }
-        found.delete(x)
-        return map
     }
-    return x
+    if (x.__hogDateTime__) {
+        return toHogDateTime(x.dt, x.zone)
+    } else if (x.__hogDate__) {
+        return toHogDate(x.year, x.month, x.day)
+    } else if (x.__hogClosure__ || x.__hogCallable__) {
+        return x
+    }
+    const map = new Map()
+    found.set(x, map)
+    for (const key in x) {
+        map.set(key, convertJSToHog(x[key], found))
+    }
+    found.delete(x)
+    return map
 }
 
 export function convertHogToJS(x: any, found?: Map<any, any>): any {
+    if (typeof x !== 'object' || x === null) {
+        return x
+    }
     if (!found) {
         found = new Map()
-    }
-    if (found.has(x)) {
+    } else if (found.has(x)) {
         return found.get(x)
     }
     if (x instanceof Map) {
@@ -169,62 +171,122 @@ export function convertHogToJS(x: any, found?: Map<any, any>): any {
         })
         found.delete(x)
         return obj
-    } else if (typeof x === 'object' && Array.isArray(x)) {
+    } else if (Array.isArray(x)) {
         const obj: any[] = []
         found.set(x, obj)
         x.forEach((v) => obj.push(convertHogToJS(v, found)))
         found.delete(x)
         return obj
-    } else if (typeof x === 'object' && x !== null) {
-        if (x.__hogDateTime__ || x.__hogDate__ || x.__hogClosure__ || x.__hogCallable__) {
-            return x
-        }
-        const obj: Record<string, any> = {}
-        found.set(x, obj)
-        for (const key in x) {
-            obj[key] = convertHogToJS(x[key], found)
-        }
-        found.delete(x)
-        return obj
     }
-    return x
+    if (x.__hogDateTime__ || x.__hogDate__ || x.__hogClosure__ || x.__hogCallable__) {
+        return x
+    }
+    const obj: Record<string, any> = {}
+    found.set(x, obj)
+    for (const key in x) {
+        obj[key] = convertHogToJS(x[key], found)
+    }
+    found.delete(x)
+    return obj
 }
 
-export function calculateCost(object: any, marked: Set<any> | undefined = undefined): any {
-    if (!marked) {
-        marked = new Set()
-    }
-    if (typeof object === 'object' && object !== null) {
-        if (marked.has(object)) {
-            return COST_PER_UNIT
-        }
-        marked.add(object)
-        try {
-            if (object instanceof Map) {
-                return (
-                    COST_PER_UNIT +
-                    Array.from(object.keys()).reduce(
-                        (acc, key) => acc + calculateCost(key, marked) + calculateCost(object.get(key), marked),
-                        0
-                    )
-                )
-            } else if (Array.isArray(object)) {
-                return COST_PER_UNIT + object.reduce((acc, val) => acc + calculateCost(val, marked), 0)
-            }
-            return (
-                COST_PER_UNIT +
-                Object.keys(object).reduce(
-                    (acc, key) => acc + calculateCost(key, marked) + calculateCost(object[key], marked),
-                    0
-                )
-            )
-        } finally {
-            marked.delete(object)
-        }
-    } else if (typeof object === 'string') {
+export function calculateCost(object: any, marked?: Set<any>): number {
+    if (typeof object === 'string') {
         return COST_PER_UNIT + object.length
     }
-    return COST_PER_UNIT
+    if (typeof object !== 'object' || object === null) {
+        return COST_PER_UNIT
+    }
+    if (!marked) {
+        marked = new Set()
+    } else if (marked.has(object)) {
+        return COST_PER_UNIT
+    }
+    marked.add(object)
+    let cost = COST_PER_UNIT
+    try {
+        if (object instanceof Map) {
+            for (const [key, value] of object) {
+                cost += calculateCost(key, marked) + calculateCost(value, marked)
+            }
+        } else if (Array.isArray(object)) {
+            for (let i = 0; i < object.length; i++) {
+                const value = object[i]
+                // A hole in a sparse array holds no value and costs nothing.
+                if (value !== undefined || i in object) {
+                    cost += calculateCost(value, marked)
+                }
+            }
+        } else {
+            for (const key of Object.keys(object)) {
+                cost += calculateCost(key, marked) + calculateCost(object[key], marked)
+            }
+        }
+    } finally {
+        marked.delete(object)
+    }
+    return cost
+}
+
+// A kept cost is wrong once a value changes in place, so the owner must call `clear` before any such change.
+export class CostCache {
+    private costs = new WeakMap<object, number>()
+    private used = false
+    private path = new Set<object>()
+    private cycleHits = 0
+
+    costOf(value: any): number {
+        if (typeof value === 'string') {
+            return COST_PER_UNIT + value.length
+        }
+        if (typeof value !== 'object' || value === null) {
+            return COST_PER_UNIT
+        }
+        if (this.path.has(value)) {
+            this.cycleHits++
+            return COST_PER_UNIT
+        }
+        const known = this.costs.get(value)
+        if (known !== undefined) {
+            return known
+        }
+        const cycleHitsBefore = this.cycleHits
+        this.path.add(value)
+        let cost = COST_PER_UNIT
+        try {
+            if (value instanceof Map) {
+                for (const [key, item] of value) {
+                    cost += this.costOf(key) + this.costOf(item)
+                }
+            } else if (Array.isArray(value)) {
+                for (let i = 0; i < value.length; i++) {
+                    const item = value[i]
+                    if (item !== undefined || i in value) {
+                        cost += this.costOf(item)
+                    }
+                }
+            } else {
+                for (const key of Object.keys(value)) {
+                    cost += this.costOf(key) + this.costOf(value[key])
+                }
+            }
+        } finally {
+            this.path.delete(value)
+        }
+        // A walk that met one of its own ancestors got a figure that depends on where it started.
+        if (this.cycleHits === cycleHitsBefore) {
+            this.costs.set(value, cost)
+            this.used = true
+        }
+        return cost
+    }
+
+    clear(): void {
+        if (this.used) {
+            this.costs = new WeakMap()
+            this.used = false
+        }
+    }
 }
 
 export function unifyComparisonTypes(left: any, right: any): [any, any] {
