@@ -5,7 +5,12 @@ import { LemonTabs, LemonTag } from '@posthog/lemon-ui'
 
 import { ActivityClientTag } from 'lib/components/ActivityLog/ActivityClientTag'
 import { AGENT_INTENT_TOOLTIP } from 'lib/components/ActivityLog/AgentAttribution'
-import { HumanizedActivityLogItem, humanizeActivity, humanizeScope } from 'lib/components/ActivityLog/humanizeActivity'
+import {
+    HumanizedActivityLogItem,
+    humanizeActivity,
+    humanizeScope,
+    serviceAccountActorUser,
+} from 'lib/components/ActivityLog/humanizeActivity'
 import { parseAgentAttribution } from 'lib/components/ActivityLog/parseAgentAttribution'
 import MonacoDiffEditor from 'lib/components/MonacoDiffEditor'
 import { TZLabel } from 'lib/components/TZLabel'
@@ -54,10 +59,14 @@ const baseColumns: LemonTableColumns<HumanizedActivityLogItem> = [
             <div className="flex items-center gap-1.5">
                 <ProfilePicture
                     showName={true}
-                    user={{
-                        first_name: logItem.isSystem ? 'PostHog' : logItem.name,
-                        email: logItem.email ?? undefined,
-                    }}
+                    user={
+                        logItem.isServiceAccount
+                            ? serviceAccountActorUser(logItem)
+                            : {
+                                  first_name: logItem.isSystem ? 'PostHog' : logItem.name,
+                                  email: logItem.email ?? undefined,
+                              }
+                    }
                     type={logItem.isSystem ? 'system' : 'person'}
                     size="md"
                 />
