@@ -64,6 +64,14 @@ _UNENCRYPTED_KEY_WITH_PASSPHRASE_MESSAGE = (
     "Remove the passphrase, or paste your encrypted private key, then {action}"
 )
 
+# Snowflake error 250001 (08001) "JWT token is invalid": key-pair login was rejected because the token
+# we signed with the configured private key doesn't match the public key registered on the user.
+# Same `{action}` placeholder convention as `_MALFORMED_PEM_MESSAGE`.
+_KEYPAIR_MISMATCH_MESSAGE = (
+    "Your private key doesn't match the public key on your Snowflake user. Set the matching public key "
+    "on that user, or paste the right private key, then {action}"
+)
+
 _RESOURCE_MONITOR_QUOTA_ERROR = "cannot be resumed because resource monitor"
 
 # Snowflake error 251001: the connector's own `_validate_account` rejects an account identifier
@@ -121,6 +129,7 @@ SnowflakeErrors = {
     # connector's password-only login is rejected asking for a live TOTP passcode. A distinct phrase
     # from the "MFA authentication is required" case above.
     "MFA with TOTP is required": _MFA_ENFORCED_MESSAGE.format(action="try again."),
+    "JWT token is invalid": _KEYPAIR_MISMATCH_MESSAGE.format(action="try again."),
 }
 
 
@@ -359,6 +368,11 @@ class SnowflakeSource(SQLSource[SnowflakeSourceConfig], ResumableSource[Snowflak
             # Snowflake error 250001 (08001): the user's password has expired. Snowflake requires it
             # to be changed via the web console before any login can succeed, so retrying never works.
             "Specified password has expired": "Your Snowflake password has expired. Please change it in the Snowflake web console (or switch to key-pair authentication), then resync.",
+            # Snowflake error 394401 (08001): the credential in the password field is a Programmatic
+            # Access Token, which Snowflake issues with a fixed expiration date. Once it passes, every
+            # connection attempt is rejected the same way until the customer issues a new one, so
+            # retrying can never succeed.
+            "Programmatic access token is expired": "Your Snowflake programmatic access token has expired. Please generate a new one in the Snowflake web console (or switch to key-pair authentication), then resync.",
             "MFA authentication is required": _MFA_ENFORCED_MESSAGE.format(action="resync."),
             # The account enforces Duo Security multi-factor auth for this user, so the
             # connector's login is rejected (250001 / 08001). An unattended sync can't answer a
@@ -396,7 +410,7 @@ class SnowflakeSource(SQLSource[SnowflakeSourceConfig], ResumableSource[Snowflak
             # (rotated/removed key, key assigned to a different user, or the wrong key pasted). Retrying
             # can never succeed until the customer re-registers the matching public key. The host and
             # request id in the message are volatile, so we match the stable phrase.
-            "JWT token is invalid": "Snowflake rejected key-pair authentication because the signed token is invalid — the private key you configured doesn't match the public key registered on the Snowflake user (often after a key rotation, or if the public key was never set). Re-register the matching public key on your Snowflake user (ALTER USER ... SET RSA_PUBLIC_KEY), or paste the correct private key here, then resync.",
+            "JWT token is invalid": _KEYPAIR_MISMATCH_MESSAGE.format(action="resync."),
             # See `_MALFORMED_PEM_MESSAGE`: the key-pair private key can't be parsed, so retrying can
             # never succeed until the user pastes a valid PEM key.
             "Unable to load PEM file": _MALFORMED_PEM_MESSAGE.format(action="resync."),

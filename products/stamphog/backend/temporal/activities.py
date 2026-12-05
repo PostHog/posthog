@@ -92,6 +92,7 @@ from products.stamphog.backend.logic.engine_pregate import (
     run_engine_pregate,
 )
 from products.stamphog.backend.logic.familiarity_facts import ReviewHistory, fetch_review_history
+from products.stamphog.backend.logic.follow_up import REQUEST_TRIGGERS, deny_categories, only_a_human_can_approve
 from products.stamphog.backend.logic.gateway_tokens import (
     GatewayTokenError,
     active_user,
@@ -2078,6 +2079,8 @@ def post_verdict(input: StamphogReviewInput) -> dict:
     strips_label = is_refusal and run.may_publish(parsed.verdict) and label_requests_review
 
     relabel_label = repo_config.trigger_label if strips_label else None
+    # In label mode a push after a refused request gets a silent follow-up review (logic/follow_up.py).
+    quiet_follow_up = repo_config.review_mode == ReviewMode.LABEL and trigger in REQUEST_TRIGGERS
 
     if parsed.gate_blocked:
         # The deterministic gates denied auto-review — a terminal, non-approval
@@ -2128,7 +2131,13 @@ def post_verdict(input: StamphogReviewInput) -> dict:
     # One post for every non-approval, keyed off the verdict the run just stored, so the review text
     # and the recorded verdict cannot disagree. The approve branch above posted its own APPROVE.
     if run.verdict != ReviewVerdict.APPROVED and published:
-        _post_non_approval_review(client, repo, run, pull_request, _verdict_body(parsed, run.verdict, relabel_label))
+        _post_non_approval_review(
+            client,
+            repo,
+            run,
+            pull_request,
+            _verdict_body(parsed, run.verdict, relabel_label, quiet_follow_up=quiet_follow_up),
+        )
 
     # Keyed off parsed.verdict, not run.verdict: the gate-blocked branch overrides run.verdict to WAIT,
     # but both the label-strip and the ReviewHog handoff below treat a gate-blocked refusal the same
@@ -2772,31 +2781,14 @@ _VERDICT_HEADLINES: dict[str, str] = {
 }
 
 
-_PATH_DENY_GATES = frozenset({"deny-list", "tier"})
-
-
-def _only_a_human_can_approve(parsed: ReviewerVerdict) -> bool:
-    """True when the changed paths alone refused the PR, so a re-review of the same files refuses again.
-
-    A deny on migrations alone is excluded: a rerun of the `Migration risk` check at the same head can lift it.
-    A WAIT is excluded too: it waits on a pending check that can lift the deny, and re-reviews once that check reports.
-    """
-    if parsed.verdict not in (ReviewVerdict.REFUSED, ReviewVerdict.ESCALATE):
-        return False
-    gates = [g for g in parsed.gate_result.get("gates") or [] if isinstance(g, dict)]
-    failed = {g.get("gate") for g in gates if not g.get("passed", True)}
-    return bool(failed) and failed <= _PATH_DENY_GATES and _deny_categories(parsed) != ["migrations"]
-
-
-def _deny_categories(parsed: ReviewerVerdict) -> list:
-    return (parsed.gate_result.get("classification") or {}).get("deny_categories") or []
-
-
-def _verdict_body(parsed: ReviewerVerdict, verdict: str, relabel_label: str | None) -> str:
+def _verdict_body(
+    parsed: ReviewerVerdict, verdict: str, relabel_label: str | None, *, quiet_follow_up: bool = False
+) -> str:
     """The review body: the outcome in words, what to do next, then whatever the engine rendered.
 
     ``relabel_label`` is the caller's own label-removal decision rather than a re-derivation of it, so
     the review asks the author to request another review only when this run ended the request.
+    ``quiet_follow_up`` says a push after this refusal gets a silent follow-up review.
 
     The engine's ``review_body`` is the rich version (reasoning plus the gate table) and the
     ``reasoning``/``showstoppers`` pair is the fallback when it rendered nothing. The headline is
@@ -2809,17 +2801,23 @@ def _verdict_body(parsed: ReviewerVerdict, verdict: str, relabel_label: str | No
     if gate_refused:
         verdict = ReviewVerdict.REFUSED
     headline = _VERDICT_HEADLINES.get(verdict, f"**Review: {verdict}**")
-    if _only_a_human_can_approve(parsed):
+    if only_a_human_can_approve(parsed):
         headline = _VERDICT_HEADLINES[ReviewVerdict.REFUSED]
         if relabel_label:
             headline += (
                 "\n\nAsking again through the PostHog MCP or with `@posthog stamp` gives the same result "
                 "unless the changed files change."
             )
-    elif relabel_label and gate_refused and _deny_categories(parsed) == ["migrations"]:
+    elif relabel_label and gate_refused and deny_categories(parsed) == ["migrations"]:
         headline += (
             "\n\nAsk for another review through the PostHog MCP or comment `@posthog stamp` "
             "once the `Migration risk` check passes."
+        )
+    elif relabel_label and parsed.verdict == ReviewVerdict.REFUSED and not gate_refused:
+        quiet = " That review only shows up here if it approves." if quiet_follow_up else ""
+        headline += (
+            f"\n\nPush a fix to get another review.{quiet} To have this commit reviewed again after you answer "
+            "the findings, ask through the PostHog MCP or comment `@posthog stamp`."
         )
     elif relabel_label:
         headline += (

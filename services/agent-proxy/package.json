@@ -18,7 +18,7 @@
     },
     "dependencies": {
         "@hono/node-server": "^2.1.5",
-        "esbuild": "^0.25.11",
+        "esbuild": "^0.28.2",
         "hono": "^4.13.14",
         "ioredis": "^4.31.0",
         "jose": "^6.0.10",

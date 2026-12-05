@@ -6,7 +6,7 @@ from uuid import UUID
 from django.db import models
 from django.utils import timezone
 
-from drf_spectacular.utils import extend_schema, extend_schema_serializer
+from drf_spectacular.utils import extend_schema
 from rest_framework import serializers, status
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
@@ -161,7 +161,6 @@ class HighlightFeedQuerySerializer(serializers.Serializer):
         return [int(raw_id) for raw_id in raw_ids]
 
 
-@extend_schema_serializer(deprecate_fields=["watch_category"])
 class HighlightFeedReasonSerializer(serializers.Serializer):
     """Machine-readable reason an observation made the feed; the frontend renders the copy."""
 
@@ -177,11 +176,6 @@ class HighlightFeedReasonSerializer(serializers.Serializer):
         choices=HighlightFeedCategory.choices,
         required=False,
         help_text="What the session reads like, for `embedding_pick`.",
-    )
-    watch_category = serializers.ChoiceField(
-        choices=HighlightFeedCategory.choices,
-        required=False,
-        help_text="Deprecated: use `highlight_category`, which carries the same value.",
     )
     similar_count = serializers.IntegerField(
         required=False,
@@ -245,12 +239,6 @@ class HighlightFeedImpressionsSerializer(serializers.Serializer):
     )
 
 
-def _with_deprecated_names(reason: dict[str, Any]) -> dict[str, Any]:
-    if "highlight_category" not in reason:
-        return reason
-    return {**reason, "watch_category": reason["highlight_category"]}
-
-
 class HighlightFeedMixin(viewset_base.ScannerViewSetBase):
     """Highlight feed actions of the scanners viewset."""
 
@@ -298,10 +286,7 @@ class HighlightFeedMixin(viewset_base.ScannerViewSetBase):
             )
         )
         results = [
-            {
-                "observation": ReplayObservationSerializer(item.observation).data,
-                "reason": _with_deprecated_names(item.reason),
-            }
+            {"observation": ReplayObservationSerializer(item.observation).data, "reason": item.reason}
             for item in page.items
         ]
         return Response(

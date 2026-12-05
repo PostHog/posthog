@@ -325,7 +325,6 @@ Without a rule, results stay ungraded and new reports are unavailable.
 Rule edits reclassify stored results, while each report retains its own configuration snapshot.
 
 The new result property leaves boolean and numeric properties unchanged and needs no property-definition backfill.
-Evaluation clustering excludes numeric and categorical results because its embedding format requires boolean verdicts.
 Deploy all evaluation workers before enabling the flag.
 
 ## Run history and reports
@@ -337,7 +336,7 @@ to people authorized to process the full inputs. AI Observability and Evaluation
 Source-property rules do not automatically apply to evaluation outputs. To keep message content private:
 
 - Keep the source-property rules and separately restrict `$ai_evaluation_reasoning`.
-- Restrict `$ai_clusters` when evaluation cluster titles and descriptions may contain private content.
+- Restrict `$ai_clusters` when historical evaluation cluster titles and descriptions may contain private content.
 - For report events, restrict `$ai_report_content`, `$ai_report_title`, and `$ai_report_citations`.
 - If outcomes are also sensitive, restrict `$ai_evaluation_result`, `$ai_evaluation_numeric_result`, and
   `$ai_evaluation_categorical_result`. Apply separate rules to sentiment properties when using sentiment evaluations.

@@ -1494,15 +1494,20 @@ def get_rows(
                             yield py_table
                     break
                 except stripe_lib.InvalidRequestError as e:
-                    # A cursor saved by a previous run (or the auto-paging cursor mid-run) can
-                    # outlive the object it names, e.g. the invoice_payment it pointed at was
-                    # voided between runs. Stripe can't resume pagination from a cursor it no
-                    # longer has, so every retry of this job would 404 identically forever. Drop
-                    # the cursor and restart the listing once instead of getting stuck.
-                    if cursor_restarted or not (resume_params and _is_stripe_resource_missing_error(e)):
+                    # A cursor saved by a previous run, or the SDK's own `auto_paging_iter()`
+                    # cursor mid-run (it resumes with `starting_after=<last listed item's id>`),
+                    # can outlive the object it names, e.g. the invoice_payment it pointed at was
+                    # deleted between the page that listed it and the next-page request. Stripe
+                    # can't resume pagination from a cursor it no longer has, so every retry of
+                    # this job would 404 identically forever. Drop the cursor and restart the
+                    # listing once instead of getting stuck. Matching on the param (rather than
+                    # requiring our own saved `resume_params`) covers both cursor sources.
+                    if cursor_restarted or not (
+                        _is_stripe_resource_missing_error(e) and getattr(e, "param", None) == "starting_after"
+                    ):
                         raise
                     logger.debug(
-                        f"Stripe: resume cursor {resume_params['starting_after']} no longer exists, restarting {endpoint} from the beginning"
+                        f"Stripe: pagination cursor for {endpoint} no longer exists, restarting from the beginning"
                     )
                     resume_params = {}
                     cursor_restarted = True
@@ -1638,7 +1643,13 @@ def _webhook_tie_break(obj: dict) -> int:
     return _INVOICE_STATUS_STAGE.get(obj.get("status") or "", 0)
 
 
-def _latest_webhook_objects(table: pa.Table) -> list[dict[str, Any]]:
+@frozen
+class _LatestWebhookObjects:
+    objects: list[dict[str, Any]]
+    conflicted_ids: frozenset[str]
+
+
+def _latest_webhook_objects_with_conflicts(table: pa.Table) -> _LatestWebhookObjects:
     data_col = table.column("data").to_pylist()
     created_col = table.column("created").to_pylist()
 
@@ -1646,6 +1657,7 @@ def _latest_webhook_objects(table: pa.Table) -> list[dict[str, Any]]:
     # Multiple webhook events (e.g. customer.created then customer.updated) can reference
     # the same object, and delta merge doesn't deduplicate within the source batch.
     best_by_id: dict[str, tuple[tuple[int, int], dict]] = {}
+    conflicted_ids: set[str] = set()
     for data_str, event_created in zip(data_col, created_col):
         if data_str is None:
             continue
@@ -1661,12 +1673,22 @@ def _latest_webhook_objects(table: pa.Table) -> list[dict[str, Any]]:
         # tie, because an invoice does not move back to an earlier status.
         rank = (ts, _webhook_tie_break(obj))
         existing = best_by_id.get(obj_id)
-        # Later rows win full ties. Row order is a best-effort proxy for arrival order, and it is
-        # the only finer order the batch holds for objects without a ranked status.
+        if existing is not None:
+            if rank > existing[0]:
+                conflicted_ids.discard(obj_id)
+            elif rank == existing[0] and obj != existing[1]:
+                conflicted_ids.add(obj_id)
+        # Later rows win full ties as a fallback when the current object cannot be read.
         if existing is None or rank >= existing[0]:
             best_by_id[obj_id] = (rank, obj)
 
-    return [obj for _, obj in best_by_id.values()]
+    return _LatestWebhookObjects(
+        objects=[obj for _, obj in best_by_id.values()], conflicted_ids=frozenset(conflicted_ids)
+    )
+
+
+def _latest_webhook_objects(table: pa.Table) -> list[dict[str, Any]]:
+    return _latest_webhook_objects_with_conflicts(table).objects
 
 
 def _webhook_table_transformer(table: pa.Table) -> pa.Table:
@@ -1675,7 +1697,8 @@ def _webhook_table_transformer(table: pa.Table) -> pa.Table:
 
 def _refetching_webhook_table_transformer(refetcher: WebhookObjectRefetcher) -> Callable[[pa.Table], pa.Table]:
     def transform(table: pa.Table) -> pa.Table:
-        objects = refetcher.complete(_latest_webhook_objects(table))
+        latest = _latest_webhook_objects_with_conflicts(table)
+        objects = refetcher.complete(latest.objects, conflicted_ids=latest.conflicted_ids)
         return table_from_py_list([_scrub_client_secrets(obj) for obj in objects])
 
     return transform
@@ -1754,9 +1777,13 @@ def _with_expanded_discounts(subscription: dict[str, Any], fetched: Mapping[str,
     return merged
 
 
-# Each entry adds back only the field the event payload leaves out. The API returns the object as it
-# is now, so taking any other field from it would put today's state under the event's time.
+# Incomplete payloads keep their event fields because a current read could overwrite their past state.
+# Conflicted snapshots use the current object because their event order cannot be recovered.
 WEBHOOK_REFETCH: dict[str, WebhookRefetch] = {
+    CUSTOMER_RESOURCE_NAME: WebhookRefetch(
+        is_incomplete=lambda _customer: False,
+        fetch_current=lambda client, customer: _scrub_client_secrets(client.customers.retrieve(customer["id"])),
+    ),
     INVOICE_RESOURCE_NAME: WebhookRefetch(
         is_incomplete=_lines_truncated,
         fetch=lambda client, invoice: list(

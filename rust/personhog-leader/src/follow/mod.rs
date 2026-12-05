@@ -23,6 +23,8 @@ pub struct FollowConfig {
     /// A partition not confirmed current within this long answers no reads.
     pub staleness_threshold: Duration,
     pub end_check_interval: Duration,
+    /// A broker holds a fetch until it has this many bytes, or for the fetch wait.
+    pub fetch_min_bytes: u32,
 }
 
 /// Why a follower has no answer for a read. The caller reads Postgres instead.

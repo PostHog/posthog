@@ -80,7 +80,9 @@ class ClusteringConfigViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             config.save(update_fields=["enabled", "updated_at"])
             if enabled:
                 existing_levels = list(
-                    ClusteringJob.objects.filter(team_id=self.team_id).values_list("analysis_level", flat=True)
+                    ClusteringJob.objects.supported()
+                    .filter(team_id=self.team_id)
+                    .values_list("analysis_level", flat=True)
                 )
                 ClusteringJob.objects.bulk_create(
                     [
