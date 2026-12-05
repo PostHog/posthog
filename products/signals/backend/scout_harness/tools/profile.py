@@ -269,11 +269,7 @@ def _persist_profile(team: Team, payload: dict[str, Any]) -> SignalProjectProfil
 
 
 def teams_missing_current_profile(*, limit: int) -> list[int]:
-    """Teams with a profile built inside `PROFILE_WARM_ACTIVE_WINDOW` but none on the current schema.
-
-    The most recently active teams come first. After an `INVENTORY_SOURCE_VERSION` bump, a
-    read-only caller gets no profile for these teams until a build writes a current row.
-    """
+    """Teams with a profile built inside `PROFILE_WARM_ACTIVE_WINDOW` but none on the current schema, newest first."""
     current = SignalProjectProfile.objects.unscoped().filter(
         team_id=OuterRef("team_id"), source_version=INVENTORY_SOURCE_VERSION
     )
