@@ -143,6 +143,10 @@
         "debugging-failed-data-quality-checks": {
             "audience": "customer"
         },
+        "debugging-feature-flags": {
+            "audience": "customer",
+            "feature_flag": "feature-flags-mcp-launch"
+        },
         "debugging-surveys": {
             "audience": "customer"
         },
