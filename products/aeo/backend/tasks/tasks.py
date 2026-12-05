@@ -95,7 +95,8 @@ def citation_tracking_enabled(team: Team) -> bool:
     organization = team.organization
     if not organization.is_active or organization.is_pending_deletion:
         return False
-    return organization.is_ai_data_processing_approved
+    # The field is nullable, and only an explicit approval lets a run make model calls.
+    return bool(organization.is_ai_data_processing_approved)
 
 
 def citation_checks_can_run(team: Team) -> bool:
