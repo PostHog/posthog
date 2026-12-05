@@ -313,6 +313,9 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     # raises this from inside a wait, e.g. the commit at the end of get_connection).
     # Same transient dead-socket class as the libpq drops above — recover by reconnecting.
     "the connection is lost",
+    # A pooler (seen with Odyssey) reports that its socket to us is already closed. This is the
+    # same transient dead-socket class as "the connection is lost", so recover by reconnecting.
+    "connection socket closed",
     # Supabase's Supavisor pooler reports a transient failure to reach the upstream backend (TCP
     # timeout while the backend is briefly unreachable — failover, idle cull, restart) as a
     # ConnectionFailure (SQLSTATE 08006, an OperationalError) carrying the Erlang-tuple reason
@@ -548,6 +551,9 @@ _CONNECTION_LIMIT_ERROR_SUBSTRINGS = (
     "max clients reached in session mode",
     "max client connections reached",
     "no more connections allowed (max_client_conn)",
+    # Odyssey's per-user pool limit: "too many active clients for user (pool_size for user <u>
+    # reached <n>)". Match the stable phrase and leave out the volatile user and pool_size number.
+    "too many active clients for user",
 )
 
 # Exception types that can carry a connection-dropped error. ProtocolViolation is
