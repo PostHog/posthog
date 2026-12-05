@@ -3170,6 +3170,12 @@ class TestIsConnectionLimitError:
                 'connection failed: connection to server at "10.0.0.1", port 6543 failed: '
                 "FATAL:  no more connections allowed (max_client_conn)"
             ),
+            # Odyssey's own pooler-full refusal, raised mid-sync (not only at connect time) once
+            # every pooled slot for the role is in use.
+            psycopg.OperationalError(
+                "sending query failed: odyssey: 1a2b3c4d5e6f: too many active clients for user "
+                "(pool_size for user myuser reached 15)\nanother command is already in progress"
+            ),
         ],
     )
     def test_connection_limit_errors_are_detected(self, error):
