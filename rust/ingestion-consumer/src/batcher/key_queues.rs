@@ -1,6 +1,7 @@
 //! Per-key message queues that keep per-key order: a key has at most one run
 //! out, and its later messages wait until that run settles.
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -126,18 +127,131 @@ pub struct Settled {
     pub evicted: bool,
 }
 
+/// Consecutive messages of one class. A claim takes its run off the front.
 struct Segment {
     class: RequestClass,
-    queued_at: Instant,
     bytes: usize,
-    messages: Vec<SerializedKafkaMessage>,
+    messages: VecDeque<SerializedKafkaMessage>,
+    /// When each push or requeue arrived and how many of `messages` it
+    /// brought, in the order of `messages`.
+    arrivals: VecDeque<(Instant, usize)>,
+    /// The head for the last `max` asked, because `ready_size` asks on every
+    /// push and take. An append keeps it; any other change clears it.
+    head: Cell<Option<(usize, ReadySize)>>,
 }
 
 impl Segment {
+    fn new(class: RequestClass) -> Self {
+        Self {
+            class,
+            bytes: 0,
+            messages: VecDeque::new(),
+            arrivals: VecDeque::new(),
+            head: Cell::new(None),
+        }
+    }
+
+    fn push(&mut self, messages: Vec<SerializedKafkaMessage>, now: Instant) {
+        if messages.is_empty() {
+            return;
+        }
+        self.arrivals.push_back((now, messages.len()));
+        self.bytes += payload_bytes(&messages);
+        self.messages.extend(messages);
+    }
+
     fn size(&self) -> ReadySize {
         ReadySize {
             messages: self.messages.len(),
             bytes: self.bytes,
+        }
+    }
+
+    /// The run a claim takes: at most `max` messages from the front, which
+    /// stop once their bytes reach `cap_bytes`. The message that reaches it
+    /// is in the run.
+    fn head(&self, max: usize, cap_bytes: Option<NonZeroUsize>) -> ReadySize {
+        let max = max.min(self.messages.len());
+        let last_bytes = self
+            .messages
+            .back()
+            .map_or(0, SerializedKafkaMessage::payload_bytes);
+        let whole = max == self.messages.len()
+            && cap_bytes.is_none_or(|cap| self.bytes - last_bytes < cap.get());
+        if whole {
+            return self.size();
+        }
+        match self.head.get() {
+            Some((cached, head)) if cached == max => {
+                debug_assert_eq!(head, self.scan_head(max, cap_bytes));
+                head
+            }
+            _ => {
+                let head = self.scan_head(max, cap_bytes);
+                self.head.set(Some((max, head)));
+                head
+            }
+        }
+    }
+
+    fn scan_head(&self, max: usize, cap_bytes: Option<NonZeroUsize>) -> ReadySize {
+        let mut head = ReadySize::default();
+        for message in self.messages.iter().take(max) {
+            head.messages += 1;
+            head.bytes += message.payload_bytes();
+            if cap_bytes.is_some_and(|cap| head.bytes >= cap.get()) {
+                break;
+            }
+        }
+        head
+    }
+
+    /// Removes the head that `head` reported, and returns it with the arrival
+    /// of its oldest message.
+    fn take_head(&mut self, head: ReadySize) -> (Vec<SerializedKafkaMessage>, Instant) {
+        let messages: Vec<_> = self.messages.drain(..head.messages).collect();
+        self.bytes -= head.bytes;
+        let first_arrival = self.arrivals.front().expect("a run holds messages").0;
+        let mut left = head.messages;
+        while left > 0 {
+            let front = self
+                .arrivals
+                .front_mut()
+                .expect("arrivals cover the messages");
+            if front.1 <= left {
+                left -= front.1;
+                self.arrivals.pop_front();
+            } else {
+                front.1 -= left;
+                left = 0;
+            }
+        }
+        self.head.set(None);
+        (messages, first_arrival)
+    }
+
+    fn retain(&mut self, keep: impl Fn(&SerializedKafkaMessage) -> bool) -> ReadySize {
+        let before = self.messages.len();
+        let mut dropped_bytes = 0;
+        let mut messages = std::mem::take(&mut self.messages).into_iter();
+        for (_, count) in self.arrivals.iter_mut() {
+            let mut kept = 0;
+            for message in messages.by_ref().take(*count) {
+                if keep(&message) {
+                    self.messages.push_back(message);
+                    kept += 1;
+                } else {
+                    dropped_bytes += message.payload_bytes();
+                }
+            }
+            *count = kept;
+        }
+        self.arrivals.retain(|(_, count)| *count > 0);
+        self.bytes -= dropped_bytes;
+        self.head.set(None);
+        ReadySize {
+            messages: before - self.messages.len(),
+            bytes: dropped_bytes,
         }
     }
 }
@@ -164,53 +278,51 @@ impl KeyState {
         self.claim.is_none() && self.retry_at.is_none() && self.segments.is_empty()
     }
 
-    fn ready_size(&self) -> Option<(RequestClass, ReadySize)> {
+    fn max_run(&self, cap: RunCap) -> usize {
+        cap.messages.map_or(usize::MAX, NonZeroUsize::get)
+    }
+
+    fn ready_size(&self, cap: RunCap) -> Option<(RequestClass, ReadySize)> {
         if !self.is_ready() {
             return None;
         }
         let front = self.segments.front()?;
-        Some((front.class, front.size()))
+        Some((front.class, front.head(self.max_run(cap), cap.bytes)))
     }
 
-    fn append(
-        &mut self,
-        class: RequestClass,
-        messages: Vec<SerializedKafkaMessage>,
-        now: Instant,
-        cap: RunCap,
-    ) {
-        let mut messages = messages.into_iter();
-        while messages.len() > 0 {
-            let open = self
-                .segments
-                .back()
-                .is_some_and(|back| back.class == class && !cap.reached(back.size()));
-            if !open {
-                self.segments.push_back(Segment {
-                    class,
-                    queued_at: now,
-                    bytes: 0,
-                    messages: Vec::new(),
-                });
-            }
-            let back = self.segments.back_mut().expect("an open back segment");
-            for message in messages.by_ref() {
-                back.bytes += message.payload_bytes();
-                back.messages.push(message);
-                if cap.reached(back.size()) {
-                    break;
-                }
-            }
+    fn append(&mut self, class: RequestClass, messages: Vec<SerializedKafkaMessage>, now: Instant) {
+        if !self.segments.back().is_some_and(|back| back.class == class) {
+            self.segments.push_back(Segment::new(class));
         }
+        let back = self
+            .segments
+            .back_mut()
+            .expect("a back segment of the class");
+        back.push(messages, now);
     }
 
-    fn claim_front(&mut self) -> Segment {
-        let segment = self.segments.pop_front().expect("a ready key has messages");
+    fn claim_front(&mut self, routing_key: Arc<str>, cap: RunCap) -> ReadyRun {
+        let max = self.max_run(cap);
+        let front = self.segments.front_mut().expect("a ready key has messages");
+        let class = front.class;
+        let head = front.head(max, cap.bytes);
+        let (messages, first_arrival) = front.take_head(head);
+        if front.messages.is_empty() {
+            self.segments.pop_front();
+        }
         self.claim = Some(Claim {
-            assignment_epoch: segment.class.assignment_epoch,
+            assignment_epoch: class.assignment_epoch,
             revoked: Vec::new(),
         });
-        segment
+        ReadyRun {
+            class,
+            bytes: head.bytes,
+            first_arrival,
+            run: KeyRun {
+                routing_key,
+                messages,
+            },
+        }
     }
 }
 
@@ -350,9 +462,10 @@ impl KeyQueues {
             None => self.keys.entry(Arc::clone(&routing_key)).or_default(),
         };
         let was_ready = state.is_ready();
-        let before = state.ready_size();
-        state.append(class, messages, now, self.run_cap);
-        self.ready_sizes.replace(before, state.ready_size());
+        let before = state.ready_size(self.run_cap);
+        state.append(class, messages, now);
+        self.ready_sizes
+            .replace(before, state.ready_size(self.run_cap));
         if !was_ready && state.is_ready() {
             self.ready_keys.push_back(routing_key);
         }
@@ -365,9 +478,10 @@ impl KeyQueues {
             }
             let (_, key) = self.waiting_keys.pop_first().expect("checked non-empty");
             if let Some(state) = self.keys.get_mut(&key) {
-                let before = state.ready_size();
+                let before = state.ready_size(self.run_cap);
                 state.retry_at = None;
-                self.ready_sizes.replace(before, state.ready_size());
+                self.ready_sizes
+                    .replace(before, state.ready_size(self.run_cap));
                 if state.is_ready() {
                     self.ready_keys.push_back(key);
                 }
@@ -401,7 +515,11 @@ impl KeyQueues {
 
     fn next_ready(&mut self, class: RequestClass, skipped: &mut Vec<Arc<str>>) -> Option<Arc<str>> {
         while let Some(key) = self.ready_keys.pop_front() {
-            match self.keys.get(&key).and_then(KeyState::ready_size) {
+            match self
+                .keys
+                .get(&key)
+                .and_then(|state| state.ready_size(self.run_cap))
+            {
                 Some((next, _)) if next == class => return Some(key),
                 Some(_) => skipped.push(key),
                 None => {}
@@ -415,22 +533,14 @@ impl KeyQueues {
             .keys
             .get_mut(&key)
             .expect("next_ready returns ready keys");
-        let segment = state.claim_front();
-        let size = segment.size();
-        self.ready_sizes.replace(Some((segment.class, size)), None);
+        let run = state.claim_front(key, self.run_cap);
+        let size = run.size();
+        self.ready_sizes.replace(Some((run.class, size)), None);
         debug_assert!(self.queued_messages >= size.messages);
         self.queued_messages = self.queued_messages.saturating_sub(size.messages);
         self.queued_bytes = self.queued_bytes.saturating_sub(size.bytes);
         self.claimed_keys += 1;
-        ReadyRun {
-            class: segment.class,
-            bytes: size.bytes,
-            first_arrival: segment.queued_at,
-            run: KeyRun {
-                routing_key: key,
-                messages: segment.messages,
-            },
-        }
+        run
     }
 
     pub fn settle(
@@ -470,22 +580,20 @@ impl KeyQueues {
             self.queued_bytes += bytes;
             // Ahead of later arrivals and under the run's epoch, so the replay
             // keeps offset order.
-            state.segments.push_front(Segment {
-                class: RequestClass {
-                    assignment_epoch: claim.assignment_epoch,
-                    replay: true,
-                },
-                queued_at: now,
-                bytes,
-                messages: requeued,
+            let mut segment = Segment::new(RequestClass {
+                assignment_epoch: claim.assignment_epoch,
+                replay: true,
             });
+            segment.push(requeued, now);
+            state.segments.push_front(segment);
             if let Some(at) = retry_at.filter(|at| *at > now) {
                 state.retry_at = Some(at);
                 self.waiting_keys.insert((at, Arc::clone(routing_key)));
             }
         }
 
-        self.ready_sizes.replace(None, state.ready_size());
+        self.ready_sizes
+            .replace(None, state.ready_size(self.run_cap));
         if state.is_idle() {
             self.keys.remove(&**routing_key);
             settled.evicted = true;
@@ -505,7 +613,7 @@ impl KeyQueues {
         let mut purged = 0usize;
         let mut purged_bytes = 0usize;
         for (key, state) in self.keys.iter_mut() {
-            let before = state.ready_size();
+            let before = state.ready_size(self.run_cap);
             if let Some(claim) = &mut state.claim {
                 for revocation in revoked {
                     if !claim.revoked.contains(revocation) {
@@ -514,16 +622,10 @@ impl KeyQueues {
                 }
             }
             for segment in state.segments.iter_mut() {
-                let before = segment.messages.len();
-                segment.messages.retain(|message| {
-                    let keep = !revoked_set.contains(&(&*message.topic, message.partition));
-                    if !keep {
-                        segment.bytes -= message.payload_bytes();
-                        purged_bytes += message.payload_bytes();
-                    }
-                    keep
-                });
-                purged += before - segment.messages.len();
+                let dropped = segment
+                    .retain(|message| !revoked_set.contains(&(&*message.topic, message.partition)));
+                purged += dropped.messages;
+                purged_bytes += dropped.bytes;
             }
             state
                 .segments
@@ -537,7 +639,8 @@ impl KeyQueues {
                     }
                 }
             }
-            self.ready_sizes.replace(before, state.ready_size());
+            self.ready_sizes
+                .replace(before, state.ready_size(self.run_cap));
         }
         self.queued_messages = self.queued_messages.saturating_sub(purged);
         self.queued_bytes = self.queued_bytes.saturating_sub(purged_bytes);
@@ -588,6 +691,8 @@ mod tests {
     use std::time::Duration;
 
     use common_kafka_consumer::{GroupMessage, Partition};
+
+    use rstest::rstest;
 
     use super::*;
     use crate::batcher::test_support::{message, offsets};
@@ -1013,26 +1118,174 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_push_past_the_run_cap_starts_a_new_segment_and_runs_leave_in_order() {
-        let now = Instant::now();
-        let mut queues = KeyQueues::new(RunCap {
-            messages: NonZeroUsize::new(2),
-            bytes: None,
-        });
-        let messages = |offsets: &[i64]| offsets.iter().map(|&o| message("a", 0, o)).collect();
-        queues.push(key("a"), 0, messages(&[1, 2, 3]), now);
-        queues.push(key("a"), 0, messages(&[4, 5]), now);
-        assert_eq!(queues.keys[&key("a")].segments.len(), 3);
+    fn sized(partition: i32, offset: i64, value_bytes: usize) -> SerializedKafkaMessage {
+        SerializedKafkaMessage {
+            value: Some("x".repeat(value_bytes)),
+            ..message("a", partition, offset)
+        }
+    }
 
-        for expected in [vec![1, 2], vec![3, 4], vec![5]] {
-            assert_eq!(
-                claimed(&take_all(&mut queues, now)),
-                vec![("a", expected, false)]
-            );
+    struct Push {
+        epoch: u64,
+        messages: &'static [(i32, i64, usize)],
+    }
+
+    struct RunCase {
+        cap: RunCap,
+        pushes: &'static [Push],
+        revoke: Option<i32>,
+        runs: &'static [&'static [i64]],
+    }
+
+    const fn cap(messages: usize, bytes: usize) -> RunCap {
+        RunCap {
+            messages: NonZeroUsize::new(messages),
+            bytes: NonZeroUsize::new(bytes),
+        }
+    }
+
+    #[rstest]
+    #[case::a_backlog_leaves_in_runs_of_the_cap(RunCase {
+        cap: cap(2, 0),
+        pushes: &[
+            Push { epoch: 0, messages: &[(0, 1, 2), (0, 2, 100), (0, 3, 2)] },
+            Push { epoch: 0, messages: &[(0, 4, 2), (0, 5, 2)] },
+        ],
+        revoke: None,
+        runs: &[&[1, 2], &[3, 4], &[5]],
+    })]
+    #[case::the_message_that_reaches_the_byte_cap_is_in_the_run(RunCase {
+        cap: cap(0, 10),
+        pushes: &[Push { epoch: 0, messages: &[(0, 1, 2), (0, 2, 100), (0, 3, 4), (0, 4, 4), (0, 5, 4)] }],
+        revoke: None,
+        runs: &[&[1, 2], &[3, 4], &[5]],
+    })]
+    #[case::a_class_edge_ends_a_run(RunCase {
+        cap: cap(10, 0),
+        pushes: &[
+            Push { epoch: 0, messages: &[(0, 1, 2), (0, 2, 2)] },
+            Push { epoch: 1, messages: &[(0, 3, 2), (0, 4, 2)] },
+        ],
+        revoke: None,
+        runs: &[&[1, 2], &[3, 4]],
+    })]
+    #[case::a_revoke_leaves_runs_of_the_cap(RunCase {
+        cap: cap(2, 0),
+        pushes: &[Push { epoch: 0, messages: &[(0, 1, 2), (1, 2, 100), (0, 3, 2), (1, 4, 6), (1, 5, 2)] }],
+        revoke: Some(0),
+        runs: &[&[2, 4], &[5]],
+    })]
+    fn a_keys_runs_follow_the_run_cap_and_the_ready_size_matches_each(#[case] case: RunCase) {
+        let now = Instant::now();
+        let mut queues = KeyQueues::new(case.cap);
+        for push in case.pushes {
+            let messages = push
+                .messages
+                .iter()
+                .map(|&(partition, offset, bytes)| sized(partition, offset, bytes))
+                .collect();
+            queues.push(key("a"), push.epoch, messages, now);
+        }
+        if let Some(partition) = case.revoke {
+            queues.purge(&[("events".to_string(), partition)]);
+        }
+
+        let mut runs = Vec::new();
+        while queues.has_ready() {
+            let ready = queues.ready_sizes().to_vec();
+            let run = take_all(&mut queues, now).pop().expect("one run");
+            assert_eq!(ready, vec![(run.class, run.size())]);
+            assert_eq!(run.bytes, payload_bytes(&run.run.messages));
+            runs.push(offsets(&run.run.messages));
             queues
                 .settle(&key("a"), Settlement::Done, now)
                 .expect("claimed");
         }
+        let expected: Vec<Vec<i64>> = case.runs.iter().map(|run| run.to_vec()).collect();
+        assert_eq!(runs, expected);
+    }
+
+    struct ArrivalPush {
+        after_claims: usize,
+        arrival_ms: u64,
+        messages: &'static [(i32, i64)],
+    }
+
+    struct ArrivalCase {
+        cap: usize,
+        pushes: &'static [ArrivalPush],
+        revoke: Option<i32>,
+        runs: &'static [(&'static [i64], u64)],
+    }
+
+    #[rstest]
+    #[case::a_standing_backlog(ArrivalCase {
+        cap: 3,
+        pushes: &[
+            ArrivalPush { after_claims: 0, arrival_ms: 0, messages: &[(0, 1), (0, 2)] },
+            ArrivalPush { after_claims: 0, arrival_ms: 10, messages: &[(0, 3), (0, 4)] },
+            ArrivalPush { after_claims: 0, arrival_ms: 20, messages: &[(0, 5)] },
+            ArrivalPush { after_claims: 1, arrival_ms: 30, messages: &[(0, 6)] },
+            ArrivalPush { after_claims: 2, arrival_ms: 50, messages: &[(0, 7)] },
+        ],
+        revoke: None,
+        runs: &[(&[1, 2, 3], 0), (&[4, 5, 6], 10), (&[7], 50)],
+    })]
+    #[case::a_claim_inside_a_push(ArrivalCase {
+        cap: 2,
+        pushes: &[
+            ArrivalPush { after_claims: 0, arrival_ms: 0, messages: &[(0, 1), (0, 2), (0, 3)] },
+            ArrivalPush { after_claims: 0, arrival_ms: 10, messages: &[(0, 4), (0, 5)] },
+        ],
+        revoke: None,
+        runs: &[(&[1, 2], 0), (&[3, 4], 0), (&[5], 10)],
+    })]
+    #[case::a_revoke_of_a_whole_push(ArrivalCase {
+        cap: 10,
+        pushes: &[
+            ArrivalPush { after_claims: 0, arrival_ms: 0, messages: &[(0, 1), (0, 2)] },
+            ArrivalPush { after_claims: 0, arrival_ms: 10, messages: &[(1, 3), (1, 4)] },
+        ],
+        revoke: Some(0),
+        runs: &[(&[3, 4], 10)],
+    })]
+    fn each_run_reports_the_arrival_of_its_oldest_message(#[case] case: ArrivalCase) {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut queues = KeyQueues::new(cap(case.cap, 0));
+        let push_after = |queues: &mut KeyQueues, claims: usize| {
+            for push in case
+                .pushes
+                .iter()
+                .filter(|push| push.after_claims == claims)
+            {
+                let messages = push
+                    .messages
+                    .iter()
+                    .map(|&(partition, offset)| message("a", partition, offset))
+                    .collect();
+                queues.push(key("a"), 0, messages, at(push.arrival_ms));
+            }
+        };
+        push_after(&mut queues, 0);
+        if let Some(partition) = case.revoke {
+            queues.purge(&[("events".to_string(), partition)]);
+        }
+
+        let mut runs = Vec::new();
+        while queues.has_ready() {
+            let run = take_all(&mut queues, at(100)).pop().expect("one run");
+            runs.push((offsets(&run.run.messages), run.first_arrival));
+            push_after(&mut queues, runs.len());
+            queues
+                .settle(&key("a"), Settlement::Done, at(100))
+                .expect("claimed");
+        }
+        let expected: Vec<_> = case
+            .runs
+            .iter()
+            .map(|&(offsets, arrival)| (offsets.to_vec(), at(arrival)))
+            .collect();
+        assert_eq!(runs, expected);
     }
 }
