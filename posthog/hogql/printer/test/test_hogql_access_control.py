@@ -1,6 +1,6 @@
 from typing import cast
 
-from posthog.test.base import BaseTest
+from posthog.test.base import BaseTest, NonAtomicBaseTest
 from unittest.mock import Mock, patch
 
 from parameterized import parameterized
@@ -15,12 +15,16 @@ from posthog.hogql.database.schema.system import SystemTables
 from posthog.hogql.errors import QueryError, TableAccessDeniedError
 from posthog.hogql.printer import prepare_ast_for_printing, print_prepared_ast
 from posthog.hogql.printer.access_control import build_access_control_guard
+from posthog.hogql.query import execute_hogql_query
 
 from posthog.hogql_queries.query_runner import get_query_runner
 from posthog.models import OrganizationMembership, User
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.shared_link_user import SharedLinkUser
 from posthog.synthetic_user import SyntheticUser
+
+from products.access_control.backend.facade.testing import set_member_property_access
+from products.product_analytics.backend.facade.models import Insight
 
 
 class TestAccessControlSystemTables(BaseTest):
@@ -542,6 +546,31 @@ class TestRestParityForObjectGrants(BaseTest):
         assert f"ifNull(equals(system__{parent}.created_by_id, {self.user.pk}), 0)" in sql
         assert sql.count("or(") == 1
         assert len(self._id_list_placeholders(context)) == 1
+
+
+class TestObjectGuardExecution(NonAtomicBaseTest):
+    CLASS_DATA_LEVEL_SETUP = False
+
+    def test_renamed_id_column_does_not_bypass_object_denial(self) -> None:
+        from posthog.constants import AvailableFeature
+
+        from products.access_control.backend.models.access_control import AccessControl
+
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        denied = Insight.objects.create(team=self.team, name="denied")
+        allowed = Insight.objects.create(team=self.team, name="allowed")
+        AccessControl.objects.create(
+            team=self.team, resource="insight", resource_id=str(denied.id), access_level="none"
+        )
+
+        response = execute_hogql_query("SELECT x FROM system.insights AS i(x, id)", team=self.team, user=self.user)
+
+        assert {row[0] for row in response.results} == {allowed.id}
 
 
 class TestDeniedTableError(BaseTest):
@@ -1715,3 +1744,12 @@ class TestProductTableAccessLevels(BaseTest):
         assert not any(
             label in labels for label in ("product-access:logs", "product-access:tracing", "product-access:metrics")
         )
+
+    def test_a_restricted_submitter_records_their_hidden_properties(self) -> None:
+        set_member_property_access(team=self.team, membership=self.organization_membership, access="restricted")
+        runner = get_query_runner(_hogql("select event from events limit 1"), self.team, user=self.user)
+        labels = runner.async_query_status_labels(self.user) or []
+
+        hidden = [label for label in labels if label.startswith("restricted-property:")]
+        assert len(hidden) == 1 and "private_note" not in hidden[0]
+        assert "restricted-properties-recorded" in labels
