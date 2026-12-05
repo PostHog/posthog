@@ -62,24 +62,20 @@ def delete_scanner(scanner: ReplayScanner) -> dict[str, Any]:
 
 
 def delete_scanner_alert_destinations(scanner: ReplayScanner) -> None:
-    """Soft-delete the destinations of every alert on the scanner.
-
-    The alerts go with the scanner by cascade, but their destinations are HogFunctions that only name the
-    alert in a filter, so the cascade never reaches them.
-    """
+    """Soft-delete the HogFunction destinations of the scanner's alerts, which the alert cascade cannot reach."""
+    # Alerts and their destinations live on the canonical team.
+    team_id = scanner.team.parent_team_id or scanner.team_id
     # Locked like an alert delete, so a destination added to one of these alerts now cannot land after the cleanup.
-    alerts = list(
-        VisionAlertConfiguration.objects.for_team(scanner.team_id)
+    alert_ids = [
+        str(alert_id)
+        for alert_id in VisionAlertConfiguration.objects.for_team(team_id, canonical=True)
         .filter(scanner_id=scanner.pk)
         .select_for_update()
-        .values_list("id", "team_id")
-    )
-    if alerts:
-        # An alert lives on the canonical team, so its destinations are looked up there, not on the scanner's team.
+        .values_list("id", flat=True)
+    ]
+    if alert_ids:
         soft_delete_alert_destinations_for_alerts(
-            team_id=alerts[0][1],
-            alert_ids=[str(alert_id) for alert_id, _ in alerts],
-            allowed_event_ids=VISION_ALERT_EVENT_IDS,
+            team_id=team_id, alert_ids=alert_ids, allowed_event_ids=VISION_ALERT_EVENT_IDS
         )
 
 
