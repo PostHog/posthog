@@ -501,6 +501,28 @@ any (except deleted) → suppressed
 
 **Indexes:** `(team, status, promoted_at)`, `(team, created_at)`
 
+#### Report tags
+
+`tags` holds free-form lowercase kebab-case slugs, at most `MAX_TAGS`.
+Every writer goes through `backend/report_tags.py`, and its module docstring holds the lifecycle rules.
+A write sends the whole set, a merge takes the union, and research rewrites the set on each pass.
+
+Reference tags are the one reserved form.
+A reference tag names the PostHog object a report is about, as `ref-<type>-<id>`.
+`REFERENCE_TAG_TYPES` lists each type with the pattern its id must match, starting with `ref-account-<uuid>`.
+A tag is a reference tag only when it matches an entry in full, so `account-churn` stays a category tag.
+A product builds the tag with `reference_tag` from `facade/reports.py`, and lists the reports about an object with the `tags` filter of the Inbox report list.
+
+- **A replace keeps them.** `set_report_tags` (scout emit and edit, merge) and `research_report_tags` (both research writes in `temporal/summary.py`) keep the reference tags a report already holds when the new set leaves them out. So no agent can remove one, and the `scout-edit-report` tool description says so. A scout can add one on emit or edit. Research output cannot, because the research agent has no checked id to give, so `coerce_report_tags` drops it.
+- **They count toward the cap and are kept first.** Research output and a merge union are cut to fit (`cap_report_tags`). A scout write that passes the cap with the kept reference tags fails with a clear error.
+- **They stay out of the vocabulary.** `team_tag_vocabulary` (the research prompt and the tag options endpoint) and `scout_report_tags_in_use` (the scout prompt) skip them, because an id is not a slug that another writer should reuse.
+
+A reference tag is a convention, not a validated link.
+Nothing checks that the object exists or belongs to the report's project.
+A product that needs a checked link keeps its own table and can read the tags to backfill it.
+No API removes a reference tag, so a report holds at most `MAX_REFERENCE_TAGS` of them, well under `MAX_TAGS`, which keeps room for free-form tags and stops a scout from freezing a report's set.
+A staff member removes a wrong one through the Django admin, where `tags` is editable.
+
 ### `SignalReportArtefact`
 
 An **append-only, attributed, schema-validated log of the work done on a report**. A report reads as a living document: the evidence the research agent gathered, the commits it pushed, the task runs that executed, and free-form notes, accumulating over time. Producers never mutate in place — re-assessing appends a new row.
