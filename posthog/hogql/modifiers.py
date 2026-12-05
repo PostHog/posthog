@@ -179,10 +179,7 @@ def set_default_modifier_values(modifiers: "HogQLQueryModifiers", team: "Team") 
     if modifiers.bounceRatePageViewMode is None:
         modifiers.bounceRatePageViewMode = BounceRatePageViewMode.COUNT_PAGEVIEWS
 
-    if modifiers.sessionTableVersion is None or modifiers.sessionTableVersion == SessionTableVersion.AUTO:
-        modifiers.sessionTableVersion = (
-            SessionTableVersion.V3 if _team_defaults_to_sessions_v3(team) else SessionTableVersion.AUTO
-        )
+    modifiers.sessionTableVersion = _default_session_table_version(modifiers.sessionTableVersion, team)
 
     if modifiers.sessionsV2JoinMode is None:
         modifiers.sessionsV2JoinMode = SessionsV2JoinMode.UUID
@@ -204,6 +201,12 @@ def set_default_modifier_values(modifiers: "HogQLQueryModifiers", team: "Team") 
 
     if modifiers.sessionPropertyPreAggregation is None:
         modifiers.sessionPropertyPreAggregation = False
+
+
+def _default_session_table_version(version: SessionTableVersion | None, team: "Team") -> SessionTableVersion:
+    if version not in (None, SessionTableVersion.AUTO):
+        return version
+    return SessionTableVersion.V3 if _team_defaults_to_sessions_v3(team) else SessionTableVersion.AUTO
 
 
 def _team_defaults_to_sessions_v3(team: "Team") -> bool:
