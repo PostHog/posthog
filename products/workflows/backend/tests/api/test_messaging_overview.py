@@ -103,6 +103,7 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
             steps=[{**EMAIL_STEP, "config": {"template_uuid": "0193a1b2-0000-7000-8000-00000000abcd"}}],
         )
         mixed = self._flow("Onboarding", steps=[EMAIL_STEP, PUSH_STEP, SMS_STEP])
+        switched = self._flow("Reminder", steps=[SMS_STEP])
         automation = self._flow("Tag users", steps=[])
         self._metric(batch_job_id, "email_sent", 100)
         self._metric(broadcast.id, "email_sent", 5)
@@ -110,6 +111,7 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
         self._metric(mixed.id, "email_sent", 3)
         self._metric(mixed.id, "push_sent", 2)
         self._metric(automation.id, "email_sent", 50)
+        self._metric(switched.id, "email_sent", 4)
 
         body = self._get()
 
@@ -119,15 +121,16 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
             "password-reset": ("transactional", 7, ["email"]),
             "Receipt": ("transactional", 0, ["email"]),
             "Onboarding": ("workflow", 3, ["email", "push"]),
+            "Reminder": ("workflow", 4, []),
         }
         assert rows["password-reset"]["is_code_send"] is True
         assert rows["password-reset"]["code_email_id"] == str(code_email_id)
         assert rows["Receipt"]["template_id"] == "0193a1b2-0000-7000-8000-00000000abcd"
-        assert body["totals"]["email_sent"] == 115
+        assert body["totals"]["email_sent"] == 119
         assert body["totals"]["push_sent"] == 2
-        assert sum(body["series"]["sent"]) == 117
+        assert sum(body["series"]["sent"]) == 121
         assert body["highlights"]["top_volume"]["name"] == "Launch"
-        assert len(body["filter_options"]) == 4
+        assert len(body["filter_options"]) == 5
 
     def test_a_workflow_the_member_cannot_view_counts_nowhere(self) -> None:
         visible = self._flow("Visible")
@@ -156,17 +159,20 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
             ("only one workflow allowed", False, HogFlow.State.ACTIVE),
             ("one workflow denied", True, HogFlow.State.ACTIVE),
             ("one archived workflow denied", True, HogFlow.State.ARCHIVED),
+            ("one deleted workflow denied", True, "deleted"),
         ]
     )
     def test_withholds_project_sending_state_without_leaking_it_into_the_status(
         self, _name: str, deny_one: bool, denied_status: str
     ) -> None:
         visible = self._flow("Visible")
-        denied = self._flow("Denied", status=denied_status)
+        denied = self._flow("Denied", status=HogFlow.State.ARCHIVED if denied_status == "deleted" else denied_status)
         TeamWorkflowsConfig.objects.update_or_create(team=self.team, defaults={"email_sending_suspended_at": NOW})
         member = User.objects.create_and_join(self.organization, "member@example.com", "testtest")
         if deny_one:
             self._deny(member, denied)
+            if denied_status == "deleted":
+                denied.delete()
         else:
             self._restrict(member, visible=visible)
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
@@ -193,18 +199,24 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("7d", 75.0, {"email_sent": 4}),
-            ("90d", None, None),
+            ("7d", {"date_from": "7d"}, 75.0, {"email_sent": 4}),
+            ("90d", {"date_from": "90d"}, None, None),
+            (
+                "comparison_on_expired_day",
+                {"date_from": "2026-08-23T13:00:00Z", "date_to": "2026-08-24T13:00:00Z"},
+                None,
+                None,
+            ),
         ]
     )
     def test_compares_with_the_range_before_only_while_metrics_reach_back(
-        self, preset: str, delta: float | None, previous: dict[str, int] | None
+        self, _name: str, params: dict[str, str], delta: float | None, previous: dict[str, int] | None
     ) -> None:
         flow = self._flow("Weekly")
         self._metric(flow.id, "email_sent", 7)
         self._metric(flow.id, "email_sent", 4, at=NOW - timedelta(days=10))
 
-        body = self._get(date_from=preset)
+        body = self._get(**params)
 
         assert body["sent_delta_pct"] == delta
         assert self._rows(body)["Weekly"]["sent_delta_pct"] == delta
