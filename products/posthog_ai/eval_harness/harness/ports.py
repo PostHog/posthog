@@ -24,3 +24,7 @@ PERSONHOG_REPLICA_PORT = 15051
 
 PERSONHOG_ROUTER_PORT = 15052
 """Non-default port; the harness points PERSONHOG_ADDR at this router."""
+
+FLAGS_SERVICE_PORT = 13001
+
+FLAGS_SERVICE_REDIS_URL = "redis://localhost:6379/6"
