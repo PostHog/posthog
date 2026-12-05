@@ -12,6 +12,10 @@ contracts and resolve the models inside the product, so no caller holds a Django
 never handles them.
 """
 
+from ..result_preview_access import (
+    gate_content_result_previews as gate_content_result_previews,
+    gate_markdown_result_previews as gate_markdown_result_previews,
+)
 from ..sql_v2_callback import notebook_sql_v2_callback as notebook_sql_v2_callback
 from ..sql_v2_data_plane import (
     notebook_sql_v2_data_plane as notebook_sql_v2_data_plane,
