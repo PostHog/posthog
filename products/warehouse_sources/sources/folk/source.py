@@ -3,7 +3,7 @@ from typing import Optional, cast
 from products.warehouse_sources.sources.folk._config import FolkSourceConfig
 from products.warehouse_sources.sources.folk.canonical_descriptions import CANONICAL_DESCRIPTIONS
 from products.warehouse_sources.sources.folk.folk import FolkResumeConfig, folk_source, probe_credentials
-from products.warehouse_sources.sources.folk.settings import ENDPOINTS
+from products.warehouse_sources.sources.folk.settings import ENDPOINTS, FOLK_ENDPOINTS
 from products.warehouse_sources.sources.sdk import (
     NOT_DETECTABLE,
     CanonicalDescriptions,
@@ -42,7 +42,7 @@ class FolkSource(ResumableSource[FolkSourceConfig, FolkResumeConfig]):
             category=DataWarehouseSourceCategory.CRM,
             label="Folk",
             releaseStatus=ReleaseStatus.GA,
-            caption="""Enter your Folk API key to pull your CRM contacts, companies, groups, deals and other custom objects, notes, tasks, and reminders into the PostHog Data warehouse.
+            caption="""Enter your Folk API key to pull your CRM contacts, companies, groups, deals and other custom objects, notes, tasks, reminders, and interactions into the PostHog Data warehouse.
 
 You can create an API key in your [Folk workspace settings](https://app.folk.app/apps/contacts/network/settings/api-keys) under the "API" section. The key syncs the data its creating user can access, so create it as a user who can see the groups you want to sync.""",
             iconPath="/static/services/folk.png",
@@ -85,7 +85,8 @@ You can create an API key in your [Folk workspace settings](https://app.folk.app
         api_version: str | None = None,
     ) -> list[SourceSchema]:
         # Every endpoint is full refresh — see the rationale in settings.py.
-        return build_endpoint_schemas(ENDPOINTS, {}, names)
+        should_sync_default = {name: endpoint.should_sync_default for name, endpoint in FOLK_ENDPOINTS.items()}
+        return build_endpoint_schemas(ENDPOINTS, {}, names, should_sync_default=should_sync_default)
 
     def validate_credentials(
         self,
