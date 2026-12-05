@@ -445,7 +445,7 @@ class NodeSerializer(serializers.ModelSerializer):
         serializers.ChoiceField(
             choices=WarehouseColumnAnnotationDescriptionSource.choices,
             allow_null=True,
-            help_text="Where the description came from: canonical, ai_generated, or user_edited. "
+            help_text="Where the description came from: canonical, code_derived, ai_generated, or user_edited. "
             "Null when the node has no annotation.",
         )
     )

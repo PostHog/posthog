@@ -1033,24 +1033,42 @@ class TestEnrichTableSemanticsSync:
         assert annotation.description == "user wrote this just before the write"
         assert annotation.description_source == WarehouseColumnAnnotation.DescriptionSource.USER_EDITED
 
-    def test_upsert_updates_existing_non_user_edited_annotation(self):
+    @pytest.mark.parametrize(
+        "existing_source, incoming_source, replaced",
+        [
+            ("ai_generated", "ai_generated", True),
+            ("ai_generated", "code_derived", True),
+            ("code_derived", "code_derived", True),
+            ("code_derived", "canonical", True),
+            ("canonical", "code_derived", False),
+            ("code_derived", "ai_generated", False),
+            ("canonical", "ai_generated", False),
+        ],
+    )
+    def test_upsert_replaces_only_a_description_from_an_equal_or_lower_source(
+        self, existing_source, incoming_source, replaced
+    ):
         team = _team()
         _, table = _make_schema(team, columns=[{"name": "amount", "data_type": "Int64", "is_nullable": False}])
         WarehouseColumnAnnotation.objects.for_team(team.pk).create(
             team=team,
             table=table,
             column_name="amount",
-            description="stale canonical description",
-            description_source=WarehouseColumnAnnotation.DescriptionSource.CANONICAL,
+            description="existing description",
+            description_source=existing_source,
         )
 
         enrich._upsert_annotation(
-            team, table, "amount", "fresh AI description", WarehouseColumnAnnotation.DescriptionSource.AI_GENERATED
+            team,
+            table,
+            "amount",
+            "incoming description",
+            WarehouseColumnAnnotation.DescriptionSource(incoming_source),
         )
 
         annotation = _annotations(team, table)["amount"]
-        assert annotation.description == "fresh AI description"
-        assert annotation.description_source == WarehouseColumnAnnotation.DescriptionSource.AI_GENERATED
+        expected = ("incoming description", incoming_source) if replaced else ("existing description", existing_source)
+        assert (annotation.description, annotation.description_source) == expected
 
 
 class TestEnrichTableSemanticsActivity:

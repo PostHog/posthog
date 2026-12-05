@@ -73,8 +73,9 @@ class BaseColumnAnnotationSerializer(serializers.ModelSerializer):
         read_only=True,
         help_text=(
             "Where the description came from: canonical (a curated, documentation-sourced description the "
-            "source ships for its well-known tables/columns), ai_generated (drafted by an LLM), or "
-            "user_edited (written or edited by a user)."
+            "source ships for its well-known tables/columns), code_derived (stated in the project's source "
+            "code, such as an ORM model or an enum), ai_generated (drafted by an LLM), or user_edited "
+            "(written or edited by a user)."
         ),
     )
     ai_model = serializers.CharField(
