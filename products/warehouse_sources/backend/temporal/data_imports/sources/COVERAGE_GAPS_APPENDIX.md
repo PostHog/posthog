@@ -13478,18 +13478,18 @@ Verified the four completed entries against the official V1 reference on 2026-11
 
 ## Shortcut — gaps
 
-Today (19): `categories`, `custom_fields`, `documents`, `entity_templates`, `epic_comments`, `epic_workflow`, `epics`, `files`, `groups`, `iterations`, `labels`, `linked_files`, `members`, `objectives`, `projects`, `repositories`, `stories`, `story_history`, `workflows`
+Today (22): `categories`, `custom_fields`, `documents`, `entity_templates`, `epic_comments`, `epic_health_history`, `epic_workflow`, `epics`, `files`, `groups`, `iterations`, `key_results`, `labels`, `linked_files`, `members`, `objectives`, `projects`, `repositories`, `stories`, `story_comments`, `story_history`, `workflows`
 
 Diffed against: <https://developer.shortcut.com/api/rest/v3/shortcut.swagger.json>
 
 - [x] `epic-workflow (GET /api/v3/epic-workflow)` - `epic_workflow` retains the workflow object and its nested epic states (high)
 - [x] `stories/{id}/history (GET)` - `story_history` reads each story's changes and adds `story_id` (high)
-- [ ] `milestones (GET /api/v3/milestones)` — lookup resolving milestone_id carried on synced epics; the objectives table does not cover legacy milestones (medium)
-- [ ] `stories/{id}/comments (GET)` — collaboration volume and response latency per story (medium)
-- [ ] `key-results/{id} (GET)` — resolves key_result_ids already present on synced objectives; hydrate by id since there is no list endpoint (medium)
+- [ ] `milestones (GET /api/v3/milestones)` — lookup resolving milestone_id carried on synced epics; the objectives table does not cover legacy milestones (medium) Skipped: the v3 spec marks it deprecated in favour of List Objectives, which the objectives table already syncs.
+- [x] `stories/{id}/comments (GET)` — collaboration volume and response latency per story (medium)
+- [x] `key-results/{id} (GET)` — resolves key_result_ids already present on synced objectives; hydrate by id since there is no list endpoint (medium)
 - [x] `documents (GET /api/v3/documents)` - document IDs, titles, and application URLs; content and epic links require separate endpoints (medium)
 - [x] `epics/{id}/comments (GET)` - `epic_comments` retains nested replies and adds `epic_id` (medium)
-- [ ] `epics/{id}/health-history (GET)` — epic health status transitions over time (low)
+- [x] `epics/{id}/health-history (GET)` — epic health status transitions over time (low)
 - [ ] `objectives/{id}/health-history (GET)` — objective health status transitions over time (low)
 
 Note: Coverage of the flat top-level collections is complete — every un-paginated list endpoint in the v3 spec is synced, and stories go through POST /stories/search since there is no GET /stories. The real gaps are all sub-resources and one lookup table.
