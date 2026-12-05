@@ -28,6 +28,7 @@ import { CyclotronJobQueueKind, CyclotronJobQueueSource } from './types'
 // `this.config.CLICKHOUSE_HOST` etc. gets typed, defaulted values — fixes the
 // case where `CdpRerunWorkerConsumer` silently fell back to `default` DB.
 export type CdpConfig = ClickhouseConfig & {
+    CLICKHOUSE_PASSWORD_FILE: string
     CDP_WATCHER_COST_ERROR: number
     CDP_WATCHER_HOG_COST_TIMING: number
     CDP_WATCHER_HOG_COST_TIMING_LOWER_MS: number
@@ -395,6 +396,7 @@ export const DEV_DEFAULT_TRANSACTIONAL_EMAIL_JWT_SECRET = 'local-dev-workflows-t
 export function getDefaultCdpConfig(): CdpConfig {
     return {
         ...getDefaultClickhouseConfig(),
+        CLICKHOUSE_PASSWORD_FILE: '',
         CDP_WATCHER_COST_ERROR: 100,
         CDP_WATCHER_HOG_COST_TIMING: 100,
         CDP_WATCHER_HOG_COST_TIMING_LOWER_MS: 50,
