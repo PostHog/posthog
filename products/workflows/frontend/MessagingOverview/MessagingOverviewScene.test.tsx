@@ -3,7 +3,7 @@ import { MOCK_TEAM_ID } from 'lib/api.mock'
 import '@testing-library/jest-dom'
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { Provider } from 'kea'
+import { Provider, getPluginContext } from 'kea'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
@@ -86,12 +86,12 @@ const INTEGRATIONS = [
 ]
 
 const MAIL_DOMAIN_STATUS: EmailDomainStatusApi = {
-    status: 'records_found',
+    status: 'pending',
     verified: false,
     checked_at: '2026-12-05T08:00:00Z',
     steps: [
         { key: 'domain_added', state: 'done' },
-        { key: 'records_found', state: 'done' },
+        { key: 'records_found', state: 'pending' },
         { key: 'verified', state: 'pending' },
     ],
     records: [
@@ -549,6 +549,8 @@ describe('MessagingOverviewScene', () => {
         options = optionsFor(Array.from({ length: 30 }, (_, index) => flow(index + 1)))
         open('/messaging')
         await waitFor(() => expect(rowNames()).toHaveLength(25))
+        const history = getPluginContext('router').history as { index: number }
+        const indexBefore = history.index
 
         fireEvent.click(document.querySelector('[aria-label="Next page"]') as HTMLElement)
         await waitFor(() =>
@@ -560,10 +562,19 @@ describe('MessagingOverviewScene', () => {
             ['all', '25'],
         ])
 
+        fireEvent.click(document.querySelector('[aria-label="Previous page"]') as HTMLElement)
+        await waitFor(() => expect(router.values.searchParams).toEqual({}))
+        expect(history.index - indexBefore).toBe(2)
+
         fireEvent.click(screen.getByText('Paused 3'))
         await waitFor(() => expect(rowNames()).toEqual(['Message 10', 'Message 20', 'Message 30']))
+        expect(
+            [...element('messaging-overview-table').querySelectorAll('tbody tr')].map((row) =>
+                row.textContent?.includes('Paused')
+            )
+        ).toEqual([true, true, true])
         expect(router.values.searchParams).toEqual({ tab: 'paused' })
-        expect(requests.slice(2).map(({ tab, offset }) => [tab, offset])).toEqual([['paused', '0']])
+        expect(requests.slice(-1).map(({ tab, offset }) => [tab, offset])).toEqual([['paused', '0']])
     })
 
     it('flips the health card to the channels and back', async () => {
