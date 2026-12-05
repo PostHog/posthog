@@ -1,4 +1,4 @@
-import { FIRST_REPORT_SCOUT_NAME } from 'lib/constants'
+import { FIRST_REPORT_SCOUT_NAME, FIRST_SPACE_SCOUT_NAME } from 'lib/constants'
 
 import type { SignalScoutConfigApi, SpaceApi } from 'products/signals/frontend/generated/api.schemas'
 
@@ -122,6 +122,8 @@ describe('spaceScoutsUtils', () => {
     it.each<[string, boolean, boolean]>([
         [FIRST_REPORT_SCOUT_NAME, false, false],
         [FIRST_REPORT_SCOUT_NAME, true, true],
+        [FIRST_SPACE_SCOUT_NAME, false, false],
+        [FIRST_SPACE_SCOUT_NAME, true, true],
         ['signals-scout-error-tracking', false, true],
     ])('visibility for %s with staff=%s is %s', (skillName, isStaff, expected) => {
         expect(isScoutVisibleToUser({ skill_name: skillName }, isStaff)).toBe(expected)

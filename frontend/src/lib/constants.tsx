@@ -864,3 +864,10 @@ export const SDK_KEY_TO_SNIPPET_LANGUAGE: Partial<Record<SDKKey, string>> = {
 }
 
 export const FIRST_REPORT_SCOUT_NAME = 'signals-scout-first-report'
+export const FIRST_SPACE_SCOUT_NAME = 'signals-scout-first-space'
+
+const SYSTEM_SCOUT_NAMES: ReadonlySet<string> = new Set([FIRST_REPORT_SCOUT_NAME, FIRST_SPACE_SCOUT_NAME])
+
+export function isSystemScoutName(skillName: string): boolean {
+    return SYSTEM_SCOUT_NAMES.has(skillName)
+}

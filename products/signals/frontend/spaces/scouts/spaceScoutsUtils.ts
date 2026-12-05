@@ -1,4 +1,4 @@
-import { FIRST_REPORT_SCOUT_NAME } from 'lib/constants'
+import { isSystemScoutName } from 'lib/constants'
 
 import type { SignalScoutConfigApi, SpaceApi } from 'products/signals/frontend/generated/api.schemas'
 
@@ -14,7 +14,7 @@ import type { SpaceId } from '../spaceTypes'
 export type ScoutRunHistoryState = 'loading' | 'unavailable' | 'unknown' | 'loaded'
 
 export function isScoutVisibleToUser(scout: Pick<SignalScoutConfigApi, 'skill_name'>, isStaff: boolean): boolean {
-    return isStaff || scout.skill_name !== FIRST_REPORT_SCOUT_NAME
+    return isStaff || !isSystemScoutName(scout.skill_name)
 }
 
 export function scoutEmptyRunHistoryLabel(state: ScoutRunHistoryState): string {

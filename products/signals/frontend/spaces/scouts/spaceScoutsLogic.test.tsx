@@ -9,7 +9,7 @@ import posthog from 'posthog-js'
 
 import { toast, TooltipProvider } from '@posthog/quill'
 
-import { FEATURE_FLAGS, FIRST_REPORT_SCOUT_NAME } from 'lib/constants'
+import { FEATURE_FLAGS, FIRST_REPORT_SCOUT_NAME, FIRST_SPACE_SCOUT_NAME } from 'lib/constants'
 import { dayjs } from 'lib/dayjs'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { teamLogic } from 'scenes/teamLogic'
@@ -1289,69 +1289,71 @@ describe('spaceScoutsLogic', () => {
         }
     )
 
-    it.each([false, true])(
-        'hides the first-report scout from space rows and Add scouts unless staff=%s',
-        async (isStaff) => {
-            userLogic.actions.loadUserSuccess({ ...MOCK_DEFAULT_USER, is_staff: isStaff })
-            const regularInSpace = makeScout({ id: 'scout-1', display_name: 'Error Watch', space_id: SPACE_A_ID })
-            const firstReportInSpace = makeScout({
-                id: 'scout-first-in',
-                skill_name: FIRST_REPORT_SCOUT_NAME,
-                display_name: 'First Report',
-                space_id: SPACE_A_ID,
-            })
-            const firstReportUnassigned = makeScout({
-                id: 'scout-first-free',
-                skill_name: FIRST_REPORT_SCOUT_NAME,
-                display_name: 'First Report Free',
-                space_id: null,
-            })
-            const regularUnassigned = makeScout({
-                id: 'scout-2',
-                display_name: 'Signup Watch',
-                space_id: null,
-            })
+    it.each<[string, boolean]>([
+        [FIRST_REPORT_SCOUT_NAME, false],
+        [FIRST_REPORT_SCOUT_NAME, true],
+        [FIRST_SPACE_SCOUT_NAME, false],
+        [FIRST_SPACE_SCOUT_NAME, true],
+    ])('hides system scout %s from space rows and Add scouts unless staff=%s', async (systemSkillName, isStaff) => {
+        userLogic.actions.loadUserSuccess({ ...MOCK_DEFAULT_USER, is_staff: isStaff })
+        const regularInSpace = makeScout({ id: 'scout-1', display_name: 'Error Watch', space_id: SPACE_A_ID })
+        const systemInSpace = makeScout({
+            id: 'scout-system-in',
+            skill_name: systemSkillName,
+            display_name: 'First Report',
+            space_id: SPACE_A_ID,
+        })
+        const systemUnassigned = makeScout({
+            id: 'scout-system-free',
+            skill_name: systemSkillName,
+            display_name: 'First Report Free',
+            space_id: null,
+        })
+        const regularUnassigned = makeScout({
+            id: 'scout-2',
+            display_name: 'Signup Watch',
+            space_id: null,
+        })
 
-            useMocks({
-                get: {
-                    '/api/projects/:team_id/signals/scout/configs/': ({ request }) => {
-                        const spaceId = new URL(request.url).searchParams.get('space_id')
-                        return [
-                            200,
-                            spaceId === SPACE_A_ID
-                                ? [regularInSpace, firstReportInSpace]
-                                : [regularInSpace, firstReportUnassigned, regularUnassigned],
-                        ]
-                    },
-                    '/api/projects/:team_id/signals/scout/runs/recent-per-scout/': () => [200, []],
-                    '/api/projects/:team_id/signals/spaces/': () => [
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/scout/configs/': ({ request }) => {
+                    const spaceId = new URL(request.url).searchParams.get('space_id')
+                    return [
                         200,
-                        { count: 1, next: null, previous: null, results: [makeSpace(SPACE_A_ID, 'Checkout', 1)] },
-                    ],
-                    '/api/projects/:team_id/signals/spaces/setup/': () => [
-                        200,
-                        { status: SpaceSetupStatusEnumApi.None, run_id: null, space_id: null },
-                    ],
+                        spaceId === SPACE_A_ID
+                            ? [regularInSpace, systemInSpace]
+                            : [regularInSpace, systemUnassigned, regularUnassigned],
+                    ]
                 },
-            })
-            featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
+                '/api/projects/:team_id/signals/scout/runs/recent-per-scout/': () => [200, []],
+                '/api/projects/:team_id/signals/spaces/': () => [
+                    200,
+                    { count: 1, next: null, previous: null, results: [makeSpace(SPACE_A_ID, 'Checkout', 1)] },
+                ],
+                '/api/projects/:team_id/signals/spaces/setup/': () => [
+                    200,
+                    { status: SpaceSetupStatusEnumApi.None, run_id: null, space_id: null },
+                ],
+            },
+        })
+        featureFlagLogic.actions.setFeatureFlags([], BOTH_FLAGS_ON)
 
-            logic = spaceScoutsLogic({ spaceId: SPACE_A_ID })
-            logic.mount()
-            await expectLogic(logic).toDispatchActions(['loadScoutsSuccess']).toFinishAllListeners()
+        logic = spaceScoutsLogic({ spaceId: SPACE_A_ID })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadScoutsSuccess']).toFinishAllListeners()
 
-            expect(logic.values.sortedScouts.map((scout) => scout.id)).toEqual(
-                isStaff ? ['scout-1', 'scout-first-in'] : ['scout-1']
-            )
+        expect(logic.values.sortedScouts.map((scout) => scout.id)).toEqual(
+            isStaff ? ['scout-1', 'scout-system-in'] : ['scout-1']
+        )
 
-            logic.actions.openAddDialog()
-            await expectLogic(logic).toDispatchActions(['loadAllProjectScoutsSuccess']).toFinishAllListeners()
+        logic.actions.openAddDialog()
+        await expectLogic(logic).toDispatchActions(['loadAllProjectScoutsSuccess']).toFinishAllListeners()
 
-            expect(logic.values.addableScouts.unassigned.map((scout) => scout.id)).toEqual(
-                isStaff ? ['scout-first-free', 'scout-2'] : ['scout-2']
-            )
-        }
-    )
+        expect(logic.values.addableScouts.unassigned.map((scout) => scout.id)).toEqual(
+            isStaff ? ['scout-system-free', 'scout-2'] : ['scout-2']
+        )
+    })
 
     it('shows a retryable refresh error instead of stale empty state when reload fails after a successful add', async () => {
         const addedScout = makeScout({ id: 'scout-2', display_name: 'Project Scout', space_id: null })

@@ -16,7 +16,7 @@ import { actionToUrl, router, urlToAction } from 'kea-router'
 import { lemonToast } from '@posthog/lemon-ui'
 
 import { ApiError } from 'lib/api-error'
-import { FIRST_REPORT_SCOUT_NAME } from 'lib/constants'
+import { isSystemScoutName } from 'lib/constants'
 import { dayjs } from 'lib/dayjs'
 import { reconcileById } from 'lib/utils/objects'
 import { teamLogic } from 'scenes/teamLogic'
@@ -889,7 +889,7 @@ export const scoutFleetLogic = kea<scoutFleetLogicType>([
                         // roster re-renders on every poll even when nothing changed.
                         return reconcileById(
                             values.scoutConfigs ?? [],
-                            configs.filter((config) => values.isStaff || config.skill_name !== FIRST_REPORT_SCOUT_NAME),
+                            configs.filter((config) => values.isStaff || !isSystemScoutName(config.skill_name)),
                             (config) => config.id
                         )
                     } catch (error) {
@@ -923,7 +923,7 @@ export const scoutFleetLogic = kea<scoutFleetLogicType>([
                         actions.setScoutFleetSyncOutcome('synced')
                         return reconcileById(
                             values.scoutConfigs ?? [],
-                            configs.filter((config) => values.isStaff || config.skill_name !== FIRST_REPORT_SCOUT_NAME),
+                            configs.filter((config) => values.isStaff || !isSystemScoutName(config.skill_name)),
                             (config) => config.id
                         )
                     } catch (error) {
@@ -1024,7 +1024,7 @@ export const scoutFleetLogic = kea<scoutFleetLogicType>([
                     // that must keep advancing with each poll.
                     return reconcileById(
                         values.scoutRuns,
-                        nextRuns.filter((run) => values.isStaff || run.skill_name !== FIRST_REPORT_SCOUT_NAME),
+                        nextRuns.filter((run) => values.isStaff || !isSystemScoutName(run.skill_name)),
                         (run) => run.run_id,
                         isSettledRun
                     )
@@ -1084,10 +1084,7 @@ export const scoutFleetLogic = kea<scoutFleetLogicType>([
                         for (const run of pageRuns) {
                             // `date_to` is exclusive, so a boundary row can reappear on the next
                             // page — dedupe by run_id to be safe.
-                            if (
-                                !seen.has(run.run_id) &&
-                                (values.isStaff || run.skill_name !== FIRST_REPORT_SCOUT_NAME)
-                            ) {
+                            if (!seen.has(run.run_id) && (values.isStaff || !isSystemScoutName(run.skill_name))) {
                                 seen.add(run.run_id)
                                 runs.push(run)
                             }
