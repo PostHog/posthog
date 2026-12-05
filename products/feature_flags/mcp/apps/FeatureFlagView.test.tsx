@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import { type ReactElement, type ReactNode } from 'react'
 
-import { type FeatureFlagData, FeatureFlagView } from './FeatureFlagView'
+import { type FeatureFlagData, FeatureFlagView, type ReleaseCondition } from './FeatureFlagView'
 
 jest.mock('@posthog/mcp-ui', () => ({ formatDate: (value: string): string => value }), { virtual: true })
 
@@ -21,9 +21,7 @@ jest.mock(
     { virtual: true }
 )
 
-type Group = NonNullable<FeatureFlagData['filters']>['groups'][number]
-
-const flagWith = (groups: Group[]): FeatureFlagData => ({
+const flagWith = (groups: ReleaseCondition[]): FeatureFlagData => ({
     id: 7,
     key: 'new-checkout',
     name: 'New checkout',
@@ -32,7 +30,7 @@ const flagWith = (groups: Group[]): FeatureFlagData => ({
     _posthogUrl: 'https://us.posthog.com/project/1/feature_flags/7',
 })
 
-const emailCondition: Group = {
+const emailCondition: ReleaseCondition = {
     properties: [{ key: 'email', value: '@posthog.com', operator: 'icontains', type: 'person' }],
     rollout_percentage: 50,
 }
@@ -40,7 +38,7 @@ const emailCondition: Group = {
 describe('FeatureFlagView', () => {
     afterEach(cleanup)
 
-    it.each<{ label: string; group: Group }>([
+    it.each<{ label: string; group: ReleaseCondition }>([
         { label: 'no rollout_percentage', group: { properties: [] } },
         { label: 'a null rollout_percentage', group: { properties: [], rollout_percentage: null } },
     ])('shows a condition with $label as a full rollout, the way flags evaluate it', ({ group }) => {

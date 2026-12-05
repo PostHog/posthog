@@ -3,7 +3,7 @@ import { type ReactElement, type ReactNode } from 'react'
 import { DataTable, type DataTableColumn, ListDetailView, formatDate } from '@posthog/mcp-ui'
 import { Badge, Button } from '@posthog/quill'
 
-import { FeatureFlagView, type FeatureFlagData } from './FeatureFlagView'
+import { FeatureFlagView, conditionRollout, type FeatureFlagData } from './FeatureFlagView'
 import { RolloutBar } from './RolloutBar'
 
 export interface FeatureFlagListData {
@@ -81,8 +81,7 @@ export function FeatureFlagListView({ data, onFlagClick }: FeatureFlagListViewPr
                             }
 
                             if (groups.length > 0) {
-                                const rollout = groups[0]!.rollout_percentage
-                                return <RolloutBar percentage={rollout ?? 100} className="min-w-25" />
+                                return <RolloutBar percentage={conditionRollout(groups[0]!)} className="min-w-25" />
                             }
 
                             return <span className="text-muted-foreground">&mdash;</span>
