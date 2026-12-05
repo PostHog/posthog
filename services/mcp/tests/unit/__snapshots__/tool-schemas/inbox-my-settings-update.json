@@ -28,6 +28,10 @@
             ],
             "description": "Open implementation pull requests for reports that suggest this user as reviewer ready for review instead of draft, so the full CI matrix runs without anybody clicking Ready. Null follows the project default. A ready pull request runs the full matrix on every push."
         },
+        "slack_automatic_direct_messages": {
+            "description": "Set false to opt out of automatic Slack direct messages for P0 to P2 reports across all projects, or true to receive them again. True by default.",
+            "type": "boolean"
+        },
         "slack_notification_channel": {
             "anyOf": [
                 {

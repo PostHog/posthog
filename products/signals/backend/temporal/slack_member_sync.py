@@ -6,6 +6,7 @@ from dataclasses import asdict
 from datetime import timedelta
 
 from django.conf import settings
+from django.utils import timezone
 
 import structlog
 from asgiref.sync import async_to_sync
@@ -29,7 +30,9 @@ from posthog.temporal.common.schedule import a_create_schedule, a_schedule_exist
 from posthog.temporal.common.scoped import scoped_temporal
 from posthog.temporal.common.utils import close_db_connections
 
-from products.signals.backend.models import SignalTeamConfig
+from products.signals.backend.models import SignalReport, SignalTeamConfig
+from products.signals.backend.scout_authorship import inbox_hidden_report_filter
+from products.signals.backend.slack_dm_experiment import automatic_direct_messages_enabled
 from products.signals.backend.slack_inbox_notifications import _team_notification_integration
 from products.slack_app.backend.facade.api import WeakSlackMemberSyncTrigger, project_weak_slack_members_changed
 from products.slack_app.backend.facade.temporal import (
@@ -50,11 +53,15 @@ _SYNC_WORKFLOW_TIMEOUT = timedelta(seconds=SYNC_WEAK_MEMBER_LINKS_TIMEOUT_SECOND
 _SWEEP_BATCH_SIZE = 100
 _SWEEP_BATCH_TIMEOUT = timedelta(minutes=5)
 _SWEEP_WORKFLOW_TIMEOUT = timedelta(minutes=30)
+_RESEND_REPORT_LOOKBACK_DAYS = 7
+_RESEND_REPORT_LIMIT = 5
+_RESEND_CHANNEL_WAIT_ATTEMPTS = 6
+_RESEND_CHANNEL_WAIT_INTERVAL = timedelta(seconds=10)
 
 
-def automatic_direct_messages_enabled_for_sync(_team: Team) -> bool:
-    """Whether automatic Slack report DMs are active for `team` (wired in the experiment PR)."""
-    return False
+def automatic_direct_messages_enabled_for_sync(team: Team) -> bool:
+    """Whether automatic Slack report DMs are active for `team`."""
+    return automatic_direct_messages_enabled(team)
 
 
 @frozen
@@ -62,6 +69,17 @@ class SignalsSlackMemberSyncInputs:
     team_id: int
     integration_id: int
     trigger: WeakSlackMemberSyncTrigger = "connect"
+
+
+@frozen
+class ResendReportsAfterConnectInputs:
+    team_id: int
+
+
+@frozen
+class ResendReportsAfterConnectResult:
+    started: int = 0
+    channel_ready: bool = True
 
 
 @frozen
@@ -89,6 +107,69 @@ class SweepSlackMemberLinksBatchResult:
 @frozen
 class SweepSlackMemberLinksResult:
     started_workflows: int = 0
+
+
+def _has_default_slack_notification_channel(team_id: int) -> bool:
+    return (
+        SignalTeamConfig.objects.filter(team_id=team_id)
+        .exclude(default_slack_notification_channel__isnull=True)
+        .exclude(default_slack_notification_channel="")
+        .exists()
+    )
+
+
+def resend_unnotified_reports_after_slack_connect(team_id: int) -> int:
+    """Restart inbox notification workflows for recent ready reports that never got a Slack card.
+
+    Uses the workflow's deterministic id so any workflow still waiting on an implementation PR is
+    left alone. Returns how many workflows were started.
+    """
+    cutoff = timezone.now() - timedelta(days=_RESEND_REPORT_LOOKBACK_DAYS)
+    report_ids = [
+        str(report_id)
+        for report_id in SignalReport.objects.filter(
+            team_id=team_id,
+            status=SignalReport.Status.READY,
+            inbox_notified_at__isnull=True,
+            created_at__gte=cutoff,
+        )
+        .filter(inbox_hidden_report_filter(team_id))
+        .order_by("-created_at")
+        .values_list("id", flat=True)[:_RESEND_REPORT_LIMIT]
+    ]
+    if not report_ids:
+        return 0
+
+    from products.signals.backend.temporal.inbox_notification import (  # noqa: PLC0415
+        InboxNotificationInput,
+        SignalReportInboxNotificationWorkflow,
+    )
+
+    client = sync_connect()
+
+    started = 0
+    timeout = timedelta(seconds=settings.SIGNALS_INBOX_PR_NOTIFICATION_TIMEOUT_SECONDS + 600)
+    for report_id in report_ids:
+        try:
+            async_to_sync(client.start_workflow)(
+                SignalReportInboxNotificationWorkflow.run,
+                InboxNotificationInput(team_id=team_id, report_id=report_id),
+                id=SignalReportInboxNotificationWorkflow.workflow_id_for(team_id, report_id),
+                task_queue=settings.VIDEO_EXPORT_TASK_QUEUE,
+                id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
+                execution_timeout=timeout,
+            )
+            started += 1
+        except WorkflowAlreadyStartedError:
+            continue
+    return started
+
+
+def _resend_reports_when_channel_ready(team_id: int) -> ResendReportsAfterConnectResult:
+    if not _has_default_slack_notification_channel(team_id):
+        return ResendReportsAfterConnectResult(started=0, channel_ready=False)
+    started = resend_unnotified_reports_after_slack_connect(team_id)
+    return ResendReportsAfterConnectResult(started=started, channel_ready=True)
 
 
 def _find_stale_sync_targets_batch(after_team_id: int | None = None) -> SweepSlackMemberLinksBatchResult:
@@ -122,6 +203,15 @@ def _find_stale_sync_targets_batch(after_team_id: int | None = None) -> SweepSla
 @activity.defn
 @scoped_temporal()
 @close_db_connections
+async def resend_unnotified_reports_after_slack_connect_activity(
+    inputs: ResendReportsAfterConnectInputs,
+) -> ResendReportsAfterConnectResult:
+    return await database_sync_to_async(_resend_reports_when_channel_ready, thread_sensitive=False)(inputs.team_id)
+
+
+@activity.defn
+@scoped_temporal()
+@close_db_connections
 async def find_stale_slack_member_sync_targets_activity(
     inputs: SweepSlackMemberLinksBatchInputs,
 ) -> SweepSlackMemberLinksBatchResult:
@@ -136,7 +226,7 @@ class SignalsSlackMemberSyncWorkflow:
 
     @workflow.run
     async def run(self, inputs: SignalsSlackMemberSyncInputs) -> SyncWeakSlackMemberLinksResult:
-        return await workflow.execute_child_workflow(
+        result = await workflow.execute_child_workflow(
             SYNC_WEAK_MEMBER_LINKS_WORKFLOW_NAME,
             SyncWeakSlackMemberLinksInputs(
                 team_id=inputs.team_id,
@@ -149,6 +239,20 @@ class SignalsSlackMemberSyncWorkflow:
             execution_timeout=_SYNC_WORKFLOW_TIMEOUT,
             result_type=SyncWeakSlackMemberLinksResult,
         )
+
+        if result.status == "completed" and result.is_first_sync:
+            for attempt in range(_RESEND_CHANNEL_WAIT_ATTEMPTS):
+                resend_result = await workflow.execute_activity(
+                    resend_unnotified_reports_after_slack_connect_activity,
+                    ResendReportsAfterConnectInputs(team_id=inputs.team_id),
+                    start_to_close_timeout=timedelta(minutes=2),
+                    retry_policy=RetryPolicy(maximum_attempts=2),
+                )
+                if resend_result.channel_ready or attempt + 1 >= _RESEND_CHANNEL_WAIT_ATTEMPTS:
+                    break
+                await workflow.sleep(_RESEND_CHANNEL_WAIT_INTERVAL)
+
+        return result
 
 
 @workflow.defn(name=SWEEP_WORKFLOW_NAME)

@@ -89,6 +89,7 @@ export interface userAutonomyLogicValues {
     autostartPriorityUpdating: boolean
     githubAssignUpdating: boolean
     openPullRequestReadyUpdating: boolean
+    slackAutomaticDirectMessagesUpdating: boolean
     slackNotificationsSaving: boolean
     slackPickersExpanded: boolean
 }
@@ -128,8 +129,14 @@ export interface userAutonomyLogicActions {
     setOpenPullRequestReady: (ready: boolean | null) => {
         ready: boolean | null
     }
+    setSlackAutomaticDirectMessages: (enabled: boolean) => {
+        enabled: boolean
+    }
     setSlackPickersExpanded: (expanded: boolean) => {
         expanded: boolean
+    }
+    slackAutomaticDirectMessagesSettled: () => {
+        value: true
     }
     slackNotificationsSettled: () => {
         value: true
@@ -163,6 +170,10 @@ export const userAutonomyLogic = kea<userAutonomyLogicType>([
         updateSlackNotifications: (updates: SlackNotificationUpdates) => ({ updates }),
         // Fires when a Slack preference POST settles, releasing the save guard on its trigger.
         slackNotificationsSettled: true,
+        // Opt-out switch for automatic P0-P2 report DMs across all projects.
+        setSlackAutomaticDirectMessages: (enabled: boolean) => ({ enabled }),
+        // Fires when the automatic DM opt-out POST settles, releasing the switch's save guard.
+        slackAutomaticDirectMessagesSettled: true,
         // Opt in to being added as a GitHub assignee on PRs for reports suggesting this user.
         setGithubAssignOnPullRequest: (enabled: boolean) => ({ enabled }),
         // Fires when the GitHub assignment POST settles, releasing the switch's save guard.
@@ -211,6 +222,10 @@ export const userAutonomyLogic = kea<userAutonomyLogicType>([
                 ...(state ?? { autostart_priority: null }),
                 github_open_pull_request_ready: ready,
             }),
+            setSlackAutomaticDirectMessages: (state, { enabled }) => ({
+                ...(state ?? { autostart_priority: null }),
+                slack_automatic_direct_messages: enabled,
+            }),
             updateSlackNotifications: (state, { updates }) => ({
                 ...(state ?? { autostart_priority: null }),
                 ...('integrationId' in updates
@@ -253,6 +268,13 @@ export const userAutonomyLogic = kea<userAutonomyLogicType>([
             {
                 updateSlackNotifications: () => true,
                 slackNotificationsSettled: () => false,
+            },
+        ],
+        slackAutomaticDirectMessagesUpdating: [
+            false,
+            {
+                setSlackAutomaticDirectMessages: () => true,
+                slackAutomaticDirectMessagesSettled: () => false,
             },
         ],
         slackPickersExpanded: [
@@ -311,6 +333,25 @@ export const userAutonomyLogic = kea<userAutonomyLogicType>([
                 captureInboxSettingsChanged({
                     setting: 'github_open_pull_request_ready',
                     newValue: ready,
+                    success,
+                    scope: 'user',
+                })
+                actions.loadAutonomyConfig()
+            }
+        },
+        setSlackAutomaticDirectMessages: async ({ enabled }) => {
+            let success = true
+            try {
+                const config = await usersSignalAutonomyCreate('@me', { slack_automatic_direct_messages: enabled })
+                actions.loadAutonomyConfigSuccess(config)
+            } catch (error: any) {
+                success = false
+                lemonToast.error(apiErrorMessage(error, 'Failed to update automatic direct message setting'))
+            } finally {
+                actions.slackAutomaticDirectMessagesSettled()
+                captureInboxSettingsChanged({
+                    setting: 'slack_automatic_direct_messages',
+                    newValue: enabled,
                     success,
                     scope: 'user',
                 })

@@ -1071,7 +1071,7 @@ class SignalTeamConfigViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
     @extend_schema(summary="Read the project's signals config")
     def list(self, request: Request, *args, **kwargs) -> Response:
-        return Response(SignalTeamConfigSerializer(self._get_config()).data)
+        return Response(self.get_serializer(self._get_config()).data)
 
     @extend_schema(
         summary="Update the project's signals config",
@@ -8588,7 +8588,7 @@ class SignalUserAutonomyConfigView(APIView):
     @extend_schema(
         request=SignalUserAutonomyConfigCreateSerializer, responses={200: SignalUserAutonomyConfigSerializer}
     )
-    def post(self, request, user_id, **kwargs):
+    def post(self, request: Request, user_id: str | int, **kwargs: Any) -> Response:
         user = self._resolve_user(request, user_id)
         serializer = SignalUserAutonomyConfigCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -8601,6 +8601,8 @@ class SignalUserAutonomyConfigView(APIView):
             defaults["autostart_priority"] = validated.get("autostart_priority")
         if "slack_notification_min_priority" in serializer.initial_data:
             defaults["slack_notification_min_priority"] = validated.get("slack_notification_min_priority")
+        if "slack_automatic_direct_messages" in serializer.initial_data:
+            defaults["slack_automatic_direct_messages"] = validated.get("slack_automatic_direct_messages", True)
         if "github_assign_on_pull_request" in serializer.initial_data:
             defaults["github_assign_on_pull_request"] = validated.get("github_assign_on_pull_request", False)
         if "github_open_pull_request_ready" in serializer.initial_data:
@@ -8661,9 +8663,23 @@ class SignalUserAutonomyConfigView(APIView):
         return Response(SignalUserAutonomyConfigSerializer(config).data)
 
     @extend_schema(responses={204: None})
-    def delete(self, request, user_id, **kwargs):
+    def delete(self, request: Request, user_id: str | int, **kwargs: Any) -> Response:
         user = self._resolve_user(request, user_id)
-        SignalUserAutonomyConfig.objects.filter(user=user).delete()
+        config = SignalUserAutonomyConfig.objects.filter(user=user).first()
+        if config is None:
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        if config.slack_automatic_direct_messages is False:
+            # Preserve an explicit automatic DM opt-out because a missing row counts as opted in.
+            SignalUserAutonomyConfig.objects.filter(pk=config.pk).update(
+                autostart_priority=None,
+                slack_notification_integration=None,
+                slack_notification_channel=None,
+                slack_notification_min_priority=None,
+                github_assign_on_pull_request=False,
+                github_open_pull_request_ready=None,
+            )
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        config.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 

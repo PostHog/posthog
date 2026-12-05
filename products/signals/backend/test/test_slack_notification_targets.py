@@ -12,7 +12,7 @@ from posthog.models.integration import Integration
 from posthog.models.team.team import Team
 from posthog.models.user_integration import UserIntegration
 
-from products.signals.backend.models import SignalUserAutonomyConfig
+from products.signals.backend.models import SignalTeamConfig, SignalUserAutonomyConfig
 from products.signals.backend.slack_notification_targets import (
     is_slack_member_target,
     lookup_slack_user_id_by_email,
@@ -229,3 +229,56 @@ class TestSlackNotificationTargetAPI(APIBaseTest):
         found = saved_notification_integration(self.user, self.team.id if pass_team else None)
 
         assert (found.id if found else None) == (integration.id if own_team and pass_team else None)
+
+    def test_automatic_direct_messages_opt_out_persists_through_post_and_delete(self) -> None:
+        response = self.client.post(
+            self._url(),
+            {"autostart_priority": "P1", "slack_automatic_direct_messages": False},
+        )
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["slack_automatic_direct_messages"] is False
+        assert response.json()["autostart_priority"] == "P1"
+
+        # Editing an unrelated field leaves the stored opt-out untouched.
+        response = self.client.post(self._url(), {"autostart_priority": "P2"})
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["slack_automatic_direct_messages"] is False
+
+        # DELETE clears personal overrides but keeps the stored opt-out so missing-row=on does not re-enable DMs.
+        delete_response = self.client.delete(self._url())
+        assert delete_response.status_code == status.HTTP_204_NO_CONTENT
+        config = SignalUserAutonomyConfig.objects.get(user=self.user)
+        assert config.slack_automatic_direct_messages is False
+        assert config.autostart_priority is None
+
+        # Opting back in and deleting removes the row completely.
+        self.client.post(self._url(), {"slack_automatic_direct_messages": True})
+        assert self.client.delete(self._url()).status_code == status.HTTP_204_NO_CONTENT
+        assert not SignalUserAutonomyConfig.objects.filter(user=self.user).exists()
+
+    def test_team_config_returns_automatic_direct_messages_status(self) -> None:
+        SignalTeamConfig.objects.create(
+            team=self.team,
+            default_slack_notification_channel="CTEAM|#posthog-inbox",
+            default_slack_notification_integration_id=self.integration.id,
+            onboarding={"slack_dm_variant": "test"},
+        )
+        config_url = f"/api/projects/{self.team.id}/signals/config/"
+
+        before_sync = self.client.get(config_url)
+        assert before_sync.status_code == status.HTTP_200_OK, before_sync.json()
+        assert before_sync.json()["slack_automatic_direct_messages"] == {"enabled": True, "matched": None}
+
+        with patch(
+            "products.slack_app.backend.facade.api.weak_slack_member_link_status",
+            return_value=True,
+        ):
+            after_match = self.client.get(config_url)
+        assert after_match.json()["slack_automatic_direct_messages"] == {"enabled": True, "matched": True}
+
+        with patch(
+            "products.slack_app.backend.facade.api.weak_slack_member_link_status",
+            return_value=False,
+        ):
+            after_miss = self.client.get(config_url)
+        assert after_miss.json()["slack_automatic_direct_messages"] == {"enabled": True, "matched": False}

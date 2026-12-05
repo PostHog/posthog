@@ -161,6 +161,7 @@ export const INBOX_REPORT_LINK_SOURCES = [
     'first_report_email',
     'mcp',
     'slack',
+    'slack_automatic_dm',
     'slack_scout',
     'scout',
     'github_comment',

@@ -5997,6 +5997,12 @@ export const UsersSignalAutonomyCreateBody = /* @__PURE__ */ zod.object({
         .describe(
             'P0 is highest. Null = notify for every priority. When set, reports without a priority judgment do not notify.\n\n\* `P0` - P0\n\* `P1` - P1\n\* `P2` - P2\n\* `P3` - P3\n\* `P4` - P4'
         ),
+    slack_automatic_direct_messages: zod
+        .boolean()
+        .optional()
+        .describe(
+            'Set false to opt out of automatic Slack direct messages for P0 to P2 reports across all projects, or true to receive them again. True by default.'
+        ),
     github_assign_on_pull_request: zod
         .boolean()
         .optional()

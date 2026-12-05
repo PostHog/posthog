@@ -23,6 +23,7 @@ const CHANNEL_HELP = /^PostHog must be in the channel/
 
 describe('SlackNotificationsSection', () => {
     let workspace: IntegrationType = WORKSPACE
+    let teamConfig: Record<string, unknown> = { default_slack_notification_channel: null }
     let autonomyConfig: Record<string, unknown> | null = null
     let saves: Record<string, unknown>[] = []
     let saveGate: Promise<void> | null = null
@@ -30,6 +31,7 @@ describe('SlackNotificationsSection', () => {
     beforeEach(() => {
         initKeaTests()
         workspace = WORKSPACE
+        teamConfig = { default_slack_notification_channel: null }
         autonomyConfig = null
         saves = []
         saveGate = null
@@ -38,7 +40,7 @@ describe('SlackNotificationsSection', () => {
             get: {
                 '/api/projects/:team_id/integrations/': () => [200, { results: [workspace] }],
                 '/api/environments/:team_id/integrations/:id/channels': () => [200, { channels: [], has_more: false }],
-                '/api/projects/:team_id/signals/config/': () => [200, { default_slack_notification_channel: null }],
+                '/api/projects/:team_id/signals/config/': () => [200, teamConfig],
                 '/api/users/@me/signal_autonomy/': () =>
                     autonomyConfig ? [200, autonomyConfig] : [404, { detail: 'Not found' }],
             },
@@ -146,5 +148,40 @@ describe('SlackNotificationsSection', () => {
         await userEvent.click(toggle)
 
         expect(await screen.findByText(DM_SAVED)).toBeInTheDocument()
+    })
+
+    it('shows automatic direct messages state and saves opt-out when toggled off', async () => {
+        teamConfig = {
+            default_slack_notification_channel: 'C0456DEF789|#posthog-inbox',
+            slack_automatic_direct_messages: { enabled: true, matched: true },
+        }
+
+        render(<SlackNotificationsSection />)
+
+        const toggle = await screen.findByLabelText('Automatic Slack direct messages')
+        expect(toggle).toBeChecked()
+        expect(
+            screen.getByText(/PostHog automatically sends you a direct message for P0 to P2 reports assigned to you/)
+        ).toBeInTheDocument()
+
+        await userEvent.click(toggle)
+
+        await waitFor(() => expect(saves).toEqual([{ slack_automatic_direct_messages: false }]))
+        expect(
+            await screen.findByText(/Automatic direct messages for P0 to P2 reports are turned off/)
+        ).toBeInTheDocument()
+    })
+
+    it('shows unmatched notice when automatic direct messages could not match the user', async () => {
+        teamConfig = {
+            default_slack_notification_channel: 'C0456DEF789|#posthog-inbox',
+            slack_automatic_direct_messages: { enabled: true, matched: false },
+        }
+
+        render(<SlackNotificationsSection />)
+
+        expect(
+            await screen.findByText(/PostHog could not match your email to a member in this Slack workspace/)
+        ).toBeInTheDocument()
     })
 })

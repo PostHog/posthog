@@ -128805,6 +128805,16 @@ export namespace Schemas {
      */
     export type SignalTeamConfigIssueTrackingConfig = {[key: string]: string};
 
+    export interface SlackAutomaticDirectMessagesStatus {
+      /** Whether automatic Slack direct messages for P0 to P2 reports are active for this project (enabled for the organization and a team notification channel is configured). */
+      readonly enabled: boolean;
+      /**
+         * Whether the current user is matched to an eligible Slack member in the project's notification workspace, or null when no lookup has run yet or automatic direct messages are not active for this project.
+         * @nullable
+         */
+      readonly matched: boolean | null;
+    }
+
     export interface SignalTeamConfig {
       readonly id: string;
       /**
@@ -128919,6 +128929,8 @@ export namespace Schemas {
       readonly reports_generated_today: number;
       /** Whether the team hit its daily report limit, pausing new report generation until local midnight. Always false when max_reports_per_day is null. */
       readonly daily_report_limit_reached: boolean;
+      /** Read-only status of automatic Slack report direct messages for this project and whether the current user is matched in the connected workspace. */
+      readonly slack_automatic_direct_messages: SlackAutomaticDirectMessagesStatus;
       readonly created_at: string;
       readonly updated_at: string;
     }
@@ -128946,6 +128958,8 @@ export namespace Schemas {
        * * `P3` - P3
        * * `P4` - P4 */
       slack_notification_min_priority?: AutonomyPriorityEnum | BlankEnum | null;
+      /** Whether to receive automatic Slack direct messages for P0 to P2 reports assigned to this user across all projects. True by default; a missing config row also counts as true. */
+      slack_automatic_direct_messages?: boolean;
       /** Whether to add this user as a GitHub assignee on implementation pull requests for reports that suggest them as reviewer. Off by default. Assignment is additive, so turning it off never removes an assignee from a pull request that already has one. */
       github_assign_on_pull_request?: boolean;
       /**
@@ -128980,6 +128994,8 @@ export namespace Schemas {
        * * `P3` - P3
        * * `P4` - P4 */
       slack_notification_min_priority?: AutonomyPriorityEnum | null;
+      /** Set false to opt out of automatic Slack direct messages for P0 to P2 reports across all projects, or true to receive them again. True by default. */
+      slack_automatic_direct_messages?: boolean;
       /** Add this user as a GitHub assignee on implementation pull requests for reports that suggest them as reviewer. Off by default. Turning it off stops future assignment and never removes an existing assignee. */
       github_assign_on_pull_request?: boolean;
       /**
