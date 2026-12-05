@@ -2,10 +2,14 @@
 
 from typing import Any
 
+from django.db import transaction
+
 from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
 from products.replay_vision.backend.models.replay_scanner_sweep_state import load_sweep_state_or_default
 from products.replay_vision.backend.scanner_query import SCANNER_QUERY_FILTER_KEYS
+from products.replay_vision.backend.scout_source import SCOUT_SOURCE_PRODUCT
+from products.signals.backend.facade import api as signals_facade
 
 SCANNER_DELETED_EVENT = "replay_vision_scanner_deleted"
 
@@ -44,8 +48,24 @@ def scanner_lifecycle_properties(scanner: ReplayScanner) -> dict[str, Any]:
 
 
 def delete_scanner(scanner: ReplayScanner) -> dict[str, Any]:
-    """Delete the scanner with its observations, and return the properties of the event the caller reports."""
+    """Delete the scanner with its observations and scouts, and return the properties of the event the caller reports."""
     # Read before the delete, which clears the fields the properties come from.
     properties = scanner_lifecycle_properties(scanner)
-    scanner.delete()
+    with transaction.atomic():
+        delete_scanner_scouts(scanner)
+        scanner.delete()
     return properties
+
+
+def delete_scanner_scouts(scanner: ReplayScanner) -> None:
+    """Retire every scout recorded against the scanner.
+
+    Signals runs a scout on schedule whether or not its source still exists, so a scout left behind
+    keeps spending credits on a scanner nobody can see.
+    """
+    # Scouts live on the canonical team, so their skills are archived there too.
+    team = scanner.team.parent_team or scanner.team
+    for scout in signals_facade.scouts_for_source(scanner.team_id, SCOUT_SOURCE_PRODUCT, str(scanner.id)):
+        signals_facade.delete_scout_for_source(
+            team=team, source_product=SCOUT_SOURCE_PRODUCT, config_id=scout.config_id
+        )

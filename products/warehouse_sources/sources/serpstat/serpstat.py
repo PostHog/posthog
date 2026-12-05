@@ -1,6 +1,6 @@
 import time
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import structlog
 from requests import Request, Response
@@ -43,7 +43,7 @@ class SerpstatPaginator(PageNumberPaginator):
 
     def init_request(self, request: Request) -> None:
         # JSON-RPC puts pagination inside params, rather than at the body root.
-        request.json["params"]["page"] = self.page
+        cast(dict[str, Any], request.json)["params"]["page"] = self.page
 
     def update_request(self, request: Request) -> None:
         time.sleep(REQUEST_INTERVAL_SECONDS)

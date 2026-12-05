@@ -71,6 +71,7 @@ const CONFIGURATION: PlatformAlertConfigurationApi = {
     last_error_message: null,
     state_timeline: [],
     destination_types: [],
+    managed_via: {},
 }
 
 describe('platformAlertLogic', () => {

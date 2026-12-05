@@ -9,7 +9,8 @@ product fleet under `/v1/products/:id` when one is. Product lists are paginated 
 - `devices` and `sims` are the device and SIM card lists.
 - `sim_data_usage` and `device_diagnostics` fan out over `sims` and `devices`, one request per SIM
   or device.
-- `device_groups` only exists in a product.
+- `logic_runs` fans out over `logic_functions`, one request per Logic function.
+- `device_groups`, `product_firmware`, `device_locations` and `customers` only exist in a product.
 - `events` only fills from webhooks. Particle keeps no event history to page through, so
   `create_webhook` registers one Particle webhook per event name prefix (Particle matches on prefix
   and has no wildcard). The webhook template also captures each delivery as a PostHog event.
@@ -143,7 +144,7 @@ def _list_endpoint_extra(config: ParticleSourceConfig, endpoint: ParticleEndpoin
 
 
 def _list_params(config: ParticleSourceConfig, endpoint: ParticleEndpointConfig) -> dict[str, Any]:
-    return {"perPage": PAGE_SIZE} if endpoint.paginated_in_product and _product_id(config) else {}
+    return {endpoint.page_size_param: PAGE_SIZE} if endpoint.paginated_in_product and _product_id(config) else {}
 
 
 def _client_config(config: ParticleSourceConfig) -> ClientConfig:

@@ -189,6 +189,12 @@
             "label": "AI cache write token price (LLM)",
             "type": "Numeric"
         },
+        "$ai_content_removal_reason": {
+            "description": "Why the SDK removed the input, output, output choices, input and output state, and tools from this event. The event was over its size limit. Cost, tokens and latency are kept.",
+            "examples": ["event_too_large"],
+            "label": "AI content removal reason (LLM)",
+            "type": "String"
+        },
         "$ai_cost_model_provider": {
             "description": "The provider used to look up the cost for this model.",
             "examples": ["openai", "anthropic", "custom"],
@@ -320,6 +326,18 @@
             "description": "The type of evaluation that was run.",
             "examples": ["llm_judge", "hog"],
             "label": "AI evaluation type (LLM)"
+        },
+        "$ai_event_bytes": {
+            "description": "Size in bytes of the event as ingested, after any content removal. Set by PostHog.",
+            "examples": [52480],
+            "label": "AI event size (LLM)",
+            "type": "Numeric"
+        },
+        "$ai_event_bytes_before_removal": {
+            "description": "Size in bytes of the event's properties before its content was removed for being over the size limit. Measured the same way as the limit.",
+            "examples": [31000000],
+            "label": "AI event size before content removal (LLM)",
+            "type": "Numeric"
         },
         "$ai_experiment_id": {
             "description": "The unique identifier of the experiment this event belongs to.",
@@ -677,6 +695,26 @@
             "examples": ["2"],
             "label": "AI Tool Call Count (LLM)"
         },
+        "$ai_tool_error_count": {
+            "description": "How many of the tool results sent to the LLM in this generation were errors. A result counts as an error when the SDK flagged it, or when its text starts with Error, Exception or Traceback. Failures that end the run before another generation are not counted.",
+            "examples": ["1"],
+            "label": "AI Tool Error Count (LLM)"
+        },
+        "$ai_tool_errors": {
+            "description": "The names of the tools whose results sent to the LLM in this generation were errors. A result counts as an error when the SDK flagged it, or when its text starts with Error, Exception or Traceback. Failures that end the run before another generation are not counted.",
+            "examples": ["search_docs"],
+            "label": "AI Tool Errors (LLM)"
+        },
+        "$ai_tool_result_count": {
+            "description": "The number of tool results sent to the LLM in this generation's input, which are the results of the tools it called in the previous generation.",
+            "examples": ["2"],
+            "label": "AI Tool Result Count (LLM)"
+        },
+        "$ai_tool_results": {
+            "description": "The names of the tools whose results were sent to the LLM in this generation.",
+            "examples": ["get_weather,search_docs"],
+            "label": "AI Tool Results (LLM)"
+        },
         "$ai_tools": {
             "description": "The tools available to the LLM.",
             "examples": [
@@ -688,6 +726,11 @@
             "description": "The names of tools called by the LLM in this generation.",
             "examples": ["get_weather,search_docs"],
             "label": "AI Tools Called (LLM)"
+        },
+        "$ai_tools_unknown": {
+            "description": "Tools the LLM called in this generation that are not in the tools it was given.",
+            "examples": ["send_email"],
+            "label": "AI Unknown Tools Called (LLM)"
         },
         "$ai_total_cost_usd": {
             "description": "The total cost in USD of the request made to the LLM API (input + output costs).",
@@ -3057,7 +3100,7 @@
             "label": "fbclid"
         },
         "from_background": {
-            "description": "Whether the app was opened for the first time or from the background.",
+            "description": "Whether `Application Opened` was a return from the background (`true`) or a launch (`false`).",
             "examples": ["true", "false"],
             "label": "From background"
         },
@@ -3663,7 +3706,7 @@
             "label": "Application backgrounded"
         },
         "Application became active": {
-            "description": "When a user puts the mobile app in the foreground.",
+            "description": "When a user brings the mobile app back to the foreground. Sent by posthog-react-native before 5.0; 5.0 and the native SDKs send `Application Opened` with `from_background: true` instead.",
             "label": "Application became active"
         },
         "Application installed": {
@@ -3671,7 +3714,7 @@
             "label": "Application installed"
         },
         "Application opened": {
-            "description": "When a user opens the mobile app either for the first time or from the foreground.",
+            "description": "When a user opens the mobile app, either at launch or on a return from the background. `from_background` is `true` for a return from the background.",
             "label": "Application opened"
         },
         "Application updated": {
@@ -4279,6 +4322,12 @@
             "label": "AI cache write token price (LLM)",
             "type": "Numeric"
         },
+        "$ai_content_removal_reason": {
+            "description": "Why the SDK removed the input, output, output choices, input and output state, and tools from this event. The event was over its size limit. Cost, tokens and latency are kept.",
+            "examples": ["event_too_large"],
+            "label": "AI content removal reason (LLM)",
+            "type": "String"
+        },
         "$ai_cost_model_provider": {
             "description": "The provider used to look up the cost for this model.",
             "examples": ["openai", "anthropic", "custom"],
@@ -4410,6 +4459,18 @@
             "description": "The type of evaluation that was run.",
             "examples": ["llm_judge", "hog"],
             "label": "AI evaluation type (LLM)"
+        },
+        "$ai_event_bytes": {
+            "description": "Size in bytes of the event as ingested, after any content removal. Set by PostHog.",
+            "examples": [52480],
+            "label": "AI event size (LLM)",
+            "type": "Numeric"
+        },
+        "$ai_event_bytes_before_removal": {
+            "description": "Size in bytes of the event's properties before its content was removed for being over the size limit. Measured the same way as the limit.",
+            "examples": [31000000],
+            "label": "AI event size before content removal (LLM)",
+            "type": "Numeric"
         },
         "$ai_experiment_id": {
             "description": "The unique identifier of the experiment this event belongs to.",
@@ -4767,6 +4828,26 @@
             "examples": ["2"],
             "label": "AI Tool Call Count (LLM)"
         },
+        "$ai_tool_error_count": {
+            "description": "How many of the tool results sent to the LLM in this generation were errors. A result counts as an error when the SDK flagged it, or when its text starts with Error, Exception or Traceback. Failures that end the run before another generation are not counted.",
+            "examples": ["1"],
+            "label": "AI Tool Error Count (LLM)"
+        },
+        "$ai_tool_errors": {
+            "description": "The names of the tools whose results sent to the LLM in this generation were errors. A result counts as an error when the SDK flagged it, or when its text starts with Error, Exception or Traceback. Failures that end the run before another generation are not counted.",
+            "examples": ["search_docs"],
+            "label": "AI Tool Errors (LLM)"
+        },
+        "$ai_tool_result_count": {
+            "description": "The number of tool results sent to the LLM in this generation's input, which are the results of the tools it called in the previous generation.",
+            "examples": ["2"],
+            "label": "AI Tool Result Count (LLM)"
+        },
+        "$ai_tool_results": {
+            "description": "The names of the tools whose results were sent to the LLM in this generation.",
+            "examples": ["get_weather,search_docs"],
+            "label": "AI Tool Results (LLM)"
+        },
         "$ai_tools": {
             "description": "The tools available to the LLM.",
             "examples": [
@@ -4778,6 +4859,11 @@
             "description": "The names of tools called by the LLM in this generation.",
             "examples": ["get_weather,search_docs"],
             "label": "AI Tools Called (LLM)"
+        },
+        "$ai_tools_unknown": {
+            "description": "Tools the LLM called in this generation that are not in the tools it was given.",
+            "examples": ["send_email"],
+            "label": "AI Unknown Tools Called (LLM)"
         },
         "$ai_total_cost_usd": {
             "description": "The total cost in USD of the request made to the LLM API (input + output costs).",
@@ -7480,7 +7566,7 @@
             "label": "Latest fbclid"
         },
         "from_background": {
-            "description": "Whether the app was opened for the first time or from the background.",
+            "description": "Whether `Application Opened` was a return from the background (`true`) or a launch (`false`).",
             "examples": ["true", "false"],
             "label": "From background"
         },

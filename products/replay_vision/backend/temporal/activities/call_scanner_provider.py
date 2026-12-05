@@ -55,11 +55,11 @@ from products.replay_vision.backend.core.scanners.base import (
     render_signals_instruction,
 )
 from products.replay_vision.backend.core.scanners.classifier import ClassifierScanner
-from products.replay_vision.backend.core.scanners.experiment import ExperimentScanner
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
 from products.replay_vision.backend.gemini_client import AI_PRODUCT, hit_output_cap, replay_gemini_client
 from products.replay_vision.backend.learned_rules import ScanRules, load_scan_rules
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
+from products.replay_vision.backend.scope.load import experiment_id_of
 from products.replay_vision.backend.tags import slugify_tag
 from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.errors import ConsentWithdrawnError, FailureKind, ScannerFailureError
@@ -176,7 +176,7 @@ async def _call_scanner_provider(inputs: CallScannerProviderInputs) -> ScannerCa
     scanner: BaseScanner = scanner_from_snapshot(snapshot)
     scanner = await _inject_known_freeform_tags(scanner, inputs)
     scanner = await _inject_learned_rules(scanner, snapshot, inputs.team_id)
-    scanner = await _apply_experiment_scan_context(scanner, inputs)
+    scanner = await _apply_experiment_scan_context(scanner, inputs, experiment_id_of(snapshot))
     video_clock, navigation = await sync_to_async(_load_render)(
         inputs.team_id, inputs.exported_asset_id, llm_inputs.metadata.duration_seconds
     )
@@ -417,21 +417,26 @@ def _is_taglike(slug: str) -> bool:
     )
 
 
-async def _apply_experiment_scan_context(scanner: BaseScanner, inputs: CallScannerProviderInputs) -> BaseScanner:
-    """Give an experiment scanner the experiment description the workflow resolved.
+async def _apply_experiment_scan_context(
+    scanner: BaseScanner, inputs: CallScannerProviderInputs, experiment_id: int | None
+) -> BaseScanner:
+    """Give a scanner that watches an experiment the description the workflow resolved.
 
-    Scan-time context, never persisted (see `ExperimentScanner`). A no-op for the other types.
+    Scan-time context, never persisted. On the experiment it watches rather than the type it is: a
+    scope puts any answer format on an experiment, and gating on the type would leave a scoped
+    scanner judging a change it was never told about.
+
     The session's variant is never injected: the prompt stays blind to it, and the workflow stores
     it beside the model output. When the inputs carry no attribution, the source observation's
     persisted attribution stands in. Best effort there: a lookup failure must not fail the scan,
     and a row without attribution simply has nothing persisted to inject."""
-    if not isinstance(scanner, ExperimentScanner):
+    if experiment_id is None:
         return scanner
     context = inputs.experiment_context
     if context is None and inputs.experiment_variant is None:
         try:
             context = await sync_to_async(_load_persisted_experiment_context)(
-                inputs.observation_id, inputs.team_id, scanner.experiment_id
+                inputs.observation_id, inputs.team_id, experiment_id
             )
         except Exception:
             logger.warning("replay_vision.call_scanner_provider.experiment_context_fallback_failed", exc_info=True)

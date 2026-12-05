@@ -302,6 +302,11 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     # network blip mid-handshake — and recovers on reconnect. Never the unsupported-SSL signal,
     # which is the distinct "server does not support SSL" message.
     "ssl syscall error",
+    # The plain-TCP form of the same socket-level drop: libpq reports a reset while it opens the
+    # connection as "connection to server at ... failed: Connection reset by peer". A pooler,
+    # firewall or load balancer that resets one connection lets the next one through. The retry is
+    # bounded, so a firewall that resets every connection still fails once the attempts run out.
+    "connection reset by peer",
     "no connection to the server",
     "terminating connection due to",
     # psycopg's own message when libpq finds the socket already gone (PGconn.socket
@@ -455,6 +460,15 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     # backoff succeeds once the provider brings a member back up. Match the stable phrase
     # and exclude the volatile branch id.
     "no running members available for branch",
+    # A bare TCP RST, at connect time ("... failed: Connection reset by peer") or mid-stream
+    # ("could not receive data from server: Connection reset by peer"). Unlike libpq's bare
+    # "Connection refused" (nothing listening) or "Connection timed out" (no response at all) —
+    # both permanent wrong-host/port or firewall conditions that stay non-retryable, see source.py
+    # — a reset means something on the path actively killed an otherwise-reachable connection: a
+    # stateful firewall or load balancer idle-culling it, a backend's listen queue momentarily
+    # full, or the server restarting mid-handshake. Same transient class as the other drops above;
+    # a fresh connect recovers once whatever reset the connection clears.
+    "connection reset by peer",
 )
 
 # Supavisor (Supabase's connection pooler) doesn't surface a dropped upstream connection with a
@@ -1554,6 +1568,20 @@ def _is_pooler_login_cooldown_error(error: BaseException) -> bool:
     return "server login has been failing" in message and "server_login_retry" in message
 
 
+def _is_failed_transaction_error(error: BaseException) -> bool:
+    """True when `error` says the current transaction is already aborted and needs a rollback.
+
+    Real Postgres raises `InFailedSqlTransaction` (SQLSTATE 25P02) for this. A Postgres-wire-
+    compatible engine can surface the same downstream-aborted-transaction symptom through a
+    generic error class instead — observed as `InternalError` with "TransactionContext Error:
+    Current transaction is aborted (please ROLLBACK)" — so match on message too, mirroring
+    `_is_pooler_login_cooldown_error`.
+    """
+    if isinstance(error, psycopg.errors.InFailedSqlTransaction):
+        return True
+    return "transaction is aborted" in str(error).lower()
+
+
 def _is_activity_cancelled(error: BaseException) -> bool:
     """True when `error` is Temporal cancelling the activity, not a genuine query failure.
 
@@ -1659,7 +1687,7 @@ def _rls_active_from_conn(
         if (
             not connection.closed
             and not connection.broken
-            and not isinstance(e, psycopg.errors.InFailedSqlTransaction)
+            and not _is_failed_transaction_error(e)
             and not _is_unsupported_function_error(e, "row_security_active")
             and not _is_unsupported_statement_timeout_error(e)
             and not _is_statement_timeout_error(e)
@@ -1725,7 +1753,7 @@ def _xmin_capable_tables_from_conn(
         if (
             not connection.closed
             and not connection.broken
-            and not isinstance(e, psycopg.errors.InFailedSqlTransaction)
+            and not _is_failed_transaction_error(e)
             and not _is_unsupported_statement_timeout_error(e)
         ):
             structlog.get_logger().warning("Failed to detect xmin-capable tables for Postgres schemas", exc_info=e)

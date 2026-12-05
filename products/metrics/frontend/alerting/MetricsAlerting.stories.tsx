@@ -20,6 +20,7 @@ const FIRING_ALERT: PlatformAlertConfigurationApi = {
     last_error_message: null,
     state_timeline: [],
     destination_types: [],
+    managed_via: {},
     source_kind: 'metrics',
     source_config: {
         query: 'sum by (service_name) (rate(http_requests_errors_total{service_name="checkout"}[5m]))',

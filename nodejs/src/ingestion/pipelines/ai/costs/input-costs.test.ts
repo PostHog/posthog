@@ -277,11 +277,14 @@ describe('resolveCacheReportingExclusive()', () => {
     })
 })
 
+const priceInput = (event: PluginEvent, cost: ResolvedModelCost): string =>
+    calculateInputCost(event, cost, resolveCacheReportingExclusive(event))
+
 describe('calculateInputCost()', () => {
     describe('anthropic provider - cache handling', () => {
         it('calculates cost with cache read tokens using explicit costs', () => {
             const event = createAnthropicTestEvent(1000, 500)
-            const result = calculateInputCost(event, ANTHROPIC_MODEL)
+            const result = priceInput(event, ANTHROPIC_MODEL)
 
             // Read: 500 * 3e-7 = 0.00015
             // Regular: 1000 * 0.000003 = 0.003
@@ -291,7 +294,7 @@ describe('calculateInputCost()', () => {
 
         it('calculates cost with cache write tokens using explicit costs', () => {
             const event = createAnthropicTestEvent(1000, undefined, 300)
-            const result = calculateInputCost(event, ANTHROPIC_MODEL)
+            const result = priceInput(event, ANTHROPIC_MODEL)
 
             // Write: 300 * 0.00000375 = 0.001125
             // Regular: 1000 * 0.000003 = 0.003
@@ -301,7 +304,7 @@ describe('calculateInputCost()', () => {
 
         it('calculates cost with both read and write cache tokens', () => {
             const event = createAnthropicTestEvent(1000, 500, 300)
-            const result = calculateInputCost(event, ANTHROPIC_MODEL)
+            const result = priceInput(event, ANTHROPIC_MODEL)
 
             // Write: 300 * 0.00000375 = 0.001125
             // Read: 500 * 3e-7 = 0.00015
@@ -356,7 +359,7 @@ describe('calculateInputCost()', () => {
         ])('prices $name cache creation tokens', ({ cacheCreationTokens, ttlProperties, expectedCost }) => {
             const event = createAnthropicTestEvent(1000, undefined, cacheCreationTokens, ttlProperties)
 
-            const result = calculateInputCost(event, ANTHROPIC_MODEL)
+            const result = priceInput(event, ANTHROPIC_MODEL)
 
             expect(result).toBe(expectedCost)
         })
@@ -373,7 +376,7 @@ describe('calculateInputCost()', () => {
         ])('uses the aggregate when the TTL breakdown has $name', ({ ttlProperties }) => {
             const event = createAnthropicTestEvent(1000, undefined, 300, ttlProperties)
 
-            const result = calculateInputCost(event, ANTHROPIC_MODEL)
+            const result = priceInput(event, ANTHROPIC_MODEL)
 
             expect(result).toBe('0.004125')
         })
@@ -392,7 +395,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_creation_1h_input_tokens: 200,
             })
 
-            const result = calculateInputCost(event, customModel)
+            const result = priceInput(event, customModel)
 
             expect(result).toBe('0.0042')
         })
@@ -411,7 +414,7 @@ describe('calculateInputCost()', () => {
                 $ai_model: 'claude-2',
             })
 
-            const result = calculateInputCost(event, modelWithoutCacheWrite)
+            const result = priceInput(event, modelWithoutCacheWrite)
 
             // Write: 200 * 0.000008 * 1.25 = 0.002
             // Regular: 1000 * 0.000008 = 0.008
@@ -433,7 +436,7 @@ describe('calculateInputCost()', () => {
                 $ai_model: 'claude-2',
             })
 
-            const result = calculateInputCost(event, modelWithoutCacheRead)
+            const result = priceInput(event, modelWithoutCacheRead)
 
             // Read: 400 * 0.000008 * 0.1 = 0.00032
             // Regular: 1000 * 0.000008 = 0.008
@@ -443,7 +446,7 @@ describe('calculateInputCost()', () => {
 
         it('handles zero cache tokens correctly', () => {
             const event = createAnthropicTestEvent(1000, 0, 0)
-            const result = calculateInputCost(event, ANTHROPIC_MODEL)
+            const result = priceInput(event, ANTHROPIC_MODEL)
 
             // Regular: 1000 * 0.000003 = 0.003
             expectCostToBeCloseTo(result, 0.003)
@@ -451,7 +454,7 @@ describe('calculateInputCost()', () => {
 
         it('handles undefined cache tokens correctly', () => {
             const event = createAnthropicTestEvent(1000)
-            const result = calculateInputCost(event, ANTHROPIC_MODEL)
+            const result = priceInput(event, ANTHROPIC_MODEL)
 
             // Regular: 1000 * 0.000003 = 0.003
             expectCostToBeCloseTo(result, 0.003)
@@ -462,7 +465,7 @@ describe('calculateInputCost()', () => {
                 $ai_provider: 'ANTHROPIC',
             })
 
-            const result = calculateInputCost(event, ANTHROPIC_MODEL)
+            const result = priceInput(event, ANTHROPIC_MODEL)
 
             // Should still use Anthropic path
             // Read: 500 * 3e-7 = 0.00015
@@ -479,7 +482,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_creation_input_tokens: 200,
             })
 
-            const result = calculateInputCost(event, ANTHROPIC_MODEL)
+            const result = priceInput(event, ANTHROPIC_MODEL)
 
             // Should use Anthropic path because model contains "anthropic"
             // Write: 200 * 0.00000375 = 0.00075
@@ -498,7 +501,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_creation_input_tokens: 701,
             })
 
-            const result = calculateInputCost(event, ANTHROPIC_MODEL)
+            const result = priceInput(event, ANTHROPIC_MODEL)
 
             // Read: 13306 * 3e-7 = 0.0039918
             // Write: 701 * 0.00000375 = 0.00262875
@@ -517,7 +520,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_creation_input_tokens: '701',
             })
 
-            const result = calculateInputCost(event, ANTHROPIC_MODEL)
+            const result = priceInput(event, ANTHROPIC_MODEL)
 
             // Same as the numeric inclusive test — strings must produce identical results
             expectCostToBeCloseTo(result, 0.00663855, 8)
@@ -535,7 +538,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_input_tokens: 6287,
             })
 
-            const result = calculateInputCost(event, ANTHROPIC_MODEL)
+            const result = priceInput(event, ANTHROPIC_MODEL)
 
             // Exclusive accounting (same as standard Anthropic):
             // Read: 6287 * 3e-7 = 0.0018861
@@ -549,7 +552,7 @@ describe('calculateInputCost()', () => {
     describe('openai provider - cache handling', () => {
         it('calculates cost with cache read tokens using explicit costs', () => {
             const event = createOpenAITestEvent(1000, 400)
-            const result = calculateInputCost(event, OPENAI_MODEL)
+            const result = priceInput(event, OPENAI_MODEL)
 
             // Regular: (1000 - 400) * 0.0000025 = 600 * 0.0000025 = 0.0015
             // Read: 400 * 0.00000125 = 0.0005
@@ -609,7 +612,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_reporting_exclusive: exclusive,
             })
 
-            const result = calculateInputCost(event, model)
+            const result = priceInput(event, model)
 
             expectCostToBeCloseTo(result, expected)
         })
@@ -625,7 +628,7 @@ describe('calculateInputCost()', () => {
             })
 
             const event = createOpenAITestEvent(1000, 400, { $ai_model: 'gpt-4' })
-            const result = calculateInputCost(event, modelWithoutCacheRead)
+            const result = priceInput(event, modelWithoutCacheRead)
 
             // Regular: (1000 - 400) * 0.00003 = 600 * 0.00003 = 0.018
             // Read: 400 * 0.00003 * 0.5 = 0.006
@@ -635,7 +638,7 @@ describe('calculateInputCost()', () => {
 
         it('handles zero cache read tokens', () => {
             const event = createOpenAITestEvent(1000, 0)
-            const result = calculateInputCost(event, OPENAI_MODEL)
+            const result = priceInput(event, OPENAI_MODEL)
 
             // Regular: 1000 * 0.0000025 = 0.0025
             expectCostToBeCloseTo(result, 0.0025)
@@ -643,7 +646,7 @@ describe('calculateInputCost()', () => {
 
         it('handles undefined cache read tokens', () => {
             const event = createOpenAITestEvent(1000)
-            const result = calculateInputCost(event, OPENAI_MODEL)
+            const result = priceInput(event, OPENAI_MODEL)
 
             // Regular: 1000 * 0.0000025 = 0.0025
             expectCostToBeCloseTo(result, 0.0025)
@@ -657,7 +660,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_input_tokens: 400,
             })
 
-            const result = calculateInputCost(event, OPENAI_MODEL)
+            const result = priceInput(event, OPENAI_MODEL)
 
             // Should use OpenAI/default path (not Anthropic)
             // Regular: (1000 - 400) * 0.0000025 = 0.0015
@@ -689,13 +692,13 @@ describe('calculateInputCost()', () => {
                 $ai_cache_reporting_exclusive: exclusive,
             })
 
-            expectCostToBeCloseTo(calculateInputCost(event, model), 0.0246)
+            expectCostToBeCloseTo(priceInput(event, model), 0.0246)
             expect(event.properties!.$ai_cache_reporting_exclusive).toBe(exclusive)
         })
 
         it('calculates cost with cache read tokens using explicit costs', () => {
             const event = createGeminiTestEvent(10000, 4000)
-            const result = calculateInputCost(event, GEMINI_MODEL)
+            const result = priceInput(event, GEMINI_MODEL)
 
             // Regular: (10000 - 4000) * 0.00000125 = 6000 * 0.00000125 = 0.0075
             // Read: 4000 * 3.1e-7 = 0.00124
@@ -705,7 +708,7 @@ describe('calculateInputCost()', () => {
 
         it('handles zero cache read tokens', () => {
             const event = createGeminiTestEvent(10000, 0)
-            const result = calculateInputCost(event, GEMINI_MODEL)
+            const result = priceInput(event, GEMINI_MODEL)
 
             // Regular: 10000 * 0.00000125 = 0.0125
             expectCostToBeCloseTo(result, 0.0125)
@@ -723,7 +726,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_input_tokens: 400,
             })
 
-            const result = calculateInputCost(event, customModel)
+            const result = priceInput(event, customModel)
 
             // Regular: (1000 - 400) * 0.000001 = 0.0006
             // Read: 400 * 0.000001 * 0.5 = 0.0002
@@ -738,7 +741,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_input_tokens: 400,
             })
 
-            const result = calculateInputCost(event, customModel)
+            const result = priceInput(event, customModel)
 
             // Should use default path
             // Regular: (1000 - 400) * 0.000001 = 0.0006
@@ -753,7 +756,7 @@ describe('calculateInputCost()', () => {
 
         it('returns 0 when properties is undefined', () => {
             const event = createAIEvent()
-            const result = calculateInputCost(event, testModel)
+            const result = priceInput(event, testModel)
 
             expect(result).toBe('0')
         })
@@ -761,7 +764,7 @@ describe('calculateInputCost()', () => {
         it('returns 0 when input tokens is 0', () => {
             const event = createAIEvent({ $ai_input_tokens: 0 })
 
-            const result = calculateInputCost(event, testModel)
+            const result = priceInput(event, testModel)
 
             expect(result).toBe('0')
         })
@@ -769,14 +772,14 @@ describe('calculateInputCost()', () => {
         it('handles undefined input tokens', () => {
             const event = createAIEvent({ $ai_model: 'test-model' })
 
-            const result = calculateInputCost(event, testModel)
+            const result = priceInput(event, testModel)
 
             expect(result).toBe('0')
         })
 
         it('resolves to exclusive accounting when cache read tokens exceed input tokens', () => {
             const event = createOpenAITestEvent(100, 200, { $ai_model: 'gpt-4' })
-            const result = calculateInputCost(event, testModel)
+            const result = priceInput(event, testModel)
 
             // Read: 200 * 0.000001 * 0.5 = 0.0001
             // Regular: 100 * 0.000001 = 0.0001
@@ -787,14 +790,14 @@ describe('calculateInputCost()', () => {
 
         it('handles very large token counts', () => {
             const event = createOpenAITestEvent(1e10, 5e9, { $ai_model: 'gpt-4' })
-            const result = calculateInputCost(event, testModel)
+            const result = priceInput(event, testModel)
 
             expect(parseFloat(result)).toBeGreaterThan(0)
         })
 
         it('handles negative token counts gracefully', () => {
             const event = createOpenAITestEvent(-1000, undefined, { $ai_model: 'gpt-4' })
-            const result = calculateInputCost(event, testModel)
+            const result = priceInput(event, testModel)
 
             // Should calculate even with negative (though invalid in practice)
             expect(parseFloat(result)).toBeLessThan(0)
@@ -809,7 +812,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_creation_input_tokens: null as any,
             })
 
-            const result = calculateInputCost(event, testModel)
+            const result = priceInput(event, testModel)
 
             // Should treat null as 0
             expectCostToBeCloseTo(result, 0.001)
@@ -822,7 +825,7 @@ describe('calculateInputCost()', () => {
         it('handles undefined provider and model', () => {
             const event = createAIEvent({ $ai_input_tokens: 1000 })
 
-            const result = calculateInputCost(event, testModel)
+            const result = priceInput(event, testModel)
 
             // Should use default path
             expectCostToBeCloseTo(result, 0.001)
@@ -835,7 +838,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_creation_input_tokens: 200,
             })
 
-            const result = calculateInputCost(event, ANTHROPIC_MODEL)
+            const result = priceInput(event, ANTHROPIC_MODEL)
 
             // Should use Anthropic path because "anthropic" is in model
             // Write: 200 * 0.00000375 = 0.00075
@@ -861,7 +864,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_input_tokens: 400,
             })
 
-            const result = calculateInputCost(event, anthropicModel)
+            const result = priceInput(event, anthropicModel)
 
             // Should NOT match Anthropic because "anthro" != "anthropic"
             // Uses default path: (1000-400) * 0.000003 + 400 * 0.000003 * 0.5
@@ -886,7 +889,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_creation_input_tokens: 200,
             })
 
-            const result = calculateInputCost(event, anthropicModel)
+            const result = priceInput(event, anthropicModel)
 
             // Should match Anthropic path (case-insensitive)
             // Write: 200 * 0.00000375 = 0.00075
@@ -905,7 +908,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_input_tokens: 36216,
             })
 
-            const result = calculateInputCost(event, ANTHROPIC_MODEL)
+            const result = priceInput(event, ANTHROPIC_MODEL)
 
             // Should use Anthropic path because model starts with "claude"
             // Read: 36216 * 3e-7 = 0.0108648
@@ -922,7 +925,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_input_tokens: 500,
             })
 
-            const result = calculateInputCost(event, ANTHROPIC_MODEL)
+            const result = priceInput(event, ANTHROPIC_MODEL)
 
             // Should use Anthropic path because model starts with "claude"
             // Read: 500 * 3e-7 = 0.00015
@@ -939,7 +942,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_input_tokens: 400,
             })
 
-            const result = calculateInputCost(event, ANTHROPIC_MODEL)
+            const result = priceInput(event, ANTHROPIC_MODEL)
 
             // Should use Anthropic path (case-insensitive model check)
             // Read: 400 * 3e-7 = 0.00012
@@ -954,7 +957,7 @@ describe('calculateInputCost()', () => {
             const event = createOpenAITestEvent(1000, 400, {
                 $ai_cache_reporting_exclusive: true,
             })
-            const result = calculateInputCost(event, OPENAI_MODEL)
+            const result = priceInput(event, OPENAI_MODEL)
 
             // Exclusive: no subtraction of cache tokens from input
             // Regular: 1000 * 0.0000025 = 0.0025
@@ -967,7 +970,7 @@ describe('calculateInputCost()', () => {
             const event = createAnthropicTestEvent(1000, 500, undefined, {
                 $ai_cache_reporting_exclusive: false,
             })
-            const result = calculateInputCost(event, ANTHROPIC_MODEL)
+            const result = priceInput(event, ANTHROPIC_MODEL)
 
             // Inclusive: subtracts cache tokens from input
             // Read: 500 * 3e-7 = 0.00015
@@ -978,7 +981,7 @@ describe('calculateInputCost()', () => {
 
         it('writes resolved value back to event properties', () => {
             const event = createAnthropicTestEvent(1000)
-            calculateInputCost(event, ANTHROPIC_MODEL)
+            priceInput(event, ANTHROPIC_MODEL)
             expect(event.properties!['$ai_cache_reporting_exclusive']).toBe(true)
         })
     })
@@ -1005,7 +1008,7 @@ describe('calculateInputCost()', () => {
                 $ai_audio_input_tokens: 200,
             })
 
-            const result = calculateInputCost(event, audioModel)
+            const result = priceInput(event, audioModel)
 
             // Text: (1000 - 200) × 0.0000025 = 0.002
             // Audio: 200 × 0.00004 = 0.008
@@ -1026,7 +1029,7 @@ describe('calculateInputCost()', () => {
                 $ai_audio_input_tokens: 200,
             })
 
-            const result = calculateInputCost(event, modelWithoutAudioRate)
+            const result = priceInput(event, modelWithoutAudioRate)
 
             // Audio falls back to prompt rate, so total stays at 1000 × 0.000001 = 0.001
             expectCostToBeCloseTo(result, 0.001)
@@ -1041,7 +1044,7 @@ describe('calculateInputCost()', () => {
                 $ai_audio_input_tokens: 200,
             })
 
-            const result = calculateInputCost(event, {
+            const result = priceInput(event, {
                 ...audioModel,
                 cost: { ...audioModel.cost, cache_read_token: 0.00000125 },
             })
@@ -1073,7 +1076,7 @@ describe('calculateInputCost()', () => {
                 $ai_image_input_tokens: 400,
             })
 
-            const result = calculateInputCost(event, imageInputModel)
+            const result = priceInput(event, imageInputModel)
 
             // Text: (1000 - 400) × 3e-7 = 0.00018
             // Image: 400 × 3e-7 = 0.00012
@@ -1102,7 +1105,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_image_tokens: 100,
             })
 
-            const result = calculateInputCost(event, imageCacheModel)
+            const result = priceInput(event, imageCacheModel)
 
             expectCostToBeCloseTo(result, 100 * 2.5e-8, 12)
         })
@@ -1118,7 +1121,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_image_tokens: 200,
             })
 
-            const result = calculateInputCost(event, imageCacheModel)
+            const result = priceInput(event, imageCacheModel)
 
             expectCostToBeCloseTo(result, 100 * 2.5e-7 + 200 * 2.5e-8, 12)
         })
@@ -1134,7 +1137,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_image_tokens: 100,
             })
 
-            const result = calculateInputCost(event, imageCacheModel)
+            const result = priceInput(event, imageCacheModel)
 
             expectCostToBeCloseTo(result, 50 * 2.5e-7 + 100 * 2.5e-7 + 100 * 2.5e-8, 12)
         })
@@ -1148,7 +1151,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_input_tokens: 200,
             })
 
-            const result = calculateInputCost(event, imageCacheModel)
+            const result = priceInput(event, imageCacheModel)
 
             expectCostToBeCloseTo(result, 100 * 2.5e-7 + 200 * 2.5e-8, 12)
         })
@@ -1174,7 +1177,7 @@ describe('calculateInputCost()', () => {
                     cost: { ...imageCacheModel.cost, audio: 5e-7, input_audio_cache: 5e-8 },
                 }
 
-                const result = calculateInputCost(event, model)
+                const result = priceInput(event, model)
 
                 const expected =
                     100 * 2.5e-7 + // uncached text
@@ -1198,7 +1201,7 @@ describe('calculateInputCost()', () => {
                 $ai_audio_input_tokens: 200,
             })
 
-            const result = calculateInputCost(event, {
+            const result = priceInput(event, {
                 ...imageInputModel,
                 model: 'gpt-4o-audio-preview',
                 cost: {
@@ -1228,7 +1231,7 @@ describe('calculateInputCost()', () => {
                 cost: { ...ANTHROPIC_MODEL.cost, image: 5e-7 },
             }
 
-            const result = calculateInputCost(event, anthropicWithImage)
+            const result = priceInput(event, anthropicWithImage)
 
             // Anthropic exclusive: uncachedTokens = 100 - 200 = -100 (clamped to 0)
             // Image: 200 × 5e-7 = 0.0001
@@ -1258,7 +1261,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_creation_input_tokens: cacheWriteTokens,
             })
 
-            const result = calculateInputCost(event, multiModalCost)
+            const result = priceInput(event, multiModalCost)
 
             // Text: 400 × 3e-7 = 0.00012
             // Audio: 200 × 0.000001 = 0.0002
@@ -1297,7 +1300,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_audio_tokens: 50,
             })
 
-            const result = calculateInputCost(event, audioCacheModel)
+            const result = priceInput(event, audioCacheModel)
 
             // Cached text: 250 × 0.000000075 = 0.00001875
             // Uncached text: (1000 - 250 - 200) × 0.00000015 = 550 × 0.00000015 = 0.0000825
@@ -1328,7 +1331,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_audio_tokens: 50,
             })
 
-            const result = calculateInputCost(event, modelWithoutAudioCacheRate)
+            const result = priceInput(event, modelWithoutAudioCacheRate)
 
             // Cached text: 250 × 0.000000075 = 0.00001875
             // Cached audio (falls back to text cache rate): 50 × 0.000000075 = 0.000003750
@@ -1358,7 +1361,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_audio_tokens: 50,
             })
 
-            const result = calculateInputCost(event, modelWithNoCacheRates)
+            const result = priceInput(event, modelWithNoCacheRates)
 
             // Cached text (default 0.5 multiplier): 250 × 0.000001 × 0.5 = 0.000125
             // Cached audio (default 0.5 multiplier on prompt): 50 × 0.000001 × 0.5 = 0.000025
@@ -1380,7 +1383,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_audio_tokens: 300, // > audio_input
             })
 
-            const result = calculateInputCost(event, audioCacheModel)
+            const result = priceInput(event, audioCacheModel)
 
             // Effective cached_audio = min(300, 100, 400) = 100
             // Cached text: (400 - 100) × 0.000000075 = 300 × 0.000000075 = 0.0000225
@@ -1401,7 +1404,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_audio_tokens: 200, // > cache_read total
             })
 
-            const result = calculateInputCost(event, audioCacheModel)
+            const result = priceInput(event, audioCacheModel)
 
             // Effective cached_audio = min(200, 200, 50) = 50
             // Cached text: (50 - 50) × cache_rate = 0
@@ -1422,7 +1425,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_audio_tokens: 0,
             })
 
-            const result = calculateInputCost(event, audioCacheModel)
+            const result = priceInput(event, audioCacheModel)
 
             // Same as no $ai_cache_read_audio_tokens at all:
             // Cached text: 300 × 0.000000075 = 0.0000225
@@ -1456,7 +1459,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_audio_tokens: 30,
             })
 
-            const result = calculateInputCost(event, anthropicWithAudioCache)
+            const result = priceInput(event, anthropicWithAudioCache)
 
             // Anthropic exclusive: input_tokens does NOT include cached.
             // Cached text: (200 - 30) × 3e-7 = 170 × 3e-7 = 0.000051
@@ -1478,7 +1481,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_audio_tokens: -50, // malformed
             })
 
-            const result = calculateInputCost(event, audioCacheModel)
+            const result = priceInput(event, audioCacheModel)
 
             // Negative clamps to 0; result should match the no-cached-audio case.
             // Cached text: 300 × 0.000000075 = 0.0000225
@@ -1511,7 +1514,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_audio_tokens: 30,
             })
 
-            const result = calculateInputCost(event, anthropicAudioCacheModel)
+            const result = priceInput(event, anthropicAudioCacheModel)
 
             // Anthropic exclusive: input excludes both cache_read and cache_write.
             // Cache write: 100 × 0.00000375 = 0.000375
@@ -1551,7 +1554,7 @@ describe('calculateInputCost()', () => {
                 $ai_cache_read_audio_tokens: 30,
             })
 
-            const result = calculateInputCost(event, vercelAnthropicAudioModel)
+            const result = priceInput(event, vercelAnthropicAudioModel)
 
             // Inclusive: input_tokens INCLUDES cache. So:
             //   uncached_text = input - cached_text - audio - image
