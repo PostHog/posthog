@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal
 
@@ -304,6 +304,17 @@ def realtime_cohorts_available(*, team_id: int) -> bool:
     from products.cohorts.backend.realtime_teams import is_serving_team
 
     return is_serving_team(team_id)
+
+
+def criterion_realtime_reason(criterion: Mapping[str, Any]) -> str | None:
+    """Why one criterion, compiled as a cohort save compiles it, keeps its cohort out of realtime, or None when it doesn't.
+
+    The reason is a `CohortRealtimeUnavailableReason` value.
+    """
+    from products.cohorts.backend.realtime_state import criterion_realtime_reason as reason_for
+
+    reason = reason_for(criterion)
+    return None if reason is None else reason.value
 
 
 def find_cohort_by_description_prefix(*, team_id: int, prefix: str) -> CohortSummary | None:

@@ -27,6 +27,7 @@ import {
     criterionFlagCallProblem,
     flagCallProblemText,
 } from 'products/cohorts/frontend/criteria/flagCallCriterionProblem'
+import { CohortCriterionRealtimeTag } from 'products/cohorts/frontend/realtime/CohortCriterionRealtimeTag'
 
 export interface CohortCriteriaRowBuilderProps {
     id: CohortLogicProps['id']
@@ -40,6 +41,7 @@ export interface CohortCriteriaRowBuilderProps {
 }
 
 export function CohortCriteriaRowBuilder({
+    id,
     type,
     groupIndex,
     index,
@@ -135,6 +137,7 @@ export function CohortCriteriaRowBuilder({
                             </>
                         </KeaField>
                         <div className="CohortCriteriaRow__inline-divider" />
+                        <CohortCriterionRealtimeTag id={id} groupIndex={groupIndex} index={index} />
                         <LemonButton icon={<IconCopy />} onClick={() => duplicateFilter(groupIndex, index)} />
                         {!hideDeleteIcon && (
                             <LemonButton icon={<IconTrash />} onClick={() => removeFilter(groupIndex, index)} />

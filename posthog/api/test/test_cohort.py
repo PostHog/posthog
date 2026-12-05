@@ -10656,3 +10656,76 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             {"access": "serving", "cohorts_used": 1, "max_cohorts": 3},
             {"access": "off", "cohorts_used": None, "max_cohorts": None},
         )
+
+
+class TestCohortRealtimeCriteria(APIBaseTest):
+    def _check(self, properties: dict) -> Any:
+        return self.client.post(
+            f"/api/projects/{self.team.id}/cohorts/realtime_criteria/",
+            {"filters": {"properties": properties}},
+            format="json",
+        )
+
+    def test_each_criterion_says_whether_it_can_update_in_real_time(self) -> None:
+        RealtimeCohortTeamAccess.objects.create(
+            team=self.team, level=RealtimeCohortLevel.SERVING, purpose=RealtimeCohortAccessPurpose.BETA
+        )
+        pageview: dict[str, Any] = {
+            "type": "behavioral",
+            "key": "$pageview",
+            "event_type": "events",
+            "value": "performed_event",
+            "time_value": 7,
+            "time_interval": "day",
+        }
+        action = create_action(team=self.team, name="Signed up", steps_json=[{"event": "signed_up"}])
+        daily = Cohort.objects.create(team=self.team, name="Daily", cohort_type=None, filters={})
+
+        response = self._check(
+            {
+                "type": "OR",
+                "values": [
+                    {
+                        "type": "AND",
+                        "values": [
+                            pageview,
+                            {"type": "person", "key": "email", "value": ["a@example.com"], "operator": "exact"},
+                            {**pageview, "key": action.id, "event_type": "actions"},
+                        ],
+                    },
+                    {
+                        "type": "AND",
+                        "values": [
+                            {"type": "cohort", "key": "id", "value": daily.id},
+                            {
+                                "type": "person_metadata",
+                                "key": "created_at",
+                                "operator": "is_date_after",
+                                "value": "2024-01-01",
+                            },
+                            {**pageview, **_HOURS_RANGE},
+                            {"type": "behavioral", "key": "$pageview"},
+                        ],
+                    },
+                ],
+            }
+        )
+
+        assert response.status_code == 200, response.json()
+        assert response.json() == {
+            "criteria": [
+                {"path": [0, 0], "realtime": True, "reason": None},
+                {"path": [0, 1], "realtime": True, "reason": None},
+                {"path": [0, 2], "realtime": False, "reason": "action_criteria"},
+                {"path": [1, 0], "realtime": False, "reason": "includes_non_realtime_cohort"},
+                {"path": [1, 1], "realtime": False, "reason": "unsupported_criteria"},
+                {"path": [1, 2], "realtime": False, "reason": "unsupported_time_range"},
+            ]
+        }
+
+    def test_a_project_without_realtime_cohorts_is_refused(self) -> None:
+        response = self._check(
+            {"type": "AND", "values": [{"type": "person", "key": "email", "value": ["a@example.com"]}]}
+        )
+
+        assert (response.status_code, response.json()["code"]) == (400, "realtime_unavailable")

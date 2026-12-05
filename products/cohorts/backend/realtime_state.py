@@ -227,6 +227,24 @@ def _criteria_reason(cohort: Cohort) -> tuple[bool, CohortRealtimeUnavailableRea
     return has_bytecode_and_error, None
 
 
+def criterion_realtime_reason(leaf: Mapping[str, Any]) -> CohortRealtimeUnavailableReason | None:
+    """Why one criterion, compiled as a save compiles it, keeps its cohort out of realtime, or None when it doesn't.
+
+    The checks are the ones `_criteria_reason` and `_unpreparable_reason` apply to a whole cohort, read for one criterion.
+    """
+    if leaf.get("type") == "person_metadata":
+        return CohortRealtimeUnavailableReason.UNSUPPORTED_CRITERIA
+    if leaf.get("bytecode") is None or leaf.get("bytecode_error"):
+        if leaf.get("type") == "cohort" and not leaf.get("bytecode_error"):
+            return CohortRealtimeUnavailableReason.INCLUDES_NON_REALTIME_COHORT
+        if leaf.get("type") == "behavioral" and (leaf.get("event_type") == "actions" or is_action_key(leaf.get("key"))):
+            return CohortRealtimeUnavailableReason.ACTION_CRITERIA
+        return CohortRealtimeUnavailableReason.UNSUPPORTED_CRITERIA
+    if leaf_drop_reason(leaf) == UNSUPPORTED_STATE_VARIANT:
+        return CohortRealtimeUnavailableReason.UNSUPPORTED_TIME_RANGE
+    return None
+
+
 def _unpreparable_reason(cohort: Cohort) -> CohortRealtimeUnavailableReason | None:
     """Why the pipeline can't prepare this cohort's criteria, or None when no reason names it.
 

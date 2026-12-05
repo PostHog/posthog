@@ -161,6 +161,36 @@ export function cohortCsvTooLargeMessage(maxBytes: number): string {
     return `CSV file is larger than the limit of ${formatCohortCsvLimit(maxBytes)}. Split the file into smaller parts and upload them one at a time.`
 }
 
+/** The cohort's criteria in the shape the API stores, without the fields only the editor uses. */
+export function cohortFiltersForApi(cohort: CohortType): Record<string, any> {
+    return {
+        properties: {
+            ...applyAllCriteriaGroup(
+                applyAllNestedCriteria(cohort, (criteriaList) =>
+                    criteriaList.map(
+                        (c) =>
+                            ({
+                                ...c,
+                                // Cohort and person criteria keep their value in value_property, because value holds the criterion type.
+                                ...('value_property' in c ? { value: c.value_property } : {}),
+                                value_property: undefined,
+                                sort_key: undefined,
+                            }) as AnyCohortCriteriaType
+                    )
+                ),
+                (groupList) =>
+                    groupList.map((g) => ({
+                        ...g,
+                        id: undefined,
+                        sort_key: undefined,
+                    }))
+            ).filters.properties,
+            id: undefined,
+        },
+        filterTestAccounts: cohort.filters.filterTestAccounts,
+    }
+}
+
 export function createCohortFormData(
     cohort: CohortType,
     { preserveStaticFilters = false }: { preserveStaticFilters?: boolean } = {}
@@ -175,36 +205,7 @@ export function createCohortFormData(
             : {}),
         ...(typeof cohort._create_in_folder === 'string' ? { _create_in_folder: cohort._create_in_folder } : {}),
         filters: JSON.stringify(
-            cohort.is_static && !preserveStaticFilters
-                ? {
-                      properties: {},
-                  }
-                : /* Overwrite value with value_property for cases where value is not a behavior enum (i.e., cohort and person filters) */
-                  {
-                      properties: {
-                          ...applyAllCriteriaGroup(
-                              applyAllNestedCriteria(cohort, (criteriaList) =>
-                                  criteriaList.map(
-                                      (c) =>
-                                          ({
-                                              ...c,
-                                              ...('value_property' in c ? { value: c.value_property } : {}),
-                                              value_property: undefined,
-                                              sort_key: undefined,
-                                          }) as AnyCohortCriteriaType
-                                  )
-                              ),
-                              (groupList) =>
-                                  groupList.map((g) => ({
-                                      ...g,
-                                      id: undefined,
-                                      sort_key: undefined,
-                                  }))
-                          ).filters.properties,
-                          id: undefined,
-                      },
-                      filterTestAccounts: cohort.filters.filterTestAccounts,
-                  }
+            cohort.is_static && !preserveStaticFilters ? { properties: {} } : cohortFiltersForApi(cohort)
         ),
     }
 
