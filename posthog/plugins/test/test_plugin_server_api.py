@@ -132,8 +132,11 @@ CODE_SEND = {
 
 
 def _is_a_code_send_cdp_api_accepts(path: str, authorization: str, body: bytes) -> bool:
+    scheme, _, token = authorization.partition(" ")
+    if scheme != "Bearer":
+        return False
     try:
-        claims = WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_PURPOSE.verify(authorization.removeprefix("Bearer "))
+        claims = WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_PURPOSE.verify(token)
         sent = json.loads(body)
     except (jwt.PyJWTError, ValueError):
         return False
@@ -171,7 +174,7 @@ def _start_cdp_api(
 
         def do_POST(self) -> None:
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            media_type = self.headers.get("Content-Type", "").split(";")[0].strip()
+            media_type = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
             if media_type != "application/json" or not _is_a_code_send_cdp_api_accepts(
                 self.path, self.headers.get("Authorization", ""), body
             ):
