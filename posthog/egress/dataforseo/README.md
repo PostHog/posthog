@@ -16,6 +16,8 @@ The budget is an operator ceiling read from settings at acquire time:
 - `DATAFORSEO_EGRESS_HOURLY_BUDGET` (default 2,000) caps what a runaway caller can spend before anyone notices.
 - `DATAFORSEO_EGRESS_DAILY_BUDGET` (default 10,000, about \$40 at the live price) caps a day's spend.
 
+These are the account's limits. Every caller so far runs on `BATCH`, which the default reserve stops at 70% of each window: 42 calls a minute, 1,400 an hour and 7,000 a day. The rest is held for a `NORMAL` caller.
+
 Every call is billed, so these numbers cap a bill as much as a rate.
 The account's daily cost limit, set in the DataForSEO dashboard, is the hard stop: a call past it fails with status `40203`.
 

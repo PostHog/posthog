@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 import time
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -58,7 +59,8 @@ LIVE_TIMEOUT_SECONDS: tuple[float, float] = (10.0, 150.0)
 STATUS_OK = 20000
 # 40101 is the search engine failing the request, which a retry usually gets past. DataForSEO bills no failed task.
 RETRYABLE_STATUS_CODES = frozenset({40101, 40202, 40209, 50000, 50301, 50401})
-RETRYABLE_HTTP_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+# A 502 or 504 can come after a live task that ran and was billed, like a timeout, so neither is sent again.
+RETRYABLE_HTTP_STATUS_CODES = frozenset({429, 500, 503})
 MAX_ATTEMPTS = 3
 RETRY_BASE_SECONDS = 10
 MAX_PACE_SECONDS = 60.0
@@ -241,6 +243,11 @@ class DataForSEOEngine:
         self.model = endpoint.model
         self._endpoint = endpoint
         self._sessions = _ThreadSessions(trust_env=True)
+        self._revoked = threading.Event()
+
+    def revoke(self) -> None:
+        """The project's flag or setting turned the engine off during a run: make no more calls."""
+        self._revoked.set()
 
     def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
         # `trace_id` and `custom_properties` carry PostHog ids for the gateway's events. None of them may reach
@@ -257,6 +264,8 @@ class DataForSEOEngine:
             )
         if endpoint.refuse_search_operators and _SEARCH_OPERATOR.search(prompt):
             return self._failed("search_operator: this engine does not run prompts with search operators such as site:")
+        if self._revoked.is_set():
+            return self._failed("engine_turned_off: the engine was turned off during the run")
         live = post_live(endpoint.path, task, self._sessions, team_id=team_id)
         if live.error is not None:
             logger.warning("aeo_dataforseo_check_failed", engine=self.name, error=live.error)

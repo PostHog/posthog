@@ -29,7 +29,7 @@ from products.aeo.backend.engines import (
 )
 from products.aeo.backend.facade.contracts import EngineNotFoundError, EngineSettingUpdate
 from products.aeo.backend.models import AEOCitationCheck
-from products.aeo.backend.runner import run_citation_checks
+from products.aeo.backend.runner import revoke_closed_engines, run_citation_checks
 from products.aeo.backend.seeding import PromptCandidate, upsert_prompts
 from products.aeo.backend.test.factories import create_own_brand
 
@@ -122,6 +122,8 @@ def dataforseo_account() -> Iterator[None]:
             LiveResult(result=RESULT, cost_usd=0.004),
             2,
         ),
+        # A 504 can follow a live task that ran and was billed, so it is not sent again.
+        ("gateway_timeout_is_not_retried", [{"status": 504, "body": "timeout"}], LiveResult(error="http_504"), 1),
         ("not_json", [{"body": "<html>"}], LiveResult(error="invalid_response: the body is not JSON"), 1),
         ("timeout_is_not_retried", [{"body": requests.ReadTimeout("read timed out")}], None, 1),
     ]
@@ -338,3 +340,33 @@ def test_the_flag_is_read_for_the_project_and_its_organization(team: Team) -> No
 
     assert flag.call_args.args == ("aeo-dataforseo-engines", str(team.uuid))
     assert flag.call_args.kwargs["groups"] == {"organization": str(team.organization_id), "project": str(team.id)}
+
+
+@pytest.mark.parametrize(
+    "flag_on, engine_on, calls",
+    [
+        pytest.param(True, True, 1, id="still_allowed"),
+        pytest.param(False, True, 0, id="flag_pulled_during_the_run"),
+        pytest.param(True, False, 0, id="engine_turned_off_during_the_run"),
+    ],
+)
+def test_a_run_stops_calling_an_engine_its_gate_closed_on(
+    team: Team, flag_on: bool, engine_on: bool, calls: int
+) -> None:
+    with _in_flag(True):
+        update_engine_setting(team.id, CHATGPT_APP, EngineSettingUpdate(enabled=True))
+    engine = build_engine(CHATGPT_APP)
+    with _in_flag(True):
+        update_engine_setting(team.id, CHATGPT_APP, EngineSettingUpdate(enabled=engine_on))
+
+    with _in_flag(flag_on):
+        revoke_closed_engines(team, [engine])
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as dataforseo:
+        dataforseo.add(
+            responses.POST, f"{DATAFORSEO_API_URL}{ENDPOINTS[CHATGPT_APP].path}", json=envelope(result=[RESULT])
+        )
+
+        check = engine.run("q?", trace_id="trace-1", custom_properties={"team_id": str(team.id)})
+
+        assert len(dataforseo.calls) == calls
+    assert (check.error is None) is bool(calls)

@@ -18,7 +18,7 @@ import hashlib
 import threading
 from collections.abc import Callable
 from dataclasses import field
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 from urllib.parse import urlparse
 
 from django.conf import settings
@@ -127,6 +127,15 @@ class CitationEngine(Protocol):
     mode: CheckMode
 
     def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck: ...
+
+
+@runtime_checkable
+class RevocableEngine(Protocol):
+    """An engine a run can turn off part way, when the project's flag or setting closes on it."""
+
+    name: str
+
+    def revoke(self) -> None: ...
 
 
 class _ThreadSessions:
