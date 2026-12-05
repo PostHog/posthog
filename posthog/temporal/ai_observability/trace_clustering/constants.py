@@ -31,6 +31,7 @@ WORKFLOW_EXECUTION_TIMEOUT = timedelta(minutes=45)  # Covers all activity budget
 COORDINATOR_EXECUTION_TIMEOUT = timedelta(hours=20)
 # Temporal configuration
 WORKFLOW_NAME = "llma-trace-clustering"
+CLUSTER_TREND_WORKFLOW_NAME = "llma-cluster-trends"
 COORDINATOR_WORKFLOW_NAME = "llma-trace-clustering-coordinator"
 COORDINATOR_SCHEDULE_ID = "llma-trace-clustering-coordinator-schedule"
 CHILD_WORKFLOW_ID_PREFIX = "llma-trace-clustering-team"

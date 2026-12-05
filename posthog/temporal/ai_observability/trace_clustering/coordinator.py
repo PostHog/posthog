@@ -58,6 +58,12 @@ with temporalio.workflow.unsafe.imports_passed_through():
         get_team_ids_for_ai_observability,
     )
 
+    from products.ai_observability.backend.facade.clustering_runtime import (
+        PLAN_CLUSTER_TRENDS,
+        RUN_CLUSTER_TREND_DAY,
+        TrendTarget,
+    )
+
 logger = structlog.get_logger(__name__)
 
 
@@ -114,7 +120,6 @@ class TraceClusteringCoordinatorWorkflow(PostHogWorkflow):
     @temporalio.workflow.run
     async def run(self, inputs: TraceClusteringCoordinatorInputs) -> dict[str, Any]:
         """Execute coordinator workflow."""
-
         # Phase A: resolve teams and filters.
         # On continuation legs, these are passed in directly to avoid
         # re-running expensive ClickHouse queries.
@@ -305,3 +310,38 @@ class TraceClusteringCoordinatorWorkflow(PostHogWorkflow):
             "total_items": results_so_far["total_items"],
             "total_clusters": results_so_far["total_clusters"],
         }
+
+
+@temporalio.workflow.defn(name=constants.CLUSTER_TREND_WORKFLOW_NAME)
+class ClusterTrendWorkflow(PostHogWorkflow):
+    @temporalio.workflow.run
+    async def run(self) -> dict[str, int]:
+        plan = await temporalio.workflow.execute_activity(
+            PLAN_CLUSTER_TRENDS,
+            temporalio.workflow.now().isoformat(),
+            result_type=list[TrendTarget],
+            start_to_close_timeout=DISCOVERY_ACTIVITY_TIMEOUT,
+            retry_policy=DISCOVERY_ACTIVITY_RETRY_POLICY,
+        )
+        failed_jobs: set[tuple[int, str]] = set()
+        first_failure = None
+        for target in plan:
+            job = (target.team_id, target.job_id)
+            if job in failed_jobs:
+                continue
+            try:
+                await temporalio.workflow.execute_activity(
+                    RUN_CLUSTER_TREND_DAY,
+                    target,
+                    start_to_close_timeout=constants.COMPUTE_ACTIVITY_TIMEOUT + constants.LLM_ACTIVITY_TIMEOUT,
+                    schedule_to_close_timeout=constants.COMPUTE_SCHEDULE_TO_CLOSE_TIMEOUT
+                    + constants.LLM_SCHEDULE_TO_CLOSE_TIMEOUT,
+                    heartbeat_timeout=constants.LLM_HEARTBEAT_TIMEOUT,
+                    retry_policy=constants.COMPUTE_ACTIVITY_RETRY_POLICY,
+                )
+            except temporalio.exceptions.ActivityError as error:
+                failed_jobs.add(job)
+                first_failure = first_failure or error
+        if first_failure is not None:
+            raise first_failure
+        return {"trend_days": len(plan)}

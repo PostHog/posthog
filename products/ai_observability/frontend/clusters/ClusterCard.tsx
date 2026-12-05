@@ -3,11 +3,11 @@ import clsx from 'clsx'
 import { IconChevronDown, IconChevronRight } from '@posthog/icons'
 import { LemonButton, LemonTag, Link, Tooltip } from '@posthog/lemon-ui'
 
-import { getSeriesColor } from 'lib/colors'
 import { urls } from 'scenes/urls'
 
 import { formatErrorRate, formatLLMCost, formatLLMLatency, formatTokens } from '../utils'
 import { ClusterDescription } from './ClusterDescriptionComponents'
+import { getClusterColor } from './clusterMapSeries'
 import { ClusterTraceList } from './ClusterTraceList'
 import { CLUSTERED_ITEM_LABELS, NOISE_CLUSTER_ID } from './constants'
 import { Cluster, ClusterMetrics, ClusteringLevel, TraceSummary } from './types'
@@ -41,7 +41,7 @@ export function ClusterCard({
     const isOutlierCluster = cluster.cluster_id === NOISE_CLUSTER_ID
     const itemLabel = CLUSTERED_ITEM_LABELS[clusteringLevel]
 
-    const clusterColor = isOutlierCluster ? undefined : getSeriesColor(cluster.cluster_id)
+    const clusterColor = isOutlierCluster ? undefined : getClusterColor(cluster)
 
     // Check if we have any metrics to show. Eval-specific metrics (passRate /
     // naRate / dominantEvaluationName / dominantRuntime) count even when the

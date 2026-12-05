@@ -70,6 +70,11 @@ from posthog.temporal.ai_observability.trace_clustering import (
     generate_cluster_labels_activity,
     perform_clustering_compute_activity,
 )
+from posthog.temporal.ai_observability.trace_clustering.activities import (
+    plan_cluster_trends_activity,
+    run_cluster_trend_day_activity,
+)
+from posthog.temporal.ai_observability.trace_clustering.coordinator import ClusterTrendWorkflow
 from posthog.temporal.ai_observability.trace_summarization import (
     BatchTraceSummarizationCoordinatorWorkflow,
     BatchTraceSummarizationWorkflow,
@@ -113,6 +118,7 @@ WORKFLOWS = [
     BatchTraceSummarizationCoordinatorWorkflow,
     DailyTraceClusteringWorkflow,
     TraceClusteringCoordinatorWorkflow,
+    ClusterTrendWorkflow,
     # Evaluation reports
     ScheduleAllEvalReportsWorkflow,
     CheckCountTriggeredReportsWorkflow,
@@ -125,6 +131,8 @@ WORKFLOWS = [
 ]
 
 ACTIVITIES = [
+    plan_cluster_trends_activity,
+    run_cluster_trend_day_activity,
     # Team discovery
     get_team_ids_for_ai_observability,
     # Summarization activities

@@ -29,6 +29,37 @@ def test_the_window_starts_on_the_traces_day_and_reaches_past_the_scheduled_look
 
 
 class TestLoadClusterRuns(ClickhouseTestMixin, BaseTest):
+    def test_daily_and_rolling_memberships_link_back_to_their_respective_runs(self) -> None:
+        job_id = "00000000-0000-4000-8000-000000000001"
+        rolling = f"1_trace_20260902_030000_{job_id}"
+        daily = f"1_trace_20260901_000000_{job_id}_{'a' * 32}_daily"
+        bulk_create_events(
+            [
+                make_cluster_run_event(
+                    uuid=LISTING,
+                    team=self.team,
+                    timestamp=ClusterRunWindow.for_trace(T0).start,
+                    event="$ai_trace_trend_day",
+                    run_id=daily,
+                    job_id=job_id,
+                    clusters=[make_cluster(4, ["trace-1"])],
+                ),
+                make_cluster_run_event(
+                    uuid=OTHER,
+                    team=self.team,
+                    timestamp=T0 + timedelta(days=1),
+                    run_id=rolling,
+                    job_id=job_id,
+                    clusters=[make_cluster(2, ["trace-1"])],
+                ),
+            ]
+        )
+        rows = load_cluster_runs(self.team, None, "trace-1", ClusterRunWindow.for_trace(T0))
+        assert [(c.run_id, c.cluster_id) for c in ClusterMemberships.of("trace-1", rows).clusters] == [
+            (rolling, 2),
+            (daily, 4),
+        ]
+
     @parameterized.expand(
         [
             ("a uuid", "0192b3c4-5d6e-7f80-9a1b-2c3d4e5f6a7b", [LISTING]),

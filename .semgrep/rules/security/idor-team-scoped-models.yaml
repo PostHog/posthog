@@ -542,6 +542,8 @@ rules:
                               |EvalSuggestion
                               |EvalSuggestionRun
                               |EvalSuggestionTeamState
+                              |ClusterTrend
+                              |ClusterTrendDay
                               |Text
                               |Threshold
                               |ToleratedHash
@@ -1107,6 +1109,8 @@ rules:
                         |EvalSuggestion
                         |EvalSuggestionRun
                         |EvalSuggestionTeamState
+                        |ClusterTrend
+                        |ClusterTrendDay
                         |Text
                         |Threshold
                         |ToleratedHash
@@ -1320,6 +1324,8 @@ rules:
                         |FileSystemShortcut
                         |FileSystemViewLog
                         |FlatPersonOverride
+                        |ClusterTrend
+                        |ClusterTrendDay
                         |GithubCommentMapping
                         |GitHubSyncConfig
                         |GitHubSyncedModel

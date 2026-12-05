@@ -30,17 +30,19 @@ posthog/temporal/ai_observability/trace_clustering/
 
 ## Overview
 
-This workflow implements trace clustering for AI observability:
+### Daily cluster trends pilot
 
-1. **Fetch trace IDs and embeddings** - Query trace IDs and embeddings via HogQL from the document embeddings table
-2. **Dimensionality reduction** - Use UMAP to reduce embeddings to 100 dimensions for clustering
-3. **HDBSCAN clustering** - Density-based clustering that automatically determines cluster count and identifies outliers
-4. **Compute distances** - Calculate distance from each trace to cluster centroids
-5. **2D projection** - Generate UMAP 2D coordinates for visualization
-6. **Generate labels** - Use a LangGraph agent with Claude to create distinctive titles and descriptions
-7. **Emit events** - Store results as `$ai_trace_clusters` events in ClickHouse
+The `llma-cluster-trend-pilot` schedule starts the dedicated `llma-cluster-trends` workflow at 07:00 UTC. The `ai-observability-cluster-trends` flag for the `cluster-trend-scheduler` identity selects the deployment, team and job IDs, for example `{"US":{"123":["00000000-0000-4000-8000-000000000001"]}}`. Trace and generation jobs both require clustering and AI processing consent. Local development uses the `DEV` key.
 
-The workflow is designed to run on a schedule (daily) and is **versioned** - each run creates a fresh clustering that can be tracked over time.
+The clustering config exposes `trends_enabled` to enrolled projects. Their clusters view reads `GET /api/projects/{project_id}/ai_observability/cluster_trends/` for daily group shares, changes and history. A snapshot's run ID includes the algorithm version and job scope so a backfill can produce a new comparison without replacing an existing link.
+
+The first run processes 14 closed UTC days. The scheduler records the first date before sampling, so a failed backfill resumes on that date. A generation belongs to its event day. A trace belongs to the UTC day of its earliest recorded AI event, even when it resumes on a later day. Each job samples up to 1,500 distinct items with a scoped embedding available by 06:00 UTC the next day. Daily trace metrics and filters include events up to that cutoff. Member summaries come from the job and batch that supplied each item's embedding. Older snapshots without batch IDs use the latest summary for that job before the cutoff. Days with fewer than ten items have no comparison. A failed day pauses subsequent dates for that job while other jobs continue.
+
+The worker clusters with UMAP and HDBSCAN. BERTrend compares daily group means in the original embedding space to founding vectors with a cosine similarity threshold of 0.90. Several groups may continue one identity. A two-dimensional PCA projection of that day's embeddings supplies the map.
+
+Postgres holds group IDs, titles, vector pointers, daily counts and representative IDs. ClickHouse holds the founding vectors and the finalized daily event with member IDs and map coordinates. The worker clears the pending payload in Postgres after ClickHouse delivery. It refreshes matched vectors after 28 days and retires pointers older than 60 days from matching.
+
+The existing cluster labeler generates a title and description for each day's final group from its members' summaries. The clusters page compares each group's share of the full daily sample, including unassigned items, to the previous clustered day for the same job. The picker shows the most recent 30 daily snapshots alongside rolling runs. Its oldest daily snapshot can still use an earlier clustered day for comparison. Opening a date in the group's history shows that run and its own previous comparison. If run details are unavailable, saved group totals still appear. A trace links back to its daily group and its latest matching rolling run. A saved run link opens its original snapshot.
 
 ## Architecture
 

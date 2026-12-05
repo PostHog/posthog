@@ -25,7 +25,7 @@ class ClusterItem:
     generation_id: str | None = None  # Only set for generation-level clustering
 
 
-@dataclass
+@dataclass(frozen=False)
 class ClusteringWorkflowInputs:
     """Input parameters for the daily trace clustering workflow.
 

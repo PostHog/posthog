@@ -15,6 +15,7 @@ import { initKeaTests } from '~/test/init'
 import { AccessControlLevel, AccessControlResourceType, PropertyFilterType, PropertyOperator } from '~/types'
 
 import { clustersEmptyState } from '../emptyState/clustersEmptyState'
+import type { ClusterTrendDayApi } from '../generated/api.schemas'
 import { traceDrawerLogic } from '../redesign/trace/traceDrawerLogic'
 import { clusteringConfigLogic } from './clusteringConfigLogic'
 import { clustersLogic } from './clustersLogic'
@@ -26,6 +27,7 @@ describe('ClustersView', () => {
         useMocks({
             get: {
                 '/api/projects/:teamId/llm_analytics/clustering_config/': () => config,
+                '/api/projects/:teamId/ai_observability/cluster_trends/': { days: [] },
             },
             post: {
                 '/api/projects/:teamId/llm_analytics/clustering_config/set_enabled/': async ({ request }) => {
@@ -50,6 +52,7 @@ describe('ClustersView', () => {
             expect(screen.getByText('Traces')).toBeVisible()
             expect(screen.getByText('Generations')).toBeVisible()
             expect(screen.queryByText('Evaluations')).not.toBeInTheDocument()
+            expect(screen.queryByLabelText('Clustering job')).not.toBeInTheDocument()
             const toggle = await screen.findByLabelText('Clustering enabled')
             expect(toggle).toBeEnabled()
             fireEvent.click(toggle)
@@ -79,13 +82,16 @@ describe('cluster setup and jobs', () => {
 
     const jobId = '019cb7f3-a126-7809-bffc-7f13bffe1325'
     let query: jest.SpyInstance
-    let config: { enabled: boolean; event_filters: []; created_at: string; updated_at: string }
+    let history: ClusterTrendDayApi[]
+    let config: { trends_enabled: boolean; enabled: boolean; event_filters: []; created_at: string; updated_at: string }
 
     beforeEach(async () => {
-        config = { enabled: false, event_filters: [], created_at: '', updated_at: '' }
+        config = { trends_enabled: true, enabled: false, event_filters: [], created_at: '', updated_at: '' }
+        history = []
         useMocks({
             get: {
                 '/api/projects/:teamId/llm_analytics/clustering_config/': () => config,
+                '/api/projects/:teamId/ai_observability/cluster_trends/': () => ({ days: history }),
                 '/api/projects/:teamId/llm_analytics/clustering_jobs/': {
                     results: [
                         {
@@ -134,7 +140,89 @@ describe('cluster setup and jobs', () => {
                 : [],
         }))
         render(<ClustersView />)
-        expect(await screen.findByText(new RegExp(`${expectedName} · Jan 7, 2026`))).toBeVisible()
+        expect(await screen.findByText(String(expectedName))).toBeVisible()
+        expect(await screen.findByText('Jan 7, 2026 12:00 UTC')).toBeVisible()
+    })
+
+    it('keeps the selected daily totals when switching from a run with details to one whose request fails', async () => {
+        history = ['07', '08'].map((date) => ({
+            day: `2026-01-${date}`,
+            jobId,
+            jobName: 'All traces',
+            analysisLevel: 'trace',
+            runId: `1_trace_202601${date}_000000_${jobId}_daily`,
+            sampled: 20,
+            unassigned: 10,
+            clustered: true,
+            previousDay: null,
+            groups: [
+                {
+                    id: 'group',
+                    title: `Group on Jan ${date}`,
+                    firstSeen: '2026-01-07',
+                    count: 10,
+                    examples: [],
+                    description: '',
+                    share: 50,
+                    previousShare: null,
+                    change: null,
+                    status: null,
+                },
+            ],
+        }))
+        const [first, second] = history
+        const cluster = {
+            cluster_id: 0,
+            trend_id: 'group',
+            title: first.groups[0].title,
+            size: 10,
+            traces: {
+                trace: { trace_id: 'trace', x: 0, y: 0, rank: 0, distance_to_centroid: 0 },
+            },
+            centroid: [],
+            centroid_x: 0,
+            centroid_y: 0,
+        }
+        query.mockImplementation(async (sql) => {
+            if (
+                String(sql).includes('as error_count') &&
+                String(sql).includes("timestamp < parseDateTimeBestEffort('2026-01-08T06:00:00Z')")
+            ) {
+                return { results: [['trace', 0.2, 1, 100, 20, 1]] }
+            }
+            if (!String(sql).includes('as total_items')) {
+                return { results: [] }
+            }
+            if (String(sql).includes(second.runId)) {
+                throw new Error('Run details unavailable')
+            }
+            return {
+                results: [
+                    [
+                        first.runId,
+                        first.day,
+                        '2026-01-08T00:00:00Z',
+                        20,
+                        JSON.stringify([cluster]),
+                        first.day,
+                        null,
+                        'trace',
+                        '2026-01-08T06:00:00Z',
+                    ],
+                ],
+            }
+        })
+        router.actions.push(`/ai-observability/clusters/${first.runId}`)
+        render(<ClustersView />)
+        expect(await screen.findByText(first.groups[0].title)).toHaveAttribute(
+            'href',
+            expect.stringContaining(first.runId)
+        )
+        expect(await screen.findByText('100%')).toBeVisible()
+        act(() => router.actions.push(`/ai-observability/clusters/${second.runId}`))
+        expect(await screen.findByText('Only group totals are available for this date.')).toBeVisible()
+        expect(screen.getByText(second.groups[0].title)).toBeVisible()
+        expect(screen.queryByText(first.groups[0].title)).not.toBeInTheDocument()
     })
 
     it.each(['cluster list', 'waiting screen'])(
@@ -154,7 +242,7 @@ describe('cluster setup and jobs', () => {
                 )
             )
             fireEvent.click(await screen.findByText(page === 'waiting screen' ? 'Manage jobs' : 'Jobs (1)'))
-            expect(await screen.findByText('All traces')).toBeVisible()
+            expect(await within(screen.getByRole('dialog')).findByText('All traces')).toBeVisible()
             fireEvent.click(screen.getByText('Add job'))
             expect(await screen.findByText('Create')).toBeVisible()
             const editor = within(screen.getByRole('dialog'))

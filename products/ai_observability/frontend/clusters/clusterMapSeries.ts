@@ -8,6 +8,13 @@ import type { Cluster } from './types'
 export type ClusterMapSize = 'none' | 'cost' | 'latency'
 export type ClusterMapHighlight = 'cluster' | 'errors'
 
+export function getClusterColor(cluster: Cluster): string {
+    if (cluster.cluster_id === NOISE_CLUSTER_ID) {
+        return OUTLIER_COLOR
+    }
+    return getSeriesColor(cluster.trend_id ? parseInt(cluster.trend_id.slice(0, 8), 16) : cluster.cluster_id)
+}
+
 export function buildClusterMapSeries(
     clusters: Cluster[],
     metrics: Record<string, ItemMetrics>,
@@ -24,7 +31,7 @@ export function buildClusterMapSeries(
         )
     )
     return clusters.map((cluster) => {
-        const color = cluster.cluster_id === NOISE_CLUSTER_ID ? OUTLIER_COLOR : getSeriesColor(cluster.cluster_id)
+        const color = getClusterColor(cluster)
         const faded = hoveredClusterId !== null && hoveredClusterId !== cluster.cluster_id
         return {
             key: `cluster-${cluster.cluster_id}`,
