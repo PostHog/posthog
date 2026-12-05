@@ -1,8 +1,6 @@
-import { FEATURE_FLAGS } from 'lib/constants'
+import { AI_VISIBILITY_STAGE, FEATURE_FLAGS } from 'lib/constants'
 
 import { FeaturePreviewGateConfig } from '~/types'
-
-import { AI_VISIBILITY_STAGE } from './aiVisibilityStage'
 
 export const aiVisibilityFeaturePreviewGate: FeaturePreviewGateConfig = {
     flag: FEATURE_FLAGS.WEB_ANALYTICS_CONTENT_AUTOPILOT,
