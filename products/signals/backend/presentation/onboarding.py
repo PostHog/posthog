@@ -167,6 +167,13 @@ class FirstReportStateSerializer(serializers.Serializer):
 
 
 @extend_schema_serializer(many=False)
+class InboxOnboardingSlackPromptSerializer(serializers.Serializer):
+    show_prompt = serializers.BooleanField(
+        help_text="Whether to show the post-onboarding Slack connection prompt for this project."
+    )
+
+
+@extend_schema_serializer(many=False)
 class InboxOnboardingStateSerializer(serializers.Serializer):
     github_optional_available = serializers.BooleanField(
         required=False, help_text="Whether this project can activate Self-driving without connecting GitHub."
@@ -186,6 +193,18 @@ class InboxOnboardingStateSerializer(serializers.Serializer):
         help_text="The current user's email when enrolled for a first-report notification.",
     )
     first_report = FirstReportStateSerializer(required=False, allow_null=True, help_text="First investigation outcome.")
+    slack_prompt = InboxOnboardingSlackPromptSerializer(
+        required=False,
+        allow_null=True,
+        help_text="Post-onboarding Slack connection prompt state and member match counts for the test arm.",
+    )
+    existing_org_slack_prompt_eligible = serializers.BooleanField(
+        required=False,
+        help_text=(
+            "Whether this project is eligible for the per-person Slack connection banner experiment for "
+            "existing organizations."
+        ),
+    )
     jobs = InboxOnboardingJobsSerializer(required=False, help_text="Background work started by quick activation.")
     draft = InboxOnboardingDraftSerializer(allow_null=True, help_text="Saved setup choices, without activating them.")
     completed_at = serializers.DateTimeField(allow_null=True, help_text="When verified setup completed.")

@@ -5,6 +5,7 @@ import { dayjs } from 'lib/dayjs'
 
 import type { TaskRunStatus } from 'products/posthog_ai/frontend/types/taskTypes'
 import type {
+    FirstReportStateApi,
     InboxSummaryApi,
     PaginatedSignalReportListListApiPersonalRankingStatus,
     SourceFilterPreviewResponseApi,
@@ -115,6 +116,11 @@ export const INBOX_EVENTS = {
     RUN_OPENED: 'Inbox run opened',
     RUN_SUMMARY_VIEWED: 'Inbox run summary viewed',
     ONBOARDING_DECIDED: 'Inbox onboarding decided',
+    FIRST_REPORT_CARD_VIEWED: 'Inbox first report card viewed',
+    SLACK_PROMPT_VIEWED: 'Inbox Slack prompt viewed',
+    SLACK_PROMPT_CONNECT_CLICKED: 'Inbox Slack prompt connect clicked',
+    SLACK_PROMPT_DISMISSED: 'Inbox Slack prompt dismissed',
+    SLACK_PROMPT_CONNECTED: 'Inbox Slack prompt connected',
     // Cloud-only: the desktop app has no Monitoring tab.
     MONITORING_ROW_EXPANDED: 'Inbox monitoring row expanded',
     MONITORING_SCOPE_CHANGED: 'Inbox monitoring scope changed',
@@ -1797,4 +1803,37 @@ export function captureScoutSuggestionsRefreshed(params: {
 /** "Suggest a scout" opened the chat, having no picks to reopen. Separates cold start from refresh. */
 export function captureScoutSuggestionsChatOpened(params: { batchStatus: string }): void {
     captureInboxEvent(INBOX_EVENTS.SCOUT_SUGGESTIONS_CHAT_OPENED, { batch_status: params.batchStatus })
+}
+
+/** The post-onboarding first-report card rendered. */
+export function captureInboxFirstReportCardViewed(params: { status: FirstReportStateApi['status'] }): void {
+    captureInboxEvent(INBOX_EVENTS.FIRST_REPORT_CARD_VIEWED, { status: params.status })
+}
+
+export type SlackPromptSurface = 'onboarding' | 'existing_org'
+
+/** The Slack connection prompt was shown in the inbox. */
+export function captureInboxSlackPromptViewed(params: { surface: SlackPromptSurface }): void {
+    captureInboxEvent(INBOX_EVENTS.SLACK_PROMPT_VIEWED, { surface: params.surface })
+}
+
+/** A user clicked Add to Slack in an inbox Slack connection prompt. */
+export function captureInboxSlackPromptConnectClicked(params: { surface: SlackPromptSurface }): void {
+    captureInboxEvent(INBOX_EVENTS.SLACK_PROMPT_CONNECT_CLICKED, { surface: params.surface })
+}
+
+/** A user dismissed an inbox Slack connection prompt. */
+export function captureInboxSlackPromptDismissed(params: {
+    surface: SlackPromptSurface
+    state: 'prompt' | 'waiting' | 'error'
+}): void {
+    captureInboxEvent(INBOX_EVENTS.SLACK_PROMPT_DISMISSED, {
+        surface: params.surface,
+        prompt_state: params.state,
+    })
+}
+
+/** Slack finished connecting from an inbox Slack connection prompt. */
+export function captureInboxSlackPromptConnected(params: { surface: SlackPromptSurface }): void {
+    captureInboxEvent(INBOX_EVENTS.SLACK_PROMPT_CONNECTED, { surface: params.surface })
 }
