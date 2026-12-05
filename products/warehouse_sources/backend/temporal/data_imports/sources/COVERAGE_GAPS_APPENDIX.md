@@ -5753,10 +5753,10 @@ Diffed against: <https://finnhub.io/static/swagger.json>
 - [x] `/stock/insider-transactions` — insider buy/sell transaction rows, a headline alt-data signal (high)
 - [x] `/stock/dividend` — dividend history transactions; nothing in the current table set carries payouts (high) — added as `dividends`, one row per payout, incremental on the ex-dividend date
 - [x] `/stock/peers` — lookup table resolving each synced symbol to its comparable set for benchmarking (high) — added as `peers`, one row per (symbol, peer)
-- [ ] `/stock/price-target` — analyst price targets, a natural companion to recommendation_trends which is already synced (medium)
-- [ ] `/stock/upgrade-downgrade` — individual analyst rating change events behind the aggregated recommendation trends (medium)
-- [ ] `/stock/eps-estimate (plus revenue-estimate, ebitda-estimate, ebit-estimate)` — forward consensus estimates to pair with the already-synced earnings surprises (medium)
-- [ ] `/stock/split` — split events needed to adjust any price or per-share series (medium)
+- [x] `/stock/price-target` — analyst price targets, a natural companion to recommendation_trends which is already synced (medium) — added as `price_target`, one consensus row per symbol
+- [x] `/stock/upgrade-downgrade` — individual analyst rating change events behind the aggregated recommendation trends (medium) — added as `upgrade_downgrade`, incremental on `gradeTime`
+- [x] `/stock/eps-estimate (plus revenue-estimate, ebitda-estimate, ebit-estimate)` — forward consensus estimates to pair with the already-synced earnings surprises (medium) — added as `eps_estimates`, `revenue_estimates`, `ebitda_estimates` and `ebit_estimates`, quarterly series, full refresh
+- [x] `/stock/split` — split events needed to adjust any price or per-share series (medium) — added as `stock_splits`, incremental on the split date
 - [x] `/index/constituents` — lookup table mapping indices to member symbols, enabling index-level roll-ups of synced symbols (medium) — added as `index_constituents`, fanned out over a new indices field
 - [x] `/calendar/economic` — macro event calendar; earnings and IPO calendars are already synced but the economic one is not (medium) — added as `economic_calendar`, full refresh over a rolling past+future window
 
