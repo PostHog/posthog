@@ -65,9 +65,9 @@ def delete_scanner_alert_destinations(scanner: ReplayScanner) -> None:
     """Soft-delete the HogFunction destinations of the scanner's alerts, which the alert cascade cannot reach."""
     # Alerts and their destinations live on the canonical team.
     team_id = scanner.team.parent_team_id or scanner.team_id
-    # Scanner first, as the delete receiver locks it; NO KEY UPDATE lets child inserts' foreign-key checks through, so a cascade cannot deadlock with them.
+    # Scanner first, as the delete receiver locks it; NO KEY UPDATE lets child inserts' foreign-key checks through but makes alert creation wait.
     list(ReplayScanner.all_origins.select_for_update(no_key=True).filter(pk=scanner.pk).values_list("pk", flat=True))
-    # Locked against an alert's own delete and destination adds, in the id order the alert dispatch uses; an alert created after this query is not covered.
+    # Locked against an alert's own delete and destination adds, in the id order the alert dispatch uses; alert creation waits on the scanner lock above.
     alert_ids = [
         str(alert_id)
         for alert_id in VisionAlertConfiguration.objects.for_team(team_id, canonical=True)
