@@ -44,6 +44,18 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.del
     execute_with_conflict_retry,
     is_object_store_permission_denied,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.pk_index import (
+    PkIndexMode,
+    pk_index_mode_for_job,
+)
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.pk_index_metrics import (
+    DELTALITE_PK_INDEX_FALLBACKS_TOTAL,
+    DELTALITE_PK_INDEX_FILES_TOTAL,
+    DELTALITE_PK_INDEX_SHADOW_FALSE_NEGATIVES_TOTAL,
+    DELTALITE_PK_INDEX_SHADOW_FALSE_POSITIVES_TOTAL,
+    DELTALITE_PK_INDEX_UPSERTS_TOTAL,
+    DELTALITE_PK_INDEX_WRITE_FAILURES_TOTAL,
+)
 from products.warehouse_sources.backend.temporal.data_imports.workload_report import report_buffer_bytes, report_phase
 
 if TYPE_CHECKING:
@@ -158,7 +170,8 @@ def _deltalite_write_stats(stats: Any) -> dict[str, int | float | str | bool]:
     Enumerates the object's public scalar attributes (the pyo3 ``#[pyo3(get)]`` getters — version,
     partitions_touched, files_added/removed/carried_over/probed, rows_updated/inserted/copied,
     source_rows, null_pk_rows, …) rather than a fixed list, so fields added crate-side later (e.g.
-    per-phase timings) surface automatically. Best-effort — a stats change must never break the write.
+    per-phase timings) surface automatically. A dict of scalars (``pk_index_fallbacks``) becomes one
+    ``<name>_<key>`` field per key. Best-effort — a stats change must never break the write.
     """
     fields: dict[str, int | float | str | bool] = {}
     for name in dir(stats):
@@ -170,7 +183,55 @@ def _deltalite_write_stats(stats: Any) -> dict[str, int | float | str | bool]:
             continue
         if isinstance(value, bool | int | float | str):
             fields[name] = value
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                if isinstance(key, str) and isinstance(item, bool | int | float | str):
+                    fields[f"{name}_{key}"] = item
     return fields
+
+
+def _stat_int(stats: Any, name: str) -> int:
+    try:
+        value = getattr(stats, name, 0)
+    except Exception:  # noqa: BLE001 - stats are read after the write has committed
+        return 0
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _record_pk_index_metrics(stats: Any, mode: PkIndexMode) -> None:
+    DELTALITE_PK_INDEX_UPSERTS_TOTAL.labels(mode=mode).inc()
+    for decision in ("hit", "skipped", "unknown"):
+        if count := _stat_int(stats, f"files_index_{decision}"):
+            DELTALITE_PK_INDEX_FILES_TOTAL.labels(mode=mode, decision=decision).inc(count)
+    fallbacks = getattr(stats, "pk_index_fallbacks", None)
+    if isinstance(fallbacks, dict):
+        for reason, count in fallbacks.items():
+            if isinstance(reason, str) and isinstance(count, int) and count > 0:
+                DELTALITE_PK_INDEX_FALLBACKS_TOTAL.labels(reason=reason).inc(count)
+    if getattr(stats, "pk_index_write_failed", False) is True:
+        DELTALITE_PK_INDEX_WRITE_FAILURES_TOTAL.labels(mode=mode).inc()
+    if false_negatives := _stat_int(stats, "pk_index_shadow_false_negatives"):
+        DELTALITE_PK_INDEX_SHADOW_FALSE_NEGATIVES_TOTAL.inc(false_negatives)
+    if false_positives := _stat_int(stats, "pk_index_shadow_false_positives"):
+        DELTALITE_PK_INDEX_SHADOW_FALSE_POSITIVES_TOTAL.inc(false_positives)
+
+
+def _shadow_compared_files(stats: Any, mode: PkIndexMode) -> dict[str, int]:
+    """In shadow mode, the files that the index decided and the upsert also read to check the decision.
+    Zero false negatives proves something only when this count is above zero."""
+    if mode != "shadow":
+        return {}
+    return {
+        "pk_index_shadow_compared_files": _stat_int(stats, "files_index_hit") + _stat_int(stats, "files_index_skipped")
+    }
+
+
+def upsert_parallelism_kwargs(governor_kwargs: dict[str, int]) -> dict[str, int]:
+    """The parallelism knobs of one upsert: the governor's values, else the configured partitions."""
+    return {
+        "max_parallel_partitions": max(1, settings.DATA_WAREHOUSE_DELTALITE_MAX_PARALLEL_PARTITIONS),
+        **governor_kwargs,
+    }
 
 
 def _delta_table_identity(delta_table: deltalake.DeltaTable, table_ref: "DeltaTableRef") -> tuple[str, int] | None:
@@ -368,6 +429,9 @@ class DeltaWriter:
         if not normalized_primary_keys:
             return False
 
+        # Cached per job, so only the first batch of a sync in this process evaluates the flag.
+        pk_index = await pk_index_mode_for_job(self._table.job)
+
         # Only the upsert *commit* gates the fallback: a pre-commit failure means
         # nothing was written, so we re-run the delta-rs MERGE. Anything AFTER the commit is best-effort
         # bookkeeping and must NOT return False — otherwise the MERGE would re-run on top of deltalite's
@@ -433,7 +497,10 @@ class DeltaWriter:
             )
             max_row_group_bytes = settings.DATA_WAREHOUSE_DELTALITE_MAX_ROW_GROUP_BYTES
             # Passed only to turn the cache off, so a deltalite build without the argument keeps working.
-            probe_cache_kwargs = {} if settings.DATA_WAREHOUSE_DELTALITE_PROBE_CACHE else {"use_probe_cache": False}
+            # A probe-cache hit skips the persisted index, so shadow mode turns the cache off to compare
+            # every candidate file with the index.
+            use_probe_cache = settings.DATA_WAREHOUSE_DELTALITE_PROBE_CACHE and pk_index != "shadow"
+            probe_cache_kwargs = {} if use_probe_cache else {"use_probe_cache": False}
             async with governor.admit(source_bytes=data.nbytes, n_partitions=n_partitions, rewrite=rewrite) as adm:
 
                 def _run_upsert(table: Any, upsert_kwargs: dict[str, int]) -> Any:
@@ -443,8 +510,9 @@ class DeltaWriter:
                         partition_key,
                         commit_metadata=commit_metadata,
                         max_row_group_bytes=max_row_group_bytes if max_row_group_bytes > 0 else None,
+                        pk_index=pk_index,
                         **probe_cache_kwargs,
-                        **upsert_kwargs,
+                        **upsert_parallelism_kwargs(upsert_kwargs),
                     )
 
                 def _upsert(upsert_kwargs: dict[str, int] = adm.upsert_kwargs) -> Any:
@@ -503,6 +571,8 @@ class DeltaWriter:
             # through here without a code change.
             await self._logger.ainfo(
                 "deltalite write: committed",
+                team_id=self._table.job.team_id,
+                schema_id=str(self._table.job.schema_id),
                 duration_ms=round(duration_s * 1000),
                 governor_mode=adm.mode,
                 governor_predicted_peak_mb=adm.predicted_peak_mb,
@@ -534,10 +604,14 @@ class DeltaWriter:
                 governor_concurrent_upserts=adm.concurrent_upserts,
                 governor_max_concurrent_upserts=adm.rss.max_concurrent if adm.rss else None,
                 row_group_cap_bytes=max_row_group_bytes,
+                max_parallel_partitions=upsert_parallelism_kwargs(adm.upsert_kwargs)["max_parallel_partitions"],
+                pk_index_mode=pk_index,
+                **_shadow_compared_files(stats, pk_index),
                 **_deltalite_write_stats(stats),
             )
             DELTALITE_WRITE_TOTAL.labels(outcome="written").inc()
             DELTALITE_WRITE_DURATION_SECONDS.observe(duration_s)
+            _record_pk_index_metrics(stats, pk_index)
         except Exception as e:  # noqa: BLE001 - the write is committed; bookkeeping must never raise
             with contextlib.suppress(Exception):
                 await self._logger.awarning(f"deltalite write committed but post-commit bookkeeping failed: {e}")
