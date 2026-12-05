@@ -1340,7 +1340,7 @@ class Database(BaseModel):
         """Whether this build filtered warehouse tables and views by access control. None before a build."""
         return self._warehouse_access_control_enforced
 
-    def get_table(self, table_name: str | list[str]) -> Table:
+    def get_table(self, table_name: str | list[str], *, exclude_from_suggestions: Collection[str] = ()) -> Table:
         try:
             table = cast(Table, self.get_table_node(table_name).get())
         except ResolutionError as e:
@@ -1348,7 +1348,7 @@ class Database(BaseModel):
             # revenue views are absent until built, so the trigger has to fire on the failed lookup.
             if self._should_build_revenue_views_for(table_name):
                 self._ensure_revenue_views_built()
-                return self.get_table(table_name)
+                return self.get_table(table_name, exclude_from_suggestions=exclude_from_suggestions)
             if isinstance(table_name, list):
                 table_name = ".".join(table_name)
             if self.is_table_access_denied(table_name):
@@ -1356,7 +1356,7 @@ class Database(BaseModel):
             first_sync_failed = self._first_sync_status(table_name)
             if first_sync_failed is not None:
                 raise QueryError(_awaiting_first_sync_message(table_name, failed=first_sync_failed)) from e
-            suggestions = self._suggest_table_names(table_name)
+            suggestions = self._suggest_table_names(table_name, exclude=exclude_from_suggestions)
             suffix = f" Did you mean: {', '.join(suggestions)}?" if suggestions else ""
             raise QueryError(f"Unknown table `{table_name}`.{suffix}") from e
 
@@ -1484,7 +1484,7 @@ class Database(BaseModel):
             self._tables_awaiting_first_sync = awaiting
         return self._tables_awaiting_first_sync.get(name)
 
-    def _suggest_table_names(self, name: str, *, limit: int = 3) -> list[str]:
+    def _suggest_table_names(self, name: str, *, exclude: Collection[str] = (), limit: int = 3) -> list[str]:
         """Return up to `limit` close matches for a mistyped table name.
 
         Uses a relatively strict cutoff so common exact-text assertions on
@@ -1516,8 +1516,8 @@ class Database(BaseModel):
         # Drop any candidate that matches the input — suggesting `persons` for `persons`
         # is noise, and on a direct connection the same name can exist in the broader
         # catalog without being available on the source we actually queried.
-        lowered = name.casefold()
-        candidates = {c for c in candidates if c.casefold() != lowered and self.has_table(c)}
+        dropped = {n.casefold() for n in (name, *exclude)}
+        candidates = {c for c in candidates if c.casefold() not in dropped and self.has_table(c)}
         if "." not in name:
             qualified_name = f"posthog.{name}"
             try:
@@ -1525,7 +1525,11 @@ class Database(BaseModel):
             except ResolutionError:
                 pass
             else:
-                if qualified_node.table is not None and not qualified_node.hidden:
+                if (
+                    qualified_node.table is not None
+                    and not qualified_node.hidden
+                    and qualified_name.casefold() not in dropped
+                ):
                     return [qualified_name]
         prefix, dot, _ = name.rpartition(".")
         if dot:

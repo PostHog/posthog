@@ -1665,7 +1665,10 @@ class Resolver(CloningVisitor):
 
             if database_table is None:
                 try:
-                    database_table = cast(Database, self.database).get_table(table_name_chain)
+                    # Do not suggest a view that is being resolved, because a view that reads itself is a cycle.
+                    database_table = cast(Database, self.database).get_table(
+                        table_name_chain, exclude_from_suggestions=self._resolving_saved_views
+                    )
                 except QueryError:
                     # Direct Postgres/DuckDB sources expose introspected table-valued functions
                     # (range, generate_series, unnest, …) via connection metadata. If the lookup
