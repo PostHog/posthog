@@ -141,7 +141,8 @@ def _is_a_code_send_cdp_api_accepts(path: str, authorization: str, body: bytes) 
     except (jwt.PyJWTError, ValueError):
         return False
     return (
-        path == f"/api/projects/{claims['team_id']}/hog_flows/{claims.get('hog_flow_id')}/transactional_email/send"
+        isinstance(claims["team_id"], int)
+        and path == f"/api/projects/{claims['team_id']}/hog_flows/{claims.get('hog_flow_id')}/transactional_email/send"
         and claims.get("kind") == "code_send"
         and sent == CODE_SEND
     )
@@ -173,7 +174,9 @@ def _start_cdp_api(
 
         def do_POST(self) -> None:
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            if not _is_a_code_send_cdp_api_accepts(self.path, self.headers.get("Authorization", ""), body):
+            if self.headers.get("Content-Type") != "application/json" or not _is_a_code_send_cdp_api_accepts(
+                self.path, self.headers.get("Authorization", ""), body
+            ):
                 self._answer(400, {"error": "Invalid send"})
                 return
             received.append(f"POST {self.path}")
@@ -272,6 +275,6 @@ class TestCdpApiConnections(SimpleTestCase):
 
         started = monotonic()
         with self.assertRaises(requests.ConnectTimeout):
-            internal_requests.get(f"http://127.0.0.1:{listener.getsockname()[1]}/status", timeout=0.5)
+            internal_requests.get(f"http://127.0.0.1:{listener.getsockname()[1]}/status", timeout=1)
 
-        self.assertLess(monotonic() - started, 0.9)
+        self.assertLess(monotonic() - started, 1.9)

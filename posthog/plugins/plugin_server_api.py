@@ -8,6 +8,7 @@ from typing import Any, Optional, Union
 import requests
 import structlog
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import ProtocolError
 
 from posthog.jwt import PosthogJwtAudience
 from posthog.models.utils import UUIDT
@@ -32,9 +33,9 @@ class _PooledReadsFreshWrites(HTTPAdapter):
             return self._connection_per_call.send(request, *args, **kwargs)
         try:
             return super().send(request, *args, **kwargs)
-        except requests.ConnectTimeout:
-            raise
-        except requests.ConnectionError:
+        except requests.ConnectionError as error:
+            if not isinstance(error.args[0], ProtocolError):
+                raise
             return self._connection_per_call.send(request, *args, **kwargs)
 
 
