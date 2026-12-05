@@ -3,7 +3,12 @@
 Each check sends its PromQL expression to Snuffle as one instant query, at the check's due time
 held back to where the team's ingestion has reached. Each series the query returns is compared with the
 condition. Under grouping by result labels, each distinct set of grouping label values is a group.
-Without grouping, the alert has one group that breaches when any series does.
+Under grouping by all result labels, each series is a group, keyed on every label but `__name__`, as
+vmalert keeps one alert per series. Without grouping, the alert has one group that breaches when any
+series does.
+
+A query past `MAX_SERIES` fails the check under every mode rather than judging only some series,
+because an open group whose series was left out would read as recovered.
 
 An alert that fires on N of its last M checks reads those M checks as one range query, at the check
 interval, ending at the same instant. Each group's earlier breaches come from the earlier steps, so the
@@ -586,16 +591,17 @@ def _breaching_keys(
     check: PlatformAlertCheckInput, condition: MetricsPlatformAlertCondition, steps: Sequence[Sequence[_Sample]]
 ) -> list[frozenset[str]]:
     """For each earlier step, newest first, the groups that had a breaching series."""
-    # One string per group across the steps, so a long evaluation window does not hold a copy of
-    # every key for every step.
-    keys: dict[str, str] = {}
-    return [
-        frozenset(
-            keys.setdefault(key, key)
-            for key in (_group_of(check, sample)[0] for sample in step if _breached(condition, sample.value))
-        )
-        for step in steps
-    ]
+    # A series' samples share one labels dict, so its key is built once and the same string serves
+    # every step. A long window then neither rebuilds nor copies a key per step.
+    keys: dict[int, str] = {}
+
+    def key_of(sample: _Sample) -> str:
+        key = keys.get(id(sample.labels))
+        if key is None:
+            key = keys[id(sample.labels)] = _group_of(check, sample)[0]
+        return key
+
+    return [frozenset(key_of(sample) for sample in step if _breached(condition, sample.value)) for step in steps]
 
 
 def _group_of(check: PlatformAlertCheckInput, sample: _Sample) -> tuple[str, dict[str, str]]:
@@ -603,7 +609,11 @@ def _group_of(check: PlatformAlertCheckInput, sample: _Sample) -> tuple[str, dic
     if check.grouping.mode == GroupingMode.BY_RESULT_LABELS:
         labels = {key: sample.labels.get(key, "") for key in check.grouping.keys}
         return _grouping_key_of(labels), labels
-    return "", {key: value for key, value in sample.labels.items() if key != "__name__"}
+    # Without `__name__`, as vmalert drops it from an alert's labels.
+    labels = {key: value for key, value in sample.labels.items() if key != "__name__"}
+    if check.grouping.mode == GroupingMode.BY_ALL_RESULT_LABELS:
+        return _grouping_key_of(labels), labels
+    return "", labels
 
 
 def _announced(check: PlatformAlertCheckInput, key: str) -> bool:

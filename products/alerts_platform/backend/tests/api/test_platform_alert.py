@@ -447,6 +447,7 @@ class TestPlatformAlertAPI(APIBaseTest):
             ("grouping_without_mode", {"grouping": {"keys": ["service_name"]}}, "grouping__mode"),
             ("enabled_without_filters", {"source_config": {"filters": {}, "condition": CONDITION}}, "source_config"),
             ("grouped_by_an_attribute", {"grouping": {"mode": "by_result_labels", "keys": ["http.route"]}}, "grouping"),
+            ("grouped_by_all_labels", {"grouping": {"mode": "by_all_result_labels"}}, "grouping"),
             ("reserved_label", {"labels": {"alertname": "Checkout"}}, "labels"),
             ("unencodable_label_name", {"labels": {"te\ud800am": "checkout"}}, "labels"),
             (

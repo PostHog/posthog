@@ -170,6 +170,23 @@ class TestMetricsAlertCreate(APIBaseTest):
 
         assert max_alerts_per_team(self.team.id) == expected
 
+    @parameterized.expand(
+        [
+            ("keyless", {"mode": "by_all_result_labels"}, status.HTTP_201_CREATED),
+            ("with_keys", {"mode": "by_all_result_labels", "keys": ["instance"]}, status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_an_alert_grouped_by_all_labels_may_template_any_label(
+        self, _name: str, grouping: dict[str, object], expected: int
+    ) -> None:
+        response = self._create(
+            {"query": "node_systemd_unit_state > 0", "condition": {"kind": "present"}},
+            grouping=grouping,
+            annotations={"summary": "{{ $labels.name }} failed on {{ $labels.instance }}"},
+        )
+
+        assert response.status_code == expected, response.json()
+
     def test_a_project_without_the_metrics_rollout_flag_cannot_create_one(self) -> None:
         self.enterContext(
             patch(
@@ -555,6 +572,31 @@ class TestMetricsAlertEvaluation(APIBaseTest):
         self.snuffle.return_value = _response(200, _vector(({"group": "a"}, "NaN")))
 
         assert self._kinds(self._evaluate()) == {}
+
+    def test_grouped_by_all_labels_each_series_is_its_own_group_with_its_labels(self) -> None:
+        updated = self.client.patch(
+            f"/api/projects/{self.team.id}/platform_alerts/{self.configuration_id}/",
+            {"grouping": {"mode": "by_all_result_labels"}},
+            format="json",
+        )
+        assert updated.status_code == status.HTTP_200_OK, updated.json()
+        with team_scope(self.team.id):
+            platform_testing.set_due_at(self.configuration_id, self.due_at)
+        self.snuffle.return_value = _response(
+            200,
+            _vector(
+                ({"__name__": "lag", "group": "a", "pod": "1"}, "2000"),
+                ({"__name__": "lag", "group": "a", "pod": "2"}, "3000"),
+                ({"__name__": "lag", "group": "a", "pod": "3"}, "10"),
+            ),
+        )
+
+        outcome = self._evaluate()
+
+        assert sorted(((group.kind, group.labels) for group in outcome.groups), key=lambda kept: kept[1]["pod"]) == [
+            (AlertEventKind.FIRING, {"group": "a", "pod": "1"}),
+            (AlertEventKind.FIRING, {"group": "a", "pod": "2"}),
+        ]
 
     def test_each_check_in_a_parallel_batch_gets_its_own_query_result(self) -> None:
         queries = {"single": "sum(up)", "rejected": "sum(rate(broken"}
