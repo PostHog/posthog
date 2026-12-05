@@ -15,18 +15,40 @@ const POSTHOG_HOST =
     (typeof __POSTHOG_MCP_APPS_ANALYTICS_BASE_URL__ !== 'undefined' && __POSTHOG_MCP_APPS_ANALYTICS_BASE_URL__) ||
     undefined
 
-// Browsers reject a keepalive request whose body is over 64 KiB. The client keeps a batch after a
-// network error, so it would retry an oversized keepalive batch without end.
+// Browsers refuse a keepalive request if the keepalive bodies in flight from the page would then exceed 64 KiB.
+// Batches are the only keepalive requests, and the client sends one batch at a time. The client keeps a batch
+// after a network error, so a batch over the limit would fail on every retry.
 const KEEPALIVE_BODY_LIMIT_BYTES = 64 * 1024
+const BATCH_PATH = '/batch/'
+const QUEUE_PROPERTY = 'queue'
 
 type FetchOptions = Parameters<PostHog['fetch']>[1]
+type PersistedProperty = Parameters<PostHog['getPersistedProperty']>[0]
 
 class UiAppPostHog extends PostHog {
+    private queue: unknown
+
     fetch(url: string, options: FetchOptions): ReturnType<PostHog['fetch']> {
         const keepalive =
-            typeof options.body === 'string' && new Blob([options.body]).size <= KEEPALIVE_BODY_LIMIT_BYTES
-        const requestOptions = { ...options, keepalive }
+            url.endsWith(BATCH_PATH) &&
+            typeof options.body === 'string' &&
+            new Blob([options.body]).size <= KEEPALIVE_BODY_LIMIT_BYTES
+        const requestOptions: FetchOptions & Pick<RequestInit, 'keepalive'> = { ...options, keepalive }
         return super.fetch(url, requestOptions)
+    }
+
+    // The client removes a batch from its queue only when the response arrives, and no response arrives after the
+    // host removes the iframe. A queue kept in localStorage would be sent again by the next app from the same origin.
+    getPersistedProperty<T>(key: PersistedProperty): T | undefined {
+        return key === QUEUE_PROPERTY ? (this.queue as T | undefined) : super.getPersistedProperty<T>(key)
+    }
+
+    setPersistedProperty<T>(key: PersistedProperty, value: T | null): void {
+        if (key === QUEUE_PROPERTY) {
+            this.queue = value ?? undefined
+            return
+        }
+        super.setPersistedProperty(key, value)
     }
 }
 

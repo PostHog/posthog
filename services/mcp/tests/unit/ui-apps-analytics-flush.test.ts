@@ -1,85 +1,125 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const ANALYTICS_HOST = 'https://analytics.example.com'
+const TWO_BYTE_CHARACTER = 'é'
 
-interface SentRequest {
-    url: string
-    init: RequestInit
+interface Page {
+    analytics: typeof import('@/ui-apps/analytics/posthog')
+    window: EventTarget
+    document: EventTarget & { visibilityState: DocumentVisibilityState }
 }
 
-let requests: SentRequest[] = []
-let pageWindow: EventTarget
-let pageDocument: EventTarget & { visibilityState: DocumentVisibilityState }
+interface SentBatch {
+    keepalive: boolean | undefined
+    links: Array<string | undefined>
+}
+
+interface BatchBody {
+    batch: Array<{ properties: { url?: string } }>
+}
+
+const originStorage = new Map<string, string>()
+const localStorage = {
+    getItem: (key: string): string | null => originStorage.get(key) ?? null,
+    setItem: (key: string, value: string): void => void originStorage.set(key, value),
+    removeItem: (key: string): void => void originStorage.delete(key),
+    clear: (): void => originStorage.clear(),
+}
+
+let requests: Array<{ url: string; init: RequestInit }> = []
 
 beforeEach(() => {
-    vi.resetModules()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    originStorage.clear()
     requests = []
-    pageWindow = new EventTarget()
-    pageDocument = Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState })
-    vi.stubGlobal('window', pageWindow)
-    vi.stubGlobal('document', pageDocument)
     vi.stubGlobal('__POSTHOG_UI_APPS_TOKEN__', 'phc_test_token')
     vi.stubGlobal('__POSTHOG_MCP_APPS_ANALYTICS_BASE_URL__', ANALYTICS_HOST)
-    vi.stubGlobal('fetch', async (url: string, init: RequestInit): Promise<Response> => {
+    // The host has removed the iframe, so no response arrives.
+    vi.stubGlobal('fetch', (url: string, init: RequestInit): Promise<Response> => {
         requests.push({ url, init })
-        return new Response('{}', { status: 200 })
+        return new Promise(() => {})
     })
 })
 
 afterEach(() => {
+    vi.useRealTimers()
     vi.unstubAllGlobals()
 })
 
-async function startApp(): Promise<typeof import('@/ui-apps/analytics/posthog')> {
+async function openPage(): Promise<Page> {
+    const page = {
+        window: Object.assign(new EventTarget(), { localStorage }),
+        document: Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState }),
+    }
+    vi.stubGlobal('window', page.window)
+    vi.stubGlobal('document', page.document)
+    vi.resetModules()
     const analytics = await import('@/ui-apps/analytics/posthog')
     analytics.initPostHog('get-started-card', '1.0.0')
-    return analytics
+    return { ...page, analytics }
 }
 
-async function batchRequest(): Promise<SentRequest> {
-    return await vi.waitFor(() => {
-        const request = requests.find(({ url }) => url === `${ANALYTICS_HOST}/batch/`)
-        if (!request) {
-            throw new Error('no batch request sent')
-        }
-        return request
-    })
+function firePagehide(page: Page): void {
+    page.window.dispatchEvent(new Event('pagehide'))
 }
 
-function sentEvents(request: SentRequest): string[] {
-    const payload = JSON.parse(String(request.init.body)) as { batch: Array<{ event: string }> }
-    return payload.batch.map(({ event }) => event)
+function hideDocument(page: Page): void {
+    page.document.visibilityState = 'hidden'
+    page.document.dispatchEvent(new Event('visibilitychange'))
+}
+
+async function nextTask(): Promise<void> {
+    await new Promise((resolve) => setImmediate(resolve))
+}
+
+function sentBatches(): SentBatch[] {
+    return requests
+        .filter(({ url }) => url === `${ANALYTICS_HOST}/batch/`)
+        .map(({ init }) => ({
+            keepalive: init.keepalive,
+            links: (JSON.parse(String(init.body)) as BatchBody).batch.map(({ properties }) => properties.url),
+        }))
 }
 
 describe('ui-apps posthog analytics flush', () => {
     it.each([
-        { trigger: 'pagehide', hidePage: (): boolean => pageWindow.dispatchEvent(new Event('pagehide')) },
-        {
-            trigger: 'visibilitychange to hidden',
-            hidePage: (): boolean => {
-                pageDocument.visibilityState = 'hidden'
-                return pageDocument.dispatchEvent(new Event('visibilitychange'))
-            },
-        },
-    ])('sends queued events in a keepalive request on $trigger', async ({ hidePage }) => {
-        const { captureLinkOpened } = await startApp()
-        captureLinkOpened('https://example.com/docs')
+        { trigger: 'pagehide', hide: firePagehide },
+        { trigger: 'visibilitychange to hidden', hide: hideDocument },
+    ])('sends queued events in a keepalive request before the next task on $trigger', async ({ hide }) => {
+        const page = await openPage()
+        page.analytics.captureLinkOpened('https://example.com/docs')
 
-        hidePage()
+        hide(page)
+        await nextTask()
 
-        const request = await batchRequest()
-        expect(request.init.keepalive).toBe(true)
-        expect(sentEvents(request)).toContain('mcp_ui_app_link_opened')
+        expect(sentBatches()).toEqual([{ keepalive: true, links: ['https://example.com/docs'] }])
     })
 
-    it('sends a batch over the keepalive body limit as an ordinary request', async () => {
-        const { captureLinkOpened } = await startApp()
-        captureLinkOpened(`https://example.com/${'a'.repeat(70 * 1024)}`)
+    it('sends a batch over 64 KiB of UTF-8 as an ordinary request', async () => {
+        const page = await openPage()
+        const link = `https://example.com/${TWO_BYTE_CHARACTER.repeat(40 * 1024)}`
+        page.analytics.captureLinkOpened(link)
 
-        pageWindow.dispatchEvent(new Event('pagehide'))
+        firePagehide(page)
+        await nextTask()
 
-        const request = await batchRequest()
-        expect(request.init.keepalive).toBe(false)
-        expect(sentEvents(request)).toContain('mcp_ui_app_link_opened')
+        expect(sentBatches()).toEqual([{ keepalive: false, links: [link] }])
+    })
+
+    it('does not send a batch again from the next app on the same origin', async () => {
+        const first = await openPage()
+        first.analytics.captureLinkOpened('https://example.com/first')
+        firePagehide(first)
+        await nextTask()
+
+        const second = await openPage()
+        second.analytics.captureLinkOpened('https://example.com/second')
+        firePagehide(second)
+        await nextTask()
+
+        expect(sentBatches().map(({ links }) => links)).toEqual([
+            ['https://example.com/first'],
+            ['https://example.com/second'],
+        ])
     })
 })
