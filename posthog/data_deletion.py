@@ -7,7 +7,7 @@ from django.db import connection, transaction
 
 import pydantic
 
-from posthog.schema import HogQLVariable
+from posthog.schema import HogQLQueryModifiers, HogQLVariable, SessionTableVersion
 
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
@@ -80,6 +80,7 @@ def compile_event_uuid_query(
         # A deletion must reach every stored row, including rows past the retention or coverage floor.
         context=HogQLContext(team_id=team.pk, user=user, apply_events_retention_floor=False),
         variables=parsed_variables,
+        modifiers=_deletion_modifiers(team),
         workload=Workload.OFFLINE,
         ch_user=ch_user,
         limit_context=None,
@@ -101,6 +102,16 @@ def compile_event_uuid_query(
     if _misses_flag_calls_only_in_flag_evaluations(prepared_ast, prepared_ast.type, selected.context, team):
         raise DjangoValidationError({"query": MISSES_FLAG_CALLS_ERROR})
     return selected
+
+
+def _deletion_modifiers(team: Team) -> HogQLQueryModifiers | None:
+    # The reviewed count and the deletion job compile the query at different times. The new-organization
+    # default for the sessions table follows a feature flag, which can change in between, and a session filter
+    # can then select other events than the reviewed ones. So a deletion reads the version the project stores, or v2.
+    stored = team.modifiers.get("sessionTableVersion") if isinstance(team.modifiers, dict) else None
+    if stored not in (None, SessionTableVersion.AUTO.value):
+        return None
+    return HogQLQueryModifiers(sessionTableVersion=SessionTableVersion.V2)
 
 
 MISSES_FLAG_CALLS_ERROR = (
