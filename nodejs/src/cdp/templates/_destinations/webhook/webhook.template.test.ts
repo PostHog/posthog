@@ -51,6 +51,8 @@ describe('webhook template', () => {
 
         expect(fetchResponse.finished).toBe(true)
         expect(fetchResponse.error).toBeUndefined()
+        // A later workflow step reads the response through an output variable.
+        expect(fetchResponse.execResult).toEqual({ status: 200, body: { message: 'Hello, world!' } })
     })
 
     it.each([

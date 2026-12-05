@@ -41,6 +41,8 @@ if (res.status >= 400) {
 if (inputs.debug) {
   print('Response', res.status, res.body);
 }
+
+return {'status': res.status, 'body': res.body};
 `,
     inputs_schema: [
         {
