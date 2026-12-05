@@ -1,0 +1,24 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "limit": {
+            "description": "Number of results to return per page.",
+            "type": "number"
+        },
+        "offset": {
+            "description": "The initial index from which to return the results.",
+            "type": "number"
+        },
+        "space_id": {
+            "description": "Identifier of the space.",
+            "type": "string"
+        },
+        "state": {
+            "description": "Only list the specs in this state.\n\n* `proposed` - Proposed\n* `draft` - Draft\n* `ready` - Ready\n* `building` - Building\n* `done` - Done\n* `dismissed` - Dismissed",
+            "enum": ["proposed", "draft", "ready", "building", "done", "dismissed"],
+            "type": "string"
+        }
+    },
+    "required": ["space_id"],
+    "type": "object"
+}

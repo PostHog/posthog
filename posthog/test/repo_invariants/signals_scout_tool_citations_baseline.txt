@@ -51,6 +51,8 @@ scout-emit-signal
 scout-lighthouse-audit
 scout-record-output
 scout-run-now
+scout-space-reports-add
+scout-space-spec-propose
 scout-trial-report
 scout-trial-start
 survey-stats

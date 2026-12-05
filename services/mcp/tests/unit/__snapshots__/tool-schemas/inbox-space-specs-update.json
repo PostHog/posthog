@@ -1,0 +1,53 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "base_version": {
+            "description": "The `body_version` you read. A body write is refused when the body changed after it.",
+            "minimum": 0,
+            "type": "number"
+        },
+        "body_markdown": {
+            "description": "The whole new body, as markdown. Needs `base_version`. At most 100000 bytes.",
+            "type": "string"
+        },
+        "evidence_report_ids": {
+            "description": "The reports that the spec cites as evidence. Replaces the current list.",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 50,
+            "type": "array"
+        },
+        "owner_id": {
+            "anyOf": [
+                {
+                    "type": "number"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "ID of the organization member who owns the spec. Send null to remove the owner."
+        },
+        "space_id": {
+            "description": "Identifier of the space.",
+            "type": "string"
+        },
+        "spec_id": {
+            "description": "Identifier of the spec.",
+            "type": "string"
+        },
+        "state": {
+            "description": "New state. The allowed moves are `proposed` to `draft` or `dismissed`, `draft` to `ready` or `dismissed`, `ready` to `draft`, `building` or `done`, `building` to `ready` or `done`, and `dismissed` to `draft`.\n\n* `proposed` - Proposed\n* `draft` - Draft\n* `ready` - Ready\n* `building` - Building\n* `done` - Done\n* `dismissed` - Dismissed",
+            "enum": ["proposed", "draft", "ready", "building", "done", "dismissed"],
+            "type": "string"
+        },
+        "title": {
+            "description": "New title of the spec.",
+            "maxLength": 200,
+            "type": "string"
+        }
+    },
+    "required": ["space_id", "spec_id"],
+    "type": "object"
+}

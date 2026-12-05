@@ -1171,6 +1171,7 @@ describe('Tool Filtering - Feature Flags', () => {
     it('getRequiredFeatureFlags should return flags used by current definitions', () => {
         const allFlags = getRequiredFeatureFlags()
         const branchFlags = [
+            'self-driving-spaces',
             'notebook-app-builder',
             'workflows-email-activity',
             'scout-trials',

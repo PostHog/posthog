@@ -1,0 +1,37 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "goal_id": {
+            "description": "Identifier of the goal.",
+            "type": "string"
+        },
+        "insight_short_id": {
+            "anyOf": [
+                {
+                    "maxLength": 12,
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Short ID of a saved insight that shows the goal. Send null to remove the insight."
+        },
+        "position": {
+            "description": "New place in the list, from 0. The other goals move to make room.",
+            "minimum": 0,
+            "type": "number"
+        },
+        "space_id": {
+            "description": "Identifier of the space.",
+            "type": "string"
+        },
+        "text": {
+            "description": "New text of the goal.",
+            "maxLength": 500,
+            "type": "string"
+        }
+    },
+    "required": ["goal_id", "space_id"],
+    "type": "object"
+}

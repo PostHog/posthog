@@ -10,6 +10,7 @@ const REVIEWED_READ_ONLY_WRITE_SCOPE_TOOLS: Record<string, string> = {
     'proxy-diagnose': 'Probes the proxy domain an org admin registered and saves nothing',
     'scout-report-check-list': 'GET; the write scope gates the report channel',
     'scout-report-checks-list': 'Deprecated alias of scout-report-check-list',
+    'scout-space-get': 'Reads the space for the current run. The endpoint requires signal_scout_internal:write.',
     'scout-trial-list': 'GET; the write scope gates private trials',
     'scout-trial-report': 'GET; the write scope gates private trials',
     'scout-trial-setup': 'GET; the write scope gates private trials',

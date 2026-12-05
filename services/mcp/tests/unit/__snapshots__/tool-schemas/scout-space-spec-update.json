@@ -1,0 +1,32 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "base_version": {
+            "description": "The `body_version` you read. A body write is refused when the body changed after it.",
+            "minimum": 0,
+            "type": "number"
+        },
+        "body_markdown": {
+            "description": "The whole new body, as markdown. Needs `base_version`. At most 100000 bytes.",
+            "type": "string"
+        },
+        "evidence_report_ids": {
+            "description": "The reports that the spec cites as evidence. Replaces the current list.",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 50,
+            "type": "array"
+        },
+        "run_id": {
+            "description": "Identifier of your scout run. The space is the one your scout runs in.",
+            "type": "string"
+        },
+        "spec_id": {
+            "pattern": "^[0-9a-fA-F-]{36}$",
+            "type": "string"
+        }
+    },
+    "required": ["spec_id", "run_id"],
+    "type": "object"
+}

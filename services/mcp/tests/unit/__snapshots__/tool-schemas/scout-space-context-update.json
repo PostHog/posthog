@@ -1,0 +1,20 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "base_version": {
+            "description": "The `version` you read. The write is refused when the document changed after it.",
+            "minimum": 0,
+            "type": "number"
+        },
+        "markdown": {
+            "description": "The whole new document, as markdown. At most 100000 bytes.",
+            "type": "string"
+        },
+        "run_id": {
+            "description": "Identifier of your scout run. The space is the one your scout runs in.",
+            "type": "string"
+        }
+    },
+    "required": ["run_id", "markdown", "base_version"],
+    "type": "object"
+}

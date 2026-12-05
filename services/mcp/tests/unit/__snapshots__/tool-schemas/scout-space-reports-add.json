@@ -1,0 +1,20 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "report_ids": {
+            "description": "Reports to put in the space. A report that is already in the space stays as it is.",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": "array"
+        },
+        "run_id": {
+            "description": "Identifier of your scout run. The space is the one your scout runs in.",
+            "type": "string"
+        }
+    },
+    "required": ["run_id", "report_ids"],
+    "type": "object"
+}

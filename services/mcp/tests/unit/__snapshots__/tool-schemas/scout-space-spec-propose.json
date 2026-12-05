@@ -1,0 +1,28 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "body_markdown": {
+            "description": "The body of the spec, as markdown. Cite insights, flags and other entities as markdown links to their pages in PostHog. At most 100000 bytes.",
+            "type": "string"
+        },
+        "evidence_report_ids": {
+            "description": "The reports that point at the same missing capability or the same cause.",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 50,
+            "type": "array"
+        },
+        "run_id": {
+            "description": "Identifier of your scout run. The space is the one your scout runs in.",
+            "type": "string"
+        },
+        "title": {
+            "description": "Title of the spec.",
+            "maxLength": 200,
+            "type": "string"
+        }
+    },
+    "required": ["run_id", "title", "body_markdown"],
+    "type": "object"
+}

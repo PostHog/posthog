@@ -1,0 +1,11 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "run_id": {
+            "description": "Identifier of your scout run. The space is the one your scout runs in.",
+            "type": "string"
+        }
+    },
+    "required": ["run_id"],
+    "type": "object"
+}

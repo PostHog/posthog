@@ -1,0 +1,15 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "scout_id": {
+            "description": "Identifier of the scout.",
+            "type": "string"
+        },
+        "space_id": {
+            "description": "Identifier of the space.",
+            "type": "string"
+        }
+    },
+    "required": ["scout_id", "space_id"],
+    "type": "object"
+}

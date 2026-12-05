@@ -1654,7 +1654,8 @@ const visionScannersScoutsCreate = (): ToolBase<
             path: `/api/projects/${encodeURIComponent(String(projectId))}/vision/scanners/${encodeURIComponent(String(params.scanner_id))}/scouts/`,
             body,
         })
-        return result
+        const filtered = omitResponseFields(result, ['config.space_id']) as typeof result
+        return filtered
     },
 })
 

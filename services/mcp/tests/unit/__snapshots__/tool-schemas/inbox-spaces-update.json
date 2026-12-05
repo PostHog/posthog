@@ -1,0 +1,21 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "description": {
+            "description": "What Self-driving should handle in the space.",
+            "maxLength": 2000,
+            "type": "string"
+        },
+        "id": {
+            "description": "Identifier of the space.",
+            "type": "string"
+        },
+        "name": {
+            "description": "New name of the space. Renames the collection and moves every file in it.",
+            "maxLength": 100,
+            "type": "string"
+        }
+    },
+    "required": ["id"],
+    "type": "object"
+}

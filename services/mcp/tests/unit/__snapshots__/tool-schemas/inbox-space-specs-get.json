@@ -1,0 +1,15 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "space_id": {
+            "description": "Identifier of the space.",
+            "type": "string"
+        },
+        "spec_id": {
+            "description": "Identifier of the spec.",
+            "type": "string"
+        }
+    },
+    "required": ["space_id", "spec_id"],
+    "type": "object"
+}

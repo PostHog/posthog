@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 100 enabled ops
+ * PostHog API - MCP 131 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -6045,6 +6045,304 @@ export const SignalsScoutScratchpadForgetBody = () => zod
     .describe('Request body for `forget`.')
 
 /**
+ * Read the Self-driving space, a space backed by a collection, that your scout runs in: its name, description, goals, the whole context document and its open specs.
+ * @summary Read the space your scout runs in
+ */
+export const SignalsScoutSpaceRetrieveParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const SignalsScoutSpaceRetrieveQueryParams = () => zod.object({
+    run_id: zod.string().describe('Identifier of your scout run. The space is the one your scout runs in.'),
+})
+
+/**
+ * Change the description of your space, replace its goals, or both.
+ * @summary Update the space your scout runs in
+ */
+export const SignalsScoutSpacePartialUpdateParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const SignalsScoutSpacePartialUpdateQueryParams = () => zod.object({
+    run_id: zod.string().describe('Identifier of your scout run. The space is the one your scout runs in.'),
+})
+
+export const signalsScoutSpacePartialUpdateBodyDescriptionMax = 2000
+
+export const signalsScoutSpacePartialUpdateBodyGoalsItemTextMax = 500
+
+export const signalsScoutSpacePartialUpdateBodyGoalsItemInsightShortIdMax = 12
+
+export const signalsScoutSpacePartialUpdateBodyGoalsMax = 10
+
+export const SignalsScoutSpacePartialUpdateBody = () => zod.object({
+    description: zod
+        .string()
+        .max(signalsScoutSpacePartialUpdateBodyDescriptionMax)
+        .optional()
+        .describe('What Self-driving should handle in the space.'),
+    goals: zod
+        .array(
+            zod.object({
+                text: zod
+                    .string()
+                    .max(signalsScoutSpacePartialUpdateBodyGoalsItemTextMax)
+                    .describe('What the space is trying to achieve, in a sentence.'),
+                insight_short_id: zod
+                    .string()
+                    .max(signalsScoutSpacePartialUpdateBodyGoalsItemInsightShortIdMax)
+                    .nullish()
+                    .describe(
+                        'Short ID of a saved insight that shows the goal. Give one only when you confirmed it exists.'
+                    ),
+            })
+        )
+        .max(signalsScoutSpacePartialUpdateBodyGoalsMax)
+        .optional()
+        .describe("The space's goals, in order. Replaces the whole list."),
+})
+
+/**
+ * Replace the whole context document with new markdown. Send the version you read. On a conflict, read the space again and retry once. Do not rewrite or delete text that a person wrote.
+ * @summary Replace the context document of your space
+ */
+export const SignalsScoutSpaceContextUpdateParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const SignalsScoutSpaceContextUpdateQueryParams = () => zod.object({
+    run_id: zod.string().describe('Identifier of your scout run. The space is the one your scout runs in.'),
+})
+
+export const signalsScoutSpaceContextUpdateBodyBaseVersionMin = 0
+
+export const SignalsScoutSpaceContextUpdateBody = () => zod.object({
+    markdown: zod.string().describe('The whole new document, as markdown. At most 100000 bytes.'),
+    base_version: zod
+        .number()
+        .min(signalsScoutSpaceContextUpdateBodyBaseVersionMin)
+        .describe('The `version` you read. The write is refused when the document changed after it.'),
+})
+
+/**
+ * File existing reports of the project into your space. The reports you emit are filed there without this call.
+ * @summary File reports into your space
+ */
+export const SignalsScoutSpaceReportsCreateParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const SignalsScoutSpaceReportsCreateQueryParams = () => zod.object({
+    run_id: zod.string().describe('Identifier of your scout run. The space is the one your scout runs in.'),
+})
+
+export const signalsScoutSpaceReportsCreateBodyReportIdsMax = 100
+
+export const SignalsScoutSpaceReportsCreateBody = () => zod.object({
+    report_ids: zod
+        .array(zod.string())
+        .min(1)
+        .max(signalsScoutSpaceReportsCreateBodyReportIdsMax)
+        .describe('Reports to put in the space. A report that is already in the space stays as it is.'),
+})
+
+/**
+ * Create the space that a first-space setup decided on, in one call: its name, description, goals, context document, scouts and reports. Only the first-space scout may call it, once per run.
+ * @summary Write the first space
+ */
+export const SignalsScoutSpaceSetupCreateParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const SignalsScoutSpaceSetupCreateQueryParams = () => zod.object({
+    run_id: zod.string().describe('Identifier of your scout run. The space is the one your scout runs in.'),
+})
+
+export const signalsScoutSpaceSetupCreateBodyNameMax = 100
+
+export const signalsScoutSpaceSetupCreateBodyDescriptionMax = 2000
+
+export const signalsScoutSpaceSetupCreateBodyGoalsItemTextMax = 500
+
+export const signalsScoutSpaceSetupCreateBodyGoalsItemInsightShortIdMax = 12
+
+export const signalsScoutSpaceSetupCreateBodyGoalsMax = 3
+
+export const signalsScoutSpaceSetupCreateBodyAttachScoutsItemMax = 200
+
+export const signalsScoutSpaceSetupCreateBodyAttachScoutsMax = 50
+
+export const signalsScoutSpaceSetupCreateBodyCreateScoutsItemDisplayNameMax = 200
+
+export const signalsScoutSpaceSetupCreateBodyCreateScoutsItemInstructionsMax = 20000
+
+export const signalsScoutSpaceSetupCreateBodyCreateScoutsItemTagsItemMax = 50
+
+export const signalsScoutSpaceSetupCreateBodyCreateScoutsItemTagsMax = 10
+
+export const signalsScoutSpaceSetupCreateBodyCreateScoutsMax = 3
+
+export const signalsScoutSpaceSetupCreateBodyReportIdsMax = 50
+
+export const SignalsScoutSpaceSetupCreateBody = () => zod.object({
+    name: zod.string().max(signalsScoutSpaceSetupCreateBodyNameMax).describe('Name of the space to create.'),
+    description: zod
+        .string()
+        .max(signalsScoutSpaceSetupCreateBodyDescriptionMax)
+        .describe('What Self-driving should handle in the space.'),
+    goals: zod
+        .array(
+            zod.object({
+                text: zod
+                    .string()
+                    .max(signalsScoutSpaceSetupCreateBodyGoalsItemTextMax)
+                    .describe('What the space is trying to achieve, in a sentence.'),
+                insight_short_id: zod
+                    .string()
+                    .max(signalsScoutSpaceSetupCreateBodyGoalsItemInsightShortIdMax)
+                    .nullish()
+                    .describe(
+                        'Short ID of a saved insight that shows the goal. Give one only when you confirmed it exists.'
+                    ),
+            })
+        )
+        .min(1)
+        .max(signalsScoutSpaceSetupCreateBodyGoalsMax)
+        .describe('One to three goals for the space, in order.'),
+    context_markdown: zod
+        .string()
+        .describe(
+            'The context document, as markdown. State only what you verified. Put what you could not determine under “Open questions”.'
+        ),
+    attach_scouts: zod
+        .array(zod.string().max(signalsScoutSpaceSetupCreateBodyAttachScoutsItemMax))
+        .max(signalsScoutSpaceSetupCreateBodyAttachScoutsMax)
+        .optional()
+        .describe('Skill names of existing scouts to put in the space.'),
+    create_scouts: zod
+        .array(
+            zod.object({
+                display_name: zod
+                    .string()
+                    .max(signalsScoutSpaceSetupCreateBodyCreateScoutsItemDisplayNameMax)
+                    .describe('Name of the new scout.'),
+                instructions: zod
+                    .string()
+                    .max(signalsScoutSpaceSetupCreateBodyCreateScoutsItemInstructionsMax)
+                    .describe("What the scout looks at and what it reports, limited to the space's area."),
+                tags: zod
+                    .array(zod.string().max(signalsScoutSpaceSetupCreateBodyCreateScoutsItemTagsItemMax))
+                    .max(signalsScoutSpaceSetupCreateBodyCreateScoutsItemTagsMax)
+                    .optional()
+                    .describe('Tags for the new scout.'),
+            })
+        )
+        .max(signalsScoutSpaceSetupCreateBodyCreateScoutsMax)
+        .optional()
+        .describe('Up to three new scouts to create in the space.'),
+    report_ids: zod
+        .array(zod.string())
+        .max(signalsScoutSpaceSetupCreateBodyReportIdsMax)
+        .optional()
+        .describe('Recent reports whose content clearly belongs in the space.'),
+})
+
+/**
+ * Propose a spec when two or more reports point at the same missing capability or the same cause. The spec waits as proposed until a person accepts or dismisses it.
+ * @summary Propose a spec in your space
+ */
+export const SignalsScoutSpaceSpecsCreateParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const SignalsScoutSpaceSpecsCreateQueryParams = () => zod.object({
+    run_id: zod.string().describe('Identifier of your scout run. The space is the one your scout runs in.'),
+})
+
+export const signalsScoutSpaceSpecsCreateBodyTitleMax = 200
+
+export const signalsScoutSpaceSpecsCreateBodyEvidenceReportIdsMax = 50
+
+export const SignalsScoutSpaceSpecsCreateBody = () => zod.object({
+    title: zod.string().max(signalsScoutSpaceSpecsCreateBodyTitleMax).describe('Title of the spec.'),
+    body_markdown: zod
+        .string()
+        .describe(
+            'The body of the spec, as markdown. Cite insights, flags and other entities as markdown links to their pages in PostHog. At most 100000 bytes.'
+        ),
+    evidence_report_ids: zod
+        .array(zod.string())
+        .max(signalsScoutSpaceSpecsCreateBodyEvidenceReportIdsMax)
+        .optional()
+        .describe('The reports that point at the same missing capability or the same cause.'),
+})
+
+/**
+ * Change the body or the evidence of a spec in your space. You cannot change its state.
+ * @summary Update a spec in your space
+ */
+export const signalsScoutSpaceSpecsPartialUpdatePathSpecIdRegExp = new RegExp('^[0-9a-fA-F-]{36}$')
+
+export const SignalsScoutSpaceSpecsPartialUpdateParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+    spec_id: zod.string().regex(signalsScoutSpaceSpecsPartialUpdatePathSpecIdRegExp),
+})
+
+export const SignalsScoutSpaceSpecsPartialUpdateQueryParams = () => zod.object({
+    run_id: zod.string().describe('Identifier of your scout run. The space is the one your scout runs in.'),
+})
+
+export const signalsScoutSpaceSpecsPartialUpdateBodyBaseVersionMin = 0
+
+export const signalsScoutSpaceSpecsPartialUpdateBodyEvidenceReportIdsMax = 50
+
+export const SignalsScoutSpaceSpecsPartialUpdateBody = () => zod.object({
+    body_markdown: zod
+        .string()
+        .optional()
+        .describe('The whole new body, as markdown. Needs `base_version`. At most 100000 bytes.'),
+    base_version: zod
+        .number()
+        .min(signalsScoutSpaceSpecsPartialUpdateBodyBaseVersionMin)
+        .optional()
+        .describe('The `body_version` you read. A body write is refused when the body changed after it.'),
+    evidence_report_ids: zod
+        .array(zod.string())
+        .max(signalsScoutSpaceSpecsPartialUpdateBodyEvidenceReportIdsMax)
+        .optional()
+        .describe('The reports that the spec cites as evidence. Replaces the current list.'),
+})
+
+/**
  * Create a scout that reads the messages of the given Slack channels from the data warehouse and files inbox reports about what its goal asks for: problems and requests by default, highlights, unanswered questions, or a custom focus. Pass `instructions` to set what it reports instead. The scout records the Slack source as its owner, and a scheduled run is skipped when none of the channels has a new message.
  * @summary Create a Slack channel scout
  */
@@ -6868,6 +7166,735 @@ export const SignalsSourceConfigsFilterPreviewCreateBody = () => zod.object({
         .nullish()
         .describe(
             "The source's record allowlist as it would be saved, to preview it before saving. For Linear issues, these are the Linear team ids saved in `config.linear_team_ids`. Omit it or pass null to use the saved allowlist, pass an empty list to read every team, or pass a list of non-empty ids (at most 100) to read only those. Sources without an allowlist ignore it."
+        ),
+})
+
+/**
+ * List the project's Self-driving spaces, by name. A space is one area of your product that Self-driving looks after, backed by a collection. It is not a task channel.
+ * @summary List spaces
+ */
+export const SignalsSpacesListParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const SignalsSpacesListQueryParams = () => zod.object({
+    limit: zod.number().optional().describe('Number of results to return per page.'),
+    offset: zod.number().optional().describe('The initial index from which to return the results.'),
+})
+
+/**
+ * Create a Self-driving space on a new collection, or on an existing one. The space gets a context document, a notebook filed in the collection, for people and scouts to fill in.
+ * @summary Create a space
+ */
+export const SignalsSpacesCreateParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const signalsSpacesCreateBodyNameMax = 100
+
+export const signalsSpacesCreateBodyDescriptionMax = 2000
+
+export const SignalsSpacesCreateBody = () => zod.object({
+    name: zod
+        .string()
+        .max(signalsSpacesCreateBodyNameMax)
+        .optional()
+        .describe('Name of the space. Creates a new collection with this name. Give either `name` or `collection_id`.'),
+    collection_id: zod
+        .string()
+        .optional()
+        .describe('An existing collection to make into a space. It must be a top-level folder with no space yet.'),
+    description: zod
+        .string()
+        .max(signalsSpacesCreateBodyDescriptionMax)
+        .optional()
+        .describe('What Self-driving should handle in the space.'),
+})
+
+/**
+ * @summary Get a space
+ */
+export const SignalsSpacesRetrieveParams = () => zod.object({
+    id: zod.string().describe('Identifier of the space.'),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+/**
+ * Change a space's name, its description, or both. A new name renames the collection.
+ * @summary Rename or describe a space
+ */
+export const SignalsSpacesPartialUpdateParams = () => zod.object({
+    id: zod.string().describe('Identifier of the space.'),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const signalsSpacesPartialUpdateBodyNameMax = 100
+
+export const signalsSpacesPartialUpdateBodyDescriptionMax = 2000
+
+export const SignalsSpacesPartialUpdateBody = () => zod.object({
+    name: zod
+        .string()
+        .max(signalsSpacesPartialUpdateBodyNameMax)
+        .optional()
+        .describe('New name of the space. Renames the collection and moves every file in it.'),
+    description: zod
+        .string()
+        .max(signalsSpacesPartialUpdateBodyDescriptionMax)
+        .optional()
+        .describe('What Self-driving should handle in the space.'),
+})
+
+/**
+ * Delete a space with its goals and specs' states. The collection and every file in it stay, and the space's scouts keep running project-wide.
+ * @summary Delete a space
+ */
+export const SignalsSpacesDestroyParams = () => zod.object({
+    id: zod.string().describe('Identifier of the space.'),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+/**
+ * Read the markdown document that tells scouts what a space is for and what they learned in it.
+ * @summary Read a space's context document
+ */
+export const SignalsSpacesContextRetrieveParams = () => zod.object({
+    id: zod.string().describe('Identifier of the space.'),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+/**
+ * Replace the whole context document with new markdown. Send the version you read. The write is refused when someone else changed the document after it.
+ * @summary Replace a space's context document
+ */
+export const SignalsSpacesContextUpdateParams = () => zod.object({
+    id: zod.string().describe('Identifier of the space.'),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const signalsSpacesContextUpdateBodyBaseVersionMin = 0
+
+export const SignalsSpacesContextUpdateBody = () => zod.object({
+    markdown: zod.string().describe('The whole new document, as markdown. At most 100000 bytes.'),
+    base_version: zod
+        .number()
+        .min(signalsSpacesContextUpdateBodyBaseVersionMin)
+        .describe('The `version` you read. The write is refused when the document changed after it.'),
+})
+
+/**
+ * List the scratchpad entries that runs of a space's scouts wrote, newest first. Read-only. An entry of kind `learned` is something a scout decided a later run should know.
+ * @summary List what a space's scouts remember
+ */
+export const SignalsSpacesMemoryListParams = () => zod.object({
+    id: zod.string().describe('Identifier of the space.'),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const SignalsSpacesMemoryListQueryParams = () => zod.object({
+    limit: zod.number().optional().describe('Number of results to return per page.'),
+    offset: zod.number().optional().describe('The initial index from which to return the results.'),
+})
+
+/**
+ * List what a space is trying to achieve, in order. A space holds at most ten goals.
+ * @summary List a space's goals
+ */
+export const SignalsSpacesGoalsListParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+    space_id: zod.string().describe('Identifier of the space.'),
+})
+
+/**
+ * Add a goal: a sentence, and optionally the saved insight that shows it.
+ * @summary Add a goal to a space
+ */
+export const SignalsSpacesGoalsCreateParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+    space_id: zod.string().describe('Identifier of the space.'),
+})
+
+export const signalsSpacesGoalsCreateBodyTextMax = 500
+
+export const signalsSpacesGoalsCreateBodyInsightShortIdMax = 12
+
+export const signalsSpacesGoalsCreateBodyPositionMin = 0
+
+export const SignalsSpacesGoalsCreateBody = () => zod.object({
+    text: zod
+        .string()
+        .max(signalsSpacesGoalsCreateBodyTextMax)
+        .describe('What the space is trying to achieve, in a sentence.'),
+    insight_short_id: zod
+        .string()
+        .max(signalsSpacesGoalsCreateBodyInsightShortIdMax)
+        .nullish()
+        .describe('Short ID of a saved insight that shows the goal.'),
+    position: zod
+        .number()
+        .min(signalsSpacesGoalsCreateBodyPositionMin)
+        .optional()
+        .describe('Place in the list, from 0. The goals after it move down. Omit to add the goal at the end.'),
+})
+
+/**
+ * Change a goal's text, its insight, or its place in the list.
+ * @summary Change a goal
+ */
+export const SignalsSpacesGoalsPartialUpdateParams = () => zod.object({
+    goal_id: zod.string().describe('Identifier of the goal.'),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+    space_id: zod.string().describe('Identifier of the space.'),
+})
+
+export const signalsSpacesGoalsPartialUpdateBodyTextMax = 500
+
+export const signalsSpacesGoalsPartialUpdateBodyInsightShortIdMax = 12
+
+export const signalsSpacesGoalsPartialUpdateBodyPositionMin = 0
+
+export const SignalsSpacesGoalsPartialUpdateBody = () => zod.object({
+    text: zod.string().max(signalsSpacesGoalsPartialUpdateBodyTextMax).optional().describe('New text of the goal.'),
+    insight_short_id: zod
+        .string()
+        .max(signalsSpacesGoalsPartialUpdateBodyInsightShortIdMax)
+        .nullish()
+        .describe('Short ID of a saved insight that shows the goal. Send null to remove the insight.'),
+    position: zod
+        .number()
+        .min(signalsSpacesGoalsPartialUpdateBodyPositionMin)
+        .optional()
+        .describe('New place in the list, from 0. The other goals move to make room.'),
+})
+
+/**
+ * @summary Remove a goal
+ */
+export const SignalsSpacesGoalsDestroyParams = () => zod.object({
+    goal_id: zod.string().describe('Identifier of the goal.'),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+    space_id: zod.string().describe('Identifier of the space.'),
+})
+
+/**
+ * List the reports in one Self-driving space. Takes every filter of the report list, and returns the same rows.
+ * @summary List a space's reports
+ */
+export const SignalsSpacesReportsListParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+    space_id: zod.string().describe('Identifier of the space.'),
+})
+
+export const signalsSpacesReportsListQueryCountOnlyDefault = false
+export const signalsSpacesReportsListQueryExcludeMax = 100
+
+export const signalsSpacesReportsListQueryForYouFirstDefault = false
+export const signalsSpacesReportsListQueryIncludeSourceMetadataDefault = true
+export const signalsSpacesReportsListQueryIncludeUnlistedDefault = false
+export const signalsSpacesReportsListQueryLimitMax = 1000
+
+export const signalsSpacesReportsListQueryTagsMax = 10
+
+export const SignalsSpacesReportsListQueryParams = () => zod.object({
+    actionability: zod
+        .string()
+        .optional()
+        .describe(
+            'Comma-separated actionability judgments to include. Valid values: immediately_actionable, requires_human_input, not_actionable. Reports without a judgment are excluded.'
+        ),
+    already_addressed: zod
+        .boolean()
+        .optional()
+        .describe(
+            'Filter by whether the latest actionability judgment says the issue is already being handled. False also includes older reports where that judgment did not record a value.'
+        ),
+    assignee: zod
+        .enum(['me', 'mine'])
+        .optional()
+        .describe(
+            "'me' returns reports claimed by exactly the requesting actor: the user, the internal task, or the MCP agent. 'mine' returns every report the requesting user claimed: their own claims and claims by MCP agents acting for them. Internal task claims are not included."
+        ),
+    channel_id: zod
+        .string()
+        .optional()
+        .describe(
+            'Narrow to reports assigned to one space (channel). Absent or empty means all reports regardless of assignment.'
+        ),
+    connected: zod
+        .string()
+        .optional()
+        .describe(
+            "Comma-separated ways the requesting user is connected to a report; a report matching any of them is kept. 'assigned': the user claimed it, themselves or through their MCP agents, as with assignee=mine. 'suggested_reviewer': it names the user as a suggested reviewer, as with scope=for_me."
+        ),
+    count_only: zod
+        .boolean()
+        .default(signalsSpacesReportsListQueryCountOnlyDefault)
+        .describe(
+            'Return the filtered total with an empty results page. Skips report ordering, serialization, and decorative metadata lookups. Defaults to false.'
+        ),
+    created_after: zod.iso
+        .datetime({ offset: true })
+        .optional()
+        .describe('ISO 8601 datetime. Keeps reports created at or after this time.'),
+    created_before: zod.iso
+        .datetime({ offset: true })
+        .optional()
+        .describe(
+            'ISO 8601 datetime. Keeps reports created before this time. Use it for reports older than a cutoff, instead of reading every page.'
+        ),
+    exclude: zod
+        .array(zod.string())
+        .max(signalsSpacesReportsListQueryExcludeMax)
+        .optional()
+        .describe(
+            'Report ids to leave out of the results and counts, for example the reports a client already shows, as repeated parameters or comma-separated. The other reports keep their order. At most 100.'
+        ),
+    for_you_first: zod
+        .boolean()
+        .default(signalsSpacesReportsListQueryForYouFirstDefault)
+        .describe(
+            'Put the reports `view=for_you` returns before every other report, each part in the requested order. Lets a client that shows a For you group page through it before the rest. Defaults to false.'
+        ),
+    has_implementation_pr: zod
+        .boolean()
+        .optional()
+        .describe(
+            "Filter reports by whether an implementation pull request is attached. 'true' keeps only reports with a PR; 'false' keeps only those without. Pair with count_only=true to return only the filtered total."
+        ),
+    include_all_statuses: zod
+        .boolean()
+        .optional()
+        .describe(
+            "When true, the list includes reports in every status with no default exclusions applied — currently that adds suppressed (dismissed) reports, which are otherwise hidden. Use it to see the full inbox state (e.g. deduplicating before creating a report) and read each row's status (plus dismissal_reason\/dismissal_note on dismissed rows) before acting. Deleted reports are terminal and never returned. Defaults to false, which keeps the existing default exclusions. Ignored when an explicit 'status' filter is set — that filter alone decides which statuses are returned."
+        ),
+    include_source_metadata: zod
+        .boolean()
+        .default(signalsSpacesReportsListQueryIncludeSourceMetadataDefault)
+        .describe(
+            'Fill `source_products` and `scout_name` on each row. These come from ClickHouse, so pass false to skip that lookup and get the page from Postgres only: rows then carry an empty `source_products` and a null `scout_name`. Load them after with `source_metadata`. Defaults to true.'
+        ),
+    include_unlisted: zod
+        .boolean()
+        .default(signalsSpacesReportsListQueryIncludeUnlistedDefault)
+        .describe(
+            'Include reports kept out of the shared inbox. A report is kept out when the scout that authored it turned off its `inbox` output destination. Defaults to false. Fetching a report by id always works, whatever this value is.'
+        ),
+    limit: zod
+        .number()
+        .max(signalsSpacesReportsListQueryLimitMax)
+        .optional()
+        .describe('Number of results to return per page.'),
+    needs_you: zod
+        .boolean()
+        .optional()
+        .describe(
+            "'true' keeps only the reports that need the requesting user: the ones waiting on their input (pending_input and naming them as a suggested reviewer) and the ones they claimed, themselves or through their MCP agents. 'false' leaves those out. Combine with sort=personal to order them by the user's personal ranking."
+        ),
+    offset: zod.number().optional().describe('The initial index from which to return the results.'),
+    ordering: zod
+        .string()
+        .optional()
+        .describe(
+            "Comma-separated ordering clauses. Each clause is a field name optionally prefixed with '-' for descending. Allowed fields: status, is_suggested_reviewer, signal_count, total_weight, priority, created_at, updated_at, id, ranking_open, ranking_action, ranking_fix. Defaults to '-is_suggested_reviewer,status,-updated_at'. Each ranking_<outcome> field sorts by the served ranking model's probability for that public outcome, with unscored reports last in either direction. Read inbox-ranking-outcomes-list for what each outcome means. The ranking fields need staff or the inbox model sort rollout: other users get a 400."
+        ),
+    plan: zod
+        .string()
+        .optional()
+        .describe(
+            'Keep only the steps of this plan report, in plan order: the same reports, in the same order, as `plan.steps` on the plan report. Archived steps are included without `include_all_statuses`. Other filters still apply. A report with no steps returns an empty page.'
+        ),
+    pr_targets: zod
+        .boolean()
+        .optional()
+        .describe(
+            "Requires task_id. When true, keeps only the reports that the task's pull requests and commits link to: its source report, the reports the task attached a pull request to, and its pipeline, legacy and assignment associations. A report that the task only claimed is kept only when the task has no other report."
+        ),
+    priority: zod
+        .string()
+        .optional()
+        .describe(
+            'Comma-separated list of priorities to include. Valid values: P0, P1, P2, P3, P4. Reports without a priority assignment are excluded when this filter is set.'
+        ),
+    ranking_id: zod
+        .string()
+        .optional()
+        .describe(
+            'For sort=recommended and sort=personal when the ranker is personal: the ranking_id of the first page. Pass it on later pages, so a new personal ranking does not reorder them. When that ranking no longer exists, the latest one applies.'
+        ),
+    ranking_min_lift: zod
+        .string()
+        .optional()
+        .describe(
+            'Comma-separated <outcome>:<lift> pairs, e.g. fix:2,open:1.5. Keeps reports whose served ranking lift is at least the value for every named outcome. Outcomes: open, action, fix. Read inbox-ranking-outcomes-list for what each outcome means. A report edited after its last score matches on that score. Unscored reports never match. Needs staff or the inbox model sort rollout: other users get a 400.'
+        ),
+    ranking_min_probability: zod
+        .string()
+        .optional()
+        .describe(
+            'Comma-separated <outcome>:<probability> pairs, e.g. fix:0.3. Keeps reports whose served ranking probability is at least the value for every named outcome. Outcomes: open, action, fix. Read inbox-ranking-outcomes-list for what each outcome means. A report edited after its last score matches on that score. Unscored reports never match. Needs staff or the inbox model sort rollout: other users get a 400.'
+        ),
+    scope: zod
+        .string()
+        .optional()
+        .describe('Reviewer scope: for_me, entire_project, or teammate. Pass teammate_uuid with teammate.'),
+    scout: zod
+        .string()
+        .optional()
+        .describe(
+            'Comma-separated list of scout skill_name slugs (e.g. signals-scout-error-tracking). Reports are kept if at least one of their contributing signals was authored by one of these scouts. Combines with source_product as an AND.'
+        ),
+    scout_prefix: zod
+        .string()
+        .optional()
+        .describe(
+            'Scout skill_name prefix (e.g. signals-scout-customer-analytics). Reports are kept if at least one of their contributing signals was authored by a scout whose skill_name starts with this prefix — new scouts in the family match without callers listing every name. Combines with the other filters as an AND.'
+        ),
+    search: zod.string().optional().describe('Case-insensitive substring match against report title and summary.'),
+    sort: zod
+        .string()
+        .optional()
+        .describe(
+            "Inbox sort preset: priority, recommended, personal, last_updated, newest, or oldest. Ignored when ordering is supplied. recommended and personal put the reports of a stored personal ranking first, by rank, then the reports it folded, then every other report in priority order. With scope=teammate they read the teammate's stored ranking, else yours. They only read the stored ranking and never start a build. With no stored personal ranking, or a teammate outside the organization, they give the priority order. The response's ranker field names the order used, and its ranking_pill field says whether to show score pills."
+        ),
+    source_id: zod
+        .string()
+        .optional()
+        .describe(
+            "Comma-separated list of source record ids. Reports are kept if at least one of their contributing signals came from one of these records — e.g. pass a support ticket's UUID to see what the inbox already found for that ticket. Requires exactly one source_product, since a source id is only unique within its product."
+        ),
+    source_product: zod
+        .string()
+        .optional()
+        .describe(
+            'Comma-separated list of source products to include. Reports are kept if at least one of their contributing signals comes from one of these products (e.g. error_tracking, session_replay).'
+        ),
+    status: zod
+        .string()
+        .optional()
+        .describe(
+            'Comma-separated list of statuses to include. Valid values: potential, candidate, in_progress, pending_input, ready, monitoring, resolved, closed, failed, suppressed. Defaults to all statuses except suppressed.'
+        ),
+    suggested_reviewers: zod
+        .string()
+        .optional()
+        .describe(
+            'Comma-separated list of PostHog user UUIDs. Reports are kept if their suggested reviewers include any of the given users.'
+        ),
+    tags: zod
+        .array(zod.string())
+        .max(signalsSpacesReportsListQueryTagsMax)
+        .optional()
+        .describe(
+            'Keep only reports that carry at least one of these tags, as repeated parameters or comma-separated, for example `billing,on-call`. Values are normalized the same way stored tags are, so `On Call` matches `on-call`. At most 10. Omit for reports with any tags or none.'
+        ),
+    task_id: zod
+        .string()
+        .optional()
+        .describe("Only reports associated with this task (via the report's task associations)."),
+    teammate_uuid: zod.string().optional().describe('PostHog user UUID used when scope=teammate.'),
+    unclaimed: zod
+        .boolean()
+        .optional()
+        .describe(
+            'Filter by whether the report has no active claim and no draft, open, or unknown PR. True returns the reports with no work in progress. Suggested reviewers do not count as a claim. Resolved reports are never unclaimed. A suppressed report can be unclaimed, but it cannot be claimed until it is restored.'
+        ),
+    unread: zod.boolean().optional().describe("Filter by the current user's report read state."),
+    use_priority_preference: zod
+        .boolean()
+        .optional()
+        .describe(
+            "When true and priority is omitted, include priorities at or above the requesting user's personal PR-generation threshold, falling back to the project threshold."
+        ),
+    view: zod
+        .string()
+        .optional()
+        .describe(
+            "Apply an inbox view: actionable, for_you, needs_input, needs_decision, monitoring, monitoring_recent, resolved, closed, dismissed, held_back, not_actionable, or all. Each view applies the corresponding status, actionability, and implementation-PR filters. monitoring holds the reports whose outcome is being verified after implementation. monitoring_recent adds the resolved and closed reports whose Monitoring ended in the last 14 days, each with its `monitoring_outcome` and the final state of every check. for_you holds the open, actionable reports that wait for the requesting user's input, that they claimed, or that name them as a suggested reviewer. needs_decision also includes failed reports without a judgment. dismissed and held_back split the suppressed reports: dismissed holds the ones a person or agent dismissed, merged, or whose pull request closed without merging; held_back holds the ones the safety or actionability judge suppressed before anyone saw them. Each row's suppression_source says which."
+        ),
+})
+
+/**
+ * Put reports in a space. A report can be in several spaces. A report that is already in the space stays as it is, so the request is safe to repeat.
+ * @summary Put reports in a space
+ */
+export const SignalsSpacesReportsCreateParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+    space_id: zod.string().describe('Identifier of the space.'),
+})
+
+export const signalsSpacesReportsCreateBodyReportIdsMax = 100
+
+export const SignalsSpacesReportsCreateBody = () => zod.object({
+    report_ids: zod
+        .array(zod.string())
+        .min(1)
+        .max(signalsSpacesReportsCreateBodyReportIdsMax)
+        .describe('Reports to put in the space. A report that is already in the space stays as it is.'),
+})
+
+/**
+ * Take a report out of a space. The report itself stays.
+ * @summary Take a report out of a space
+ */
+export const SignalsSpacesReportsDestroyParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+    report_id: zod.string().describe('Identifier of the report.'),
+    space_id: zod.string().describe('Identifier of the space.'),
+})
+
+/**
+ * Put scouts in a space, so that they read its description, goals and context, and file their reports into it. A scout runs in one space. A scout that is in another space moves here.
+ * @summary Put scouts in a space
+ */
+export const SignalsSpacesScoutsCreateParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+    space_id: zod.string().describe('Identifier of the space.'),
+})
+
+export const signalsSpacesScoutsCreateBodyScoutIdsMax = 50
+
+export const SignalsSpacesScoutsCreateBody = () => zod.object({
+    scout_ids: zod
+        .array(zod.string())
+        .min(1)
+        .max(signalsSpacesScoutsCreateBodyScoutIdsMax)
+        .describe('Scouts to put in the space. A scout runs in one space, so a scout in another space moves here.'),
+})
+
+/**
+ * Take a scout out of a space. The scout keeps running project-wide.
+ * @summary Take a scout out of a space
+ */
+export const SignalsSpacesScoutsDestroyParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+    scout_id: zod.string().describe('Identifier of the scout.'),
+    space_id: zod.string().describe('Identifier of the space.'),
+})
+
+/**
+ * List a space's specs without their bodies, newest first. A spec describes something to build, and cites the reports that are the evidence for it.
+ * @summary List a space's specs
+ */
+export const SignalsSpacesSpecsListParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+    space_id: zod.string().describe('Identifier of the space.'),
+})
+
+export const SignalsSpacesSpecsListQueryParams = () => zod.object({
+    limit: zod.number().optional().describe('Number of results to return per page.'),
+    offset: zod.number().optional().describe('The initial index from which to return the results.'),
+    state: zod
+        .enum(['proposed', 'draft', 'ready', 'building', 'done', 'dismissed'])
+        .optional()
+        .describe(
+            'Only list the specs in this state.\n\n\* `proposed` - Proposed\n\* `draft` - Draft\n\* `ready` - Ready\n\* `building` - Building\n\* `done` - Done\n\* `dismissed` - Dismissed'
+        ),
+})
+
+/**
+ * Create a spec in a space as a draft. Its body is a markdown notebook in the collection.
+ * @summary Write a spec
+ */
+export const SignalsSpacesSpecsCreateParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+    space_id: zod.string().describe('Identifier of the space.'),
+})
+
+export const signalsSpacesSpecsCreateBodyTitleMax = 200
+
+export const signalsSpacesSpecsCreateBodyEvidenceReportIdsMax = 50
+
+export const SignalsSpacesSpecsCreateBody = () => zod.object({
+    title: zod.string().max(signalsSpacesSpecsCreateBodyTitleMax).describe('Title of the spec.'),
+    body_markdown: zod
+        .string()
+        .describe(
+            'The body of the spec, as markdown. Cite insights, flags and other entities as markdown links to their pages in PostHog. At most 100000 bytes.'
+        ),
+    evidence_report_ids: zod
+        .array(zod.string())
+        .max(signalsSpacesSpecsCreateBodyEvidenceReportIdsMax)
+        .optional()
+        .describe('Reports that the spec cites as evidence. They need not be in the space.'),
+    owner_id: zod.number().nullish().describe('ID of the organization member who owns the spec.'),
+})
+
+/**
+ * Read one spec with its body, as markdown.
+ * @summary Get a spec
+ */
+export const SignalsSpacesSpecsRetrieveParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+    space_id: zod.string().describe('Identifier of the space.'),
+    spec_id: zod.string().describe('Identifier of the spec.'),
+})
+
+/**
+ * Change a spec's title, body, state, evidence or owner. A body write needs the body version you read. A state change must be one of the allowed moves.
+ * @summary Change a spec
+ */
+export const SignalsSpacesSpecsPartialUpdateParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+    space_id: zod.string().describe('Identifier of the space.'),
+    spec_id: zod.string().describe('Identifier of the spec.'),
+})
+
+export const signalsSpacesSpecsPartialUpdateBodyTitleMax = 200
+
+export const signalsSpacesSpecsPartialUpdateBodyBaseVersionMin = 0
+
+export const signalsSpacesSpecsPartialUpdateBodyEvidenceReportIdsMax = 50
+
+export const SignalsSpacesSpecsPartialUpdateBody = () => zod.object({
+    title: zod.string().max(signalsSpacesSpecsPartialUpdateBodyTitleMax).optional().describe('New title of the spec.'),
+    body_markdown: zod
+        .string()
+        .optional()
+        .describe('The whole new body, as markdown. Needs `base_version`. At most 100000 bytes.'),
+    base_version: zod
+        .number()
+        .min(signalsSpacesSpecsPartialUpdateBodyBaseVersionMin)
+        .optional()
+        .describe('The `body_version` you read. A body write is refused when the body changed after it.'),
+    state: zod
+        .enum(['proposed', 'draft', 'ready', 'building', 'done', 'dismissed'])
+        .describe(
+            '\* `proposed` - Proposed\n\* `draft` - Draft\n\* `ready` - Ready\n\* `building` - Building\n\* `done` - Done\n\* `dismissed` - Dismissed'
+        )
+        .optional()
+        .describe(
+            'New state. The allowed moves are `proposed` to `draft` or `dismissed`, `draft` to `ready` or `dismissed`, `ready` to `draft`, `building` or `done`, `building` to `ready` or `done`, and `dismissed` to `draft`.\n\n\* `proposed` - Proposed\n\* `draft` - Draft\n\* `ready` - Ready\n\* `building` - Building\n\* `done` - Done\n\* `dismissed` - Dismissed'
+        ),
+    evidence_report_ids: zod
+        .array(zod.string())
+        .max(signalsSpacesSpecsPartialUpdateBodyEvidenceReportIdsMax)
+        .optional()
+        .describe('The reports that the spec cites as evidence. Replaces the current list.'),
+    owner_id: zod
+        .number()
+        .nullish()
+        .describe('ID of the organization member who owns the spec. Send null to remove the owner.'),
+})
+
+/**
+ * Delete a spec and the notebook that holds its body.
+ * @summary Delete a spec
+ */
+export const SignalsSpacesSpecsDestroyParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+    space_id: zod.string().describe('Identifier of the space.'),
+    spec_id: zod.string().describe('Identifier of the spec.'),
+})
+
+/**
+ * Read where the space setup that you asked for stands, and the space it created.
+ * @summary Read your first-space setup
+ */
+export const SignalsSpacesSetupRetrieveParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+/**
+ * Start a scout that creates one working space for you from the project's activity and its connected repositories: a description, goals, a context document, scouts and recent reports. Runs once per request. Read the result with the status endpoint.
+ * @summary Set up a first space
+ */
+export const SignalsSpacesSetupCreateParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
         ),
 })
 

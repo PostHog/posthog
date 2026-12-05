@@ -1,0 +1,44 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "description": {
+            "description": "What Self-driving should handle in the space.",
+            "maxLength": 2000,
+            "type": "string"
+        },
+        "goals": {
+            "description": "The space's goals, in order. Replaces the whole list.",
+            "items": {
+                "properties": {
+                    "insight_short_id": {
+                        "anyOf": [
+                            {
+                                "maxLength": 12,
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "Short ID of a saved insight that shows the goal. Give one only when you confirmed it exists."
+                    },
+                    "text": {
+                        "description": "What the space is trying to achieve, in a sentence.",
+                        "maxLength": 500,
+                        "type": "string"
+                    }
+                },
+                "required": ["text"],
+                "type": "object"
+            },
+            "maxItems": 10,
+            "type": "array"
+        },
+        "run_id": {
+            "description": "Identifier of your scout run. The space is the one your scout runs in.",
+            "type": "string"
+        }
+    },
+    "required": ["run_id"],
+    "type": "object"
+}

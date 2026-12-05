@@ -1,0 +1,101 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "attach_scouts": {
+            "description": "Skill names of existing scouts to put in the space.",
+            "items": {
+                "maxLength": 200,
+                "type": "string"
+            },
+            "maxItems": 50,
+            "type": "array"
+        },
+        "context_markdown": {
+            "description": "The context document, as markdown. State only what you verified. Put what you could not determine under “Open questions”.",
+            "type": "string"
+        },
+        "create_scouts": {
+            "description": "Up to three new scouts to create in the space.",
+            "items": {
+                "properties": {
+                    "display_name": {
+                        "description": "Name of the new scout.",
+                        "maxLength": 200,
+                        "type": "string"
+                    },
+                    "instructions": {
+                        "description": "What the scout looks at and what it reports, limited to the space's area.",
+                        "maxLength": 20000,
+                        "type": "string"
+                    },
+                    "tags": {
+                        "description": "Tags for the new scout.",
+                        "items": {
+                            "maxLength": 50,
+                            "type": "string"
+                        },
+                        "maxItems": 10,
+                        "type": "array"
+                    }
+                },
+                "required": ["display_name", "instructions"],
+                "type": "object"
+            },
+            "maxItems": 3,
+            "type": "array"
+        },
+        "description": {
+            "description": "What Self-driving should handle in the space.",
+            "maxLength": 2000,
+            "type": "string"
+        },
+        "goals": {
+            "description": "One to three goals for the space, in order.",
+            "items": {
+                "properties": {
+                    "insight_short_id": {
+                        "anyOf": [
+                            {
+                                "maxLength": 12,
+                                "type": "string"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "Short ID of a saved insight that shows the goal. Give one only when you confirmed it exists."
+                    },
+                    "text": {
+                        "description": "What the space is trying to achieve, in a sentence.",
+                        "maxLength": 500,
+                        "type": "string"
+                    }
+                },
+                "required": ["text"],
+                "type": "object"
+            },
+            "maxItems": 3,
+            "minItems": 1,
+            "type": "array"
+        },
+        "name": {
+            "description": "Name of the space to create.",
+            "maxLength": 100,
+            "type": "string"
+        },
+        "report_ids": {
+            "description": "Recent reports whose content clearly belongs in the space.",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 50,
+            "type": "array"
+        },
+        "run_id": {
+            "description": "Identifier of your scout run. The space is the one your scout runs in.",
+            "type": "string"
+        }
+    },
+    "required": ["run_id", "name", "description", "goals", "context_markdown"],
+    "type": "object"
+}
