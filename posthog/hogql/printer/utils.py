@@ -495,7 +495,7 @@ def prepare_ast_for_printing(
             node = clickhouse_property_resolution(node, context, settings)
 
         if context.order_events_reads_by_sort_key:
-            # After property resolution, so the timestamp column is already wrapped and every table type is final.
+            # After property resolution, so every sort key has its final form and every table type is final.
             with context.timings.measure("events_read_in_order"):
                 node = order_events_reads_by_sort_key(node)
 

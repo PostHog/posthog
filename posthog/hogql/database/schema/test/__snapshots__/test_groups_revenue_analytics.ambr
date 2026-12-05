@@ -57,7 +57,7 @@
               GROUP BY person_distinct_id_overrides.distinct_id
               HAVING equals(argMax(person_distinct_id_overrides.is_deleted, person_distinct_id_overrides.version), 0) SETTINGS optimize_aggregation_in_order=1) AS events__override ON equals(events.distinct_id, events__override.distinct_id)
            WHERE and(equals(events.team_id, 99999), and(equals(events.event, 'purchase'), 1, isNotNull(amount)))
-           ORDER BY timestamp DESC) AS revenue_analytics_revenue_item
+           ORDER BY events.timestamp DESC) AS revenue_analytics_revenue_item
         WHERE notEmpty(group_key)
         GROUP BY group_key) AS revenue_agg
      FULL OUTER JOIN
@@ -103,7 +103,7 @@
                  GROUP BY person_distinct_id_overrides.distinct_id
                  HAVING equals(argMax(person_distinct_id_overrides.is_deleted, person_distinct_id_overrides.version), 0) SETTINGS optimize_aggregation_in_order=1) AS events__override ON equals(events.distinct_id, events__override.distinct_id)
               WHERE and(equals(events.team_id, 99999), and(equals(events.event, 'purchase'), 1, isNotNull(amount)))
-              ORDER BY timestamp DESC) AS revenue_analytics_revenue_item
+              ORDER BY events.timestamp DESC) AS revenue_analytics_revenue_item
            WHERE notEmpty(group_key)) AS customer_to_group
         LEFT JOIN
           (SELECT `revenue_analytics.events.purchase.mrr_events_revenue_view`.customer_id AS customer_id,
@@ -156,7 +156,7 @@
                        GROUP BY person_distinct_id_overrides.distinct_id
                        HAVING equals(argMax(person_distinct_id_overrides.is_deleted, person_distinct_id_overrides.version), 0) SETTINGS optimize_aggregation_in_order=1) AS events__override ON equals(events.distinct_id, events__override.distinct_id)
                     WHERE and(equals(events.team_id, 99999), and(equals(events.event, 'purchase'), 1, isNotNull(amount)))
-                    ORDER BY timestamp DESC) AS revenue_item
+                    ORDER BY events.timestamp DESC) AS revenue_item
                  WHERE and(revenue_item.is_recurring, isNotNull(revenue_item.subscription_id), ifNull(greaterOrEquals(timestamp, toStartOfMonth(addDays(toDateTime64('explicit_redacted_timestamp', 6, 'UTC'), -60))), 0), ifNull(lessOrEquals(timestamp, toDateTime64('explicit_redacted_timestamp', 6, 'UTC')), 0))
                  GROUP BY revenue_item.source_label,
                           revenue_item.customer_id,
@@ -197,7 +197,7 @@
                                 person_id)
                     ORDER BY started_at DESC) AS `revenue_analytics.events.purchase.subscription_events_revenue_view`
                  WHERE and(ifNull(greaterOrEquals(timestamp, toStartOfMonth(addDays(toDateTime64('explicit_redacted_timestamp', 6, 'UTC'), -60))), 0), ifNull(lessOrEquals(timestamp, toDateTime64('explicit_redacted_timestamp', 6, 'UTC')), 0))
-                 ORDER BY timestamp DESC) AS
+                 ORDER BY `revenue_analytics.events.purchase.subscription_events_revenue_view`.ended_at DESC) AS
               union
               GROUP BY source_label,
                        customer_id,
@@ -438,7 +438,7 @@
                         '' AS metadata
                  WHERE 0) AS `stripe.posthog_test.subscription_revenue_view`
               WHERE and(ifNull(greaterOrEquals(timestamp, toStartOfMonth(addDays(toDateTime64('2025-05-30 00:00:00.000000', 6, 'UTC'), -60))), 0), ifNull(lessOrEquals(timestamp, toDateTime64('2025-05-30 00:00:00.000000', 6, 'UTC')), 0))
-              ORDER BY timestamp DESC) AS
+              ORDER BY `stripe.posthog_test.subscription_revenue_view`.ended_at DESC) AS
            union
            GROUP BY source_label,
                     customer_id,
@@ -522,7 +522,7 @@
               GROUP BY person_distinct_id_overrides.distinct_id
               HAVING equals(argMax(person_distinct_id_overrides.is_deleted, person_distinct_id_overrides.version), 0) SETTINGS optimize_aggregation_in_order=1) AS events__override ON equals(events.distinct_id, events__override.distinct_id)
            WHERE and(equals(events.team_id, 99999), and(equals(events.event, 'purchase'), 1, isNotNull(amount)))
-           ORDER BY timestamp DESC) AS revenue_analytics_revenue_item
+           ORDER BY events.timestamp DESC) AS revenue_analytics_revenue_item
         WHERE notEmpty(group_key)
         GROUP BY group_key) AS revenue_agg
      FULL OUTER JOIN
@@ -568,7 +568,7 @@
                  GROUP BY person_distinct_id_overrides.distinct_id
                  HAVING equals(argMax(person_distinct_id_overrides.is_deleted, person_distinct_id_overrides.version), 0) SETTINGS optimize_aggregation_in_order=1) AS events__override ON equals(events.distinct_id, events__override.distinct_id)
               WHERE and(equals(events.team_id, 99999), and(equals(events.event, 'purchase'), 1, isNotNull(amount)))
-              ORDER BY timestamp DESC) AS revenue_analytics_revenue_item
+              ORDER BY events.timestamp DESC) AS revenue_analytics_revenue_item
            WHERE notEmpty(group_key)) AS customer_to_group
         LEFT JOIN
           (SELECT `revenue_analytics.events.purchase.mrr_events_revenue_view`.customer_id AS customer_id,
@@ -621,7 +621,7 @@
                        GROUP BY person_distinct_id_overrides.distinct_id
                        HAVING equals(argMax(person_distinct_id_overrides.is_deleted, person_distinct_id_overrides.version), 0) SETTINGS optimize_aggregation_in_order=1) AS events__override ON equals(events.distinct_id, events__override.distinct_id)
                     WHERE and(equals(events.team_id, 99999), and(equals(events.event, 'purchase'), 1, isNotNull(amount)))
-                    ORDER BY timestamp DESC) AS revenue_item
+                    ORDER BY events.timestamp DESC) AS revenue_item
                  WHERE and(revenue_item.is_recurring, isNotNull(revenue_item.subscription_id), ifNull(greaterOrEquals(timestamp, toStartOfMonth(addDays(toDateTime64('explicit_redacted_timestamp', 6, 'UTC'), -60))), 0), ifNull(lessOrEquals(timestamp, toDateTime64('explicit_redacted_timestamp', 6, 'UTC')), 0))
                  GROUP BY revenue_item.source_label,
                           revenue_item.customer_id,
@@ -644,7 +644,7 @@
                            '' AS metadata
                     WHERE 0) AS `revenue_analytics.events.purchase.subscription_events_revenue_view`
                  WHERE and(ifNull(greaterOrEquals(timestamp, toStartOfMonth(addDays(toDateTime64('explicit_redacted_timestamp', 6, 'UTC'), -60))), 0), ifNull(lessOrEquals(timestamp, toDateTime64('explicit_redacted_timestamp', 6, 'UTC')), 0))
-                 ORDER BY timestamp DESC) AS
+                 ORDER BY `revenue_analytics.events.purchase.subscription_events_revenue_view`.ended_at DESC) AS
               union
               GROUP BY source_label,
                        customer_id,
@@ -884,7 +884,7 @@
                         '' AS metadata
                  WHERE 0) AS `stripe.posthog_test.subscription_revenue_view`
               WHERE and(ifNull(greaterOrEquals(timestamp, toStartOfMonth(addDays(toDateTime64('2025-05-30 00:00:00.000000', 6, 'UTC'), -60))), 0), ifNull(lessOrEquals(timestamp, toDateTime64('2025-05-30 00:00:00.000000', 6, 'UTC')), 0))
-              ORDER BY timestamp DESC) AS
+              ORDER BY `stripe.posthog_test.subscription_revenue_view`.ended_at DESC) AS
            union
            GROUP BY source_label,
                     customer_id,
@@ -1125,7 +1125,7 @@
                         '' AS metadata
                  WHERE 0) AS `stripe.posthog_test.subscription_revenue_view`
               WHERE and(ifNull(greaterOrEquals(timestamp, toStartOfMonth(addDays(toDateTime64('2025-05-30 00:00:00.000000', 6, 'UTC'), -60))), 0), ifNull(lessOrEquals(timestamp, toDateTime64('2025-05-30 00:00:00.000000', 6, 'UTC')), 0))
-              ORDER BY timestamp DESC) AS
+              ORDER BY `stripe.posthog_test.subscription_revenue_view`.ended_at DESC) AS
            union
            GROUP BY source_label,
                     customer_id,
@@ -1366,7 +1366,7 @@
                         '' AS metadata
                  WHERE 0) AS `stripe.posthog_test.subscription_revenue_view`
               WHERE and(ifNull(greaterOrEquals(timestamp, toStartOfMonth(addDays(toDateTime64('2025-05-30 00:00:00.000000', 6, 'UTC'), -60))), 0), ifNull(lessOrEquals(timestamp, toDateTime64('2025-05-30 00:00:00.000000', 6, 'UTC')), 0))
-              ORDER BY timestamp DESC) AS
+              ORDER BY `stripe.posthog_test.subscription_revenue_view`.ended_at DESC) AS
            union
            GROUP BY source_label,
                     customer_id,
@@ -1607,7 +1607,7 @@
                         '' AS metadata
                  WHERE 0) AS `stripe.posthog_test.subscription_revenue_view`
               WHERE and(ifNull(greaterOrEquals(timestamp, toStartOfMonth(addDays(toDateTime64('2025-05-30 00:00:00.000000', 6, 'UTC'), -60))), 0), ifNull(lessOrEquals(timestamp, toDateTime64('2025-05-30 00:00:00.000000', 6, 'UTC')), 0))
-              ORDER BY timestamp DESC) AS
+              ORDER BY `stripe.posthog_test.subscription_revenue_view`.ended_at DESC) AS
            union
            GROUP BY source_label,
                     customer_id,
@@ -1849,7 +1849,7 @@
                         '' AS metadata
                  WHERE 0) AS `stripe.posthog_test.subscription_revenue_view`
               WHERE and(ifNull(greaterOrEquals(timestamp, toStartOfMonth(addDays(toDateTime64('2025-05-30 00:00:00.000000', 6, 'UTC'), -60))), 0), ifNull(lessOrEquals(timestamp, toDateTime64('2025-05-30 00:00:00.000000', 6, 'UTC')), 0))
-              ORDER BY timestamp DESC) AS
+              ORDER BY `stripe.posthog_test.subscription_revenue_view`.ended_at DESC) AS
            union
            GROUP BY source_label,
                     customer_id,
@@ -1925,7 +1925,7 @@
               GROUP BY person_distinct_id_overrides.distinct_id
               HAVING equals(argMax(person_distinct_id_overrides.is_deleted, person_distinct_id_overrides.version), 0) SETTINGS optimize_aggregation_in_order=1) AS events__override ON equals(events.distinct_id, events__override.distinct_id)
            WHERE and(equals(events.team_id, 99999), and(equals(events.event, 'purchase'), 1, isNotNull(amount)))
-           ORDER BY timestamp DESC) AS revenue_analytics_revenue_item
+           ORDER BY events.timestamp DESC) AS revenue_analytics_revenue_item
         WHERE notEmpty(group_key)
         GROUP BY group_key) AS revenue_agg
      FULL OUTER JOIN
@@ -1971,7 +1971,7 @@
                  GROUP BY person_distinct_id_overrides.distinct_id
                  HAVING equals(argMax(person_distinct_id_overrides.is_deleted, person_distinct_id_overrides.version), 0) SETTINGS optimize_aggregation_in_order=1) AS events__override ON equals(events.distinct_id, events__override.distinct_id)
               WHERE and(equals(events.team_id, 99999), and(equals(events.event, 'purchase'), 1, isNotNull(amount)))
-              ORDER BY timestamp DESC) AS revenue_analytics_revenue_item
+              ORDER BY events.timestamp DESC) AS revenue_analytics_revenue_item
            WHERE notEmpty(group_key)) AS customer_to_group
         LEFT JOIN
           (SELECT `revenue_analytics.events.purchase.mrr_events_revenue_view`.customer_id AS customer_id,
@@ -2024,7 +2024,7 @@
                        GROUP BY person_distinct_id_overrides.distinct_id
                        HAVING equals(argMax(person_distinct_id_overrides.is_deleted, person_distinct_id_overrides.version), 0) SETTINGS optimize_aggregation_in_order=1) AS events__override ON equals(events.distinct_id, events__override.distinct_id)
                     WHERE and(equals(events.team_id, 99999), and(equals(events.event, 'purchase'), 1, isNotNull(amount)))
-                    ORDER BY timestamp DESC) AS revenue_item
+                    ORDER BY events.timestamp DESC) AS revenue_item
                  WHERE and(revenue_item.is_recurring, isNotNull(revenue_item.subscription_id), ifNull(greaterOrEquals(timestamp, toStartOfMonth(addDays(toDateTime64('explicit_redacted_timestamp', 6, 'UTC'), -60))), 0), ifNull(lessOrEquals(timestamp, toDateTime64('explicit_redacted_timestamp', 6, 'UTC')), 0))
                  GROUP BY revenue_item.source_label,
                           revenue_item.customer_id,
@@ -2065,7 +2065,7 @@
                                 person_id)
                     ORDER BY started_at DESC) AS `revenue_analytics.events.purchase.subscription_events_revenue_view`
                  WHERE and(ifNull(greaterOrEquals(timestamp, toStartOfMonth(addDays(toDateTime64('explicit_redacted_timestamp', 6, 'UTC'), -60))), 0), ifNull(lessOrEquals(timestamp, toDateTime64('explicit_redacted_timestamp', 6, 'UTC')), 0))
-                 ORDER BY timestamp DESC) AS
+                 ORDER BY `revenue_analytics.events.purchase.subscription_events_revenue_view`.ended_at DESC) AS
               union
               GROUP BY source_label,
                        customer_id,
@@ -2298,7 +2298,7 @@
                         '' AS metadata
                  WHERE 0) AS `stripe.posthog_test.subscription_revenue_view`
               WHERE and(ifNull(greaterOrEquals(timestamp, toStartOfMonth(addDays(toDateTime64('2025-05-30 00:00:00.000000', 6, 'UTC'), -60))), 0), ifNull(lessOrEquals(timestamp, toDateTime64('2025-05-30 00:00:00.000000', 6, 'UTC')), 0))
-              ORDER BY timestamp DESC) AS
+              ORDER BY `stripe.posthog_test.subscription_revenue_view`.ended_at DESC) AS
            union
            GROUP BY source_label,
                     customer_id,

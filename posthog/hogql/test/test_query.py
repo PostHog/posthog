@@ -2808,6 +2808,54 @@ class TestQuery(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(mock_sync_execute.call_count, 1)
         mock_sleep.assert_not_called()
 
+    @parameterized.expand(
+        [
+            (
+                "with_fill_on_a_later_key",
+                "SELECT timestamp, toInt(properties.n) AS n FROM events ORDER BY timestamp, n WITH FILL FROM 1 TO 4",
+                [
+                    ("2024-01-01", 1),
+                    ("2024-01-01", 2),
+                    ("2024-01-01", 3),
+                    ("2024-01-02", 1),
+                    ("2024-01-02", 2),
+                    ("2024-01-02", 3),
+                ],
+            ),
+            (
+                "group_by_all",
+                "SELECT timestamp AS ts, count() FROM events GROUP BY ALL ORDER BY timestamp DESC",
+                [("2024-01-02", 2), ("2024-01-01", 2)],
+            ),
+            (
+                "scalar_subquery_alias",
+                "WITH (SELECT inner_events.timestamp FROM events AS inner_events LIMIT 1) AS cutoff SELECT toInt(properties.n) AS n FROM events ORDER BY cutoff, n",
+                [(1,), (1,), (3,), (3,)],
+            ),
+        ]
+    )
+    def test_queries_that_cannot_sort_by_the_stored_timestamp_return_their_rows(
+        self, _name: str, query: str, expected: list[tuple[Any, ...]]
+    ):
+        self.team.timezone = "US/Pacific"
+        self.team.save()
+        for day in ("2024-01-01", "2024-01-02"):
+            for n in (1, 3):
+                _create_event(
+                    team=self.team, event="call", distinct_id="d", timestamp=f"{day} 12:00:00", properties={"n": n}
+                )
+        flush_persons_and_events()
+
+        response = execute_hogql_query(query, team=self.team)
+
+        self.assertEqual(
+            [
+                tuple(value.date().isoformat() if isinstance(value, datetime.datetime) else value for value in row)
+                for row in response.results
+            ],
+            expected,
+        )
+
 
 class TestQueryStatsRecording(BaseTest):
     def test_the_executor_records_each_execution_including_a_killed_run(self) -> None:
