@@ -6457,13 +6457,19 @@ email@example.org,
 
     @parameterized.expand(
         [
-            ("recovers_after_one_rejection", TOO_MANY_MUTATIONS, 1, 200),
-            ("gives_up_while_rejections_continue", TOO_MANY_MUTATIONS, 100, 503),
-            ("does_not_retry_other_errors", 241, 1, 500),
+            ("recovers_after_one_rejection", TOO_MANY_MUTATIONS, 1, 200, True, False),
+            ("gives_up_while_rejections_continue", TOO_MANY_MUTATIONS, 100, 503, False, False),
+            ("does_not_retry_other_errors", 241, 1, 500, False, True),
         ]
     )
     def test_remove_person_from_static_cohort_when_clickhouse_rejects_the_delete(
-        self, _name: str, error_code: int, rejections: int, expected_status: int
+        self,
+        _name: str,
+        error_code: int,
+        rejections: int,
+        expected_status: int,
+        expect_removed: bool,
+        expect_captured: bool,
     ):
         static_cohort = Cohort.objects.create(team=self.team, name="Test Static Cohort", is_static=True)
         person = _create_person(team_id=self.team.pk, distinct_ids=["test-person-to-remove"])
@@ -6496,8 +6502,8 @@ email@example.org,
             "SELECT person_id FROM person_static_cohort WHERE team_id = %(team_id)s AND cohort_id = %(cohort_id)s",
             {"team_id": self.team.pk, "cohort_id": static_cohort.pk},
         )
-        assert [str(row[0]) for row in remaining] == ([] if expected_status == 200 else [str(person.uuid)])
-        assert capture.called == (expected_status == 500)
+        assert [str(row[0]) for row in remaining] == ([] if expect_removed else [str(person.uuid)])
+        assert capture.called == expect_captured
         if expected_status == 503:
             assert response.json()["code"] == "static_cohort_removal_busy"
             assert response["Retry-After"] == "5"

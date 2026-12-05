@@ -17,8 +17,7 @@ import structlog
 from clickhouse_driver.errors import ServerException, SocketTimeoutError
 from dateutil import parser
 from pydantic import ValidationError as PydanticValidationError
-from rest_framework import status
-from rest_framework.exceptions import APIException, ValidationError
+from rest_framework.exceptions import ValidationError
 
 from posthog.hogql import ast
 from posthog.hogql.constants import (
@@ -855,17 +854,13 @@ def insert_static_cohort(person_uuids: Sequence[Optional[uuid.UUID]], cohort_id:
     sync_execute(INSERT_PERSON_STATIC_COHORT, persons, settings=insert_settings)
 
 
-# The cluster sets `number_of_mutations_to_throw = 1`, so ClickHouse rejects this delete while any other mutation on the
-# table is unfinished. The delays add up to a few seconds because an API request waits on them.
+# The cluster sets `number_of_mutations_to_throw = 1`. ClickHouse then rejects this delete while any other mutation on
+# the table is unfinished. The delays add up to a few seconds because an API request waits on them.
 STATIC_COHORT_DELETE_RETRY_DELAYS_SECONDS = (0.5, 1.0, 2.0, 4.0)
 
 
-class StaticCohortRemovalBusy(APIException):
-    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-    default_code = "static_cohort_removal_busy"
-    default_detail = "This cohort is busy. Try again in a few seconds."
-    # DRF's exception handler sends this as the Retry-After header.
-    wait = 5
+class StaticCohortDeleteRejected(Exception):
+    pass
 
 
 def remove_person_from_static_cohort(person_uuid: uuid.UUID, cohort_id: int, *, team_id: int):
@@ -878,8 +873,8 @@ def remove_people_from_static_cohort(
     """Remove people from a static cohort in ClickHouse, in one mutation. A delete per person can pass the table's
     limit on unfinished mutations.
 
-    While ClickHouse rejects the delete for that limit, it retries after each of
-    STATIC_COHORT_DELETE_RETRY_DELAYS_SECONDS, then raises StaticCohortRemovalBusy.
+    When ClickHouse rejects the delete for that limit, the function retries after each delay in
+    STATIC_COHORT_DELETE_RETRY_DELAYS_SECONDS. It raises StaticCohortDeleteRejected when the delays run out.
 
     Uses DELETE FROM with mutations_sync=0 and lightweight_deletes_sync=0 to avoid replica
     synchronization issues when some replicas are inactive. In tests, uses synchronous mutations
@@ -931,7 +926,7 @@ def remove_people_from_static_cohort(
                     cohort_id=cohort_id,
                     team_id=team_id,
                 )
-                raise StaticCohortRemovalBusy() from error
+                raise StaticCohortDeleteRejected() from error
             logger.info(
                 "person_static_cohort rejected the delete for unfinished mutations, waiting to retry",
                 cohort_id=cohort_id,

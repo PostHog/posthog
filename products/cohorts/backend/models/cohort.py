@@ -17,6 +17,8 @@ from django.utils import timezone
 
 import structlog
 from celery.exceptions import SoftTimeLimitExceeded
+from rest_framework import status
+from rest_framework.exceptions import APIException
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.query_tagging import Feature, tag_queries
@@ -194,6 +196,14 @@ def is_cohort_recalculation_only_save(kwargs: dict) -> bool:
     """Return True when a post_save signal was triggered only by recalculation bookkeeping fields."""
     update_fields = kwargs.get("update_fields")
     return update_fields is not None and COHORT_RECALCULATION_FIELDS.issuperset(update_fields)
+
+
+class StaticCohortRemovalBusy(APIException):
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_code = "static_cohort_removal_busy"
+    default_detail = "This cohort is busy. Try again in a few seconds."
+    # DRF's exception handler sends this as the Retry-After header.
+    wait = 5
 
 
 class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
@@ -1280,7 +1290,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             Exception: If removal fails due to database errors.
         """
         from products.cohorts.backend.models.util import (
-            StaticCohortRemovalBusy,
+            StaticCohortDeleteRejected,
             delete_cohort_member,
             get_static_cohort_size,
             is_person_in_cohort,
@@ -1341,9 +1351,9 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
 
         except Person.DoesNotExist:
             return False
-        except StaticCohortRemovalBusy:
+        except StaticCohortDeleteRejected as err:
             # A busy table is expected, not a defect, so error tracking does not receive it.
-            raise
+            raise StaticCohortRemovalBusy() from err
         except Exception as err:
             logger.exception(
                 "Failed to remove user from cohort",
