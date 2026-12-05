@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom'
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen } from '@testing-library/react'
 import { Provider } from 'kea'
 
 import { useMocks } from '~/mocks/jest'
@@ -97,8 +97,17 @@ describe('MessagingPeekCode', () => {
         renderTab({ ...RECEIPT, template_id: null })
         const whileLoading = screen.queryByText(/No trigger set up yet|Couldn't load the trigger/)
         release()
-        await waitFor(() => expect(messagingPeekLogic.values.workflow).not.toBeNull())
+        await screen.findByText('When your code calls the API')
 
         expect([whileLoading, screen.queryByText(/This message is not sent from code/)]).toEqual([null, null])
+    })
+
+    it('says the trigger could not load when the workflow request fails', async () => {
+        useMocks({ get: { '/api/projects/:team_id/hog_flows/:id/': () => [500, { detail: 'Server error' }] } })
+        renderTab({ ...RECEIPT, template_id: null })
+
+        expect(
+            await screen.findByText("Couldn't load the trigger. Open the message in the editor to see it.")
+        ).toBeInTheDocument()
     })
 })

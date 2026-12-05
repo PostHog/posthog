@@ -51,7 +51,7 @@ function watchOutCard(highlights: Highlights, needsAttention: number): Spotlight
             ...card,
             tone: 'warning',
             value: percentage(highlights.watch_out.value, 1),
-            caption: `${highlights.watch_out.name} has the highest hard bounce or failure rate`,
+            caption: `${highlights.watch_out.name} has the highest hard bounce or failure rate of the messages that need attention`,
         }
     }
     if (needsAttention > 0) {
@@ -97,7 +97,7 @@ function spotlightCards(overview: MessagingOverviewApi): SpotlightCard[] {
 export function MessagingSpotlight({ overview }: { overview: MessagingOverviewApi }): JSX.Element {
     const { openPeek, openPeekForHighlight } = useActions(messagingPeekLogic)
     const { openingHighlightId } = useValues(messagingPeekLogic)
-    const { params, overviewLoading } = useValues(messagingOverviewLogic)
+    const { params, overviewLoading, selectionPending } = useValues(messagingOverviewLogic)
 
     return (
         <section className="grid gap-3 @min-[48rem]/main-content:grid-cols-4" data-attr="messaging-overview-spotlight">
@@ -133,7 +133,7 @@ export function MessagingSpotlight({ overview }: { overview: MessagingOverviewAp
                                 disabledReason={
                                     openingHighlightId && openingHighlightId !== highlight.workflow_id
                                         ? 'Another message is still opening.'
-                                        : overviewLoading
+                                        : overviewLoading || selectionPending
                                           ? 'The overview is still loading.'
                                           : undefined
                                 }

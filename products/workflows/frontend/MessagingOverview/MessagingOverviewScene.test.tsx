@@ -21,6 +21,7 @@ import type { EmailDomainStatusApi } from 'products/integrations/frontend/genera
 import type {
     MessagingCountsApi,
     MessagingFilterOptionApi,
+    MessagingMessageApi,
     MessagingOverviewApi,
 } from 'products/workflows/frontend/generated/api.schemas'
 
@@ -344,11 +345,38 @@ describe('MessagingOverviewScene', () => {
                         overview.health.email_sending_paused = null
                     }
                     const flagged = new Set(options.slice(0, needsAttention).map((option) => option.workflow_id))
-                    overview.messages = overview.messages.map((message) => ({
+                    const flag = (message: MessagingMessageApi): MessagingMessageApi => ({
                         ...message,
                         needs_attention: flagged.has(message.workflow_id),
-                    }))
+                        attention_reasons: flagged.has(message.workflow_id) ? ['bounce_rate_high'] : [],
+                    })
+                    if (params.tab === 'needs_attention') {
+                        const all = overviewFor(
+                            params.date_from,
+                            options,
+                            params.workflow_ids?.split(',') ?? [],
+                            'all',
+                            0,
+                            200
+                        )
+                        const rows = all.messages.filter((message) => flagged.has(message.workflow_id))
+                        overview.messages = rows.slice(
+                            Number(params.offset),
+                            Number(params.offset) + Number(params.limit)
+                        )
+                        overview.count = rows.length
+                    }
+                    overview.messages = overview.messages.map(flag)
                     overview.tab_counts.needs_attention = flagged.size
+                    const top = overview.messages[0]
+                    overview.highlights.top_volume = top
+                        ? {
+                              workflow_id: top.workflow_id,
+                              name: top.name,
+                              kind: 'workflow',
+                              value: top.counts.email_sent,
+                          }
+                        : null
                     return [200, overview]
                 },
                 '/api/projects/:team_id/integrations/': () =>
@@ -620,6 +648,28 @@ describe('MessagingOverviewScene', () => {
             value,
             true,
         ])
+        fireEvent.click(screen.getByText(`Needs attention ${count}`))
+        await waitFor(() => expect(requests.at(-1)?.tab).toEqual('needs_attention'))
+        await waitFor(() => expect(rowNames()).toHaveLength(count))
+    })
+
+    it('keeps a spotlight message from opening while a picker click settles', async () => {
+        open('/messaging')
+        await sentTotal('42')
+        const openTop = (): HTMLElement => element('messaging-overview-spotlight-top-volume')
+        const beforeClick = openTop().getAttribute('aria-disabled')
+        fireEvent.click(element('messaging-overview-message-filter'))
+        await pickerOption('Message 2')
+
+        jest.useFakeTimers()
+        fireEvent.click(pickerOptionNow('Message 2'))
+        const whilePending = openTop().getAttribute('aria-disabled')
+        act(() => {
+            jest.advanceTimersByTime(300)
+        })
+        jest.useRealTimers()
+
+        expect([beforeClick, whilePending]).toEqual(['false', 'true'])
     })
 
     it('says the channels could not load instead of showing none', async () => {
