@@ -263,6 +263,7 @@ class ExperimentHealthFindingCode(LabeledStrEnum):
     EARLY_SIGNIFICANCE = "early_significance"
     METRICS_NOT_MATURED = "metrics_not_matured"
     RESULT_READY = "result_ready"
+    SECONDARY_SIGNIFICANCE = "secondary_significance"
     FLAG_SHARED = "flag_shared"
     STALE_EXPERIMENT = "stale_experiment"
     EXPOSURE_ROWS_LEFT_OUT = "exposure_rows_left_out"
@@ -335,6 +336,7 @@ class ExperimentHealthCheckKey(LabeledStrEnum):
     EARLY_SIGNIFICANCE = "early_significance"
     METRICS_NOT_MATURED = "metrics_not_matured"
     RESULT_READY = "result_ready"
+    SECONDARY_SIGNIFICANCE = "secondary_significance"
     STALE_EXPERIMENT = "stale_experiment"
     ZERO_EXPOSURES = "zero_exposures"
     TEST_ACCOUNT_FILTER_REMOVES_EXPOSURES = "test_account_filter_removes_exposures"
@@ -421,6 +423,12 @@ class ExperimentHealthValueKey(LabeledStrEnum):
     )
     PRIMARY_METRIC_COUNT = "primary_metric_count", "Primary metrics of the experiment"
     SECONDARY_METRIC_COUNT = "secondary_metric_count", "Secondary metrics of the experiment"
+    SIGNIFICANT_SECONDARY_METRIC_COUNT = (
+        "significant_secondary_metric_count",
+        "Of the secondary metrics, those that show a variant as significant",
+    )
+    STATS_METHOD = "stats_method", "The statistics method of the results: bayesian or frequentist"
+    CONFIDENCE_LEVEL_PERCENTAGE = "confidence_level_percentage", "The confidence level of the results"
     WAITING_METRIC_COUNT = (
         "waiting_metric_count",
         "Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet",

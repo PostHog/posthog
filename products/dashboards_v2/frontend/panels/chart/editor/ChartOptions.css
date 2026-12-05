@@ -1,0 +1,9 @@
+.ChartOptions {
+    display: flex;
+    flex-direction: column;
+}
+
+/* A switch is shorter than a dropdown, so every row takes the dropdown's height. */
+.ChartOptions__row {
+    min-height: 2rem;
+}
