@@ -2,6 +2,8 @@ import { LemonSelect, LemonSelectOptionLeaf } from '@posthog/lemon-ui'
 
 import { dayjs } from 'lib/dayjs'
 
+import { deliveryTimeToday } from './nextDeliveryDate'
+
 function formatTimeLabel(hour: number, minute: number): string {
     return `${hour % 12 || 12}:${minute.toString().padStart(2, '0')} ${hour < 12 ? 'AM' : 'PM'}`
 }
@@ -18,19 +20,22 @@ const HALF_HOUR_TIME_OPTIONS: LemonSelectOptionLeaf<string>[] = Array.from({ len
 
 export function SubscriptionTimePicker({
     value,
+    timezone,
     onChange,
 }: {
     value: string
+    timezone: string
     onChange: (value: string) => void
 }): JSX.Element {
-    const selectedTime = dayjs(value).format('HH:mm')
+    const localValue = dayjs(value).tz(timezone)
+    const selectedTime = localValue.format('HH:mm')
     const hasSupportedSelectedTime = HALF_HOUR_TIME_OPTIONS.some((option) => option.value === selectedTime)
     const options: LemonSelectOptionLeaf<string>[] = hasSupportedSelectedTime
         ? HALF_HOUR_TIME_OPTIONS
         : [
               {
                   value: selectedTime,
-                  label: `${dayjs(value).format('h:mm A')} (current)`,
+                  label: `${localValue.format('h:mm A')} (current)`,
                   hidden: true,
               },
               ...HALF_HOUR_TIME_OPTIONS,
@@ -41,10 +46,7 @@ export function SubscriptionTimePicker({
             aria-label="Delivery time"
             options={options}
             value={selectedTime}
-            onChange={(time) => {
-                const [hour, minute] = time.split(':').map(Number)
-                onChange(dayjs().hour(hour).minute(minute).second(0).toISOString())
-            }}
+            onChange={(time) => onChange(deliveryTimeToday(time, timezone))}
         />
     )
 }

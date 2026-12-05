@@ -14,6 +14,7 @@ from structlog import get_logger
 from temporalio.exceptions import ApplicationError
 
 from posthog.dataclasses import frozen
+from posthog.exceptions_capture import capture_exception
 from posthog.sync import database_sync_to_async
 from posthog.utils import pluralize
 
@@ -219,30 +220,47 @@ async def fetch_due_subscriptions_activity(inputs: FetchDueSubscriptionsActivity
     await LOGGER.ainfo("Fetching due subscriptions", deadline=now_with_buffer)
 
     @database_sync_to_async(thread_sensitive=False)
-    def get_subscriptions() -> list[DueSubscription]:
-        return [
-            DueSubscription(
-                subscription_id=sub["id"],
-                team_id=sub["team_id"],
-                distinct_id=str(sub["created_by__distinct_id"])
-                if sub["created_by__distinct_id"]
-                else str(sub["team_id"]),
-                next_delivery_date=sub["next_delivery_date"].isoformat() if sub["next_delivery_date"] else None,
-                resource_type=Subscription.derive_resource_type(sub["insight_id"], sub["dashboard_id"], sub["prompt"]),
-            )
-            for sub in Subscription.objects.filter(next_delivery_date__lte=now_with_buffer, deleted=False, enabled=True)
+    def get_subscriptions() -> tuple[list[DueSubscription], list[int]]:
+        due: list[DueSubscription] = []
+        deferred: list[int] = []
+        candidates = (
+            Subscription.objects.select_related("team", "created_by")
+            .filter(next_delivery_date__lte=now_with_buffer, deleted=False, enabled=True)
             .exclude(dashboard__deleted=True)
             .exclude(insight__deleted=True)
             # Skip relationless subs — derive_resource_type raises on them, and one bad row would fail the whole batch.
             .exclude(
                 Q(insight_id__isnull=True) & Q(dashboard_id__isnull=True) & (Q(prompt__isnull=True) | Q(prompt=""))
             )
-            .values(
-                "id", "team_id", "created_by__distinct_id", "next_delivery_date", "insight_id", "dashboard_id", "prompt"
+        )
+        for sub in candidates:
+            try:
+                nearest = sub.nearest_scheduled_delivery_date()
+            except Exception as error:
+                capture_exception(error, {"subscription_id": sub.pk})
+                nearest = None
+            if nearest is not None and nearest > now_with_buffer:
+                Subscription.objects.filter(pk=sub.pk, next_delivery_date=sub.next_delivery_date).update(
+                    next_delivery_date=nearest
+                )
+                deferred.append(sub.pk)
+                continue
+            due.append(
+                DueSubscription(
+                    subscription_id=sub.pk,
+                    team_id=sub.team_id,
+                    distinct_id=str(sub.created_by.distinct_id)
+                    if sub.created_by and sub.created_by.distinct_id
+                    else str(sub.team_id),
+                    next_delivery_date=sub.next_delivery_date.isoformat() if sub.next_delivery_date else None,
+                    resource_type=Subscription.derive_resource_type(sub.insight_id, sub.dashboard_id, sub.prompt),
+                )
             )
-        ]
+        return due, deferred
 
-    subscriptions = await get_subscriptions()
+    subscriptions, deferred = await get_subscriptions()
+    if deferred:
+        await LOGGER.ainfo("Deferred subscriptions onto their realigned schedule", subscription_ids=deferred)
     await LOGGER.ainfo("Fetched due subscriptions", count=len(subscriptions))
 
     return subscriptions
@@ -778,7 +796,9 @@ async def notify_subscription_delivery_failure(subscription_id: int, failure_id:
 
 @temporalio.activity.defn
 async def advance_next_delivery_date(subscription_id: int) -> None:
-    subscription = await database_sync_to_async(Subscription.objects.get, thread_sensitive=False)(pk=subscription_id)
+    subscription = await database_sync_to_async(
+        Subscription.objects.select_related("team").get, thread_sensitive=False
+    )(pk=subscription_id)
     # Disabled subs (e.g. auto-disabled this run / paused by user) don't get a
     # future delivery date — avoids showing a misleading "next delivery" in the UI.
     if not subscription.enabled:

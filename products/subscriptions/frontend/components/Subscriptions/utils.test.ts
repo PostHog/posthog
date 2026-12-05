@@ -61,12 +61,15 @@ describe('day picker values', () => {
 describe('formatSubscriptionSchedule', () => {
     it('includes every selected delivery day in a weekly schedule summary', () => {
         expect(
-            formatSubscriptionSchedule({
-                frequency: 'weekly',
-                interval: 1,
-                start_date: '2024-01-01T09:00:00Z',
-                byweekday: ['monday', 'wednesday'],
-            })
+            formatSubscriptionSchedule(
+                {
+                    frequency: 'weekly',
+                    interval: 1,
+                    start_date: '2024-01-01T09:00:00Z',
+                    byweekday: ['monday', 'wednesday'],
+                },
+                'UTC'
+            )
         ).toBe('Every 1 week on Monday and Wednesday at 9:00 AM')
     })
 })
@@ -335,53 +338,63 @@ describe('getNextDeliveryDate', () => {
         ['start_date is missing', { frequency: 'daily' }],
         ['subscription is empty', {}],
     ] as const)('returns null when %s', (_label, subscription) => {
-        expect(getNextDeliveryDate(subscription)).toBeNull()
+        expect(getNextDeliveryDate(subscription, 'UTC')).toBeNull()
     })
 
     it.each([
         ['with explicit interval', { frequency: 'daily', interval: 1, start_date: '2024-01-01T09:00:00Z' }],
         ['defaulting interval to 1', { frequency: 'daily', start_date: '2024-01-01T09:00:00Z' }],
     ] as const)('computes next daily delivery %s', (_label, subscription) => {
-        expect(getNextDeliveryDate(subscription)).toEqual(new Date('2024-01-16T09:00:00Z'))
+        expect(getNextDeliveryDate(subscription, 'UTC')).toEqual(new Date('2024-01-16T09:00:00Z'))
     })
 
     it('computes the next selected daily delivery day', () => {
-        const result = getNextDeliveryDate({
-            frequency: 'daily',
-            interval: 1,
-            start_date: '2024-01-01T09:00:00Z',
-            byweekday: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'],
-        })
+        const result = getNextDeliveryDate(
+            {
+                frequency: 'daily',
+                interval: 1,
+                start_date: '2024-01-01T09:00:00Z',
+                byweekday: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'],
+            },
+            'UTC'
+        )
         expect(result).toEqual(new Date('2024-01-16T09:00:00Z'))
     })
 
-    it('computes the next selected weekly delivery day', () => {
-        const result = getNextDeliveryDate({
-            frequency: 'weekly',
-            interval: 1,
-            start_date: '2024-01-01T09:00:00Z',
-            byweekday: ['wednesday', 'friday'],
-        })
-        expect(result).toEqual(new Date('2024-01-17T09:00:00Z'))
+    it.each([
+        ['UTC', '2024-01-01T09:00:00Z', ['wednesday', 'friday'], '2024-01-17T09:00:00Z'],
+        ['America/Chicago', '2024-01-06T00:00:00Z', ['friday'], '2024-01-20T00:00:00Z'],
+    ] as const)('computes the next selected weekly delivery day in %s', (timezone, startDate, byweekday, expected) => {
+        const result = getNextDeliveryDate(
+            { frequency: 'weekly', interval: 1, start_date: startDate, byweekday: [...byweekday] },
+            timezone
+        )
+        expect(result).toEqual(new Date(expected))
     })
 
     it('computes next monthly delivery with bysetpos', () => {
-        const result = getNextDeliveryDate({
-            frequency: 'monthly',
-            interval: 1,
-            start_date: '2024-01-01T09:00:00Z',
-            byweekday: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'],
-            bysetpos: 1,
-        })
+        const result = getNextDeliveryDate(
+            {
+                frequency: 'monthly',
+                interval: 1,
+                start_date: '2024-01-01T09:00:00Z',
+                byweekday: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'],
+                bysetpos: 1,
+            },
+            'UTC'
+        )
         // First weekday of Feb 2024 is Thu Feb 1
         expect(result).toEqual(new Date('2024-02-01T09:00:00Z'))
     })
 
     it('returns null on invalid rrule config', () => {
-        const result = getNextDeliveryDate({
-            frequency: 'invalid_freq' as any,
-            start_date: '2024-01-01T09:00:00Z',
-        })
+        const result = getNextDeliveryDate(
+            {
+                frequency: 'invalid_freq' as any,
+                start_date: '2024-01-01T09:00:00Z',
+            },
+            'UTC'
+        )
         expect(result).toBeNull()
     })
 })
