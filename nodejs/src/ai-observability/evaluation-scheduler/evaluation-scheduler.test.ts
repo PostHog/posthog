@@ -168,7 +168,7 @@ describe('Evaluation Scheduler', () => {
             await checkConditionMatch(event, condition)
 
             expect(mockExecHog).toHaveBeenCalledWith(
-                condition.bytecode,
+                { unsigned: 'ai_evaluation', bytecode: condition.bytecode },
                 expect.objectContaining({
                     globals: expect.objectContaining({
                         event: '$ai_generation',
@@ -194,7 +194,7 @@ describe('Evaluation Scheduler', () => {
             await checkConditionMatch(event, condition)
 
             expect(mockExecHog).toHaveBeenCalledWith(
-                condition.bytecode,
+                { unsigned: 'ai_evaluation', bytecode: condition.bytecode },
                 expect.objectContaining({
                     globals: expect.objectContaining({
                         person: { id: 'person-uuid-1', properties: {} },
@@ -217,7 +217,7 @@ describe('Evaluation Scheduler', () => {
             await checkConditionMatch(event, condition)
 
             expect(mockExecHog).toHaveBeenCalledWith(
-                condition.bytecode,
+                { unsigned: 'ai_evaluation', bytecode: condition.bytecode },
                 expect.objectContaining({
                     globals: expect.objectContaining({
                         person: { id: 'person-uuid-1', properties: {} },
@@ -413,7 +413,7 @@ describe('Evaluation Scheduler', () => {
             await matcher.shouldTriggerEvaluation(event, evaluation)
 
             expect(mockExecHog).toHaveBeenCalledWith(
-                ['_H', 1, 32, true],
+                { unsigned: 'ai_evaluation', bytecode: ['_H', 1, 32, true] },
                 expect.objectContaining({
                     globals: expect.objectContaining({
                         person: { id: 'person-uuid-1', properties: personProperties },

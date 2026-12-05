@@ -64,6 +64,8 @@ export class HogFlowFunctionsService {
             deleted: false,
             hog: '<<TEMPLATE>>',
             bytecode: template.bytecode,
+            bytecode_sig: template.bytecode_sig,
+            bytecode_scope: 'template',
             inputs,
             inputs_schema: template.inputs_schema,
             template_id: template.template_id,

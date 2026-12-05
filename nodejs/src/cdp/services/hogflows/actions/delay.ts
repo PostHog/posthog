@@ -132,7 +132,16 @@ async function scheduledAtFromInstant(
     }
 
     const globals = { ...invocation.filterGlobals, variables: invocation.state.variables }
-    const { execResult, error } = await execHog(config.bytecode, { globals })
+    const { execResult, error } = await execHog(
+        {
+            scope: invocation.teamId,
+            bytecode: config.bytecode,
+            signature: config.bytecode_sig,
+            source: 'hog_flow_delay',
+            id: invocation.hogFlow.id,
+        },
+        { globals }
+    )
     const evaluationError = error ?? execResult?.error
     const zone = resolveTimezone(config, invocation.person)
 

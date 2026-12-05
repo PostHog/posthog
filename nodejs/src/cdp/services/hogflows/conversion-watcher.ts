@@ -14,18 +14,33 @@ export function pinConversionGoal(hogFlow: HogFlow): PinnedConversionGoal | null
     // Drop entries that target neither events nor actions: those compile to always-true bytecode and
     // would count a conversion on the first event of any kind. Same guard the wait_until and conversion
     // evaluators apply — pin it here too so the watcher path agrees with them.
-    const events = (hogFlow.conversion?.events ?? [])
+    const eventFilters = (hogFlow.conversion?.events ?? [])
         .filter(hasEventOrActionTarget)
-        .map((eventConfig) => eventConfig.filters?.bytecode)
-        .filter((bytecode): bytecode is any[] => Array.isArray(bytecode) && bytecode.length > 0)
+        .map((eventConfig) => eventConfig.filters)
+        .filter((filters) => Array.isArray(filters?.bytecode) && filters.bytecode.length > 0)
+    const events: any[][] = eventFilters.map((filters) => filters.bytecode)
 
     if (!properties?.length && !events.length) {
         return null
     }
+    // The signatures travel with the bytecode, so the matcher can check what it runs. Same shape as
+    // pin_conversion_goal in products/workflows/backend/services/conversion_goals.py.
+    const propertiesSig = hogFlow.conversion?.bytecode_sig
+    const eventsSigs = eventFilters.map((filters) => filters.bytecode_sig)
     return {
-        ...(properties?.length ? { properties } : {}),
-        ...(events.length ? { events } : {}),
+        ...(properties?.length ? { properties, ...(propertiesSig ? { properties_sig: propertiesSig } : {}) } : {}),
+        ...(events.length ? { events, ...(eventsSigs.some(Boolean) ? { events_sigs: eventsSigs } : {}) } : {}),
     }
+}
+
+/** The goal with its event entries that read the person dropped, keeping each signature with its bytecode. */
+export function pinnedGoalWithoutPersonReads(
+    goal: PinnedConversionGoal,
+    readsPerson: (bytecode: unknown) => boolean
+): PinnedConversionGoal {
+    const kept = (goal.events ?? []).map((bytecode, index) => ({ bytecode, sig: goal.events_sigs?.[index] }))
+    const events = kept.filter((entry) => !readsPerson(entry.bytecode))
+    return { events: events.map((entry) => entry.bytecode), events_sigs: events.map((entry) => entry.sig) }
 }
 
 // Only the Postgres queue records when it stored the job, so a Kafka job falls back to its first execution.
