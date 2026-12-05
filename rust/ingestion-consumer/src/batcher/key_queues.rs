@@ -278,6 +278,98 @@ impl KeyState {
         });
         segment
     }
+
+    /// Returns the messages to requeue and when to retry them.
+    fn apply_settlement(
+        &mut self,
+        settlement: Settlement,
+        rule: EscalationRule,
+        budget_attempts: Option<NonZeroU32>,
+    ) -> (Vec<SerializedKafkaMessage>, Option<Instant>) {
+        match (settlement, rule) {
+            (Settlement::Done, _) => {
+                self.unfinished_attempts = 0;
+                self.progressed = false;
+                (Vec::new(), None)
+            }
+            (
+                Settlement::Unfinished {
+                    messages,
+                    progressed: true,
+                },
+                EscalationRule::StalledKey,
+            ) => {
+                self.unfinished_attempts = 0;
+                self.progressed = true;
+                (messages, None)
+            }
+            (
+                Settlement::Unfinished {
+                    messages,
+                    progressed,
+                },
+                _,
+            ) => {
+                self.unfinished_attempts = self.unfinished_attempts.saturating_add(1);
+                self.progressed |= progressed;
+                (messages, None)
+            }
+            (Settlement::Bounced { messages, .. }, EscalationRule::Legacy) => {
+                if let Some(attempts) = budget_attempts {
+                    self.unfinished_attempts = self.unfinished_attempts.max(attempts.get());
+                }
+                (messages, None)
+            }
+            (
+                Settlement::Bounced {
+                    messages,
+                    retry_at,
+                    escalate_now,
+                },
+                EscalationRule::StalledKey,
+            ) => {
+                self.unfinished_attempts = match budget_attempts {
+                    Some(attempts) if escalate_now => self.unfinished_attempts.max(attempts.get()),
+                    _ => self.unfinished_attempts.saturating_add(1),
+                };
+                let escalates = attempts_used_up(budget_attempts, self.unfinished_attempts);
+                (messages, (!escalates).then_some(retry_at))
+            }
+            (Settlement::Failed { messages, retry_at }, _) => (messages, Some(retry_at)),
+        }
+    }
+
+    /// Also marks the claim as revoked for these partitions. Returns the number
+    /// of messages and the number of bytes dropped.
+    fn drop_revoked(
+        &mut self,
+        revoked: &[(String, i32)],
+        revoked_set: &HashSet<(&str, i32)>,
+    ) -> (usize, usize) {
+        let mut purged = 0usize;
+        let mut purged_bytes = 0usize;
+        if let Some(claim) = &mut self.claim {
+            for revocation in revoked {
+                if !claim.revoked.contains(revocation) {
+                    claim.revoked.push(revocation.clone());
+                }
+            }
+        }
+        for segment in self.segments.iter_mut() {
+            let before = segment.messages.len();
+            segment.messages.retain(|message| {
+                let keep = !revoked_set.contains(&(&*message.topic, message.partition));
+                if !keep {
+                    segment.bytes -= message.payload_bytes();
+                    purged_bytes += message.payload_bytes();
+                }
+                keep
+            });
+            purged += before - segment.messages.len();
+        }
+        self.segments.retain(|segment| !segment.messages.is_empty());
+        (purged, purged_bytes)
+    }
 }
 
 /// Per class, the sum of every ready key's `ready_size`, in send order:
@@ -543,57 +635,8 @@ impl KeyQueues {
             Settlement::Bounced { .. } => EscalationReason::Bounce,
             _ => EscalationReason::Attempts,
         };
-        let (mut requeued, retry_at) = match (settlement, self.escalation_rule) {
-            (Settlement::Done, _) => {
-                state.unfinished_attempts = 0;
-                state.progressed = false;
-                (Vec::new(), None)
-            }
-            (
-                Settlement::Unfinished {
-                    messages,
-                    progressed: true,
-                },
-                EscalationRule::StalledKey,
-            ) => {
-                state.unfinished_attempts = 0;
-                state.progressed = true;
-                (messages, None)
-            }
-            (
-                Settlement::Unfinished {
-                    messages,
-                    progressed,
-                },
-                _,
-            ) => {
-                state.unfinished_attempts = state.unfinished_attempts.saturating_add(1);
-                state.progressed |= progressed;
-                (messages, None)
-            }
-            (Settlement::Bounced { messages, .. }, EscalationRule::Legacy) => {
-                if let Some(attempts) = self.budget_attempts {
-                    state.unfinished_attempts = state.unfinished_attempts.max(attempts.get());
-                }
-                (messages, None)
-            }
-            (
-                Settlement::Bounced {
-                    messages,
-                    retry_at,
-                    escalate_now,
-                },
-                EscalationRule::StalledKey,
-            ) => {
-                state.unfinished_attempts = match self.budget_attempts {
-                    Some(attempts) if escalate_now => state.unfinished_attempts.max(attempts.get()),
-                    _ => state.unfinished_attempts.saturating_add(1),
-                };
-                let escalates = attempts_used_up(self.budget_attempts, state.unfinished_attempts);
-                (messages, (!escalates).then_some(retry_at))
-            }
-            (Settlement::Failed { messages, retry_at }, _) => (messages, Some(retry_at)),
-        };
+        let (mut requeued, retry_at) =
+            state.apply_settlement(settlement, self.escalation_rule, self.budget_attempts);
         let unbudgeted = attempts_used_up(self.budget_attempts, state.unfinished_attempts);
         let mut settled = Settled::default();
 
@@ -653,28 +696,9 @@ impl KeyQueues {
         let mut purged_bytes = 0usize;
         for (key, state) in self.keys.iter_mut() {
             let before = state.ready_size();
-            if let Some(claim) = &mut state.claim {
-                for revocation in revoked {
-                    if !claim.revoked.contains(revocation) {
-                        claim.revoked.push(revocation.clone());
-                    }
-                }
-            }
-            for segment in state.segments.iter_mut() {
-                let before = segment.messages.len();
-                segment.messages.retain(|message| {
-                    let keep = !revoked_set.contains(&(&*message.topic, message.partition));
-                    if !keep {
-                        segment.bytes -= message.payload_bytes();
-                        purged_bytes += message.payload_bytes();
-                    }
-                    keep
-                });
-                purged += before - segment.messages.len();
-            }
-            state
-                .segments
-                .retain(|segment| !segment.messages.is_empty());
+            let (messages, bytes) = state.drop_revoked(revoked, &revoked_set);
+            purged += messages;
+            purged_bytes += bytes;
             // The wait was for the requeued messages the revoke just dropped.
             if !state.segments.iter().any(|segment| segment.class.replay) {
                 if let Some(at) = state.retry_at.take() {
