@@ -8100,6 +8100,17 @@ export type InvitesListParams = {
     offset?: number
 }
 
+export type InvitesBulkCreateParams = {
+    /**
+     * Whether the inviter configured the invitees' access before sending (`true`) or skipped that step (`false`). Leave out when the form offered no access step. Recorded for analytics only.
+     */
+    access_configured?: boolean
+    /**
+     * UI entry point that opened the invite form, as a snake_case key (e.g. `dashboard_sharing`). Recorded for analytics only.
+     */
+    source?: string
+}
+
 export type OauthApplicationsListParams = {
     /**
      * Number of results to return per page.

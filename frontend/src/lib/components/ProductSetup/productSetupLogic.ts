@@ -3,7 +3,7 @@ import { router } from 'kea-router'
 import posthog from 'posthog-js'
 
 import { SetupTaskId } from 'lib/components/ProductSetup'
-import { inviteLogic } from 'lib/logic/inviteLogic'
+import { InviteSource, inviteLogic } from 'lib/logic/inviteLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { teamLogic } from 'scenes/teamLogic'
@@ -79,8 +79,12 @@ export interface productSetupLogicActions {
     unmarkTaskAsSkipped: (taskIdOrIds: SetupTaskId | SetupTaskId[]) => {
         taskIdOrIds: SetupTaskId | SetupTaskId[]
     } // globalSetupLogic
-    showInviteModal: () => {
-        value: true
+    showInviteModal: (
+        source?: InviteSource | undefined,
+        dashboardId?: number | undefined
+    ) => {
+        dashboardId: number | null
+        source: InviteSource | null
     } // inviteLogic
     dismissSetup: () => {
         value: true

@@ -48,6 +48,7 @@ export function SDKGrid({
                                 size="small"
                                 fullWidth={false}
                                 text="Invite developer"
+                                source="onboarding_install"
                             />
                             {showTopSkipButton && (
                                 <NextButton size="small" installationComplete={installationComplete} />

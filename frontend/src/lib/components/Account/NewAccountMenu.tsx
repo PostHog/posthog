@@ -235,8 +235,8 @@ export function NewAccountMenu({
 
                                 <Menu.Item
                                     onClick={() => {
-                                        showInviteModal()
-                                        reportInviteMembersButtonClicked()
+                                        showInviteModal('account_menu')
+                                        reportInviteMembersButtonClicked('account_menu')
                                     }}
                                     render={
                                         <ButtonPrimitive

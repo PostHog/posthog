@@ -47,6 +47,7 @@ import { InsightType } from '~/types'
 import type { ImageSizeApi } from 'products/subscriptions/frontend/generated/api.schemas'
 
 import { upgradeModalLogic } from '../UpgradeModal/upgradeModalLogic'
+import { InviteTeammatesCTA } from './InviteTeammatesCTA'
 import { SharePasswordsTable } from './SharePasswordsTable'
 import { sharingLogic } from './sharingLogic'
 
@@ -213,6 +214,8 @@ export function SharingModalContent({
         <div className="deprecated-space-y-4">
             {dashboardId ? (
                 <>
+                    <InviteTeammatesCTA dashboardId={dashboardId} />
+                    <LemonDivider />
                     <AccessControlPopoutCTA
                         resourceType={AccessControlResourceType.Dashboard}
                         callback={() => {

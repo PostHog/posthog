@@ -55,6 +55,7 @@ import type {
     IdentityProviderConfigApi,
     IdentityProviderConfigsListParams,
     IdentityProviderConfigsScimLogsRetrieveParams,
+    InvitesBulkCreateParams,
     InvitesListParams,
     LeakedKeyReportApi,
     LeakedKeyReportResponseApi,
@@ -829,16 +830,29 @@ export const invitesDestroy = async (organizationId: string, id: string, options
     })
 }
 
-export const getInvitesBulkCreateUrl = (organizationId: string) => {
-    return `/api/organizations/${organizationId}/invites/bulk/`
+export const getInvitesBulkCreateUrl = (organizationId: string, params?: InvitesBulkCreateParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/organizations/${organizationId}/invites/bulk/?${stringifiedParams}`
+        : `/api/organizations/${organizationId}/invites/bulk/`
 }
 
 export const invitesBulkCreate = async (
     organizationId: string,
     organizationInviteApi: NonReadonly<OrganizationInviteApi>,
+    params?: InvitesBulkCreateParams,
     options?: RequestInit
 ): Promise<void> => {
-    return apiMutator<void>(getInvitesBulkCreateUrl(organizationId), {
+    return apiMutator<void>(getInvitesBulkCreateUrl(organizationId, params), {
         ...options,
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
