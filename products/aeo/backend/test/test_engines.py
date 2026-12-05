@@ -443,6 +443,7 @@ def test_gateway_engines_send_the_search_tool_only_with_search(
     assert (captured["url"], captured["payload"]["model"]) == (f"https://gw.test/v1{path}", web_search_model)
     assert captured["headers"]["X-PostHog-Product"] == "ai_visibility"
     assert captured["payload"].get("max_tool_calls") == expected_max_tool_calls
+    assert captured["headers"]["X-PostHog-Privacy-Mode"] == "true"
     assert check.error is None and fields["answer_text"]
     assert (fields["engine"], fields["mode"]) == (expected_engine, "web_search" if search else "no_search")
     assert captured["payload"].get("tools") == expected_tools
