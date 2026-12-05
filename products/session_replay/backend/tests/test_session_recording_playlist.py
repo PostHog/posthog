@@ -353,25 +353,37 @@ class TestSessionRecordingPlaylist(APIBaseTest, QueryMatchingTest):
         [
             (
                 "pin",
-                lambda playlist, team_id: session_replay_api.add_recording_to_playlist(
-                    team_id=team_id, playlist=playlist, session_id="s1"
+                lambda playlist, team, user: session_replay_api.add_recording_to_playlist(
+                    team_id=team.id, playlist=playlist, session_id="s1"
                 ),
             ),
             (
                 "unpin",
-                lambda playlist, team_id: session_replay_api.remove_recordings_from_playlist(
-                    team_id=team_id, playlist=playlist, session_ids=["s1"]
+                lambda playlist, team, user: session_replay_api.remove_recordings_from_playlist(
+                    team_id=team.id, playlist=playlist, session_ids=["s1"]
+                ),
+            ),
+            (
+                "counts",
+                lambda playlist, team, user: session_replay_api.playlist_with_counts(
+                    team=team, user=user, playlist=playlist
+                ),
+            ),
+            (
+                "recordings",
+                lambda playlist, team, user: session_replay_api.playlist_recordings(
+                    team=team, user=user, playlist=playlist, params={}, limit=10, offset=0
                 ),
             ),
         ]
     )
-    def test_item_writes_refuse_a_playlist_of_another_project(self, _name: str, write) -> None:
+    def test_playlist_access_refuses_a_playlist_of_another_project(self, _name: str, access) -> None:
         other_team = Team.objects.create(organization=self.organization)
         short_id = self._create_playlist({"name": "other", "type": "collection"}).json()["short_id"]
         playlist = session_replay_api.get_playlist(team_id=self.team.id, short_id=short_id)
 
         with self.assertRaises(PlaylistNotFoundError):
-            write(playlist, other_team.id)
+            access(playlist, other_team, self.user)
         assert not SessionRecordingPlaylistItem.objects.exists()
 
     def test_can_create_many_playlists_without_n_plus_1(self):

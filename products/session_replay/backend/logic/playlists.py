@@ -488,6 +488,7 @@ def get_playlist(*, team_id: int, short_id: str, include_deleted: bool) -> Playl
 
 
 def playlist_with_counts(*, team: Team, user: User, playlist: Playlist) -> PlaylistWithCounts:
+    _require_project(playlist, team.id)
     return _with_counts(playlist, playlist_counts.recordings_counts(playlist, user, team))
 
 
@@ -591,6 +592,7 @@ def update_playlist(
 def playlist_recordings(
     *, team: Team, user: User, playlist: Playlist, params: Mapping[str, str], limit: int, offset: int
 ) -> PlaylistRecordingsPage:
+    _require_project(playlist, team.id)
     if playlist.is_synthetic:
         synthetic_def = get_synthetic_playlist(playlist.short_id)
         playlist_items = synthetic_def.get_session_ids(team, user, limit, offset) if synthetic_def else []
