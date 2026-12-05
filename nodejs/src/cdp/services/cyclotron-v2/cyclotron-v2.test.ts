@@ -853,8 +853,35 @@ describe('Cyclotron V2', () => {
                     error: () => answeredByPostgres('XX000', 'PANIC'),
                     definite: false,
                 },
-                { name: 'rows that already exist', error: () => answeredByPostgres('23505'), definite: false },
+                {
+                    name: 'rows that already exist',
+                    error: async () => {
+                        const job = { id: uuidv7(), teamId: 1, queueName: QUEUE }
+                        await manager.bulkCreateJobs([job])
+                        const error = await manager.bulkCreateJobs([job]).then(
+                            () => undefined,
+                            (error: unknown) => error
+                        )
+                        expect(error).toMatchObject({ code: '23505', severity: 'ERROR' })
+                        return error
+                    },
+                    definite: false,
+                },
                 { name: 'an unknown transaction outcome', error: () => answeredByPostgres('08007'), definite: false },
+                {
+                    name: 'an unknown statement outcome',
+                    error: async () => {
+                        const error = await assertPool
+                            .query("DO $$ BEGIN RAISE EXCEPTION USING ERRCODE = '40003'; END $$")
+                            .then(
+                                () => undefined,
+                                (error: unknown) => error
+                            )
+                        expect(error).toMatchObject({ code: '40003', severity: 'ERROR' })
+                        return error
+                    },
+                    definite: false,
+                },
                 {
                     name: 'a protocol violation from a pooler',
                     error: () => answeredByPostgres('08P01'),

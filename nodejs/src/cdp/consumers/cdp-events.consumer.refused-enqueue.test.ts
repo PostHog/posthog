@@ -29,7 +29,7 @@ const LOST_REPLY = { message: 'Connection terminated unexpectedly' }
 const LONG_BUDGET_MS = 5_000
 const SHORT_BUDGET_MS = 1_000
 
-type EdgePlan = { refuses: (enqueue: number) => boolean; lostCommitReplies: number }
+type EdgePlan = { refuses: (enqueue: number) => boolean; lostCommitReplies: number; unknownCommitReplies?: number }
 
 describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
     let hub: Hub
@@ -42,6 +42,7 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
     let refusalsAnswered: number
     let onRefusalAnswered: (refusals: number) => void
     let committedRepliesDropped: number
+    let committedRepliesUnknown: number
     let processor: CdpEventsConsumer | undefined
 
     const faults: PgFaults = {
@@ -52,6 +53,13 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
                 return false
             }
             committedRepliesDropped++
+            return true
+        },
+        answerPgCommitUnknown: () => {
+            if (committedRepliesUnknown >= (plan.unknownCommitReplies ?? 0)) {
+                return false
+            }
+            committedRepliesUnknown++
             return true
         },
         pgWriterDown: () => false,
@@ -87,6 +95,7 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
         refusalsAnswered = 0
         onRefusalAnswered = () => {}
         committedRepliesDropped = 0
+        committedRepliesUnknown = 0
         edge = await startPgProxy(schemaUrl(), faults)
     })
 
@@ -247,6 +256,26 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
         expect(batch.failure).toMatchObject(LOST_REPLY)
         expect(enqueuesSeen).toBe(1)
         expect(await queuedJobIds()).toEqual(batch.invocations.map((invocation) => invocation.id).sort())
+    })
+
+    it('keeps the claim of an enqueue that committed but answered an unknown outcome, so the replay masks its run', async () => {
+        await insertEventFlow(HOG_FLOW_MASK_EXAMPLES.oncePerTimePeriod.trigger_masking)
+        const consumer = await startConsumer({ retryBudgetMs: LONG_BUDGET_MS })
+        plan = { refuses: () => false, lostCommitReplies: 0, unknownCommitReplies: 1 }
+        const events = eventsOfDistinctPeople(1)
+
+        const batch = await queueBatch(consumer, events)
+
+        expect(batch.failure).toMatchObject({ code: '23505' })
+        expect(enqueuesSeen).toBe(2)
+        const queued = await queuedJobIds()
+        expect(queued).toEqual(batch.invocations.map((invocation) => invocation.id))
+
+        const replay = await queueBatch(consumer, events)
+
+        expect(replay.failure).toBeNull()
+        expect(replay.invocations).toEqual([])
+        expect(await queuedJobIds()).toEqual(queued)
     })
 
     it.each([
@@ -506,12 +535,18 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
             budgetMs: 10_001,
             limit: 'CONSUMER_BACKGROUND_TASK_TIMEOUT_MS',
         },
+        {
+            name: 'over half of CYCLOTRON_NODE_JANITOR_CLEANUP_GRACE_MS',
+            budgetMs: 10_001,
+            limit: 'CYCLOTRON_NODE_JANITOR_CLEANUP_GRACE_MS',
+        },
         { name: 'too short for a retry', budgetMs: 200, limit: undefined },
         { name: 'below zero', budgetMs: -1, limit: undefined },
     ])('refuses to start with a retry budget $name', ({ budgetMs, limit }) => {
         const limits = {
             CONSUMER_REBALANCE_TIMEOUT_MS: 60_000,
             CONSUMER_BACKGROUND_TASK_TIMEOUT_MS: 60_000,
+            CYCLOTRON_NODE_JANITOR_CLEANUP_GRACE_MS: 60_000,
             ...(limit ? { [limit]: 20_000 } : {}),
         }
         expect(
