@@ -889,6 +889,75 @@ describe('broadcastWizardLogic', () => {
         expect(router.values.location.pathname).toContain(testCase.path)
     })
 
+    it.each([
+        { outcome: 'saves it', editedElsewhere: false, otherTabSchedules: [], saved: 1, deleted: [] },
+        {
+            outcome: 'replaces a schedule another tab saved',
+            editedElsewhere: false,
+            otherTabSchedules: [{ id: 'saved-in-another-tab' }],
+            saved: 1,
+            deleted: ['saved-in-another-tab'],
+        },
+        {
+            outcome: 'leaves it for Continue when another tab changed the broadcast',
+            editedElsewhere: true,
+            otherTabSchedules: [],
+            saved: 0,
+            deleted: [],
+        },
+        {
+            outcome: 'takes it back when another tab launched during the write',
+            editedElsewhere: false,
+            otherTabSchedules: [{ id: 'removed-by-launch' }],
+            launchedDuringWrite: true,
+            saved: 0,
+            deleted: ['removed-by-launch', 'schedule-1'],
+        },
+    ])(
+        'on a send time picked on the schedule step, $outcome',
+        async ({ editedElsewhere, otherTabSchedules, launchedDuringWrite, saved, deleted }) => {
+            const createdSchedules: Record<string, any>[] = []
+            const deletedSchedules: string[] = []
+            useMocks({
+                post: {
+                    '/api/projects/:team_id/hog_flows/:id/schedules/': async ({ request }) => {
+                        const body = (await request.json()) as Record<string, any>
+                        createdSchedules.push(body)
+                        if (launchedDuringWrite) {
+                            latest = { ...latest, status: 'active' }
+                        }
+                        return [201, { id: 'schedule-1', ...body }]
+                    },
+                },
+                delete: {
+                    '/api/projects/:team_id/hog_flows/:id/schedules/:schedule_id/': ({ params }) => {
+                        deletedSchedules.push(String(params.schedule_id))
+                        return [params.schedule_id === 'removed-by-launch' ? 404 : 204]
+                    },
+                },
+            })
+            router.actions.push('/broadcasts/new')
+            logic.actions.setStep('content')
+            releaseCreate()
+            await expectLogic(logic).toDispatchActions(['draftAutosaved'])
+            latest = {
+                ...logic.values.broadcast!,
+                updated_at: editedElsewhere ? '2026-09-24T11:00:00Z' : logic.values.broadcast!.updated_at,
+                schedules: otherTabSchedules as any,
+            }
+            logic.actions.setStep('schedule')
+            const sendAt = dayjs().add(1, 'day').startOf('minute').toISOString()
+
+            logic.actions.setScheduleMode('later')
+            logic.actions.setSendAt(sendAt)
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(createdSchedules).toHaveLength(launchedDuringWrite ? 1 : saved)
+            expect(deletedSchedules).toEqual(deleted)
+            expect(logic.values.broadcast?.schedules).toHaveLength(saved)
+        }
+    )
+
     it('keeps an email edit made while Continue is saving and moves to the draft URL after it saves', async () => {
         const validEmail = {
             ...DEFAULT_BROADCAST_EMAIL,
@@ -1049,6 +1118,132 @@ describe('broadcastWizardLogic', () => {
             logic.mount()
         }
     })
+
+    it('removes schedules another tab saved before or during the launch', async () => {
+        latest = {
+            ...savedBroadcast({ name: '', subject: 'Spring sale', updatedAt: '2026-09-24T10:00:00Z' }),
+            schedules: [{ id: 'saved-in-another-tab' } as any],
+        }
+        const deletedSchedules: string[] = []
+        useMocks({
+            get: { '/api/projects/:team_id/hog_flows/:id/batch_jobs/': { results: [] } },
+            post: { '/api/projects/:team_id/hog_flows/:id/batch_jobs/': [201, { id: 'job-1', status: 'queued' }] },
+            patch: {
+                '/api/projects/:team_id/hog_flows/:id/': async ({ request }) => {
+                    const { status } = (await request.json()) as { status?: string }
+                    // Another tab's autosave lands after the launch read the schedules it replaces.
+                    latest = {
+                        ...latest,
+                        schedules: [...(latest.schedules ?? []), { id: 'saved-during-launch' } as any],
+                    }
+                    return [200, { ...latest, status: status ?? latest.status }]
+                },
+            },
+            delete: {
+                '/api/projects/:team_id/hog_flows/:id/schedules/:schedule_id/': ({ params }) => {
+                    deletedSchedules.push(String(params.schedule_id))
+                    latest = { ...latest, schedules: latest.schedules?.filter((s) => s.id !== params.schedule_id) }
+                    return [204]
+                },
+            },
+        })
+        router.actions.push('/broadcasts/new')
+        logic.actions.setEmail({
+            ...DEFAULT_BROADCAST_EMAIL,
+            from: { ...DEFAULT_BROADCAST_EMAIL.from, integrationId: 1 },
+            subject: 'Spring sale',
+            html: '<p>Hi</p>',
+        })
+        releaseCreate()
+        logic.actions.setStep('review')
+
+        await expectLogic(logic, () => logic.actions.launchBroadcast()).toDispatchActions(['launchBroadcastFinished'])
+
+        expect(deletedSchedules).toEqual(['saved-in-another-tab', 'saved-during-launch'])
+    })
+
+    it.each([
+        {
+            outcome: 'restores its schedule when another tab replaced it during the swap',
+            otherTabLaunchedFirst: false,
+            created: ['launch-1', 'launch-2'],
+            deleted: ['saved-during-launch'],
+            remaining: ['launch-2'],
+        },
+        {
+            outcome: 'removes its schedule when another tab launched first',
+            otherTabLaunchedFirst: true,
+            created: ['launch-1'],
+            deleted: ['launch-1'],
+            remaining: [],
+        },
+        {
+            outcome: 'keeps its schedule when the activation may have gone through',
+            activationResponseLost: true,
+            created: ['launch-1'],
+            deleted: [],
+            remaining: ['launch-1'],
+        },
+    ])(
+        'on a scheduled launch, $outcome',
+        async ({ otherTabLaunchedFirst, activationResponseLost, created, deleted, remaining }) => {
+            latest = savedBroadcast({ name: '', subject: 'Spring sale', updatedAt: '2026-09-24T10:00:00Z' })
+            const createdSchedules: string[] = []
+            const deletedSchedules: string[] = []
+            useMocks({
+                post: {
+                    '/api/projects/:team_id/hog_flows/:id/schedules/': async ({ request }) => {
+                        const id = `launch-${createdSchedules.length + 1}`
+                        createdSchedules.push(id)
+                        latest = { ...latest, schedules: [...(latest.schedules ?? []), { id } as any] }
+                        return [201, { id, ...((await request.json()) as Record<string, any>) }]
+                    },
+                },
+                patch: {
+                    '/api/projects/:team_id/hog_flows/:id/': async ({ request }) => {
+                        const { status } = (await request.json()) as { status?: string }
+                        if (status === 'active' && otherTabLaunchedFirst) {
+                            return [409, { detail: 'edited elsewhere' }]
+                        }
+                        if (status === 'active' && activationResponseLost) {
+                            return [504, { detail: 'gateway timeout' }]
+                        }
+                        if (status === 'active') {
+                            // Another tab's autosave swaps the launch's schedule for its own pick.
+                            latest = { ...latest, schedules: [{ id: 'saved-during-launch' } as any] }
+                        }
+                        return [200, { ...latest, status: status ?? latest.status }]
+                    },
+                },
+                delete: {
+                    '/api/projects/:team_id/hog_flows/:id/schedules/:schedule_id/': ({ params }) => {
+                        deletedSchedules.push(String(params.schedule_id))
+                        latest = { ...latest, schedules: latest.schedules?.filter((s) => s.id !== params.schedule_id) }
+                        return [204]
+                    },
+                },
+            })
+            router.actions.push('/broadcasts/new')
+            logic.actions.setEmail({
+                ...DEFAULT_BROADCAST_EMAIL,
+                from: { ...DEFAULT_BROADCAST_EMAIL.from, integrationId: 1 },
+                subject: 'Spring sale',
+                html: '<p>Hi</p>',
+            })
+            releaseCreate()
+            logic.actions.setScheduleMode('later')
+            logic.actions.setSendAt(dayjs().add(1, 'day').startOf('minute').toISOString())
+            logic.actions.setStep('review')
+
+            await expectLogic(logic, () => logic.actions.launchBroadcast()).toDispatchActions([
+                'launchBroadcastFinished',
+            ])
+
+            expect(createdSchedules).toEqual(created)
+            expect(deletedSchedules).toEqual(deleted)
+            expect((latest.schedules ?? []).map((s) => s.id)).toEqual(remaining)
+        }
+    )
 
     it('refreshes the realtime cohort status until the cohort is ready, past a failed check', async () => {
         const states = ['needs_attention', 'error', 'ready']
