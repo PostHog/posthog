@@ -3949,7 +3949,7 @@ export interface SourceIssueWriteApi {
  */
 export interface EmitReportRequestApi {
     /**
-     * One-line report title the inbox shows. Conventional-commit style (`type(scope): description`, e.g. `fix(insights): missing series color`) renders with type/scope styling.
+     * One-line report title the inbox shows. Name the problem a reader has and the entity it affects, not the change that fixes it: `Trend export drops the series color`, not `fix(insights): missing series color`.
      * @maxLength 300
      */
     title: string
@@ -4106,7 +4106,7 @@ export interface EmitReportResponseApi {
     remediation: string | null
     /** True when this call authored nothing because the emission had already landed — the fields above describe that first report. Expected on a retry; treat the report as filed and don't send it again. */
     idempotent_replay: boolean
-    /** Quality checks the title, summary, or suggested prompts matched. A `repair` hint means what was stored differs from what you sent: escape the JSON one time only next time, and keep suggested prompts within their bounds. A `hint` means the text was stored as sent: correct it with edit_report if the hint applies. Empty when no check matched. */
+    /** Quality checks the title, summary, or suggested prompts matched. A `repair` hint means what was stored differs from what you sent: escape the JSON one time only next time, and keep suggested prompts within their bounds. A `hint` means the text was stored as sent: follow its message, which names edit_report only when you can call it. Empty when no check matched. */
     quality_hints: ReportQualityHintApi[]
 }
 
@@ -12674,7 +12674,7 @@ export interface EditReportRequestApi {
     /** Id of the report to edit (must belong to this project). */
     report_id: string
     /**
-     * Optional new title. Conventional-commit style (`type(scope): description`) renders with type/scope styling. The pipeline may later re-research and overwrite it.
+     * Optional new title. Name the problem a reader has and the entity it affects, not the change that fixes it. The pipeline may later re-research and overwrite it.
      * @maxLength 300
      * @nullable
      */
@@ -12844,7 +12844,7 @@ export interface EditReportResponseApi {
     decision_fields_set: string[]
     /** Request fields the edit did not apply, each with the reason. Empty when every field applied. */
     warnings: EditReportWarningApi[]
-    /** Quality checks the title, summary, or suggested prompts matched. A `repair` hint means what was stored differs from what you sent: escape the JSON one time only next time, and keep suggested prompts within their bounds. A `hint` means the text was stored as sent: correct it with edit_report if the hint applies. Empty when no check matched. */
+    /** Quality checks the title, summary, or suggested prompts matched. A `repair` hint means what was stored differs from what you sent: escape the JSON one time only next time, and keep suggested prompts within their bounds. A `hint` means the text was stored as sent: follow its message, which names edit_report only when you can call it. Empty when no check matched. */
     quality_hints: ReportQualityHintApi[]
     /** Whether your note raised the report's corroboration count instead of landing as its own entry. Only notes marked corroboration_only can collapse; free-form notes remain in the work log. */
     corroboration_collapsed: boolean

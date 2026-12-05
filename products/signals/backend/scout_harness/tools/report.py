@@ -535,8 +535,12 @@ def _capture_quality_hints(*, team: Team, author: ReportAuthor, tool: str, hints
             )
 
 
-def _repair_report_inputs(kwargs: dict[str, Any]) -> tuple[QualityHint, ...]:
-    result = apply_report_quality_checks(title=kwargs.get("title"), summary=kwargs.get("summary"))
+def _repair_report_inputs(tool: str, kwargs: dict[str, Any]) -> tuple[QualityHint, ...]:
+    # The edit endpoint already passed its `edit_report` gate, so only an emit can come from a caller without it.
+    can_edit_report = tool == "edit_report" or cast(ReportAuthor, kwargs["author"]).can_edit_reports
+    result = apply_report_quality_checks(
+        title=kwargs.get("title"), summary=kwargs.get("summary"), can_edit_report=can_edit_report
+    )
     kwargs["title"], kwargs["summary"] = result.title, result.summary
     prompts = repair_suggested_prompts(kwargs.get("suggested_prompts"))
     kwargs["suggested_prompts"] = prompts.prompts
@@ -566,7 +570,7 @@ def _report_quality_checks(
     def decorator(function: Callable[_Parameters, _ReportResult]) -> Callable[_Parameters, _ReportResult]:
         @wraps(function)
         def wrapped(*args: _Parameters.args, **kwargs: _Parameters.kwargs) -> _ReportResult:
-            hints = _repair_report_inputs(cast(dict[str, Any], kwargs))
+            hints = _repair_report_inputs(tool, cast(dict[str, Any], kwargs))
             try:
                 result = function(*args, **kwargs)
             except InvalidScoutReportError as error:
@@ -591,7 +595,7 @@ def _report_quality_checks_async(
     ) -> Callable[_Parameters, Awaitable[_ReportResult]]:
         @wraps(function)
         async def wrapped(*args: _Parameters.args, **kwargs: _Parameters.kwargs) -> _ReportResult:
-            hints = _repair_report_inputs(cast(dict[str, Any], kwargs))
+            hints = _repair_report_inputs(tool, cast(dict[str, Any], kwargs))
             try:
                 result = await function(*args, **kwargs)
             except InvalidScoutReportError as error:
