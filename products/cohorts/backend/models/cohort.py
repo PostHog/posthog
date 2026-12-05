@@ -1287,6 +1287,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         Returns:
             True if the person exists (removal attempted), False if the person doesn't exist.
         Raises:
+            StaticCohortRemovalBusy: If ClickHouse keeps rejecting the delete because other mutations on the table are unfinished.
             Exception: If removal fails due to database errors.
         """
         from products.cohorts.backend.models.util import (

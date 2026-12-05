@@ -15,7 +15,7 @@ from posthog.test.base import (
     setup_test_organization_team_and_user,
 )
 from unittest import mock
-from unittest.mock import ANY, MagicMock, patch
+from unittest.mock import ANY, MagicMock, call, patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import SimpleTestCase, override_settings
@@ -6487,7 +6487,7 @@ email@example.org,
 
         with (
             patch("products.cohorts.backend.models.util.sync_execute", side_effect=reject_deletes),
-            patch("products.cohorts.backend.models.util.time.sleep"),
+            patch("products.cohorts.backend.models.util.time.sleep") as sleep,
             patch("products.cohorts.backend.models.cohort.capture_exception") as capture,
         ):
             self.client.raise_request_exception = False
@@ -6507,6 +6507,7 @@ email@example.org,
         if expected_status == 503:
             assert response.json()["code"] == "static_cohort_removal_busy"
             assert response["Retry-After"] == "5"
+            assert sleep.call_args_list == [call(0.5), call(1.0), call(2.0), call(4.0)]
 
     def test_remove_person_from_static_cohort_validation_errors(self):
         static_cohort = Cohort.objects.create(

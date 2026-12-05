@@ -869,7 +869,7 @@ def remove_person_from_static_cohort(person_uuid: uuid.UUID, cohort_id: int, *, 
 
 def remove_people_from_static_cohort(
     person_uuids: Sequence[uuid.UUID], cohort_id: int, *, team_id: int, wait_for_local_replica: bool = False
-):
+) -> None:
     """Remove people from a static cohort in ClickHouse, in one mutation. A delete per person can pass the table's
     limit on unfinished mutations.
 
