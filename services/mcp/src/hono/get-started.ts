@@ -65,6 +65,8 @@ const SETUP_AGENT =
 const GITHUB_CONNECTED = 'This project is connected to GitHub, so {start_call} starts the setup agent on a repository.'
 const GITHUB_NOT_CONNECTED =
     'The user connects GitHub to this project at {github_connect_url}. After that, {start_call} starts the setup agent on a repository.'
+const SETUP_PROMPT_STEP =
+    'A coding agent, such as Claude Code, can also set up PostHog. The user opens the coding agent in the folder of their app and pastes this prompt: `{setup_prompt}`. The coding agent then runs `hog setup`.'
 
 export type GetStartedVariant = 'control' | 'text' | 'card'
 
@@ -306,10 +308,13 @@ function byHand(context: Context, project: CachedProject): string {
     })
 }
 
+// The card arm names the card's setup prompt, so the model knows every route the card shows. The prompt is in the
+// text itself, so the step also works on a client that cannot show the card.
 async function chatSteps(context: Context, state: ResolvedState, project: CachedProject): Promise<string> {
     return formatPrompt(CHAT_STEPS, {
         setup_agent: await setupAgentStep(context, state, String(project.id)),
         by_hand: byHand(context, project),
+        setup_prompt: showsCard(state) ? formatPrompt(SETUP_PROMPT_STEP, { setup_prompt: setupPrompt(project) }) : '',
     }).replace(/\n{3,}/g, '\n\n')
 }
 
