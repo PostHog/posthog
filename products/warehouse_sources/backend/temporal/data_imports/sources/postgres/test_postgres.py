@@ -2829,6 +2829,7 @@ class TestIsConnectionDroppedError:
             # dead-socket drop the in-process recovery must catch — without this the
             # reconnect retry gives up and the offset-chunking fallback never triggers.
             psycopg.OperationalError("the connection is lost"),
+            psycopg.OperationalError("connection socket closed"),
             psycopg.errors.ProtocolViolation("SERVER CONN CRASHED?"),
             # SQLSTATE 25P03: the source's idle_in_transaction_session_timeout culled our
             # backend mid-stream. psycopg maps this to InternalError, not OperationalError,
@@ -3181,6 +3182,12 @@ class TestIsConnectionLimitError:
             psycopg.OperationalError(
                 'connection failed: connection to server at "10.0.0.1", port 6543 failed: '
                 "FATAL:  no more connections allowed (max_client_conn)"
+            ),
+            # Odyssey's per-user pool limit. Seen on the rollback after a failed best-effort
+            # `SET statement_timeout`, where an unrecognised message masked the real cause.
+            psycopg.OperationalError(
+                "odyssey: c0a1b2c3d4e5f: too many active clients for user (pool_size for user "
+                "reader.analytics reached 15)"
             ),
         ],
     )
@@ -9556,7 +9563,18 @@ class TestGetTable:
             assert set_timeout_idx < first_probe_idx < info_schema_idx
 
     @pytest.mark.django_db
-    def test_dropped_connection_on_statement_timeout_reraises_without_rollback(self):
+    @pytest.mark.parametrize(
+        "drop_error",
+        [
+            psycopg.OperationalError("server closed the connection unexpectedly"),
+            psycopg.OperationalError("connection socket closed"),
+            psycopg.OperationalError(
+                "odyssey: c0a1b2c3d4e5f: too many active clients for user (pool_size for user "
+                "reader.analytics reached 15)"
+            ),
+        ],
+    )
+    def test_dropped_connection_on_statement_timeout_reraises_without_rollback(self, drop_error):
         # Before the fix, any `psycopg.Error` on the protective `SET statement_timeout` triggered a
         # blind `cursor.connection.rollback()`. When the error meant the connection itself was
         # dropped, rolling back a dead socket raised a fresh, misleading "the connection is lost"
@@ -9564,7 +9582,6 @@ class TestGetTable:
         # (mirrors the same fix already applied to `_schemas_from_conn`).
         logger = structlog.get_logger()
         cursor = mock.MagicMock()
-        drop_error = psycopg.OperationalError("server closed the connection unexpectedly")
         cursor.execute.side_effect = drop_error
 
         with pytest.raises(psycopg.OperationalError) as exc_info:
