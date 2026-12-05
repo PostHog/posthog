@@ -5,7 +5,7 @@ sessions. Only drafted measures get sources, so the extra read and the extra pay
 """
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -33,6 +33,32 @@ SAVED_QUERY_PRODUCTS = (Product.CANVAS.value, Product.NOTEBOOKS.value)
 QUERY_HASH = "cityHash64(lc_query__query)"
 # Each hash takes up to 22 characters of query text, so a batch stays far below the ClickHouse query size limit.
 _HASH_BATCH = 50_000
+
+
+class ForeignTeamIds(ValueError):
+    """A read of the query log got a team id outside the project of its team."""
+
+
+def environment_team_ids(team: Team) -> tuple[int, ...]:
+    """The project's team and the team of each of its environments.
+
+    The environments share the project's catalog and suggestions, so the list counts the usage of each of them.
+    """
+    children = Team.objects.filter(parent_team_id=team.id).order_by("id").values_list("id", flat=True)
+    return (team.id, *children)
+
+
+def query_log_team_ids(team: Team, team_ids: Sequence[int] | None) -> tuple[int, ...]:
+    """The team ids that a read of the query log filters on. Without ``team_ids``, the read takes the team alone.
+
+    The query log has no tenant filter other than these ids. So an id outside the team's project would put the
+    query text of another tenant into this team's results, and such an id raises before the query runs.
+    """
+    if not team_ids or set(team_ids) == {team.id}:
+        return (team.id,)
+    if foreign := set(team_ids) - set(environment_team_ids(team)):
+        raise ForeignTeamIds(f"Team {team.id} cannot read the query log of teams {sorted(foreign)}.")
+    return tuple(team_ids)
 
 
 @frozen
@@ -70,8 +96,10 @@ def fetch_shape_sources(
     query_hashes: set[int],
     where: str,
     parameters: dict[str, Any],
+    team_ids: Sequence[int] | None = None,
 ) -> list[ShapeSourceRow]:
     rows: list[tuple] = []
+    scoped_team_ids = query_log_team_ids(team, team_ids)
     hashes = sorted(query_hashes)
     for start in range(0, len(hashes), _HASH_BATCH):
         with tags_context(product=Product.DATA_CATALOG, feature=Feature.ENRICHMENT, team_id=team.id):
@@ -91,7 +119,7 @@ def fetch_shape_sources(
                 """,
                 {
                     **parameters,
-                    "team_id": team.id,
+                    "team_ids": scoped_team_ids,
                     "window_start": window_start,
                     "window_end": window_end,
                     "query_hashes": hashes[start : start + _HASH_BATCH],
@@ -252,15 +280,31 @@ def build_proposed_metrics(
                 fingerprint_digests=[group.fingerprint_digest for group in groups],
             )
         )
-    proposals.sort(
-        key=lambda proposal: (
-            -proposal.priority,
-            -proposal.complexity,
-            -proposal.people,
-            -proposal.built,
-            -proposal.views,
-            proposal.name,
-            proposal.definition,
-        )
-    )
+    proposals.sort(key=proposal_rank)
     return proposals[:MAX_PROPOSALS]
+
+
+@frozen(order=True)
+class ProposalRank:
+    """A sort key. The counts are negated, so the largest sorts first."""
+
+    priority: float
+    complexity: int
+    people: int
+    built: int
+    views: int
+    name: str
+    definition: str
+
+
+def proposal_rank(proposal: ProposedMetric) -> ProposalRank:
+    """The list order: priority, then complexity, then the people who built it, built count and views."""
+    return ProposalRank(
+        priority=-proposal.priority,
+        complexity=-proposal.complexity,
+        people=-proposal.people,
+        built=-proposal.built,
+        views=-proposal.views,
+        name=proposal.name,
+        definition=proposal.definition,
+    )
