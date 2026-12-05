@@ -190,7 +190,7 @@ def _reads_only_system_tables(call: ToolCall) -> bool:
     return bool(tables) and all(table.startswith("system.") for table in tables)
 
 
-def _is_tool_discovery(call: ToolCall) -> bool:
+def is_tool_discovery(call: ToolCall) -> bool:
     if call.name.startswith(_INFO_SYNTHETIC_PREFIX):
         return True
     if call.name.casefold() in _TOOL_DISCOVERY_TOOLS | _TOOL_DISCOVERY_COMMANDS:
@@ -204,7 +204,7 @@ def _is_tool_discovery(call: ToolCall) -> bool:
 
 
 def _is_data_bearing(call: ToolCall) -> bool:
-    if _is_tool_discovery(call) or call.name in (METRIC_LIST_TOOL, METRIC_DESCRIBE_TOOL):
+    if is_tool_discovery(call) or call.name in (METRIC_LIST_TOOL, METRIC_DESCRIBE_TOOL):
         return False
     if call.name in _KNOWN_DATA_BEARING_TOOLS or call.name.startswith("query-"):
         return True

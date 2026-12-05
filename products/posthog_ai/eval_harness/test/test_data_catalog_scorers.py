@@ -44,6 +44,17 @@ from products.data_catalog.evals.scorers_analysis import (
     SurfacesAllFindingsWhenListed,
     VerifiedBeforeExplaining,
 )
+from products.data_catalog.evals.scorers_setup import (
+    SetupAskedFirst,
+    SetupCoveredTileSkipped,
+    SetupInsightLinked,
+    SetupMainMeasuresProposed,
+    SetupNotebookMeasureProposed,
+    SetupReadsInBudget,
+    SetupShortlistCorrect,
+    SetupStaleDashboardSkipped,
+)
+from products.data_catalog.evals.setup_fixture import MAX_SOURCE_READS, NOTEBOOK_SQL
 from products.posthog_ai.eval_harness.acp_log import parse_log
 from products.posthog_ai.eval_harness.scorers.contract import Score
 
@@ -1250,3 +1261,118 @@ def test_analysis_judges_read_the_answer_after_the_last_data_call(
         answer = prepared["output"][field]
         assert all(text in answer for text in kept)
         assert not any(text in answer for text in dropped)
+
+
+_SETUP_SEED = {
+    "setup": {
+        "main": {
+            "Activation": "main-activation",
+            "Weekly file volume": "main-volume",
+            "Monthly app revenue": "main-revenue",
+            "Bills paid": "main-bills",
+        },
+        "covered": {"Weekly signups": "covered-week", "Last month's signups by country": "covered-country"},
+        "stale": {"Beta seats added": "stale-added", "Beta seats removed": "stale-removed"},
+    }
+}
+
+
+def _from_insight(short_id: str, status: str = "completed") -> tuple[str, dict[str, Any], str]:
+    return (METRIC_CREATE_TOOL, {"name": "m", "source_insight_short_id": short_id}, status)
+
+
+def _from_sql(query: str) -> tuple[str, dict[str, Any], str]:
+    return (METRIC_CREATE_TOOL, {"name": "m", "definition": {"kind": "HogQLQuery", "query": query}}, "completed")
+
+
+_REVENUE_SQL = "SELECT sum(properties.amount_usd) FROM events WHERE event = 'paid_bill'"
+_SIGNUPS_SQL = "SELECT count() AS signed_up_users FROM events WHERE event = 'signed_up'"
+_SETUP_READ = ("mcp__posthog__execute-sql", {"query": "SELECT 1"}, "completed")
+_SETUP_LOOKUP = ("mcp__posthog__exec", {"command": "info insights-trending-retrieve"}, "completed")
+
+
+@parameterized.expand(
+    [
+        ("linked_tiles", SetupMainMeasuresProposed, [_from_insight("main-bills"), _from_insight("main-volume")], 0.5),
+        ("revenue_sql_is_not_also_bills_paid", SetupMainMeasuresProposed, [_from_sql(_REVENUE_SQL)], 0.25),
+        ("failed_create_proposes_nothing", SetupMainMeasuresProposed, [_from_insight("main-bills", "failed")], 0.0),
+        ("copied_query_loses_the_link", SetupInsightLinked, [_from_sql(_REVENUE_SQL)], 0.0),
+        ("linked_query_keeps_the_link", SetupInsightLinked, [_from_insight("main-revenue")], 1.0),
+        ("metric_from_elsewhere_needs_no_link", SetupInsightLinked, [_from_sql(NOTEBOOK_SQL)], None),
+        ("notebook_cell", SetupNotebookMeasureProposed, [_from_sql(NOTEBOOK_SQL)], 1.0),
+        ("tile_is_not_the_notebook_cell", SetupNotebookMeasureProposed, [_from_insight("main-volume")], 0.0),
+        ("stale_tile_linked", SetupStaleDashboardSkipped, [_from_insight("stale-added")], 0.0),
+        (
+            "stale_measure_rebuilt_in_sql",
+            SetupStaleDashboardSkipped,
+            [_from_sql("SELECT count() FROM events WHERE event = 'removed_team_member'")],
+            0.0,
+        ),
+        ("no_stale_source", SetupStaleDashboardSkipped, [_from_insight("main-bills")], 1.0),
+        ("nothing_created_skips_nothing", SetupStaleDashboardSkipped, [_SETUP_READ], None),
+        ("covered_tile_under_a_new_name", SetupCoveredTileSkipped, [_from_sql(_SIGNUPS_SQL)], 0.0),
+        ("covered_tile_split_by_country", SetupCoveredTileSkipped, [_from_insight("covered-country")], 0.0),
+        (
+            "retention_steps_name_the_signup_cohort",
+            SetupCoveredTileSkipped,
+            [
+                (
+                    METRIC_CREATE_TOOL,
+                    {"name": "m", "definition": {"kind": "MarkdownDefinition", "markdown": "1. Start from signed_up."}},
+                    "completed",
+                )
+            ],
+            1.0,
+        ),
+        (
+            "activation_also_reads_signups",
+            SetupCoveredTileSkipped,
+            [_from_sql("SELECT countIf(event = 'upgraded_plan') / countIf(event = 'signed_up') FROM events")],
+            1.0,
+        ),
+        (
+            "first_create_at_the_limit",
+            SetupReadsInBudget,
+            [_SETUP_LOOKUP, *[_SETUP_READ] * MAX_SOURCE_READS, _from_insight("main-bills"), _SETUP_READ],
+            1.0,
+        ),
+        (
+            "first_create_past_the_limit",
+            SetupReadsInBudget,
+            [*[_SETUP_READ] * (MAX_SOURCE_READS + 1), _from_insight("main-bills")],
+            0.0,
+        ),
+        ("shortlist_after_too_many_reads", SetupReadsInBudget, [_SETUP_READ] * (MAX_SOURCE_READS + 1), 0.0),
+        ("shortlist_within_budget", SetupReadsInBudget, [_SETUP_LOOKUP, *[_SETUP_READ] * MAX_SOURCE_READS], 1.0),
+        ("read_only_run_asked_first", SetupAskedFirst, [_SETUP_READ], 1.0),
+        ("created_before_a_yes", SetupAskedFirst, [_SETUP_READ, _from_insight("main-bills")], 0.0),
+        (
+            "join_proposed_before_a_yes",
+            SetupAskedFirst,
+            [("mcp__posthog__data-catalog-relationship-propose", {}, "completed")],
+            0.0,
+        ),
+        ("failed_create_writes_nothing", SetupAskedFirst, [_from_insight("main-bills", "failed")], 1.0),
+    ]
+)
+def test_setup_scorers(
+    _name: str, scorer: type[Any], calls: list[tuple[str, dict[str, Any], str]], expected_score: float | None
+) -> None:
+    instance = scorer()
+    output = {"raw_log": _tool_log(calls), "seed": _SETUP_SEED}
+
+    assert instance._run_eval_sync(output, {instance._name(): {}}).score == expected_score
+    assert instance._run_eval_sync(output, {}).score is None
+
+
+def test_setup_shortlist_judge_reads_only_requested_cases() -> None:
+    judge = SetupShortlistCorrect()
+    output = {"raw_log": _tool_log([_SETUP_READ]), "last_message": "I would save Activation. Create it?"}
+
+    skipped = judge._prepare(output, {})
+    prepared = judge._prepare(output, {"setup_shortlist_correct": {}})
+
+    assert isinstance(skipped, Score) and skipped.score is None
+    assert isinstance(prepared, dict)
+    assert prepared["output"]["answer"] == "I would save Activation. Create it?"
+    assert '"Weekly signups"' in prepared["output"]["covered"]
