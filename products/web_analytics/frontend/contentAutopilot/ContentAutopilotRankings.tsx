@@ -79,7 +79,15 @@ const VisibilityChart = (): JSX.Element | null => {
             className={cn('flex min-h-64 min-w-0 flex-1 flex-col', rankingsLoading && 'opacity-50')}
             aria-busy={rankingsLoading}
         >
-            <TimeSeriesLineChart series={series} labels={chart.labels} theme={theme} config={CHART_CONFIG} />
+            {chart.hasData ? (
+                <TimeSeriesLineChart series={series} labels={chart.labels} theme={theme} config={CHART_CONFIG} />
+            ) : (
+                <Empty className="flex-1" data-attr="content-autopilot-rankings-chart-empty">
+                    <EmptyHeader>
+                        <EmptyDescription>No answer in this date range names a brand you track.</EmptyDescription>
+                    </EmptyHeader>
+                </Empty>
+            )}
         </div>
     )
 }
