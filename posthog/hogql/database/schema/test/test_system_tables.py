@@ -126,6 +126,7 @@ from products.experiments.backend.facade.testing import (
     update_experiment,
 )
 from products.exports.backend.models.exported_asset import ExportedAsset
+from products.feature_flags.backend.facade.testing import create_flag_observation_window_for_test
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.logs.backend.models import LogsAlertConfiguration, LogsView
 from products.messaging.backend.facade.testing import (
@@ -789,6 +790,11 @@ def _create_feature_flag(team: Team, label: str) -> FeatureFlag:
     return FeatureFlag.objects.create(team=team, key=f"flag_{label}")
 
 
+def _create_flag_observation_window(team: Team, label: str) -> uuid.UUID:
+    flag = _create_feature_flag(team, f"window_{label}")
+    return create_flag_observation_window_for_test(team_id=team.pk, feature_flag_id=flag.pk, flag_key=flag.key)
+
+
 def _create_group(team: Team, label: str) -> Group:
     # Seed straight into the persons DB (off-Django psycopg) — the federated system table reads
     # it back from there. The personhog fake stays active for the HogQL Database build, so this
@@ -1339,6 +1345,7 @@ SYSTEM_TABLE_FACTORIES = [
     ("experiment_to_saved_metrics", _create_experiment_to_saved_metric),
     ("exports", _create_export),
     ("feature_flags", _create_feature_flag),
+    ("flag_observation_windows", _create_flag_observation_window),
     ("feature_request_account_links", _create_feature_request_account_link),
     ("feature_request_evidence", _create_feature_request_evidence),
     ("feature_request_history", _create_feature_request_history),

@@ -56,6 +56,9 @@ import type {
     FeatureFlagsStaffTeamsListParams,
     FlagValueResponseApi,
     FlagValueValuesRetrieveParams,
+    FlagWindowApi,
+    FlagWindowListApi,
+    FlagWindowVerdictApi,
     MyFlagsResponseApi,
     OrgFeatureFlagsKeysParams,
     OrganizationFeatureFlagKeysResponseApi,
@@ -1557,6 +1560,43 @@ export const flagValueValuesRetrieve = async (
     return apiMutator<FlagValueResponseApi>(getFlagValueValuesRetrieveUrl(projectId, params), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getFlagWindowsListUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/flag_windows/`
+}
+
+/**
+ * The flag edits whose errors look suspicious and wait for a verdict, oldest first.
+ * @summary List suspicious flag windows
+ */
+export const flagWindowsList = async (projectId: string, options?: RequestInit): Promise<FlagWindowListApi> => {
+    return apiMutator<FlagWindowListApi>(getFlagWindowsListUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getFlagWindowsRecordVerdictCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/flag_windows/${id}/record_verdict/`
+}
+
+/**
+ * Closes the suspicious window with your verdict and the reversibility of the edit.
+ * @summary Record the verdict on a suspicious flag window
+ */
+export const flagWindowsRecordVerdictCreate = async (
+    projectId: string,
+    id: string,
+    flagWindowVerdictApi: FlagWindowVerdictApi,
+    options?: RequestInit
+): Promise<FlagWindowApi> => {
+    return apiMutator<FlagWindowApi>(getFlagWindowsRecordVerdictCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(flagWindowVerdictApi),
     })
 }
 

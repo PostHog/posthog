@@ -9244,6 +9244,36 @@
             "readOnlyHint": false
         }
     },
+    "flag-windows-list": {
+        "description": "List the flag edits whose errors look suspicious and wait for a verdict from the flag rollback scout, oldest first. Each window has the flag config before and after the edit. Judge the windows it returns, and leave the rest for a later run.",
+        "category": "Feature flags",
+        "feature": "flags",
+        "summary": "List suspicious flag windows",
+        "title": "List suspicious flag windows",
+        "required_scopes": ["feature_flag:read", "signal_scout_internal:write"],
+        "api_operations": ["GET /api/projects/{project_id}/flag_windows/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        }
+    },
+    "flag-windows-verdict-create": {
+        "description": "Record whether the edit of a suspicious flag window explains its errors, and whether turning the edit back is safe for the code it gates. Record each verdict as soon as it is ready. Only the flag rollback scout can call it.",
+        "category": "Feature flags",
+        "feature": "flags",
+        "summary": "Record a verdict on a suspicious flag window",
+        "title": "Record a verdict on a suspicious flag window",
+        "required_scopes": ["signal_scout_internal:write"],
+        "api_operations": ["POST /api/projects/{project_id}/flag_windows/{id}/record_verdict/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        }
+    },
     "groups-create": {
         "description": "Create a group with the given group type index and key, optionally with initial properties. Call groups-types-list first to find valid group type indices. A group with the same key and type cannot already exist.",
         "category": "Groups",

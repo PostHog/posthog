@@ -52,3 +52,18 @@ class FeatureFlagReplicatedPart(LabeledStrEnum):
 
     CONDITIONS = "conditions", "Release conditions"
     PAYLOADS = "payloads", "Payloads"
+
+
+class FlagWindowVerdict(LabeledStrEnum):
+    """The flag rollback scout's verdict on a suspicious observation window."""
+
+    # The errors come from the edit, so the scout would report it.
+    REPORT = "report", "Report"
+    DISMISS = "dismiss", "Dismiss"
+
+
+class FlagWindowReversibility(LabeledStrEnum):
+    REVERSIBLE = "reversible", "Reversible"
+    IRREVERSIBLE = "irreversible", "Irreversible"
+    # No code search, no usage of the key found, or not enough confidence. The scout treats it as irreversible.
+    UNKNOWN = "unknown", "Unknown"

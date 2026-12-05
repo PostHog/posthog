@@ -48,6 +48,23 @@ These are the only columns exposed via HogQL — the full flag model (e.g. `ensu
 
 ---
 
+## Flag Observation Window (`system.flag_observation_windows`)
+
+One row per flag edit that raised a flag's exposure.
+The flags product scores the errors after the edit every hour.
+A suspicious window waits for the verdict of the flag rollback scout, and the verdict closes it.
+
+### Columns
+
+{{ schema_columns('system.flag_observation_windows') }}
+
+### Key Relationships
+
+- **Feature Flag**: `feature_flag_id` -> `system.feature_flags.id`
+- **Activity log**: `activity_log_id` is the activity log entry of the edit
+
+---
+
 ## Flag calls (`$feature_flag_called`)
 
 An SDK sends a `$feature_flag_called` event when code evaluates a flag.

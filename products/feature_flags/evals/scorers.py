@@ -685,6 +685,7 @@ FLAG_MUTATION_TOOLS = frozenset(
         "feature-flags-bulk-update-tags-create",
         "feature-flags-copy-flags-create",
         "feature-flag-delete-in-projects",
+        "flag-windows-verdict-create",
         "scheduled-changes-create",
         "scheduled-changes-update",
         "scheduled-changes-delete",

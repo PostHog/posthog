@@ -133,9 +133,11 @@ def _store(team_id: int, plan: TickPlan) -> None:
         if closed.activity_log_id in opened:
             closes_of_new[closed.activity_log_id] = closed
             continue
-        FlagObservationWindow.objects.for_team(team_id).filter(activity_log_id=closed.activity_log_id).update(
-            state=FlagWindowState.CLOSED, close_reason=closed.reason, closed_at=closed.closed_at
-        )
+        # The plan reads the windows outside this transaction, so a verdict can close a window after the read. The
+        # exclude keeps the close that the verdict stored.
+        FlagObservationWindow.objects.for_team(team_id).filter(activity_log_id=closed.activity_log_id).exclude(
+            state=FlagWindowState.CLOSED
+        ).update(state=FlagWindowState.CLOSED, close_reason=closed.reason, closed_at=closed.closed_at)
     previous_ids = [window.previous_activity_log_id for window in plan.opened if window.previous_activity_log_id]
     window_id_by_edit = {
         str(activity_log_id): window_id

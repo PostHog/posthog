@@ -27172,6 +27172,91 @@
             "validators": []
         }
     },
+    "flag-windows-list": {
+        "name": "flag-windows-list",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/flag_windows/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "flag-windows-verdict-create": {
+        "name": "flag-windows-verdict-create",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/flag_windows/{id}/record_verdict/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "verdict",
+                    "key": "verdict"
+                },
+                {
+                    "param": "reason",
+                    "key": "reason"
+                },
+                {
+                    "param": "reversibility",
+                    "key": "reversibility"
+                },
+                {
+                    "param": "reversibility_reason",
+                    "key": "reversibility_reason"
+                },
+                {
+                    "param": "analyzed_commit",
+                    "key": "analyzed_commit"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "groups-create": {
         "name": "groups-create",
         "kind": "http",

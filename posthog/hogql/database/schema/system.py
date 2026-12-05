@@ -2013,6 +2013,57 @@ feature_flags: PostgresTable = PostgresTable(
     },
 )
 
+flag_observation_windows: PostgresTable = PostgresTable(
+    name="flag_observation_windows",
+    postgres_table_name="feature_flags_flagobservationwindow",
+    access_scope="feature_flag",
+    access_control_id_field="feature_flag_id",
+    description=(
+        "Flag observation windows; one row per flag edit that raised a flag's exposure, while the flags product "
+        "watches the errors after it."
+    ),
+    fields={
+        "id": UUIDDatabaseField(name="id", description="Window UUID."),
+        "team_id": IntegerDatabaseField(name="team_id", hidden=True),
+        "feature_flag_id": IntegerDatabaseField(
+            name="feature_flag_id", description="The flag that the edit changed; joins to feature_flags.id."
+        ),
+        "activity_log_id": UUIDDatabaseField(
+            name="activity_log_id", description="The activity log entry of the edit that the window watches."
+        ),
+        "edited_at": DateTimeDatabaseField(name="edited_at", description="When the edit happened."),
+        "state": StringDatabaseField(name="state", description="open, suspicious (waits for a verdict), or closed."),
+        "close_reason": StringDatabaseField(
+            name="close_reason",
+            nullable=True,
+            description=(
+                "Why the window closed: reverted, superseded, expired, excluded, unreadable_config, no_reach, "
+                "no_regression, or judged."
+            ),
+        ),
+        "score": FloatDatabaseField(name="score", nullable=True, description="The score at the latest scored hour."),
+        "scored_until": DateTimeDatabaseField(
+            name="scored_until", nullable=True, description="The end of the latest hour that the score read."
+        ),
+        "suspicious_at": DateTimeDatabaseField(
+            name="suspicious_at", nullable=True, description="When the score found the errors suspicious."
+        ),
+        "verdict": StringDatabaseField(
+            name="verdict", nullable=True, description="The scout's verdict on a judged window: report or dismiss."
+        ),
+        "reversibility": StringDatabaseField(
+            name="reversibility",
+            nullable=True,
+            description="Whether a revert is safe for the gated code: reversible, irreversible, or unknown.",
+        ),
+        "verdict_at": DateTimeDatabaseField(
+            name="verdict_at", nullable=True, description="When the scout recorded its verdict."
+        ),
+        "closed_at": DateTimeDatabaseField(name="closed_at", nullable=True, description="When the window closed."),
+        "created_at": DateTimeDatabaseField(name="created_at", description="When the window opened."),
+    },
+)
+
 groups: PostgresTable = PostgresTable(
     name="groups",
     postgres_table_name="posthog_group",
@@ -5822,6 +5873,7 @@ class SystemTables(TableNode):
         "experiment_to_saved_metrics": TableNode(name="experiment_to_saved_metrics", table=experiment_to_saved_metrics),
         "exports": TableNode(name="exports", table=exports),
         "feature_flags": TableNode(name="feature_flags", table=feature_flags),
+        "flag_observation_windows": TableNode(name="flag_observation_windows", table=flag_observation_windows),
         "feature_request_account_links": TableNode(
             name="feature_request_account_links", table=feature_request_account_links
         ),

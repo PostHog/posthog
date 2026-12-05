@@ -27,6 +27,7 @@ signal the gate skips on (its policies target human-driven changes, and a reques
 caller cannot surface a 409/change request), so ``ApprovalRequired`` is never raised.
 """
 
+import uuid
 from datetime import datetime
 from typing import Any, Literal
 
@@ -42,6 +43,7 @@ from posthog.models.user import User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.approvals.backend.coverage import write_needs_approval
+from products.authorization.backend.facade.contracts import Subject
 from products.feature_flags.backend.api.feature_flag import (
     FeatureFlagSerializer,
     validate_stored_cohort_references as _validate_stored_cohort_references,
@@ -49,7 +51,9 @@ from products.feature_flags.backend.api.feature_flag import (
 from products.feature_flags.backend.encrypted_flag_payloads import REDACTED_PAYLOAD_VALUE
 from products.feature_flags.backend.facade.config import ConfigFormatError, detect_config_format
 from products.feature_flags.backend.facade.filters import set_feature_enrollment
+from products.feature_flags.backend.facade.flag_windows import FlagWindow, FlagWindowVerdictInput
 from products.feature_flags.backend.flag_status import ROLLOUT_PARTIAL, FeatureFlagStatusChecker
+from products.feature_flags.backend.flag_windows.judgment import record_verdict, suspicious_windows
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.ownership import MINTED_OWNER_CONTEXT_KEY, flag_owner_kind
 from products.feature_flags.backend.request_usage import (
@@ -494,3 +498,21 @@ def flags_rolling_out_created_by(*, team: Team, user_id: int, limit: int) -> lis
         if len(found) == limit:
             break
     return found
+
+
+def suspicious_flag_windows(team_id: int, *, viewer: Subject | None) -> list[FlagWindow]:
+    """The oldest suspicious observation windows of the team, as many as one run of the flag rollback scout judges. Only
+    the windows of the flags that `viewer` may read, or of every flag when `viewer` is None."""
+    return suspicious_windows(team_id, viewer)
+
+
+def record_flag_window_verdict(
+    team_id: int,
+    window_id: uuid.UUID,
+    verdict: FlagWindowVerdictInput,
+    now: datetime,
+    *,
+    viewer: Subject | None,
+) -> FlagWindow:
+    """Closes a suspicious window with the scout's verdict. Raises `FlagWindowNotFound` or `FlagWindowNotSuspicious`."""
+    return record_verdict(team_id, viewer, window_id, verdict, now)

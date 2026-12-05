@@ -16,6 +16,7 @@ from posthog.models import Organization, Team
 from posthog.temporal.common.registration import validate_registration
 
 from products.feature_flags.backend.facade.temporal import TEMPORAL
+from products.feature_flags.backend.flag_windows.life_cycle import TickPlan, plan_tick
 from products.feature_flags.backend.flag_windows.tick import parse_watched_team_ids, tick_team, watched_team_ids
 from products.feature_flags.backend.flag_windows.window import WEB_WINDOW_PARAMETERS
 from products.feature_flags.backend.models.observation_window import FlagObservationWindow
@@ -77,6 +78,24 @@ class TestTickTeam(FlagEdits):
         tick_team(self.team.pk, STARTED_AT + WEB_WINDOW_PARAMETERS.max_duration + 2 * HOUR)
 
         assert self._windows() == []
+
+    def test_keeps_a_verdict_that_lands_while_the_tick_plans(self) -> None:
+        flag = self._flag(10)
+        tick_team(self.team.pk, STARTED_AT)
+        self._edit(flag, 10, 25, STARTED_AT + HOUR)
+        tick_team(self.team.pk, STARTED_AT + 2 * HOUR)
+        self._edit(flag, 25, 10, STARTED_AT + 3 * HOUR)
+
+        def judge_then_plan(*args: Any, **kwargs: Any) -> TickPlan:
+            FlagObservationWindow.objects.for_team(self.team.pk).update(
+                state="closed", close_reason="judged", closed_at=STARTED_AT + 3 * HOUR
+            )
+            return plan_tick(*args, **kwargs)
+
+        with patch("products.feature_flags.backend.flag_windows.tick.plan_tick", side_effect=judge_then_plan):
+            tick_team(self.team.pk, STARTED_AT + 4 * HOUR)
+
+        assert self._windows() == ["10% to 25%: closed judged"]
 
     def test_a_flag_with_the_watch_turned_off_opens_no_window(self) -> None:
         flag = self._flag(10, rollback_suggestions_disabled=True)
