@@ -63,7 +63,7 @@ The other categories the endpoint returns are out of scope for this skill:
 
 Note the data-health endpoint only reports _active failures_. For source/sync health it doesn't flag:
 
-- Schemas paused by the user (`should_sync = false`)
+- Schemas with `should_sync = false`: paused by the user, or a file upload that syncs only when its file changes
 - Schemas that are slow or stale but technically `Completed`
 - **Webhook problems on `sync_type: "webhook"` schemas.** The bulk-sync safety net can succeed while the webhook
   push channel is silently broken (deregistered, disabled on the remote side, failing signature verification).
@@ -161,9 +161,20 @@ Use the newest finished job (`Completed` or `Failed`), and compare its `created_
   `diagnosing-failed-warehouse-syncs`.
 - No job started inside the expected interval → no sync runs. Report the schema as stale.
 
-**Sources with zero sync activity:**
-Sources where every schema has `should_sync: false` or `status = Paused`. These were set up and then abandoned —
-candidates for cleanup via `external-data-sources-destroy`.
+**Sources with no scheduled syncs:**
+Sources where every schema has `should_sync: false` or `status = Paused`. A paused or disabled schedule is a status,
+not proof that the user abandoned the source. The tables under it stay queryable, and insights or views can still read
+them.
+
+Never list these sources as cleanup candidates:
+
+- `source_type: "FileUpload"` sources. PostHog makes one when a user creates a table from an uploaded file. Its
+  schedule always stays paused, and PostHog syncs it only when the user replaces the file. An upload table with
+  `should_sync: false` and a `Completed` status is healthy.
+
+Report the other sources as "no scheduled syncs", and ask the user whether they still need each one. Do not suggest
+`external-data-sources-destroy` unless the user says that they no longer need the source. Deleting a source also
+deletes all of its tables.
 
 **Broken webhooks on webhook-type schemas:**
 Iterate the sources that have any schema with `sync_type: "webhook"` (visible via `external-data-schemas-list`). For
@@ -208,7 +219,7 @@ Any fix should be confirmed explicitly before executing.
   recovery action.
 - **An old `last_synced_at` alone does not prove a failed sync.** It moves only when new rows load. Judge staleness
   with `last_checked_at`, and check the job history when that field is null or a legacy value.
-- **`data-warehouse-data-health-issues-retrieve` only surfaces active failures.** For staleness or abandoned sources you need to cross-check
+- **`data-warehouse-data-health-issues-retrieve` only surfaces active failures.** For staleness or unscheduled sources you need to cross-check
   the list endpoints. Only do this when the user explicitly asks for a deeper audit.
 - **Webhook health is separate from schema health.** The data-health endpoint doesn't know about webhook state.
   When a user's request mentions "real-time", "Stripe webhook", or "why is data hours behind on a webhook
