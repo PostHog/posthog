@@ -1,0 +1,11 @@
+{
+  "version": 3,
+  "sources": ["../src/lib/greeting.ts", "../src/index.ts"],
+  "sourcesContent": [
+    "type Greeting = { text: string }\n\ninterface Options {\n    shout: boolean\n}\n\nexport function buildGreeting(name: string, options: Options): Greeting {\n    if (!name) {\n        throw new Error('A greeting needs a name')\n    }\n    return { text: options.shout ? name.toUpperCase() : name }\n}\n",
+    "import { buildGreeting } from './lib/greeting'\n\nexport function main(): void {\n    console.log(buildGreeting('', { shout: false }).text)\n}\n\ntry {\n    main()\n} catch (error) {\n    console.log((error as Error).stack)\n}\n"
+  ],
+  "mappings": ";AAMO,SAAS,CAAa,CAAC,EAAc,EAA4B,CACpE,GAAI,CAAC,EACD,MAAU,MAAM,yBAAyB,EAE7C,MAAO,CAAE,KAAM,EAAQ,MAAQ,EAAK,YAAY,EAAI,CAAK,ECRtD,SAAS,CAAI,EAAS,CACzB,QAAQ,IAAI,EAAc,GAAI,CAAE,MAAO,EAAM,CAAC,EAAE,IAAI,EAGxD,GAAI,CACA,EAAK,EACP,MAAO,EAAO,CACZ,QAAQ,IAAK,EAAgB,KAAK",
+  "debugId": "03B517FF0A4236B764756E2164756E21",
+  "names": []
+}

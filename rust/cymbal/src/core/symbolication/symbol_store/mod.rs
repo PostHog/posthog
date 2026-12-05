@@ -27,6 +27,7 @@ pub mod concurrency;
 pub mod dart_minified_names;
 pub mod hermesmap;
 pub mod native;
+mod original_names;
 pub mod proguard;
 pub mod saving;
 pub mod sourcemap;

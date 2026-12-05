@@ -24,6 +24,8 @@ pub const SYMBOL_SET_FETCH_RETRY: &str = "cymbal_symbol_set_fetch_retry";
 pub const FRAME_RESOLVED: &str = "cymbal_frame_resolved";
 // Source-map ignore-list matches, labelled by `runtime` (`browser` / `node`).
 pub const SOURCEMAP_IGNORED_FRAME: &str = "cymbal_sourcemap_ignored_frame";
+pub const SOURCEMAP_NAMES_FROM_SOURCES: &str = "cymbal_sourcemap_names_from_sources";
+pub const MAPPED_FRAME_CONTEXT: &str = "cymbal_mapped_frame_context";
 pub const DART2JS_LOOKBACK: &str = "cymbal_dart2js_lookback";
 pub const FRAME_CACHE_HITS: &str = "cymbal_frame_cache_hits";
 pub const FRAME_CACHE_MISSES: &str = "cymbal_frame_cache_misses";
