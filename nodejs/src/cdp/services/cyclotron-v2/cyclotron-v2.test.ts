@@ -5058,6 +5058,7 @@ describe('Cyclotron V2', () => {
                 await scheduled.start()
 
                 expect(stalls).toBe(1)
+                expect(await gaugeValueForQueue('queue-stall', 'cdp_cyclotron_v2_queue_future_scheduled')).toBeNull()
                 await waitForExpect(
                     async () =>
                         expect(await gaugeValueForQueue('queue-stall', 'cdp_cyclotron_v2_queue_future_scheduled')).toBe(
