@@ -358,7 +358,9 @@ services:
         # (which doesn't hit the static-config regressions). Every client in this repo signs
         # with object_storage_root_user, so SeaweedFS refuses unsigned requests and any
         # other key. The store holds session recordings, and a web page the developer opens
-        # can send unsigned requests to localhost.
+        # can send requests to localhost. That key is public, so a page could also sign its
+        # own, which is why CORS only answers the dev app's origins. Set
+        # OBJECT_STORAGE_ALLOWED_ORIGINS when the app runs on another SITE_URL.
         # Pin >= 4.05: that's the first release that persists Content-Encoding metadata
         # (4.03/4.04 silently drop it, breaking gzipped objects that rely on the header
         # round-tripping). Pin >= 4.49: earlier releases accept identity changes over the S3
@@ -384,15 +386,23 @@ services:
             # bucket and identity from actual persisted state, and S3 refuses an unsigned
             # request.
             # Earlier versions of this file registered an `anonymous` Admin identity, and
-            # SeaweedFS keeps identities and bucket policies on the data volume. A policy can
-            # grant unsigned reads that removing the identity does not revoke, so each start
-            # deletes the identity and the fixed buckets' policies. 404 means no policy.
+            # SeaweedFS keeps identities, bucket policies and bucket CORS on the data volume.
+            # A policy can grant unsigned reads, and a bucket CORS rule overrides
+            # -s3.allowedOrigins, so each start deletes the identity and both settings on the
+            # fixed buckets. 404 means the bucket had none.
             - |
-                no_policy() {
-                    STATUS=$$(curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3 \
-                        --user object_storage_root_user:object_storage_root_password \
-                        -X DELETE "http://127.0.0.1:19000/$$1?policy")
-                    [ "$$STATUS" = 204 ] || [ "$$STATUS" = 404 ]
+                cleared() {
+                    for SETTING in policy cors; do
+                        STATUS=$$(curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3 \
+                            --user object_storage_root_user:object_storage_root_password \
+                            -X DELETE "http://127.0.0.1:19000/$$1?$$SETTING")
+                        { [ "$$STATUS" = 204 ] || [ "$$STATUS" = 404 ]; } || return 1
+                    done
+                }
+                foreign_origin_refused() {
+                    ! curl -s -o /dev/null -D - -X OPTIONS -H 'Origin: http://example.com' \
+                        -H 'Access-Control-Request-Method: GET' http://127.0.0.1:19000/posthog/x \
+                        | grep -qi '^access-control-allow-origin'
                 }
                 (
                     while true; do
@@ -406,11 +416,12 @@ services:
                                 && echo "$$BUCKETS" | grep -q email-attachments \
                                 && echo "$$IDENTITIES" | grep -q object_storage_root_user \
                                 && ! echo "$$IDENTITIES" | grep -q anonymous \
-                                && no_policy posthog && no_policy ducklake-dev \
-                                && no_policy ai-blobs && no_policy email-attachments \
-                                && [ "$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:19000/posthog/)" = 403 ]; then
+                                && cleared posthog && cleared ducklake-dev \
+                                && cleared ai-blobs && cleared email-attachments \
+                                && [ "$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:19000/posthog/)" = 403 ] \
+                                && foreign_origin_refused; then
                             touch /tmp/objectstorage-ready
-                            echo "Objectstorage SeaweedFS ready, and it refuses unsigned requests"
+                            echo "Objectstorage SeaweedFS ready, and it refuses unsigned requests and other origins"
                             break
                         fi
                         sleep 1
@@ -440,6 +451,7 @@ services:
                 '-s3.port.iceberg=0',
                 '-s3.port.lance=0',
                 '-s3.autoCreateBucket=false',
+                '-s3.allowedOrigins=${OBJECT_STORAGE_ALLOWED_ORIGINS:-http://localhost:8010,http://127.0.0.1:8010,http://localhost:8000}',
             ]
         # SeaweedFS creates buckets after startup via the background loop above, so without
         # this sentinel bin/wait-for-docker would treat the container as ready the instant
