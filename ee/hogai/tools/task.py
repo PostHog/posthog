@@ -144,7 +144,7 @@ class TaskTool(MaxTool):
             user_id=self._user.id,
             conversation_id=conversation.id,
             stream_key=get_subagent_stream_key(conversation.id, f"{self.tool_call_id}-{subagent_span_id}"),
-            message=HumanMessage(content=task).model_dump(),
+            message=HumanMessage(content=task).model_dump(mode="json"),
             trace_id=self._get_trace_id(self._config),
             parent_span_id=subagent_span_id,
             session_id=self._get_session_id(self._config),

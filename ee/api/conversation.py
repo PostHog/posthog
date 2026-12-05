@@ -564,7 +564,7 @@ class ConversationViewSet(
                 user_id=cast(User, request.user).pk,  # Use pk instead of id for User model
                 conversation_id=conversation.id,
                 stream_key=get_conversation_stream_key(conversation.id),
-                message=serializer.validated_data["message"].model_dump() if has_message else None,
+                message=serializer.validated_data["message"].model_dump(mode="json") if has_message else None,
                 is_new_conversation=is_new_conversation,
                 trace_id=serializer.validated_data["trace_id"],
                 session_id=request.headers.get("X-POSTHOG-SESSION-ID"),  # Relies on posthog-js __add_tracing_headers
@@ -583,7 +583,7 @@ class ConversationViewSet(
                 user_id=cast(User, request.user).pk,  # Use pk instead of id for User model
                 conversation_id=conversation.id,
                 stream_key=get_conversation_stream_key(conversation.id),
-                message=serializer.validated_data["message"].model_dump() if has_message else None,
+                message=serializer.validated_data["message"].model_dump(mode="json") if has_message else None,
                 contextual_tools=serializer.validated_data.get("contextual_tools"),
                 is_new_conversation=is_new_conversation,
                 trace_id=serializer.validated_data["trace_id"],
