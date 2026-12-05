@@ -90,6 +90,7 @@ export function MessagingMessageFilter({ options }: { options: MessagingFilterOp
                             <li key={option.workflow_id}>
                                 <LemonCheckbox
                                     fullWidth
+                                    labelClassName="min-w-0 [&>span]:min-w-0 [&>span]:flex-1"
                                     checked={selected.has(option.workflow_id)}
                                     onChange={(checked) => toggle(option.workflow_id, checked)}
                                     disabledReason={
