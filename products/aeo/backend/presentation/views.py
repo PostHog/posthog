@@ -983,8 +983,17 @@ class AEORankedBrandSerializer(DataclassSerializer):
                 "help_text": "Share (0-1) of answered checks in the current window that named the brand or cited its domain. Null without answers."
             },
             "previous_visibility": {"help_text": "The same share for the window before. Null without answers."},
+            "sentiment_scored": {
+                "help_text": "Answers in the current window that name the brand and have a sentiment for it: the base of 'positive_share', 'neutral_share' and 'negative_share'."
+            },
             "positive_share": {
-                "help_text": "The share (0-1) of scored answers naming the brand whose sentences about it were positive. Null when none of them was scored yet."
+                "help_text": "Share (0-1) of the scored answers naming the brand whose sentences about it were positive. Null when none of them was scored yet."
+            },
+            "neutral_share": {
+                "help_text": "Share (0-1) of the scored answers naming the brand whose sentences about it were neutral. Null when none of them was scored yet."
+            },
+            "negative_share": {
+                "help_text": "Share (0-1) of the scored answers naming the brand whose sentences about it were negative. Null when none of them was scored yet."
             },
         }
 

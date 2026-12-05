@@ -945,7 +945,11 @@ class RankedBrand:
     answers_mentioning: int
     visibility: float | None
     previous_visibility: float | None
+    # Shares of the scored answers naming the brand, on the one base `sentiment_scored`. Each is None when it is 0.
+    sentiment_scored: int
     positive_share: float | None
+    neutral_share: float | None
+    negative_share: float | None
     # None for the project's own brand, and for a competitor no answer names next to it.
     head_to_head: HeadToHead | None
 

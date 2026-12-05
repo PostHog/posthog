@@ -1462,21 +1462,30 @@ class TestAEOPromptAPI(APIBaseTest):
             str(catalog_ids["acme.co.uk"]),
             str(catalog_ids["example.com"]),
         ]
-        assert {row["domain"]: row["positive_share"] for row in rankings["brands"]} == {
-            "acme.co.uk": None,
-            "example.com": None,
+        sentiment_fields = ("sentiment_scored", "positive_share", "neutral_share", "negative_share")
+        assert {row["domain"]: tuple(row[field] for field in sentiment_fields) for row in rankings["brands"]} == {
+            "acme.co.uk": (0, None, None, None),
+            "example.com": (0, None, None, None),
         }
 
         with team_scope(self.team.pk), self.captureOnCommitCallbacks(execute=True), transaction.atomic():
             AEOCheckBrand.objects.filter(team=self.team, brand__domain="acme.co.uk").update(sentiment="positive")
+            checks = AEOCitationCheck.objects.filter(team=self.team)
+            checks.filter(engine="claude-web-search").update(brand_sentiment="negative")
+            checks.filter(engine="exa-answer").update(brand_sentiment="neutral")
             bump_data_version_on_commit(self.team.id)
         rankings = self.client.get(f"{self.url}rankings/").json()
 
-        # A competitor's share comes from its own brand rows, not from the own brand's sentiment on the check.
-        assert {row["domain"]: row["positive_share"] for row in rankings["brands"]} == {
-            "acme.co.uk": 1.0,
-            "example.com": None,
+        # A competitor's shares come from its own brand rows, not from the own brand's sentiment on the check.
+        assert {row["domain"]: tuple(row[field] for field in sentiment_fields) for row in rankings["brands"]} == {
+            "acme.co.uk": (1, 1.0, 0.0, 0.0),
+            "example.com": (2, 0.0, 0.5, 0.5),
         }
+        with CaptureQueriesContext(connection) as repeated:
+            stored = self.client.get(f"{self.url}rankings/").json()
+        # The second read loads the stored result, and the sentiment shares come back as they were stored.
+        assert stored == rankings
+        assert [q["sql"] for q in repeated.captured_queries if "posthog_aeo_citation_check" in q["sql"]] == []
 
         with team_scope(self.team.pk):
             acme_id = AEOBrand.objects.get(team=self.team, domain="acme.co.uk").id
