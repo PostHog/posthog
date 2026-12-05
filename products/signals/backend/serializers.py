@@ -42,6 +42,9 @@ from products.signals.backend.contracts import (
     HOGQL_FILTER_KEY,
     ISSUE_FILTER_SOURCES,
     ISSUE_FILTERS_KEY,
+    MIN_OCCURRENCE_KEYS,
+    MIN_OCCURRENCE_MAX,
+    MIN_OCCURRENCE_SOURCES,
     SCOPE_CONFIG_KEYS,
     SCOPE_ID_MAX_LENGTH,
     SCOPE_IDS_MAX_COUNT,
@@ -49,6 +52,7 @@ from products.signals.backend.contracts import (
     STEERING_MAX_LENGTH,
     AlertScope,
     alert_patterns_problem,
+    min_occurrence_problem,
     scope_ids_problem,
 )
 from products.signals.backend.credential_redaction import redact_credentials
@@ -291,6 +295,11 @@ _SOURCE_CONFIG_HELP_TEXT = (
     "compiles the filter and ignores any bytecode sent with it. Save the same filter on all three "
     "error tracking rows with `config_set`, and remove it with `config_remove`. Filters apply to "
     "future signals only, and they decide which issues are eligible. They are not a spend cap. "
+    "The Sentry issue source (`source_product=sentry`, `source_type=issue`) reads `min_event_count` "
+    "and `min_user_count` (whole numbers from 1 to "
+    f"{MIN_OCCURRENCE_MAX:,}, or null for no minimum): an issue with fewer events or affected users is held "
+    "back, checked again on later syncs, and becomes a signal once it reaches every minimum that is set. An issue held for "
+    "30 days, or resolved or ignored meanwhile, is dropped. "
     "The product analytics source (`source_product=analytics`, `source_type=anomaly_investigation`) "
     "accepts `alert_scope`: `investigated_only` (default) turns only insight alerts that the "
     "investigation agent confirmed into signals, `all_firing_alerts` also includes alerts "
@@ -537,6 +546,14 @@ class SignalSourceConfigSerializer(serializers.ModelSerializer):
                 problem = alert_patterns_problem(config[patterns_key])
                 if problem is not None:
                     raise serializers.ValidationError({"config": f"{patterns_key} {problem}"})
+            for minimum_key in MIN_OCCURRENCE_KEYS:
+                if minimum_key not in config:
+                    continue
+                if (source_product, source_type) not in MIN_OCCURRENCE_SOURCES:
+                    raise serializers.ValidationError({"config": f"{minimum_key} is not supported on this source"})
+                problem = min_occurrence_problem(config[minimum_key])
+                if problem is not None:
+                    raise serializers.ValidationError({"config": f"{minimum_key} {problem}"})
             scope_key = SCOPE_CONFIG_KEYS.get((source_product, source_type)) if source_product and source_type else None
             if scope_key is not None and scope_key in config:
                 problem = scope_ids_problem(config[scope_key])
