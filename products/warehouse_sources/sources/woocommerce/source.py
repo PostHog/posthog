@@ -103,8 +103,15 @@ class WooCommerceSource(
         # WooCommerce's own auth and permission failures return 401 (e.g. a bad key or a key
         # without Read scope). A 403 on the REST API almost always comes from an upstream layer
         # — a WAF, CDN, or security plugin — blocking the request before it reaches WooCommerce,
-        # so point users at that rather than blaming their key.
+        # so point users at that rather than blaming their key. A 400 or 418 on every endpoint,
+        # including ones that send no filters, comes from the same kind of layer, and a retry gets
+        # the same answer.
         return {
+            "400 Client Error": (
+                "Your WooCommerce store rejected the request as invalid. This is usually caused by "
+                "a firewall, CDN, or plugin that changes or blocks REST API requests. Check that "
+                "requests to the store's REST API (/wp-json/wc/v3) reach WooCommerce, then try again."
+            ),
             "401 Client Error": (
                 "WooCommerce rejected the request. Check your consumer key and secret are correct "
                 "and have Read permission for this store."
@@ -113,6 +120,11 @@ class WooCommerceSource(
                 "The request to your WooCommerce store was blocked before it reached WooCommerce, "
                 "usually by a firewall, CDN, or security plugin. Allow requests to the store's REST "
                 "API (/wp-json/wc/v3) and try again."
+            ),
+            "418 Client Error": (
+                "The request to your WooCommerce store was blocked before it reached WooCommerce, "
+                "usually by a firewall or security plugin. Allow requests to the store's REST API "
+                "(/wp-json/wc/v3) and try again."
             ),
         }
 

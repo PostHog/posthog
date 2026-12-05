@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING
 from attestations import (
     ReviewedHead,
     applies_to,
+    coverable_files,
     covers,
     lifted_files,
     pending_attestations,
@@ -234,6 +235,46 @@ def _inline_path(path: str) -> str:
     return _sanitize_untrusted(escaped, max_len=120)
 
 
+def _proven_by_ci(
+    attestations: tuple[Attestation, ...], check_runs: list[dict], file_paths: list[str], reviewed: ReviewedHead
+) -> list[dict]:
+    """Each category that a check lifted, with the check's name, the files it proved and their companions.
+
+    A `sibling_files` companion is lifted beside a proven file, but the check never vouched for its content.
+    """
+    proven = []
+    for attestation in attestations:
+        lifted = lifted_files([attestation], check_runs, file_paths, reviewed)
+        for category, files in sorted(lifted.items()):
+            checked = sorted(path for path in files if covers(attestation, path))
+            companions = sorted(path for path in files if not covers(attestation, path))
+            proven.append(
+                {"category": category, "check": attestation.check, "files": checked, "companions": companions}
+            )
+    return proven
+
+
+def _checks_awaited_by_deny(
+    deny: list[str], deny_files: dict[str, list[str]], pending: list[Attestation]
+) -> dict[str, list[str]]:
+    """The pending checks per denied category, for a category whose every matched file a pending check may lift."""
+    awaited: dict[str, list[str]] = {}
+    for category in deny:
+        lifting = [attestation for attestation in pending if category in attestation.lifts]
+        files = deny_files.get(category) or []
+        if not lifting or not files:
+            continue
+        coverable = set().union(*(coverable_files(attestation, files) for attestation in lifting))
+        if not coverable.issuperset(files):
+            continue
+        awaited[category] = [attestation.check for attestation in lifting]
+    return awaited
+
+
+def _awaited_check_names(checks: list[str]) -> str:
+    return " and ".join(f"`{check}`" for check in checks)
+
+
 # ── Pipeline ─────────────────────────────────────────────────────
 
 
@@ -374,10 +415,34 @@ class Pipeline:
         """The usable policy attestations that pin their publisher, the only ones an admitted bot and routing count.
 
         A job of any PR can post the check of every other entry. An unusable entry proves nothing, so
-        routing never waits for its check.
+        routing never waits for its check. An admitted bot whose policy entry names `attestations`
+        counts only those.
         """
-        return tuple(
+        pinned = tuple(
             attestation for attestation in POLICY.attestations if attestation.pins_publisher and attestation.usable
+        )
+        allowed = self._admitted_bot_attestations
+        if not allowed:
+            return pinned
+        return tuple(attestation for attestation in pinned if attestation.name in allowed)
+
+    @property
+    def _admitted_bot_attestations(self) -> tuple[str, ...]:
+        """The attestation names a policy entry limits this PR's bot author to, empty when it sets no limit.
+
+        The match reads the PR author rather than `admitted_bot`, because reviewer routing builds a
+        context without admission. A limit only narrows what counts, so applying it without
+        admission widens nothing.
+        """
+        if not self.pr.author_is_bot:
+            return ()
+        return next(
+            (
+                bot.attestations
+                for bot in POLICY.bot_authors
+                if bot.login == self.pr.author and bot.id == self.pr.author_id
+            ),
+            (),
         )
 
     @property
@@ -653,6 +718,8 @@ class Pipeline:
             "deny_files": {category: deny_files.get(category, []) for category in deny},
             "title_scrutiny_flags": title_flags,
             "lifted_files": {category: sorted(files) for category, files in sorted(lifted.items())},
+            "proven_by_ci": _proven_by_ci(self._attestations, pr.check_runs, file_paths, reviewed),
+            "deny_awaited_checks": _checks_awaited_by_deny(deny, deny_files, pending),
             "unattested_files": unattested,
             # The server polls GitHub for these checks after a WAIT, so the list names each one by the
             # check name and its publisher: the App id a check run carries, or the workflow that signs it.
@@ -824,15 +891,24 @@ class Pipeline:
 
     def _check_deny_list(self) -> tuple[bool, str]:
         deny = self.classification["deny_categories"]
-        deny_files = self.classification.get("deny_files") or {}
-        matches = "; ".join(_describe_deny_category(c, deny_files.get(c)) for c in deny)
         risky = self.classification.get("manifest_script_changes", [])
+        # A script edit refuses even when an owner exemption took deps_toolchain out of deny.
+        if not deny and not risky:
+            return True, "no deny categories matched"
+        deny_files = self.classification.get("deny_files") or {}
+        awaited = self.classification.get("deny_awaited_checks") or {}
+        blocked = [c for c in deny if c not in awaited]
+        parts = []
+        if blocked:
+            parts.append("matches: " + "; ".join(_describe_deny_category(c, deny_files.get(c)) for c in blocked))
+        for category, checks in awaited.items():
+            described = _describe_deny_category(category, deny_files.get(category))
+            parts.append(f"waiting on the {_awaited_check_names(checks)} check: {described}")
+        message = "; ".join(parts) or "matches:"
         if risky:
             risky_names = ", ".join(manifest_basenames(risky))
-            return False, f"matches: {matches} (scripts/hooks changed in {risky_names})"
-        if deny:
-            return False, f"matches: {matches}"
-        return True, "no deny categories matched"
+            return False, f"{message} (scripts/hooks changed in {risky_names})"
+        return False, message
 
     def _check_every_file_attested(self) -> tuple[bool, str]:
         """An admitted bot's PR may only hold files that a pinned attestation vouched for.
@@ -912,14 +988,16 @@ class Pipeline:
         return "; ".join(parts)
 
     def _check_size(self) -> tuple[bool, str]:
-        lines, files = substantive_size(self.pr.files)
+        generated = self.pr.generated_paths
+        size = substantive_size(self.pr.files, generated)
+        lines, files = size.lines, size.files
         binary_count = sum(1 for f in self.pr.files if f.get("binary"))
         exempt_files = len(self.pr.files) - files
         suffix_parts = []
         if binary_count:
             suffix_parts.append(f"{binary_count} binary")
         if exempt_files:
-            suffix_parts.append(f"{self.pr.lines_total}L/{len(self.pr.files)}F incl. docs/generated/snapshots")
+            suffix_parts.append(f"{self.pr.lines_total}L/{len(self.pr.files)}F incl. size-exempt files")
         suffix = (", " + "; ".join(suffix_parts)) if suffix_parts else ""
         # Mixed PRs get mixed leniency: each file counts against the budget of
         # the scope governing it for a given ceiling (a folder override or the
@@ -930,7 +1008,7 @@ class Pipeline:
         # without bound as more folders grant.
         budgets = self._size_budgets()
         for scope in budgets.line_scopes:
-            scope_lines, _ = substantive_size(self._files_in(scope))
+            scope_lines = substantive_size(self._files_in(scope), generated).lines
             if scope_lines > scope.ceiling:
                 return (
                     False,
@@ -938,7 +1016,7 @@ class Pipeline:
                     f"ceiling is {scope.ceiling}L; {lines}L, {files}F total{suffix})",
                 )
         for scope in budgets.file_scopes:
-            _, scope_files = substantive_size(self._files_in(scope))
+            scope_files = substantive_size(self._files_in(scope), generated).files
             if scope_files > scope.ceiling:
                 return (
                     False,
@@ -983,7 +1061,12 @@ class Pipeline:
         if cl["tier"] == "T2-never":
             # Only a deny-list match sets T2-never. Size and breadth play no part, so the
             # message names the deny instead of the size figures.
-            return False, f"T2-never because the deny-list matched {', '.join(cl['deny_categories'])}"
+            awaited = cl.get("deny_awaited_checks") or {}
+            blocked = [c for c in cl["deny_categories"] if c not in awaited]
+            if blocked:
+                return False, f"T2-never because the deny-list matched {', '.join(blocked)}"
+            checks = _awaited_check_names(sorted({check for names in awaited.values() for check in names}))
+            return False, f"T2-never while waiting on the {checks} check"
         if cl["tier"] == "T0-deterministic":
             return True, f"T0 auto-approve: {summary}"
         return True, summary
@@ -1225,6 +1308,8 @@ class Pipeline:
         pr = self.pr
         fam = self.familiarity
         prov = self.provenance
+        lifted = cl.get("lifted_files") or {}
+        size = substantive_size(pr.files, pr.generated_paths)
         posthoganalytics.capture(
             distinct_id=pr.author,
             event="stamphog_review_completed",
@@ -1246,6 +1331,13 @@ class Pipeline:
                 "stamphog_commit_type": cl.get("commit_type") or "",
                 "stamphog_files_changed": len(pr.files),
                 "stamphog_lines_total": pr.lines_total,
+                "stamphog_substantive_lines": size.lines,
+                "stamphog_substantive_files": size.files,
+                "stamphog_head_sha": pr.head_sha,
+                "stamphog_deny_categories": cl.get("deny_categories", []),
+                "stamphog_failed_gates": [g.gate for g in self.gate_results if not g.passed],
+                "stamphog_lifted_categories": sorted(lifted),
+                "stamphog_lifted_file_count": len(set().union(*lifted.values())),
                 "stamphog_pr_reactions_count": len(pr.pr_reactions),
                 "stamphog_title_scrutiny_flags": cl.get("title_scrutiny_flags", []),
                 "stamphog_owner_teams": (cl.get("ownership") or {}).get("teams", []),
@@ -1307,7 +1399,7 @@ class Pipeline:
         for completed_review in assurance.get("head_review_evidence") or []:
             bullets.append(f"{describe_review_evidence(completed_review)}.")
         if assurance.get("every_file_proven"):
-            bullets.append("A pinned CI check proved every changed file.")
+            bullets.append("Every changed file is covered by a pinned proof.")
         if head_reviewers:
             bullets.append(f"{', '.join(head_reviewers)} reviewed the current head.")
         elif thumbs:

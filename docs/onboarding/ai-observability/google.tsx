@@ -1,4 +1,7 @@
-import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
+import {
+    OnboardingComponentsContext,
+    createInstallation,
+} from 'scenes/settings/environment/OnboardingDocsContentWrapper'
 
 import { StepDefinition } from '../steps'
 import { GO_OTEL_TAB } from './_snippets/go-otel-tab'
@@ -245,7 +248,7 @@ export const getGoogleSteps = (ctx: OnboardingComponentsContext): StepDefinition
                                         start = time.time()
                                         result = run_tool(call.name, call.args)
 
-                                        posthog.capture(
+                                        posthog.capture_ai(
                                             distinct_id="user_123",
                                             event="$ai_span",
                                             properties={
@@ -268,7 +271,7 @@ export const getGoogleSteps = (ctx: OnboardingComponentsContext): StepDefinition
                                       const start = Date.now()
                                       const result = await runTool(call.name, call.args)
 
-                                      posthog.capture({
+                                      posthog.captureAi({
                                         distinctId: 'user_123',
                                         event: '$ai_span',
                                         properties: {

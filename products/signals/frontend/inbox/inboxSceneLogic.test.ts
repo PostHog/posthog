@@ -177,7 +177,6 @@ describe('inboxSceneLogic routing', () => {
     it.each<[string, string, string]>([
         ['/inbox/pulls', urls.inbox('reports'), 'reports'],
         ['/inbox/archived', urls.inbox('reports'), 'reports'],
-        ['/inbox/config', urls.inbox('settings'), 'settings'],
         ['/inbox/runs', urls.inboxRuns(), 'scouts'],
         ['/inbox/pulls/report-1', urls.inboxReport('reports', 'report-1'), 'reports'],
     ])('old-layout link %s lands on %s', (path, expectedPath, expectedTab) => {
@@ -185,6 +184,16 @@ describe('inboxSceneLogic routing', () => {
         router.actions.push(path)
         expect(router.values.location.pathname.endsWith(expectedPath)).toBe(true)
         expect(logic.values.activeTab).toBe(expectedTab)
+    })
+
+    it.each<[string, Record<string, string>, string]>([
+        ['/inbox/settings', {}, urls.settings('environment-self-driving')],
+        ['/inbox/config', {}, urls.settings('environment-self-driving')],
+        ['/inbox/config', { createScout: 'payload' }, urls.inbox('scouts')],
+    ])('old settings link %s with hash %j lands on %s', (path, hashParams, expectedPath) => {
+        mountLogic()
+        router.actions.push(path, {}, hashParams)
+        expect(router.values.location.pathname.endsWith(expectedPath)).toBe(true)
     })
 
     it.each<[boolean, InboxTabKey]>([
@@ -453,6 +462,11 @@ describe('inboxSceneLogic routing', () => {
         it.each<[string, string, Record<string, string> | undefined]>([
             ['a tab deep link', urls.inboxScout('signals-scout-web-vitals'), { tab: 'runs' }],
             ['a trials deep link', urls.inboxScout('signals-scout-web-vitals'), { tab: 'trials' }],
+            [
+                'an instructions file deep link',
+                urls.inboxScout('signals-scout-web-vitals'),
+                { tab: 'instructions', file: 'references/checks.md' },
+            ],
             ['a finding deep link', urls.inboxScout('signals-scout-web-vitals', 'finding-1'), undefined],
             [
                 'a finding link on another pane',
@@ -489,6 +503,19 @@ describe('inboxSceneLogic routing', () => {
             expect(router.values.searchParams.tab).toBe('runs')
             logic.actions.setScoutDetailTab('signals')
             expect(router.values.searchParams.tab).toBeUndefined()
+        })
+
+        it('opens the file an Instructions link names, and drops it when the reader leaves the pane', () => {
+            mountLogic()
+            router.actions.push(urls.inboxScout('signals-scout-web-vitals'), { tab: 'instructions', file: 'a.md' })
+            expect(logic.values.scoutInstructionsFile).toBe('a.md')
+
+            logic.actions.setScoutInstructionsFile('references/checks.md')
+            expect(router.values.searchParams).toMatchObject({ tab: 'instructions', file: 'references/checks.md' })
+
+            logic.actions.setScoutDetailTab('runs')
+            expect(router.values.searchParams.file).toBeUndefined()
+            expect(logic.values.scoutInstructionsFile).toBeNull()
         })
     })
 

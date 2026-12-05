@@ -146,6 +146,7 @@ export class ServerLifecycle {
 
         logger.info('💤', ' Shutting down gracefully...')
 
+        await Promise.allSettled(this.services.flatMap((s) => (s.onDrain ? [s.onDrain()] : [])))
         await this.drainConnections()
         this.httpServer?.close()
         Object.values(schedule.scheduledJobs).forEach((job) => {

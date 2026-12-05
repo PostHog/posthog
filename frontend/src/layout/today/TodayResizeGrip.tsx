@@ -1,0 +1,65 @@
+import './TodayResizeGrip.scss'
+
+import { useValues } from 'kea'
+
+import { Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
+
+import { QuillResizer } from 'lib/components/QuillResizer/QuillResizer'
+import { ResizerLogicProps, resizerLogic } from 'lib/lemon-ui/Resizer/resizerLogic'
+import { cn } from 'lib/utils/css-classes'
+
+// Long enough that a pointer passing over the edge on its way somewhere else does not open the tooltip.
+const TOOLTIP_DELAY_MS = 800
+
+const PLACEMENT_CLASSES = {
+    // The grip is as wide as the 1px border, so its edge meets the border's edge. A half-width shift would put the
+    // pill half a pixel off the line.
+    'end-border': 'end-0',
+    // Centered in the 4px gap at the start edge. The hit area matches the gap, so it does not cover the scrollbar
+    // beside it.
+    'start-gap': 'start-0.5 -translate-x-1/2 rtl:translate-x-1/2 [--quill-resizable-hit-size:0.25rem]',
+} as const
+
+export function TodayResizeGrip({
+    resizerProps,
+    tooltipSide,
+    tooltipDelay = TOOLTIP_DELAY_MS,
+    placement,
+    'aria-label': ariaLabel,
+    'data-attr': dataAttr,
+}: {
+    resizerProps: ResizerLogicProps
+    tooltipSide: 'inline-start' | 'inline-end'
+    tooltipDelay?: number
+    placement: keyof typeof PLACEMENT_CLASSES
+    'aria-label': string
+    'data-attr': string
+}): JSX.Element {
+    const { isResizeInProgress } = useValues(resizerLogic(resizerProps))
+    return (
+        <Tooltip trackCursorAxis="y">
+            <TooltipTrigger
+                delay={tooltipDelay}
+                render={
+                    <QuillResizer
+                        resizerProps={resizerProps}
+                        // The side panel sits outside the shell's quill scope, so the grip carries its own tokens.
+                        data-quill
+                        data-resizing={isResizeInProgress || undefined}
+                        aria-label={ariaLabel}
+                        className={cn(
+                            // Above the shell's seam lines, which draw at --z-layout-navbar-under, so no line
+                            // crosses the pill.
+                            'TodayResizeGrip absolute inset-y-0 z-[var(--z-layout-navbar)]',
+                            PLACEMENT_CLASSES[placement]
+                        )}
+                        data-attr={dataAttr}
+                    />
+                }
+            />
+            <TooltipContent side={tooltipSide} sideOffset={8}>
+                Drag to resize. Double-click to reset.
+            </TooltipContent>
+        </Tooltip>
+    )
+}

@@ -5,7 +5,7 @@ export const TileBackgroundContext = createContext<(color: string | null) => voi
 
 /**
  * Sets the tile's background from the panel's own code, such as red while a number is past its limit. Pass one of
- * `ACCENT_COLORS` or any CSS color. It wins over the color a person picked, and null gives that color back.
+ * accent color name such as `red`, or any CSS color. It wins over the color a person picked, and null gives that color back.
  */
 export function useTileBackground(color: string | null): void {
     const setBackground = useContext(TileBackgroundContext)

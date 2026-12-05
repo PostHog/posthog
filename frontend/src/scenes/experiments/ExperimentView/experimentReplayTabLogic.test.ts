@@ -29,13 +29,13 @@ import {
     experimentsSessionContextsCreate,
     experimentsSessionEventDeltasCreate,
 } from 'products/experiments/frontend/generated/api'
-import { visionScannersList } from 'products/replay_vision/frontend/generated/api'
-
 import {
     FUNNEL_DATA_WAREHOUSE_COMPLETION_REASON,
     FUNNEL_SERVER_SIDE_COMPLETION_REASON,
     RETENTION_UNLINKABLE_REASON,
-} from '../utils'
+} from 'products/experiments/frontend/utils'
+import { visionScannersList } from 'products/replay_vision/frontend/generated/api'
+
 import { viewRecordingsLinkabilityLogic } from '../viewRecordingsLinkabilityLogic'
 import {
     type ExperimentRecordingsNarrowingAction,

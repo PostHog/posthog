@@ -18,18 +18,18 @@ from posthog.hogql.visitor import TraversingVisitor
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.models import Team, User
-from posthog.session_recordings.queries.session_recording_list_from_query import SessionRecordingListFromQuery
-from posthog.session_recordings.queries.sub_queries.group_key_resolver import (
-    GROUP_KEY_RESOLUTION_MAX_SECONDS,
-    GROUP_KEY_RESOLUTION_QUERY_TYPE,
-)
 
+from products.replay_vision.backend.facade.contracts import MAX_SESSION_ID_LENGTH
 from products.replay_vision.backend.models.replay_scanner import SETTLE_INTERVAL
 from products.replay_vision.backend.session_limits import (
     MAX_ACTIVE_SECONDS_FOR_VIDEO_SCANNER_S,
-    MAX_SESSION_ID_LENGTH,
     MIN_ACTIVE_SECONDS_FOR_VIDEO_SCANNER_S,
     MIN_SESSION_DURATION_FOR_VIDEO_SCANNER_S,
+)
+from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
+from products.session_replay.backend.queries.sub_queries.group_key_resolver import (
+    GROUP_KEY_RESOLUTION_MAX_SECONDS,
+    GROUP_KEY_RESOLUTION_QUERY_TYPE,
 )
 
 logger = structlog.get_logger(__name__)

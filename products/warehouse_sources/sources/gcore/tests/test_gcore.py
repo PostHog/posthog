@@ -315,3 +315,33 @@ def test_daily_statistics_rows_and_days(
     assert (eu["requests"], eu["responses_5xx"], eu["bandwidth_95_percentile"]) == (10, 1, 300)
     assert (na["region"], na["requests"], na["responses_5xx"]) == ("na", 5, None)
     assert "95_percentile" not in eu
+
+
+@pytest.mark.parametrize(
+    "body,fails",
+    [
+        (
+            [
+                {"id": 1, "active_from": "2025-03-01T10:00:00Z", "active_to": None, "client_id": 9, "resource_id": 42},
+                {"id": 2, "active_from": "2025-01-01T10:00:00Z", "active_to": "2025-02-01T10:00:00Z", "client_id": 9},
+            ],
+            False,
+        ),
+        ([], False),
+        ({"message": "Unexpected error"}, True),
+    ],
+)
+@patch(f"{TRANSPORT}.datetime", wraps=datetime)
+def test_shield_usage_window_and_rows(clock: MagicMock, body: Any, fails: bool) -> None:
+    clock.now.return_value = NOW
+
+    result = driver().run("shield_usage", [ScriptedResponse(json=body)])
+
+    assert [request.path for request in result.requests] == ["/cdn/statistics/shield_usage/series"]
+    assert _window(result.requests[0]) == (datetime(2025, 1, 5, 13, tzinfo=UTC), NOW)
+    assert result.saved_states == []
+    if fails:
+        assert isinstance(result.raised, ValueError)
+    else:
+        assert result.raised is None
+        assert result.rows == body

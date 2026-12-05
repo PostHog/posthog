@@ -9,10 +9,62 @@ import type {
     IntegrationConfigApi,
     PaginatedIntegrationConfigListApi,
 } from 'products/integrations/frontend/generated/api.schemas'
+import type { ImportProviderOptionApi, ImportStepOptionApi } from 'products/messaging/frontend/generated/api.schemas'
 
 import type { DataSuggestionApi, DataSuggestionsResponseApi } from '../../../generated/api.schemas'
 import { HogflowTestResult } from '../../../Workflows/hogflows/steps/types'
 import { EmailSenderConfig, EmailSetupMethod } from '../emailDomainSenderLogic'
+
+const FAKE_IMPORT_STEPS: Record<
+    'suppressions' | 'opt_outs' | 'topic_opt_outs' | 'contacts',
+    Omit<ImportStepOptionApi, 'key'>
+> = {
+    suppressions: {
+        label: 'Suppressed addresses',
+        description: 'Adds the addresses the provider bounced or got a spam report for to the suppression list.',
+        opt_in: false,
+        needs: [],
+        counts_as_events: false,
+    },
+    opt_outs: {
+        label: 'Unsubscribed contacts',
+        description: 'Opts out each contact who unsubscribed.',
+        opt_in: false,
+        needs: [],
+        counts_as_events: false,
+    },
+    topic_opt_outs: {
+        label: 'Topic preferences',
+        description: 'Opts contacts out of each topic they left.',
+        opt_in: false,
+        needs: [],
+        counts_as_events: false,
+    },
+    contacts: {
+        label: 'Contacts',
+        description: 'Imports each contact list as a static cohort.',
+        opt_in: false,
+        needs: ['suppressions', 'opt_outs', 'topic_opt_outs'],
+        counts_as_events: true,
+    },
+}
+
+export const fakeImportProvider = (
+    key: ImportProviderOptionApi['key'],
+    label: string,
+    steps: (keyof typeof FAKE_IMPORT_STEPS)[] = ['suppressions', 'opt_outs', 'topic_opt_outs', 'contacts']
+): ImportProviderOptionApi => ({
+    key,
+    label,
+    steps: steps.map((step) => ({ key: step, ...FAKE_IMPORT_STEPS[step] })),
+    retains_credentials: false,
+    api_key_label: `${label} API key`,
+    api_key_help: `Create a full access API key in ${label}.`,
+    api_key_url: null,
+    settings: [],
+    not_imported: '',
+    next_steps: [],
+})
 
 export type FakeDnsHost = 'cloudflare' | 'route53' | 'unknown'
 
@@ -32,6 +84,8 @@ export type FakeEndpoint =
     | 'test_email'
     | 'data_suggestions_generate'
     | 'data_suggestions_current'
+    | 'import_providers'
+    | 'import_runs'
 
 export interface FakeFailure {
     status: number
@@ -116,6 +170,7 @@ const FAKE_USER: IntegrationConfigApi['created_by'] = {
     distinct_id: 'fake-user',
     first_name: 'Jane',
     email: 'jane@example.com',
+    type: 'human',
     hedgehog_config: null,
 }
 
@@ -179,6 +234,8 @@ export class FakeEmailDomainBackend {
     eventHosts: [host: string, count: number][] = []
     /** What the AI workflow suggestions answer. The real backend answers unavailable when it can make none. */
     dataSuggestions: Omit<DataSuggestionsResponseApi, 'email_sender_ready'> = { status: 'unavailable', suggestions: [] }
+    /** The import tools the project's flags turn on. The real backend leaves out a tool whose flag is off. */
+    importProviders: ImportProviderOptionApi[] = []
 
     private senders = new Map<number, IntegrationConfigApi>()
     private domains = new Map<string, FakeDomain>()
@@ -416,6 +473,11 @@ export class FakeEmailDomainBackend {
                     'data_suggestions_current',
                     () => this.dataSuggestionsResponse()
                 ),
+                '/api/projects/:team_id/messaging_provider_imports/providers/': this.serve(
+                    'import_providers',
+                    () => this.importProviders
+                ),
+                '/api/projects/:team_id/messaging_provider_imports/': this.serve('import_runs', () => []),
             },
             post: {
                 '/api/environments/:team_id/integrations/': this.serve('integration_create', (_, body) =>

@@ -7,8 +7,9 @@ from parameterized import parameterized
 from posthog.models import Team
 
 from products.event_definitions.backend.facade import api
-from products.event_definitions.backend.facade.enums import PropertyDefinitionType, PropertyType
+from products.event_definitions.backend.facade.enums import PropertyDefinitionType, PropertyType, SchemaEnforcementMode
 from products.event_definitions.backend.facade.testing import create_property_definition, find_property_definitions
+from products.event_definitions.backend.models import SchemaEnforcementMode as ModelSchemaEnforcementMode
 from products.event_definitions.backend.property_type import PropertyType as ModelPropertyType
 
 
@@ -16,6 +17,9 @@ class TestFacadeEnums(SimpleTestCase):
     def test_property_type_matches_the_model_choices(self) -> None:
         assert PropertyType.choices == ModelPropertyType.choices
         assert PropertyType.names == ModelPropertyType.names
+
+    def test_schema_enforcement_mode_matches_the_model_choices(self) -> None:
+        assert SchemaEnforcementMode.choices == ModelSchemaEnforcementMode.choices
 
 
 class TestUpsertGroupPropertyDefinition(BaseTest):

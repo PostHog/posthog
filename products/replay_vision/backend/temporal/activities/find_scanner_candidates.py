@@ -14,8 +14,8 @@ from temporalio.exceptions import ApplicationError
 from posthog.schema import RecordingsQuery
 
 from posthog.dataclasses import frozen
-from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import read_stuck_session_ids
 
+from products.replay_vision.backend.enqueue_claims import pending_enqueue_claims_for_scanner
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import (
     ReplayScanner,
@@ -23,6 +23,7 @@ from products.replay_vision.backend.models.replay_scanner import (
     SweepPauseReason,
     initial_watermark,
 )
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.queries import excluded_sessions
 from products.replay_vision.backend.queries.filter_errors import (
     FILTER_ERROR_RECHECK,
@@ -76,6 +77,7 @@ from products.replay_vision.backend.temporal.sweep_types import (
     FindScannerCandidatesOutput,
 )
 from products.replay_vision.backend.variant_analysis import pause_variant_analysis_scouts
+from products.session_replay.backend.facade.api import read_stuck_session_ids
 
 
 @frozen
@@ -346,13 +348,15 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
     # its page has observations without waiting for new sessions to land and settle. Strictly behind
     # the fast walk's range (bounded by the pre-advance watermark), so the two can't overlap.
     priming_candidates: list[CandidateSession] = []
-    priming_limit = min(PRIMING_SCAN_SESSIONS, limit - len(candidates) - len(deep_candidates))
-    if scanner.sweep_state.primed_at is None and priming_limit > 0:
-        priming_candidates = _priming_pass(scanner, query, priming_limit)
+    priming_headroom = limit - len(candidates) - len(deep_candidates)
+    if scanner.sweep_state.primed_at is None and priming_headroom > 0:
+        priming_candidates = _priming_pass(scanner, query, priming_headroom)
         # Marked on the first tick that had headroom to try, whatever the outcome: priming is
         # one-shot, and an empty or failed pass just means the regular sweep takes it from here.
         # A tick whose batches spent the whole in-flight budget defers priming to a later tick.
-        ReplayScanner.objects.filter(pk=scanner.pk, primed_at__isnull=True).update(primed_at=timezone.now())
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk, primed_at__isnull=True).update(
+            primed_at=timezone.now()
+        )
 
     # Sessions that repeatedly exhausted the rasterizer's whole retry envelope (the Class B
     # compositor wedge) get quarantined for the counter's TTL window; each dispatch would otherwise
@@ -373,7 +377,7 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
     # A full page counts even when every row was filtered out, because more matching recordings are waiting.
     found = bool(candidates or deep_candidates or priming_candidates or batch.saturated)
     if found:
-        ReplayScanner.objects.filter(pk=scanner.pk).update(last_found_candidates_at=timezone.now())
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(last_found_candidates_at=timezone.now())
     record_sweep_outcome(
         "candidates_found" if found else "no_candidates",
         candidates=len(candidates) + len(deep_candidates) + len(priming_candidates),
@@ -404,7 +408,7 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
 _DEEP_SWEEP_MAX_EXCLUSIONS = 20_000
 
 
-def _priming_pass(scanner: ReplayScanner, query: RecordingsQuery, limit: int) -> list[CandidateSession]:
+def _priming_pass(scanner: ReplayScanner, query: RecordingsQuery, headroom: int) -> list[CandidateSession]:
     """A few of the freshest already-settled recordings from before the fast walk's range.
 
     Ignores the scanner's sampling rate, since priming exists to produce examples now.
@@ -416,6 +420,16 @@ def _priming_pass(scanner: ReplayScanner, query: RecordingsQuery, limit: int) ->
         # unswept for over a day); there is nothing behind the fast walk to prime from.
         return []
     try:
+        # Excluded inside the query so a pass re-armed after a refused claim spends its limit on unscanned sessions, and the slice loses nothing because a pass only runs below the allowance.
+        observed = list(
+            ReplayObservation.objects.filter(team_id=scanner.team_id, scanner_id=scanner.id).values_list(
+                "session_id", flat=True
+            )[:PRIMING_SCAN_SESSIONS]
+        )
+        # Priming only tops a scanner up to PRIMING_SCAN_SESSIONS observations from any source, counting dispatches still in flight, so retries cannot prime past that.
+        owed = PRIMING_SCAN_SESSIONS - len(observed) - pending_enqueue_claims_for_scanner(scanner.id)
+        if owed <= 0:
+            return []
         return WindowedCandidateQuery(
             team=scanner.team,
             query=query,
@@ -424,7 +438,8 @@ def _priming_pass(scanner: ReplayScanner, query: RecordingsQuery, limit: int) ->
             query_type="ReplayVisionPrimingCandidateQuery",
             sampling_rate=1.0,
             sampling_salt=str(scanner.id),
-            candidate_limit=limit,
+            exclude_session_ids=observed,
+            candidate_limit=min(owed, headroom),
             max_execution_time_seconds=PRIMING_MAX_EXECUTION_SECONDS,
             scanner_id=str(scanner.id),
         ).run()
@@ -536,7 +551,7 @@ def _deep_sweep(
     )
     # Stamped before the query, so a pass that times out still counts against the cadence. Queryset
     # update rather than save(): `updated_at` means "the scanner was edited", which the skip above reads.
-    ReplayScanner.objects.filter(pk=scanner.id).update(deep_attempted_at=now)
+    ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.id).update(deep_attempted_at=now)
     deep_candidates = deep_query.run()
 
     if len(deep_candidates) == limit:

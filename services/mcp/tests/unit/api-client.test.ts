@@ -18,6 +18,64 @@ import { readDataSchemaHandler } from '@/tools/posthogAiTools/readDataSchema'
 import type { Context } from '@/tools/types'
 
 describe('ApiClient', () => {
+    it.each([
+        ['/api/projects/2/error_tracking/releases/', 'smaller limit'],
+        ['/api/projects/2/error_tracking/releases/00000000-0000-4000-8000-000000000001/', 'too large'],
+    ])('stops reading an oversized release response from %s', async (path, message) => {
+        const chunk = new Uint8Array(1024 * 1024).fill(32)
+        const cancel = vi.fn()
+        let reads = 0
+        const response = new Response(
+            new ReadableStream({
+                pull(controller) {
+                    if (reads++ < 8) {
+                        controller.enqueue(chunk)
+                    } else {
+                        controller.close()
+                    }
+                },
+                cancel,
+            })
+        )
+        const send = vi.fn().mockResolvedValue(response)
+        vi.stubGlobal('fetch', send)
+        try {
+            const client = new ApiClient({ apiToken: 'test-token', baseUrl: 'https://example.com' })
+            const query = path.endsWith('/releases/') ? { limit: 100 } : undefined
+            await expect(client.request({ method: 'GET', path, query })).rejects.toMatchObject({
+                errorType: 'memory_limit',
+                message: expect.stringContaining(message),
+            })
+            expect(cancel).toHaveBeenCalledOnce()
+            expect(send).toHaveBeenCalledOnce()
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
+    it('parses release metadata when a UTF-8 character spans response chunks', async () => {
+        const body = new TextEncoder().encode('{"metadata":{"label":"café"}}')
+        const split = body.indexOf(0xc3) + 1
+        const response = new Response(
+            new ReadableStream({
+                start(controller) {
+                    controller.enqueue(body.subarray(0, split))
+                    controller.enqueue(body.subarray(split))
+                    controller.close()
+                },
+            })
+        )
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response))
+        try {
+            const client = new ApiClient({ apiToken: 'test-token', baseUrl: 'https://example.com' })
+            await expect(
+                client.request({ method: 'GET', path: '/api/projects/2/error_tracking/releases/' })
+            ).resolves.toEqual({ metadata: { label: 'café' } })
+        } finally {
+            vi.unstubAllGlobals()
+        }
+    })
+
     it('validates the resource path of a generated tool before fetching', async () => {
         const send = vi.fn().mockResolvedValue(new Response('{}'))
         vi.stubGlobal('fetch', send)

@@ -121,4 +121,42 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "relationships": "References to the workspace, run, and previous and next state versions.",
         },
     },
+    "account_users": {
+        "description": "Relations between users and the Scalr account, with their status, teams, and last login.",
+        "docs_url": "https://docs.scalr.io/reference/get_account_users",
+        "columns": {
+            "id": "Identifier of the account-user relation.",
+            "status": "Status of the user in the account: Active, Inactive, or Pending.",
+            "last_login_at": "Time when the user last logged in to the account.",
+            "relationships": "References to the account, the user, and the teams of the user.",
+        },
+    },
+    "resource_usages": {
+        "description": "Terraform resource types in the account, with counts of active and deleted instances.",
+        "docs_url": "https://docs.scalr.io/reference/list_terraform_resource_usages",
+        "columns": {
+            "id": "Identifier of the resource usage.",
+            "name": "Name of the Terraform resource type.",
+            "provider_type": "Terraform provider that manages the resource type.",
+            "active_instances_count": "Number of resource instances that are present in the infrastructure.",
+            "deleted_instances_count": "Number of resource instances that were deleted from the infrastructure.",
+            "workspaces_count": "Number of workspaces that use the resource type.",
+            "relationships": "Reference to the account of the resource usage.",
+        },
+    },
+    "drifted_workspaces": {
+        "description": "The latest drift report of each workspace, read for every environment.",
+        "docs_url": "https://docs.scalr.io/reference/list_drifted_workspaces_for_environment",
+        "columns": {
+            "workspace_id": "Identifier of the workspace.",
+            "workspace_name": "Name of the workspace.",
+            "environment_id": "Identifier of the environment of the workspace.",
+            "environment_name": "Name of the environment of the workspace.",
+            "drift_report_id": "Identifier of the drift report.",
+            "status": "Status of the drift report.",
+            "drifted_resources_count": "Number of drifted resources in the workspace.",
+            "last_check_at": "Time of the last drift check.",
+            "next_check_at": "Time of the next drift check.",
+        },
+    },
 }
