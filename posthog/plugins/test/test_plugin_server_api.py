@@ -163,7 +163,10 @@ class TestCdpApiConnections(SimpleTestCase):
             "to": "user@example.com",
             "distinct_id": "user@example.com",
             "variables": {},
-            "send": {"subject": "Your code", "html": "<p>123456</p>"},
+            "send": {
+                "content": {"subject": "Your code", "html": "<p>123456</p>"},
+                "tracking": {"captureEngagement": True},
+            },
         }
 
         with patch("posthog.plugins.plugin_server_api.CDP_API_URL", f"http://127.0.0.1:{server.server_port}"):
