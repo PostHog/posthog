@@ -241,6 +241,33 @@ class TestSCIMAPI(APILicensedTest):
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["totalResults"] >= 1
 
+    def test_first_request_with_stored_digest_skips_password_hash(self) -> None:
+        token = regenerate_scim_token_for_config(self.config)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        with patch("posthog.api.scim.auth.check_password", side_effect=AssertionError("Unexpected password check")):
+            assert self.client.get(f"/scim/v2/{self.config.scim_slug}/Groups").status_code == status.HTTP_200_OK
+            assert self.client.get("/scim/v2/Groups").status_code == status.HTTP_200_OK
+
+    def test_rotated_token_is_rejected_on_both_routes(self) -> None:
+        original = regenerate_scim_token_for_config(self.config)
+        replacement = regenerate_scim_token_for_config(self.config)
+
+        for token, expected_status in ((original, status.HTTP_403_FORBIDDEN), (replacement, status.HTTP_200_OK)):
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+            assert self.client.get(f"/scim/v2/{self.config.scim_slug}/Groups").status_code == expected_status
+            assert self.client.get("/scim/v2/Groups").status_code == expected_status
+
+    def test_deleted_idp_rejects_token_on_both_routes(self) -> None:
+        token = regenerate_scim_token_for_config(self.config)
+        slugged_url = f"/scim/v2/{self.config.scim_slug}/Groups"
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        assert self.client.get(slugged_url).status_code == status.HTTP_200_OK
+
+        IdentityProviderConfig.objects.only("id").get(pk=self.config.pk).delete()
+        assert self.client.get(slugged_url).status_code == status.HTTP_403_FORBIDDEN
+        assert self.client.get("/scim/v2/Groups").status_code == status.HTTP_403_FORBIDDEN
+
     @parameterized.expand(["regenerate", "disable"])
     def test_digest_backfill_does_not_overwrite_concurrent_token_change(self, action: str) -> None:
         replacement_token: str | None = None

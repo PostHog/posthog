@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from django.contrib.auth.hashers import check_password, make_password
+from django.utils.crypto import constant_time_compare
 
 from rest_framework import exceptions
 from rest_framework.authentication import BaseAuthentication
@@ -52,10 +53,11 @@ class SCIMBearerTokenAuthentication(ActivityCredentialMixin, BaseAuthentication)
         if not token:
             raise exceptions.NotAuthenticated("Bearer token required for SCIM endpoints")
 
+        digest = hash_key_value(token)
         # From the matched route, not the path: `/scim/v2/Users/42` also has four segments, and its
         # third is a resource name.
         match = getattr(request, "resolver_match", None)
-        config = self._resolve_config(token, match.kwargs.get("scim_slug") if match else None)
+        config = self._resolve_config(digest, match.kwargs.get("scim_slug") if match else None)
 
         hashed_token = config.scim_bearer_token
         # SCIM stays gated behind domain verification, which the config API doesn't check. Any of the
@@ -71,14 +73,12 @@ class SCIMBearerTokenAuthentication(ActivityCredentialMixin, BaseAuthentication)
         if not config.organization.is_feature_available(AvailableFeature.SCIM):
             raise exceptions.AuthenticationFailed("Your organization does not have the required license to use SCIM")
 
-        if not check_password(token, hashed_token):
-            raise exceptions.AuthenticationFailed("Invalid bearer token")
+        # Tokens have 256 bits of randomness, so a match on the stored SHA-256 digest is sufficient.
+        if not constant_time_compare(config.scim_token_digest or "", digest):
+            # Use the salted hash to backfill or repair a missing or stale lookup digest by slug.
+            if not check_password(token, hashed_token):
+                raise exceptions.AuthenticationFailed("Invalid bearer token")
 
-        # Tokens issued before `scim_token_digest` existed can only be resolved by slug (the stored
-        # hash is salted, the plaintext shown once), so backfill the digest from this verified request
-        # rather than making every customer rotate their token.
-        digest = hash_key_value(token)
-        if config.scim_token_digest != digest:
             # A concurrent token rotation or disable must not restore the old token's digest.
             IdentityProviderConfig.objects.filter(pk=config.pk, scim_bearer_token=hashed_token).update(
                 scim_token_digest=digest
@@ -89,7 +89,7 @@ class SCIMBearerTokenAuthentication(ActivityCredentialMixin, BaseAuthentication)
         self.record_activity_actor(None, str(config.id))
         return (user, config)
 
-    def _resolve_config(self, token: str, scim_slug: Optional[str]) -> IdentityProviderConfig:
+    def _resolve_config(self, digest: str, scim_slug: Optional[str]) -> IdentityProviderConfig:
         """
         Find the tenant's config from the slug in the URL, or, on the slug-free `/scim/v2/*` routes,
         from the bearer token alone.
@@ -103,10 +103,8 @@ class SCIMBearerTokenAuthentication(ActivityCredentialMixin, BaseAuthentication)
             except IdentityProviderConfig.DoesNotExist:
                 raise exceptions.AuthenticationFailed("Invalid SCIM slug")
 
-        # Unsalted SHA-256, as personal API keys use: safe to index only because a SCIM token is 256
-        # bits of `secrets` output. `check_password` below is still what verifies it.
         try:
-            return configs.get(scim_token_digest=hash_key_value(token))
+            return configs.get(scim_token_digest=digest)
         except IdentityProviderConfig.DoesNotExist:
             raise exceptions.AuthenticationFailed("Invalid bearer token")
 
