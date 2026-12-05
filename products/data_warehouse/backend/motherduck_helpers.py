@@ -9,10 +9,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from django.db.models import Q
-
-import structlog
-
 from products.data_warehouse.backend.direct_motherduck import (
     DIRECT_MOTHERDUCK_CATALOG_OPTION,
     DIRECT_MOTHERDUCK_SCHEMA_OPTION,
@@ -20,24 +16,20 @@ from products.data_warehouse.backend.direct_motherduck import (
     hide_direct_motherduck_table,
     upsert_direct_motherduck_table,
 )
-from products.warehouse_sources.backend.facade.models import (
-    ExternalDataSource,
-    motherduck_column_to_dwh_column,
-    motherduck_columns_to_dwh_columns,
-    persist_schema_metadata,
+from products.data_warehouse.backend.sql_schema_reconcile import (
+    CatalogSqlReconcileHooks,
+    DwhColumns,
+    project_columns_by_raw_name,
+    reconcile_sql_schemas,
+    reproject_direct_sql_table,
+    schema_metadata_to_dwh_columns,
 )
+from products.warehouse_sources.backend.facade.models import ExternalDataSource, motherduck_column_to_dwh_column
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore
-from products.warehouse_sources.backend.facade.source_management import (
-    SourceSchema,
-    filter_dwh_columns_by_enabled_columns,
-    normalize_namespace,
-    sql_schema_metadata,
-)
+from products.warehouse_sources.backend.facade.source_management import SourceSchema, normalize_namespace
 
 if TYPE_CHECKING:
     from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
-
-log = structlog.get_logger(__name__)
 
 type MotherDuckSourceLocation = tuple[str | None, str, str]  # (database, schema, table_name)
 
@@ -48,22 +40,7 @@ def get_default_motherduck_catalog(source: ExternalDataSource) -> str | None:
 
 
 def motherduck_schema_metadata_to_dwh_columns(schema_metadata: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
-    resolved: dict[str, dict[str, Any]] = {}
-    if not schema_metadata:
-        return resolved
-    columns = schema_metadata.get("columns")
-    if not isinstance(columns, list):
-        return resolved
-    for column in columns:
-        if not isinstance(column, dict):
-            continue
-        column_name = column.get("name")
-        duckdb_type = column.get("data_type")
-        nullable = bool(column.get("is_nullable"))
-        if not isinstance(column_name, str) or not isinstance(duckdb_type, str):
-            continue
-        resolved[column_name] = motherduck_column_to_dwh_column(column_name, duckdb_type, nullable)
-    return resolved
+    return schema_metadata_to_dwh_columns(schema_metadata, motherduck_column_to_dwh_column)
 
 
 def reproject_direct_motherduck_table(
@@ -72,30 +49,7 @@ def reproject_direct_motherduck_table(
     source: ExternalDataSource,
     enabled_columns: list[str] | None,
 ) -> Any:
-    """Rebuild the direct-query `DataWarehouseTable` with a fresh column projection — used on
-    column-picker save and on `should_sync` False → True. No re-sync needed in direct mode."""
-    source_catalog, source_schema, source_table_name = get_motherduck_source_location(
-        schema_name=schema_row.name,
-        schema_metadata=schema_row.schema_metadata,
-        default_catalog=get_default_motherduck_catalog(source),
-    )
-    return upsert_direct_motherduck_table(
-        schema_row.table,
-        schema_name=schema_row.name,
-        source=source,
-        columns=filter_dwh_columns_by_enabled_columns(
-            motherduck_schema_metadata_to_dwh_columns(schema_row.schema_metadata),
-            enabled_columns,
-            schema_row.primary_key_columns,
-            schema_row.incremental_field,
-            # Direct-MotherDuck columns are keyed by raw, case-sensitive source names.
-            normalize=False,
-            fall_back_to_all_columns=False,
-        ),
-        source_catalog=source_catalog,
-        source_schema=source_schema,
-        source_table_name=source_table_name,
-    )
+    return reproject_direct_sql_table(_MotherDuckReconcileHooks(source), schema_row, enabled_columns=enabled_columns)
 
 
 def get_motherduck_source_location(
@@ -166,124 +120,43 @@ def get_motherduck_source_location_for_schema_model(
     )
 
 
+class _MotherDuckReconcileHooks(CatalogSqlReconcileHooks):
+    engine = "motherduck"
+    upsert_direct_table = staticmethod(upsert_direct_motherduck_table)
+    hide_table = staticmethod(hide_direct_motherduck_table)
+
+    def __init__(self, source: ExternalDataSource) -> None:
+        super().__init__(source)
+        self.default_catalog = get_default_motherduck_catalog(source)
+
+    def location(self, *, schema_name: str, schema_metadata: dict[str, Any] | None) -> MotherDuckSourceLocation:
+        return get_motherduck_source_location(
+            schema_name=schema_name,
+            schema_metadata=schema_metadata,
+            default_catalog=self.default_catalog,
+        )
+
+    def row_location(
+        self, *, schema_name: str, sync_type_config: dict[str, Any] | None, table_options: dict[str, Any] | None
+    ) -> MotherDuckSourceLocation:
+        return get_motherduck_source_location_for_schema_model(
+            schema_name=schema_name,
+            sync_type_config=sync_type_config,
+            table_options=table_options,
+            default_catalog=self.default_catalog,
+        )
+
+    def column_to_dwh_column(self, column_name: str, data_type: str, nullable: bool) -> dict[str, Any]:
+        return motherduck_column_to_dwh_column(column_name, data_type, nullable)
+
+    def direct_table_columns(self, source_schema: SourceSchema, schema_model: ExternalDataSchema) -> DwhColumns:
+        return project_columns_by_raw_name(self, source_schema, schema_model)
+
+
 def reconcile_motherduck_schemas(
     *,
     source: ExternalDataSource,
     source_schemas: list[SourceSchema],
     team_id: int,
 ) -> list[str]:
-    """Persist `schema_metadata` on every MotherDuck row + (direct mode only) upsert its
-    live-query `DataWarehouseTable`. Returns stale schema names that got soft-deleted (direct
-    only)."""
-    from products.warehouse_sources.backend.facade.models import ExternalDataSchema
-
-    is_direct = source.is_direct_query
-    source_schema_names = [s.name for s in source_schemas]
-    default_catalog = get_default_motherduck_catalog(source)
-    schema_models = {
-        s.name: s
-        for s in ExternalDataSchema.objects.filter(team_id=team_id, source_id=source.id, deleted=False).select_related(
-            "table"
-        )
-    }
-
-    schema_models_by_location: dict[MotherDuckSourceLocation, ExternalDataSchema] = {}
-    for schema_model in schema_models.values():
-        location = get_motherduck_source_location_for_schema_model(
-            schema_name=schema_model.name,
-            sync_type_config=schema_model.sync_type_config,
-            table_options=schema_model.table.options if schema_model.table is not None else None,
-            default_catalog=default_catalog,
-        )
-        schema_models_by_location.setdefault(location, schema_model)
-
-    for source_schema in source_schemas:
-        resolved = get_motherduck_source_location(
-            schema_name=source_schema.name,
-            schema_metadata={
-                "source_catalog": source_schema.source_catalog,
-                "source_schema": source_schema.source_schema,
-                "source_table_name": source_schema.source_table_name,
-            },
-            default_catalog=default_catalog,
-        )
-        matched: ExternalDataSchema | None = schema_models.get(source_schema.name)
-        if matched is None:
-            matched = schema_models_by_location.get(resolved)
-        if matched is None:
-            continue
-
-        resolved_catalog, resolved_schema, resolved_table = resolved
-
-        # Metadata holds the full column list (column-picker UI); projection lives on `enabled_columns`.
-        schema_metadata = sql_schema_metadata(
-            source_schema.columns,
-            source_schema.foreign_keys,
-            source_catalog=resolved_catalog,
-            source_schema=resolved_schema,
-            source_table_name=resolved_table,
-        )
-        # Drop dead columns so the next projection doesn't reference `missing_col`.
-        removed_columns = persist_schema_metadata(
-            matched, schema_metadata=schema_metadata, detected_primary_keys=source_schema.detected_primary_keys
-        )
-        if removed_columns:
-            log.info(
-                "motherduck.reconcile_schemas.pruned_enabled_columns",
-                source_id=str(source.id),
-                schema_id=str(matched.id),
-                schema_name=matched.name,
-                removed_columns=removed_columns,
-            )
-
-        if not is_direct:
-            # Warehouse mode: the ingestion workflow manages `DataWarehouseTable` itself.
-            continue
-
-        if not matched.should_sync:
-            hide_direct_motherduck_table(matched.table)
-            continue
-
-        projected_columns = filter_dwh_columns_by_enabled_columns(
-            motherduck_columns_to_dwh_columns(source_schema.columns),
-            matched.enabled_columns,
-            source_schema.detected_primary_keys,
-            matched.incremental_field,
-            # Direct-MotherDuck columns are keyed by raw, case-sensitive source names. The
-            # guarded helper falls back to all columns when a projection would empty out,
-            # so a stale selection can't leave the live table unqueryable.
-            normalize=False,
-            fall_back_to_all_columns=False,
-        )
-        table_model = upsert_direct_motherduck_table(
-            matched.table,
-            schema_name=source_schema.name,
-            source=source,
-            columns=projected_columns,
-            source_catalog=resolved_catalog,
-            source_schema=resolved_schema,
-            source_table_name=resolved_table,
-        )
-        if matched.table_id != table_model.id:
-            matched.table = table_model
-            matched.save(update_fields=["table"])
-
-    if not is_direct:
-        # Warehouse mode delegates add/delete to `sync_old_schemas_with_new_schemas`.
-        return []
-
-    stale_names: list[str] = []
-    stale = (
-        ExternalDataSchema.objects.filter(
-            Q(team_id=team_id, source_id=source.id),
-            Q(deleted=False) | Q(table__deleted=False),
-        )
-        .exclude(name__in=source_schema_names)
-        .select_related("table")
-    )
-    for s in stale:
-        hide_direct_motherduck_table(s.table)
-        if not s.deleted:
-            s.soft_delete()
-        stale_names.append(s.name)
-    return stale_names
+    return reconcile_sql_schemas(_MotherDuckReconcileHooks(source), source_schemas=source_schemas, team_id=team_id)
