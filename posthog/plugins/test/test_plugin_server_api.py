@@ -1,8 +1,6 @@
 import json
-import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from time import monotonic
 
 from unittest.mock import patch
 
@@ -18,7 +16,6 @@ from posthog.plugins.plugin_server_api import (
     WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_PURPOSE,
     create_hog_flow_manual_invocation,
     get_hog_function_status,
-    internal_requests,
     prepare_transactional_email_attachment_uploads,
     send_accepted_transactional_email,
     send_transactional_email,
@@ -211,7 +208,7 @@ class TestCdpApiConnections(SimpleTestCase):
         self.addCleanup(server.shutdown)
         return f"http://127.0.0.1:{server.server_port}"
 
-    def test_a_call_never_goes_out_on_a_connection_cdp_api_is_closing(self):
+    def test_a_send_never_goes_out_on_a_connection_cdp_api_is_closing(self):
         received: list[str] = []
         function_id = UUIDT()
         hog_flow_id = str(UUIDT())
@@ -222,17 +219,15 @@ class TestCdpApiConnections(SimpleTestCase):
                 get_hog_function_status(7, function_id).status_code,
                 send_accepted_transactional_email(7, hog_flow_id, CODE_SEND).status_code,
                 send_accepted_transactional_email(7, hog_flow_id, CODE_SEND).status_code,
-                get_hog_function_status(7, function_id).status_code,
             ]
 
-        self.assertEqual(statuses, [200, 202, 202, 200])
+        self.assertEqual(statuses, [200, 202, 202])
         self.assertEqual(
             received,
             [
                 f"GET /api/projects/7/hog_functions/{function_id}/status",
                 f"POST /api/projects/7/hog_flows/{hog_flow_id}/transactional_email/send",
                 f"POST /api/projects/7/hog_flows/{hog_flow_id}/transactional_email/send",
-                f"GET /api/projects/7/hog_functions/{function_id}/status",
             ],
         )
 
@@ -261,20 +256,3 @@ class TestCdpApiConnections(SimpleTestCase):
                 send_accepted_transactional_email(7, hog_flow_id, CODE_SEND)
 
         self.assertEqual(received, [f"POST /api/projects/7/hog_flows/{hog_flow_id}/transactional_email/send"])
-
-    def test_a_read_that_cannot_connect_is_tried_once(self):
-        listener = socket.socket()
-        listener.bind(("127.0.0.1", 0))
-        listener.listen(0)
-        self.addCleanup(listener.close)
-        for _ in range(3):
-            queued = socket.socket()
-            queued.setblocking(False)
-            queued.connect_ex(listener.getsockname())
-            self.addCleanup(queued.close)
-
-        started = monotonic()
-        with self.assertRaises(requests.ConnectTimeout):
-            internal_requests.get(f"http://127.0.0.1:{listener.getsockname()[1]}/status", timeout=1)
-
-        self.assertLess(monotonic() - started, 1.9)
