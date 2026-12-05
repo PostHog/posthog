@@ -1039,6 +1039,8 @@ class TestConflictBody(SimpleTestCase):
         class ConflictingView(APIView):
             authentication_classes = []
             permission_classes = []
+            # The default throttles read an instance setting from the database when its cache is cold.
+            throttle_classes = []
 
             def put(self, request: Request) -> Response:
                 with space_errors():

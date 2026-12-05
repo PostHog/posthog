@@ -102,8 +102,32 @@ def prune_orphaned_spaces(team_id: int) -> None:
     orphans = SignalSpace.objects.for_team(team_id).filter(
         ~Exists(FileSystem.objects.filter(pk=OuterRef("collection_id")))
     )
-    for space in orphans:
-        space.delete()
+    with transaction.atomic():
+        for space_id in list(orphans.order_by("pk").values_list("pk", flat=True)):
+            try:
+                orphan = _lock_for_delete(orphans, space_id)
+            except SignalSpace.DoesNotExist:
+                # Another request deleted it after the read.
+                continue
+            orphan.delete()
+
+
+def _lock_for_delete(spaces: QuerySet[SignalSpace], space_id: UUID) -> SignalSpace:
+    """Lock the space row, then its spec rows in id order, before Django's cascade deletes them.
+
+    The cascade deletes the specs' evidence and sets the scouts' space to null before it deletes the
+    specs. A spec update locks its spec row first and then changes its evidence, and a scout's spec
+    update locks the scout row last. Locking the spec rows here, before the cascade starts, gives
+    both writes the same order as this delete.
+    """
+    space = spaces.select_for_update(of=("self",)).get(pk=space_id)
+    list(
+        SignalSpaceSpec.all_teams.filter(space_id=space.pk)
+        .order_by("pk")
+        .select_for_update()
+        .values_list("pk", flat=True)
+    )
+    return space
 
 
 def create_space(
@@ -225,7 +249,7 @@ def delete_space(space: SignalSpace) -> None:
         # Django collects the dependent rows before it deletes the space row. The full lock stops a
         # report link from being committed between the two, which would fail the foreign key at commit.
         # Taking the space row first breaks no lock order, because this write locks no file row.
-        SignalSpace.live(space.team_id).select_for_update(of=("self",)).get(pk=space.pk).delete()
+        _lock_for_delete(SignalSpace.live(space.team_id), space.pk).delete()
 
 
 def count_space_contents(space_ids: Collection[UUID], *, report_team_id: int, reader: User) -> dict[UUID, SpaceCounts]:

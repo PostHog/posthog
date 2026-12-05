@@ -384,6 +384,27 @@ def test_space_row_is_locked_first(space, team, draft, operation):
     assert all(f'"{report._meta.db_table}"' not in lock for lock in locks)
 
 
+@pytest.mark.parametrize("operation", ["delete", "prune"])
+def test_space_delete_locks_its_specs_before_the_cascade(space, team, draft, operation):
+    if operation == "prune":
+        FileSystem.objects.filter(pk=space.collection_id)._raw_delete(FileSystem.objects.db)
+    with CaptureQueriesContext(connection) as queries:
+        if operation == "delete":
+            logic.delete_space(space)
+        else:
+            logic.prune_orphaned_spaces(team.pk)
+    statements = [
+        q["sql"]
+        for q in queries
+        if q["sql"].startswith("DELETE") or "FOR UPDATE" in q["sql"] or "FOR NO KEY UPDATE" in q["sql"]
+    ]
+    first_delete = next(index for index, sql in enumerate(statements) if sql.startswith("DELETE"))
+    tables = [sql.split(' FROM "', 1)[1].split('"', 1)[0] for sql in statements[:first_delete]]
+    assert tables == [SignalSpace._meta.db_table, SignalSpaceSpec._meta.db_table]
+    assert " ORDER BY " in statements[1]
+    assert not SignalSpace.all_teams.filter(pk=space.pk).exists()
+
+
 @pytest.mark.parametrize("operation", ["title", "body", "delete"])
 def test_spec_write_does_not_lock_space(space, draft, operation):
     with CaptureQueriesContext(connection) as queries:

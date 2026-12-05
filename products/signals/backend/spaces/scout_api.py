@@ -15,6 +15,8 @@ the run acts for. Goals are the exception: they resolve insights with that perso
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from uuid import UUID
 
 from django.db import transaction
@@ -25,7 +27,7 @@ from posthog.dataclasses import frozen
 from posthog.models import OrganizationDomain, Team, User
 from posthog.user_permissions import UserPermissions
 
-from products.signals.backend.models import SignalScoutRun
+from products.signals.backend.models import SignalScoutConfig, SignalScoutRun
 from products.signals.backend.spaces import documents, logic, membership
 from products.signals.backend.spaces.contracts import (
     GoalDraft,
@@ -89,9 +91,8 @@ def update_run_space(
     run: SignalScoutRun, *, description: str | None = None, goals: list[GoalDraft] | None = None
 ) -> ScoutSpace:
     """Change the description, replace the goals, or both."""
-    access = _write_access(run)
     # A refused goal list must not leave a changed description behind.
-    with transaction.atomic():
+    with _guarded_write(run) as access:
         if description is not None:
             logic.update_space(access.space, team=run.team, user=access.user, description=description)
         if goals is not None:
@@ -101,19 +102,20 @@ def update_run_space(
 
 def replace_run_space_context(run: SignalScoutRun, *, markdown: str, base_version: int) -> SpaceContext:
     """Replace the context document. Raises `ContextConflict` when it changed after `base_version`."""
-    access = _write_access(run)
-    return documents.replace_context(access.space, markdown=markdown, base_version=base_version, user=None)
+    with _guarded_write(run) as access:
+        context = documents.replace_context(access.space, markdown=markdown, base_version=base_version, user=None)
+    return context
 
 
 def add_run_space_reports(run: SignalScoutRun, *, report_ids: list[UUID]) -> ScoutSpace:
     """File these reports of the run's project into the space."""
-    access = _write_access(run)
-    membership.add_reports(
-        access.space,
-        report_ids=report_ids,
-        report_team_id=run.team_id,
-        source=SignalSpaceReport.Source.SCOUT,
-    )
+    with _guarded_write(run) as access:
+        membership.add_reports(
+            access.space,
+            report_ids=report_ids,
+            report_team_id=run.team_id,
+            source=SignalSpaceReport.Source.SCOUT,
+        )
     return _read(run, access)
 
 
@@ -121,16 +123,17 @@ def propose_run_space_spec(
     run: SignalScoutRun, *, title: str, body_markdown: str, evidence_report_ids: list[UUID]
 ) -> Spec:
     """Create a spec in the proposed state, for a person to accept or dismiss."""
-    access = _write_access(run)
-    return documents.create_spec(
-        access.space,
-        title=title,
-        body_markdown=body_markdown,
-        evidence_report_ids=evidence_report_ids,
-        report_team_id=run.team_id,
-        created_by=None,
-        proposed_by_scout=run.skill_name,
-    )
+    with _guarded_write(run) as access:
+        spec = documents.create_spec(
+            access.space,
+            title=title,
+            body_markdown=body_markdown,
+            evidence_report_ids=evidence_report_ids,
+            report_team_id=run.team_id,
+            created_by=None,
+            proposed_by_scout=run.skill_name,
+        )
+    return spec
 
 
 def update_run_space_spec(
@@ -142,11 +145,12 @@ def update_run_space_spec(
     evidence_report_ids: list[UUID] | None = None,
 ) -> Spec:
     """Change a spec's body or evidence. A scout never changes a spec's state."""
-    access = _write_access(run)
     changes = SpecChanges(
         body_markdown=body_markdown, base_version=base_version, evidence_report_ids=evidence_report_ids
     )
-    return documents.update_spec(access.space, spec_id, changes, report_team_id=run.team_id, user=None)
+    with _guarded_write(run) as access:
+        spec = documents.update_spec(access.space, spec_id, changes, report_team_id=run.team_id, user=None)
+    return spec
 
 
 def _describe(space: SignalSpace, *, team: Team, user: User, open_specs: list[OpenSpec]) -> ScoutSpace:
@@ -183,6 +187,41 @@ def _write_access(run: SignalScoutRun) -> _RunAccess:
     if started_dry or not emit:
         raise exceptions.ValidationError({"detail": _DRY_RUN_REFUSAL})
     return access
+
+
+@contextmanager
+def _guarded_write(run: SignalScoutRun) -> Iterator[_RunAccess]:
+    """Run a write in one transaction, and check the run's access again as its last step.
+
+    `_write_access` reads the scout's space and its emit setting before the write, without a lock.
+    A move to another space or a switch to dry run that commits while the write runs does not stop
+    the write. The second check runs under the scout config row lock, so the write rolls back instead.
+    """
+    access = _write_access(run)
+    with transaction.atomic():
+        yield access
+        _recheck_write_access(run)
+
+
+def _recheck_write_access(run: SignalScoutRun) -> None:
+    # The scout config row is the last row a write locks. `attach_scouts` and a space delete lock the
+    # space row before the scout rows, and `detach_scout` locks only the scout row, so every writer
+    # that moves a scout takes the rows in the same order as this write.
+    # NO KEY UPDATE conflicts with every update of the row, so a move or an emit change that is not
+    # committed yet makes this wait, and none can commit between this check and the write's commit.
+    config_id = run.scout_config_id
+    found = (
+        SignalScoutConfig.all_teams.select_for_update(no_key=True)
+        .filter(pk=config_id)
+        .values_list("space_id", "emit")
+        .first()
+        if config_id is not None
+        else None
+    )
+    if found is None or str(found[0]) != (run.metadata or {}).get("space_id"):
+        raise NoSpace()
+    if not found[1]:
+        raise exceptions.ValidationError({"detail": _DRY_RUN_REFUSAL})
 
 
 def _run_space(run: SignalScoutRun) -> SignalSpace:

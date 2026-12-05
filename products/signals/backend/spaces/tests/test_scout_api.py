@@ -3,6 +3,7 @@ from typing import Any
 from uuid import uuid4
 
 from posthog.test.base import BaseTest
+from unittest.mock import patch
 
 from django.apps import apps
 from django.db import connection
@@ -17,7 +18,7 @@ from posthog.models.file_system.file_system import FileSystem
 
 from products.product_analytics.backend.facade.models import Insight
 from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalScoutRun
-from products.signals.backend.spaces import documents, logic, scout_api
+from products.signals.backend.spaces import documents, logic, membership, scout_api
 from products.signals.backend.spaces.contracts import GoalDraft, NoSpace, OpenSpec, SpecChanges, SpecProposer
 from products.signals.backend.spaces.models import SignalSpace, SignalSpaceGoal, SignalSpaceReport, SignalSpaceSpec
 
@@ -153,6 +154,90 @@ class TestScoutSpaceAPI(BaseTest):
 
         assert "dry-run" in str(refusal.exception.detail)
         assert self._stored_space() == before
+
+    @parameterized.expand(
+        [
+            (f"{write}_{change}", write, change)
+            for write in ("update", "context", "reports", "propose_spec", "update_spec")
+            for change in ("scout_moved", "emit_turned_off")
+        ]
+    )
+    def test_a_change_during_the_write_rolls_it_back(self, _name: str, write: str, change: str) -> None:
+        report = self._report()
+        spec = documents.create_spec(
+            self.space,
+            title="Retry card declines",
+            body_markdown="Retry once.",
+            evidence_report_ids=[],
+            report_team_id=self.team.id,
+            created_by=None,
+            proposed_by_scout=_SKILL,
+        )
+        version = documents.get_context(self.space, reader=None).version
+        target, name, invoke = {
+            "update": (
+                logic,
+                "update_space",
+                lambda: scout_api.update_run_space(self.scout_run, description="From cart to receipt."),
+            ),
+            "context": (
+                documents,
+                "replace_context",
+                lambda: scout_api.replace_run_space_context(
+                    self.scout_run, markdown="## Learned", base_version=version
+                ),
+            ),
+            "reports": (
+                membership,
+                "add_reports",
+                lambda: scout_api.add_run_space_reports(self.scout_run, report_ids=[report.id]),
+            ),
+            "propose_spec": (
+                documents,
+                "create_spec",
+                lambda: scout_api.propose_run_space_spec(
+                    self.scout_run, title="Refunds", body_markdown="", evidence_report_ids=[]
+                ),
+            ),
+            "update_spec": (
+                documents,
+                "update_spec",
+                lambda: scout_api.update_run_space_spec(
+                    self.scout_run, spec.id, body_markdown="Retry twice.", base_version=spec.body_version
+                ),
+            ),
+        }[write]
+        real_write = getattr(target, name)
+
+        def write_then_change(*args: Any, **kwargs: Any) -> Any:
+            written = real_write(*args, **kwargs)
+            if change == "scout_moved":
+                logic.attach_scouts(logic.create_space(team=self.team, user=self.user, name="Billing"), [self.scout.id])
+            else:
+                SignalScoutConfig.objects.for_team(self.team.id).filter(pk=self.scout.pk).update(emit=False)
+            return written
+
+        def stored() -> tuple[Any, ...]:
+            return (
+                self._stored_space(),
+                documents.get_context(self.space, reader=None),
+                documents.get_spec(self.space, spec.id, reader=None),
+            )
+
+        before = stored()
+
+        with (
+            patch.object(target, name, side_effect=write_then_change),
+            CaptureQueriesContext(connection) as queries,
+            self.assertRaises(NoSpace if change == "scout_moved" else exceptions.ValidationError) as refusal,
+        ):
+            invoke()
+
+        locks = [q["sql"] for q in queries if " FOR " in q["sql"]]
+        assert f'FROM "{SignalScoutConfig._meta.db_table}"' in locks[-1]
+        assert locks[-1].endswith("FOR NO KEY UPDATE")
+        assert change == "scout_moved" or "dry-run" in str(refusal.exception)
+        assert stored() == before
 
     @parameterized.expand(
         [
