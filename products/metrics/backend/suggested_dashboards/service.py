@@ -53,7 +53,11 @@ def _suggestion(suggestion: MetricsDashboardSuggestion, *, dashboard_exists: boo
 def list_suggestions(team: Team) -> list[SuggestedDashboard]:
     suggestions = list(
         MetricsDashboardSuggestion.objects.for_team(team.id)
-        .filter(template__status=MetricsDashboardTemplate.Status.APPROVED, dismissed_at__isnull=True)
+        .filter(
+            template__source=MetricsDashboardTemplate.Source.CURATED,
+            template__status=MetricsDashboardTemplate.Status.APPROVED,
+            dismissed_at__isnull=True,
+        )
         .select_related("template")
         .order_by("-coverage", "template__name")
     )
@@ -67,7 +71,12 @@ def list_suggestions(team: Team) -> list[SuggestedDashboard]:
 def _get_suggestion(team: Team, suggestion_id: str) -> MetricsDashboardSuggestion:
     suggestion = (
         MetricsDashboardSuggestion.objects.for_team(team.id)
-        .filter(id=suggestion_id, template__status=MetricsDashboardTemplate.Status.APPROVED, dismissed_at__isnull=True)
+        .filter(
+            id=suggestion_id,
+            template__source=MetricsDashboardTemplate.Source.CURATED,
+            template__status=MetricsDashboardTemplate.Status.APPROVED,
+            dismissed_at__isnull=True,
+        )
         .select_related("template")
         .first()
     )

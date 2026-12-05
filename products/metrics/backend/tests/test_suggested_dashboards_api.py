@@ -28,7 +28,7 @@ from products.metrics.backend.suggested_dashboards.generation import (
     finish_generation,
     generation_key,
 )
-from products.metrics.backend.suggested_dashboards.review import SuggestionGone, create_from_suggestion, reject
+from products.metrics.backend.suggested_dashboards.review import SuggestionGone, create_from_suggestion
 from products.metrics.backend.suggested_dashboards.spec import EvaluationAnswer, TemplateDefinition
 from products.metrics.backend.tests._seeder import seed_metric, truncate_metrics_tables
 from products.metrics.backend.variable_options import list_variable_options
@@ -89,8 +89,13 @@ class TestSuggestedDashboardsAPI(APIBaseTest):
     def test_analysis_suggests_known_templates_and_proposes_uncovered_groups(self, _name: str, consent: bool) -> None:
         self.organization.is_ai_data_processing_approved = consent
         self.organization.save(update_fields=["is_ai_data_processing_approved"])
+        _template("generated-orders", "approved", "orders_total", "payments_total", source="generated")
         answer = self._answer(
-            suggested=[{"key": "orders", "reason": "Order and payment rates"}, {"key": "invented", "reason": "x"}],
+            suggested=[
+                {"key": "orders", "reason": "Order and payment rates"},
+                {"key": "generated-orders", "reason": "x"},
+                {"key": "invented", "reason": "x"},
+            ],
             new_dashboards=[
                 {"name": "Job queue", "description": "Queue health.", "metric_names": [*QUEUE_METRICS, "made_up"]},
                 {"name": "Too small", "description": "x", "metric_names": ["queue_depth"]},
@@ -128,6 +133,10 @@ class TestSuggestedDashboardsAPI(APIBaseTest):
         suggestion = MetricsDashboardSuggestion.objects.for_team(self.team.id).create(
             team_id=self.team.id, template=template, coverage=0.5
         )
+        generated = _template("generated-orders", "approved", "orders_total", source="generated")
+        MetricsDashboardSuggestion.objects.for_team(self.team.id).create(
+            team_id=self.team.id, template=generated, coverage=1.0
+        )
 
         listed = self.client.get(f"{self.base_url}/suggested_dashboards/")
         first = self.client.post(f"{self.base_url}/suggested_dashboards/{suggestion.id}/dashboard/")
@@ -149,24 +158,18 @@ class TestSuggestedDashboardsAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("when_the_next_analysis_suggests_it_again", False, [["queue"]]),
-            ("when_an_analysis_drops_it_and_a_later_one_suggests_it_again", False, [[], ["queue"]]),
-            ("when_its_template_is_rejected_and_approved_again", True, [["queue"]]),
+            ("when_the_next_analysis_suggests_it_again", [["queue"]]),
+            ("when_an_analysis_drops_it_and_a_later_one_suggests_it_again", [[], ["queue"]]),
         ]
     )
-    def test_a_dismissed_suggestion_does_not_come_back(
-        self, _name: str, rejected: bool, analyses: list[list[str]]
-    ) -> None:
-        template = _template("queue", "approved", *QUEUE_METRICS[:2], source="generated")
+    def test_a_dismissed_suggestion_does_not_come_back(self, _name: str, analyses: list[list[str]]) -> None:
+        template = _template("queue", "approved", *QUEUE_METRICS[:2])
         suggestion = MetricsDashboardSuggestion.objects.for_team(self.team.id).create(
             team_id=self.team.id, template=template, coverage=1.0
         )
 
         dismissed = self.client.post(f"{self.base_url}/suggested_dashboards/{suggestion.id}/dismiss/")
         repeated = self.client.post(f"{self.base_url}/suggested_dashboards/{suggestion.id}/dismiss/")
-        if rejected:
-            reject(template=template, user=self.user)
-            MetricsDashboardTemplate.objects.filter(id=template.id).update(status="approved")
         for keys in analyses:
             answer = self._answer(suggested=[{"key": key, "reason": "Queue depth and wait"} for key in keys])
             with patch("products.metrics.backend.suggested_dashboards.analysis.ask_model", return_value=answer):
