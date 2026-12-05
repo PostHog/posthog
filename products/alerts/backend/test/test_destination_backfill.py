@@ -254,6 +254,7 @@ class TestReadableMessageBackfill(SimpleTestCase):
         if not repaired:
             assert destination.inputs == original
         else:
+            assert destination.inputs is not None
             attachments = destination.inputs["attachments"]
             assert verify_bytecode(1, destination.bytecode, destination.bytecode_sig)
             assert verify_bytecode(1, attachments["bytecode"], attachments["bytecode_sig"])

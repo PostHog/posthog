@@ -81,7 +81,7 @@ class TestBytecodeSigning(SimpleTestCase):
     @override_settings(HOG_BYTECODE_SIGNING_KEYS=[])
     def test_without_a_key_signs_nothing_and_keeps_stored_signatures(self) -> None:
         # A process missing the key must not strip valid signatures from the rows it saves.
-        node = {"bytecode": to_bytecode("1"), "stored": {"bytecode": [], "bytecode_sig": "v1.stored"}}
+        node: dict[str, Any] = {"bytecode": to_bytecode("1"), "stored": {"bytecode": [], "bytecode_sig": "v1.stored"}}
 
         sign_compiled_bytecode(1, node)
 
