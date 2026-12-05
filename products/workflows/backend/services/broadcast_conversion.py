@@ -29,6 +29,16 @@ def is_convertible_to_broadcast(flow: HogFlow) -> bool:
         return False
     if flow.exit_condition != HogFlow.ExitCondition.ONLY_AT_END or flow.draft is not None:
         return False
+    actions = flow.actions if isinstance(flow.actions, list) else []
+    # Broadcasts are marketing email. A workflow that kept a transactional email from before that rule stays one.
+    if any(
+        isinstance(action, dict)
+        and action.get("type") == "function_email"
+        and isinstance(action.get("config"), dict)
+        and action["config"].get("message_category_type") == "transactional"
+        for action in actions
+    ):
+        return False
     return has_broadcast_shape(flow.actions, flow.edges, message_types=("function_email",))
 
 
@@ -82,6 +92,12 @@ def list_broadcast_conversion_candidates(*, team_id: int, subject: Subject | Non
                 function="jsonb_path_exists",
                 output_field=models.BooleanField(),
             ),
+            _transactional_email=models.Func(
+                models.F("actions"),
+                _json_path('$[*] ? (@.type == "function_email" && @.config.message_category_type == "transactional")'),
+                function="jsonb_path_exists",
+                output_field=models.BooleanField(),
+            ),
         )
         .filter(
             _has_batch_trigger=True,
@@ -91,6 +107,7 @@ def list_broadcast_conversion_candidates(*, team_id: int, subject: Subject | Non
             _trigger_count=1,
             _exit_count=1,
             _account_audience=False,
+            _transactional_email=False,
         )
         .only("id", "team_id", "name", "status", "edges", "created_by")
         .order_by("-updated_at", "id")
