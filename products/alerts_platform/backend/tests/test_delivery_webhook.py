@@ -139,6 +139,7 @@ class TestAlertmanagerBody(SimpleTestCase):
                 "2026-09-30T09:00:00+00:00",
                 "2026-09-30T10:00:00+00:00",
             ),
+            ("no_data", AlertEventKind.NO_DATA, "resolved", "2026-09-30T09:00:00+00:00", "2026-09-30T10:00:00+00:00"),
             ("appeared", AlertEventKind.APPEARED, "resolved", "2026-09-30T09:00:00+00:00", "2026-09-30T10:00:00+00:00"),
         ]
     )
@@ -156,6 +157,15 @@ class TestAlertmanagerBody(SimpleTestCase):
         assert (body["status"], alert["status"]) == (status, status)
         assert (alert["startsAt"], alert["endsAt"]) == (starts_at, ends_at)
         assert alert["labels"]["posthog_event_kind"] == kind.value
+
+    def test_no_data_goes_out_in_its_own_group_so_its_resolved_body_cannot_close_the_breach(self) -> None:
+        group_keys = {
+            kind: alertmanager_body(alert_message(transition=announced_transition(kind)))["groupKey"]
+            for kind in (AlertEventKind.FIRING, AlertEventKind.RESOLVED, AlertEventKind.NO_DATA)
+        }
+
+        assert group_keys[AlertEventKind.FIRING] == group_keys[AlertEventKind.RESOLVED]
+        assert group_keys[AlertEventKind.NO_DATA] != group_keys[AlertEventKind.FIRING]
 
     def test_a_naive_timestamp_from_clickhouse_is_sent_as_utc(self) -> None:
         naive = announced_transition(

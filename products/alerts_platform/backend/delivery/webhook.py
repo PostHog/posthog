@@ -29,8 +29,14 @@ WEBHOOK_VERSION: Final = "2"
 _NOT_ENDED: Final = "0001-01-01T00:00:00Z"
 
 _BREACH_KINDS: Final = (AlertEventKind.FIRING, AlertEventKind.RESOLVED)
-# An appearance is a point in time, so a receiver must not hold it open.
-_ENDED_KINDS: Final = (AlertEventKind.RESOLVED, AlertEventKind.VERDICT_CHANGED, AlertEventKind.APPEARED)
+# No data and an appearance both go out ended: no later notification closes either. Data returning
+# clear announces nothing, and an appearance is a point in time, so a receiver must not hold it open.
+_ENDED_KINDS: Final = (
+    AlertEventKind.RESOLVED,
+    AlertEventKind.VERDICT_CHANGED,
+    AlertEventKind.NO_DATA,
+    AlertEventKind.APPEARED,
+)
 
 
 def _fingerprint(configuration_id: str, transition: AnnouncedTransition) -> str:
@@ -72,9 +78,15 @@ def alertmanager_body(message: AlertMessage) -> dict[str, Any]:
     # The platform's own labels come last, so a source label with the same name cannot replace them.
     labels = {**message.labels, **group_labels, "posthog_event_kind": transition.kind.value}
     annotations = _annotations(message)
+    group_key = f"{configuration_id}:{transition.grouping_key}"
+    if transition.kind == AlertEventKind.NO_DATA:
+        # A firing stays open while its data is missing, and some receivers resolve every alert
+        # under a groupKey when a resolved body arrives for it. No data goes out resolved, so it
+        # gets a group of its own, or it would close the breach it interrupts.
+        group_key = f"{group_key}:{AlertEventKind.NO_DATA.value}"
     return {
         "version": "4",
-        "groupKey": f"{configuration_id}:{transition.grouping_key}",
+        "groupKey": group_key,
         "truncatedAlerts": 0,
         "status": status,
         "receiver": "posthog",
