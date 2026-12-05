@@ -81,6 +81,36 @@ def live_notebook_short_ids(team_id: int, notebook_ids: Iterable[UUID]) -> dict[
     return logic.live_notebook_short_ids(team_id, notebook_ids)
 
 
+def live_notebook_headers(
+    team_id: int, notebook_ids: Iterable[UUID], *, user_id: int | None
+) -> dict[UUID, contracts.NotebookHeader]:
+    return logic.live_notebook_headers(team_id, notebook_ids, user_id=user_id)
+
+
+def get_markdown_notebook(team_id: int, notebook_id: UUID, *, user_id: int | None) -> contracts.MarkdownNotebook | None:
+    return logic.get_markdown_notebook(team_id, notebook_id, user_id=user_id)
+
+
+def lock_notebook_for_edit(team_id: int, notebook_id: UUID, *, user_id: int | None) -> bool:
+    return logic.lock_notebook_for_edit(team_id, notebook_id, user_id=user_id)
+
+
+def replace_notebook_markdown(
+    team_id: int, notebook_id: UUID, *, markdown: str, base_version: int, user_id: int | None
+) -> contracts.MarkdownNotebook:
+    return logic.replace_notebook_markdown(
+        team_id, notebook_id, markdown=markdown, base_version=base_version, user_id=user_id
+    )
+
+
+def rename_notebook(team_id: int, notebook_id: UUID, *, title: str, user_id: int | None) -> None:
+    logic.rename_notebook(team_id, notebook_id, title=title, user_id=user_id)
+
+
+def delete_notebook(team_id: int, notebook_id: UUID, *, user_id: int | None) -> None:
+    logic.delete_notebook(team_id, notebook_id, user_id=user_id)
+
+
 def get_notebook_short_ids_for_creator(project_id: int, user_id: int) -> list[str]:
     return logic.get_notebook_short_ids_for_creator(project_id, user_id)
 
@@ -211,7 +241,8 @@ def create_markdown_notebook_in_folder(
     title: str,
     markdown: str,
     folder: str,
-    created_by_id: int | None = None,
+    user_id: int | None,
+    created_by_id: int | None,
     creation_source: str = NotebookCreationSource.SERVER,
 ) -> contracts.NotebookData:
     """Create a markdown notebook filed in `folder`, a file system path, in place of the default notebooks folder.
@@ -219,7 +250,7 @@ def create_markdown_notebook_in_folder(
     The notebook keeps the default visibility, because any other visibility removes its file system entry.
     """
     notebook = logic.create_markdown_notebook_in_folder(
-        team_id, title=title, markdown=markdown, folder=folder, created_by_id=created_by_id
+        team_id, title=title, markdown=markdown, folder=folder, user_id=user_id, created_by_id=created_by_id
     )
     transaction.on_commit(
         lambda: capture_notebook_created(

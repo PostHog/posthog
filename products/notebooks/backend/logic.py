@@ -7,20 +7,22 @@ should import this module — cross-product callers go through ``facade.api``.
 """
 
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any
+from functools import partial
+from typing import Any
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import F, Prefetch, Q
+from django.db.models import F, Prefetch, Q, QuerySet
 from django.utils import timezone
 
 from asgiref.sync import sync_to_async
 
 from posthog.constants import AvailableFeature
-from posthog.models import Team
+from posthog.models import Team, User
 from posthog.models.file_system.file_system import FileSystem, split_path
 from posthog.models.tag import Tag, tag_assignment_transaction, tagify
 from posthog.models.tagged_item import TaggedItem
+from posthog.permissions import filter_visible_project_objects
 from posthog.tag_management import delete_unused_tags
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
@@ -28,7 +30,16 @@ from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 
-from .facade.contracts import NotebookContentEditNotAllowed
+from . import markdown_collab
+from .facade.contracts import (
+    MarkdownNotebook,
+    NotebookAccessDenied,
+    NotebookContentEditNotAllowed,
+    NotebookHeader,
+    NotebookNotFound,
+    NotebookVersionConflict,
+    NotebookViewDenied,
+)
 from .markdown_conversion import (
     build_markdown_notebook_content,
     get_markdown_notebook_markdown,
@@ -37,26 +48,29 @@ from .markdown_conversion import (
 from .markdown_migration import to_markdown_notebook_content
 from .models import Notebook, ResourceNotebook
 from .sql_v2_state import validate_cell_count
-
-if TYPE_CHECKING:
-    from posthog.models import User
+from .util import iter_markdown_query_nodes
 
 
-def _validate_shared_notebook_edit(user: "User", notebook: Notebook, content: dict[str, Any]) -> None:
+def _validate_shared_notebook_edit(user: User | None, notebook: Notebook, content: dict[str, Any]) -> None:
+    if not notebook.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
+        return
     from posthog.api.sharing_publish_gate import (  # noqa: PLC0415 — keep query runners off the facade import path
         denied_resources_in_notebook_edit,
         is_publicly_shared,
     )
 
-    if not notebook.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
-        return
-    if authorization.check(
+    if user is not None and authorization.check(
         resource=Resource.organization(notebook.team.organization_id),
         action=Action.EDIT,
         subject=Subject(user_id=user.pk),
     ):
         return
     if not is_publicly_shared(notebook):
+        return
+    if user is None:
+        existing = dict(iter_markdown_query_nodes(notebook.content))
+        if any(existing.get(key) != query for key, query in iter_markdown_query_nodes(content)):
+            raise NotebookContentEditNotAllowed("A person must approve query changes in a publicly shared notebook.")
         return
     denied_resources = denied_resources_in_notebook_edit(user, notebook, content)
     if denied_resources:
@@ -223,8 +237,20 @@ def live_notebook_short_ids(team_id: int, notebook_ids: Iterable[UUID]) -> dict[
 
 
 def create_markdown_notebook_in_folder(
-    team_id: int, *, title: str, markdown: str, folder: str, created_by_id: int | None = None
+    team_id: int,
+    *,
+    title: str,
+    markdown: str,
+    folder: str,
+    user_id: int | None,
+    created_by_id: int | None,
 ) -> Notebook:
+    if user_id is not None and not authorization.check(
+        resource=Resource(type=ResourceType.NOTEBOOK, project_id=team_id),
+        action=Action.EDIT,
+        subject=Subject(user_id=user_id),
+    ):
+        raise NotebookAccessDenied("You do not have permission to create a notebook.")
     notebook = Notebook(
         team_id=team_id,
         title=title,
@@ -249,6 +275,120 @@ def create_markdown_notebook_in_folder(
         if not filed.exists():
             raise RuntimeError(f"Notebook {notebook.short_id} was not filed in {folder!r}.")
     return notebook
+
+
+def live_notebook_headers(
+    team_id: int, notebook_ids: Iterable[UUID], *, user_id: int | None
+) -> dict[UUID, NotebookHeader]:
+    rows = Notebook.objects.filter(team_id=team_id, pk__in=notebook_ids, deleted=False)
+    if user_id is not None:
+        rows = filter_visible_project_objects(rows, team_id=team_id, user_id=user_id, include_all_if_admin=False)
+    return {
+        pk: NotebookHeader(short_id=short_id, title=title, version=version)
+        for pk, short_id, title, version in rows.values_list("pk", "short_id", "title", "version")
+    }
+
+
+def _markdown_document(notebook: Notebook) -> MarkdownNotebook:
+    return MarkdownNotebook(
+        id=notebook.id,
+        short_id=notebook.short_id,
+        title=notebook.title,
+        version=notebook.version,
+        markdown=get_markdown_notebook_markdown(notebook.content),
+        last_modified_at=notebook.last_modified_at,
+        last_modified_by_id=notebook.last_modified_by_id,
+    )
+
+
+def _require_notebook_access(notebook: Notebook, user_id: int | None, action: Action) -> None:
+    if user_id is None:
+        return
+    resource = Resource(
+        type=ResourceType.NOTEBOOK,
+        project_id=notebook.team_id,
+        id=str(notebook.pk),
+        created_by_id=notebook.created_by_id,
+    )
+    subject = Subject(user_id=user_id)
+    if authorization.check(resource=resource, action=action, subject=subject):
+        return
+    if action == Action.VIEW or not authorization.check(resource=resource, action=Action.VIEW, subject=subject):
+        raise NotebookViewDenied("You do not have permission to view this notebook.")
+    raise NotebookAccessDenied("You do not have permission to edit this notebook.")
+
+
+def _get_locked_notebook(rows: QuerySet[Notebook], notebook_id: UUID) -> Notebook:
+    try:
+        return rows.select_for_update(of=("self",)).get(pk=notebook_id)
+    except Notebook.DoesNotExist as error:
+        raise NotebookNotFound from error
+
+
+def lock_notebook_for_edit(team_id: int, notebook_id: UUID, *, user_id: int | None) -> bool:
+    notebook = (
+        _base_queryset(team_id, include_deleted=True)
+        .only("id", "team_id", "created_by_id", "deleted")
+        .select_for_update(of=("self",))
+        .filter(pk=notebook_id)
+        .first()
+    )
+    if notebook is None or notebook.deleted:
+        return False
+    _require_notebook_access(notebook, user_id, Action.EDIT)
+    return True
+
+
+def get_markdown_notebook(team_id: int, notebook_id: UUID, *, user_id: int | None) -> MarkdownNotebook | None:
+    notebook = _base_queryset(team_id).filter(pk=notebook_id).first()
+    if notebook is None:
+        return None
+    _require_notebook_access(notebook, user_id, Action.VIEW)
+    return _markdown_document(notebook)
+
+
+@transaction.atomic
+def replace_notebook_markdown(
+    team_id: int, notebook_id: UUID, *, markdown: str, base_version: int, user_id: int | None
+) -> MarkdownNotebook:
+    notebook = _get_locked_notebook(_base_queryset(team_id).select_related("team__organization"), notebook_id)
+    _require_notebook_access(notebook, user_id, Action.EDIT)
+    if notebook.version != base_version:
+        raise NotebookVersionConflict(notebook.version)
+    content = build_markdown_notebook_content(markdown)
+    validate_cell_count(notebook.content, content)
+    _validate_shared_notebook_edit(User.objects.get(pk=user_id) if user_id is not None else None, notebook, content)
+    diff = markdown_collab.build_markdown_update_diff(notebook.content, content)
+    Notebook.objects.filter(team_id=team_id, pk=notebook_id).update(
+        content=content,
+        text_content=markdown,
+        version=F("version") + 1,
+        last_modified_at=timezone.now(),
+        last_modified_by_id=user_id,
+    )
+    notebook.refresh_from_db()
+    transaction.on_commit(
+        partial(markdown_collab.publish_notebook_update, team_id, notebook.short_id, notebook.version, diff=diff)
+    )
+    return _markdown_document(notebook)
+
+
+@transaction.atomic
+def rename_notebook(team_id: int, notebook_id: UUID, *, title: str, user_id: int | None) -> None:
+    notebook = _get_locked_notebook(_base_queryset(team_id), notebook_id)
+    _require_notebook_access(notebook, user_id, Action.EDIT)
+    notebook.title = title
+    notebook.last_modified_at = timezone.now()
+    notebook.last_modified_by_id = user_id
+    notebook.save(update_fields=["title", "last_modified_at", "last_modified_by"])
+
+
+@transaction.atomic
+def delete_notebook(team_id: int, notebook_id: UUID, *, user_id: int | None) -> None:
+    notebook = _get_locked_notebook(_base_queryset(team_id), notebook_id)
+    _require_notebook_access(notebook, user_id, Action.EDIT)
+    notebook.deleted = True
+    notebook.save(update_fields=["deleted"])
 
 
 def get_group_notebook_short_id(group_id: int) -> str | None:

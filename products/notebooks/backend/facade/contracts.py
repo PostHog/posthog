@@ -128,6 +128,39 @@ class NotebookContentEditNotAllowed(Exception):
     pass
 
 
+class NotebookNotFound(Exception):
+    pass
+
+
+class NotebookAccessDenied(Exception):
+    pass
+
+
+class NotebookViewDenied(NotebookAccessDenied):
+    pass
+
+
+class NotebookVersionConflict(Exception):
+    def __init__(self, current_version: int) -> None:
+        super().__init__(current_version)
+        self.current_version = current_version
+
+
+@dataclass(frozen=True, kw_only=True)
+class NotebookHeader:
+    short_id: str
+    title: str | None
+    version: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class MarkdownNotebook(NotebookHeader):
+    id: UUID
+    markdown: str
+    last_modified_at: datetime
+    last_modified_by_id: int | None
+
+
 @dataclass(frozen=True)
 class NotebookMarkdownComponent:
     tag_name: str

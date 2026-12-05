@@ -6,6 +6,7 @@ from posthog.models import Team, User
 from posthog.models.file_system.tree import FileRowFilter
 from posthog.paging import Page, PageRequest
 
+from products.notebooks.backend.facade.contracts import NotebookAccessDenied as NotebookAccessDenied
 from products.signals.backend.models import SignalReport, SignalScoutRun
 from products.signals.backend.spaces import documents, logic, membership, scout_api, setup
 from products.signals.backend.spaces.contracts import (
@@ -125,8 +126,8 @@ def delete_space(*, team_id: int, space_id: UUID) -> None:
     logic.delete_space(_live_space(team_id, space_id))
 
 
-def get_context(*, team_id: int, space_id: UUID) -> SpaceContext:
-    return documents.get_context(_live_space(team_id, space_id))
+def get_context(*, team_id: int, user: User, space_id: UUID) -> SpaceContext:
+    return documents.get_context(_live_space(team_id, space_id), reader=user)
 
 
 def replace_context(*, team_id: int, user: User, space_id: UUID, markdown: str, base_version: int) -> SpaceContext:
@@ -135,8 +136,8 @@ def replace_context(*, team_id: int, user: User, space_id: UUID, markdown: str, 
     )
 
 
-def list_memory(*, team_id: int, space_id: UUID, page: PageRequest) -> Page[MemoryEntry]:
-    return documents.list_memory(_live_space(team_id, space_id), page)
+def list_memory(*, team_id: int, user: User, space_id: UUID, page: PageRequest) -> Page[MemoryEntry]:
+    return documents.list_memory(_live_space(team_id, space_id), page, reader=user)
 
 
 def list_goals(*, team: Team, user: User, space_id: UUID) -> list[Goal]:
@@ -198,8 +199,8 @@ def remove_report(*, team_id: int, space_id: UUID, report_id: UUID) -> None:
     membership.remove_report(_live_space(team_id, space_id), report_id, report_team_id=team_id)
 
 
-def list_specs(*, team_id: int, space_id: UUID, page: PageRequest, state: str | None) -> Page[Spec]:
-    return documents.list_specs(_live_space(team_id, space_id), page, state=state)
+def list_specs(*, team_id: int, user: User, space_id: UUID, page: PageRequest, state: str | None) -> Page[Spec]:
+    return documents.list_specs(_live_space(team_id, space_id), page, state=state, reader=user)
 
 
 def create_spec(
@@ -223,16 +224,16 @@ def create_spec(
     )
 
 
-def get_spec(*, team_id: int, space_id: UUID, spec_id: UUID) -> Spec:
-    return documents.get_spec(_live_space(team_id, space_id), spec_id)
+def get_spec(*, team_id: int, user: User, space_id: UUID, spec_id: UUID) -> Spec:
+    return documents.get_spec(_live_space(team_id, space_id), spec_id, reader=user)
 
 
 def update_spec(*, team_id: int, user: User, space_id: UUID, spec_id: UUID, changes: SpecChanges) -> Spec:
     return documents.update_spec(_live_space(team_id, space_id), spec_id, changes, report_team_id=team_id, user=user)
 
 
-def delete_spec(*, team_id: int, space_id: UUID, spec_id: UUID) -> None:
-    documents.delete_spec(_live_space(team_id, space_id), spec_id)
+def delete_spec(*, team_id: int, user: User, space_id: UUID, spec_id: UUID) -> None:
+    documents.delete_spec(_live_space(team_id, space_id), spec_id, user=user)
 
 
 def _scout_run(team: Team, run_id: UUID) -> SignalScoutRun | None:

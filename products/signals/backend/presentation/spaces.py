@@ -39,6 +39,7 @@ from products.signals.backend.facade.spaces import (
     InvalidSpecTransition,
     MemoryEntry,
     NoSpace,
+    NotebookAccessDenied,
     ScoutRunNotFound,
     ScoutRunNotInProgress,
     SetupRefused,
@@ -112,6 +113,8 @@ def space_errors() -> Iterator[None]:
         raise NotFound()
     except NoSpace:
         raise NotFound("This scout runs in no space.", code="no_space")
+    except NotebookAccessDenied as error:
+        raise PermissionDenied(str(error))
     except ContextConflict as error:
         raise _conflict(
             error,
@@ -199,14 +202,15 @@ class SignalSpaceViewSet(BaseSpaceViewSet):
     )
     def create(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
         data = request.validated_data
-        space = spaces_facade.create_space(
-            team=self.team,
-            user=self._user(),
-            name=data.get("name"),
-            collection_id=data.get("collection_id"),
-            description=data.get("description", ""),
-            visible=self._visible(),
-        )
+        with space_errors():
+            space = spaces_facade.create_space(
+                team=self.team,
+                user=self._user(),
+                name=data.get("name"),
+                collection_id=data.get("collection_id"),
+                description=data.get("description", ""),
+                visible=self._visible(),
+            )
         return Response(SpaceSerializer(space).data, status=status.HTTP_201_CREATED)
 
     @extend_schema(summary="Get a space", responses={200: SpaceSerializer})
@@ -260,7 +264,7 @@ class SignalSpaceViewSet(BaseSpaceViewSet):
     @action(detail=True, methods=["get"], url_path="context", pagination_class=None)
     def context(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         with space_errors():
-            context = spaces_facade.get_context(team_id=self.team_id, space_id=self.kwargs["pk"])
+            context = spaces_facade.get_context(team_id=self.team_id, user=self._user(), space_id=self.kwargs["pk"])
         return Response(SpaceContextSerializer(context).data)
 
     @validated_request(
@@ -302,7 +306,9 @@ class SignalSpaceViewSet(BaseSpaceViewSet):
     @action(detail=True, methods=["get"], url_path="memory")
     def memory(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         def fetch(page: PageRequest) -> Page[MemoryEntry]:
-            return spaces_facade.list_memory(team_id=self.team_id, space_id=self.kwargs["pk"], page=page)
+            return spaces_facade.list_memory(
+                team_id=self.team_id, user=self._user(), space_id=self.kwargs["pk"], page=page
+            )
 
         with space_errors():
             return facade_page_response(self, fetch, SpaceMemoryEntrySerializer)
@@ -469,7 +475,11 @@ class SignalSpaceSpecViewSet(BaseSpaceViewSet):
 
         def fetch(page: PageRequest) -> Page[Spec]:
             return spaces_facade.list_specs(
-                team_id=self.team_id, space_id=self.kwargs["parent_lookup_space_id"], page=page, state=state
+                team_id=self.team_id,
+                user=self._user(),
+                space_id=self.kwargs["parent_lookup_space_id"],
+                page=page,
+                state=state,
             )
 
         with space_errors():
@@ -503,7 +513,10 @@ class SignalSpaceSpecViewSet(BaseSpaceViewSet):
     def retrieve(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         with space_errors():
             spec = spaces_facade.get_spec(
-                team_id=self.team_id, space_id=self.kwargs["parent_lookup_space_id"], spec_id=self.kwargs["spec_id"]
+                team_id=self.team_id,
+                user=self._user(),
+                space_id=self.kwargs["parent_lookup_space_id"],
+                spec_id=self.kwargs["spec_id"],
             )
         return Response(SpaceSpecDetailSerializer(spec).data)
 
@@ -541,6 +554,9 @@ class SignalSpaceSpecViewSet(BaseSpaceViewSet):
     def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         with space_errors():
             spaces_facade.delete_spec(
-                team_id=self.team_id, space_id=self.kwargs["parent_lookup_space_id"], spec_id=self.kwargs["spec_id"]
+                team_id=self.team_id,
+                user=self._user(),
+                space_id=self.kwargs["parent_lookup_space_id"],
+                spec_id=self.kwargs["spec_id"],
             )
         return Response(status=status.HTTP_204_NO_CONTENT)

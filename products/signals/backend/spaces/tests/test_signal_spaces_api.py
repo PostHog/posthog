@@ -146,6 +146,17 @@ class TestSpaceLifecycle(SpacesAPITestCase):
         assert space["context_notebook_short_id"] == notebook_file.ref
         assert space["counts"] == {"open_reports": 0, "scouts": 0, "open_specs": 0}
 
+    def test_create_without_notebook_edit_access_is_refused_and_leaves_nothing(self) -> None:
+        self._become_a_member_under_access_control()
+        AccessControl.objects.create(team=self.team, resource="notebook", access_level="viewer")
+
+        response = self.client.post(self._url(), {"name": "Checkout"}, format="json")
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+        assert not SignalSpace.all_teams.filter(team=self.team).exists()
+        assert _paths(self.team) == set()
+        assert not apps.get_model("notebooks", "Notebook").objects.filter(team=self.team).exists()
+
     def test_rename_moves_the_collection_and_its_files(self) -> None:
         space = self._create_space("Checkout")
 
@@ -404,7 +415,12 @@ class TestSpaceList(SpacesAPITestCase):
         SignalScoutConfig.all_teams.filter(pk=_scout(self.team, f"signals-scout-{name.lower()}").pk).update(space=row)
         for state in (SignalSpaceSpec.State.DRAFT, SignalSpaceSpec.State.DISMISSED):
             notebook = notebooks.create_markdown_notebook_in_folder(
-                self.team.id, title=f"{name} {state}", markdown="# Spec", folder=f"{name}/Specs"
+                self.team.id,
+                title=f"{name} {state}",
+                markdown="# Spec",
+                folder=f"{name}/Specs",
+                user_id=None,
+                created_by_id=None,
             )
             SignalSpaceSpec.all_teams.create(team=self.team, space=row, notebook_id=notebook.id, state=state)
         return space
@@ -427,6 +443,28 @@ class TestSpaceList(SpacesAPITestCase):
         )
         assert all(row["goals"][0]["insight"]["name"].endswith("conversion") for row in second.json()["results"])
         assert len(five_spaces.captured_queries) == len(one_space.captured_queries)
+
+    def test_open_spec_count_matches_the_spec_list(self) -> None:
+        space = self._create_space("Checkout")
+        row = self._space_row(space["id"])
+        shown, trashed, hidden = (
+            notebooks.create_markdown_notebook_in_folder(
+                self.team.id, title=title, markdown="", folder="Checkout/Specs", user_id=None, created_by_id=None
+            ).id
+            for title in ("Shown", "Trashed", "Hidden")
+        )
+        for notebook_id in (shown, trashed, hidden):
+            SignalSpaceSpec.all_teams.create(
+                team=self.team, space=row, notebook_id=notebook_id, state=SignalSpaceSpec.State.DRAFT
+            )
+        notebooks.delete_notebook(self.team.id, trashed, user_id=None)
+        self._become_a_member_under_access_control()
+        AccessControl.objects.create(team=self.team, resource="notebook", resource_id=str(hidden), access_level="none")
+
+        counts = self.client.get(self._url(space["id"])).json()["counts"]
+        specs = self.client.get(self._url(space["id"], "specs")).json()
+
+        assert counts["open_specs"] == specs["count"] == 1
 
 
 class TestSpaceIsolation(SpacesAPITestCase):

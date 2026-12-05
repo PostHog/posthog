@@ -3,12 +3,14 @@ from posthog.test.base import BaseTest
 from unittest.mock import Mock, patch
 
 from django.apps import apps
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 
 from asgiref.sync import async_to_sync
 from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
-from posthog.models import OrganizationMembership
+from posthog.models import FileSystem, OrganizationMembership, Team
 from posthog.models.sharing_configuration import SharingConfiguration
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
@@ -17,7 +19,13 @@ from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.notebooks.backend import logic
 from products.notebooks.backend.analytics import NotebookCreationSource
 from products.notebooks.backend.facade import api, content
-from products.notebooks.backend.facade.contracts import NotebookCellLimitExceeded, NotebookContentEditNotAllowed
+from products.notebooks.backend.facade.contracts import (
+    NotebookAccessDenied,
+    NotebookCellLimitExceeded,
+    NotebookContentEditNotAllowed,
+    NotebookNotFound,
+    NotebookVersionConflict,
+)
 from products.notebooks.backend.models import Notebook, ResourceNotebook
 from products.notebooks.backend.sql_v2_state import MAX_NOTEBOOK_CELLS
 
@@ -65,9 +73,83 @@ class TestNotebooksFacade(BaseTest):
         self.assertIsNone(api.get_notebook(self.team.id, notebook.short_id))
         self.assertIsNotNone(api.get_notebook(self.team.id, notebook.short_id, include_deleted=True))
 
-    def test_notebook_exists_is_team_scoped(self):
-        from posthog.models import Team
+    def test_markdown_edits_preserve_search_text_and_version(self):
+        created = api.create_markdown_notebook_in_folder(
+            self.team.pk, title="Checklist", markdown="First", folder="Notes", user_id=None, created_by_id=None
+        )
+        files = FileSystem.objects.filter(team=self.team, type="notebook", ref=created.short_id)
+        original = files.values_list("pk", "path").get()
+        with CaptureQueriesContext(connection) as queries:
+            current = api.replace_notebook_markdown(
+                self.team.pk, created.id, markdown="Second", base_version=created.version, user_id=self.user.pk
+            )
+        assert files.values_list("pk", "path").get() == original
+        assert not any(
+            FileSystem._meta.db_table in q["sql"] and q["sql"].startswith(("UPDATE", "INSERT", "DELETE"))
+            for q in queries
+        )
+        assert current.version == created.version + 1
+        assert current.last_modified_by_id == self.user.pk
+        assert api.get_markdown_notebook(self.team.pk, created.id, user_id=None) == current
+        with pytest.raises(NotebookVersionConflict) as conflict:
+            api.replace_notebook_markdown(
+                self.team.pk, created.id, markdown="Stale", base_version=created.version, user_id=None
+            )
+        assert conflict.value.current_version == current.version
+        api.rename_notebook(self.team.pk, created.id, title="Progress", user_id=self.user.pk)
+        stored = api.get_notebook(self.team.pk, created.short_id)
+        assert stored is not None
+        assert (stored.title, stored.version, stored.text_content) == ("Progress", current.version, "Second")
+        renamed = api.get_markdown_notebook(self.team.pk, created.id, user_id=None)
+        assert renamed is not None
+        assert renamed.markdown == "Second"
 
+    def test_viewer_cannot_create_or_rename_notebook(self):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        membership = OrganizationMembership.objects.get(organization=self.organization, user=self.user)
+        membership.level = OrganizationMembership.Level.MEMBER
+        membership.save()
+        created = api.create_markdown_notebook_in_folder(
+            self.team.pk, title="Original", markdown="", folder="Notes", user_id=None, created_by_id=None
+        )
+        AccessControl.objects.create(
+            team=self.team, resource="notebook", resource_id=str(created.id), access_level="viewer"
+        )
+        with pytest.raises(NotebookAccessDenied):
+            api.rename_notebook(self.team.pk, created.id, title="Wrong", user_id=self.user.pk)
+        readable = api.get_markdown_notebook(self.team.pk, created.id, user_id=self.user.pk)
+        assert readable is not None and readable.title == "Original"
+        AccessControl.objects.create(team=self.team, resource="notebook", access_level="viewer")
+        with pytest.raises(NotebookAccessDenied):
+            api.create_markdown_notebook_in_folder(
+                self.team.pk, title="Denied", markdown="", folder="Notes", user_id=self.user.pk, created_by_id=None
+            )
+        attributed = api.create_markdown_notebook_in_folder(
+            self.team.pk, title="Attributed", markdown="", folder="Notes", user_id=None, created_by_id=self.user.pk
+        )
+        assert attributed.created_by_id == self.user.pk
+
+    def test_document_access_is_team_scoped(self):
+        created = api.create_markdown_notebook_in_folder(
+            self.team.pk, title="Receipts", markdown="Text", folder="Notes", user_id=None, created_by_id=None
+        )
+        other = Team.objects.create(organization=self.organization)
+        assert api.get_markdown_notebook(other.pk, created.id, user_id=None) is None
+        assert api.live_notebook_headers(other.pk, [created.id], user_id=None) == {}
+        with pytest.raises(NotebookNotFound):
+            api.rename_notebook(other.pk, created.id, title="Wrong", user_id=None)
+        with pytest.raises(NotebookNotFound):
+            api.replace_notebook_markdown(other.pk, created.id, markdown="", base_version=created.version, user_id=None)
+        with pytest.raises(NotebookNotFound):
+            api.delete_notebook(other.pk, created.id, user_id=None)
+        api.delete_notebook(self.team.pk, created.id, user_id=None)
+        assert api.get_markdown_notebook(self.team.pk, created.id, user_id=None) is None
+        assert api.live_notebook_headers(self.team.pk, [created.id], user_id=None) == {}
+
+    def test_notebook_exists_is_team_scoped(self):
         notebook = Notebook.objects.create(team=self.team, title="t")
         other_team = Team.objects.create(organization=self.organization, name="other")
         self.assertTrue(api.notebook_exists(self.team.id, notebook.short_id))
@@ -92,7 +174,12 @@ class TestNotebooksFacade(BaseTest):
     def test_create_markdown_notebook_in_folder_keeps_nothing_when_filing_fails(self, _write, _capture) -> None:
         with pytest.raises(RuntimeError, match="was not filed"):
             api.create_markdown_notebook_in_folder(
-                self.team.id, title="Checkout context", markdown="# Checkout", folder="Checkout"
+                self.team.id,
+                title="Checkout context",
+                markdown="# Checkout",
+                folder="Checkout",
+                user_id=None,
+                created_by_id=None,
             )
 
         assert not Notebook.objects.filter(team=self.team, title="Checkout context").exists()

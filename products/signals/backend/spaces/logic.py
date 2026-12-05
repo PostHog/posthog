@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Collection, Sequence
 from uuid import UUID
 
@@ -136,6 +137,7 @@ def create_space(
             title=title[:_MAX_NOTEBOOK_TITLE_LENGTH],
             markdown=CONTEXT_TEMPLATE,
             folder=collection.path,
+            user_id=user.id,
             created_by_id=user.id,
         )
         space = SignalSpace(
@@ -226,11 +228,13 @@ def delete_space(space: SignalSpace) -> None:
         SignalSpace.live(space.team_id).select_for_update(of=("self",)).get(pk=space.pk).delete()
 
 
-def count_space_contents(space_ids: Collection[UUID], *, report_team_id: int) -> dict[UUID, SpaceCounts]:
-    """The counts for each of these spaces, in three queries for the whole set.
+def count_space_contents(space_ids: Collection[UUID], *, report_team_id: int, reader: User) -> dict[UUID, SpaceCounts]:
+    """The counts for each of these spaces. The number of queries does not grow with the set.
 
     A space belongs to the canonical team, but reports belong to one environment, so
-    `open_reports` counts only the reports of team `report_team_id`.
+    `open_reports` counts only the reports of team `report_team_id`. `open_specs` counts the open
+    specs that the spec list shows `reader`: a spec whose notebook is in the trash or hidden from
+    the reader is left out.
     """
     if not space_ids:
         return {}
@@ -240,7 +244,7 @@ def count_space_contents(space_ids: Collection[UUID], *, report_team_id: int) ->
         )
     )
     scouts = _count_by_space(SignalScoutConfig.all_teams.filter(space_id__in=space_ids))
-    open_specs = _count_by_space(SignalSpaceSpec.all_teams.filter(space_id__in=space_ids, state__in=OPEN_SPEC_STATES))
+    open_specs = _count_open_specs(space_ids, reader=reader)
     return {
         space_id: SpaceCounts(
             open_reports=open_reports.get(space_id, 0),
@@ -255,6 +259,21 @@ def _count_by_space(queryset) -> dict[UUID, int]:
     return dict(queryset.values("space_id").annotate(count=Count("id")).values_list("space_id", "count"))
 
 
+def _count_open_specs(space_ids: Collection[UUID], *, reader: User) -> dict[UUID, int]:
+    rows = list(
+        SignalSpaceSpec.all_teams.filter(space_id__in=space_ids, state__in=OPEN_SPEC_STATES).values_list(
+            "space_id", "team_id", "notebook_id"
+        )
+    )
+    notebook_ids_by_team: dict[int, list[UUID]] = {}
+    for _, team_id, notebook_id in rows:
+        notebook_ids_by_team.setdefault(team_id, []).append(notebook_id)
+    shown: set[UUID] = set()
+    for team_id, notebook_ids in notebook_ids_by_team.items():
+        shown.update(notebooks.live_notebook_headers(team_id, notebook_ids, user_id=reader.pk))
+    return dict(Counter(space_id for space_id, _, notebook_id in rows if notebook_id in shown))
+
+
 def describe_spaces(spaces: Sequence[SignalSpace], *, team: Team, user: User) -> list[Space]:
     """Each space with its goals and counts, as `user` may read it. The query count does not grow with the list.
 
@@ -266,7 +285,7 @@ def describe_spaces(spaces: Sequence[SignalSpace], *, team: Team, user: User) ->
         goals_by_space[goal.space_id].append(goal)
     all_goals = [goal for goals in goals_by_space.values() for goal in goals]
     insights = _viewable_goal_insights(all_goals, team=team, user=user)
-    counts = count_space_contents(space_ids, report_team_id=team.id)
+    counts = count_space_contents(space_ids, report_team_id=team.id, reader=user)
     notebook_short_ids = notebooks.live_notebook_short_ids(
         canonical_team(team).id, [space.context_notebook_id for space in spaces if space.context_notebook_id]
     )
