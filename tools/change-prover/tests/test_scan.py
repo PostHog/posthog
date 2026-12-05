@@ -129,6 +129,24 @@ PNPM_V5_HEAD = (
 )
 
 
+PNPM_BOOT = """---
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    packageManagerDependencies:
+      pnpm:
+        specifier: 12.23.0
+        version: 12.23.0
+
+packages:
+
+  pnpm@12.23.0:
+    resolution: {integrity: sha512-cccc}
+
+---
+"""
 PNPM_ADDED = {
     ("npm", "@scope/added", "2.0.0-beta.1", ""),
     ("npm", "left-pad", "1.3.1", ""),
@@ -147,6 +165,7 @@ PNPM_ADDED = {
     [
         ("pnpm-lock.yaml", PNPM_BASE, PNPM_HEAD, PNPM_ADDED),
         ("pnpm-lock.yaml", PNPM_BASE, PNPM_HEAD.replace("\npackages:\n", "\npackages: # comment\n"), PNPM_ADDED),
+        ("pnpm-lock.yaml", PNPM_BASE, PNPM_BOOT + PNPM_HEAD, PNPM_ADDED | {("npm", "pnpm", "12.23.0", "")}),
         ("pnpm-lock.yaml", "", PNPM_BASE, {("npm", "@scope/kept", "1.0.0", ""), ("npm", "left-pad", "1.3.0", "")}),
         ("pnpm-lock.yaml", PNPM_V5_BASE, PNPM_V5_HEAD, {("npm", "@scope/added", "2.0.0", "")}),
         (

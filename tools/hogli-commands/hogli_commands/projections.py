@@ -290,7 +290,8 @@ class OutputFormatter:
             lock = tomllib.loads((self.repo_root / formatter.lockfile).read_text())
             return next(package["version"] for package in lock["package"] if package["name"] == formatter.package)
         loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-        lock = yaml.load((self.repo_root / formatter.lockfile).read_text(), Loader=loader)
+        # pnpm 12 writes a boot document ahead of the dependency graph, which is always the last document.
+        lock = list(yaml.load_all((self.repo_root / formatter.lockfile).read_text(), Loader=loader))[-1]
         return lock["importers"]["."]["devDependencies"][formatter.package]["version"]
 
     def _command(self, formatter: Formatter) -> list[str]:

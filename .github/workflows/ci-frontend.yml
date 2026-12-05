@@ -740,14 +740,6 @@ jobs:
                   run-id: ${{ steps.master-run.outputs.id }}
                   github-token: ${{ github.token }}
 
-            - name: Install pnpm
-              if: steps.base-reports.outcome != 'success'
-              uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-            - name: Fix node-gyp permissions
-              if: steps.base-reports.outcome != 'success'
-              run: find ~/setup-pnpm -name gyp_main.py -exec chmod +x {} +
-
             - name: Mint setup-action GitHub token
               id: setup-gh-token
               if: >-
@@ -760,29 +752,12 @@ jobs:
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
                   skip-token-revoke: true
 
-            - name: Set up Node.js
-              if: steps.base-reports.outcome != 'success'
-              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-              with:
-                  node-version-file: .nvmrc
-                  token: ${{ steps.setup-gh-token.outputs.token || github.token }}
-
-            - name: Get pnpm store path
-              id: pnpm-store
-              if: steps.base-reports.outcome != 'success'
-              run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-
-            - name: Restore pnpm cache
-              if: steps.base-reports.outcome != 'success'
-              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-              with:
-                  path: ${{ steps.pnpm-store.outputs.path }}
-                  key: pnpm-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
-                  restore-keys: pnpm-${{ runner.os }}-
-
             - name: Install package.json dependencies with pnpm
               if: steps.base-reports.outcome != 'success'
-              run: pnpm --filter=@posthog/playwright... install --frozen-lockfile
+              uses: ./.github/actions/pnpm-install
+              with:
+                  install-command: pnpm --filter=@posthog/playwright... install --frozen-lockfile
+                  token: ${{ steps.setup-gh-token.outputs.token || github.token }}
 
             - name: Prepare frontend
               if: steps.base-reports.outcome != 'success'

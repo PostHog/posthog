@@ -86,7 +86,7 @@ def load_yaml(text: bytes) -> dict[str, Any]:
         for event in yaml.parse(decoded, Loader=StrictLoader):
             if isinstance(event, yaml.AliasEvent) or getattr(event, "tag", None) is not None:
                 raise Refused("a YAML file uses an alias or an explicit tag")
-            # pnpm takes a lockfile that opens with `---` for a metadata document with the lockfile after it.
+            # `load_lockfile` splits a boot document off by text before this runs, as pnpm does.
             if getattr(event, "explicit", False):
                 raise Refused("a YAML file uses a document marker")
         loaded = yaml.load(decoded, Loader=StrictLoader) or {}
@@ -97,15 +97,64 @@ def load_yaml(text: bytes) -> dict[str, Any]:
     return loaded
 
 
-def comparable(lockfile: bytes) -> dict[str, Any]:
+def _is_boot_group(group: object) -> bool:
+    return isinstance(group, dict) and all(
+        isinstance(entry, dict)
+        and set(entry) == {"specifier", "version"}
+        and all(isinstance(value, str) for value in entry.values())
+        for entry in group.values()
+    )
+
+
+def _check_boot(boot: dict[str, Any]) -> None:
+    """Refuse a boot document in any shape but the one pnpm 12 writes.
+
+    pnpm ignores a key it does not know, so a key outside this shape could carry what this proof
+    never reads.
+    """
+    importers = boot.get("importers")
+    root = importers.get(".") if isinstance(importers, dict) else None
+    if not (
+        set(boot) == {"lockfileVersion", "importers", "packages", "snapshots"}
+        and boot["lockfileVersion"] == "9.0"
+        and isinstance(importers, dict)
+        and set(importers) == {"."}
+        and isinstance(root, dict)
+        and "configDependencies" in root
+        and set(root) <= {"configDependencies", "packageManagerDependencies"}
+        and all(_is_boot_group(group) for group in root.values())
+        and isinstance(boot["packages"], dict)
+        and isinstance(boot["snapshots"], dict)
+    ):
+        raise Refused("a lockfile's boot document is not the shape pnpm writes")
+
+
+def load_lockfile(text: bytes) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """The boot document, when the lockfile has one, and the lockfile document after it.
+
+    pnpm splits the text rather than the YAML stream: a file that opens with `---` holds a boot
+    document up to the next `---` line, and the lockfile after it. Each half is then read as one
+    document, so a third document is refused. pnpm's reader is in `crates/lockfile/src/yaml_documents.rs`.
+    """
+    if not text.startswith(b"---\n"):
+        return None, load_yaml(text)
+    boot_text, separator, lockfile_text = text[len(b"---\n") :].partition(b"\n---\n")
+    if not separator:
+        raise Refused("a lockfile opens a boot document with no lockfile after it")
+    boot = load_yaml(boot_text + b"\n")
+    _check_boot(boot)
+    return boot, load_yaml(lockfile_text)
+
+
+def comparable(lockfile: bytes) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     """The lockfile as pnpm reads it, without the one field the registry sets after resolution.
 
     npm's `deprecated` metadata follows the registry, not the resolution, so a replay cannot reproduce
-    it. Only a string under a `packages` entry is dropped, where pnpm writes it. Anywhere else it has
-    to match the replay like every other key.
+    it. Only a string under a `packages` entry of the lockfile document is dropped, where pnpm writes
+    it. Anywhere else it has to match the replay like every other key.
     """
-    loaded = load_yaml(lockfile)
+    boot, loaded = load_lockfile(lockfile)
     for entry in (loaded.get("packages") or {}).values():
         if isinstance(entry, dict) and isinstance(entry.get("deprecated"), str):
             del entry["deprecated"]
-    return loaded
+    return boot, loaded

@@ -46,7 +46,7 @@
     "engines": {
         "node": ">=26 <27"
     },
-    "packageManager": "pnpm@10.29.3",
+    "packageManager": "pnpm@10.34.9",
     "pnpm": {
         "onlyBuiltDependencies": [
             "esbuild",

@@ -71,11 +71,20 @@ def _key_before_colon(stripped: str) -> str | None:
     return key if sep else None
 
 
+def _dependency_graph(lockfile: str) -> str:
+    """The document holding the dependency graph, which is always the last one.
+
+    pnpm 12 can write a boot document, with its own pin and config dependencies,
+    ahead of it.
+    """
+    return lockfile.rpartition("\n---\n")[2]
+
+
 def _is_supported_layout(lockfile: str) -> bool:
     """Whether this parser knows the layout, read from the leading version key."""
     # pnpm writes lockfileVersion first, so only the head is worth splitting: the
     # whole file is 46k lines and this needs one of them.
-    for line in lockfile.split("\n", 8)[:8]:
+    for line in _dependency_graph(lockfile).split("\n", 8)[:8]:
         if line.startswith("lockfileVersion:"):
             version = _unquote(line[len("lockfileVersion:") :].strip())
             return version.split(".")[0] == _SUPPORTED_LOCKFILE_MAJOR
@@ -134,7 +143,7 @@ def missing_resolutions(lockfile: str) -> list[str]:
     """
     if not _is_supported_layout(lockfile):
         return []
-    lines = lockfile.splitlines()
+    lines = _dependency_graph(lockfile).splitlines()
     keys = _resolved_keys(lines)
     missing = set()
     for dependency in _importer_dependencies(lines):

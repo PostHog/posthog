@@ -27,7 +27,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 def _locked_esbuild_version() -> str:
     loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-    lock = yaml.load((REPO_ROOT / "pnpm-lock.yaml").read_text(), Loader=loader)
+    # pnpm 12 writes a boot document ahead of the dependency graph, which is always the last document.
+    lock = list(yaml.load_all((REPO_ROOT / "pnpm-lock.yaml").read_text(), Loader=loader))[-1]
     return str(lock["importers"][SERVICE]["devDependencies"]["esbuild"]["version"])
 
 
