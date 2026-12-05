@@ -155,4 +155,55 @@ GITHUB_ISSUE_SEED = CatalogSeed(
     },
 )
 
-CATALOG_SEEDS: tuple[CatalogSeed, ...] = (LINEAR_ISSUE_SEED, GITHUB_ISSUE_SEED)
+SENTRY_ISSUE_SEED = CatalogSeed(
+    source_product=SignalSourceProduct.SENTRY,
+    source_type=SignalSourceType.ISSUE,
+    adapter_kind=SignalFilterSourceDefinition.AdapterKind.WAREHOUSE,
+    initial_rollout_state=SignalFilterSourceDefinition.RolloutState.INTERNAL,
+    initial_filter_query_eligible=True,
+    bundle={
+        "schema_version": 1,
+        "fields": [
+            _field(
+                "project_slug",
+                "string",
+                "Slug of the Sentry project the issue belongs to, as in the project's URL.",
+                _json_path("project", "slug"),
+            ),
+            _field(
+                "project_id",
+                "string",
+                "ID of the Sentry project the issue belongs to.",
+                _json_path("project", "id"),
+            ),
+            _field(
+                "level",
+                "string",
+                "Severity level of the issue: fatal, error, warning, info or debug.",
+                {"kind": "column", "column": "level"},
+            ),
+            # Sentry sends the event count as a JSON string, so a root path reads it as an integer.
+            _field(
+                "event_count",
+                "integer",
+                "Number of events in the issue.",
+                {"kind": "json_path", "column": "count", "path": []},
+            ),
+            _field(
+                "user_count",
+                "integer",
+                "Number of distinct users the issue affected.",
+                {"kind": "column", "column": "user_count"},
+            ),
+        ],
+        "starter_expressions": [
+            "project_slug IN ('web', 'api')",
+            "event_count >= 5",
+            "user_count >= 2",
+            "level IN ('fatal', 'error')",
+        ],
+        "provenance": {"origin": "manual"},
+    },
+)
+
+CATALOG_SEEDS: tuple[CatalogSeed, ...] = (LINEAR_ISSUE_SEED, GITHUB_ISSUE_SEED, SENTRY_ISSUE_SEED)

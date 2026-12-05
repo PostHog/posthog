@@ -21,7 +21,12 @@ from posthog.errors import InternalCHQueryError
 from posthog.models import Team
 
 from products.signals.backend.filter_catalog_schema import CatalogBundle, JsonPathRecipe
-from products.signals.backend.filter_catalog_seeds import GITHUB_ISSUE_SEED, LINEAR_ISSUE_SEED, CatalogSeed
+from products.signals.backend.filter_catalog_seeds import (
+    GITHUB_ISSUE_SEED,
+    LINEAR_ISSUE_SEED,
+    SENTRY_ISSUE_SEED,
+    CatalogSeed,
+)
 from products.signals.backend.filter_expression import FilterValidationError
 from products.signals.backend.filter_recipes import WarehouseFilterBindings
 
@@ -347,6 +352,18 @@ class TestFilterRecipeExecution(SimpleTestCase):
                 },
                 "has(label_names, 'bug') AND has(assignee_logins, 'octocat') AND author_login = 'reporter' AND author_association NOT IN ('OWNER', 'MEMBER', 'COLLABORATOR') AND issue_type IS NULL AND milestone_title = 'v2'",
                 (["bug"], ["octocat"], "reporter", "NONE", None, "v2"),
+            ),
+            (
+                "sentry",
+                SENTRY_ISSUE_SEED,
+                {
+                    "project": json.dumps({"id": "42", "name": "Web app", "slug": "web", "platform": "javascript"}),
+                    "level": "error",
+                    "count": "17",
+                    "user_count": 3,
+                },
+                "project_slug = 'web' AND project_id = '42' AND level IN ('fatal', 'error') AND event_count >= 5 AND user_count >= 2",
+                ("web", "42", "error", 17, 3),
             ),
         ]
     )
