@@ -1,8 +1,8 @@
 ---
 covers:
   api_routes:
-    - hog_flows
-    - workflow_email_log
+    - projects:hog_flows
+    - projects:workflow_email_log
   scenes:
     - Workflow
 ---

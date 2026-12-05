@@ -1,11 +1,12 @@
 ---
 covers:
   api_routes:
-    - messaging_categories
-    - messaging_preferences
-    - messaging/preferences
-    - messaging_suppressions
-    - messaging_provider_imports
+    - projects:messaging_categories
+    - projects:messaging_preferences
+    - projects:messaging/preferences
+    - root:messaging/preferences
+    - projects:messaging_suppressions
+    - projects:messaging_provider_imports
   scenes:
     - Workflows
 ---

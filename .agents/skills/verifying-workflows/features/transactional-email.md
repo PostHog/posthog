@@ -1,12 +1,17 @@
 ---
 covers:
   api_routes:
-    - messaging/send
-    - messaging/emails
-    - messaging/attachments
-    - transactional_email_log
-    - transactional_code_emails
-    - messaging_supabase_auth_emails
+    - projects:messaging/send
+    - root:messaging/send
+    - projects:messaging/emails
+    - root:messaging/emails
+    - projects:messaging/attachments
+    - root:messaging/attachments
+    - projects:transactional_email_log
+    - projects:transactional_code_emails
+    - projects:messaging_supabase_auth_emails
+  webhooks:
+    - '^supabase/(?P<team_id>\d+)/send-email/?$'
   scenes:
     - Transactional
     - TransactionalEmailLogEntry

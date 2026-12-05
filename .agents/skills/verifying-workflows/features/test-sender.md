@@ -3,7 +3,7 @@ covers:
   action_types:
     - email_sandbox
   api_routes:
-    - workflow_email_sandbox
+    - projects:workflow_email_sandbox
 ---
 
 # PostHog test sender

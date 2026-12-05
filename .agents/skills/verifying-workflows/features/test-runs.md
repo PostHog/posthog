@@ -1,7 +1,7 @@
 ---
 covers:
   api_routes:
-    - hog_flows
+    - projects:hog_flows
   scenes:
     - Workflow
 ---

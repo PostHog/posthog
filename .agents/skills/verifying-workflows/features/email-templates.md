@@ -1,7 +1,7 @@
 ---
 covers:
   api_routes:
-    - messaging_templates
+    - projects:messaging_templates
   scenes:
     - Workflows
     - WorkflowsLibraryTemplate

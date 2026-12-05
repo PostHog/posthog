@@ -13,15 +13,15 @@ covers:
     - function_push
     - exit
   api_routes:
-    - hog_flows
-    - workflow_email_drafts
-    - workflow_tasks
-    - workflow_classifications
-    - workflow_scout_runs
-    - workflow_vision_requests
-    - workflow_slack_team_member_messages
-    - workflow_static_cohort_members
-    - workflow_message_opt_outs
+    - projects:hog_flows
+    - projects:workflow_email_drafts
+    - projects:workflow_tasks
+    - projects:workflow_classifications
+    - projects:workflow_scout_runs
+    - projects:workflow_vision_requests
+    - projects:workflow_slack_team_member_messages
+    - projects:workflow_static_cohort_members
+    - projects:workflow_message_opt_outs
   scenes:
     - Workflow
 ---

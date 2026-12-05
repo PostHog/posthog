@@ -15,4 +15,4 @@ Running a local proof is not covered by this skill yet.
 
 ## Helpers
 
-- `scripts/check_feature_map.py`: compares the `covers` front matter of the feature files with the trigger types, step types, channels, API routes and scenes in the code. CI runs it.
+- `scripts/check_feature_map.py`: compares the `covers` front matter of the feature files with the trigger types, step types, channels, API routes, webhook paths and scenes in the code. CI runs it.
