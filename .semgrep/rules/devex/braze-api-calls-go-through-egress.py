@@ -20,6 +20,22 @@ def flagged_fstring_url(instance: str):
     return requests.request("POST", f"https://rest.{instance}.braze.com/users/export/ids")
 
 
+def flagged_fstring_constant(instance: str):
+    # ruleid: braze-api-calls-go-through-egress-wide
+    base = f"https://rest.{instance}.braze.com"
+    return base
+
+
+def flagged_fstring_httpx(INSTANCE: str):
+    # ruleid: braze-api-calls-go-through-egress-wide
+    return httpx.get(f"https://rest.{INSTANCE.lower()}.braze.eu/segments/list")
+
+
+def flagged_fstring_uppercase_name(REGION: str):
+    # ruleid: braze-api-calls-go-through-egress
+    return requests.get(f"https://rest.{REGION}.braze.com/segments/list")
+
+
 def flagged_keyword_url():
     # ruleid: braze-api-calls-go-through-egress
     return requests.get(url="https://rest.fra-02.braze.eu/email/hard_bounces")
