@@ -46,7 +46,14 @@ def oldest_saved_heatmap_urls(team: "Team", limit: int = HEATMAP_FREE_CAPTURE_UR
     )
 
 
+def has_saved_capture_settings(team: "Team") -> bool:
+    return HeatmapCaptureConfigVersion.objects.for_team(team.pk).exists()
+
+
 def effective_capture_settings(team: "Team", config: TeamHeatmapConfig | None) -> EffectiveCaptureSettings:
+    if config is not None and not has_saved_capture_settings(team):
+        config = None
+
     if is_capture_all_urls_entitled(team):
         if config is None:
             return EffectiveCaptureSettings(capture_mode=TeamHeatmapConfig.CaptureMode.ALL, url_allowlist=[])
@@ -82,7 +89,8 @@ def save_capture_settings(
         config = TeamHeatmapConfig.objects.select_for_update().get(team_id=team.pk)
         before_mode = config.capture_mode
         before_allowlist = config.capture_url_allowlist
-        if before_mode == capture_mode and before_allowlist == url_allowlist:
+        unchanged = before_mode == capture_mode and before_allowlist == url_allowlist
+        if unchanged and has_saved_capture_settings(team):
             return config
 
         config.capture_mode = capture_mode
