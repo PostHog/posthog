@@ -1,25 +1,34 @@
 import { MakeLogicType, actions, connect, kea, listeners, path, reducers } from 'kea'
 import { loaders } from 'kea-loaders'
+import { router } from 'kea-router'
+
+import { lemonToast } from '@posthog/lemon-ui'
 
 import { ApiError } from 'lib/api-error'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { dayjs } from 'lib/dayjs'
 import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { projectLogic } from 'scenes/projectLogic'
+import { urls } from 'scenes/urls'
 
 import { transactionalEmailLogList, workflowEmailLogList } from 'products/messaging/frontend/generated/api'
 import type { EmailDeliveryStatusEnumApi } from 'products/messaging/frontend/generated/api.schemas'
-import { hogFlowsInFlightRetrieve, hogFlowsRetrieve } from 'products/workflows/frontend/generated/api'
+import {
+    hogFlowsInFlightRetrieve,
+    hogFlowsMessagingOverviewRetrieve,
+    hogFlowsRetrieve,
+} from 'products/workflows/frontend/generated/api'
 import type {
     HogFlowApi,
     HogFlowInFlightApi,
+    MessagingHighlightApi,
     MessagingMessageApi,
 } from 'products/workflows/frontend/generated/api.schemas'
 
 export const PEEK_LOGS_PAGE_SIZE = 20
 export const PEEK_LOG_RETENTION_DAYS = 30
 
-export type MessagingPeekTab = 'overview' | 'logs' | 'workflow' | 'audience'
+export type MessagingPeekTab = 'overview' | 'logs' | 'workflow' | 'audience' | 'code'
 
 export interface PeekLogRow {
     id: string
@@ -122,6 +131,7 @@ export interface messagingPeekLogicValues {
     logsPage: number
     logsUntil: string
     message: MessagingMessageApi | null
+    openingHighlightId: string | null
     tab: MessagingPeekTab
     workflow: HogFlowApi | null
     workflowLoading: boolean
@@ -180,11 +190,21 @@ export interface messagingPeekLogicActions {
     openPeek: (message: MessagingMessageApi) => {
         message: MessagingMessageApi
     }
+    openPeekForHighlight: (
+        highlight: MessagingHighlightApi,
+        dateFrom: string
+    ) => {
+        dateFrom: string
+        highlight: MessagingHighlightApi
+    }
     setLogsPage: (page: number) => {
         page: number
     }
     setLogsUntil: (until: string) => {
         until: string
+    }
+    setOpeningHighlightId: (id: string | null) => {
+        id: string | null
     }
     setPeekTab: (tab: MessagingPeekTab) => {
         tab: MessagingPeekTab
@@ -200,10 +220,12 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
     })),
     actions({
         openPeek: (message: MessagingMessageApi) => ({ message }),
+        openPeekForHighlight: (highlight: MessagingHighlightApi, dateFrom: string) => ({ highlight, dateFrom }),
         closePeek: true,
         setPeekTab: (tab: MessagingPeekTab) => ({ tab }),
         setLogsPage: (page: number) => ({ page }),
         setLogsUntil: (until: string) => ({ until }),
+        setOpeningHighlightId: (id: string | null) => ({ id }),
     }),
     reducers({
         message: [
@@ -233,6 +255,12 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
             {
                 openPeek: () => '',
                 setLogsUntil: (_, { until }) => until,
+            },
+        ],
+        openingHighlightId: [
+            null as string | null,
+            {
+                setOpeningHighlightId: (_, { id }) => id,
             },
         ],
     }),
@@ -317,5 +345,46 @@ export const messagingPeekLogic = kea<messagingPeekLogicType>([
             }
         },
         setLogsPage: () => actions.loadLogs(),
+        openPeekForHighlight: async ({ highlight, dateFrom }) => {
+            if (!values.currentProjectId || values.openingHighlightId) {
+                return
+            }
+            const peek = cache.peek
+            // A highlight carries no template or code email id, so a transactional one falls back to the list.
+            const editorUrl =
+                highlight.kind === 'broadcast'
+                    ? urls.broadcast(highlight.workflow_id)
+                    : highlight.kind === 'transactional'
+                      ? urls.transactional()
+                      : urls.workflow(highlight.workflow_id, 'workflow')
+            let message: MessagingMessageApi | undefined
+            actions.setOpeningHighlightId(highlight.workflow_id)
+            try {
+                const response = await hogFlowsMessagingOverviewRetrieve(String(values.currentProjectId), {
+                    workflow_ids: highlight.workflow_id,
+                    date_from: dateFrom,
+                    limit: 1,
+                })
+                message = response.messages.find((candidate) => candidate.workflow_id === highlight.workflow_id)
+            } catch {
+                if (!cache.disposables.isDisposed && cache.peek === peek) {
+                    lemonToast.error("Couldn't open this message. Try again.")
+                }
+                return
+            } finally {
+                if (!cache.disposables.isDisposed) {
+                    actions.setOpeningHighlightId(null)
+                }
+            }
+            // No breakpoint: a second click would cancel this lookup. The peek counter drops a result the sender moved past.
+            if (cache.disposables.isDisposed || cache.peek !== peek) {
+                return
+            }
+            if (message) {
+                actions.openPeek(message)
+            } else {
+                router.actions.push(editorUrl)
+            }
+        },
     })),
 ])
