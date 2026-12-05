@@ -4,6 +4,8 @@ import { Counter } from 'prom-client'
 import { defaultConfig } from '~/common/config/config'
 import { logger } from '~/common/utils/logger'
 
+import { HogConfigurationError } from './hog-error-classification'
+
 /**
  * Checks that Hog bytecode was compiled by Django for the team that runs it.
  *
@@ -46,7 +48,8 @@ export type SignedBytecode = {
     id?: string
 }
 
-export class HogBytecodeSignatureError extends Error {
+// A configuration error, so a refused event is not parked as our own failure and replayed into the same refusal.
+export class HogBytecodeSignatureError extends HogConfigurationError {
     constructor(public readonly result: Exclude<BytecodeCheckResult, 'valid'>) {
         super(`Refused to run code without a valid signature (${result}). Saving it again recompiles it and signs it.`)
         this.name = 'HogBytecodeSignatureError'
@@ -67,7 +70,8 @@ type SignatureConfig = { mode: HogBytecodeSignatureMode; keys: string[] }
 
 let config: SignatureConfig | undefined
 
-function parseMode(value: string | undefined): HogBytecodeSignatureMode {
+function parseMode(raw: string | undefined): HogBytecodeSignatureMode {
+    const value = raw?.trim().toLowerCase()
     if (value === 'off' || value === 'enforce') {
         return value
     }
@@ -89,15 +93,17 @@ function getConfig(): SignatureConfig {
 
 export function setHogBytecodeSignatureConfig(next: { mode: HogBytecodeSignatureMode; keys: string | string[] }): void {
     const keys = (Array.isArray(next.keys) ? next.keys : next.keys.split(',')).map((key) => key.trim()).filter(Boolean)
-    config = { mode: next.mode, keys }
+    // Without a key every check fails, so metric mode would only log noise. Enforce still refuses everything.
+    const mode = next.mode === 'metric' && keys.length === 0 ? 'off' : next.mode
+    config = { mode, keys }
     verified = new WeakMap()
+    programsIn = new WeakMap()
     if (next.mode !== 'off' && keys.length === 0) {
-        logger.error('🔏', 'HOG_BYTECODE_SIGNING_KEYS is empty, so no Hog bytecode signature can be checked')
+        logger.error(
+            '🔏',
+            `HOG_BYTECODE_SIGNING_KEYS is empty, so no Hog bytecode signature can be checked (mode ${mode})`
+        )
     }
-}
-
-export function hogBytecodeSignatureMode(): HogBytecodeSignatureMode {
-    return getConfig().mode
 }
 
 /** JSON with sorted keys and no whitespace. Throws on a value JSON cannot hold. */
@@ -193,17 +199,30 @@ function cachedVerify(scope: BytecodeScope, value: unknown, signature: unknown, 
     return result
 }
 
+// Every object inside a signed input tree, collected once per tree, since the tree is checked for each program in it.
+let programsIn = new WeakMap<object, WeakSet<object>>()
+
 function contains(container: unknown, target: unknown): boolean {
     if (container === target) {
         return true
     }
-    if (Array.isArray(container)) {
-        return container.some((item) => contains(item, target))
+    if (typeof container !== 'object' || container === null || typeof target !== 'object' || target === null) {
+        return false
     }
-    if (container && typeof container === 'object') {
-        return Object.values(container).some((item) => contains(item, target))
+    let nodes = programsIn.get(container)
+    if (!nodes) {
+        nodes = new WeakSet()
+        const pending: unknown[] = [container]
+        while (pending.length > 0) {
+            const node = pending.pop()
+            if (typeof node === 'object' && node !== null && !nodes.has(node)) {
+                nodes.add(node)
+                pending.push(...(Array.isArray(node) ? node : Object.values(node)))
+            }
+        }
+        programsIn.set(container, nodes)
     }
-    return false
+    return nodes.has(target)
 }
 
 const lastLogged = new Map<string, number>()
@@ -215,7 +234,15 @@ function logFailure(input: SignedBytecode, result: BytecodeCheckResult, mode: Ho
         return
     }
     if (lastLogged.size >= MAX_LOG_KEYS) {
-        lastLogged.clear()
+        for (const [loggedKey, loggedAt] of lastLogged) {
+            if (loggedAt <= now - LOG_INTERVAL_MS) {
+                lastLogged.delete(loggedKey)
+            }
+        }
+        // Still full: the counter has every failure, and the log would only repeat it.
+        if (lastLogged.size >= MAX_LOG_KEYS) {
+            return
+        }
     }
     lastLogged.set(key, now)
     logger.warn('🔏', 'Hog bytecode without a valid signature', {

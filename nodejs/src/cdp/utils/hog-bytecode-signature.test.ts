@@ -115,6 +115,13 @@ describe('hog bytecode signatures', () => {
         expect(await checkCount('invalid', 'enforce')).toBe(1)
     })
 
+    it('metric mode without a key checks nothing, since every check would fail', async () => {
+        setHogBytecodeSignatureConfig({ mode: 'metric', keys: '' })
+
+        expect(verifyBytecode({ scope: 1, bytecode, signature: undefined, source: 'hog_function' })).toBeUndefined()
+        expect(await checkCount('missing', 'metric')).toBe(0)
+    })
+
     it('enforce mode without a key refuses everything', () => {
         setHogBytecodeSignatureConfig({ mode: 'enforce', keys: '' })
 

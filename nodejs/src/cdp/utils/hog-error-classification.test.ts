@@ -5,6 +5,7 @@ import { signedForTest } from '~/cdp/_tests/signed-bytecode'
 import { compileHog } from '../templates/compiler'
 import { HogFunctionFilterGlobals } from '../types'
 import { runtimeContractHash } from './filter-runtime'
+import { HogBytecodeSignatureError } from './hog-bytecode-signature'
 import { classifyHogError } from './hog-error-classification'
 import { execHog } from './hog-exec'
 
@@ -93,6 +94,10 @@ describe('classifyHogError', () => {
             expect(classifyHogError('a string', { runtimeContract: runtime })).toBe('platform')
             expect(classifyHogError(undefined, { runtimeContract: runtime })).toBe('platform')
         })
+    })
+
+    it('a refusal of unsigned bytecode is the owner config, so it is not parked as ours', () => {
+        expect(classifyHogError(new HogBytecodeSignatureError('missing'), { runtimeContract: runtime })).toBe('config')
     })
 
     it('follows the cause chain, so a wrapped input error keeps its class', () => {
