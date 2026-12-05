@@ -1,5 +1,6 @@
 SQL_V2_CELL_GUIDANCE = """- Component tags such as `<Query … />`, `<SQLV2 … />`, and `<PythonV2 … />` render a `title` prop in their block header. Keep the titles already there, and give any tag you add a short one saying what it shows, so a reader can skim the notebook without opening each block
-- `<SQLV2 />` and `<PythonV2 />` carry their body in a `code` prop holding the SQL or Python as a string. Only `<Query />` takes a `query` prop holding a query object, so never give a code cell a `query` prop"""
+- `<SQLV2 />` and `<PythonV2 />` carry their body in a `code` prop holding the SQL or Python as a string. Only `<Query />` takes a `query` prop holding a query object, so never give a code cell a `query` prop
+- Add `hideInput` to new `<SQLV2 />` cells so readers see the results first and can expand SQL to inspect the query. Leave results visible. Preserve visibility choices on existing cells, and use `hideInput={false}` when the user asks to show the SQL"""
 
 WIDGET_CELL_GUIDANCE = """- Generated widgets are available. When the user asks to add a widget or custom interactive visualization, insert `<Widget title="Interactive visualization" prompt="Describe the requested visualization here" />` as notebook markdown, outside a code fence
 - Put the user's requirements in `prompt`. Use the `Widget` tag, not `GenUI` or `GeneratedWidget`. Do not write the generated source or invent artifact IDs

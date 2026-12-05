@@ -1,3 +1,4 @@
+import { parseMarkdownNotebook } from './markdown'
 import {
     insertNotebookAIFollowUpPromptAfterResponse,
     preserveNotebookAIQuestion,
@@ -21,6 +22,26 @@ function replaceMarkdown(
 }
 
 describe('notebookAI', () => {
+    it.each([
+        ['<SQLV2 code="SELECT 1" />', true],
+        ['<SQLV2 code="SELECT 1" hideInput={false} />', false],
+        [
+            '<Query query={{"kind":"DataVisualizationNode","source":{"kind":"HogQLQuery","query":"SELECT 1"}}} />',
+            undefined,
+        ],
+        ['<PythonV2 code="print(1)" />', undefined],
+        ['<Query query={{"kind":"TrendsQuery"}} />', undefined],
+    ])('defaults only AI SQL inputs to collapsed: %s', (generated, hideInput) => {
+        const existing = '<SQLV2 code="SELECT 2" />'
+        for (const insert of [replaceNotebookAIResponseMarkdown, streamNotebookAIResponseMarkdown]) {
+            const result = insert(`${existing}\n\nThinking...`, 1, generated, 1, ['SQLV2', 'PythonV2', 'Query'])
+            const nodes = parseMarkdownNotebook(result.markdown).nodes
+            expect(nodes[0]).toMatchObject({ type: 'component', props: { code: 'SELECT 2' } })
+            expect(nodes[0].type === 'component' && nodes[0].props.hideInput).toBeUndefined()
+            expect(nodes[1].type === 'component' && nodes[1].props.hideInput).toBe(hideInput)
+        }
+    })
+
     it.each([true, false])('preserves the prompt in a full artifact only when requested: %s', (keepQuestion) => {
         const content = '# Chart notes\n\n---\n\n<SQLV2 code="SELECT 1" />\n\n<Widget prompt="Plot the results" />'
         const question = '**You:** Add a chart section'
@@ -43,7 +64,13 @@ describe('notebookAI', () => {
         const fenced = `\`\`\`mdx\n${component}\n\`\`\``
         for (const insert of [replaceNotebookAIResponseMarkdown, streamNotebookAIResponseMarkdown]) {
             expect(insert('Thinking...', 0, fenced, 1, enabledTags as string[]).markdown).toBe(
-                enabled ? (tag === 'Comment' ? '<!--  -->' : component) : fenced
+                enabled
+                    ? tag === 'Comment'
+                        ? '<!--  -->'
+                        : tag === 'SQLV2'
+                          ? '<SQLV2 title="Example" hideInput />'
+                          : component
+                    : fenced
             )
         }
     })
@@ -167,19 +194,42 @@ describe('notebookAI', () => {
         })
     })
 
-    it('continues streaming when an earlier generated AI block was deleted', () => {
-        const result = streamNotebookAIResponseMarkdown(
-            '# Notebook\n\nSecond paragraph\n\nThird paragraph still writing',
-            3,
-            'First paragraph\n\nSecond paragraph\n\nThird paragraph finished\n\nFourth paragraph still writing',
-            3
-        )
-
-        expect(result).toEqual({
-            markdown: '# Notebook\n\nSecond paragraph\n\nThird paragraph finished\n\nFourth paragraph still writing',
+    it.each([
+        {
+            name: 'paragraph',
+            currentMarkdown: '# Notebook\n\nSecond paragraph\n\nThird paragraph still writing',
             responseNodeIndex: 3,
             responseNodeCount: 3,
-        })
+            insertedMarkdown:
+                'First paragraph\n\nSecond paragraph\n\nThird paragraph finished\n\nFourth paragraph still writing',
+            expected: {
+                markdown:
+                    '# Notebook\n\nSecond paragraph\n\nThird paragraph finished\n\nFourth paragraph still writing',
+                responseNodeIndex: 3,
+                responseNodeCount: 3,
+            },
+        },
+        {
+            name: 'SQL cell with default visibility',
+            currentMarkdown: '# Notebook\n\n<SQLV2 code="SELECT 2" hideInput />',
+            responseNodeIndex: 2,
+            responseNodeCount: 2,
+            insertedMarkdown: '<SQLV2 code="SELECT 1" />\n\n<SQLV2 code="SELECT 2" />\n\nSummary',
+            expected: {
+                markdown: '# Notebook\n\n<SQLV2 code="SELECT 2" hideInput />\n\nSummary',
+                responseNodeIndex: 2,
+                responseNodeCount: 2,
+            },
+        },
+    ])('continues streaming when an earlier generated $name was deleted', (testCase) => {
+        const result = streamNotebookAIResponseMarkdown(
+            testCase.currentMarkdown,
+            testCase.responseNodeIndex,
+            testCase.insertedMarkdown,
+            testCase.responseNodeCount
+        )
+
+        expect(result).toEqual(testCase.expected)
     })
 
     it('continues streaming when a middle generated AI block was deleted', () => {

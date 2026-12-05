@@ -1,6 +1,6 @@
 import { parseMarkdownNotebook, serializeMarkdownNotebook } from './markdown'
 import type { NotebookBlockNode } from './types'
-import { getNodeFingerprint, getNodeSignature, getNodeText } from './utils'
+import { getNodeFingerprint, getNodeSignature, getNodeText, withNotebookAIQueryVisibility } from './utils'
 
 export const NOTEBOOK_AI_WRITING_PLACEHOLDER = 'Thinking...'
 
@@ -194,7 +194,7 @@ function applyNotebookAIResponseMarkdown(
         document.nodes,
         responseNodeIndex,
         parsedReplacementNodes
-    )
+    ).map(withNotebookAIQueryVisibility)
     if (!replacementNodes.length) {
         return { markdown, responseNodeIndex }
     }
@@ -243,7 +243,7 @@ function applyNotebookAIStreamResponseMarkdown(
         document.nodes,
         currentResponseNodeIndex,
         parsedReplacementNodes
-    )
+    ).map(withNotebookAIQueryVisibility)
     if (!replacementNodes.length) {
         return { markdown, responseNodeIndex, responseNodeCount: Math.max(1, replacedNodeCount) }
     }
