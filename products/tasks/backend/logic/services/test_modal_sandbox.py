@@ -1,11 +1,13 @@
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 from unittest.mock import MagicMock, patch
 
 from django.conf import settings
+from django.test import override_settings
 
 from modal.exception import TimeoutError as ModalTimeoutError
 
@@ -23,6 +25,7 @@ from products.tasks.backend.logic.services.modal_sandbox import (
     STREAMLIT_MODAL_APP_NAME,
     ModalSandbox,
     _prepare_local_modal_build_context,
+    _published_image_for_checkout,
 )
 from products.tasks.backend.logic.services.sandbox import (
     FULL_HISTORY_ORIGIN_PRODUCTS,
@@ -440,3 +443,51 @@ class TestLocalModalBuildContext:
         finally:
             shutil.rmtree(context_dir, ignore_errors=True)
             _prepare_local_modal_build_context.cache_clear()
+
+
+class TestPublishedImageForCheckout:
+    IMAGE = "ghcr.io/posthog/posthog-sandbox-base"
+    REFERENCE = f"{IMAGE}@sha256:abc"
+    DOCKERFILE = "FROM ubuntu:24.04\nARG AGENT_VERSION=2.4.1\nARG AGENT_TARBALL_SHA256=aaa\nRUN install-agent\n"
+    AGENT_BUMP = DOCKERFILE.replace("2.4.1", "2.4.2").replace("aaa", "bbb")
+
+    @pytest.fixture
+    def repo(self, tmp_path: Path) -> Path:
+        dockerfile = tmp_path / "products/tasks/backend/sandbox/images/Dockerfile.sandbox-base"
+        dockerfile.parent.mkdir(parents=True)
+        dockerfile.write_text(self.DOCKERFILE)
+        for args in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
+            subprocess.run(["git", *args], cwd=tmp_path, check=True)
+        return tmp_path
+
+    @pytest.mark.parametrize(
+        "force, dockerfile, registry_fails, expected",
+        [
+            (False, DOCKERFILE, False, REFERENCE),
+            (False, AGENT_BUMP, False, REFERENCE),
+            (False, AGENT_BUMP.replace("install-agent", "install-agent --verbose"), False, None),
+            (False, DOCKERFILE.replace("ubuntu:24.04", "debian"), False, None),
+            (False, DOCKERFILE, True, None),
+            (True, DOCKERFILE, False, None),
+        ],
+        ids=[
+            "inputs_match",
+            "agent_pin_bump_only",
+            "agent_pin_bump_and_other_change",
+            "inputs_differ",
+            "registry_unreachable",
+            "force_local_build",
+        ],
+    )
+    def test_pulls_only_when_inputs_match_master(self, repo, force, dockerfile, registry_fails, expected):
+        revision = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        (repo / "products/tasks/backend/sandbox/images/Dockerfile.sandbox-base").write_text(dockerfile)
+        registry = patch(
+            "products.tasks.backend.logic.services.modal_sandbox._published_master_image",
+            side_effect=ConnectionError("ghcr.io unreachable") if registry_fails else None,
+            return_value=(self.REFERENCE, revision),
+        )
+        with override_settings(BASE_DIR=str(repo), SANDBOX_FORCE_LOCAL_IMAGE_BUILD=force), registry:
+            assert _published_image_for_checkout(self.IMAGE) == expected
