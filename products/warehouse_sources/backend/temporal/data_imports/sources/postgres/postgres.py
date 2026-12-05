@@ -302,6 +302,11 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     # network blip mid-handshake — and recovers on reconnect. Never the unsupported-SSL signal,
     # which is the distinct "server does not support SSL" message.
     "ssl syscall error",
+    # The plain-TCP form of the same socket-level drop: libpq reports a reset while it opens the
+    # connection as "connection to server at ... failed: Connection reset by peer". A pooler,
+    # firewall or load balancer that resets one connection lets the next one through. The retry is
+    # bounded, so a firewall that resets every connection still fails once the attempts run out.
+    "connection reset by peer",
     "no connection to the server",
     "terminating connection due to",
     # psycopg's own message when libpq finds the socket already gone (PGconn.socket
@@ -455,6 +460,15 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     # backoff succeeds once the provider brings a member back up. Match the stable phrase
     # and exclude the volatile branch id.
     "no running members available for branch",
+    # A bare TCP RST, at connect time ("... failed: Connection reset by peer") or mid-stream
+    # ("could not receive data from server: Connection reset by peer"). Unlike libpq's bare
+    # "Connection refused" (nothing listening) or "Connection timed out" (no response at all) —
+    # both permanent wrong-host/port or firewall conditions that stay non-retryable, see source.py
+    # — a reset means something on the path actively killed an otherwise-reachable connection: a
+    # stateful firewall or load balancer idle-culling it, a backend's listen queue momentarily
+    # full, or the server restarting mid-handshake. Same transient class as the other drops above;
+    # a fresh connect recovers once whatever reset the connection clears.
+    "connection reset by peer",
 )
 
 # Supavisor (Supabase's connection pooler) doesn't surface a dropped upstream connection with a
@@ -534,6 +548,10 @@ _CONNECTION_LIMIT_ERROR_SUBSTRINGS = (
     "max clients reached in session mode",
     "max client connections reached",
     "no more connections allowed (max_client_conn)",
+    # Odyssey's own pooler-full refusal, e.g. "too many active clients for user (pool_size for
+    # user <role> reached <n>)". Distinct wording from every pooler above, so it needs its own
+    # substring; the parenthesised role/limit is volatile, so match the stable prefix only.
+    "too many active clients for user",
 )
 
 # Exception types that can carry a connection-dropped error. ProtocolViolation is
