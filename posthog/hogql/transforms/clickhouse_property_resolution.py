@@ -174,14 +174,16 @@ def resolve_materialized_property_source(
         raise QueryError(f"Can't resolve field {field_type.name} on table {table_name}")
     field_name = field.name
 
-    # flag_evaluations_json sorts by flag_key, which holds properties.$feature_flag. A filter on flag_key lets ClickHouse
-    # skip the rows of other flags.
+    # flag_evaluations_json has the flag_key and response columns of the legacy table, with the same values. Reading them
+    # filters on the flag_key sort key and reads a '' or 'null' response as NULL, as on the legacy table. The table has no
+    # session_id column.
     if (
         field_name == "properties"
-        and property_name == "$feature_flag"
+        and property_name != "$session_id"
+        and (typed_column := FLAG_EVALUATIONS_PROPERTY_COLUMNS.get(property_name))
         and reads_flag_evaluations_json_table(table_type.table, context)
     ):
-        return MaterializedPropertySource(kind="materialized_column", column="flag_key", is_nullable=False)
+        return MaterializedPropertySource(kind="materialized_column", column=typed_column, is_nullable=False)
 
     if json_source := resolve_json_subcolumn_source(field_type, field_name, property_name, context):
         return json_source

@@ -76,6 +76,11 @@ class TestFlagEvaluationsJsonPrinting(BaseTest):
             ("virtual_flag_key", "properties.`$feature/x`", "flag_evaluations.properties.`$feature_flags`"),
             ("flag_key_sort_key", "properties.$feature_flag", "flag_evaluations.flag_key"),
             (
+                "response_sentinels_read_null",
+                "properties.$feature_flag_response",
+                "nullIf(nullIf(flag_evaluations.response, ''), 'null')",
+            ),
+            (
                 "json_has",
                 "JSONHas(properties, '$feature_flag_response')",
                 "isNotNull(flag_evaluations.properties.`$feature_flag_response`)",
