@@ -124,6 +124,8 @@ describe("Slack product", () => {
         (session.identityInstructions ?? "").includes("PostHog Slack app"),
       ).toBe(slackReply);
       expect(session.replySurface).toBe(slackReply ? "slack" : undefined);
+      // Slack draws no `show_actions` buttons, so a prompt that offers one leaves a reply pointing at nothing.
+      expect(session.actionButtons).toBe(slackReply ? false : undefined);
       expect(session.closingInstructions).toBe(
         slackReply ? SIMPLIFIED_TECHNICAL_ENGLISH_INSTRUCTION : undefined,
       );

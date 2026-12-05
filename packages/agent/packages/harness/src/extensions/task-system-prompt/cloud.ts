@@ -19,6 +19,8 @@ import {
 } from "./task-summary";
 
 export interface CloudTaskPromptOptions {
+  /** False when the reply surface ignores `show_actions`, as Slack does. Defaults to true. */
+  actionButtons?: boolean;
   apiUrl: string;
   baseBranch?: string;
   createPr?: boolean;
@@ -182,6 +184,17 @@ You have GitHub access in this session.`;
     }
 
     const settingsUrl = `${this.options.apiUrl.replace(/\/$/, "")}/project/${this.options.projectId}/settings/user-personal-integrations`;
+    // The reply surface keeps only the text after the last tool call, so an explanation written
+    // before `show_actions` never reaches a reader whose surface draws no buttons, such as Slack.
+    const offerInstructions =
+      this.options.actionButtons === false
+        ? `- This reply surface does not draw buttons. Do not call \`show_actions\`, and do not refer to a button.
+- Put the settings link in your final message, next to the explanation.`
+        : `- Write the access explanation first.
+- Then call \`show_actions\` with one \`compose\` action.
+- Use the label \`Try again in a new task\` and prefill the original repository request.
+- Include the exact \`owner/repo\` in the action when you know it.
+- Do not follow the button with a message that only points at it.`;
     return `
 ## GitHub access
 This session has no authenticated GitHub access.
@@ -191,14 +204,14 @@ This session has no authenticated GitHub access.
 - Codebase analysis and code review require readable repository content.
 - Publishing changes requires authenticated GitHub access.
 
-Only when the requested work requires unavailable private repository or publishing access:
+Questions about data, analytics, metrics, events, insights, dashboards, or any other PostHog product do not need GitHub. Answer them with PostHog data, and do not mention GitHub or a connection in the answer.
+
+Only when the user explicitly asks for a code change, a pull request, or a read of source code that is in a private repository you cannot reach:
 - If the required access is unavailable, do not replace the requested code work with generic guidance or PostHog data analysis.
 - Tell the user to connect GitHub at ${settingsUrl}.
 - The connection applies to a new task, not this task.
-- Write the access explanation first.
-- Then call \`show_actions\` with one \`compose\` action.
-- Use the label \`Try again in a new task\` and prefill the original repository request.
-- Include the exact \`owner/repo\` in the action when you know it.
+- Your final message must say what the request needs from the repository and why this session cannot do it. A message that only points at a link or a button is not an answer.
+${offerInstructions}
 - Do not guess file contents. Do not start a change that you cannot deliver.`;
   }
 
