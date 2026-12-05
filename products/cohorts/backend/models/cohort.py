@@ -1332,17 +1332,19 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
 
             # Always attempt CH delete - it's idempotent and handles cases where
             # data exists in CH but not PG due to past sync issues
-            remove_person_from_static_cohort(
-                person.uuid,
-                self.pk,
-                team_id=team_id,
+            def still_removed() -> bool:
                 # An addition clears the removal mark before it checks ClickHouse, so a cleared mark means the person
-                # was added back. Without a mark the retry cannot tell, so it keeps deleting.
-                still_removed=lambda: (
-                    not removal_recorded
-                    or static_cohort_member_removal_pending(cohort_id=self.id, person_uuid=str(person.uuid))
-                ),
-            )
+                # was added back. Without a readable mark, a retry could delete the re-added member's only row.
+                pending = (
+                    static_cohort_member_removal_pending(cohort_id=self.id, person_uuid=str(person.uuid))
+                    if removal_recorded
+                    else None
+                )
+                if pending is None:
+                    raise StaticCohortDeleteRejected()
+                return pending
+
+            remove_person_from_static_cohort(person.uuid, self.pk, team_id=team_id, still_removed=still_removed)
 
             try:
                 count = get_static_cohort_size(

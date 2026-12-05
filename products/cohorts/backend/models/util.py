@@ -855,8 +855,8 @@ def insert_static_cohort(person_uuids: Sequence[Optional[uuid.UUID]], cohort_id:
 
 
 # The cluster sets `number_of_mutations_to_throw = 1`. ClickHouse then rejects this delete while any other mutation on
-# the table is unfinished. The delays add up to a few seconds because an API request waits on them.
-STATIC_COHORT_DELETE_RETRY_DELAYS_SECONDS = (0.5, 1.0, 2.0, 4.0)
+# the table is unfinished. An API request holds a web worker while it waits, so the delays add up to a few seconds.
+STATIC_COHORT_DELETE_RETRY_DELAYS_SECONDS = (0.5, 1.0, 2.0)
 
 
 class StaticCohortDeleteRejected(Exception):

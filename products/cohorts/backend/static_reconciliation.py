@@ -167,12 +167,12 @@ def record_static_cohort_member_removal(*, cohort_id: int, person_id: int, perso
     return recorded
 
 
-def static_cohort_member_removal_pending(*, cohort_id: int, person_uuid: str) -> bool:
+def static_cohort_member_removal_pending(*, cohort_id: int, person_uuid: str) -> bool | None:
     """Whether the member's removal mark is still in place, so no addition has cleared it since.
 
-    Returns True when Redis cannot answer, so a caller keeps removing the member.
+    Returns None when Redis cannot answer.
     """
-    pending = True
+    pending = None
     with _logging_redis_errors(cohort_id):
         pending = bool(_user_path_redis().hexists(_removed_members_key(cohort_id), person_uuid))
     return pending
