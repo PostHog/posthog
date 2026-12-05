@@ -1732,26 +1732,28 @@ class CreateReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
         return kwargs.get("scanner_type") == ScannerType.EXPERIMENT
 
     def _watched_population(self, experiment_id: int, variants: list[str] | None) -> str:
-        """The people a scoped scanner watches, named as far as the approver is allowed to read them.
+        """The people a scoped scanner watches, told to the approver without naming the experiment.
 
-        The approval prompt renders this preview and nothing else, so an unnamed experiment makes
-        two different experiments, and one variant against all of them, read identically to the
-        person approving the recurring spend.
+        The approval prompt renders this preview and nothing else, so saying only "an experiment"
+        made one variant and all of them read alike to the person approving the recurring spend.
 
-        The experiment is named only to a caller who may already open it. For anyone else this says
-        no more than the redacted `scope_summary` does, because the preview is not the surface that
-        gets to concede an experiment's name.
+        The experiment's name and its variant keys stay out. The stored preview is served to
+        everyone who can open the conversation, and no access check can run per reader there, so
+        it must say no more than the most restricted of them may read. That is the same line
+        `scope_summary` draws, which withholds even the variant count from a denied caller.
         """
-        if not is_experiment_accessible(self.user_access_control, self._team.id, experiment_id):
-            return "an experiment's participants"
-        targetable = targetable_experiments(self._team, experiment_ids=[experiment_id])
-        experiment = next((e for e in targetable if e.id == experiment_id), None)
-        if experiment is None:
-            return "an experiment's participants"
-        # The same precedence `_scope_for` stores by, so the prompt names the arms that get saved.
-        watched = list(dict.fromkeys(variants)) if variants else list(experiment.variants)
-        arms = ", ".join(watched) if watched else "every variant"
-        return f"participants in '{neutralize_markup(experiment.name)}' ({arms})"
+        # The same precedence `_scope_for` stores by, so the count matches the arms that get saved.
+        if variants:
+            watched = len(dict.fromkeys(variants))
+        else:
+            targetable = targetable_experiments(self._team, experiment_ids=[experiment_id])
+            experiment = next((e for e in targetable if e.id == experiment_id), None)
+            watched = len(experiment.variants) if experiment else 0
+        if watched == 1:
+            return "one variant's participants in an experiment"
+        if watched > 1:
+            return f"{watched} variants' participants in an experiment"
+        return "an experiment's participants"
 
     @database_sync_to_async
     def _preview(

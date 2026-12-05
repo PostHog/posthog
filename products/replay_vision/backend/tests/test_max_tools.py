@@ -1309,9 +1309,10 @@ class TestCreateReplayVisionScannerTool(BaseTest):
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
-    async def test_the_confirmation_names_the_experiment_and_the_arms_it_watches(self):
-        # The approval prompt renders the preview and nothing else, so an unnamed experiment made
-        # every scoped create read alike to the person approving the spend.
+    async def test_the_confirmation_counts_the_arms_without_naming_the_experiment(self):
+        # The approval prompt renders the preview and nothing else, so one arm and all of them read
+        # alike without the count. The name and the keys stay out: the stored preview is served to
+        # everyone who can open the conversation, with no access check per reader.
         experiment = await sync_to_async(create_experiment)(
             self.team, "preview-flag", self.user, launched=True, variants=["control", "test"]
         )
@@ -1323,8 +1324,11 @@ class TestCreateReplayVisionScannerTool(BaseTest):
             name="narrow", experiment_id=experiment.id, variants=["control"]
         )
 
-        assert "'exp-preview-flag' (control, test)" in every_arm
-        assert "'exp-preview-flag' (control)" in one_arm
+        assert "2 variants' participants" in every_arm
+        assert "one variant's participants" in one_arm
+        for preview in (every_arm, one_arm):
+            assert "exp-preview-flag" not in preview
+            assert "control" not in preview
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
