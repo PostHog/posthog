@@ -391,6 +391,45 @@ export namespace Schemas {
       frequency: CheckFrequencyEnum;
     }
 
+    export interface AEOHeadToHeadTopic {
+      /** The prompt topic the checks ran with. Spellings that differ only in letter case are one topic. Empty for prompts with no topic. */
+      topic: string;
+      /** Answered checks whose text names both the project's brand and the competitor: the denominator of 'own_first_share'. An answer that only cites one of them is not shared, because it has no mention order. */
+      shared_answers: number;
+      /** Of those, the answers whose text names the project's brand before the competitor. */
+      own_first: number;
+      /** Share (0-1) of the shared answers that name the project's brand first. */
+      own_first_share: number;
+      /** The project's average place in the shared answers, by first mention among the ranked brands. 1 means named before every other ranked brand; lower is better. */
+      own_average_place: number;
+      /** The competitor's average place in the shared answers, by first mention among the ranked brands. Brands named at one offset share a place. */
+      rival_average_place: number;
+    }
+
+    export interface AEOHeadToHead {
+      /** The shared answers per topic, the topics with the most first, and the prompts with no topic last. */
+      topics: AEOHeadToHeadTopic[];
+      /** Answered checks whose text names both the project's brand and the competitor: the denominator of 'own_first_share'. An answer that only cites one of them is not shared, because it has no mention order. */
+      shared_answers: number;
+      /** Of those, the answers whose text names the project's brand before the competitor. */
+      own_first: number;
+      /** Share (0-1) of the shared answers that name the project's brand first. */
+      own_first_share: number;
+    }
+
+    export interface AEOHeadToHeadPrompt {
+      /** ID of the tracked prompt. */
+      prompt_id: string;
+      /** The prompt's current text. */
+      prompt: string;
+      /** Answered checks whose text names both the project's brand and the competitor: the denominator of 'own_first_share'. An answer that only cites one of them is not shared, because it has no mention order. */
+      shared_answers: number;
+      /** Of those, the answers whose text names the project's brand before the competitor. */
+      own_first: number;
+      /** Share (0-1) of the shared answers that name the project's brand first. */
+      own_first_share: number;
+    }
+
     export interface AEOKeyword {
       /** Keyword id. */
       id: string;
@@ -1142,6 +1181,34 @@ export namespace Schemas {
       mentioned: number;
     }
 
+    export interface AEOPromptSetHeadToHeadPrompts {
+      /** Every prompt of the topic with a shared answer, the ones with the most first. */
+      prompts: AEOHeadToHeadPrompt[];
+      /** Length of the window in days. */
+      days: number;
+      /** First day of the window, in the project's timezone. */
+      window_from: string;
+      /** Last day of the window, in the project's timezone. */
+      window_to: string;
+      /** Which checks every count covers: 'all', 'branded' or 'non_branded' prompts, as requested.
+       *
+       * * `all` - All
+       * * `branded` - Branded
+       * * `non_branded` - Non-branded */
+      branded: BrandedSegmentEnum;
+      /**
+         * The answer engine every count covers, as requested. Null when every engine counts.
+         * @nullable
+         */
+      engine: string | null;
+      /** The topic the prompts ran with, as requested. Empty for prompts with no topic. */
+      topic: string;
+      /** The competitor's registrable domain. */
+      domain: string;
+      /** The competitor's name in the brand catalog. */
+      name: string;
+    }
+
     export interface AEOPromptSetMovers {
       /** Up to 5 prompts whose mention rate rose the most against the window before, largest gain first. */
       prompt_gainers: AEOPromptMover[];
@@ -1296,6 +1363,8 @@ export namespace Schemas {
     }
 
     export interface AEORankedBrand {
+      /** Mention order against the project's brand in the answers that name both. Null for the project's own brand, and for a competitor no answer names next to it. */
+      head_to_head: AEOHeadToHead | null;
       /** Registrable domain of the brand, for example 'example.com'. */
       domain: string;
       /** The word an answer must contain to count as naming the brand. For the project's own brand, a comma-separated list where any name counts. */
@@ -2331,7 +2400,6 @@ export namespace Schemas {
      * * `person` - person
      * * `plugin` - plugin
      * * `product_enablement` - product_enablement
-     * * `product_tour` - product_tour
      * * `project` - project
      * * `property_definition` - property_definition
      * * `query` - query
@@ -2460,7 +2528,6 @@ export namespace Schemas {
       Person: 'person',
       Plugin: 'plugin',
       ProductEnablement: 'product_enablement',
-      ProductTour: 'product_tour',
       Project: 'project',
       PropertyDefinition: 'property_definition',
       Query: 'query',
@@ -2589,7 +2656,6 @@ export namespace Schemas {
        * * `person` - person
        * * `plugin` - plugin
        * * `product_enablement` - product_enablement
-       * * `product_tour` - product_tour
        * * `project` - project
        * * `property_definition` - property_definition
        * * `query` - query
@@ -2841,7 +2907,6 @@ export namespace Schemas {
        * * `person` - person
        * * `plugin` - plugin
        * * `product_enablement` - product_enablement
-       * * `product_tour` - product_tour
        * * `project` - project
        * * `property_definition` - property_definition
        * * `query` - query
@@ -3265,7 +3330,6 @@ export namespace Schemas {
        * * `person` - person
        * * `plugin` - plugin
        * * `product_enablement` - product_enablement
-       * * `product_tour` - product_tour
        * * `project` - project
        * * `property_definition` - property_definition
        * * `query` - query
@@ -15393,7 +15457,7 @@ export namespace Schemas {
     }
 
     /**
-     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
      */
     export type AlertManagedVia = {[key: string]: string};
 
@@ -16100,7 +16164,7 @@ export namespace Schemas {
       investigation_inconclusive_action?: AlertInvestigationInconclusiveActionEnum;
       /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
       readonly search_match_type: SearchMatchTypeEnum | null;
-      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
       readonly managed_via: AlertManagedVia;
     }
 
@@ -24356,34 +24420,40 @@ export namespace Schemas {
       target: string;
     }
 
+    /**
+     * A usage status item as the project routes serve it, without the limit.
+     */
     export interface UsageStatusItem {
       kind: CatalogKindEnum;
       key: string;
       /** @nullable */
       usage_key: string | null;
-      /** @nullable */
-      usage_limit: number | null;
       has_exceeded_limit: boolean;
       approaching_limit: boolean;
       /** @nullable */
       quota_limited_until: string | null;
       /** @nullable */
       quota_limiting_suspended_until: string | null;
+      /** @nullable */
+      usage_limit: number | null;
     }
 
+    /**
+     * A usage status item as the project routes serve it, without the limit.
+     */
     export interface ProductUsageStatus {
       kind: CatalogKindEnum;
       key: string;
       /** @nullable */
       usage_key: string | null;
-      /** @nullable */
-      usage_limit: number | null;
       has_exceeded_limit: boolean;
       approaching_limit: boolean;
       /** @nullable */
       quota_limited_until: string | null;
       /** @nullable */
       quota_limiting_suspended_until: string | null;
+      /** @nullable */
+      usage_limit: number | null;
       addons: UsageStatusItem[];
     }
 
@@ -24695,20 +24765,7 @@ export namespace Schemas {
       spec: BoardDetailSpec;
     }
 
-    export interface BoardRestore {
-      /**
-         * The saved version whose document to restore.
-         * @minimum 1
-         */
-      version: number;
-      /**
-         * The `version` this restore is based on. A board at another version answers 409.
-         * @minimum 1
-         */
-      base_version?: number;
-    }
-
-    export interface BoardSummary {
+    export interface BoardListItem {
       /** The board's row id. Object access rules on the `dashboard` resource use it. */
       id: string;
       /** Identifier of the board in URLs. Unique among the project's live boards. */
@@ -24751,6 +24808,26 @@ export namespace Schemas {
          * @nullable
          */
       last_modified_by_id: number | null;
+      /** The user who created the board, or null. */
+      readonly created_by: UserBasic | null;
+      /**
+         * When the requesting user last opened the board, or null if never.
+         * @nullable
+         */
+      readonly last_viewed_at: string | null;
+    }
+
+    export interface BoardRestore {
+      /**
+         * The saved version whose document to restore.
+         * @minimum 1
+         */
+      version: number;
+      /**
+         * The `version` this restore is based on. A board at another version answers 409.
+         * @minimum 1
+         */
+      base_version?: number;
     }
 
     /**
@@ -36136,6 +36213,26 @@ export namespace Schemas {
       AiGenerated: 'ai_generated',
     } as const;
 
+    /**
+     * * `feature_flags` - feature_flags
+     * * `experiments` - experiments
+     * * `surveys` - surveys
+     * * `early_access_features` - early_access_features
+     * * `web_experiments` - web_experiments
+     * * `product_tours` - product_tours
+     */
+    export type CreationContextEnum = typeof CreationContextEnum[keyof typeof CreationContextEnum];
+
+
+    export const CreationContextEnum = {
+      FeatureFlags: 'feature_flags',
+      Experiments: 'experiments',
+      Surveys: 'surveys',
+      EarlyAccessFeatures: 'early_access_features',
+      WebExperiments: 'web_experiments',
+      ProductTours: 'product_tours',
+    } as const;
+
     export interface Credential {
       readonly id: string;
       readonly created_by: UserBasic;
@@ -41709,6 +41806,20 @@ export namespace Schemas {
       snapshots: DecisionRefusal[];
     }
 
+    /**
+     * * `available` - Available
+     * * `ai_data_processing_not_approved` - AI data processing not approved
+     * * `unavailable` - Unavailable
+     */
+    export type DecisionModelRuleAvailabilityEnum = typeof DecisionModelRuleAvailabilityEnum[keyof typeof DecisionModelRuleAvailabilityEnum];
+
+
+    export const DecisionModelRuleAvailabilityEnum = {
+      Available: 'available',
+      AiDataProcessingNotApproved: 'ai_data_processing_not_approved',
+      Unavailable: 'unavailable',
+    } as const;
+
     export interface RunProgress {
       /** Changed, new and removed snapshots that gate the run, plus rejected quarantined ones. */
       total: number;
@@ -43892,6 +44003,58 @@ export namespace Schemas {
     }
 
     /**
+     * * `experiment` - Experiment
+     */
+    export type ScannerScopeKindEnum = typeof ScannerScopeKindEnum[keyof typeof ScannerScopeKindEnum];
+
+
+    export const ScannerScopeKindEnum = {
+      Experiment: 'experiment',
+    } as const;
+
+    /**
+     * * `all_at_creation` - Every variant the experiment had when the scanner was made
+     * * `user` - A subset someone picked
+     */
+    export type VariantsSourceEnum = typeof VariantsSourceEnum[keyof typeof VariantsSourceEnum];
+
+
+    export const VariantsSourceEnum = {
+      AllAtCreation: 'all_at_creation',
+      User: 'user',
+    } as const;
+
+    /**
+     * An experiment scope: the sessions of people exposed to an experiment, labeled by variant.
+     */
+    export interface ScannerExperimentScope {
+      /** The kind of scope. Only `experiment` exists today.
+       *
+       * * `experiment` - Experiment */
+      kind: ScannerScopeKindEnum;
+      /**
+         * The experiment whose exposed sessions the scanner watches.
+         * @minimum 1
+         */
+      experiment_id: number;
+      /**
+         * Every variant the scanner watches, named explicitly, with no repeats. Read them from the experiment first, because a variant added to the experiment later is not watched until it is added here. Absent only on a scope carried over from the older targeting shapes, which watches every variant.
+         * @maxItems 128
+         * @items.maxLength 400
+         */
+      variants?: string[];
+      /** Whether `variants` was the experiment's full variant set when the scanner was made, or a subset someone picked. The launch receiver adds new variants only to the first.
+       *
+       * * `all_at_creation` - Every variant the experiment had when the scanner was made
+       * * `user` - A subset someone picked */
+      variants_source?: VariantsSourceEnum;
+      /** Whether the budget is spent about evenly across the watched variants. False samples them proportionally to the experiment's rollout. Defaults to true. */
+      balance?: boolean;
+      /** Whether a scanner saved off against a draft experiment turns itself on when that experiment launches. Cleared once it starts. Defaults to false. */
+      start_on_launch?: boolean;
+    }
+
+    /**
      * An AI-drafted scanner configuration, ready to seed the creation wizard. Nothing is persisted.
      */
     export interface DraftScannerResponse {
@@ -43933,16 +44096,13 @@ export namespace Schemas {
       credit_limit: number | null;
       /** Whether the draft runs only on the organization's free monthly credits. Pass it on to create. */
       free_only: boolean;
+      /** The experiment the draft watches, to pass on to create. Null when the draft watches every session the filters match, and on a project without `vision-scanner-scope`, where a drafted experiment stays in the experiment type's `scanner_config` instead. */
+      scope: ScannerExperimentScope | null;
       /**
          * Recordings a month the drafted scanner is projected to watch under the solved rate. Its credit cost lands at or under `monthly_credit_budget`, except when the budget is below what the minimum sampling rate can reach, where this is the floor and exceeds the budget. Null whenever `sampling_rate` is.
          * @nullable
          */
       estimated_monthly_observations: number | null;
-    }
-
-    export interface DraftStatusResponse {
-      updated_at: string;
-      has_draft: boolean;
     }
 
     /**
@@ -48823,6 +48983,18 @@ export namespace Schemas {
       readonly properties?: { [key: string]: unknown };
     } | null;
 
+    /**
+     * * `property` - Properties match
+     * * `decision_model` - Decision model says yes
+     */
+    export type IssueTagRuleKindEnum = typeof IssueTagRuleKindEnum[keyof typeof IssueTagRuleKindEnum];
+
+
+    export const IssueTagRuleKindEnum = {
+      Property: 'property',
+      DecisionModel: 'decision_model',
+    } as const;
+
     export interface ErrorTrackingIssueTagRuleFilterGroup {
       type: FilterLogicalOperator;
       values: EventPropertyFilter[];
@@ -48856,9 +49028,16 @@ export namespace Schemas {
        * * `pink` - Pink
        * * `purple` - Purple */
       color: IssueTagColorEnum | null;
-      /** Property-group filters on event properties. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. */
+      /** How the rule decides which issues get the tag. A `property` rule tags issues whose event properties match `filters`. A `decision_model` rule asks the decision model, an AI model that answers yes/no questions about an error. It reads the first exception of each new issue, and the issue gets the tag when its answer to `question` is yes. Existing issues are not checked. A rule keeps the kind it was created with.
+       *
+       * * `property` - Properties match
+       * * `decision_model` - Decision model says yes */
+      readonly kind: IssueTagRuleKindEnum;
+      /** The yes/no question that a `decision_model` rule asks the decision model about each new issue. Empty for a `property` rule. */
+      readonly question: string;
+      /** Property-group filters on event properties, for a `property` rule. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. A `decision_model` rule has an empty filter group. */
       filters: ErrorTrackingIssueTagRuleFilters;
-      /** Starts at 1, and goes up by one each time the filters change. */
+      /** Starts at 1, and goes up by one each time the filters or the question change. */
       readonly version: number;
       /** Position in the list of tag rules. Lower values come first. Every matching rule applies its tag, whatever its position. */
       order_key: number;
@@ -48895,8 +49074,18 @@ export namespace Schemas {
        * * `pink` - Pink
        * * `purple` - Purple */
       color?: IssueTagColorEnum | null;
-      /** Property-group filters on event properties. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. */
-      filters: ErrorTrackingIssueTagRuleFilters;
+      /** How the rule decides which issues get the tag. A `property` rule tags issues whose event properties match `filters`. A `decision_model` rule asks the decision model, an AI model that answers yes/no questions about an error. It reads the first exception of each new issue, and the issue gets the tag when its answer to `question` is yes. Existing issues are not checked. A rule keeps the kind it was created with. Defaults to `property`.
+       *
+       * * `property` - Properties match
+       * * `decision_model` - Decision model says yes */
+      kind?: IssueTagRuleKindEnum;
+      /** Property-group filters on event properties, for a `property` rule. They are checked against the first event of each new issue, and once a day against the events of the past day. A rule that filters on `$exception_list` is checked against the first event only. At least one filter is required. Person, cohort, HogQL and other filter types are rejected. Required for a `property` rule. A `decision_model` rule does not take filters. */
+      filters?: ErrorTrackingIssueTagRuleFilters;
+      /**
+         * The yes/no question of a `decision_model` rule. Required for that kind. A `property` rule does not take a question. Ask what caused the error, for example "Did this error happen because a network request failed or timed out?". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.
+         * @maxLength 500
+         */
+      question?: string;
       /**
          * Position in the list of tag rules. Lower values come first. Defaults to 0.
          * @minimum -2147483648
@@ -48908,6 +49097,12 @@ export namespace Schemas {
     export interface ErrorTrackingIssueTagRuleListResponse {
       /** Tag rules in ascending order key. */
       results: ErrorTrackingIssueTagRule[];
+      /** Whether the project can create `decision_model` rules. `available` means it can. `ai_data_processing_not_approved` means it can after an organization admin approves AI data processing in organization settings. `unavailable` means it cannot.
+       *
+       * * `available` - Available
+       * * `ai_data_processing_not_approved` - AI data processing not approved
+       * * `unavailable` - Unavailable */
+      decision_model_rule_availability: DecisionModelRuleAvailabilityEnum;
     }
 
     export interface ErrorTrackingIssueTagRuleUpdateRequest {
@@ -48932,8 +49127,13 @@ export namespace Schemas {
        * * `pink` - Pink
        * * `purple` - Purple */
       color?: IssueTagColorEnum | null;
-      /** Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. */
+      /** Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. A `decision_model` rule does not take filters. */
       filters?: ErrorTrackingIssueTagRuleFilters;
+      /**
+         * Replacement yes/no question for a `decision_model` rule. Omit to keep the existing question. A `property` rule does not take a question. A new question applies to new issues. Issues that already have the tag keep it, and the rule keeps its key. Ask what caused the error, for example "Did this error happen because a network request failed or timed out?". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.
+         * @maxLength 500
+         */
+      question?: string;
     }
 
     export interface ErrorTrackingIssueValue {
@@ -58668,26 +58868,6 @@ export namespace Schemas {
     }
 
     /**
-     * * `feature_flags` - feature_flags
-     * * `experiments` - experiments
-     * * `surveys` - surveys
-     * * `early_access_features` - early_access_features
-     * * `web_experiments` - web_experiments
-     * * `product_tours` - product_tours
-     */
-    export type FeatureFlagCreationContextEnum = typeof FeatureFlagCreationContextEnum[keyof typeof FeatureFlagCreationContextEnum];
-
-
-    export const FeatureFlagCreationContextEnum = {
-      FeatureFlags: 'feature_flags',
-      Experiments: 'experiments',
-      Surveys: 'surveys',
-      EarlyAccessFeatures: 'early_access_features',
-      WebExperiments: 'web_experiments',
-      ProductTours: 'product_tours',
-    } as const;
-
-    /**
      * Serializer mixin that handles tags for objects.
      */
     export interface FeatureFlag {
@@ -58737,7 +58917,7 @@ export namespace Schemas {
        * * `early_access_features` - early_access_features
        * * `web_experiments` - web_experiments
        * * `product_tours` - product_tours */
-      creation_context?: FeatureFlagCreationContextEnum;
+      creation_context?: CreationContextEnum;
       /** @nullable */
       is_remote_configuration?: boolean | null;
       /** @nullable */
@@ -63614,7 +63794,7 @@ export namespace Schemas {
        * * `continue` - continue
        * * `branch` - branch */
       type: HogFlowEdgeTypeEnum;
-      /** Required for type='branch'. conditional_branch: index into config.conditions[index]. random_cohort_branch: index into config.cohorts[index]. wait_until_condition: use index:0 — it advances via the index:0 branch edge when it resolves (a condition match or an events entry firing). */
+      /** Required for type='branch'. conditional_branch: index into config.conditions[index]. random_cohort_branch: index into config.cohorts[index]. ab_test: index into config.arms[index], so index 0 is control. wait_until_condition: use index:0 — it advances via the index:0 branch edge when it resolves (a condition match or an events entry firing). */
       index?: number;
       /** Source action id. */
       from: string;
@@ -63645,6 +63825,7 @@ export namespace Schemas {
      * * `random_cohort_branch` - random_cohort_branch
      * * `exit` - exit
      * * `email_sandbox` - email_sandbox
+     * * `ab_test` - ab_test
      */
     export type HogFlowActionTypeEnum = typeof HogFlowActionTypeEnum[keyof typeof HogFlowActionTypeEnum];
 
@@ -63662,10 +63843,11 @@ export namespace Schemas {
       RandomCohortBranch: 'random_cohort_branch',
       Exit: 'exit',
       EmailSandbox: 'email_sandbox',
+      AbTest: 'ab_test',
     } as const;
 
     /**
-     * Type-specific config keyed by action type. trigger: {type: event|webhook|manual|batch|schedule|tracking_pixel|internal-event, filters?}. An active event trigger must name at least one event, action or property filter; with filters.source 'person-updates' that means at least one property filter. internal-event requires filters.events naming one or more allowed event ids, and runs once for each matching event on the internal-events stream. Runs are person-less, so person-dependent steps are rejected. $slack_message_received takes filters: {properties: [<cond>]} over the message properties (channel, user, bot_id, text, subtype, is_thread_reply), and requires an exact-match channel filter; without one it runs on every message in every connected channel. $github_event_received takes filters: {properties: [<cond>]} over the delivery properties (repository, event_type, action, sender, bot_sender, own_app, author_association, actor_access, title, body, review_state, branch, repository_visibility), and requires exact-match repository and event_type filters; without them it runs on every delivery from every connected repository. webhook and manual triggers also require template_id: 'template-source-webhook', and tracking_pixel requires template_id: 'template-source-webhook-pixel'. filters shape: {events: [{id, name, type:'events', properties:[<cond>]}], properties:[<cond>], actions:[...], filter_test_accounts:<bool>}. <cond>: {key, value, operator, type: event|person|group}, or {key: 'id', type: 'cohort', value: <cohort_id>, operator: 'in'} to reference a cohort. batch triggers may set filters.audience_type: 'persons' (default) or 'accounts'. An accounts audience fans out one run per customer analytics account and takes account filters instead: properties entries of type 'account_custom_property' (key = definition id), plus tag_names: [<str>], assignment_status: 'all'|'assigned'|'unassigned', and assigned_to_user_ids: [<int>] when assignment_status is 'assigned'. all_roles_unassigned remains accepted for workflows saved before assignment_status was added. function*: {template_id, inputs: {<key>: {value: <str>}}}. Wrap values in {value:...} to enable hog templating ({person.x}, {event.x}); flat strings won't interpolate. function_email also accepts tracking_enabled?: <bool> (default true) - when false, no open pixel is injected, links are not rewritten, and the send skips ESP-level open/click tracking, so opens and clicks are not recorded for that step (delivery/bounce/unsubscribe still are). function_email also accepts run_link_tag_enabled?: <bool> (default true) - when false, tracked link clicks in that email are not connected to the sessions they start. The project setting workflows_config.email_workflow_run_link_tag_enabled turns it off for every email. function_email also accepts click_tracking_enabled?: <bool> (defaults to false when sensitive is true, true otherwise) to override link click tracking without turning off opens. function_push also accepts sensitive?: <bool> (default false) - when true, the notification is still sent but PostHog keeps no copy of its title, subtitle, body or image, and the run keeps no variables, so it can't be rerun. email_sandbox: {message_category_id?, message_category_type?: marketing|transactional, inputs: {email: {templating: hog|liquid, value: {to: {email, name?}, subject, preheader?, text?, html?, design?}}}}. Sends from the PostHog test sender to members of the organization only, so it takes no sender, reply-to, template, headers or attachments. Needs text or html. Only workflows, not broadcasts or templates, can hold it. Dictionary input values are template strings too — write booleans/numbers as single-expression templates ('{true}', '{42}'), which evaluate to the typed value. delay: waits a fixed span or until a per-person/-event date — set EXACTLY ONE of delay_duration or delay_until. {delay_duration: '<number><unit>'} where unit is s|m|h|d, at most 365d, 24h, 60m or 60s. Fractions OK ('1.5d'=36h). A larger value is rejected. delay_until: {expression: '<SQL>', offset?: '<±number><unit>'} waits until the date expression evaluates to (an ISO string, unix seconds, or a date value all resolve to the same instant); offset is a signed duration shifting it ('-1d' a day before, '2h' two hours after). expression is compiled server-side, so any bytecode sent with it is discarded. A person property is person.properties.<key>; an event property is properties.<key>, as the 'event.' prefix resolves to nothing and aborts the run. Optional timezone (IANA name), use_person_timezone (read $geoip_time_zone) and fallback_timezone decide which zone a date with no offset of its own is read in; a date that states an offset, and unix seconds, ignore them. Default UTC. Optional sibling max_delay_duration (default 30d, at most 365d, same '<number><unit>' format) caps how far past the step's start the wait may run. conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. random_cohort_branch: {cohorts: [{percentage: <number>, name?}, ...]}. Index N matches the 'branch' edge with index:N; percentages are relative weights, so they should sum to 100 but a total above or below that still splits traffic in the given proportions. wait_until_condition: {condition: {filters}, events?: [{filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}], max_wait_duration: <duration>} (same format as delay, at most 30d). Continues when condition.filters match OR any events entry fires; each events entry must target at least one event or action. On resolution (a condition match or any events entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout falls through the 'continue' edge. exit: {reason}.
+     * Type-specific config keyed by action type. trigger: {type: event|webhook|manual|batch|schedule|tracking_pixel|internal-event, filters?}. An active event trigger must name at least one event, action or property filter; with filters.source 'person-updates' that means at least one property filter. internal-event requires filters.events naming one or more allowed event ids, and runs once for each matching event on the internal-events stream. Runs are person-less, so person-dependent steps are rejected. $slack_message_received takes filters: {properties: [<cond>]} over the message properties (channel, user, bot_id, text, subtype, is_thread_reply), and requires an exact-match channel filter; without one it runs on every message in every connected channel. $github_event_received takes filters: {properties: [<cond>]} over the delivery properties (repository, event_type, action, sender, bot_sender, own_app, author_association, actor_access, title, body, review_state, branch, repository_visibility), and requires exact-match repository and event_type filters; without them it runs on every delivery from every connected repository. webhook and manual triggers also require template_id: 'template-source-webhook', and tracking_pixel requires template_id: 'template-source-webhook-pixel'. filters shape: {events: [{id, name, type:'events', properties:[<cond>]}], properties:[<cond>], actions:[...], filter_test_accounts:<bool>}. <cond>: {key, value, operator, type: event|person|group}, or {key: 'id', type: 'cohort', value: <cohort_id>, operator: 'in'} to reference a cohort. batch triggers may set filters.audience_type: 'persons' (default) or 'accounts'. An accounts audience fans out one run per customer analytics account and takes account filters instead: properties entries of type 'account_custom_property' (key = definition id), plus tag_names: [<str>], assignment_status: 'all'|'assigned'|'unassigned', and assigned_to_user_ids: [<int>] when assignment_status is 'assigned'. all_roles_unassigned remains accepted for workflows saved before assignment_status was added. function*: {template_id, inputs: {<key>: {value: <str>}}}. Wrap values in {value:...} to enable hog templating ({person.x}, {event.x}); flat strings won't interpolate. function_email also accepts tracking_enabled?: <bool> (default true) - when false, no open pixel is injected, links are not rewritten, and the send skips ESP-level open/click tracking, so opens and clicks are not recorded for that step (delivery/bounce/unsubscribe still are). function_email also accepts run_link_tag_enabled?: <bool> (default true) - when false, tracked link clicks in that email are not connected to the sessions they start. The project setting workflows_config.email_workflow_run_link_tag_enabled turns it off for every email. function_email also accepts click_tracking_enabled?: <bool> (defaults to false when sensitive is true, true otherwise) to override link click tracking without turning off opens. function_push also accepts sensitive?: <bool> (default false) - when true, the notification is still sent but PostHog keeps no copy of its title, subtitle, body or image, and the run keeps no variables, so it can't be rerun. email_sandbox: {message_category_id?, message_category_type?: marketing|transactional, inputs: {email: {templating: hog|liquid, value: {to: {email, name?}, subject, preheader?, text?, html?, design?}}}}. Sends from the PostHog test sender to members of the organization only, so it takes no sender, reply-to, template, headers or attachments. Needs text or html. Only workflows, not broadcasts or templates, can hold it. Dictionary input values are template strings too — write booleans/numbers as single-expression templates ('{true}', '{42}'), which evaluate to the typed value. delay: waits a fixed span or until a per-person/-event date — set EXACTLY ONE of delay_duration or delay_until. {delay_duration: '<number><unit>'} where unit is s|m|h|d, at most 365d, 24h, 60m or 60s. Fractions OK ('1.5d'=36h). A larger value is rejected. delay_until: {expression: '<SQL>', offset?: '<±number><unit>'} waits until the date expression evaluates to (an ISO string, unix seconds, or a date value all resolve to the same instant); offset is a signed duration shifting it ('-1d' a day before, '2h' two hours after). expression is compiled server-side, so any bytecode sent with it is discarded. A person property is person.properties.<key>; an event property is properties.<key>, as the 'event.' prefix resolves to nothing and aborts the run. Optional timezone (IANA name), use_person_timezone (read $geoip_time_zone) and fallback_timezone decide which zone a date with no offset of its own is read in; a date that states an offset, and unix seconds, ignore them. Default UTC. Optional sibling max_delay_duration (default 30d, at most 365d, same '<number><unit>' format) caps how far past the step's start the wait may run. conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. random_cohort_branch: {cohorts: [{percentage: <number>, name?}, ...]}. Index N matches the 'branch' edge with index:N; percentages are relative weights, so they should sum to 100 but a total above or below that still splits traffic in the given proportions. wait_until_condition: {condition: {filters}, events?: [{filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}], max_wait_duration: <duration>} (same format as delay, at most 30d). Continues when condition.filters match OR any events entry fires; each events entry must target at least one event or action. On resolution (a condition match or any events entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout falls through the 'continue' edge. ab_test: {arms: [{key: 'control', weight}, {key, weight, holdout?}], metric: 'conversion' | 'clicks', goal?}. Splits people between control and one challenger, and each person keeps their arm. goal: the test's own conversion goal, same shape as the workflow's conversion (events, filters, window); required when metric is 'conversion'. Its window defaults to '7d'. Once the workflow is published, config is {experiment_id} and that experiment holds the split, metric and goal. Weights are whole percents that add up to 100. holdout: true makes the challenger an empty arm that sends nothing. Wire one 'branch' edge per arm: index 0 is control, index 1 the challenger. Needs an event, cohort or persons batch trigger. Saving doesn't check the arm wiring, the trigger or what the goal matches, and publishing a workflow with an A/B test step is refused for now. exit: {reason}.
      */
     export type HogFlowActionConfig = { [key: string]: unknown } | {
       /** Property-based wait condition; continues when the person matches. A condition with no property filters is ignored — the wait then relies on 'events' and the max_wait_duration timeout. */
@@ -63710,7 +63892,7 @@ export namespace Schemas {
       updated_at?: number;
       /** Property filters gating this action. */
       filters?: HogFlowFilters | null;
-      /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
+      /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox | ab_test.
        *
        * * `trigger` - trigger
        * * `function` - function
@@ -63723,9 +63905,10 @@ export namespace Schemas {
        * * `conditional_branch` - conditional_branch
        * * `random_cohort_branch` - random_cohort_branch
        * * `exit` - exit
-       * * `email_sandbox` - email_sandbox */
+       * * `email_sandbox` - email_sandbox
+       * * `ab_test` - ab_test */
       type: HogFlowActionTypeEnum;
-      /** Type-specific config keyed by action type. trigger: {type: event|webhook|manual|batch|schedule|tracking_pixel|internal-event, filters?}. An active event trigger must name at least one event, action or property filter; with filters.source 'person-updates' that means at least one property filter. internal-event requires filters.events naming one or more allowed event ids, and runs once for each matching event on the internal-events stream. Runs are person-less, so person-dependent steps are rejected. $slack_message_received takes filters: {properties: [<cond>]} over the message properties (channel, user, bot_id, text, subtype, is_thread_reply), and requires an exact-match channel filter; without one it runs on every message in every connected channel. $github_event_received takes filters: {properties: [<cond>]} over the delivery properties (repository, event_type, action, sender, bot_sender, own_app, author_association, actor_access, title, body, review_state, branch, repository_visibility), and requires exact-match repository and event_type filters; without them it runs on every delivery from every connected repository. webhook and manual triggers also require template_id: 'template-source-webhook', and tracking_pixel requires template_id: 'template-source-webhook-pixel'. filters shape: {events: [{id, name, type:'events', properties:[<cond>]}], properties:[<cond>], actions:[...], filter_test_accounts:<bool>}. <cond>: {key, value, operator, type: event|person|group}, or {key: 'id', type: 'cohort', value: <cohort_id>, operator: 'in'} to reference a cohort. batch triggers may set filters.audience_type: 'persons' (default) or 'accounts'. An accounts audience fans out one run per customer analytics account and takes account filters instead: properties entries of type 'account_custom_property' (key = definition id), plus tag_names: [<str>], assignment_status: 'all'|'assigned'|'unassigned', and assigned_to_user_ids: [<int>] when assignment_status is 'assigned'. all_roles_unassigned remains accepted for workflows saved before assignment_status was added. function*: {template_id, inputs: {<key>: {value: <str>}}}. Wrap values in {value:...} to enable hog templating ({person.x}, {event.x}); flat strings won't interpolate. function_email also accepts tracking_enabled?: <bool> (default true) - when false, no open pixel is injected, links are not rewritten, and the send skips ESP-level open/click tracking, so opens and clicks are not recorded for that step (delivery/bounce/unsubscribe still are). function_email also accepts run_link_tag_enabled?: <bool> (default true) - when false, tracked link clicks in that email are not connected to the sessions they start. The project setting workflows_config.email_workflow_run_link_tag_enabled turns it off for every email. function_email also accepts click_tracking_enabled?: <bool> (defaults to false when sensitive is true, true otherwise) to override link click tracking without turning off opens. function_push also accepts sensitive?: <bool> (default false) - when true, the notification is still sent but PostHog keeps no copy of its title, subtitle, body or image, and the run keeps no variables, so it can't be rerun. email_sandbox: {message_category_id?, message_category_type?: marketing|transactional, inputs: {email: {templating: hog|liquid, value: {to: {email, name?}, subject, preheader?, text?, html?, design?}}}}. Sends from the PostHog test sender to members of the organization only, so it takes no sender, reply-to, template, headers or attachments. Needs text or html. Only workflows, not broadcasts or templates, can hold it. Dictionary input values are template strings too — write booleans/numbers as single-expression templates ('{true}', '{42}'), which evaluate to the typed value. delay: waits a fixed span or until a per-person/-event date — set EXACTLY ONE of delay_duration or delay_until. {delay_duration: '<number><unit>'} where unit is s|m|h|d, at most 365d, 24h, 60m or 60s. Fractions OK ('1.5d'=36h). A larger value is rejected. delay_until: {expression: '<SQL>', offset?: '<±number><unit>'} waits until the date expression evaluates to (an ISO string, unix seconds, or a date value all resolve to the same instant); offset is a signed duration shifting it ('-1d' a day before, '2h' two hours after). expression is compiled server-side, so any bytecode sent with it is discarded. A person property is person.properties.<key>; an event property is properties.<key>, as the 'event.' prefix resolves to nothing and aborts the run. Optional timezone (IANA name), use_person_timezone (read $geoip_time_zone) and fallback_timezone decide which zone a date with no offset of its own is read in; a date that states an offset, and unix seconds, ignore them. Default UTC. Optional sibling max_delay_duration (default 30d, at most 365d, same '<number><unit>' format) caps how far past the step's start the wait may run. conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. random_cohort_branch: {cohorts: [{percentage: <number>, name?}, ...]}. Index N matches the 'branch' edge with index:N; percentages are relative weights, so they should sum to 100 but a total above or below that still splits traffic in the given proportions. wait_until_condition: {condition: {filters}, events?: [{filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}], max_wait_duration: <duration>} (same format as delay, at most 30d). Continues when condition.filters match OR any events entry fires; each events entry must target at least one event or action. On resolution (a condition match or any events entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout falls through the 'continue' edge. exit: {reason}. */
+      /** Type-specific config keyed by action type. trigger: {type: event|webhook|manual|batch|schedule|tracking_pixel|internal-event, filters?}. An active event trigger must name at least one event, action or property filter; with filters.source 'person-updates' that means at least one property filter. internal-event requires filters.events naming one or more allowed event ids, and runs once for each matching event on the internal-events stream. Runs are person-less, so person-dependent steps are rejected. $slack_message_received takes filters: {properties: [<cond>]} over the message properties (channel, user, bot_id, text, subtype, is_thread_reply), and requires an exact-match channel filter; without one it runs on every message in every connected channel. $github_event_received takes filters: {properties: [<cond>]} over the delivery properties (repository, event_type, action, sender, bot_sender, own_app, author_association, actor_access, title, body, review_state, branch, repository_visibility), and requires exact-match repository and event_type filters; without them it runs on every delivery from every connected repository. webhook and manual triggers also require template_id: 'template-source-webhook', and tracking_pixel requires template_id: 'template-source-webhook-pixel'. filters shape: {events: [{id, name, type:'events', properties:[<cond>]}], properties:[<cond>], actions:[...], filter_test_accounts:<bool>}. <cond>: {key, value, operator, type: event|person|group}, or {key: 'id', type: 'cohort', value: <cohort_id>, operator: 'in'} to reference a cohort. batch triggers may set filters.audience_type: 'persons' (default) or 'accounts'. An accounts audience fans out one run per customer analytics account and takes account filters instead: properties entries of type 'account_custom_property' (key = definition id), plus tag_names: [<str>], assignment_status: 'all'|'assigned'|'unassigned', and assigned_to_user_ids: [<int>] when assignment_status is 'assigned'. all_roles_unassigned remains accepted for workflows saved before assignment_status was added. function*: {template_id, inputs: {<key>: {value: <str>}}}. Wrap values in {value:...} to enable hog templating ({person.x}, {event.x}); flat strings won't interpolate. function_email also accepts tracking_enabled?: <bool> (default true) - when false, no open pixel is injected, links are not rewritten, and the send skips ESP-level open/click tracking, so opens and clicks are not recorded for that step (delivery/bounce/unsubscribe still are). function_email also accepts run_link_tag_enabled?: <bool> (default true) - when false, tracked link clicks in that email are not connected to the sessions they start. The project setting workflows_config.email_workflow_run_link_tag_enabled turns it off for every email. function_email also accepts click_tracking_enabled?: <bool> (defaults to false when sensitive is true, true otherwise) to override link click tracking without turning off opens. function_push also accepts sensitive?: <bool> (default false) - when true, the notification is still sent but PostHog keeps no copy of its title, subtitle, body or image, and the run keeps no variables, so it can't be rerun. email_sandbox: {message_category_id?, message_category_type?: marketing|transactional, inputs: {email: {templating: hog|liquid, value: {to: {email, name?}, subject, preheader?, text?, html?, design?}}}}. Sends from the PostHog test sender to members of the organization only, so it takes no sender, reply-to, template, headers or attachments. Needs text or html. Only workflows, not broadcasts or templates, can hold it. Dictionary input values are template strings too — write booleans/numbers as single-expression templates ('{true}', '{42}'), which evaluate to the typed value. delay: waits a fixed span or until a per-person/-event date — set EXACTLY ONE of delay_duration or delay_until. {delay_duration: '<number><unit>'} where unit is s|m|h|d, at most 365d, 24h, 60m or 60s. Fractions OK ('1.5d'=36h). A larger value is rejected. delay_until: {expression: '<SQL>', offset?: '<±number><unit>'} waits until the date expression evaluates to (an ISO string, unix seconds, or a date value all resolve to the same instant); offset is a signed duration shifting it ('-1d' a day before, '2h' two hours after). expression is compiled server-side, so any bytecode sent with it is discarded. A person property is person.properties.<key>; an event property is properties.<key>, as the 'event.' prefix resolves to nothing and aborts the run. Optional timezone (IANA name), use_person_timezone (read $geoip_time_zone) and fallback_timezone decide which zone a date with no offset of its own is read in; a date that states an offset, and unix seconds, ignore them. Default UTC. Optional sibling max_delay_duration (default 30d, at most 365d, same '<number><unit>' format) caps how far past the step's start the wait may run. conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. random_cohort_branch: {cohorts: [{percentage: <number>, name?}, ...]}. Index N matches the 'branch' edge with index:N; percentages are relative weights, so they should sum to 100 but a total above or below that still splits traffic in the given proportions. wait_until_condition: {condition: {filters}, events?: [{filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}], max_wait_duration: <duration>} (same format as delay, at most 30d). Continues when condition.filters match OR any events entry fires; each events entry must target at least one event or action. On resolution (a condition match or any events entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout falls through the 'continue' edge. ab_test: {arms: [{key: 'control', weight}, {key, weight, holdout?}], metric: 'conversion' | 'clicks', goal?}. Splits people between control and one challenger, and each person keeps their arm. goal: the test's own conversion goal, same shape as the workflow's conversion (events, filters, window); required when metric is 'conversion'. Its window defaults to '7d'. Once the workflow is published, config is {experiment_id} and that experiment holds the split, metric and goal. Weights are whole percents that add up to 100. holdout: true makes the challenger an empty arm that sends nothing. Wire one 'branch' edge per arm: index 0 is control, index 1 the challenger. Needs an event, cohort or persons batch trigger. Saving doesn't check the arm wiring, the trigger or what the goal matches, and publishing a workflow with an A/B test step is refused for now. exit: {reason}. */
       config: HogFlowActionConfig;
       /** Output variable for downstream actions: {key, result_path?, spread?, label?} or a list of those. */
       output_variable?: unknown;
@@ -64201,6 +64384,8 @@ export namespace Schemas {
       mock_async_functions?: boolean;
       /** Start execution from this action ID instead of the trigger. Each test run executes a single node and returns the next action id. */
       current_action_id?: string;
+      /** The saved message template this test sends. Needs current_action_id to name a PostHog test sender step in the configuration of the request, so it can't be combined with use_draft. The test is refused when the template is protected (sensitive), or when it is transactional and in a marketing category. The step sends in the template's saved message category, as transactional for a transactional template, whatever category the step names. */
+      message_template_id?: string;
       /** Test the workflow's staged draft instead of its live config. Set this only when workflows-get returns a non-null 'draft'; it can't be combined with an explicit configuration override. */
       use_draft?: boolean;
     }
@@ -64505,7 +64690,7 @@ export namespace Schemas {
       created_at?: number;
       updated_at?: number;
       filters?: HogFlowFilters | null;
-      /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
+      /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox | ab_test.
        *
        * * `trigger` - trigger
        * * `function` - function
@@ -64518,7 +64703,8 @@ export namespace Schemas {
        * * `conditional_branch` - conditional_branch
        * * `random_cohort_branch` - random_cohort_branch
        * * `exit` - exit
-       * * `email_sandbox` - email_sandbox */
+       * * `email_sandbox` - email_sandbox
+       * * `ab_test` - ab_test */
       type: HogFlowActionTypeEnum;
       config: unknown;
       output_variable?: unknown;
@@ -74729,7 +74915,7 @@ export namespace Schemas {
     export type LogsAlertConfigurationAnnotations = {[key: string]: string};
 
     /**
-     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
      */
     export type LogsAlertConfigurationManagedVia = {[key: string]: string};
 
@@ -74921,7 +75107,7 @@ export namespace Schemas {
       annotations?: LogsAlertConfigurationAnnotations;
       /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
       send_resolved?: boolean;
-      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
       readonly managed_via: LogsAlertConfigurationManagedVia;
       /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
       readonly platform_owned: boolean;
@@ -74951,7 +75137,7 @@ export namespace Schemas {
     export type LogsAlertConfigurationDetailAnnotations = {[key: string]: string};
 
     /**
-     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
      */
     export type LogsAlertConfigurationDetailManagedVia = {[key: string]: string};
 
@@ -75093,7 +75279,7 @@ export namespace Schemas {
       annotations?: LogsAlertConfigurationDetailAnnotations;
       /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
       send_resolved?: boolean;
-      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
       readonly managed_via: LogsAlertConfigurationDetailManagedVia;
       /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
       readonly platform_owned: boolean;
@@ -79304,7 +79490,6 @@ export namespace Schemas {
        * * `person` - person
        * * `plugin` - plugin
        * * `product_enablement` - product_enablement
-       * * `product_tour` - product_tour
        * * `project` - project
        * * `property_definition` - property_definition
        * * `query` - query
@@ -85695,13 +85880,13 @@ export namespace Schemas {
       results: BillingTimeSeriesPoint[];
     }
 
-    export interface PaginatedBoardSummaryList {
+    export interface PaginatedBoardListItemList {
       count: number;
       /** @nullable */
       next?: string | null;
       /** @nullable */
       previous?: string | null;
-      results: BoardSummary[];
+      results: BoardListItem[];
     }
 
     export interface PaginatedBoardVersionList {
@@ -87213,6 +87398,11 @@ export namespace Schemas {
      */
     export type PlatformAlertConfigurationAnnotations = {[key: string]: string};
 
+    /**
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
+     */
+    export type PlatformAlertConfigurationManagedVia = {[key: string]: string};
+
     export interface PlatformAlertConfiguration {
       /** Unique identifier of the alert configuration. */
       readonly id: string;
@@ -87304,6 +87494,8 @@ export namespace Schemas {
       readonly labels: PlatformAlertConfigurationLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
       readonly annotations: PlatformAlertConfigurationAnnotations;
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
+      readonly managed_via: PlatformAlertConfigurationManagedVia;
       /** Who created the alert. Null when it was created by a system or the user is gone. Set on reads of the list and of one alert. */
       readonly created_by: UserBasic | null;
       /**
@@ -87476,52 +87668,6 @@ export namespace Schemas {
       /** @nullable */
       previous?: string | null;
       results: ProductBriefList[];
-    }
-
-    /**
-     * Return the targeting flag filters, excluding the base exclusion properties.
-     * @nullable
-     */
-    export type ProductTourTargetingFlagFilters = { [key: string]: unknown } | null;
-
-    /**
-     * Read-only serializer for ProductTour.
-     */
-    export interface ProductTour {
-      readonly id: string;
-      /** @maxLength 400 */
-      name: string;
-      description?: string;
-      readonly internal_targeting_flag: MinimalFeatureFlag;
-      readonly linked_flag: MinimalFeatureFlag;
-      /**
-         * Return the targeting flag filters, excluding the base exclusion properties.
-         * @nullable
-         */
-      readonly targeting_flag_filters: ProductTourTargetingFlagFilters;
-      content?: unknown;
-      readonly draft_content: unknown;
-      readonly has_draft: boolean;
-      auto_launch?: boolean;
-      /** @nullable */
-      start_date?: string | null;
-      /** @nullable */
-      end_date?: string | null;
-      readonly created_at: string;
-      readonly created_by: UserBasic;
-      readonly updated_at: string;
-      archived?: boolean;
-      /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
-      readonly search_match_type: SearchMatchTypeEnum | null;
-    }
-
-    export interface PaginatedProductTourList {
-      count: number;
-      /** @nullable */
-      next?: string | null;
-      /** @nullable */
-      previous?: string | null;
-      results: ProductTour[];
     }
 
     /**
@@ -87893,58 +88039,6 @@ export namespace Schemas {
     export const ScannerProviderEnum = {
       Google: 'google',
     } as const;
-
-    /**
-     * * `experiment` - Experiment
-     */
-    export type ScannerScopeKindEnum = typeof ScannerScopeKindEnum[keyof typeof ScannerScopeKindEnum];
-
-
-    export const ScannerScopeKindEnum = {
-      Experiment: 'experiment',
-    } as const;
-
-    /**
-     * * `all_at_creation` - Every variant the experiment had when the scanner was made
-     * * `user` - A subset someone picked
-     */
-    export type VariantsSourceEnum = typeof VariantsSourceEnum[keyof typeof VariantsSourceEnum];
-
-
-    export const VariantsSourceEnum = {
-      AllAtCreation: 'all_at_creation',
-      User: 'user',
-    } as const;
-
-    /**
-     * An experiment scope: the sessions of people exposed to an experiment, labeled by variant.
-     */
-    export interface ScannerExperimentScope {
-      /** The kind of scope. Only `experiment` exists today.
-       *
-       * * `experiment` - Experiment */
-      kind: ScannerScopeKindEnum;
-      /**
-         * The experiment whose exposed sessions the scanner watches.
-         * @minimum 1
-         */
-      experiment_id: number;
-      /**
-         * Every variant the scanner watches, named explicitly, with no repeats. Read them from the experiment first, because a variant added to the experiment later is not watched until it is added here. Absent only on a scope carried over from the older targeting shapes, which watches every variant.
-         * @maxItems 128
-         * @items.maxLength 400
-         */
-      variants?: string[];
-      /** Whether `variants` was the experiment's full variant set when the scanner was made, or a subset someone picked. The launch receiver adds new variants only to the first.
-       *
-       * * `all_at_creation` - Every variant the experiment had when the scanner was made
-       * * `user` - A subset someone picked */
-      variants_source?: VariantsSourceEnum;
-      /** Whether the budget is spent about evenly across the watched variants. False samples them proportionally to the experiment's rollout. Defaults to true. */
-      balance?: boolean;
-      /** Whether a scanner saved off against a draft experiment turns itself on when that experiment launches. Cleared once it starts. Defaults to false. */
-      start_on_launch?: boolean;
-    }
 
     export type ScannerStatusEnum = typeof ScannerStatusEnum[keyof typeof ScannerStatusEnum];
 
@@ -95352,7 +95446,7 @@ export namespace Schemas {
     }
 
     /**
-     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
      */
     export type PatchedAlertManagedVia = {[key: string]: string};
 
@@ -95454,7 +95548,7 @@ export namespace Schemas {
       investigation_inconclusive_action?: AlertInvestigationInconclusiveActionEnum;
       /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
       readonly search_match_type?: SearchMatchTypeEnum | null;
-      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
       readonly managed_via?: PatchedAlertManagedVia;
     }
 
@@ -97602,8 +97696,13 @@ export namespace Schemas {
        * * `pink` - Pink
        * * `purple` - Purple */
       color?: IssueTagColorEnum | null;
-      /** Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. */
+      /** Replacement event property filters, with at least one filter. Omit to keep the existing filters. New filters apply to new issues, and once a day to other issues that had a matching event in the past day. Existing tags stay when the new filters read the same properties. When they read different properties, the rule gets a new key and loses its tags. A `decision_model` rule does not take filters. */
       filters?: ErrorTrackingIssueTagRuleFilters;
+      /**
+         * Replacement yes/no question for a `decision_model` rule. Omit to keep the existing question. A `property` rule does not take a question. A new question applies to new issues. Issues that already have the tag keep it, and the rule keeps its key. Ask what caused the error, for example "Did this error happen because a network request failed or timed out?". The decision model is rarely confident about how an error affects a person, so those questions tag few issues. The decision model reads the error type and message, the stack trace, the error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not read custom properties or the person. To tag by those, use a `property` rule. When the decision model is not confident that the answer is yes, the issue gets no tag.
+         * @maxLength 500
+         */
+      question?: string;
     }
 
     export interface PatchedErrorTrackingIssueTagWrite {
@@ -100069,7 +100168,7 @@ export namespace Schemas {
     export type PatchedLogsAlertConfigurationAnnotations = {[key: string]: string};
 
     /**
-     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import.
      */
     export type PatchedLogsAlertConfigurationManagedVia = {[key: string]: string};
 
@@ -100166,7 +100265,7 @@ export namespace Schemas {
       annotations?: PatchedLogsAlertConfigurationAnnotations;
       /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
       send_resolved?: boolean;
-      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. A Terraform provider older than 1.1.6 also stamps an alert when a plan imports it, even if nobody applies that import. */
       readonly managed_via?: PatchedLogsAlertConfigurationManagedVia;
       /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
       readonly platform_owned?: boolean;
@@ -101553,48 +101652,6 @@ export namespace Schemas {
       product_key?: string;
       /** Whether the intro counts as seen. Send false to show it again. */
       seen?: boolean;
-    }
-
-    /**
-     * * `app` - app
-     * * `toolbar` - toolbar
-     */
-    export type ProductTourSerializerCreateUpdateOnlyCreationContextEnum = typeof ProductTourSerializerCreateUpdateOnlyCreationContextEnum[keyof typeof ProductTourSerializerCreateUpdateOnlyCreationContextEnum];
-
-
-    export const ProductTourSerializerCreateUpdateOnlyCreationContextEnum = {
-      App: 'app',
-      Toolbar: 'toolbar',
-    } as const;
-
-    /**
-     * Serializer for creating and updating ProductTour.
-     */
-    export interface PatchedProductTourSerializerCreateUpdateOnly {
-      readonly id?: string;
-      /** @maxLength 400 */
-      name?: string;
-      description?: string;
-      readonly internal_targeting_flag?: MinimalFeatureFlag;
-      readonly linked_flag?: MinimalFeatureFlag;
-      /** @nullable */
-      linked_flag_id?: number | null;
-      targeting_flag_filters?: unknown;
-      content?: unknown;
-      auto_launch?: boolean;
-      /** @nullable */
-      start_date?: string | null;
-      /** @nullable */
-      end_date?: string | null;
-      readonly created_at?: string;
-      readonly created_by?: UserBasic;
-      readonly updated_at?: string;
-      archived?: boolean;
-      /** Where the tour was created/updated from
-       *
-       * * `app` - app
-       * * `toolbar` - toolbar */
-      creation_context?: ProductTourSerializerCreateUpdateOnlyCreationContextEnum;
     }
 
     export type PatchedProjectBackwardCompatGroupTypesItem = { [key: string]: unknown };
@@ -108896,36 +108953,6 @@ export namespace Schemas {
       readonly ends_at: string | null;
     }
 
-    /**
-     * Serializer for creating and updating ProductTour.
-     */
-    export interface ProductTourSerializerCreateUpdateOnly {
-      readonly id: string;
-      /** @maxLength 400 */
-      name: string;
-      description?: string;
-      readonly internal_targeting_flag: MinimalFeatureFlag;
-      readonly linked_flag: MinimalFeatureFlag;
-      /** @nullable */
-      linked_flag_id?: number | null;
-      targeting_flag_filters?: unknown;
-      content?: unknown;
-      auto_launch?: boolean;
-      /** @nullable */
-      start_date?: string | null;
-      /** @nullable */
-      end_date?: string | null;
-      readonly created_at: string;
-      readonly created_by: UserBasic;
-      readonly updated_at: string;
-      archived?: boolean;
-      /** Where the tour was created/updated from
-       *
-       * * `app` - app
-       * * `toolbar` - toolbar */
-      creation_context?: ProductTourSerializerCreateUpdateOnlyCreationContextEnum;
-    }
-
     export interface ProductboardFeedbackSignalExtra {
       state: string | null;
       tags: unknown[];
@@ -109873,6 +109900,46 @@ export namespace Schemas {
       onboarding_tasks?: unknown;
       /** @nullable */
       web_analytics_pre_aggregated_tables_enabled?: boolean | null;
+    }
+
+    /**
+     * A usage status item as the project routes serve it, without the limit.
+     */
+    export interface ProjectUsageStatusItem {
+      kind: CatalogKindEnum;
+      key: string;
+      /** @nullable */
+      usage_key: string | null;
+      has_exceeded_limit: boolean;
+      approaching_limit: boolean;
+      /** @nullable */
+      quota_limited_until: string | null;
+      /** @nullable */
+      quota_limiting_suspended_until: string | null;
+    }
+
+    /**
+     * A usage status item as the project routes serve it, without the limit.
+     */
+    export interface ProjectProductUsageStatus {
+      kind: CatalogKindEnum;
+      key: string;
+      /** @nullable */
+      usage_key: string | null;
+      has_exceeded_limit: boolean;
+      approaching_limit: boolean;
+      /** @nullable */
+      quota_limited_until: string | null;
+      /** @nullable */
+      quota_limiting_suspended_until: string | null;
+      addons: ProjectUsageStatusItem[];
+    }
+
+    export interface ProjectBillingUsageStatus {
+      billing_period: BillingPeriod | null;
+      /** @nullable */
+      usage_reported_through: string | null;
+      products: ProjectProductUsageStatus[];
     }
 
     /**
@@ -111355,7 +111422,7 @@ export namespace Schemas {
     }
 
     export interface ProjectUsageSummary {
-      /** The period the usage covers. Null when the organization has no billing period yet, and the usage then covers the current calendar month in UTC. */
+      /** The billing period the usage covers. An organization without a subscription has a rolling 30-day period. Null when billing returns no period, and the usage then covers the current calendar month in UTC. */
       billing_period: BillingPeriod | null;
       /** One entry per usage counter the project reported. */
       results: ProjectUsageItem[];
@@ -128881,6 +128948,24 @@ export namespace Schemas {
       Ready: 'ready',
     } as const;
 
+    /**
+     * * `replay_off` - replay_off
+     * * `page_urls_restricted` - page_urls_restricted
+     * * `rate_limited` - rate_limited
+     * * `no_recording` - no_recording
+     * * `render_failed` - render_failed
+     */
+    export type SnapshotUnavailableReasonEnum = typeof SnapshotUnavailableReasonEnum[keyof typeof SnapshotUnavailableReasonEnum];
+
+
+    export const SnapshotUnavailableReasonEnum = {
+      ReplayOff: 'replay_off',
+      PageUrlsRestricted: 'page_urls_restricted',
+      RateLimited: 'rate_limited',
+      NoRecording: 'no_recording',
+      RenderFailed: 'render_failed',
+    } as const;
+
     export interface SiteStyle {
       /** Hex color of the page surface behind its main content. */
       background_color: string;
@@ -128904,12 +128989,20 @@ export namespace Schemas {
     }
 
     export interface SiteSnapshot {
-      /** `ready` when the snapshot image can be loaded, `rendering` while it is being created, `unavailable` when no recent session recording matches the survey or the user cannot view recordings.
+      /** `ready` when the snapshot image can be loaded, `rendering` while it is being created, `unavailable` when no snapshot can be shown. `unavailable_reason` says why.
        *
        * * `unavailable` - unavailable
        * * `rendering` - rendering
        * * `ready` - ready */
       status: SnapshotStatusEnum;
+      /** Why the status is `unavailable`, null otherwise. `replay_off`: the project does not record sessions. `page_urls_restricted`: the user cannot see page URLs. `rate_limited`: the project started too many snapshots this hour. `no_recording`: no desktop visit with a recording, on any page, in the last 4 weeks, or the user cannot view the newest matching recording. `render_failed`: the snapshot image could not be created.
+       *
+       * * `replay_off` - replay_off
+       * * `page_urls_restricted` - page_urls_restricted
+       * * `rate_limited` - rate_limited
+       * * `no_recording` - no_recording
+       * * `render_failed` - render_failed */
+      unavailable_reason: SnapshotUnavailableReasonEnum | null;
       /**
          * ID of the exported image. Load it from the exports content endpoint once the status is `ready`.
          * @nullable
@@ -133899,6 +133992,17 @@ export namespace Schemas {
       artifacts: TaskRunLivingArtifactResponse[];
     }
 
+    export type TaskRunLogPageResponseEntriesItem = { [key: string]: unknown };
+
+    export interface TaskRunLogPageResponse {
+      /** The log entries of the page, oldest first. An entry that is not valid JSON is unparseable_line. */
+      entries: TaskRunLogPageResponseEntriesItem[];
+      /** The index of the first returned entry. */
+      offset: number;
+      /** The number of entries in the log, counting only the matching entries when a filter is given. */
+      count: number;
+    }
+
     export interface TaskRunPostHogReference {
       /**
          * Fallback display name for the referenced object.
@@ -137804,6 +137908,13 @@ export namespace Schemas {
       team_id?: number | null;
       /** Optional client hint (e.g. posthog_code) for return routing after OAuth. */
       connect_from?: string;
+      /** Sign in with GitHub and link the installations the account can already access, instead of opening GitHub's install page. That page never returns to PostHog for an account that already has the App installed. When the account can access no installation, the flow continues to the install page. */
+      discover?: boolean;
+      /**
+         * Relative path on this site to return to after linking. Only used with `discover`.
+         * @maxLength 2048
+         */
+      next?: string;
     }
 
     export interface UserGitHubLinkStartResponse {
@@ -146715,6 +146826,60 @@ export namespace Schemas {
 
 
     export const AeoPromptsCitationsBranded = {
+      All: 'all',
+      Branded: 'branded',
+      NonBranded: 'non_branded',
+    } as const;
+
+    export type AeoPromptsHeadToHeadPromptsParams = {
+    /**
+     * Registrable domain of a competitor in the rankings' 'brands', for example 'example.com'.
+     * @minLength 1
+     * @maxLength 253
+     */
+    brand: string;
+    /**
+     * Which checks to count, by the prompt as it ran: 'all' (default), 'branded' (the prompt names the brand) or 'non_branded'. Every count, the window before included, uses the same checks. Use 'non_branded' to judge visibility, since a prompt that names the brand almost always gets an answer that mentions it. A prompt is branded when its text names the brand: the registrable name of a target domain as a word, case ignored, so 'example' and 'example.com' both name example.com. Branded prompts almost always get answers that mention the brand.
+     *
+     * * `all` - All
+     * * `branded` - Branded
+     * * `non_branded` - Non-branded
+     * @minLength 1
+     */
+    branded?: AeoPromptsHeadToHeadPromptsBranded;
+    /**
+     * Count only the checks of prompts that aren't archived. Setup's first results use it, so the answers to prompts archived by a reset don't count.
+     */
+    current_prompts?: boolean;
+    /**
+     * First day of the window. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default '-30d'. The window from date_from to date_to can cover at most 91 days.
+     * @maxLength 32
+     * @nullable
+     */
+    date_from?: string | null;
+    /**
+     * Last day of the window, included. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default today. A later day is read as today.
+     * @maxLength 32
+     * @nullable
+     */
+    date_to?: string | null;
+    /**
+     * Only count checks from this answer engine, for example 'claude-web-search'. Omit to count every engine.
+     * @maxLength 64
+     * @nullable
+     */
+    engine?: string | null;
+    /**
+     * The topic whose prompts to list, as in the competitor's 'head_to_head.topics'. Empty for prompts with no topic.
+     * @maxLength 200
+     */
+    topic: string;
+    };
+
+    export type AeoPromptsHeadToHeadPromptsBranded = typeof AeoPromptsHeadToHeadPromptsBranded[keyof typeof AeoPromptsHeadToHeadPromptsBranded];
+
+
+    export const AeoPromptsHeadToHeadPromptsBranded = {
       All: 'all',
       Branded: 'branded',
       NonBranded: 'non_branded',
@@ -159360,21 +159525,6 @@ export namespace Schemas {
     limit?: number;
     };
 
-    export type ProductToursListParams = {
-    /**
-     * Number of results to return per page.
-     */
-    limit?: number;
-    /**
-     * The initial index from which to return the results.
-     */
-    offset?: number;
-    /**
-     * Match against product tour `name` and `description`. Returns exact (case-insensitive substring) matches only; if no exact match exists, returns similar (fuzzy trigram — typos, prefix-as-you-type) matches instead. Each result's `search_match_type` is `exact` or `similar`.
-     */
-    search?: string;
-    };
-
     export type ProjectSecretApiKeysListParams = {
     /**
      * Number of results to return per page.
@@ -162203,14 +162353,128 @@ export namespace Schemas {
     version?: number;
     };
 
-    export type TasksRunsLogsRetrieveParams = {
+    export type TasksRunsLogEntriesRetrieveParams = {
+    /**
+     * Only return events after this ISO8601 timestamp
+     */
+    after?: string;
     /**
      * With tail_bytes, end the window before this entry index, so a client can page back through older turns: pass the X-Log-Offset of the oldest page it holds.
      * @minimum 0
      */
     before?: number;
     /**
-     * 'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its own log. 'run' returns only this run's own log. It applies to the full log and to every slice.
+     * Comma-separated list of event types to include
+     * @minLength 1
+     */
+    event_types?: string;
+    /**
+     * Comma-separated list of event types to exclude
+     * @minLength 1
+     */
+    exclude_types?: string;
+    /**
+     * Return at most this many entries from start, which defaults to 0. A page also stops before it passes 16 MiB, so it can hold fewer entries. X-Log-Offset is the index of the first entry, and X-Log-Count is the number of entries, counting only the matching entries when a filter is given. More entries remain while X-Log-Offset plus the number of returned entries is below X-Log-Count. Cannot be combined with tail_bytes or before.
+     * @minimum 1
+     * @maximum 5000
+     */
+    limit?: number;
+    /**
+     * 'jsonl' returns the entries as JSONL text. 'json' returns a page read as a JSON object with entries, offset and count, for clients that read only JSON. Without limit, a JSON page holds at most 1000 entries. An entry that is not valid JSON comes back as an object with its text in unparseable_line. Cannot be combined with tail_bytes or before.
+     *
+     * * `jsonl` - jsonl
+     * * `json` - json
+     * @minLength 1
+     */
+    output?: TasksRunsLogEntriesRetrieveOutput;
+    /**
+     * 'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its own log. 'run' returns only this run's own log. It applies to the full log, every slice and every page.
+     *
+     * * `chain` - chain
+     * * `run` - run
+     * @minLength 1
+     */
+    scope?: TasksRunsLogEntriesRetrieveScope;
+    /**
+     * Return every entry from this index to the end, with no preamble, so a client that holds the entries before it can catch up after a disconnect: pass the X-Log-Count of its last read. With tail_bytes, when those entries are too large, the response holds the latest turns as tail_bytes alone returns them, and X-Log-Offset is greater than start. With after, event_types or exclude_types, the index counts only the matching entries.
+     * @minimum 0
+     */
+    start?: number;
+    /**
+     * Return only the latest turns of the log: the shortest suffix that starts at a user turn and holds at least this many bytes. The X-Log-Offset and X-Log-Count headers give the index of the first tail entry and the size of the full log. The slice starts with X-Log-Preamble earlier entries that still set run state, such as the run start, usage, mode, commands and open permission requests. X-Log-Turns-Before counts the user turns before the slice, so a client numbers turns the way the full log does.
+     * @minimum 1
+     */
+    tail_bytes?: number;
+    /**
+     * 'full' returns every entry as stored. 'thread' drops the duplicate tool response copy in _meta.claudeCode.toolResponse and keeps only its decisionReason and message, for clients that render the conversation. It applies to the full log and to every slice.
+     *
+     * * `full` - full
+     * * `thread` - thread
+     * @minLength 1
+     */
+    view?: TasksRunsLogEntriesRetrieveView;
+    };
+
+    export type TasksRunsLogEntriesRetrieveOutput = typeof TasksRunsLogEntriesRetrieveOutput[keyof typeof TasksRunsLogEntriesRetrieveOutput];
+
+
+    export const TasksRunsLogEntriesRetrieveOutput = {
+      Jsonl: 'jsonl',
+      Json: 'json',
+    } as const;
+
+    export type TasksRunsLogEntriesRetrieveScope = typeof TasksRunsLogEntriesRetrieveScope[keyof typeof TasksRunsLogEntriesRetrieveScope];
+
+
+    export const TasksRunsLogEntriesRetrieveScope = {
+      Chain: 'chain',
+      Run: 'run',
+    } as const;
+
+    export type TasksRunsLogEntriesRetrieveView = typeof TasksRunsLogEntriesRetrieveView[keyof typeof TasksRunsLogEntriesRetrieveView];
+
+
+    export const TasksRunsLogEntriesRetrieveView = {
+      Full: 'full',
+      Thread: 'thread',
+    } as const;
+
+    export type TasksRunsLogsRetrieveParams = {
+    /**
+     * Only return events after this ISO8601 timestamp
+     */
+    after?: string;
+    /**
+     * With tail_bytes, end the window before this entry index, so a client can page back through older turns: pass the X-Log-Offset of the oldest page it holds.
+     * @minimum 0
+     */
+    before?: number;
+    /**
+     * Comma-separated list of event types to include
+     * @minLength 1
+     */
+    event_types?: string;
+    /**
+     * Comma-separated list of event types to exclude
+     * @minLength 1
+     */
+    exclude_types?: string;
+    /**
+     * Return at most this many entries from start, which defaults to 0. A page also stops before it passes 16 MiB, so it can hold fewer entries. X-Log-Offset is the index of the first entry, and X-Log-Count is the number of entries, counting only the matching entries when a filter is given. More entries remain while X-Log-Offset plus the number of returned entries is below X-Log-Count. Cannot be combined with tail_bytes or before.
+     * @minimum 1
+     * @maximum 5000
+     */
+    limit?: number;
+    /**
+     * 'jsonl' returns the entries as JSONL text. 'json' returns a page read as a JSON object with entries, offset and count, for clients that read only JSON. Without limit, a JSON page holds at most 1000 entries. An entry that is not valid JSON comes back as an object with its text in unparseable_line. Cannot be combined with tail_bytes or before.
+     *
+     * * `jsonl` - jsonl
+     * * `json` - json
+     * @minLength 1
+     */
+    output?: TasksRunsLogsRetrieveOutput;
+    /**
+     * 'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its own log. 'run' returns only this run's own log. It applies to the full log, every slice and every page.
      *
      * * `chain` - chain
      * * `run` - run
@@ -162218,7 +162482,7 @@ export namespace Schemas {
      */
     scope?: TasksRunsLogsRetrieveScope;
     /**
-     * With tail_bytes, return every entry from this index to the end, with no preamble, so a client that holds the entries before it can catch up after a disconnect: pass the X-Log-Count of its last read. When those entries are too large, the response holds the latest turns as tail_bytes alone returns them, and X-Log-Offset is greater than start.
+     * Return every entry from this index to the end, with no preamble, so a client that holds the entries before it can catch up after a disconnect: pass the X-Log-Count of its last read. With tail_bytes, when those entries are too large, the response holds the latest turns as tail_bytes alone returns them, and X-Log-Offset is greater than start. With after, event_types or exclude_types, the index counts only the matching entries.
      * @minimum 0
      */
     start?: number;
@@ -162236,6 +162500,14 @@ export namespace Schemas {
      */
     view?: TasksRunsLogsRetrieveView;
     };
+
+    export type TasksRunsLogsRetrieveOutput = typeof TasksRunsLogsRetrieveOutput[keyof typeof TasksRunsLogsRetrieveOutput];
+
+
+    export const TasksRunsLogsRetrieveOutput = {
+      Jsonl: 'jsonl',
+      Json: 'json',
+    } as const;
 
     export type TasksRunsLogsRetrieveScope = typeof TasksRunsLogsRetrieveScope[keyof typeof TasksRunsLogsRetrieveScope];
 

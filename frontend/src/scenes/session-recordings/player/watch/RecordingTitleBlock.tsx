@@ -3,7 +3,7 @@ import { useActions, useValues } from 'kea'
 import { ReactNode } from 'react'
 
 import { IconChevronRight } from '@posthog/icons'
-import { Button, Heading, Skeleton, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
+import { Button, Heading, Skeleton } from '@posthog/quill'
 
 import { PropertyIcon } from 'lib/components/PropertyIcon/PropertyIcon'
 import { TZLabel } from 'lib/components/TZLabel'
@@ -78,9 +78,8 @@ export function RecordingTitleBlock({
     const recordingProperties = sessionPlayerMetaData?.id
         ? recordingPropertiesById[sessionPlayerMetaData.id]
         : undefined
-    const iconProperties = hideProperties
-        ? []
-        : gatherIconProperties(recordingProperties, sessionPlayerMetaData ?? undefined)
+    const iconProperties =
+        hideProperties || compact ? [] : gatherIconProperties(recordingProperties, sessionPlayerMetaData ?? undefined)
     const durationSeconds = sessionPlayerMetaData?.recording_duration
     const personName = sessionPerson ? asDisplay(sessionPerson) : 'Unknown user'
     const personHref = asLink(sessionPerson)
@@ -119,15 +118,6 @@ export function RecordingTitleBlock({
                 <span className="text-sm font-medium truncate min-w-0 ph-no-capture">{personLink}</span>
                 <span className="hidden @min-[28rem]/title-bar:flex items-center gap-1.5 min-w-0 overflow-hidden whitespace-nowrap text-xs text-muted-foreground ph-no-capture">
                     {startTime && <TZLabel time={startTime} showPopover={false} />}
-                    {iconProperties.map(({ property, value, label }) => (
-                        <Tooltip key={property}>
-                            <TooltipTrigger render={<span className="flex items-center gap-x-1 shrink-0" />}>
-                                <PropertyIcon property={property} value={value} />
-                                <span className="hidden @min-[56rem]/title-bar:inline">{label}</span>
-                            </TooltipTrigger>
-                            <TooltipContent>{label}</TooltipContent>
-                        </Tooltip>
-                    ))}
                 </span>
                 {actionBar}
             </div>

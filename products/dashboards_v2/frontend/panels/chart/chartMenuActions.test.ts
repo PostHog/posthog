@@ -41,6 +41,12 @@ describe('chartMenuActions', () => {
             expected: { type: 'bar', options: { stack: true } },
         },
         {
+            name: 'turns on an option and keeps the others',
+            viz: { type: 'bar', options: { orientation: 'horizontal' } },
+            path: ['chart-options', 'stack'],
+            expected: { type: 'bar', options: { orientation: 'horizontal', stack: true } },
+        },
+        {
             name: 'picks a value for an enum option',
             viz: { type: 'metric' },
             path: ['chart-options', 'format', 'currency'],
@@ -48,5 +54,10 @@ describe('chartMenuActions', () => {
         },
     ])('$name', ({ viz, path, expected }) => {
         expect(select({ type: 'chart', config: { query, viz } }, path)).toEqual({ query, viz: expected })
+    })
+
+    test('keeps the options when the kind of chart already shown is picked again', () => {
+        const viz = { type: 'bar', options: { stack: true } }
+        expect(select({ type: 'chart', config: { query, viz } }, ['chart-type', 'bar'])).toBeUndefined()
     })
 })

@@ -15,9 +15,7 @@ DATA_IMPORTS_TRINO_REGISTRATION_FLAG = "managed-warehouse-trino-data-imports-reg
 # Marks an organization whose event, person and group backfills may register in a hoglake catalog. The backend picks
 # the path, and this flag only allows it.
 HOGLAKE_BACKFILL_REGISTRATION_FLAG = "managed-warehouse-hoglake-backfill-registration"
-# Marks an organization whose data imports may register in its hoglake catalog, in each team's `team_<id>` namespace.
-# The organization's Trino backend picks the path, and this flag only allows it.
-HOGLAKE_DATA_IMPORTS_REGISTRATION_FLAG = "managed-warehouse-hoglake-data-imports-registration"
-# Marks an organization whose data imports go to Gigahog's `team_<id>` namespaces, ahead of the hoglake flag.
+# Rollout gate for hoglake-backed organizations: it marks those whose data imports go to Gigahog's `team_<id>`
+# namespaces. The organization's warehouse backend picks the path, and this flag only allows it.
 GIGAHOG_DATA_IMPORTS_FLAG = "managed-warehouse-gigahog-imports"
 DUCKLAKE_DATA_IMPORTS_COPY_FLAG = "ducklake-data-imports-copy-workflow"

@@ -7,6 +7,7 @@ import { Link } from 'lib/lemon-ui/Link'
 import { pluralize } from 'lib/utils/strings'
 
 import { getReplayVisionEditDisabledReason } from '../../../utils/accessControl'
+import { scannerBalancesVariants } from '../../experimentTargeting'
 import { replayScannerLogic } from '../../replayScannerLogic'
 import { variantAnalysisScout } from '../../scannerScout'
 import { scannerScoutLogic } from '../../scannerScoutLogic'
@@ -57,7 +58,7 @@ export function VariantsTab({ scannerId }: VariantsTabProps): JSX.Element {
 
     const existingScout = variantAnalysisScout(scoutConfigsForScanner)
     const comparisonState = variantComparisonState(readout.analysis, !!existingScout)
-    const balanced = scanner?.scanner_type !== 'experiment' || scanner.scanner_config.balance_variants !== false
+    const balanced = scannerBalancesVariants(scanner)
     // Themes come from the variant analysis scout, so without a running one each card says how to get them.
     const themesHint =
         comparisonState === 'no_scout'
