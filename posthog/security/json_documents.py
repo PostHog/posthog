@@ -123,11 +123,11 @@ def _read_body(response: requests.Response, *, what: str, max_size: int, timeout
         raise JSONDocumentRejectedError(f"{what} exceeds {max_size} byte limit")
 
     # The per-read timeout alone lets a server that sends one byte just inside it keep the connection open
-    # indefinitely.
+    # indefinitely. `read1` returns after a single socket read, so the deadline is checked as bytes arrive.
     deadline = time.monotonic() + timeout_seconds * 2
     chunks: list[bytes] = []
     bytes_read = 0
-    for chunk in response.iter_content(chunk_size=4096):
+    while chunk := response.raw.read1(4096, decode_content=True):
         bytes_read += len(chunk)
         if bytes_read > max_size:
             raise JSONDocumentRejectedError(f"{what} exceeds {max_size} byte limit")
