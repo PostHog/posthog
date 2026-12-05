@@ -886,13 +886,17 @@ class TestCustomIssuerPolicyAPI(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert discover_jwks_uri(_CUSTOM_ISSUER) == f"{_CUSTOM_ISSUER}/keys"
 
-    def test_a_save_while_an_exchange_reads_the_issuer_asks_to_retry(self) -> None:
-        cache.add(f"{_DISCOVERY_LOCK_PREFIX}{_CUSTOM_ISSUER}", True)
+    def test_a_save_while_an_exchange_reads_the_issuer_asks_to_retry_until_the_read_ends(self) -> None:
+        lock = f"{_DISCOVERY_LOCK_PREFIX}{_CUSTOM_ISSUER}"
+        cache.add(lock, True)
 
-        response = self.client.post(self.url, _custom_payload(), format="json")
+        refused = self.client.post(self.url, _custom_payload(), format="json")
+        cache.delete(lock)
+        retried = self.client.post(self.url, _custom_payload(), format="json")
 
-        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
-        assert "Try again in a minute" in response.json()["detail"]
+        assert refused.status_code == status.HTTP_400_BAD_REQUEST, refused.json()
+        assert "Try again in a minute" in refused.json()["detail"]
+        assert retried.status_code == status.HTTP_201_CREATED, retried.json()
 
     @parameterized.expand([("a_minute_later", 61, ["k2"]), ("within_the_minute", 0, ["k1"])])
     def test_enabling_a_policy_drops_keys_the_issuer_removed_at_most_once_a_minute(

@@ -147,19 +147,25 @@ def check_custom_issuer(issuer: str) -> None:
     workloads may still use them."""
     # Deferred because `posthog.api.oauth` imports its views, which import the token exchange, which imports this
     # module.
-    from posthog.api.oauth.client_assertion import ClientAssertionError, refresh_jwks  # noqa: PLC0415
+    from posthog.api.oauth.client_assertion import (  # noqa: PLC0415
+        JWKS_FETCH_TIMEOUT_SECONDS,
+        ClientAssertionError,
+        refresh_jwks,
+    )
 
     marker = f"{_FRESH_READ_PREFIX}{issuer}"
-    if not cache.add(marker, False, timeout=FRESH_READ_INTERVAL_SECONDS):
-        if cache.get(marker):
-            return
+    last_read_succeeded = cache.get(marker)
+    if last_read_succeeded:
+        return
+    if last_read_succeeded is False:
         raise CustomIssuerError(_TRY_AGAIN_MESSAGE)
     # Under the exchanges' discovery lock, so a discovery read an exchange started earlier can't overwrite the
-    # key URL this read stores.
+    # key URL this read stores. The lock outlasts both fetches' total deadlines, each twice its timeout.
     lock = f"{_DISCOVERY_LOCK_PREFIX}{issuer}"
-    if not cache.add(lock, True, timeout=DISCOVERY_FETCH_TIMEOUT_SECONDS * 3):
+    if not cache.add(lock, True, timeout=(DISCOVERY_FETCH_TIMEOUT_SECONDS + JWKS_FETCH_TIMEOUT_SECONDS) * 3):
         raise CustomIssuerError(_TRY_AGAIN_MESSAGE)
     try:
+        cache.set(marker, False, timeout=FRESH_READ_INTERVAL_SECONDS)
         jwks_uri = _fetch_jwks_uri(issuer)
         try:
             refresh_jwks(jwks_uri, max_keys=CUSTOM_OIDC.jwks_max_keys)
