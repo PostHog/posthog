@@ -1,3 +1,5 @@
+import { isEmail } from 'lib/utils/url'
+
 import type { IntegrationType } from '~/types'
 
 import {
@@ -79,6 +81,36 @@ export function withSandboxRecipient(workflow: HogFlow, actionId: string | null,
     }
     const withRecipient = withSandboxEmail(tested, { to: { ...tested.config.inputs.email.value.to, email } })
     return { ...workflow, actions: workflow.actions.map((action) => (action === tested ? withRecipient : action)) }
+}
+
+export function isLiteralEmail(value: string | null | undefined): value is string {
+    return typeof value === 'string' && isEmail(value) && !/[{}%]/.test(value)
+}
+
+export function withOwnSenderTestRecipient(
+    workflow: HogFlow,
+    actionId: string | null,
+    email: string | undefined
+): HogFlow {
+    const tested = workflow.actions?.find((action) => action.id === actionId)
+    if (!email || tested?.type !== 'function_email') {
+        return workflow
+    }
+    const value: EmailValue = tested.config.inputs?.email?.value ?? {}
+    const pinned = {
+        ...tested,
+        config: {
+            ...tested.config,
+            inputs: {
+                ...tested.config.inputs,
+                email: {
+                    ...tested.config.inputs?.email,
+                    value: { ...value, to: { ...value.to, email }, cc: '', bcc: '' },
+                },
+            },
+        },
+    } as OwnEmailAction
+    return { ...workflow, actions: workflow.actions.map((action) => (action === tested ? pinned : action)) }
 }
 
 export function toSandboxAction(action: OwnEmailAction): SandboxEmailAction {

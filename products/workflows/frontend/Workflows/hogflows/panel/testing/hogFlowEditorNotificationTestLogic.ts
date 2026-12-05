@@ -2,6 +2,7 @@ import { MakeLogicType, actions, afterMount, connect, kea, key, listeners, path,
 import { forms } from 'kea-forms'
 import type { DeepPartial, DeepPartialMap, FieldName, ValidationErrorType } from 'kea-forms'
 import { loaders } from 'kea-loaders'
+import posthog from 'posthog-js'
 
 import { lemonToast } from '@posthog/lemon-ui'
 
@@ -9,7 +10,6 @@ import api from 'lib/api'
 import { dayjs } from 'lib/dayjs'
 import { uuid } from 'lib/utils/dom'
 import { hogql } from 'lib/utils/hogql'
-import { isEmail } from 'lib/utils/url'
 import { performWideEventsQueryInTwoPhases } from 'scenes/hog-functions/sampleEventsQuery'
 
 import { membersLogic } from '~/models/membersLogic'
@@ -24,19 +24,20 @@ import {
 
 import { WorkflowLogicProps, workflowLogic } from '../../../workflowLogic'
 import { hogFlowEditorLogic } from '../../hogFlowEditorLogic'
-import { withSandboxRecipient } from '../../steps/email/emailStepVariants'
+import { isLiteralEmail, withOwnSenderTestRecipient, withSandboxRecipient } from '../../steps/email/emailStepVariants'
 import { reportEmailTest } from '../../steps/email/emailTestReport'
 import { HogflowTestResult } from '../../steps/types'
 import { createExampleEvent } from '../../testEventFactory'
 import type { HogFlow, HogFlowAction } from '../../types'
 import { createGlobalsFromResponse } from './hogFlowEditorTestLogic'
 import type { HogflowTestInvocation } from './hogFlowEditorTestLogic'
+import { parseTestVariables, testGlobalsError, testVariablesError } from './testVariables'
 
 // Time range constants for event search
 const STANDARD_SEARCH_RANGE = `-7d`
 
 function emailDisabledReason(email: string | null): string | null {
-    return isEmail(email ?? '') ? null : 'Must enter a valid email address'
+    return isLiteralEmail(email) ? null : 'Must enter a valid email address'
 }
 
 function sandboxRecipientDisabledReason(
@@ -545,40 +546,64 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
         testInvocation: {
             defaults: {
                 mock_async_functions: false,
+                variables: '{}',
             } as HogflowTestInvocation,
             errors: (data: HogflowTestInvocation) => {
                 const errors: Record<string, string> = {}
-                try {
-                    JSON.parse(data.globals)
-                } catch {
-                    errors.globals = 'Invalid JSON'
+                const variablesError = testVariablesError(data.variables)
+                if (variablesError) {
+                    errors.variables = variablesError
+                }
+                const globalsError = testGlobalsError(data.globals)
+                if (globalsError) {
+                    errors.globals = globalsError
                 }
                 return errors
             },
             submit: async (testInvocation: HogflowTestInvocation) => {
                 const { workflow: testedWorkflow, selectedNodeId: testedActionId, testRecipient } = values
+                const action = testedWorkflow.actions.find((action) => action.id === testedActionId)
+                const properties = {
+                    template_id: action && 'template_id' in action.config ? action.config.template_id : undefined,
+                    mocked: testInvocation.mock_async_functions,
+                    has_variable_overrides: Object.keys(parseTestVariables(testInvocation.variables)).length > 0,
+                }
                 if (values.sandboxTestMembers && !testRecipient) {
+                    posthog.capture('workflow step test blocked', { ...properties, reason: 'missing_recipient' })
+                    lemonToast.error('Choose a verified member of your organization to receive the test')
                     throw new Error('A test from the PostHog test sender needs a verified member as its recipient')
                 }
+                if (
+                    action?.type === 'function_email' &&
+                    !testInvocation.mock_async_functions &&
+                    !isLiteralEmail(testRecipient)
+                ) {
+                    posthog.capture('workflow step test blocked', { ...properties, reason: 'invalid_recipient' })
+                    lemonToast.error('Enter a valid recipient email address to send this test')
+                    throw new Error('A test from your own sender needs a valid recipient email address')
+                }
                 try {
+                    posthog.capture('workflow step test started', properties)
+                    const recipient = testRecipient ?? undefined
+                    const workflowVariableDefaults: Record<string, any> = Object.fromEntries(
+                        (testedWorkflow.variables ?? []).map((variable) => [variable.key, variable.default])
+                    )
                     const parsedGlobals = withRecipientEmail(JSON.parse(testInvocation.globals), testRecipient)
 
                     // nosemgrep: prefer-codegen-api-namespaced-workflows -- The generated hogFlowsInvocationsCreate returns void, and this caller needs the test result.
                     const apiResponse = await api.hogFlows.createTestInvocation(values.workflow.id, {
-                        configuration: withSandboxRecipient(
-                            values.workflowSanitized,
+                        configuration: withOwnSenderTestRecipient(
+                            withSandboxRecipient(values.workflowSanitized, testedActionId, recipient),
                             testedActionId,
-                            testRecipient ?? undefined
+                            recipient
                         ),
                         globals: {
                             ...parsedGlobals,
-                            variables: values.workflow.variables?.reduce(
-                                (acc, variable) => {
-                                    acc[variable.key] = variable.default
-                                    return acc
-                                },
-                                {} as Record<string, any>
-                            ),
+                            variables: {
+                                ...workflowVariableDefaults,
+                                ...parsedGlobals.variables,
+                                ...parseTestVariables(testInvocation.variables),
+                            },
                         },
                         mock_async_functions: testInvocation.mock_async_functions,
                         current_action_id: values.selectedNodeId ?? undefined,
@@ -595,11 +620,9 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
                     }
 
                     reportEmailTest(testedWorkflow, testedActionId, result)
+                    posthog.capture('workflow step tested', { ...properties, status: result.status })
                     if (values.selectedNodeId === testedActionId) {
-                        actions.setTestResult(
-                            result,
-                            testedWorkflow.actions?.find((action) => action.id === testedActionId)?.type ?? null
-                        )
+                        actions.setTestResult(result, action?.type ?? null)
                         actions.setNextActionId(
                             result.nextActionId && result.nextActionId !== testedActionId ? result.nextActionId : null
                         )
@@ -607,6 +630,7 @@ export const hogFlowEditorNotificationTestLogic = kea<hogFlowEditorNotificationT
 
                     return values.testInvocation
                 } catch (error: any) {
+                    posthog.capture('workflow step tested', { ...properties, status: 'error' })
                     console.error('Workflow test error:', error)
                     lemonToast.error('Error testing workflow')
                     throw error

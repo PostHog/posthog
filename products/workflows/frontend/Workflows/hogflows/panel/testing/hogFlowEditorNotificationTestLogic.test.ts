@@ -10,6 +10,7 @@ import type { HogFlowInvocationApi } from '../../../../generated/api.schemas'
 import { workflowLogic } from '../../../workflowLogic'
 import type { HogFlow, HogFlowAction } from '../../types'
 import { hogFlowEditorNotificationTestLogic } from './hogFlowEditorNotificationTestLogic'
+import { hogFlowEditorTestLogic } from './hogFlowEditorTestLogic'
 
 jest.mock('~/queries/query', () => {
     const actual = jest.requireActual('~/queries/query')
@@ -415,6 +416,41 @@ describe('hogFlowEditorNotificationTestLogic', () => {
     })
 
     describe('next step after a test run', () => {
+        it('sends email tests with workflow defaults, globals and explicit overrides, ignoring results from another step panel', async () => {
+            let sentVariables: Record<string, any> | undefined
+            useMocks({
+                post: {
+                    '/api/environments/:team_id/hog_flows/:id/invocations': async ({ request }) => {
+                        sentVariables = ((await request.json()) as any).globals.variables
+                        return [200, { status: 'success', logs: [], variables: { count: 5 } }]
+                    },
+                },
+            })
+            await expectLogic(workflowLogicInstance).toDispatchActions(['loadWorkflowSuccess'])
+            workflowLogicInstance.actions.setWorkflowValue('variables', [
+                { key: 'count', type: 'number', default: 1 },
+                { key: 'untouched', type: 'string', default: 'default' },
+            ])
+            hogFlowEditorTestLogic({ id: 'test-workflow-id' }).actions.setTestResult({
+                status: 'success',
+                nextActionId: null,
+                variables: { prior: true },
+            })
+            logic.actions.setTestInvocationValues({
+                globals: '{"variables":{"from_globals":true}}',
+                variables: '{"count":0,"task_output":{"summary":"A sample result"}}',
+            })
+            await expectLogic(logic, () => logic.actions.submitTestInvocation()).toDispatchActions([
+                'submitTestInvocationSuccess',
+            ])
+            expect(sentVariables).toEqual({
+                count: 0,
+                untouched: 'default',
+                from_globals: true,
+                task_output: { summary: 'A sample result' },
+            })
+        })
+
         it.each([
             ['an unmet wait returns the selected step', 'wait_step', null],
             ['a skipped run returns no step', null, null],
@@ -523,6 +559,90 @@ describe('hogFlowEditorNotificationTestLogic', () => {
             expect(events.filter(({ event }) => event.startsWith('workflows') && event.includes('test'))).toEqual(
                 expected
             )
+        })
+    })
+
+    describe('own sender step test', () => {
+        const ownSenderStep = (value: Record<string, unknown>): HogFlowAction =>
+            ({
+                ...SANDBOX_STEP,
+                type: 'function_email',
+                config: { template_id: 'template-email', inputs: { email: { templating: 'liquid', value } } },
+            }) as unknown as HogFlowAction
+
+        it('sends only to the confirmed recipient even when overrides fill variable-backed delivery fields', async () => {
+            const submitted: { configuration: HogFlow }[] = []
+            useMocks({
+                post: {
+                    '/api/environments/:team_id/hog_flows/:id/invocations': async ({ request }) => {
+                        submitted.push((await request.json()) as { configuration: HogFlow })
+                        return [200, { status: 'success', logs: [], nextActionId: null }]
+                    },
+                },
+            })
+            const ownStep = ownSenderStep({
+                to: { email: '{{ variables.recipient }}' },
+                cc: '{{ variables.audit_copy }}',
+                bcc: '{{ variables.audit_copy }}',
+                subject: 'Hello',
+            })
+            await expectLogic(workflowLogicInstance).toDispatchActions(['loadWorkflowSuccess'])
+            workflowLogicInstance.actions.setWorkflowValues({ actions: [ownStep] })
+            logic.actions.setTestInvocationValues({
+                globals: '{"person": {"properties": {"email": "lead@example.com"}}}',
+                variables: '{"recipient":"other@example.com","audit_copy":"copy@example.com"}',
+            })
+            logic.actions.setEmailAddressOverride('tester@example.com')
+            logic.actions.setSelectedNodeId('email')
+
+            await expectLogic(logic, () => logic.actions.submitTestInvocation()).toDispatchActions([
+                'submitTestInvocationSuccess',
+            ])
+
+            expect((submitted[0].configuration.actions[0].config as any).inputs.email.value).toMatchObject({
+                to: { email: 'tester@example.com' },
+                cc: '',
+                bcc: '',
+                subject: 'Hello',
+            })
+        })
+
+        it.each([
+            ['a real test without a recipient sends nothing', false, '', 0],
+            [
+                'a real test to an address with template syntax sends nothing',
+                false,
+                '{{variables.recipient}}@example.com',
+                0,
+            ],
+            ['a mocked test without a recipient still runs', true, '', 1],
+        ])('%s', async (_, mocked, override, expectedRequests) => {
+            let requests = 0
+            useMocks({
+                post: {
+                    '/api/environments/:team_id/hog_flows/:id/invocations': () => {
+                        requests += 1
+                        return [200, { status: 'success', logs: [], nextActionId: null }]
+                    },
+                },
+            })
+            const ownStep = ownSenderStep({ to: { email: '{{ variables.recipient }}' }, subject: 'Hello' })
+            await expectLogic(workflowLogicInstance).toDispatchActions(['loadWorkflowSuccess'])
+            workflowLogicInstance.actions.setWorkflowValues({ actions: [ownStep] })
+            logic.actions.setTestInvocationValues({
+                globals: '{"person": {"properties": {}}}',
+                variables: '{"recipient":"other@example.com"}',
+                mock_async_functions: mocked,
+            })
+            if (override) {
+                logic.actions.setEmailAddressOverride(override)
+            }
+            logic.actions.setSelectedNodeId('email')
+
+            logic.actions.submitTestInvocation()
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(requests).toBe(expectedRequests)
         })
     })
 

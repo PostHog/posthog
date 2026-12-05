@@ -92,6 +92,189 @@ describe('messageTemplateTestSendLogic', () => {
         })
     })
 
+    it('previews and sends with a chosen person and variables while keeping the test recipient', async () => {
+        useMocks({
+            get: {
+                '/api/environments/:team_id/persons/': {
+                    results: [
+                        {
+                            id: 42,
+                            uuid: 'preview-person',
+                            distinct_ids: ['preview-id'],
+                            name: 'Alex',
+                            properties: { name: 'Alex', email: 'alex@example.com' },
+                        },
+                    ],
+                },
+            },
+        })
+        logic.actions.setModalOpen(true)
+        templateLogic.actions.setTemplateValue('content.email.subject', 'Hello {{person.properties.name}}')
+        templateLogic.actions.setTemplateValue('content.email.text', '{{variables.task_output.summary}}')
+        logic.actions.setVariables('{"task_output":{"summary":"A sample result"}}')
+        logic.actions.setRecipientEmail('tester@example.com')
+        await expectLogic(logic, () => logic.actions.setPreviewDistinctId('preview-id')).toDispatchActions([
+            'setPreviewDistinctIdSuccess',
+        ])
+
+        await expectLogic(logic).toDispatchActions(['setPreviewInputs'])
+
+        expect(logic.values.previewEmail).toMatchObject({ subject: 'Hello Alex', text: 'A sample result' })
+        await expectLogic(logic, () => logic.actions.sendTestEmail()).toDispatchActions(['sendTestEmailSuccess'])
+        expect(capturedBody.globals).toMatchObject({
+            event: { distinct_id: 'preview-id' },
+            person: { id: 'preview-person', properties: { email: 'alex@example.com', name: 'Alex' } },
+            variables: { task_output: { summary: 'A sample result' } },
+        })
+        expect(capturedBody.globals.person.url).toContain('/person/preview-id')
+        expect(
+            capturedBody.configuration.actions.find((action: any) => action.id === 'send_test_email').config.inputs
+                .email.value
+        ).toMatchObject({
+            to: { email: 'tester@example.com', name: '' },
+            cc: '',
+            bcc: '',
+        })
+    })
+
+    it('previews subject and text as plain text and escapes only the html body', async () => {
+        templateLogic.actions.setTemplateValue('content.email.subject', 'Hi {{variables.team}}')
+        templateLogic.actions.setTemplateValue('content.email.text', 'Team: {{variables.team}}')
+        templateLogic.actions.setTemplateValue('content.email.html', '<p>{{variables.team}}</p>')
+        logic.actions.setVariables('{"team":"R&D <b>"}')
+        logic.actions.setModalOpen(true)
+        await expectLogic(logic).toDispatchActions(['setPreviewInputs'])
+
+        expect(logic.values.previewEmail).toMatchObject({
+            subject: 'Hi R&D <b>',
+            text: 'Team: R&D <b>',
+            html: '<p>R&amp;D &lt;b&gt;</p>',
+        })
+    })
+
+    it('renders no preview until the test modal opens', async () => {
+        templateLogic.actions.setTemplateValue('content.email.subject', 'Hi {{variables.team}}')
+        logic.actions.setVariables('{"team":"Ops"}')
+
+        expect(logic.values.previewEmail).toMatchObject({ subject: '', html: '', text: '' })
+
+        logic.actions.setModalOpen(true)
+        await expectLogic(logic).toDispatchActions(['setPreviewInputs'])
+
+        expect(logic.values.previewEmail.subject).toBe('Hi Ops')
+    })
+
+    it('previews the now global that the worker supplies', async () => {
+        templateLogic.actions.setTemplateValue('content.email.subject', 'Year {{ now | date: "%Y" }}')
+        logic.actions.setModalOpen(true)
+        await expectLogic(logic).toDispatchActions(['setPreviewInputs'])
+
+        expect(logic.values.previewEmail.subject).toMatch(/^Year \d{4}$/)
+    })
+
+    it('does not re-render the preview until typing in the variables field pauses', async () => {
+        templateLogic.actions.setTemplateValue('content.email.subject', 'Hi {{variables.team}}')
+        logic.actions.setModalOpen(true)
+        await expectLogic(logic).toDispatchActions(['setPreviewInputs'])
+
+        logic.actions.setVariables('{"team":"A"}')
+        logic.actions.setVariables('{"team":"AB"}')
+
+        expect(logic.values.previewEmail.subject).toBe('Hi {{variables.team}}')
+        await expectLogic(logic).toDispatchActions(['setPreviewInputs'])
+        expect(logic.values.previewEmail.subject).toBe('Hi AB')
+    })
+
+    it('shows the source of a variable that does not resolve instead of a blank', async () => {
+        templateLogic.actions.setTemplateValue('content.email.subject', 'Hi {{variables.task_outpt.summary}}')
+        logic.actions.setVariables('{"task_output":{"summary":"A sample result"}}')
+        logic.actions.setModalOpen(true)
+        await expectLogic(logic).toDispatchActions(['setPreviewInputs'])
+
+        expect(logic.values.previewEmail.subject).toBe('Hi {{variables.task_outpt.summary}}')
+    })
+
+    it('says a template that exceeds the render limit is too large instead of calling it invalid', async () => {
+        templateLogic.actions.setTemplateValue('content.email.subject', '{% for i in (1..9999999) %}x{% endfor %}')
+        logic.actions.setModalOpen(true)
+        await expectLogic(logic).toDispatchActions(['setPreviewInputs'])
+
+        expect(logic.values.previewEmail.error).toContain('too large')
+    })
+
+    it('refuses a recipient that carries template syntax', () => {
+        logic.actions.setRecipientEmail('{{variables.secret}}@example.com')
+
+        expect(logic.values.sendDisabledReason).toContain('valid email')
+    })
+
+    it('does not preview output that expands past the size cap', async () => {
+        templateLogic.actions.setTemplateValue('content.email.subject', 'Hi')
+        templateLogic.actions.setTemplateValue(
+            'content.email.html',
+            `{% for i in (1..20000) %}${'<b>x</b>'.repeat(128)}{% endfor %}`
+        )
+        logic.actions.setModalOpen(true)
+        await expectLogic(logic).toDispatchActions(['setPreviewInputs'])
+
+        expect(logic.values.previewEmail).toMatchObject({ html: '', error: expect.stringContaining('too large') })
+    })
+
+    it.each(['', '   '])('treats cleared variables %j as no overrides', (variables) => {
+        logic.actions.setVariables(variables)
+        logic.actions.setRecipientEmail('tester@example.com')
+
+        expect(logic.values.variablesError).toBeUndefined()
+        expect(logic.values.sendDisabledReason).toBeUndefined()
+        expect(logic.values.testGlobals.variables).toEqual({})
+    })
+
+    it('keeps a chosen person usable when the selected id is beyond the first returned distinct ids', async () => {
+        useMocks({
+            get: {
+                '/api/environments/:team_id/persons/': {
+                    results: [
+                        {
+                            id: 7,
+                            uuid: 'merged-person',
+                            distinct_ids: ['first-id', 'second-id'],
+                            name: 'Sam',
+                            properties: { name: 'Sam' },
+                        },
+                    ],
+                },
+            },
+        })
+        logic.actions.setRecipientEmail('tester@example.com')
+        await expectLogic(logic, () => logic.actions.setPreviewDistinctId('late-id')).toDispatchActions([
+            'setPreviewDistinctIdSuccess',
+        ])
+
+        expect(logic.values.previewPersonDisabledReason).toBeUndefined()
+        expect(logic.values.testGlobals).toMatchObject({
+            event: { distinct_id: 'late-id' },
+            person: { id: 'merged-person' },
+        })
+    })
+
+    it.each(['{', 'null', '[]', '"text"'])('blocks invalid variables %s before sending', async (variables) => {
+        logic.actions.setVariables(variables)
+        logic.actions.setRecipientEmail('tester@example.com')
+        expect(logic.values.sendDisabledReason).toContain('JSON object')
+        await expectLogic(logic, () => logic.actions.sendTestEmail()).toDispatchActions(['sendTestEmailFailure'])
+        expect(capturedBody).toBeNull()
+    })
+
+    it('blocks a send when a newly selected person could not be loaded', async () => {
+        useMocks({ get: { '/api/environments/:team_id/persons/': { results: [] } } })
+        await expectLogic(logic, () => logic.actions.setPreviewDistinctId('missing-id')).toDispatchActions([
+            'setPreviewDistinctIdSuccess',
+        ])
+        expect(logic.values.sendDisabledReason).toContain('Choose a person')
+        await expectLogic(logic, () => logic.actions.sendTestEmail()).toDispatchActions(['sendTestEmailFailure'])
+        expect(capturedBody).toBeNull()
+    })
+
     it('sends a one-step synthetic workflow carrying the typed recipient and template content, stripping any cc/bcc', async () => {
         templateLogic.actions.setTemplateValue('content.email.from', {
             integrationId: 7,
