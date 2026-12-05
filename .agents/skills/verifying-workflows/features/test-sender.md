@@ -1,3 +1,11 @@
+---
+covers:
+  action_types:
+    - email_sandbox
+  api_routes:
+    - workflow_email_sandbox
+---
+
 # PostHog test sender
 
 The `email_sandbox` step and integration, named "PostHog test sender" in the UI.

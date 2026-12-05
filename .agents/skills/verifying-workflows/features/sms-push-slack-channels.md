@@ -1,3 +1,16 @@
+---
+covers:
+  channels:
+    - slack
+    - twilio
+    - firebase
+    - apns
+  api_routes:
+    - push_token_imports
+  scenes:
+    - Workflows
+---
+
 # SMS, push and Slack channels
 
 The user connects Twilio, Firebase Cloud Messaging, Apple Push Notifications and Slack, and imports push tokens.

@@ -1,3 +1,12 @@
+---
+covers:
+  api_routes:
+    - hog_flows
+    - workflow_sending_rules
+  scenes:
+    - Workflows
+---
+
 # Deliverability: reputation and sending rules
 
 The user checks sending health and sets limits.

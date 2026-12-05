@@ -1,3 +1,11 @@
+---
+covers:
+  trigger_types:
+    - batch
+  api_routes:
+    - hog_flows
+---
+
 # Batch and manual runs
 
 The user runs a workflow once for an audience (batch), or on demand (manual and run now).

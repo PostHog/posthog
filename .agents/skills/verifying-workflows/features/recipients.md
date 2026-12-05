@@ -1,3 +1,15 @@
+---
+covers:
+  api_routes:
+    - messaging_categories
+    - messaging_preferences
+    - messaging/preferences
+    - messaging_suppressions
+    - messaging_provider_imports
+  scenes:
+    - Workflows
+---
+
 # Recipients: opt-outs, categories, suppression
 
 The user manages who may receive messages.

@@ -1,3 +1,18 @@
+---
+covers:
+  api_routes:
+    - messaging/send
+    - messaging/emails
+    - messaging/attachments
+    - transactional_email_log
+    - transactional_code_emails
+    - messaging_supabase_auth_emails
+  scenes:
+    - Transactional
+    - TransactionalEmailLogEntry
+    - TransactionalCodeEmail
+---
+
 # Transactional email
 
 The user sends email from code with one API call, from a template or from emails defined in code.

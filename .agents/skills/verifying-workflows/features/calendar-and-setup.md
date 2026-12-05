@@ -1,3 +1,13 @@
+---
+covers:
+  api_routes:
+    - hog_flows
+    - workflow_setup
+    - workflow_data_suggestions
+  scenes:
+    - Workflows
+---
+
 # Send calendar, setup guide and onboarding
 
 The user sees everything scheduled on the Calendar tab, and follows a setup checklist or the onboarding wizard.
