@@ -46,6 +46,11 @@ from products.signals.backend.onboarding_state import is_quick_setup
 from products.signals.backend.report_content_gates import team_first_report_email_enabled
 from products.signals.backend.scout_harness.create_access import can_create_scout
 from products.signals.backend.scout_harness.team_limits import setup_default_skills_for_team, withheld_skills_for_team
+from products.signals.backend.slack_dm_experiment import (
+    SLACK_DM_VARIANT_KEY,
+    capture_slack_dm_exposure,
+    resolve_slack_dm_experiment_variant,
+)
 
 if TYPE_CHECKING:
     from django.utils.functional import Promise
@@ -261,6 +266,10 @@ class InboxOnboarding:
         )
         withheld = withheld_skills_for_team(scout_team_id) if resume_operational_scouts else set()
         experiment = resolve_first_report_experiment(self.team.parent_team or self.team)
+        onboarding_origin = (
+            draft.get("onboarding_origin") or (config.onboarding or {}).get("onboarding_origin") or "app"
+        )
+        slack_dm_variant = resolve_slack_dm_experiment_variant(self.team, onboarding_origin=onboarding_origin)
         user = self.user
         with transaction.atomic():
             config = SignalTeamConfig.objects.select_for_update().get(team_id=self.team_id, pk=config.pk)
@@ -286,6 +295,8 @@ class InboxOnboarding:
                 }
                 if experiment.variant is not None:
                     config.onboarding["first_report_variant"] = experiment.variant
+                if slack_dm_variant is not None:
+                    config.onboarding[SLACK_DM_VARIANT_KEY] = slack_dm_variant
                 config.save(
                     update_fields=["onboarding", "autostart_enabled", "default_autostart_priority", "updated_at"]
                 )
@@ -293,6 +304,9 @@ class InboxOnboarding:
                 if resume_operational_scouts:
                     InboxOnboardingScouts.resume(scout_team_id, withheld, lambda: self.authorize_scouts(True))
                 transaction.on_commit(lambda: self._report_completion(user, config), robust=True)
+                if slack_dm_variant is not None:
+                    enrolled_variant = slack_dm_variant
+                    transaction.on_commit(lambda: capture_slack_dm_exposure(self.team, enrolled_variant), robust=True)
                 transaction.on_commit(lambda: self._enqueue_activation_jobs(config))
         return self._state(config, pilot_enabled=pilot)
 

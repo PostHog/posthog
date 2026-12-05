@@ -29,6 +29,10 @@ interface CardsState {
     myMinPriority?: SignalReportPriority | null
     /** Personal notifications turned on with no target chosen yet. */
     awaitingTarget?: boolean
+    /** Automatic P0-P2 report DMs enabled for this project. */
+    automaticDirectMessages?: { enabled: boolean; matched: boolean | null }
+    /** User's opt-out preference for automatic DMs (defaults to true). */
+    automaticDirectMessagesOptedIn?: boolean
 }
 
 function Cards({
@@ -39,6 +43,8 @@ function Cards({
     myTarget = null,
     myMinPriority = null,
     awaitingTarget = false,
+    automaticDirectMessages,
+    automaticDirectMessagesOptedIn = true,
 }: CardsState): JSX.Element {
     const workspace = cannotLookUpMembers ? { ...WORKSPACE, config: { scope: 'chat:write,channels:read' } } : WORKSPACE
     let teamConfig = {
@@ -47,6 +53,7 @@ function Cards({
         default_slack_notification_min_priority: teamMinPriority,
         default_autostart_priority: 'P2',
         autostart_base_branches: {},
+        ...(automaticDirectMessages ? { slack_automatic_direct_messages: automaticDirectMessages } : {}),
     }
     useStorybookMocks({
         get: {
@@ -59,6 +66,7 @@ function Cards({
                 slack_notification_integration_id: myTarget || awaitingTarget ? WORKSPACE.id : null,
                 slack_notification_channel: myTarget,
                 slack_notification_min_priority: myMinPriority,
+                slack_automatic_direct_messages: automaticDirectMessagesOptedIn,
             },
         },
         post: {
@@ -117,6 +125,31 @@ export const PersonalChannel: Story = {
             teamMinPriority="P2"
             myTarget="C0123ABC456|#self-driving"
             myMinPriority="P1"
+        />
+    ),
+}
+
+export const AutomaticDirectMessages: Story = {
+    parameters: { testOptions: { snapshotBrowsers: [] } },
+    render: () => (
+        <Cards teamChannel="C0456DEF789|#posthog-inbox" automaticDirectMessages={{ enabled: true, matched: true }} />
+    ),
+}
+
+export const AutomaticDirectMessagesUnmatched: Story = {
+    parameters: { testOptions: { snapshotBrowsers: [] } },
+    render: () => (
+        <Cards teamChannel="C0456DEF789|#posthog-inbox" automaticDirectMessages={{ enabled: true, matched: false }} />
+    ),
+}
+
+export const AutomaticDirectMessagesOptedOut: Story = {
+    parameters: { testOptions: { snapshotBrowsers: [] } },
+    render: () => (
+        <Cards
+            teamChannel="C0456DEF789|#posthog-inbox"
+            automaticDirectMessages={{ enabled: true, matched: true }}
+            automaticDirectMessagesOptedIn={false}
         />
     ),
 }
