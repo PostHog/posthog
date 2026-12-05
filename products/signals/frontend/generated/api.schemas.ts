@@ -3736,6 +3736,8 @@ export interface SignalReportListApi {
      * @nullable
      */
     readonly personal_reason: string | null
+    /** How many reviewers the report's newest reviewer suggestion names. */
+    readonly suggested_reviewer_count: number
     /** Progress of the current Monitoring period, for the inbox row. Null unless the report is in Monitoring with follow-up checks, or, with `view=monitoring_recent`, left Monitoring in the last 14 days. */
     readonly monitoring_summary: ReportMonitoringSummaryApi | null
     /** How Monitoring ended, for a resolved or closed report that went through it. Null otherwise, and when Monitoring is disabled. */
@@ -14759,6 +14761,10 @@ export type SignalsReportsListParams = {
      * @maxItems 100
      */
     exclude?: string[]
+    /**
+     * Put the reports `view=for_you` returns before every other report, each part in the requested order. Lets a client that shows a For you group page through it before the rest. Defaults to false.
+     */
+    for_you_first?: boolean
     /**
      * Filter reports by whether an implementation pull request is attached. 'true' keeps only reports with a PR; 'false' keeps only those without. Pair with count_only=true to return only the filtered total.
      */
