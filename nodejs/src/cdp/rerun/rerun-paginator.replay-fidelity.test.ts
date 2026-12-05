@@ -1,6 +1,7 @@
 import { ClickHouseClient } from '@clickhouse/client'
 import { DateTime } from 'luxon'
 
+import { HOG_FLOW_BATCH_RUN_QUEUE_PRIORITY } from '../services/hogflows/hogflow-executor.service'
 import { HogFlowManagerService } from '../services/hogflows/hogflow-manager.service'
 import { CyclotronJobQueuePostgresV2 } from '../services/job-queue/job-queue-postgres-v2'
 import { JobQueue } from '../services/job-queue/job-queue.interface'
@@ -145,6 +146,8 @@ describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
         expect(invocation.state?.send).toEqual(persistedState.send)
         // Sticky rerun counter still increments so max_attempts guards apply.
         expect(invocation.state?.rerunAttempts).toBe(1)
+        // A broadcast run stays behind event-triggered runs when it is rerun.
+        expect(invocation.queuePriority).toBe(HOG_FLOW_BATCH_RUN_QUEUE_PRIORITY)
     })
 
     const codeSend = {
@@ -236,5 +239,6 @@ describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
         const invocation = hogFlowQueue.queueInvocations.mock.calls[0][0][0] as CyclotronJobInvocationHogFlow
         expect(invocation.state?.currentAction).toBeUndefined()
         expect(invocation.state?.customerTaskIdempotencyVersion).toBeUndefined()
+        expect(invocation.queuePriority).toBeLessThan(HOG_FLOW_BATCH_RUN_QUEUE_PRIORITY)
     })
 })

@@ -113,6 +113,10 @@ function dropErrorContinuedPast(result: CyclotronJobInvocationResult<CyclotronJo
     }
 }
 
+// Lower numbers dequeue first. Event-triggered runs use 1, so a broadcast that floods the hogflow queue
+// doesn't hold up their wait deadlines and delays.
+export const HOG_FLOW_BATCH_RUN_QUEUE_PRIORITY = 2
+
 export function createHogFlowInvocation(
     globals: HogFunctionInvocationGlobals,
     hogFlow: HogFlow,
