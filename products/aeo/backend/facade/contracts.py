@@ -72,7 +72,6 @@ class CheckFrequency(LabeledStrEnum):
     WEEKLY = "weekly", "Weekly"
 
 
-AEO_CITATION_TRACKING_FLAG = "aeo-citation-tracking"
 AI_VISIBILITY_ACCESS_FLAG = "web-analytics-content-autopilot"
 DEFAULT_MAX_ACTIVE_PROMPTS = 100
 # A list page holds up to 100 checks, and an answer can run to tens of thousands of characters, so lists

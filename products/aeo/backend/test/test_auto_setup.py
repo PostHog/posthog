@@ -102,7 +102,10 @@ class TestAEOSetupAPI(ClickhouseTestMixin, APIBaseTest):
             # Without a gateway no engine is available, and the first run would find nothing to run.
             patch("products.aeo.backend.engines.resolve_ai_gateway_config", return_value=gateway),
             patch("products.aeo.backend.llm.requests.Session.post", post),
-            patch("products.aeo.backend.tasks.tasks.citation_tracking_enabled", return_value=first_run_available),
+            # An available first run goes through the real gate, so a project set up by someone with access runs.
+            nullcontext()
+            if first_run_available
+            else patch("products.aeo.backend.tasks.tasks.citation_tracking_enabled", return_value=False),
             patch(
                 "products.aeo.backend.tasks.tasks.run_aeo_citation_checks_for_team_task.delay",
                 side_effect=enqueue_error,
@@ -379,7 +382,9 @@ class TestAEOSetupAPI(ClickhouseTestMixin, APIBaseTest):
         create_citation_check(self.team, "earlier")
         engines_before = list_engine_settings(self.team.id)
 
-        job, post, first_run = self._run([], body={"only_first_run": True})
+        # The gate itself needs consent. This covers setup, which must not refuse a run-only request for it.
+        with patch("products.aeo.backend.tasks.tasks.citation_tracking_enabled", return_value=True):
+            job, post, first_run = self._run([], body={"only_first_run": True})
 
         assert [(s["step"], s["status"], s["detail"]) for s in job["steps"]] == [
             ("brand", "skipped", "not_requested"),

@@ -50,19 +50,18 @@ def _add_prompt(team: Team, *, active: bool) -> None:
 
 
 @pytest.mark.parametrize(
-    "state, kill_switch_on, dispatched, gate_passes",
+    "state, dispatched, gate_passes",
     [
-        ("active_prompts", True, True, True),
-        ("only_inactive_prompts", True, False, True),
-        ("kill_switch_off", False, False, False),
-        ("ai_not_approved", True, False, False),
-        ("org_deactivated", True, False, False),
-        ("out_of_credits_while_free", True, True, True),
-        ("out_of_credits_once_billed", True, False, False),
+        ("active_prompts", True, True),
+        ("only_inactive_prompts", False, True),
+        ("ai_not_approved", False, False),
+        ("org_deactivated", False, False),
+        ("out_of_credits_while_free", True, True),
+        ("out_of_credits_once_billed", False, False),
     ],
 )
 def test_dispatch_runs_teams_with_active_prompts_that_pass_the_gate(
-    team: Team, state: str, kill_switch_on: bool, dispatched: bool, gate_passes: bool
+    team: Team, state: str, dispatched: bool, gate_passes: bool
 ) -> None:
     _add_prompt(team, active=state != "only_inactive_prompts")
     if state == "ai_not_approved":
@@ -74,7 +73,6 @@ def test_dispatch_runs_teams_with_active_prompts_that_pass_the_gate(
     with (
         ai_credits_used_up(team) if state.startswith("out_of_credits") else nullcontext(),
         patch.object(credits, "BILLABLE_AI_PRODUCTS", billable),
-        patch.object(tasks, "feature_enabled_or_false", return_value=kill_switch_on),
         patch.object(tasks.run_aeo_citation_checks_for_team_task, "delay") as dispatch,
         patch.object(tasks, "run_citation_checks", return_value=(Mock(run_id=None), [])) as run,
     ):
@@ -91,7 +89,6 @@ def test_setups_run_waits_for_a_run_still_finishing_instead_of_being_dropped(tea
     run_stop.mark_run_queued(team.id)
 
     with (
-        patch.object(tasks, "feature_enabled_or_false", return_value=True),
         patch.object(tasks, "run_citation_checks") as run,
         patch.object(run_aeo_citation_checks_for_team_task, "retry", side_effect=Retry()) as retry,
         pytest.raises(Retry),
@@ -115,7 +112,6 @@ def test_one_run_per_team_at_a_time(team: Team, run_in_progress: bool) -> None:
         assert lease.acquire(blocking=False)
 
     with (
-        patch.object(tasks, "feature_enabled_or_false", return_value=True),
         patch.object(tasks, "run_citation_checks", return_value=(Mock(run_id=None), [])) as run,
     ):
         run_aeo_citation_checks_for_team_task(team.id)
@@ -138,7 +134,6 @@ def test_a_stop_ends_the_run_it_was_asked_for_and_not_a_run_queued_later(team: T
     if when == "before_start":
         run_stop.request_stop(team.id)
     with (
-        patch.object(tasks, "feature_enabled_or_false", return_value=True),
         patch.object(tasks, "run_citation_checks", side_effect=run) as runner,
     ):
         run_aeo_citation_checks_for_team_task(team.id, queued_at=queued_at)
@@ -160,7 +155,6 @@ def test_a_run_that_outlived_its_lease_still_finishes_cleanly(team: Team) -> Non
         return Mock(run_id=None), []
 
     with (
-        patch.object(tasks, "feature_enabled_or_false", return_value=True),
         patch.object(tasks, "run_citation_checks", side_effect=expire_lease) as run,
     ):
         run_aeo_citation_checks_for_team_task(team.id)
@@ -171,7 +165,6 @@ def test_a_run_that_outlived_its_lease_still_finishes_cleanly(team: Team) -> Non
 @pytest.mark.parametrize("enqueue_fails", [False, True])
 def test_a_recorded_run_queues_an_own_citation_reconcile_without_failing_on_it(team: Team, enqueue_fails: bool) -> None:
     with (
-        patch.object(tasks, "feature_enabled_or_false", return_value=True),
         patch.object(tasks, "run_citation_checks", return_value=(Mock(run_id="run-1"), [])),
         patch.object(tasks, "sync_brands_from_run", return_value=Mock(domains=0, created=0)),
         patch.object(tasks, "recompute_aeo_own_citations_task") as reconcile,
@@ -232,7 +225,6 @@ def test_pending_pass_sweep_stores_no_view_when_nothing_changed(team: Team) -> N
     cache.clear()
 
     with (
-        patch.object(tasks, "feature_enabled_or_false", return_value=True),
         patch.object(
             tasks.start_pending_aeo_passes_for_team_task, "delay", tasks.start_pending_aeo_passes_for_team_task
         ),
@@ -244,7 +236,7 @@ def test_pending_pass_sweep_stores_no_view_when_nothing_changed(team: Team) -> N
     assert [q["sql"] for q in queries.captured_queries if "posthog_aeo_citation_check" in q["sql"]] != []
 
 
-@pytest.mark.parametrize("state", ["enabled", "flag_off", "ai_not_approved", "org_deactivated"])
+@pytest.mark.parametrize("state", ["enabled", "ai_not_approved", "org_deactivated"])
 def test_a_queued_pending_pass_starts_only_while_the_team_still_passes_the_gate(team: Team, state: str) -> None:
     create_citation_check(team, "example")
     AEOCitationCheck.objects.for_team(team.id).update(prompt_branded=None)
@@ -253,10 +245,7 @@ def test_a_queued_pending_pass_starts_only_while_the_team_still_passes_the_gate(
     elif state == "org_deactivated":
         Organization.objects.filter(id=team.organization_id).update(is_active=False)
 
-    with (
-        patch.object(tasks, "feature_enabled_or_false", return_value=state != "flag_off"),
-        patch.object(tasks.recompute_aeo_own_citations_task, "delay") as reconcile,
-    ):
+    with patch.object(tasks.recompute_aeo_own_citations_task, "delay") as reconcile:
         tasks.start_pending_aeo_passes_for_team_task(team.id)
 
     assert [call.args for call in reconcile.call_args_list] == ([(team.id,)] if state == "enabled" else [])
@@ -332,14 +321,12 @@ def test_keyword_suggestion_task_skips_a_job_that_is_no_longer_pending(team: Tea
         assert keyword_suggestions.load_job(team.id, job_id).error == keyword_suggestions.STALE_JOB_ERROR
 
 
-@pytest.mark.parametrize("flag_on, expected_starts", [(True, 1), (False, 0)], ids=["enabled", "flag_off"])
-def test_sentiment_backlog_pass_scores_each_enabled_team(team: Team, flag_on: bool, expected_starts: int) -> None:
+@pytest.mark.parametrize("ai_approved, expected_starts", [(True, 1), (False, 0)], ids=["enabled", "ai_not_approved"])
+def test_sentiment_backlog_pass_scores_each_enabled_team(team: Team, ai_approved: bool, expected_starts: int) -> None:
     _add_prompt(team, active=True)
+    Organization.objects.filter(id=team.organization_id).update(is_ai_data_processing_approved=ai_approved)
 
-    with (
-        patch.object(tasks, "feature_enabled_or_false", return_value=flag_on),
-        patch.object(tasks, "start_backlog_sentiment_scoring", side_effect=RuntimeError("temporal down")) as start,
-    ):
+    with patch.object(tasks, "start_backlog_sentiment_scoring", side_effect=RuntimeError("temporal down")) as start:
         tasks.score_aeo_sentiment_backlog_task()
 
     assert [call.args for call in start.call_args_list] == [(team.id,)] * expected_starts

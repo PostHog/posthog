@@ -136,7 +136,7 @@ class TestAEOPromptAPI(APIBaseTest):
         return {row["prompt"]: row["id"] for row in listed}
 
     def test_requires_the_early_access_flag(self) -> None:
-        self.feature_enabled.side_effect = lambda flag, *args, **kwargs: flag == "aeo-citation-tracking"
+        self.feature_enabled.return_value = False
 
         response = self.client.get(self.url)
         assert response.status_code == status.HTTP_403_FORBIDDEN
