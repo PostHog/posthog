@@ -35,26 +35,26 @@ from products.alerts.backend.evaluation.contract import AlertExtractionError
 from products.alerts.backend.evaluation.delay import DelayedEvaluationUnavailable
 from products.alerts.backend.evaluation.query_slot import QuerySlotFull
 from products.alerts.backend.models.alert import AlertConfiguration
-from products.alerts.backend.platform_series_values_shadow_detail import (
+from products.alerts.backend.precompute_comparison_request import (
     SHADOW_ATTEMPT_MARGIN_SECONDS,
     SHADOW_BUILD_BUDGET_SECONDS,
     SHADOW_READ_MAX_SECONDS,
     SHADOW_REQUEST_MAX_BYTES,
-    SeriesValuesShadowRequest,
-    SeriesValuesShadowThreshold,
+    PrecomputeComparisonRequest,
+    PrecomputeComparisonThreshold,
 )
 from products.alerts_platform.backend.facade.payload import payload_bytes
 from products.product_analytics.backend.facade.contracts import (
-    PrecomputedSeriesValues,
-    SeriesValuesAsServed,
-    SeriesValuesOutcome,
-    SeriesValuesUnavailable,
+    PrecomputeAsServed,
+    PrecomputedValues,
+    PrecomputeOutcome,
+    PrecomputeUnavailable,
 )
 from products.product_analytics.backend.facade.queries import (
     TrendsQueryRunner,
-    calculate_with_series_values,
-    compared_series_values,
-    series_values_shadow_enabled,
+    calculate_with_precompute,
+    compared_precomputed_values,
+    precompute_shadow_enabled,
 )
 
 logger = structlog.get_logger(__name__)
@@ -102,9 +102,9 @@ def effective_trends_runner(
 
 
 def compare_precomputed_values(
-    precomputed: PrecomputedSeriesValues | SeriesValuesUnavailable, live: list[Any]
+    precomputed: PrecomputedValues | PrecomputeUnavailable, live: list[Any]
 ) -> ShadowComparison:
-    if isinstance(precomputed, SeriesValuesUnavailable):
+    if isinstance(precomputed, PrecomputeUnavailable):
         return ShadowComparison(outcome="unavailable", reason=precomputed.reason.value)
     features = tuple(sorted(feature.value for feature in precomputed.features))
     series = live[0]
@@ -150,7 +150,7 @@ def compare_precomputed_values(
 
 
 @frozen
-class ShadowComparisonRequest:
+class RequestedComparison:
     """A shadow comparison that a check asked for. The check sends it on to run after its record."""
 
     alert: AlertConfiguration
@@ -158,9 +158,9 @@ class ShadowComparisonRequest:
     filters_override: dict | None
     calculation_result: InsightResult
     alert_kind: AlertKind
-    outcome: SeriesValuesOutcome
+    outcome: PrecomputeOutcome
 
-    def deferred(self, *, live_duration_ms: int | None) -> SeriesValuesShadowRequest | None:
+    def deferred(self, *, live_duration_ms: int | None) -> PrecomputeComparisonRequest | None:
         """The comparison to run after the check, or None when the query or the live result alone settles it.
 
         A comparison settled here is recorded here, because it runs no query.
@@ -168,7 +168,7 @@ class ShadowComparisonRequest:
         live = self.calculation_result.result
         try:
             if self.outcome.mode == "served" and (
-                self.outcome.reason is None or not series_values_shadow_enabled(self.alert.team)
+                self.outcome.reason is None or not precompute_shadow_enabled(self.alert.team)
             ):
                 self._record_without_query(ShadowComparison(outcome="served"), live_duration_ms)
                 return None
@@ -217,8 +217,8 @@ class ShadowComparisonRequest:
     def _partly_served(self) -> bool:
         return self.outcome.mode == "served" and self.outcome.reason is not None
 
-    def _request(self, series: dict[str, Any], live_duration_ms: int | None) -> SeriesValuesShadowRequest:
-        return SeriesValuesShadowRequest(
+    def _request(self, series: dict[str, Any], live_duration_ms: int | None) -> PrecomputeComparisonRequest:
+        return PrecomputeComparisonRequest(
             alert_id=str(self.alert.id),
             calculation_interval=self.alert.calculation_interval,
             created_by_id=self.alert.created_by_id,
@@ -235,10 +235,10 @@ class ShadowComparisonRequest:
         )
 
     @property
-    def _threshold(self) -> SeriesValuesShadowThreshold | None:
+    def _threshold(self) -> PrecomputeComparisonThreshold | None:
         if self.alert_kind != "threshold" or self.alert.threshold is None:
             return None
-        return SeriesValuesShadowThreshold(
+        return PrecomputeComparisonThreshold(
             config=self.alert.config or {},
             condition=self.alert.condition,
             configuration=self.alert.threshold.configuration,
@@ -247,7 +247,7 @@ class ShadowComparisonRequest:
 
 
 def compare_after_check(
-    team: Team, request: SeriesValuesShadowRequest, query_slot: Callable[[], AbstractContextManager[object]]
+    team: Team, request: PrecomputeComparisonRequest, query_slot: Callable[[], AbstractContextManager[object]]
 ) -> None:
     """Runs a comparison a recorded check asked for in the slot `query_slot` gives, and records how it ended."""
     started = time.monotonic()
@@ -288,28 +288,26 @@ def compare_after_check(
 
 
 def _compare_in(
-    team: Team, request: SeriesValuesShadowRequest, query_slot: Callable[[], AbstractContextManager[object]]
+    team: Team, request: PrecomputeComparisonRequest, query_slot: Callable[[], AbstractContextManager[object]]
 ) -> ShadowComparison:
     user = User.objects.filter(pk=request.created_by_id).first() if request.created_by_id is not None else None
     runner = effective_trends_runner(team, TrendsQuery.model_validate(request.query), request.filters_override, user)
     try:
         # The build and the read are ClickHouse queries, so they count against the caller's query cap.
         with query_slot():
-            precomputed = compared_series_values(runner, wait_timeout_seconds=SHADOW_BUILD_BUDGET_SECONDS)
+            precomputed = compared_precomputed_values(runner, wait_timeout_seconds=SHADOW_BUILD_BUDGET_SECONDS)
     except QuerySlotFull:
         return ShadowComparison(outcome="unavailable", reason="no_query_slot")
     comparison = compare_precomputed_values(precomputed, [{"days": request.live_days, "data": request.live_values}])
     if request.partly_served and comparison.outcome in ("match", "mismatch", "partial"):
         return ShadowComparison(outcome="served", freshly_built=comparison.freshly_built, features=comparison.features)
-    if comparison.outcome not in ("match", "mismatch", "partial") or not isinstance(
-        precomputed, PrecomputedSeriesValues
-    ):
+    if comparison.outcome not in ("match", "mismatch", "partial") or not isinstance(precomputed, PrecomputedValues):
         return comparison
     return _with_decision(team, request, precomputed, comparison)
 
 
 def _with_decision(
-    team: Team, request: SeriesValuesShadowRequest, precomputed: PrecomputedSeriesValues, comparison: ShadowComparison
+    team: Team, request: PrecomputeComparisonRequest, precomputed: PrecomputedValues, comparison: ShadowComparison
 ) -> ShadowComparison:
     from products.alerts.backend.evaluation.trends import (  # noqa: PLC0415
         ThresholdDecision,
@@ -360,7 +358,7 @@ def _with_decision(
 
 
 def _split_without_stored_value(
-    request: SeriesValuesShadowRequest, stored: dict[datetime, float], as_served: SeriesValuesAsServed
+    request: PrecomputeComparisonRequest, stored: dict[datetime, float], as_served: PrecomputeAsServed
 ) -> set[str]:
     if as_served.split_bucket is None or as_served.split_bucket in stored:
         return set()
@@ -368,7 +366,7 @@ def _split_without_stored_value(
 
 
 def _as_served_candidates(
-    request: SeriesValuesShadowRequest, stored: dict[datetime, float], as_served: SeriesValuesAsServed
+    request: PrecomputeComparisonRequest, stored: dict[datetime, float], as_served: PrecomputeAsServed
 ) -> list[tuple[float, ...]]:
     buckets = [datetime.fromisoformat(day) for day in request.live_days]
     split_from_events = tuple(
@@ -411,12 +409,12 @@ def _capture(err: Exception, team_id: int, alert_id: str) -> None:
 # The shadow comparisons that the check in progress asked for. A build can take a minute, so a caller
 # that wants them collects them during the check and runs each one after the check is recorded, in a
 # query slot of its own. Without a collector nothing is shadowed.
-_requested: ContextVar[list[ShadowComparisonRequest] | None] = ContextVar("series_values_shadow_requests", default=None)
+_requested: ContextVar[list[RequestedComparison] | None] = ContextVar("series_values_shadow_requests", default=None)
 
 
 @contextmanager
-def collecting_shadow_comparisons() -> Iterator[list[ShadowComparisonRequest]]:
-    requested: list[ShadowComparisonRequest] = []
+def collecting_shadow_comparisons() -> Iterator[list[RequestedComparison]]:
+    requested: list[RequestedComparison] = []
     token = _requested.set(requested)
     try:
         yield requested
@@ -448,11 +446,11 @@ def calculate_alert_trends(
     requested = _requested.get()
     if alert is None or requested is None:
         return calculate()
-    result, outcome = calculate_with_series_values(
+    result, outcome = calculate_with_precompute(
         alert.team, query, _rerun_within_attempt(calculate), filters_override=filters_override
     )
     requested.append(
-        ShadowComparisonRequest(
+        RequestedComparison(
             alert=alert,
             query=query,
             filters_override=filters_override,
@@ -465,7 +463,7 @@ def calculate_alert_trends(
 
 
 def record_unsupported_insight_kind(alert: AlertConfiguration, insight_kind: str) -> None:
-    if _requested.get() is None or not series_values_shadow_enabled(alert.team):
+    if _requested.get() is None or not precompute_shadow_enabled(alert.team):
         return
     _record(
         alert.team,

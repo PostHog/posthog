@@ -68,18 +68,18 @@ class TrendsQueryRunResult:
     last_refresh: datetime | None = None
 
 
-class SeriesValuesFeature(StrEnum):
+class PrecomputeFeature(StrEnum):
     """A kind of filter the stored path reproduces. A comparison is reported for each one a query used."""
 
     EVENT_NAME = "event_name"
     EVENT_PROPERTY_FILTERS = "event_property_filters"
 
 
-class SeriesValuesBuildError(RuntimeError):
+class PrecomputeBuildError(RuntimeError):
     """The executor failed to build the stored Trends values a caller requested."""
 
 
-class SeriesValuesBlocker(StrEnum):
+class PrecomputeBlocker(StrEnum):
     """Why a query gets no stored values."""
 
     NO_COUNT_QUERY = "no_count_query"
@@ -109,14 +109,14 @@ class SeriesValuesBlocker(StrEnum):
 
 
 @dataclass(frozen=True)
-class SeriesValuesAsServed:
+class PrecomputeAsServed:
     settled_hours: float
     stored_buckets: frozenset[datetime] = frozenset()
     split_bucket: datetime | None = None
 
 
 @dataclass(frozen=True)
-class PrecomputedSeriesValues:
+class PrecomputedValues:
     """Stored Trends values for every finished bucket, keyed by the naive bucket start in the team timezone.
 
     ``features`` are the kinds of filter the query used, so a comparison can be reported for each one.
@@ -124,24 +124,24 @@ class PrecomputedSeriesValues:
 
     values: dict[datetime, float]
     freshly_built: bool = False
-    features: frozenset[SeriesValuesFeature] = frozenset()
-    as_served: SeriesValuesAsServed | None = None
+    features: frozenset[PrecomputeFeature] = frozenset()
+    as_served: PrecomputeAsServed | None = None
 
 
 @dataclass(frozen=True)
-class SeriesValuesUnavailable:
+class PrecomputeUnavailable:
     """Why stored Trends values cannot serve a query."""
 
-    reason: SeriesValuesBlocker
+    reason: PrecomputeBlocker
 
 
-SeriesValuesMode = Literal["served", "shadow", "live"]
+PrecomputeMode = Literal["served", "shadow", "live"]
 
 
 @dataclass(frozen=True)
-class SeriesValuesOutcome:
-    mode: SeriesValuesMode
-    reason: SeriesValuesBlocker | None = None
+class PrecomputeOutcome:
+    mode: PrecomputeMode
+    reason: PrecomputeBlocker | None = None
 
 
 @dataclass(frozen=True)
