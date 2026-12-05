@@ -132,6 +132,15 @@ def matching_sentences(answer_text: str | None, pattern: re.Pattern[str] | None)
     return _sentences(answer_text, wanted=lambda start, end: bool(pattern.search(prose, start, end)))
 
 
+def name_sentences(answer_text: str | None, names: Iterable[str]) -> list[BrandSentence]:
+    """The sentences of an answer that write one of the names as a whole word outside links, in order."""
+    terms = sorted({name.strip() for name in names if name and name.strip()}, key=len, reverse=True)
+    if not terms:
+        return []
+    pattern = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, terms)) + r")(?!\w)", re.IGNORECASE)
+    return matching_sentences(answer_text, pattern)
+
+
 def _heading_level(text: str) -> int | None:
     match = _HEADING.match(text)
     if match is None:

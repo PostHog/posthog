@@ -19,7 +19,12 @@ from posthog.dataclasses import frozen
 from posthog.onnx_model_integrity import verify_model_files
 
 ASPECT_MODEL = "yangheng/deberta-v3-base-absa-v1.1"
-ASPECT_MODEL_CACHE = Path(os.environ.get("POSTHOG_ASPECT_SENTIMENT_MODEL_CACHE", "/tmp/posthog-aspect-sentiment-onnx"))
+# The worker image sets a root-owned path. The fallback sits in the user's home, not in a /tmp directory another
+# account on the host could create first and fill with its own model files.
+ASPECT_MODEL_CACHE = Path(
+    os.environ.get("POSTHOG_ASPECT_SENTIMENT_MODEL_CACHE")
+    or Path.home() / ".cache" / "posthog" / "aspect-sentiment-onnx"
+)
 ASPECT_MAX_TOKENS = 256
 
 # One thread runs the model, and one fast tokenizer is enough: the Rust tokenizer cannot be shared across threads.

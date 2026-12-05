@@ -260,10 +260,10 @@ def _seed_another_brand_after_the_competitor(team: Team) -> AEOCitationCheck:
         prompt = AEOPrompt.objects.get(team=team)
     newer = _check(team, prompt, uuid.uuid4(), "Gadget is fine.")
     store_what_the_runner_stores(newer.id)
-    # Labeled by an older labeler, so the run scores it again.
+    # Labeled before labeler versions were stored, so the run scores it again.
     with team_scope(team.pk):
         AEOCheckBrand.objects.filter(team=team, citation_check=recent, brand__domain="rival.io").update(
-            sentiment="positive", sentiment_score=0.8, sentiment_labeler="older"
+            sentiment="positive", sentiment_score=0.8
         )
     return newer
 
@@ -296,6 +296,118 @@ async def test_competitor_rows_are_rescored_before_newer_rows_of_other_brands(se
         ("rival.io", None, None),
         ("gadget.com", None, None),
     }
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_competitor_named_only_after_its_stored_links_is_scored_on_its_prose(settings) -> None:
+    team = await sync_to_async(_team)()
+    run_id, _, _ = await sync_to_async(_seed_competitor_answers)(team)
+
+    def seed() -> AEOCitationCheck:
+        with team_scope(team.pk):
+            prompt = AEOPrompt.objects.get(team=team)
+        links = " ".join(f"https://rival.io/page-{index}" for index in range(12))
+        check = _check(team, prompt, run_id, f"Sources: {links}\n\nRival is slow.")
+        store_what_the_runner_stores(check.id)
+        return check
+
+    linked = await sync_to_async(seed)()
+    classify = MagicMock(
+        side_effect=lambda texts, aspect: [_result(positive=0.01, neutral=0.02, negative=0.97) for _ in texts]
+    )
+
+    with _aspect_model(classify):
+        await ActivityEnvironment().run(
+            classify_aeo_brand_sentiment, AEOBrandSentimentInputs(team_id=team.id, run_id=str(run_id))
+        )
+
+    sentiment = await sync_to_async(
+        lambda: (
+            AEOCheckBrand.objects.for_team(team.id)
+            .values_list("sentiment", flat=True)
+            .get(citation_check=linked, brand__domain="rival.io")
+        )
+    )()
+    assert sentiment == "negative"
+    assert (["Rival is slow."], "Rival") in [call.args for call in classify.call_args_list]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_each_sentence_is_read_against_the_own_brand_it_names(settings) -> None:
+    team = await sync_to_async(_team)()
+    await sync_to_async(create_own_brand)(team, "example.com")
+    await sync_to_async(create_own_brand)(team, "other.com")
+    run_id, _ = await sync_to_async(_seed_run)(team)
+
+    def seed() -> None:
+        with team_scope(team.pk):
+            prompt = AEOPrompt.objects.get(team=team)
+        _check(
+            team,
+            prompt,
+            run_id,
+            "Example is basic. Other is excellent.",
+            own_domains_key=own_domains_key(["example.com", "other.com"]),
+        )
+
+    await sync_to_async(seed)()
+    classify = MagicMock(
+        side_effect=lambda texts, aspect: [_result(positive=0.1, neutral=0.8, negative=0.1) for _ in texts]
+    )
+
+    with _aspect_model(classify), patch(f"{_MODULE}.MAX_ROWS_PER_RUN", 0):
+        await ActivityEnvironment().run(
+            classify_aeo_brand_sentiment, AEOBrandSentimentInputs(team_id=team.id, run_id=str(run_id))
+        )
+
+    calls = [call.args for call in classify.call_args_list]
+    assert (["Example is basic."], "Example") in calls
+    assert (["Other is excellent."], "Other") in calls
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_answers_naming_the_brand_only_in_links_are_marked_so_the_backlog_moves_past_them(settings) -> None:
+    team = await sync_to_async(_team)()
+    await sync_to_async(create_own_brand)(team, "example.com")
+
+    def seed() -> tuple[AEOCitationCheck, AEOCitationCheck]:
+        with team_scope(team.pk):
+            prompt = AEOPrompt.objects.create(
+                team=team, prompt="best tool?", prompt_hash="h", prompt_source=AEOPrompt.Source.MANUAL
+            )
+        older = _check(team, prompt, uuid.uuid4(), "Example is fast.")
+        _age(older, 2)
+        link_only = _check(team, prompt, uuid.uuid4(), "See [Example docs](https://example.com/docs).")
+        return older, link_only
+
+    older, link_only = await sync_to_async(seed)()
+    classify = MagicMock(
+        side_effect=lambda texts, aspect: [_result(positive=0.9, neutral=0.08, negative=0.02) for _ in texts]
+    )
+
+    # With one row per pass, the newest row is the link-only one. The first pass marks it, the second scores the next.
+    with _aspect_model(classify), patch(f"{_MODULE}.MAX_ROWS_PER_RUN", 1):
+        for _ in range(2):
+            await ActivityEnvironment().run(classify_aeo_brand_sentiment, AEOBrandSentimentInputs(team_id=team.id))
+
+    def labels() -> dict[str, tuple]:
+        with team_scope(team.pk):
+            rows = AEOCitationCheck.objects.in_bulk([older.id, link_only.id])
+        return {
+            name: (
+                rows[check.id].brand_sentiment,
+                rows[check.id].brand_sentiment_sentences,
+                rows[check.id].brand_sentiment_labeler,
+            )
+            for name, check in (("older", older), ("link_only", link_only))
+        }
+
+    labeled = await sync_to_async(labels)()
+    assert labeled["link_only"] == (None, [], SENTIMENT_LABELER)
+    assert labeled["older"][0] == "positive"
 
 
 @pytest.mark.parametrize(
