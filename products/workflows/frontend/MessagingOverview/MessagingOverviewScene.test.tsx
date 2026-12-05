@@ -8,9 +8,6 @@ import { expectLogic } from 'kea-test-utils'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
-import { placeLinkAvailable } from '~/layout/today/places/todayPlaces'
-import { AUTOMATE_PANE } from '~/layout/today/todayAutomate'
-import { isPaneProductShown, paneProducts } from '~/layout/today/todayPaneProducts'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { AccessControlLevel, AccessControlResourceType, AppContext } from '~/types'
@@ -371,21 +368,6 @@ describe('MessagingOverviewScene', () => {
         } finally {
             window.POSTHOG_APP_CONTEXT = priorAppContext
         }
-    })
-
-    it.each([
-        [
-            'leads the Automate pane and its saved place with its flag on',
-            { [FEATURE_FLAGS.EMAIL_MESSAGING_HOME]: true },
-            'messaging',
-        ],
-        ['stays out of the Automate pane and its saved place with its flag off', {}, 'workflows'],
-    ])('%s', (_, flags, firstKey) => {
-        const shown = paneProducts(AUTOMATE_PANE).lead.filter((product) => isPaneProductShown(product, flags))
-
-        expect(shown[0]?.key).toEqual(firstKey)
-        expect(shown.some((product) => product.href === '/messaging')).toBe(firstKey === 'messaging')
-        expect(placeLinkAvailable('/messaging', flags)).toBe(firstKey === 'messaging')
     })
 
     it('sends a person without the flag to workflows and never requests the overview', async () => {

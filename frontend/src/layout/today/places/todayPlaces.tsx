@@ -188,16 +188,8 @@ export function placeLinkAvailable(href: string, featureFlags: FeatureFlagsSet):
     if (pane && !isTodayPaneEnabled(pane, featureFlags)) {
         return false
     }
-    const page = productPageForHref(href) ?? paneOwnItemForHref(href)
+    const page = productPageForHref(href)
     return !page || isFileSystemImportShown(page, featureFlags, true)
-}
-
-/** A pane row outside the product tree carries its flag on its own item, so a saved copy of the row needs it from there. */
-function paneOwnItemForHref(href: string): FileSystemImport | undefined {
-    const path = placePath(href)
-    return [MONITOR_PANE, AUTOMATE_PANE, DATA_PANE]
-        .flatMap((config) => [config.lead, ...config.sections].flatMap((group) => group.specs()))
-        .find((spec) => spec.item?.href && placePath(spec.item.href) === path)?.item
 }
 
 export function placePath(href: string): string {
