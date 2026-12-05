@@ -3,7 +3,6 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from django.contrib.auth.hashers import check_password, make_password
-from django.db import router
 from django.utils.crypto import constant_time_compare
 
 from rest_framework import exceptions
@@ -95,10 +94,7 @@ class SCIMBearerTokenAuthentication(ActivityCredentialMixin, BaseAuthentication)
         Find the tenant's config from the slug in the URL, or, on the slug-free `/scim/v2/*` routes,
         from the bearer token alone.
         """
-        # Revocation must take effect as soon as the credential change commits on the writer.
-        configs = IdentityProviderConfig.objects.using(router.db_for_write(IdentityProviderConfig)).select_related(
-            "organization"
-        )
+        configs = IdentityProviderConfig.objects.select_related("organization")
 
         if scim_slug:
             try:

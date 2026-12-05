@@ -165,8 +165,8 @@ Response mirrors JIT disabling: `scim_enabled` becomes `false` and no token is r
    URL, or, on the slug-free routes, from `scim_token_digest` (an unsalted SHA-256 of the token, the
    same scheme personal API keys use — safe to index because the token is 256 bits of `secrets`
    output)
-3. Requires SCIM enabled on at least one verified domain, then verifies the token against the
-   current SHA-256 digest. A slugged request can use the salted hash to backfill a missing or stale digest.
+3. Requires SCIM enabled on at least one verified domain, and validates the token (salted hash
+   comparison) — the digest only narrows the lookup, it never replaces the check
 4. Returns the config as `request.auth` for tenant scoping
 5. Views filter all queries by `config.organization`
 
@@ -175,9 +175,6 @@ column existed have no digest and are reachable by slug only, so the first slugg
 deploy backfills it from the verified token — no customer has to rotate their token to use the
 slug-free URL. A config with neither a slug nor a digest fails closed rather than scanning every
 config's salted hash.
-
-Every request reads the credential from the database writer. Rotation, disablement, and config
-deletion take effect for requests that read the config after the change commits.
 
 ## PATCH Operations Support
 
