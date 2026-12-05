@@ -640,8 +640,17 @@ def _require_project(playlist: Playlist, team_id: int) -> None:
         raise PlaylistNotFoundError(playlist.short_id)
 
 
+def _require_pin_target(playlist: Playlist) -> None:
+    # Recordings can be pinned only to a saved collection: a built-in one derives its contents, a saved filter queries them.
+    if playlist.is_synthetic:
+        raise PlaylistWriteRejectedError("Built-in collections don't take pinned recordings.")
+    if playlist.type == PlaylistType.FILTERS:
+        raise PlaylistWriteRejectedError("Cannot add recordings to a playlist that is type 'filters'.")
+
+
 def add_recording(*, team_id: int, playlist: Playlist, session_id: str) -> None:
     _require_project(playlist, team_id)
+    _require_pin_target(playlist)
     recording, _ = SessionRecording.objects.get_or_create(
         session_id=session_id,
         team_id=team_id,
@@ -661,6 +670,7 @@ def remove_recording(*, team_id: int, playlist: Playlist, session_id: str) -> No
 
 def add_recordings(*, team_id: int, playlist: Playlist, session_ids: list[str]) -> int:
     _require_project(playlist, team_id)
+    _require_pin_target(playlist)
     added_count = 0
     pinned_recordings: list[SessionRecording] = []
     for session_recording_id in session_ids:

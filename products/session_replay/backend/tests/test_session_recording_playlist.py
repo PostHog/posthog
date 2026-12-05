@@ -392,6 +392,22 @@ class TestSessionRecordingPlaylist(APIBaseTest, QueryMatchingTest):
             access(playlist, other_team, self.user)
         assert not SessionRecordingPlaylistItem.objects.exists()
 
+    @parameterized.expand([("pin", False), ("bulk_pin", True)])
+    def test_facade_pins_refuse_a_saved_filter_playlist(self, _name: str, bulk: bool) -> None:
+        short_id = self._create_playlist({"name": "f", "type": "filters", "filters": {"date_from": "-3d"}}).json()[
+            "short_id"
+        ]
+        playlist = session_replay_api.get_playlist(team_id=self.team.id, short_id=short_id)
+
+        with self.assertRaises(PlaylistWriteRejectedError):
+            if bulk:
+                session_replay_api.add_recordings_to_playlist(
+                    team_id=self.team.id, playlist=playlist, session_ids=["s1"]
+                )
+            else:
+                session_replay_api.add_recording_to_playlist(team_id=self.team.id, playlist=playlist, session_id="s1")
+        assert not SessionRecording.objects.filter(session_id="s1").exists()
+
     def test_facade_writes_reject_filters_that_are_not_an_object(self) -> None:
         write = PlaylistWrite(fields_set=frozenset({"type", "filters"}), type=PlaylistType.FILTERS, filters=["x"])
 
