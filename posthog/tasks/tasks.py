@@ -1627,12 +1627,12 @@ def _read_chunks(query: str, chunks: list[_TimeWindow], window_start: datetime.d
                 chunk_end=chunk.end.isoformat(),
                 error=str(e),
             )
-            # Nothing has been read yet, so the checkpoint cannot advance and the run
-            # re-raises below. Sweeping the rest of the window would query every
-            # remaining chunk against a cluster that just failed one and then discard
-            # every result. A failure after a successful chunk is different: the later
-            # chunks are still worth reading, they just cannot move the checkpoint
-            # past the gap.
+            # Nothing has been read yet, so the checkpoint cannot advance and
+            # _report_chunk_reads_or_raise re-raises the error. Sweeping the rest of
+            # the window would query every remaining chunk against a cluster that
+            # just failed one and then discard every result. A failure after a
+            # successful chunk is different: the later chunks are still worth
+            # reading, they just cannot move the checkpoint past the gap.
             if checkpoint_timestamp == window_start:
                 break
             continue
