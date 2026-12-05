@@ -8,6 +8,7 @@ from posthog.test.base import APIBaseTest
 
 from django.core.cache import cache
 from django.test import override_settings
+from django.utils import timezone
 
 from rest_framework.test import APIClient
 
@@ -127,6 +128,7 @@ class StripeProvisioningTestBase(APIBaseTest):
 
     def _seed_auth_code(self, code: str, **overrides):
         value = {
+            "issued_at": timezone.now().isoformat(),
             "user_id": self.user.id,
             "org_id": str(self.organization.id),
             "team_id": self.team.id,

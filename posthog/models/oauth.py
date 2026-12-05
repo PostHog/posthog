@@ -3,7 +3,7 @@ import copy
 import enum
 import uuid
 from collections.abc import Iterable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, cast
 from urllib.parse import urlparse
 
@@ -882,6 +882,28 @@ class OAuthDeviceGrant(AbstractDeviceGrant):
     created: models.DateTimeField = models.DateTimeField(auto_now_add=True)
 
 
+class OAuthConnectionRevocation(models.Model):
+    """When a user last disconnected an application.
+
+    A provisioning authorization code lives in Redis, where the disconnect cannot delete it, so the
+    code exchange compares the code's issue time with this stamp instead.
+    """
+
+    # Neither foreign key has a database constraint, so the migration locks no hot table and a disconnect takes
+    # no key-share lock on the app row that code exchanges hold FOR UPDATE. The ORM still cascades parent deletes.
+    # The unique constraint's index leads with user_id, so user_id needs no index of its own.
+    user = models.ForeignKey(
+        "posthog.User", on_delete=models.CASCADE, related_name="+", db_constraint=False, db_index=False
+    )
+    application = models.ForeignKey(OAuthApplication, on_delete=models.CASCADE, related_name="+", db_constraint=False)
+    revoked_at: models.DateTimeField = models.DateTimeField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["user", "application"], name="unique_oauth_connection_revocation")
+        ]
+
+
 def mint_oauth_access_token(
     *,
     application: OAuthApplication,
@@ -1030,6 +1052,50 @@ def lock_oauth_connection(*, user_id: int, application_id: uuid.UUID) -> None:
         cursor.execute("SELECT pg_advisory_xact_lock(%s, hashtext(%s))", [user_id, str(application_id)])
 
 
+class AuthCodeRevocation(enum.Enum):
+    """A revoke that voids an authorization code kept outside OAuthGrant, where the revoke's sweep cannot delete it.
+
+    The value is the outcome that token-exchange analytics records.
+    """
+
+    APPLICATION_SESSIONS = "sessions_revoked"
+    CONNECTION = "connection_revoked"
+
+    @property
+    def error_description(self) -> str:
+        if self is AuthCodeRevocation.APPLICATION_SESSIONS:
+            return "Application sessions were revoked; re-authorize."
+        return "The connection was revoked; re-authorize."
+
+
+def _revoked_after(revoked_at: datetime | None, issued_at: datetime | None) -> bool:
+    return revoked_at is not None and (issued_at is None or issued_at <= revoked_at)
+
+
+def auth_code_revocation(
+    *, application: OAuthApplication, user_id: int, issued_at: str | None
+) -> AuthCodeRevocation | None:
+    """The revoke, if any, that came after a code issued at `issued_at`, an ISO timestamp.
+
+    A code without `issued_at` counts as issued before every revoke. Call this under
+    `lock_oauth_connection` and the application row lock, and pass the application row read under
+    that lock. Each revoke then either commits before these reads, or waits for the caller's mint
+    and deletes the tokens it created.
+    """
+    issued = datetime.fromisoformat(issued_at) if issued_at else None
+    if _revoked_after(application.sessions_revoked_at, issued):
+        return AuthCodeRevocation.APPLICATION_SESSIONS
+    connection_revoked_at = (
+        OAuthConnectionRevocation.objects.using(router.db_for_write(OAuthConnectionRevocation))
+        .filter(user_id=user_id, application_id=application.pk)
+        .values_list("revoked_at", flat=True)
+        .first()
+    )
+    if _revoked_after(connection_revoked_at, issued):
+        return AuthCodeRevocation.CONNECTION
+    return None
+
+
 def login_with_live_oauth_connection(
     request: HttpRequest, user: "User", application_id: object, token_family: object
 ) -> bool:
@@ -1056,7 +1122,8 @@ def revoke_oauth_session(
 ) -> None:
     """Revoke all OAuth artifacts for the token's (user, application) pair - every access
     token, every refresh token, every grant, and every personal API key the application
-    provisioned for the user, not just the given one.
+    provisioned for the user, not just the given one. It also stamps the pair's
+    `OAuthConnectionRevocation`, which voids the provisioning authorization codes issued before it.
 
     Use this where the user or client explicitly asked to disconnect the whole app
     (connected_apps.py, RFC 7009 revoke_token) - there, sweeping every session for that
@@ -1093,6 +1160,9 @@ def revoke_oauth_session(
         # mid-way failure can't leave a refresh token live after its access token is gone.
         with transaction.atomic():
             lock_oauth_connection(user_id=user.pk, application_id=application.pk)
+            OAuthConnectionRevocation.objects.update_or_create(
+                user=user, application=application, defaults={"revoked_at": timezone.now()}
+            )
 
             # Delete all grants for this user+application, including approved device grants the
             # client hasn't redeemed yet
