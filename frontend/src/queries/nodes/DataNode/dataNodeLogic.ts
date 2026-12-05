@@ -1266,7 +1266,10 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                             queryConcurrencyController === notebookConcurrencyController &&
                             queryConcurrencyController._current.length >= queryConcurrencyController._concurrencyLimit
                         ) {
-                            reclaimReleasedQuery()
+                            reclaimReleasedQuery(queryConcurrencyController)
+                        }
+                        if (props.loadQueue?.isFull) {
+                            reclaimReleasedQuery(props.loadQueue)
                         }
                         const runQuery = async (): Promise<{
                             duration: number
@@ -1318,6 +1321,7 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                                 responsePromise.then(({ data }) => data as AnyResponseType | null),
                                 {
                                     queryId,
+                                    slotPool: props.loadQueue ?? queryConcurrencyController,
                                     abort: () => abortController.abort(),
                                     abandon: () => {
                                         abortController.abort()

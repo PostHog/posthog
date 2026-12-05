@@ -51,6 +51,21 @@ export type MetricsTableWidgetResult = {
     queryError?: string | null
 }
 
+// Ids stay unique across remounts, so charts retained for one table result never show beside a later one.
+const resultIds = new WeakMap<object, number>()
+let lastResultId = 0
+function resultIdOf(result: unknown): number {
+    if (typeof result !== 'object' || result === null) {
+        return 0
+    }
+    let id = resultIds.get(result)
+    if (id === undefined) {
+        id = ++lastResultId
+        resultIds.set(result, id)
+    }
+    return id
+}
+
 const WIDGET_LIST_COUNT_ROWS = { singular: 'row', plural: 'rows' }
 const SPARKLINE_WIDTH = 72
 const SPARKLINE_HEIGHT = 24
@@ -296,6 +311,7 @@ export function MetricsTableWidget({
                 names={openRows.map(metricsTableRowName)}
                 dashboardFilters={dashboardFilters}
                 labelValues={openRows.map((row) => row.labels ?? [row.key])}
+                resultsKey={String(resultIdOf(result))}
                 onClose={() => setOpenKeys([])}
             />
         </>
