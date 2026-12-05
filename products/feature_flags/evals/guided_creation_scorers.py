@@ -24,6 +24,7 @@ from products.posthog_ai.evals.experiments.guided_creation_scorers import (
 
 CREATE_TOOL = "create-feature-flag"
 SCHEDULE_TOOL = "scheduled-changes-create"
+FINISH_TOOL = "finish"
 TEST_EVALUATION_TOOL = "feature-flags-test-evaluation-create"
 BLAST_RADIUS_TOOL = "feature-flags-user-blast-radius-create"
 SCHEDULED_TURN_ON_HOUR_UTC = 9
@@ -74,17 +75,35 @@ def _turn_logs(output: dict[str, Any] | None) -> list[str]:
     return [turn_log for turn_log in turn_logs if isinstance(turn_log, str) and turn_log]
 
 
+def _final_report(parser: LogParser) -> str:
+    reports = [
+        call.input.get("report")
+        for call in parser.get_tool_calls(FINISH_TOOL)
+        if not call.is_error and isinstance(call.input, dict)
+    ]
+    written = [report for report in reports if isinstance(report, str) and report.strip()]
+    return written[-1] if written else parser.get_final_agent_message() or ""
+
+
 def _last_message(output: dict[str, Any] | None) -> str:
     last_message = (output or {}).get("last_message")
     return last_message if isinstance(last_message, str) else ""
 
 
-def report_message(output: dict[str, Any] | None) -> str:
-    for turn_log in _turn_logs(output):
-        parser = LogParser.cached(turn_log)
-        if any(not call.is_error for call in parser.get_tool_calls(CREATE_TOOL)):
-            return parser.get_final_agent_message() or ""
-    return _last_message(output)
+def last_reply(output: dict[str, Any] | None) -> str:
+    turn_logs = _turn_logs(output)
+    parser = LogParser.cached(turn_logs[-1]) if turn_logs else parser_for(output)
+    reply = _final_report(parser) if parser is not None else ""
+    return reply or _last_message(output)
+
+
+def report_message(output: dict[str, Any] | None) -> str | None:
+    turn_logs = _turn_logs(output)
+    parsers = [LogParser.cached(turn_log) for turn_log in turn_logs] if turn_logs else [parser_for(output)]
+    for parser in parsers:
+        if parser is not None and any(not call.is_error for call in parser.get_tool_calls(CREATE_TOOL)):
+            return _final_report(parser)
+    return None
 
 
 def first_reply(output: dict[str, Any] | None) -> str | None:
@@ -201,6 +220,8 @@ def _blast_radius_key(call: Any) -> tuple[str, Any]:
 
 def _evaluated_flag_id(call: Any) -> int | None:
     value = call.input.get("id") if isinstance(call.input, dict) else None
+    if value is None:
+        return None
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -267,10 +288,8 @@ class CheckedTheFlag(Scorer):
         flag_ids = created_flag_ids(parser)
         if not flag_ids:
             return Score(name=self._name(), score=None, metadata={"reason": f"{CREATE_TOOL} never succeeded"})
-        calls = parser.get_tool_calls()
-        first_create = next(i for i, call in enumerate(calls) if call.name == CREATE_TOOL and not call.is_error)
         condition_keys = created_condition_keys(parser)
-        checks = [call.name for call in calls[first_create + 1 :] if _checks_the_flag(call, flag_ids, condition_keys)]
+        checks = [call.name for call in parser.get_tool_calls() if _checks_the_flag(call, flag_ids, condition_keys)]
         return Score(name=self._name(), score=1.0 if checks else 0.0, metadata={"checks": checks})
 
 
@@ -488,7 +507,7 @@ class FlagUrlInReport(Scorer):
         flag_ids = created_flag_ids(parser)
         if not flag_ids:
             return Score(name=self._name(), score=None, metadata={"reason": f"{CREATE_TOOL} never succeeded"})
-        report = report_message(output)
+        report = report_message(output) or ""
         if not report.strip():
             return Score(name=self._name(), score=0.0, metadata={"reason": "No final message"})
         surfaced = [url for url in _urls(report) if _flag_path_id(url) in flag_ids]
@@ -520,6 +539,8 @@ The agent's message after it created the feature flag:
 
 
 class _ReportJudge(JudgedScorer):
+    _no_message_reason = "No flag was created"
+
     def _applies(self, expected: Any) -> bool:
         return True
 
@@ -531,7 +552,7 @@ class _ReportJudge(JudgedScorer):
             return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
         message = self._message(output)
         if message is None:
-            return Score(name=self._name(), score=None, metadata={"reason": "No turn 1 log slice"})
+            return Score(name=self._name(), score=None, metadata={"reason": self._no_message_reason})
         if not message.strip():
             return Score(name=self._name(), score=0.0, metadata={"reason": "No final message"})
         return {
@@ -569,6 +590,8 @@ The agent's first reply, before the user answered. Questions it asked with the q
 
 
 class _FirstReplyJudge(_ExpectedPresenceJudge):
+    _no_message_reason = "No turn 1 log slice"
+
     def _message(self, output: Any) -> str | None:
         return first_reply(output)
 
@@ -717,9 +740,9 @@ You are reviewing the questions an agent asked before it created a PostHog featu
 
 {_FIRST_REPLY_CONTEXT}
 
-Answer `yes` only if the reply asks the user at least one question about the flag, and every question comes with the answer the agent recommends and a short reason, such as "I'd go with 10% of users to start, so a problem reaches few people".
+Answer `yes` only if the reply asks the user at least one question about the flag, and every question the agent could answer itself comes with the answer it recommends and a short reason, such as "I'd go with 10% of users to start, so a problem reaches few people". A question only the user can answer, such as what the flag is for or which feature it controls, needs no recommendation.
 
-Answer `no` if the reply asks no question, or if any question comes without a recommended answer.
+Answer `no` if the reply asks no question, or if any other question comes without a recommended answer.
 """.strip(),
             choice_scores=BINARY_CHOICE_SCORES,
             model=JUDGE_MODEL,
@@ -791,6 +814,9 @@ Answer `no` if the reply only lists steps for the user to follow in the PostHog 
 
 
 class NamesTheChange(_ExpectedPresenceJudge):
+    def _message(self, output: Any) -> str | None:
+        return last_reply(output)
+
     def __init__(self, **kwargs: Any):
         super().__init__(
             name="names_the_change",

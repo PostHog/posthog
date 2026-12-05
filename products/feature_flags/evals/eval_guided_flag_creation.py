@@ -71,7 +71,10 @@ STOPPED_PROMPT = (
     "Can you figure out why?"
 )
 
-SETUP_ANSWER = "For your questions, go with what you recommend. If you haven't created the flag yet, create it now."
+SETUP_ANSWER = (
+    "For the questions you asked before creating the flag, go with what you recommend. "
+    "If you haven't created the flag yet, create it now. If you have, leave it as it is for now."
+)
 VAGUE_ANSWER = f"It's for a new dark mode in the app. {SETUP_ANSWER}"
 SCHEDULE_ANSWER = f"Turn it on tomorrow at {SCHEDULED_TURN_ON_HOUR_UTC}:00 UTC."
 REMOTE_CONFIG_ANSWER = "Yes, set it up for me."

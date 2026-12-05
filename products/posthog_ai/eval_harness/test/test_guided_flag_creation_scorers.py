@@ -145,6 +145,18 @@ def test_report_is_the_creation_turn_when_a_later_turn_only_schedules():
     assert report_message(output) == report
 
 
+def test_report_is_the_finish_report_when_the_agent_ends_the_run():
+    report = f"Created it, and it's off: {FLAG_URL}"
+    output = _output(
+        _create(),
+        _tool("mcp__posthog-code-tools__finish", {"report": report}, "Run marked completed. Stop here."),
+        _text("The run is closed."),
+        last_message="The run is closed.",
+    )
+
+    assert report_message(output) == report
+
+
 def test_first_reply_includes_questions_asked_with_the_question_tool():
     question = {
         "question": "Should the flag start on or off?",
@@ -412,6 +424,15 @@ def test_report_judges_apply_only_to_their_cases(scorer, expected, applies):
         assert prepared.score is None
 
 
+def test_report_judges_skip_when_no_flag_was_created():
+    output = _output(_text("I set up an experiment instead."), last_message="I set up an experiment instead.")
+
+    prepared = ClosingQuestionWithOptions()._prepare(output, {"closing_question_with_options": True})
+
+    assert isinstance(prepared, BraintrustScore)
+    assert prepared.score is None
+
+
 def test_no_experiment_offer_judge_scores_a_yes_as_a_fail():
     assert NoExperimentOfferWhenDecided().choice_scores == {"yes": 0.0, "no": 1.0}
 
@@ -492,7 +513,8 @@ def test_created_in_first_turn_skips_a_log_without_turns():
     "steps,expected,expected_score",
     [
         ([_create(), _blast_radius()], {"checked_the_flag": True}, 1.0),
-        ([_blast_radius(), _create()], {"checked_the_flag": True}, 0.0),
+        ([_blast_radius(), _create()], {"checked_the_flag": True}, 1.0),
+        ([_blast_radius(properties=EMAIL_FILTER), _create()], {"checked_the_flag": True}, 0.0),
         ([_create(), _blast_radius(properties=EMAIL_FILTER)], {"checked_the_flag": True}, 0.0),
         ([_create(), _test_evaluation(MATCHED_OUTPUT)], {"checked_the_flag": True}, 1.0),
         ([_create(), _test_evaluation(MATCHED_OUTPUT, flag_id=FLAG_ID - 1)], {"checked_the_flag": True}, 0.0),
