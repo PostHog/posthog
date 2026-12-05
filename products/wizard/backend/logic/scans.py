@@ -1,9 +1,13 @@
 from collections import defaultdict
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
 from datetime import datetime
+from uuid import UUID
 
-from django.db import connection, transaction
+from django.conf import settings
+from django.db import OperationalError, connection, connections, transaction
 
+import structlog
 import posthoganalytics
 
 from posthog.dataclasses import frozen
@@ -25,6 +29,8 @@ from products.wizard.backend.observability.config import (
     WIZARD_POSTHOG_ALTERNATIVE_REMOVED_EVENT,
 )
 from products.wizard.backend.tool_catalog.catalog import classify_tool, kinds_alternative_to
+
+logger = structlog.get_logger(__name__)
 
 
 @frozen
@@ -257,17 +263,104 @@ def _report_posthog_alternative_changes(scan: WizardScan, changes: _ScanChanges)
 
 
 def _set_organization_email_providers(organization_id: str) -> None:
+    try:
+        with organization_email_providers_lock([organization_id], wait_seconds=SCAN_LOCK_WAIT_SECONDS):
+            providers = organizations_email_providers([organization_id]).get(organization_id, [])
+            send_organization_email_providers(organization_id, providers)
+    except EmailProvidersLockTimeout:
+        # Sending without the lock could arrive before the fill's older list, so this scan sends nothing. The
+        # organization's next scan sends the list, and a fill that held the lock this long fails and asks for a rerun.
+        logger.warning("wizard_email_providers_lock_timeout", organization_id=organization_id)
+
+
+# Longer than the fill holds a batch's locks: one read of the batch plus its flush timeout.
+SCAN_LOCK_WAIT_SECONDS = 10
+
+
+class EmailProvidersLockTimeout(Exception):
+    pass
+
+
+@contextmanager
+def organization_email_providers_lock(
+    organization_ids: Collection[str], *, wait_seconds: float | None = None
+) -> Iterator[None]:
+    # Every publisher sends the whole list, and ingestion keeps the list that arrives last. The fill command holds
+    # the lock until its events reached capture, so a scan that waits for the lock reads the newer list and sends it
+    # after them. Sorted, so that two holders of several locks cannot deadlock.
+    with transaction.atomic(using="default"), connections["default"].cursor() as cursor:
+        if wait_seconds is not None:
+            cursor.execute("SELECT current_setting('lock_timeout')")
+            previous = cursor.fetchone()[0]
+            cursor.execute("SELECT set_config('lock_timeout', %s, true)", [f"{int(wait_seconds * 1000)}ms"])
+        try:
+            for organization_id in sorted(organization_ids):
+                cursor.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    [f"wizard-email-providers:{organization_id}"],
+                )
+        except OperationalError as error:
+            cause = error.__cause__
+            if (getattr(cause, "sqlstate", None) or getattr(cause, "pgcode", None)) == "55P03":
+                raise EmailProvidersLockTimeout from error
+            raise
+        if wait_seconds is not None:
+            cursor.execute("SELECT set_config('lock_timeout', %s, true)", [previous])
+        yield
+
+
+def organizations_email_providers(organization_ids: Collection[str]) -> dict[str, list[str]]:
     # Removed tools count too, so a later scan that finds fewer providers keeps the ones found before. Matched by
     # kind rather than the stored `alternative_to`, which is empty on rows written before a provider was tagged.
-    providers = sorted(
+    rows = (
         WizardDetectedTool.objects.unscoped()
         .using("default")
-        .filter(team__organization_id=organization_id, kind__in=kinds_alternative_to(ProductKey.WORKFLOWS))
+        .filter(team__organization_id__in=organization_ids, kind__in=kinds_alternative_to(ProductKey.WORKFLOWS))
         .order_by()
-        .values_list("kind", flat=True)
+        .values_list("team__organization_id", "kind")
         .distinct()
     )
-    posthoganalytics.group_identify("organization", organization_id, properties={"email_providers": providers})
+    providers: dict[str, list[str]] = {}
+    for organization_id, kind in rows:
+        providers.setdefault(str(organization_id), []).append(kind)
+    return {organization_id: sorted(kinds) for organization_id, kinds in providers.items()}
+
+
+def send_organization_email_providers(
+    organization_id: str, providers: list[str], *, client: posthoganalytics.Client | None = None
+) -> str | None:
+    return (client or posthoganalytics).group_identify(
+        "organization", organization_id, properties={"email_providers": providers}
+    )
+
+
+ORGANIZATION_ID_BATCH_SIZE = 100
+
+
+def organization_ids_with_email_providers(
+    *, limit: int | None = None, organization_id: UUID | None = None
+) -> Iterator[list[str]]:
+    rows = (
+        WizardDetectedTool.objects.unscoped()
+        .using("replica" if "replica" in settings.DATABASES else "default")
+        .filter(kind__in=kinds_alternative_to(ProductKey.WORKFLOWS))
+    )
+    if organization_id:
+        rows = rows.filter(team__organization_id=organization_id)
+    remaining = limit
+    last: UUID | None = None
+    while remaining is None or remaining > 0:
+        page = rows.filter(team__organization_id__gt=last) if last else rows
+        size = ORGANIZATION_ID_BATCH_SIZE if remaining is None else min(ORGANIZATION_ID_BATCH_SIZE, remaining)
+        ids = list(
+            page.order_by("team__organization_id").values_list("team__organization_id", flat=True).distinct()[:size]
+        )
+        if not ids:
+            return
+        yield [str(row_id) for row_id in ids]
+        last = ids[-1]
+        if remaining is not None:
+            remaining -= len(ids)
 
 
 def organization_has_detected_tool(*, organization_id: str, kinds: Collection[str]) -> bool:
