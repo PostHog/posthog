@@ -25,7 +25,13 @@ import {
     HogInvocationResultsService,
     HogInvocationResultsServiceOutput,
 } from '../monitoring/hog-invocation-results.service'
-import { FAIR_DEQUEUE_CANDIDATE_CAP, QUEUE_DEPTH_SQL, cappedQueueDepthSql } from './due-rows-sql'
+import {
+    FAIR_DEQUEUE_CANDIDATE_CAP,
+    FUTURE_SCHEDULED_COUNT_CAP,
+    QUEUE_DEPTH_SQL,
+    cappedQueueDepthSql,
+    futureScheduledDepthsSql,
+} from './due-rows-sql'
 import { CyclotronV2Janitor, JANITOR_POISON_PILL_ERROR_KIND } from './janitor'
 import { CyclotronV2Manager, isDefiniteRefusal } from './manager'
 import { createCyclotronPool } from './pg-pool'
@@ -5302,11 +5308,12 @@ describe('Cyclotron V2', () => {
                 'gives up on the count, and a replacement connection held $heldMs ms decides how the gauge comes back',
                 async ({ heldMs, releaseHeldReply, connectionsOpenedAtEnd }) => {
                     const queryMessage = 'Q'.charCodeAt(0)
+                    const countSql = futureScheduledDepthsSql(2_500, FUTURE_SCHEDULED_COUNT_CAP)
                     let countStalls = 0
                     let startupStalls = 0
                     let stallNextStartup = false
                     const dbUrl = await proxyThatStalls((message, isStartup) => {
-                        if (message[0] === queryMessage && message.includes('scheduled > NOW()') && countStalls === 0) {
+                        if (message[0] === queryMessage && message.includes(countSql) && countStalls === 0) {
                             countStalls++
                             stallNextStartup = true
                             return true
