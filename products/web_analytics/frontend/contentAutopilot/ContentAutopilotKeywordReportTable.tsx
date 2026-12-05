@@ -332,7 +332,7 @@ export const ContentAutopilotKeywordReportTable = (): JSX.Element => {
                             searchConsoleMissing ? (
                                 <Text size="xs" variant="muted" render={<p className="m-0" />}>
                                     <Button
-                                        variant="link"
+                                        variant="link-muted"
                                         size="inline"
                                         nativeButton={false}
                                         render={<LinkPrimitive to={GOOGLE_SEARCH_CONSOLE_DOCS_URL} target="_blank" />}
@@ -344,7 +344,7 @@ export const ContentAutopilotKeywordReportTable = (): JSX.Element => {
                             ) : impressionsFailed ? (
                                 <Text size="xs" variant="muted" render={<p className="m-0" />}>
                                     Couldn't load the Search Console numbers.{' '}
-                                    <Button variant="link" size="inline" onClick={loadImpressions}>
+                                    <Button variant="link-muted" size="inline" onClick={loadImpressions}>
                                         Try again
                                     </Button>
                                 </Text>
