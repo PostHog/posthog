@@ -8,6 +8,8 @@ import pytest
 from unittest import mock
 
 import requests
+from urllib3 import HTTPSConnectionPool
+from urllib3.exceptions import ReadTimeoutError
 
 from products.warehouse_sources.sources.hasura._config import HasuraSourceConfig
 from products.warehouse_sources.sources.hasura.hasura import (
@@ -389,7 +391,15 @@ def test_get_schemas_explains_sources_it_cannot_read(schema: dict[str, Any], exp
             True,
         ),
         # The database can still be running a slow query, so a read timeout is not sent again at once.
-        (requests.ReadTimeout("Read timed out. url: /v1/graphql?apikey=gateway-key"), HasuraTimeoutError, False),
+        (
+            ReadTimeoutError(
+                HTTPSConnectionPool("acme.hasura.app"),
+                "/v1/graphql?apikey=gateway-key",
+                "Read timed out. url: /v1/graphql?apikey=gateway-key",
+            ),
+            HasuraTimeoutError,
+            False,
+        ),
     ],
 )
 def test_request_failures_hide_the_query_string(

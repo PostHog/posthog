@@ -168,4 +168,61 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "_segment_name": "Name of the segment the key belongs to (injected during sync).",
         },
     },
+    "segments_in_environment": {
+        "description": "A segment that is active in one environment. One row per segment and environment.",
+        "docs_url": "https://docs.split.io/reference/list-segments-in-environment",
+        "columns": {
+            "name": "Name of the segment, unique within its workspace.",
+            "_workspace_id": "Id of the workspace the segment belongs to (injected during sync).",
+            "_environment_id": "Id of the environment the segment is active in (injected during sync).",
+            "environment": "The environment the segment is active in, with its id and name.",
+            "trafficType": "The traffic type of the segment, with its id and name.",
+            "creationTime": "Time the segment was set up in this environment, as an epoch-millisecond timestamp.",
+        },
+    },
+    "large_segments": {
+        "description": "A large segment in a Split workspace: a segment for very large key lists, kept apart from standard segments.",
+        "docs_url": "https://docs.split.io/reference/listlargesegments",
+        "columns": {
+            "id": "Unique identifier for the large segment.",
+            "_workspace_id": "Id of the workspace the large segment belongs to (injected during sync).",
+            "name": "Name of the large segment.",
+            "description": "Human-readable description of the large segment.",
+            "trafficType": "The traffic type of the large segment, with its id and name.",
+            "creationTime": "Time the large segment was created, as an epoch-millisecond timestamp.",
+            "tags": "Tags attached to the large segment.",
+        },
+    },
+    "large_segments_in_environment": {
+        "description": "A large segment that has a definition in one environment. One row per large segment and environment.",
+        "docs_url": "https://docs.split.io/reference/listlargesegmentsinenvironment",
+        "columns": {
+            "id": "Identifier of the large segment.",
+            "_workspace_id": "Id of the workspace the large segment belongs to (injected during sync).",
+            "_environment_id": "Id of the environment the definition applies to (injected during sync).",
+            "name": "Name of the large segment.",
+            "trafficType": "The traffic type of the large segment, with its id and name.",
+            "environment": "The environment the definition applies to, with its id and name.",
+        },
+    },
+    "rule_based_segments": {
+        "description": "A rule-based segment in a Split workspace: a segment whose members are chosen by targeting rules, not by a key list.",
+        "docs_url": "https://docs.split.io/reference/get_internal-api-v2-rule-based-segments-ws-workspace-id",
+        "columns": {
+            "name": "Name of the rule-based segment, unique within its workspace.",
+            "_workspace_id": "Id of the workspace the rule-based segment belongs to (injected during sync).",
+        },
+    },
+    "rule_based_segments_in_environment": {
+        "description": "The definition of a rule-based segment in one environment: its rules and exclusions.",
+        "docs_url": "https://docs.split.io/reference/get_internal-api-v2-rule-based-segments-ws-workspace-id-environments-environment-id",
+        "columns": {
+            "name": "Name of the rule-based segment, unique within its workspace.",
+            "_workspace_id": "Id of the workspace the rule-based segment belongs to (injected during sync).",
+            "_environment_id": "Id of the environment the definition applies to (injected during sync).",
+            "rules": "Targeting rules that select the members of the segment.",
+            "excludedKeys": "Keys that are never members of the segment.",
+            "excludedSegments": "Segments whose members are never members of this segment.",
+        },
+    },
 }

@@ -16,7 +16,7 @@ from django.utils import timezone
 
 from parameterized import parameterized
 from PIL import Image
-from urllib3 import HTTPConnectionPool, HTTPResponse
+from urllib3 import BaseHTTPResponse, HTTPConnectionPool, HTTPResponse
 
 from posthog.models import Team
 from posthog.models.uploaded_media import UploadedMedia
@@ -151,7 +151,7 @@ class TestCopyUnlayerEmailImages(BaseTest):
         # The fake sits under requests, so it sees the request target exactly as it goes on the wire.
         original = HTTPConnectionPool.urlopen
 
-        def urlopen(pool: HTTPConnectionPool, method: str, url: str, **kwargs: Any) -> HTTPResponse:
+        def urlopen(pool: HTTPConnectionPool, method: str, url: str, **kwargs: Any) -> BaseHTTPResponse:
             if pool.host != "assets.unlayer.com":
                 return original(pool, method, url, **kwargs)
             return self._respond(f"https://{pool.host}{url}")

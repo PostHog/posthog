@@ -165,6 +165,10 @@ class DagsterCloudEndpointConfig:
     # rows genuinely arrive descending.
     sort_mode: SortMode = "asc"
     should_sync_default: bool = True
+    # Set when the root field exists only on some Dagster+ deployments (slasForAssets). A schema
+    # without the field rejects the whole query, and that error never changes between runs, so the
+    # table syncs no rows instead of failing and retrying on every run.
+    root_field_optional: bool = False
 
 
 DAGSTER_CLOUD_ENDPOINTS: dict[str, DagsterCloudEndpointConfig] = {
@@ -234,6 +238,7 @@ DAGSTER_CLOUD_ENDPOINTS: dict[str, DagsterCloudEndpointConfig] = {
         name="asset_slas",
         query=ASSET_SLAS_QUERY,
         response_field="slasForAssets",
+        root_field_optional=True,
         primary_keys=["assetKeyId"],
         timestamp_fields=["since"],
         should_sync_default=False,
@@ -306,8 +311,8 @@ DAGSTER_CLOUD_ENDPOINTS: dict[str, DagsterCloudEndpointConfig] = {
         # Seen in production: a repository whose stored instigator state has become unreadable to
         # Dagster+ itself (a corrupted/legacy serialized id) makes every instigationStatesOrError
         # call for that one repository fail forever, on Dagster's side, not ours. Skipping it keeps
-        # the sync (and the instigation_ticks fan-out that walks this table's rows) going for every
-        # other repository instead of failing the whole table on one unreadable parent.
+        # this table syncing for every other repository. INSTIGATION_STATE_PARENTS_CONFIG below
+        # keeps instigation_ticks off this skip.
         skip_message_substrings=("Invalid serialized InstigatorID",),
         fan_out=DagsterCloudFanOutConfig(
             parent_kind="repositories",
@@ -583,3 +588,7 @@ REPOSITORIES_PARENT_CONFIG = DagsterCloudEndpointConfig(
 )
 
 ASSET_CHECK_PARENTS_CONFIG = replace(DAGSTER_CLOUD_ENDPOINTS["assets"], query=ASSET_CHECK_PARENTS_QUERY)
+
+# instigation_ticks resumes its parent walk by index, so skipping a repository here would shift
+# that index (and the shared incremental watermark) onto the wrong parent.
+INSTIGATION_STATE_PARENTS_CONFIG = replace(DAGSTER_CLOUD_ENDPOINTS["instigation_states"], skip_message_substrings=())
