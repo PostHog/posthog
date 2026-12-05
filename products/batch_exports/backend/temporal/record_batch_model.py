@@ -3,6 +3,8 @@ import uuid
 import typing
 import datetime as dt
 
+from posthog.schema import HogQLQueryModifiers, SessionTableVersion
+
 from posthog.hogql.constants import HogQLQuerySettings
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.errors import ExposedHogQLError
@@ -79,12 +81,15 @@ class RecordBatchModel(abc.ABC):
         self.team_id = team_id
         self.batch_export_id = batch_export_id
 
+    hogql_modifiers: HogQLQueryModifiers | None = None
+
     async def get_hogql_context(self) -> HogQLContext:
         """Return a HogQLContext to generate a ClickHouse query."""
         team = await Team.objects.aget(id=self.team_id)
         # Building the context reads from Postgres, so it must run off the event loop.
         return await database_sync_to_async(create_hogql_context_for_batch_export)(
             team,
+            modifiers=self.hogql_modifiers,
             # A bit of a hack: the query references neither half of this, but both are required:
             # - we need to call `get_log_comment` in order to tag the queries
             # - we need to pass non-empty `values` to `ClickHouseClient.prepare_query` to avoid it returning
@@ -185,6 +190,10 @@ class SessionsRecordBatchModel(RecordBatchModel):
             sessions receiving late events are re-exported so that they can be updated.
             Backfill runs select instead by `$end_timestamp`.
     """
+
+    # The export's columns, such as $vitals_lcp, exist only in the v2 sessions table, and a destination
+    # keeps the schema of its first export. So the export reads v2 even when the team defaults to v3.
+    hogql_modifiers = HogQLQueryModifiers(sessionTableVersion=SessionTableVersion.V2)
 
     def __init__(self, team_id: int, batch_export_id: str | None = None, is_backfill: bool = False):
         super().__init__(team_id=team_id, batch_export_id=batch_export_id)
