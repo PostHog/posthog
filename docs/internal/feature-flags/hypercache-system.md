@@ -195,6 +195,15 @@ flag_definitions_hypercache = HyperCache(
 
 It includes full cohort definitions and group type mappings, since all current SDKs support cohort evaluation locally. A legacy `flag_definitions_without_cohorts_hypercache` variant — pre-flattened cohort filters for SDKs too old to evaluate cohorts locally — was removed once nothing served it to real clients anymore.
 
+The body also carries the team settings that local evaluation reads: `minimal_flag_called_events`, `property_matching_version`, `null_counts_as_not_set` and `timezone`.
+`timezone` is `Team.timezone`, the IANA name in which the flags service reads a date without a UTC offset and a relative date.
+A team save that can write the timezone rebuilds the team's entries.
+Verification reads a legacy body without `timezone` as `UTC`. That default is the verifier's choice: an SDK reads a missing `timezone` as unknown, not as `UTC`.
+It keeps the first verification runs from rewriting every legacy entry at once, which would change every team's ETag and make each SDK download the full body again.
+Only a team on another timezone has its entry rewritten then. A UTC team's legacy entry gets the field at its next rebuild or refresh, for up to 30 days.
+Until then an SDK reads that team's config version 1 dates as it did before the field existed, which is never worse than today.
+A `v=2` entry without the field is rewritten at the next verification run, since its verification compares the whole body.
+
 The builder classifies stored filters before reading cohort references, transforming dependencies, or serializing flags.
 Only absent or numeric version 1 configurations enter the legacy feed.
 Classification includes inactive and deleted targets before existing lifecycle filtering omits them.
@@ -266,6 +275,7 @@ Models that invalidate the flags cache:
 - `Cohort` - Cohort properties changed
 - `FeatureFlagEvaluationTag` - Evaluation tags changed
 - `Tag` - Tag renamed
+- `Team` - Timezone saved (a full save, or `update_fields` with `timezone`)
 
 Deleting a `Team` clears its flags, local evaluation and team metadata entries from Redis and S3 after the deletion commits.
 Celery tasks run the clears, because the process that deletes the team can lack `FLAGS_REDIS_URL`.
