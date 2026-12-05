@@ -793,9 +793,7 @@ class TestIdJagTokenEndpoint(APIBaseTest):
         )
 
         with (
-            patch(
-                "posthog.api.oauth.client_assertion.fetch_client_json_document", return_value=({"keys": [jwk]}, None)
-            ),
+            patch("posthog.api.oauth.client_assertion.fetch_json_document", return_value=({"keys": [jwk]}, None)),
             patch(
                 "posthog.api.oauth.views.get_or_create_cimd_application",
                 side_effect=lambda cimd_client_id: _create_client(

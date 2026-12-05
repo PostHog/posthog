@@ -202,7 +202,7 @@ class ProvisioningTestBase(APIBaseTest):
         super().setUp()
         self.client = APIClient()
         jwks_fetch = patch(
-            "posthog.api.oauth.client_assertion.fetch_client_json_document", return_value=(TEST_PARTNER_JWKS, None)
+            "posthog.api.oauth.client_assertion.fetch_json_document", return_value=(TEST_PARTNER_JWKS, None)
         )
         jwks_fetch.start()
         self.addCleanup(jwks_fetch.stop)

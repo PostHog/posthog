@@ -10,7 +10,6 @@ import base64
 import hashlib
 from urllib.parse import urlencode, urlparse
 
-import requests
 from oauth2_provider.settings import oauth2_settings
 
 from posthog.api.oauth.cimd import CIMDFetchError, CIMDValidationError, get_or_create_cimd_application
@@ -54,8 +53,7 @@ def seed_dev_oauth_connectors() -> DevOAuthConnectorSeedResult:
             continue
         try:
             application = get_or_create_cimd_application(url)
-        # The fetcher wraps connection errors, but one raised while it streams the body comes through as is
-        except (CIMDFetchError, CIMDValidationError, requests.RequestException):
+        except (CIMDFetchError, CIMDValidationError):
             failed.append(url)
             continue
         created.append(application.name)

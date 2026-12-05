@@ -61,7 +61,6 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger(__name__)
 
-TOKEN_EXCHANGE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:token-exchange"
 SUBJECT_TOKEN_TYPES = frozenset({"urn:ietf:params:oauth:token-type:jwt", "urn:ietf:params:oauth:token-type:id_token"})
 ISSUED_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token"
 

@@ -569,7 +569,7 @@ def _cimd_mock_response(metadata: dict | None, status_code: int = 200):
     resp.is_permanent_redirect = False
     resp.close = MagicMock()
     body = json.dumps(metadata).encode() if metadata is not None else b""
-    resp.iter_content = MagicMock(return_value=iter([body]))
+    resp.raw.read1 = MagicMock(side_effect=[body, b""])
     return resp
 
 

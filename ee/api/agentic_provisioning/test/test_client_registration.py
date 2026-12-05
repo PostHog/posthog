@@ -108,7 +108,7 @@ class TestClientRegistration(ProvisioningTestBase):
             mock_anti_ssrf_dns_lookup(),
             metadata_patch,
             patch(
-                "posthog.api.oauth.client_assertion.fetch_client_json_document",
+                "posthog.api.oauth.client_assertion.fetch_json_document",
                 return_value=(jwks if jwks is not None else _jwks(), None),
             ),
         ):
