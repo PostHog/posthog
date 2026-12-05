@@ -1,0 +1,100 @@
+from django.test import SimpleTestCase
+
+from parameterized import parameterized
+
+from products.messaging.backend.provider_imports.loops_templates import convert_email
+
+
+class TestLmxToLiquid(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("data variable", "<Paragraph>{data.code}</Paragraph>", "<p>{{ variables.code }}</p>"),
+            ("editor data variable", "<Paragraph>{DATA_VARIABLE:code}</Paragraph>", "<p>{{ variables.code }}</p>"),
+            (
+                "contact property",
+                "<Paragraph>{contact.firstName} {plan}</Paragraph>",
+                "<p>{{ person.properties.first_name }} {{ person.properties.plan }}</p>",
+            ),
+            (
+                "unsubscribe",
+                '<Paragraph><Link href="{system.unsubscribe_link}">x</Link></Paragraph>',
+                'href="{{ unsubscribe_url }}"',
+            ),
+            (
+                "text is escaped",
+                "<Paragraph>&lt;script&gt;alert(1)&lt;/script&gt;</Paragraph>",
+                "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>",
+            ),
+            ("doubled braces stay text", "<Paragraph>{{ x }}</Paragraph>", "<p>&#123;&#123; x &#125;&#125;</p>"),
+            (
+                "braces split by a tag stay text",
+                "<Paragraph>{<Mark>{</Mark> 7*7 }}</Paragraph>",
+                "<p>&#123;&#123; 7*7 &#125;&#125;</p>",
+            ),
+            ("unsafe link is dropped", '<Paragraph><Link href="javascript:alert(1)">x</Link></Paragraph>', 'href="#"'),
+            (
+                "repeated block",
+                '<For variable="{data.items}"><Paragraph>{data.items[].name}</Paragraph></For>',
+                "{% for item_1 in variables.items %}<p>{{ item_1.name }}</p>{% endfor %}",
+            ),
+            (
+                "section shown when the variable has a value",
+                '<Section if="{data.vip}"><Paragraph>VIP</Paragraph></Section>',
+                "{% if variables.vip != blank %}<div><p>VIP</p></div>{% endif %}",
+            ),
+            (
+                "section compared as text",
+                '<Section if="{contact.plan}" ifOperation="equal" ifValue="pro"><Paragraph>x</Paragraph></Section>',
+                "{% if person.properties.plan != nil and person.properties.plan == 'pro' %}",
+            ),
+            (
+                "section compared as a number",
+                '<Section if="{contact.age}" ifOperation="greater_than" ifValue="17"><Paragraph>x</Paragraph></Section>',
+                "{% if person.properties.age != nil and person.properties.age > 17 %}",
+            ),
+            (
+                "section hidden when the text is in the variable",
+                '<Section if="{contact.email}" ifOperation="not_contains" ifValue="example.com"><Paragraph>x</Paragraph>'
+                "</Section>",
+                "{% if person.properties.email != nil %}{% unless person.properties.email contains 'example.com' %}"
+                "<div><p>x</p></div>{% endunless %}{% endif %}",
+            ),
+            (
+                "loop inside a loop over the same list",
+                '<For variable="{data.a}"><For variable="{data.a}"><Paragraph>{data.a[].n}</Paragraph></For></For>',
+                "{% for item_2 in variables.a %}<p>{{ item_2.n }}</p>{% endfor %}",
+            ),
+        ]
+    )
+    def test_lmx_becomes_html_with_liquid_variables(self, _name: str, lmx: str, expected: str) -> None:
+        assert expected in convert_email({"lmx": lmx}, "transactional").html
+
+    @parameterized.expand(
+        [
+            ("unknown variable", "<Paragraph>{EVENT_PROPERTY:x}</Paragraph>", "can't convert {EVENT_PROPERTY:x}"),
+            ("component", '<Component componentId="c1" />', "saved components"),
+            ("broken markup", "<Paragraph>unclosed", "couldn't read"),
+            (
+                "number condition with text",
+                '<Section if="{contact.n}" ifOperation="greater_than" ifValue="two"><Paragraph>x</Paragraph></Section>',
+                "always show",
+            ),
+            ("fallback with a quote", "<Paragraph>{data.n}</Paragraph>", "can't keep"),
+            ("unsafe fallback link", '<Paragraph><Link href="{data.u}">x</Link></Paragraph>', "removed the fallback"),
+            ("no content", "", "no content in Loops"),
+        ]
+    )
+    def test_what_does_not_carry_over_is_named_in_a_note(self, _name: str, lmx: str, note: str) -> None:
+        converted = convert_email(
+            {"lmx": lmx, "dataVariablesFallbacks": {"n": "it's", "u": "javascript:alert(1)"}}, "transactional"
+        )
+
+        assert any(note in text for text in converted.notes), converted.notes
+
+    def test_a_subject_keeps_its_characters_and_its_fallback(self) -> None:
+        converted = convert_email(
+            {"subject": "Tom & Jerry <3 {DATA_VARIABLE:name}", "dataVariablesFallbacks": {"name": "you"}},
+            "transactional",
+        )
+
+        assert converted.subject == "Tom & Jerry <3 {{ variables.name | default: 'you' }}"
