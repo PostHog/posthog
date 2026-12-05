@@ -349,10 +349,7 @@ jobs:
                                                        target_branch: $target_branch, is_fork: ($is_fork == "true"),
                                                        workflow_run_id: $run_id, trunk_response: $trunk_response})}]}')"
 
-                  # One attempt with no retry. A 200 still carries a result per event, where
-                  # `drop` or `retry` means capture did not store it. The outcome is a plain log
-                  # line rather than a ::warning::, because an annotation reads as a problem with
-                  # the pull request.
+                  # Plain log lines, not ::warning::, so a failed send does not annotate the PR.
                   response="$RUNNER_TEMP/capture-response.json"
                   status="$(curl --silent --show-error --max-time 20 \
                       -o "$response" -w '%{http_code}' \

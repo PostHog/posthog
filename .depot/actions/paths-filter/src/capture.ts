@@ -9,7 +9,7 @@ export interface CaptureEvent {
   properties: Record<string, unknown>
 }
 
-// One attempt with no retry, because telemetry must never hold or fail the change-detection job.
+// No retry, so telemetry never holds or fails the change-detection job.
 export async function captureEvent(apiKey: string, event: CaptureEvent, timeoutMs: number): Promise<void> {
   const uuid = randomUUID()
   const now = new Date().toISOString()
@@ -39,7 +39,7 @@ export async function captureEvent(apiKey: string, event: CaptureEvent, timeoutM
   }
 }
 
-// A body that cannot be read counts as stored, because the 2xx status already says capture accepted the request.
+// An unreadable body counts as stored, since the 2xx already says capture accepted it.
 async function notStored(response: Response, uuid: string): Promise<string | null> {
   let outcome: {result?: string; details?: string} | undefined
   try {

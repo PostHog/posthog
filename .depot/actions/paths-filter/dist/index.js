@@ -42136,7 +42136,7 @@ exports.captureEvent = captureEvent;
 const crypto_1 = __nccwpck_require__(6982);
 const CAPTURE_URL = 'https://us.i.posthog.com/i/v1/analytics/events';
 const SDK_INFO = 'posthog-paths-filter/1.0.0';
-// One attempt with no retry, because telemetry must never hold or fail the change-detection job.
+// No retry, so telemetry never holds or fails the change-detection job.
 async function captureEvent(apiKey, event, timeoutMs) {
     const uuid = (0, crypto_1.randomUUID)();
     const now = new Date().toISOString();
@@ -42165,7 +42165,7 @@ async function captureEvent(apiKey, event, timeoutMs) {
         throw new Error(`capture ${rejected}`);
     }
 }
-// A body that cannot be read counts as stored, because the 2xx status already says capture accepted the request.
+// An unreadable body counts as stored, since the 2xx already says capture accepted it.
 async function notStored(response, uuid) {
     var _a, _b;
     let outcome;

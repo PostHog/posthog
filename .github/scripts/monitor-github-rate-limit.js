@@ -12,7 +12,7 @@ const { randomUUID } = require('crypto')
 
 const CAPTURE_URL = 'https://us.i.posthog.com/i/v1/analytics/events'
 const SDK_INFO = 'posthog-ci-rate-limit-monitor/1.0'
-// Each resource is one request, so this bounds the whole run well inside the job's timeout-minutes.
+// One request per resource, so this keeps the run inside timeout-minutes.
 const CAPTURE_TIMEOUT_MS = 5000
 const EVENT_NAME = 'github_rate_limit_observed'
 const MINT_FAILURE_EVENT_NAME = 'github_app_token_mint_failed'
@@ -42,7 +42,7 @@ async function captureEvent({ fetchImpl, posthogToken, event, distinctId, proper
         const body = await res.text().catch(() => '')
         throw new Error(`capture ${res.status}: ${body.slice(0, 200)}`)
     }
-    // A body that cannot be read counts as stored, because the 2xx status already says capture accepted the request.
+    // An unreadable body counts as stored, since the 2xx already says capture accepted it.
     let outcome
     try {
         outcome = (await res.json())?.results?.[uuid]
