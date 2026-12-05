@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatHotkeyParts,
   getShortcutsByCategory,
   KEYBOARD_SHORTCUTS,
   panelTabShortcut,
@@ -48,6 +49,13 @@ describe("getShortcutsByCategory", () => {
 });
 
 describe("SHORTCUTS", () => {
+  it("displays the settings shortcut with a comma keycap", () => {
+    expect(formatHotkeyParts(SHORTCUTS.SETTINGS)).toEqual([
+      ...formatHotkeyParts("mod"),
+      ",",
+    ]);
+  });
+
   it("registers the task detail archive shortcut", () => {
     expect(SHORTCUTS.ARCHIVE_TASK).toBe("mod+shift+a");
     expect(KEYBOARD_SHORTCUTS).toContainEqual(
