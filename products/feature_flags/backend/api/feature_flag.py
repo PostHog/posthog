@@ -40,6 +40,7 @@ from drf_spectacular.utils import (
     extend_schema_field,
 )
 from prometheus_client import Counter
+from psycopg.errors import DeadlockDetected
 from rest_framework import exceptions, request, serializers, status, viewsets
 from rest_framework.exceptions import ErrorDetail
 from rest_framework.generics import get_object_or_404
@@ -87,7 +88,7 @@ from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
 from posthog.ip_restrictions import ip_restrictions_exempt_for_secret_keys
 from posthog.models import Team, User
-from posthog.models.activity_logging.activity_log import Detail, Trigger, load_activity, log_activity
+from posthog.models.activity_logging.activity_log import Change, Detail, Trigger, load_activity, log_activity
 from posthog.models.activity_logging.activity_page import ActivityLogPaginatedResponseSerializer, activity_page_response
 from posthog.models.activity_logging.model_activity import ImpersonatedContext
 from posthog.models.person.point_in_time_properties import (
@@ -1386,8 +1387,6 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
             )
 
     def _log_evaluation_context_change(self, obj: FeatureFlag, before: list[str], after: list[str]) -> None:
-        from posthog.models.activity_logging.activity_log import Change, Detail
-
         request = self.context.get("request")
         was_impersonated = is_impersonated(request)
 
@@ -5374,6 +5373,59 @@ class FeatureFlagViewSet(
             for flag in objects
         ):
             raise serializers.ValidationError({"tags": REQUIRE_TAGS_ON_UPDATE_ERROR})
+
+    def _bulk_tagged_flags(self, objects: Sequence) -> QuerySet[FeatureFlag]:
+        # Every query runs on the flag write alias, so the version update uses the connection that holds the row locks.
+        return FeatureFlag.objects_including_soft_deleted.using(router.db_for_write(FeatureFlag)).filter(
+            pk__in=[flag.pk for flag in objects], team__project_id=self.project_id
+        )
+
+    def run_bulk_tag_edit[T](self, objects: Sequence, apply: Callable[[], T]) -> T:
+        """Lock the flags before the tag transaction starts, and retry the edit once on a deadlock.
+
+        A flag save locks its own row and then takes the team's tag advisory lock, so locking the
+        rows here takes the two locks in the same order. Concurrent bulk edits lock in pk order.
+        A save that changes a condition also locks the dependent flags of the saved flag before it
+        takes the tag lock. If a selected dependent has a lower pk than the saved flag, the two
+        requests deadlock and Postgres aborts one of them. The bulk edit is usually the one aborted,
+        because it waits for the saved flag first. The retry then waits until the save commits.
+        """
+        flags = self._bulk_tagged_flags(objects)
+
+        def locked_edit() -> T:
+            with transaction.atomic(using=flags.db):
+                list(flags.select_for_update(of=("self",)).order_by("pk").values_list("pk"))
+                return apply()
+
+        try:
+            return locked_edit()
+        except OperationalError as err:
+            if not isinstance(err.__cause__, DeadlockDetected):
+                raise
+        return locked_edit()
+
+    def on_bulk_tags_changed(self, objects: Sequence) -> Mapping[Any, list[Change]]:
+        """Bump the version of each flag whose tags changed.
+
+        Without the bump, an editor that loaded the flag before the bulk edit saves as up to date,
+        and its older tag list overwrites the bulk edit. Version history rebuilds each version from
+        the activity entry that records its `version` change, so the bump goes into the bulk entry.
+        """
+        from products.feature_flags.backend.flag_version_sync import flag_version_change, increment_flag_versions
+        from products.feature_flags.backend.flags_cache import enqueue_evaluation_cache_invalidation
+        from products.feature_flags.backend.tasks import update_team_flags_cache
+
+        flags = self._bulk_tagged_flags(objects)
+        old_versions = increment_flag_versions(flags, editor=cast(User, self.request.user))
+
+        # The update fires no post_save signal. The flags service cache and the local evaluation
+        # payload both carry `version`, so this method rebuilds them. A robust callback logs its own
+        # failure, so a failure to enqueue one rebuild does not skip the callbacks after it.
+        for team_id in {flag.team_id for flag in objects}:
+            for rebuild in (enqueue_evaluation_cache_invalidation, update_team_flags_cache.delay):
+                transaction.on_commit(functools.partial(rebuild, team_id), using=flags.db, robust=True)
+
+        return {pk: [flag_version_change(old_version)] for pk, old_version in old_versions.items()}
 
     @extend_schema(request=FeatureFlagCreateRequestSchemaSerializer)
     def create(self, request, *args, **kwargs):
