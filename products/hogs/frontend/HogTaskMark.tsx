@@ -2,7 +2,7 @@ import './hogWork.scss'
 
 import { IconCheck, IconX } from '@posthog/icons'
 
-export type HogTaskState = 'Todo' | 'InProgress' | 'NeedsYou' | 'Done' | 'Failed'
+export type HogTaskState = 'Todo' | 'InProgress' | 'NeedsYou' | 'Done' | 'Failed' | 'Stopped'
 
 const labels: Record<HogTaskState, string> = {
     Todo: 'To do',
@@ -10,6 +10,7 @@ const labels: Record<HogTaskState, string> = {
     NeedsYou: 'Needs you',
     Done: 'Done',
     Failed: 'Failed',
+    Stopped: 'Stopped',
 }
 
 export function HogTaskMark({ state }: { state: HogTaskState }): JSX.Element {

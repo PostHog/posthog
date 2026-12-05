@@ -9261,7 +9261,7 @@
         }
     },
     "hogs-task-answer": {
-        "description": "Send the person's answer to a task asking for input. Reuse the request ID when retrying.",
+        "description": "Send the person's answer to a task asking for input. The request ID can be any short text. Reuse it when retrying.",
         "category": "Hogs",
         "feature": "hogs",
         "summary": "Answer a task",
@@ -9276,7 +9276,7 @@
         }
     },
     "hogs-task-start": {
-        "description": "Start an independent task for this topic. Reuse the request ID when retrying.",
+        "description": "Start an independent task for this topic. The request ID can be any short text, such as a UUID or a name like 'signups-report-1'. Reuse it when retrying.",
         "category": "Hogs",
         "feature": "hogs",
         "summary": "Start a task",
@@ -9291,7 +9291,7 @@
         }
     },
     "hogs-task-wait": {
-        "description": "Wait for the selected tasks. Reuse the request ID when retrying.",
+        "description": "Wait for the selected tasks. The request ID can be any short text. Reuse it when retrying.",
         "category": "Hogs",
         "feature": "hogs",
         "summary": "Wait for tasks",
@@ -9335,8 +9335,38 @@
             "readOnlyHint": false
         }
     },
+    "hogs-topic-file-read": {
+        "description": "Read the text of one file saved in the topic, such as a file the person attached or a note you saved. The topic's context.files from hogs-topic-get lists the paths. A response holds up to 16,000 characters; pass next_offset as offset to read the next part.",
+        "category": "Hogs",
+        "feature": "hogs",
+        "summary": "Read a file in this topic",
+        "title": "Read a file in this topic",
+        "required_scopes": ["hogs:read"],
+        "api_operations": ["GET /api/projects/{project_id}/hogs/topics/{id}/files/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        }
+    },
+    "hogs-topic-file-write": {
+        "description": "Save a text file in the topic's files, where the person can open it. Saving to a path that exists adds a new revision and keeps the earlier ones. Use a request ID for each write and reuse it when retrying; a retry with the same request ID and path saves nothing new.",
+        "category": "Hogs",
+        "feature": "hogs",
+        "summary": "Save a file in this topic",
+        "title": "Save a file in this topic",
+        "required_scopes": ["hogs_scout:write"],
+        "api_operations": ["POST /api/projects/{project_id}/hogs/topics/{id}/files/write/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        }
+    },
     "hogs-topic-get": {
-        "description": "Read the mission and linked PostHog task for one topic.",
+        "description": "Read one topic with its mission, its conversation task ID and its context. The context lists goals, facts, rules, sources, routines, the newest routine result paths and the linked Scouts with their recent reports. Pass result_path to read one routine result.",
         "category": "Hogs",
         "feature": "hogs",
         "summary": "Read a Hogs topic",

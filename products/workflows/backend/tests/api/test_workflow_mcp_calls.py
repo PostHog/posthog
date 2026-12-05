@@ -5,12 +5,13 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
 from django.test import override_settings
+from django.utils import timezone
 
 from posthog.api.workflow_mcp_calls import WorkflowMCPAuthentication
 from posthog.jwt import PosthogJwtAudience, encode_jwt
 from posthog.test.authentication_checks import covers_authentication
 
-from products.workflows.backend.models import HogFlow
+from products.workflows.backend.models import HogFlow, WorkflowStepResult
 from products.workflows.backend.presentation.views.workflow_mcp_calls import WorkflowStepResultAuthentication
 
 
@@ -68,6 +69,26 @@ class TestWorkflowToolStep(APIBaseTest):
             assert first.status_code == 200, first.content
             assert dispatch(self.body).json() == first.json()
             call.assert_called_once_with(self.team.id, UUID(self.server), "lookup", {"term": "blue"})
+
+    def test_unexpected_error_fails_the_step_and_an_abandoned_dispatch_is_retried(self):
+        args = PosthogJwtAudience.WORKFLOW_MCP_TOOL, "fixture-mcp"
+        tool = "products.mcp_store.backend.facade.api.call_workflow_tool"
+        with patch(tool, side_effect=RuntimeError("upstream client bug")) as call:
+            first = self.post("workflow_mcp_calls", self.body, *args)
+            assert first.status_code == 422, first.content
+            assert self.post("workflow_mcp_calls", self.body, *args).json() == first.json()
+            assert call.call_count == 1
+
+        abandoned = {**self.body, "key": f"{uuid4()}:lookup:0"}
+        receipt = WorkflowStepResult.objects.create(
+            workflow=self.flow, invocation_id=UUID(abandoned["key"][:36]), dispatch_key=abandoned["key"], step="lookup"
+        )
+        with patch(tool, return_value={"content": [{"type": "text", "text": "blue"}]}) as call:
+            assert self.post("workflow_mcp_calls", abandoned, *args).status_code == 409
+            WorkflowStepResult.objects.filter(pk=receipt.pk).update(created_at=timezone.now() - timedelta(minutes=10))
+            retried = self.post("workflow_mcp_calls", abandoned, *args)
+            assert retried.status_code == 200, retried.content
+            call.assert_called_once()
 
     @covers_authentication(WorkflowStepResultAuthentication)
     def test_result_token_cannot_dispatch_a_tool(self):

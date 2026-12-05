@@ -73,6 +73,14 @@
         background: var(--color-text-error);
         border-color: var(--color-text-error);
     }
+
+    &[data-state='Stopped']::after {
+        width: 5px;
+        height: 5px;
+        content: '';
+        background: currentColor;
+        border-radius: 1px;
+    }
 }
 
 .HogsWorkGroup {
@@ -112,6 +120,8 @@
 }
 
 .HogsWorkBoard {
+    --hogs-board-fade: 0px;
+
     display: flex;
     flex: 1;
     gap: 10px;
@@ -120,6 +130,26 @@
     padding: 0 var(--hogs-gutter) 16px;
     overflow-x: auto;
     scroll-padding-inline: var(--hogs-gutter);
+    mask-image: linear-gradient(to right, #000 calc(100% - var(--hogs-board-fade)), transparent);
+
+    &::-webkit-scrollbar {
+        height: 8px;
+    }
+
+    &::-webkit-scrollbar-track {
+        margin-inline: var(--hogs-gutter);
+        background: var(--color-bg-fill-highlight-100);
+        border-radius: 4px;
+    }
+
+    &::-webkit-scrollbar-thumb {
+        background: var(--color-border-primary);
+        border-radius: 4px;
+
+        &:hover {
+            background: var(--muted-foreground);
+        }
+    }
 
     &::after {
         flex: 0 0 calc(var(--hogs-gutter) - 10px);
@@ -186,31 +216,20 @@
     .HogsWorkGroup > .HogsWorkEmpty {
         padding-left: 12px;
     }
+
+    @supports (animation-timeline: scroll()) {
+        animation: HogsWorkBoard__fade linear both;
+        animation-timeline: scroll(self inline);
+    }
+
+    @supports not selector(::-webkit-scrollbar) {
+        scrollbar-color: var(--color-border-primary) transparent;
+        scrollbar-width: thin;
+    }
 }
 
 .HogsWorkDetail {
     width: 100%;
-}
-
-.HogsWorkFlow {
-    display: grid;
-    gap: 8px;
-    padding: 0;
-    list-style: none;
-
-    li {
-        position: relative;
-        display: flex;
-        gap: 10px;
-        align-items: center;
-        padding: 9px 12px;
-        border: 1px solid var(--color-border-primary);
-        border-radius: 7px;
-    }
-
-    p {
-        margin: 0;
-    }
 }
 
 .HogsWorkReview {
@@ -321,25 +340,6 @@
 
 .HogsRoutineStatus[data-on='true']::before {
     background: var(--color-text-success);
-}
-
-.HogsWorkFlow li > div {
-    flex: 1;
-}
-
-.HogsWorkFlow li small {
-    display: block;
-    color: var(--color-text-tertiary);
-}
-
-.HogsWorkFlow li + li::after {
-    position: absolute;
-    top: -9px;
-    left: 26px;
-    width: 1px;
-    height: 8px;
-    content: '';
-    background: var(--color-border-primary);
 }
 
 .HogsModelMark {
@@ -513,10 +513,6 @@
     text-decoration: none;
 }
 
-.HogsWorkReview .HogsDetailRow {
-    min-width: 0;
-}
-
 .HogsCreateForm {
     display: flex;
     flex-direction: column;
@@ -612,13 +608,6 @@
     padding-inline: 6px;
     font-size: 12px;
     color: var(--muted-foreground);
-}
-
-.HogsRoutineControls {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    align-items: center;
 }
 
 .HogsMuted {
@@ -763,7 +752,7 @@
     }
 }
 
-@media (max-width: 640px) {
+@container hogs-scene (max-width: 640px) {
     .HogsNeedsRow__meta time {
         display: none;
     }
@@ -797,4 +786,92 @@
     &:first-child {
         margin-top: 0;
     }
+}
+
+@property --hogs-board-fade {
+    syntax: '<length>';
+    inherits: false;
+    initial-value: 0;
+}
+
+@keyframes HogsWorkBoard__fade {
+    0%,
+    96% {
+        --hogs-board-fade: 40px;
+    }
+
+    100% {
+        --hogs-board-fade: 0px;
+    }
+}
+
+.HogsListSkeleton {
+    display: grid;
+    gap: 4px;
+}
+
+.HogsListSkeleton__heading {
+    width: 120px;
+    height: 12px;
+    margin: 10px 12px 8px;
+}
+
+.HogsListSkeleton__row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    min-height: 42px;
+    padding: 6px 12px;
+}
+
+.HogsListSkeleton__mark {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+}
+
+.HogsListSkeleton__title {
+    flex: 1;
+    max-width: 60%;
+    height: 12px;
+}
+
+.HogsListSkeleton__meta {
+    width: 56px;
+    height: 10px;
+    margin-left: auto;
+}
+
+.HogsFileTreeSkeleton {
+    display: grid;
+    gap: 2px;
+    padding: 4px 0;
+}
+
+.HogsFileTreeSkeleton__row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    height: 28px;
+
+    &[data-depth='1'] {
+        padding-left: 16px;
+    }
+
+    &[data-depth='2'] {
+        padding-left: 32px;
+    }
+}
+
+.HogsFileTreeSkeleton__icon {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+}
+
+.HogsFileTreeSkeleton__name {
+    width: 140px;
+    height: 11px;
 }

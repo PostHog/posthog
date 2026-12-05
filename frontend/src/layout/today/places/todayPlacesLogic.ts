@@ -61,6 +61,7 @@ export interface todayPlacesLogicValues {
     featureFlags: FeatureFlagsSet
     sidebarVisible: boolean
     phoneLayout: boolean
+    mobileLayout: boolean
     railDisplay: TodayRailDisplay
     effectivePhaiView: PhaiViewMode
     currentProjectId: number | string
@@ -133,6 +134,7 @@ export interface todayPlacesLogicActions {
     setRailDisplay: (display: TodayRailDisplay) => { display: TodayRailDisplay }
     setPaneSidebarless: (sidebarless: boolean) => { sidebarless: boolean }
     setSidebarOpen: (open: boolean) => { open: boolean }
+    setMobileSidebarOpen: (open: boolean) => { open: boolean }
     toggleSidebar: (source: TodaySidebarToggleSource) => { source: TodaySidebarToggleSource }
     showPane: (pane: TodayRailPane) => { pane: TodayRailPane }
     loadPlaces: () => { value: true }
@@ -171,7 +173,7 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             featureFlagLogic,
             ['featureFlags'],
             todayShellLogic,
-            ['sidebarVisible', 'phoneLayout', 'railDisplay', 'effectivePhaiView'],
+            ['sidebarVisible', 'phoneLayout', 'mobileLayout', 'railDisplay', 'effectivePhaiView'],
             teamLogic,
             ['currentProjectId'],
         ],
@@ -179,7 +181,14 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             router,
             ['locationChanged'],
             todayShellLogic,
-            ['setRailDisplay', 'setPaneSidebarless', 'setSidebarOpen', 'toggleSidebar', 'showPane'],
+            [
+                'setRailDisplay',
+                'setPaneSidebarless',
+                'setSidebarOpen',
+                'setMobileSidebarOpen',
+                'toggleSidebar',
+                'showPane',
+            ],
         ],
     })),
     actions({
@@ -550,7 +559,11 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             if (home && !placeContains(place, router.values.location.pathname)) {
                 router.actions.push(home)
             }
-            actions.setSidebarOpen(true)
+            if (values.mobileLayout) {
+                actions.setMobileSidebarOpen(true)
+            } else {
+                actions.setSidebarOpen(true)
+            }
         },
         openLegacyPane: ({ pane }) => {
             if (values.legacyPane === pane && values.sidebarVisible) {

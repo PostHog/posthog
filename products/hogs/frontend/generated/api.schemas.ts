@@ -122,6 +122,45 @@ export interface HogsConversationBindingApi {
     task_id: string
 }
 
+export interface HogsFileTextApi {
+    /** The file path in the Hog. */
+    path: string
+    /** The file revision this text comes from. */
+    revision: number
+    /** Up to 16,000 characters of the file, starting at the offset. */
+    text: string
+    /**
+     * Pass this as offset to read the next part. Null when the file ends here.
+     * @nullable
+     */
+    next_offset: number | null
+}
+
+export interface HogsFileWriteApi {
+    /**
+     * A stable ID for this write, reused when retrying. Any text up to 200 characters, such as a UUID or a short name like 'signups-report-1'.
+     * @maxLength 200
+     */
+    request_id: string
+    /**
+     * Where to save the file in the Hog, as folder and file names separated by '/', such as 'notes/summary.md'. A path that already exists gets a new revision with this text.
+     * @maxLength 1024
+     */
+    path: string
+    /**
+     * The full text of the file, up to 1,000,000 characters.
+     * @maxLength 1000000
+     */
+    text: string
+}
+
+export interface HogsFileWrittenApi {
+    /** The saved file path. */
+    path: string
+    /** The revision this write created. */
+    revision: number
+}
+
 export interface HogsRoutineBindApi {
     /** The ID of the PostHog workflow this topic should show as a routine. */
     workflow_id: string
@@ -204,7 +243,10 @@ export interface HogsSourceApi {
 }
 
 export interface HogsTaskAnswerApi {
-    /** A stable ID for this answer, reused when retrying. */
+    /**
+     * A stable ID for this answer, reused when retrying. Any text up to 200 characters, such as a UUID or a short name like 'signups-report-1'.
+     * @maxLength 200
+     */
     request_id: string
     /** The board item asking for input. */
     item_id: string
@@ -227,7 +269,10 @@ export interface HogsTaskStartResultApi {
 }
 
 export interface HogsTaskStartApi {
-    /** A stable ID for this request, reused when retrying. */
+    /**
+     * A stable ID for this request, reused when retrying. Any text up to 200 characters, such as a UUID or a short name like 'signups-report-1'.
+     * @maxLength 200
+     */
     request_id: string
     /**
      * A short title for the task.
@@ -249,7 +294,10 @@ export interface HogsTaskStartApi {
 }
 
 export interface HogsTaskWaitApi {
-    /** A stable ID for this wait, reused when retrying. */
+    /**
+     * A stable ID for this wait, reused when retrying. Any text up to 200 characters, such as a UUID or a short name like 'signups-report-1'.
+     * @maxLength 200
+     */
     request_id: string
     /**
      * Up to 20 board item IDs to wait for.
@@ -289,4 +337,18 @@ export type HogsTopicsRetrieveParams = {
      * Include this workflow server's tools, argument schemas and workflow approval states.
      */
     workflow_server_id?: string
+}
+
+export type HogsTopicsReadFileParams = {
+    /**
+     * Character offset to start reading from.
+     * @minimum 0
+     */
+    offset?: number
+    /**
+     * The file path in the Hog, as listed in the topic's context.files.
+     * @minLength 1
+     * @maxLength 1024
+     */
+    path: string
 }

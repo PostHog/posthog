@@ -2,15 +2,19 @@ import './hogsWorkspace.scss'
 import './hogKnowledge.scss'
 import './hogWork.scss'
 
-import { IconTrash } from '@posthog/icons'
+import { useState } from 'react'
+import { createPortal } from 'react-dom'
+
+import { IconPlus, IconTrash } from '@posthog/icons'
 import { Badge, Button } from '@posthog/quill'
 
-import { dayjs } from 'lib/dayjs'
-
 import { HogFloat } from './HogFloat'
+import { HogRuleForm } from './HogRuleForm'
 import { type RuleDecision, type RuleRow, actionName, ruleRows } from './hogRules'
 import { HogContext, HogSectionProps } from './hogSections'
+import { HogTime } from './HogTime'
 import { useHogCommand } from './useHogCommand'
+import { useHogHeaderActions } from './useHogHeaderActions'
 
 const decisionBadges: Record<RuleDecision, { label: string; variant: 'success' | 'default' | 'destructive' }> = {
     Allow: { label: 'Allowed', variant: 'success' },
@@ -35,7 +39,11 @@ function RuleLine({
     onOpen: (id: string) => void
 }): JSX.Element {
     const { rule, permission, overriddenBy } = row
-    const credit = `${rule.from_task ? 'From an approval' : 'Added'} ${dayjs(rule.created_at).fromNow()}`
+    const credit = (
+        <>
+            {rule.from_task ? 'From an approval' : 'Added'} <HogTime time={rule.created_at} />
+        </>
+    )
     return (
         <div className="HogsListRow" data-muted={overriddenBy || !permission ? '' : undefined}>
             <div className="HogsListRow__head">
@@ -58,7 +66,13 @@ function RuleLine({
                             </span>
                         )}
                         <span className="HogsKnowledgeRow__meta">
-                            {permission ? `Written as “${rule.text}” · ${credit}` : credit}
+                            {permission ? (
+                                <>
+                                    Written as “{rule.text}” · {credit}
+                                </>
+                            ) : (
+                                credit
+                            )}
                         </span>
                     </span>
                 </div>
@@ -76,7 +90,7 @@ function RuleLine({
                     size="icon-sm"
                     variant="link-muted"
                     aria-label="Remove rule"
-                    title="Remove rule"
+                    tooltip="Remove rule"
                     data-attr="hogs-rule-remove"
                     disabled={busy}
                     onClick={onRemove}
@@ -96,6 +110,8 @@ export function HogRuleList({
     onItem,
 }: HogSectionProps & { context: HogContext }): JSX.Element {
     const { run, busy, error } = useHogCommand(project, hog)
+    const header = useHogHeaderActions()
+    const [adding, setAdding] = useState(false)
     const rows = ruleRows(context.topic.rules ?? [])
     const focused = rows.some((row) => row.rule.id === item)
     const shown = focused ? rows.filter((row) => row.rule.id === item) : rows
@@ -114,7 +130,23 @@ export function HogRuleList({
     )
     return (
         <div className="HogsSection HogsKnowledge" data-section="rules">
-            {error && (
+            {header &&
+                rows.length > 0 &&
+                createPortal(
+                    <Button size="sm" variant="outline" data-attr="hogs-rule-new" onClick={() => setAdding(true)}>
+                        <IconPlus /> New rule
+                    </Button>,
+                    header
+                )}
+            {adding && (
+                <HogRuleForm
+                    busy={busy}
+                    error={error}
+                    onAdd={async (command) => Boolean(await run(command))}
+                    onClose={() => setAdding(false)}
+                />
+            )}
+            {error && !adding && (
                 <p role="alert" className="text-danger">
                     {error}
                 </p>
@@ -144,7 +176,11 @@ export function HogRuleList({
                 <div className="HogsWorkZero">
                     <HogFloat size={112} />
                     <h3>No rules yet</h3>
-                    <p>When you approve an action, you can allow that kind of action from then on.</p>
+                    <p>Rules say which actions the agent may take, must ask about, or must not take.</p>
+                    <Button variant="outline" data-attr="hogs-rule-new" onClick={() => setAdding(true)}>
+                        <IconPlus />
+                        New rule
+                    </Button>
                 </div>
             )}
             {removed.length > 0 && (

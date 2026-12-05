@@ -101,9 +101,7 @@ export function HogFilePreview({ path, text }: { path: string; text: string }): 
             )}
             {rowCount > pageSize && (
                 <div className="mt-2 flex items-center justify-end gap-2">
-                    <span>
-                        {page * pageSize + 1}–{Math.min((page + 1) * pageSize, rowCount)} of {rowCount}
-                    </span>
+                    <span>{`${page * pageSize + 1}-${Math.min((page + 1) * pageSize, rowCount)} of ${rowCount}`}</span>
                     <Button disabled={!page} onClick={() => setPage(page - 1)}>
                         Previous
                     </Button>

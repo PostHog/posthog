@@ -13,6 +13,14 @@ export interface ChatReference {
     task?: ChatTask
 }
 
+function withoutFinalPeriod(text: string): string {
+    return text.trim().replace(/\.([”"]?)$/, '$1')
+}
+
+function unquoted(text: string): string {
+    return /^[“"](.*)[”"]$/s.exec(text)?.[1].trim() ?? text
+}
+
 export function chatReferences(
     snapshot: HogSnapshot,
     messages: ReturnType<typeof conversation>
@@ -101,11 +109,8 @@ export function chatReferences(
                           : undefined
                     : sections[kind]
             const created = /^(Added the goal|Added the rule|Learned)\s+(.+)$/is.exec(activity.text)
-            const description = (created?.[2] ?? activity.text).replace(/^[“"]|[.”"]+$/g, '').trim()
-            const fullText = stripMarkdown(description)
-                .replace(/\s+/g, ' ')
-                .trim()
-                .replace(/[.”"]+$/, '')
+            const description = created ? unquoted(withoutFinalPeriod(created[2])) : withoutFinalPeriod(activity.text)
+            const fullText = withoutFinalPeriod(stripMarkdown(description).replace(/\s+/g, ' '))
             const label = created
                 ? (
                       {
@@ -118,7 +123,7 @@ export function chatReferences(
             const goal =
                 created?.[1] === 'Added the goal' &&
                 hogContext(snapshot).topic.goals?.find(
-                    (g) => g.text === description || stripMarkdown(g.text).replace(/[.”"]+$/, '') === fullText
+                    (g) => g.text === description || withoutFinalPeriod(stripMarkdown(g.text)) === fullText
                 )
             const short = fullText.length > 78 ? fullText.slice(0, 76).replace(/\s+\S*$/, '') + '…' : fullText
             add(msg.id, {

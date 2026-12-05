@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from uuid import UUID, uuid5
+from uuid import UUID, uuid4, uuid5
 
 from django.db import transaction
 from django.shortcuts import get_object_or_404
@@ -9,7 +9,8 @@ from rest_framework.exceptions import NotFound, PermissionDenied, ValidationErro
 from posthog.models import Team, User
 
 from products.hogs.backend.facade.contracts import RoutineDetails, RoutineStep
-from products.hogs.backend.models import Topic
+from products.hogs.backend.locks import lock_owner
+from products.hogs.backend.models import CommandReceipt, Topic
 from products.hogs.backend.replication import apply_command
 from products.hogs.backend.scouts import bound_topic
 from products.workflows.backend.facade import api as workflows
@@ -25,6 +26,7 @@ def bind_topic_routine(
         raise NotFound("Workflow not found in this project.")
     if not workflows.can_edit_workflows(team_id=canonical_team.pk, user_id=user.pk, workflow_id=workflow_id):
         raise PermissionDenied("Linking a routine requires workflow editor access.")
+    summary = workflows.get_workflow_summary(team_id=canonical_team.pk, workflow_id=str(workflow_id))
     routine = {
         "id": f"workflow-{workflow_id}",
         "name": name,
@@ -32,6 +34,7 @@ def bind_topic_routine(
         "backend": "posthog",
         "external_id": str(workflow_id),
         "watches": [],
+        "enabled": summary.status == "active",
     }
     # A retry finds the receipt of the first call, so one workflow binds once.
     apply_command(
@@ -76,6 +79,7 @@ def routine_details(*, team_id: int, owner_id: int, topic_id: UUID, routine: str
     except workflows.WorkflowNotFound:
         raise NotFound("Workflow not found in this project.")
     workflows.enable_step_results(team_id=project_id, workflow_id=workflow_id, owner_id=owner_id)
+    _store_routine_status(topic, {str(workflow_id): summary.status == "active"})
     graph = [RoutineStep(id=a.id, kind=a.kind, name=a.name, detail=a.description) for a in actions]
     return RoutineDetails(
         manual_run_allowed=summary.trigger_type in {"manual", "schedule"},
@@ -85,6 +89,63 @@ def routine_details(*, team_id: int, owner_id: int, topic_id: UUID, routine: str
         steps=[step.name for step in graph],
         graph=graph,
     )
+
+
+def _routines(topic: Topic) -> list[dict]:
+    return (topic.state or {}).get("topic", {}).get("routines", [])
+
+
+def _workflow_id(routine: dict) -> str | None:
+    if routine.get("backend") != "posthog":
+        return None
+    try:
+        return str(UUID(routine["external_id"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _status_differs(routine: dict, enabled: dict[str, bool]) -> bool:
+    workflow_id = _workflow_id(routine)
+    return workflow_id in enabled and routine.get("enabled") != enabled[workflow_id]
+
+
+def _store_routine_status(topic: Topic, enabled: dict[str, bool]) -> None:
+    if not any(_status_differs(routine, enabled) for routine in _routines(topic)):
+        return
+    with transaction.atomic():
+        lock_owner(topic.owner_id)
+        locked = Topic.objects.for_team(topic.team_id).select_for_update().get(pk=topic.pk)
+        stale = [routine for routine in _routines(locked) if _status_differs(routine, enabled)]
+        if not stale:
+            return
+        for routine in stale:
+            routine["enabled"] = enabled[str(_workflow_id(routine))]
+        locked.revision += 1
+        locked.save(update_fields=["state", "revision"])
+        CommandReceipt.objects.create(command_id=uuid4(), topic=locked, revision=locked.revision)
+
+
+def sync_routine_status(team_id: int, owner_id: int) -> None:
+    topics = list(
+        Topic.objects.for_team(team_id)
+        .filter(
+            owner_id=owner_id,
+            deleted=False,
+            state__topic__routines__contains=[{"backend": "posthog"}],
+        )
+        .select_related("team")
+    )
+    ids = {workflow_id for topic in topics for routine in _routines(topic) if (workflow_id := _workflow_id(routine))}
+    if not ids:
+        return
+    project_id = topics[0].team.parent_team_id or team_id
+    active = {
+        summary.id
+        for summary in workflows.get_workflow_summaries(team_id=project_id, workflow_ids=ids)
+        if summary.status == "active"
+    }
+    for topic in topics:
+        _store_routine_status(topic, {workflow_id: workflow_id in active for workflow_id in ids})
 
 
 def _asking_thread(topic: Topic, task_id: UUID) -> str | None:

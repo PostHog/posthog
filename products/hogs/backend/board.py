@@ -1,9 +1,11 @@
 import json
+from datetime import datetime
 from uuid import UUID, uuid4
 
 from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 
 import requests
 from pydantic import JsonValue
@@ -11,44 +13,76 @@ from rest_framework.exceptions import NotFound, ValidationError
 
 from posthog.models import User
 
-from products.hogs.backend.chat import check_access, environment
+from products.hogs.backend.chat import check_access, environment, failed_run_text, run_answer, stop_turn
 from products.hogs.backend.domain import transition
 from products.hogs.backend.github import selected_repositories
+from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.models import BoardRun, ChatTurn, CommandReceipt, Topic
-from products.hogs.backend.task_profiles import HOGS, HOGS_MCP_SCOPES, agent_instructions
+from products.hogs.backend.task_profiles import HOGS, HOGS_MCP_SCOPES, agent_instructions, rule_instructions
+from products.hogs.backend.topic_domain.commands import timestamp
 from products.tasks.backend.facade import api
 from products.tasks.backend.facade.profiles import TaskRunOptions
+
+QUESTION_MARKER = "\n\nYou asked: "
+ANSWER_MARKER = "\n\nThe person answered: "
+RETRY_MESSAGE = "The person asked you to try this task again. Continue from where you stopped."
+
+
+def stopped_time(value: object) -> datetime | None:
+    return datetime.fromisoformat(value) if isinstance(value, str) else None
+
+
+def run_model(topic: Topic, item: dict) -> tuple[str | None, str | None]:
+    model = item.get("model") or topic.chat_model or None
+    effort = item.get("reasoning_effort")
+    if not effort and model == (topic.chat_model or None):
+        effort = topic.chat_effort
+    return model, effort or None
 
 
 def task_conversation(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID) -> dict[str, JsonValue]:
     topic = get_object_or_404(Topic.objects.for_team(team_id), pk=topic_id, owner_id=owner_id, deleted=False)
     item = next((item for item in topic.state.get("tasks", []) if item["id"] == str(item_id)), None)
+    jobs: list[tuple[UUID, UUID, bool, datetime | None, bool]]
     if item is not None:
-        jobs = [(job.run_id, job.task_id) for job in topic.board_runs.filter(item_id=item_id).order_by("id")]
+        stops = item.get("stopped_runs") or {}
+        jobs = [
+            (job.run_id, job.task_id, job.finished, stopped_time(stops.get(str(job.run_id))), job.request_id is None)
+            for job in topic.board_runs.filter(item_id=item_id).order_by("id")
+        ]
         brief = item.get("instructions") or item["title"]
     else:
         turns = list(topic.turns.filter(Q(message_id=item_id) | Q(target_message_id=item_id)).order_by("id"))
         if not turns or topic.conversation_id is None:
             raise NotFound()
-        jobs = [(turn.run_id, topic.conversation_id) for turn in turns]
+        jobs = [
+            (turn.run_id, topic.conversation_id, turn.finished_at is not None, turn.finished_at, False)
+            for turn in turns
+        ]
         brief = turns[0].text
     seen_tasks = set()
     attempts = []
     status = ""
-    for run_id, task_id in jobs:
+    for run_id, task_id, closed, closed_at, from_person in jobs:
         run = api.get_task_run(run_id, team_id)
         if run is None or run.task_id != task_id or run.created_by_id != owner_id:
             continue
-        if not run.is_terminal:
+        stopped = (item is not None and closed_at is not None) or (closed and not run.is_terminal)
+        finished_at = run.completed_at
+        if stopped:
+            finished_at = closed_at or run.updated_at or timezone.now()
+        elif not run.is_terminal:
             api.mark_task_run_stream_watched(run_id, task_id, team_id)
         events = api.read_task_run_history(run_id, task_id, team_id, max_bytes=None, include_ancestors=False)
-        output = run.output if isinstance(run.output, dict) else {}
+        followup = run.state.get("pending_user_message")
+        if followup is None and from_person and task_id in seen_tasks:
+            followup = first_prompt(events or [])
         attempts.append(
             {
                 "id": str(run.id),
                 "task_id": str(run.task_id),
                 "started_at": run.created_at.isoformat() if run.created_at else None,
-                "finished_at": run.completed_at.isoformat() if run.completed_at else None,
+                "finished_at": finished_at.isoformat() if finished_at else None,
                 "initial": task_id not in seen_tasks,
                 "logs": api.thread_view_of_log_content(
                     "\n".join(
@@ -65,15 +99,51 @@ def task_conversation(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID
                         }
                     )
                 ),
-                "reply": output.get("reply") if isinstance(output.get("reply"), str) else None,
+                "reply": None if stopped else run_answer(run),
                 "followup": run.state.get("pending_user_message"),
-                "status": run.status,
+                "followup_text": person_followup(followup) if from_person and task_id in seen_tasks else None,
+                "status": "cancelled" if stopped else run.status,
             }
         )
         seen_tasks.add(task_id)
         if run_id == jobs[-1][0]:
-            status = run.status
+            status = "cancelled" if stopped else run.status
     return {"status": status, "brief": brief, "attempts": attempts}
+
+
+def first_prompt(events: list[dict]) -> str | None:
+    for event in events:
+        notification = event.get("notification")
+        if isinstance(notification, dict) and notification.get("method") == "session/prompt":
+            parts = (notification.get("params") or {}).get("prompt") or []
+            return "".join(
+                part["text"]
+                for part in parts
+                if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
+            )
+    return None
+
+
+def person_followup(text: object) -> str | None:
+    if not isinstance(text, str) or not text.strip():
+        return None
+    head, marker, answer = text.partition(ANSWER_MARKER)
+    if marker and head.startswith("Task: ") and QUESTION_MARKER in head:
+        return answer
+    return text
+
+
+def stop_board_run(run_id: UUID, task_id: UUID, topic: Topic) -> None:
+    from products.tasks.backend.facade import cancellation  # noqa: PLC0415
+
+    cancellation.cancel_task_run(
+        run_id,
+        task_id,
+        topic.team_id,
+        source="hogs",
+        requested_by_user_id=topic.owner_id,
+        requested_by_distinct_id=topic.owner.distinct_id,
+    )
 
 
 def resume_board_run(
@@ -84,6 +154,7 @@ def resume_board_run(
     *,
     model: str | None = None,
     request_id: UUID | None = None,
+    by_person: bool = False,
 ) -> BoardRun | None:
     from products.hogs.backend.replication import apply_command  # noqa: PLC0415 — replication imports board actions
 
@@ -94,15 +165,33 @@ def resume_board_run(
         topic.pk,
         {"kind": "MoveTask", "task": str(previous.item_id), "column": "InProgress"},
     )
+    item = next((t for t in topic.state.get("tasks", []) if t["id"] == str(previous.item_id)), {})
+    return resume_run(topic, previous, item, text, model=model, request_id=request_id, by_person=by_person)
+
+
+def resume_run(
+    topic: Topic,
+    previous: BoardRun,
+    item: dict,
+    text: str,
+    *,
+    model: str | None = None,
+    request_id: UUID | None = None,
+    by_person: bool = False,
+) -> BoardRun | None:
+    chosen, effort = run_model(topic, item)
+    if model and model != chosen:
+        chosen, effort = model, None
     result = api.run_task(
         previous.task_id,
         topic.team_id,
-        owner.pk,
+        topic.owner_id,
         validated_data={
             "resume_from_run_id": str(previous.run_id),
             "pending_user_message": text,
             "mode": "background",
-            **({"model": model} if model else {}),
+            **({"model": chosen} if chosen else {}),
+            **({"reasoning_effort": effort} if effort else {}),
         },
     )
     if result is None or result.run_id is None:
@@ -112,7 +201,7 @@ def resume_board_run(
         item_id=previous.item_id,
         task_id=previous.task_id,
         run_id=result.run_id,
-        parent_turn_id=previous.parent_turn_id,
+        parent_turn_id=None if by_person else previous.parent_turn_id,
         request_id=request_id,
     )
 
@@ -137,6 +226,9 @@ def send_task_message(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID
     run = api.get_task_run(job.run_id, team_id)
     if run is None or run.task_id != job.task_id or run.created_by_id != owner_id:
         raise NotFound()
+    if job.finished and not run.is_terminal:
+        stop_board_run(job.run_id, job.task_id, topic)
+        raise ValidationError("The task is still stopping. Send your message again in a moment.")
     if not run.is_terminal:
         if model and model != run.state.get("model"):
             raise ValidationError("Wait for the current run to finish before changing its model.")
@@ -150,12 +242,12 @@ def send_task_message(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID
     item = next((t for t in topic.state.get("tasks", []) if t["id"] == str(item_id)), item)
     if item.get("input_question"):
         text = (
-            f"Task: {item['title']}\n{item.get('instructions') or ''}\n\n"
-            f"You asked: {item['input_question']}\n\nThe person answered: {text}"
+            f"Task: {item['title']}\n{item.get('instructions') or ''}"
+            f"{QUESTION_MARKER}{item['input_question']}{ANSWER_MARKER}{text}"
         )
     if job.parent_turn_id:
         check_child_capacity(topic)
-    if resume_board_run(topic, owner, job, text, model=model) is None:
+    if resume_board_run(topic, owner, job, text, model=model, by_person=True) is None:
         raise ValidationError("Couldn’t resume the task.")
 
 
@@ -167,27 +259,48 @@ def check_child_capacity(topic: Topic) -> None:
         raise ValidationError("Three delegated tasks are already running. Wait for one to finish.")
 
 
-def apply_board_action(
+def stop_jobs(topic: Topic, state: dict, jobs: list[BoardRun]) -> None:
+    stopped_at = timestamp(timezone.now())
+    for job in jobs:
+        transaction.on_commit(
+            lambda run_id=job.run_id, task_id=job.task_id: stop_board_run(run_id, task_id, topic), robust=True
+        )
+        job.finished = True
+        job.notified = True
+        job.save(update_fields=["finished", "notified"])
+        item = next((t for t in state["tasks"] if t["id"] == str(job.item_id)), None)
+        if item is not None:
+            item["stopped_runs"] = {**(item.get("stopped_runs") or {}), str(job.run_id): stopped_at}
+
+
+def send_back(topic: Topic, state: dict, item_id: str, note: str) -> dict:
+    item = next(t for t in state["tasks"] if t["id"] == item_id)
+    if item["column"] != "InProgress" or item.get("assignment") == "ChatAnswer":
+        return state
+    previous = topic.board_runs.filter(item_id=item_id).order_by("-id").first()
+    if previous is None:
+        return start_run(topic, state, item_id, note=note)
+    run = api.get_task_run(previous.run_id, topic.team_id)
+    if not previous.finished or (run is not None and not run.is_terminal):
+        raise ValidationError("The task is still stopping. Try again in a moment.")
+    check_access(topic.team, topic.owner)
+    if previous.parent_turn_id:
+        check_child_capacity(topic)
+    state = transition("board", state, {"id": item_id, "text": "Starting PostHog task", "stage": "start"})
+    if resume_run(topic, previous, item, note.strip() or RETRY_MESSAGE, by_person=True) is None:
+        raise ValidationError("Couldn’t start the task again. Try again.")
+    return state
+
+
+def start_run(
     topic: Topic,
     state: dict,
-    command: dict,
+    item_id: str,
     *,
     delegated_parent: ChatTurn | None = None,
     clone: tuple[str, ...] = (),
+    note: str = "",
 ) -> dict:
-    kind = command["kind"]
-    item_id = command.get("task", command.get("id"))
-    if kind in ("DeleteTopic", "ArchiveTopic", "DeleteTask", "CancelRun"):
-        jobs = topic.board_runs.filter(finished=False)
-        if kind in ("DeleteTask", "CancelRun"):
-            jobs = jobs.filter(item_id=item_id)
-        for job in jobs:
-            transaction.on_commit(lambda run_id=job.run_id: api.send_cancel(run_id), robust=True)
-            job.finished = True
-            job.save(update_fields=["finished"])
-        return state
-    if kind not in ("StartTask", "StartTaskWithInput", "AddConfiguredTask") or command.get("start") is False:
-        return state
     item = next(t for t in state["tasks"] if t["id"] == item_id)
     if item.get("billing") == "own-subscription":
         raise ValidationError("Select PostHog gateway billing for this task.")
@@ -203,6 +316,10 @@ def apply_board_action(
     for repository in repositories:
         if not api.personal_repository_available(topic.owner_id, repository):
             raise ValidationError(f"{repository} is unavailable through your connected GitHub account.")
+    brief = item.get("instructions") or ""
+    if note.strip():
+        brief = f"{brief}\n\nThe person sent this task back with this note: {note.strip()}"
+    model, effort = run_model(topic, item)
     created = api.create_and_run_task(
         team=topic.team,
         user_id=topic.owner_id,
@@ -212,7 +329,8 @@ def apply_board_action(
         title=item["title"],
         description=(
             f"{agent_instructions()}\n\nInvestigate this task for topic {topic.pk}.\nMission: {topic.mission}\n"
-            f"{item['title']}\n{item.get('instructions') or ''}\nReturn your findings in reply. Set needs_input to "
+            f"{rule_instructions(state)}\n\n"
+            f"{item['title']}\n{brief}\nReturn your findings in reply. Set needs_input to "
             "true and put your question in reply if you need an answer before you can continue. Work only in "
             "the topic's linked repositories; to use another one, set needs_input to true and name it, as "
             "owner/repo, in reply."
@@ -231,8 +349,8 @@ def apply_board_action(
         },
         options=TaskRunOptions(
             mcp_scopes=[scope for scope in HOGS_MCP_SCOPES if scope != "hogs_task:write"],
-            model=item.get("model"),
-            reasoning_effort=item.get("reasoning_effort"),
+            model=model,
+            reasoning_effort=effort,
             output_schema={
                 "type": "object",
                 "properties": {
@@ -250,15 +368,42 @@ def apply_board_action(
     return state
 
 
+def apply_board_action(
+    topic: Topic,
+    state: dict,
+    command: dict,
+    *,
+    delegated_parent: ChatTurn | None = None,
+    clone: tuple[str, ...] = (),
+) -> dict:
+    kind = command["kind"]
+    item_id = command.get("task", command.get("id"))
+    leaves_progress = kind == "MoveTask" and command.get("column") != "InProgress"
+    if kind in ("DeleteTopic", "ArchiveTopic", "DeleteTask", "CancelRun") or leaves_progress:
+        jobs = topic.board_runs.filter(finished=False)
+        if kind in ("DeleteTask", "CancelRun", "MoveTask"):
+            jobs = jobs.filter(item_id=item_id)
+        stop_jobs(topic, state, list(jobs))
+        if kind in ("DeleteTopic", "ArchiveTopic"):
+            for run_id in topic.turns.filter(finished_at=None).values_list("run_id", flat=True).distinct():
+                transaction.on_commit(lambda run_id=run_id: stop_turn(run_id, topic.team_id, topic.owner), robust=True)
+        return state
+    if kind == "SendBack":
+        return send_back(topic, state, item_id, command.get("note") or "")
+    if kind not in ("StartTask", "StartTaskWithInput", "AddConfiguredTask") or command.get("start") is False:
+        return state
+    return start_run(topic, state, item_id, delegated_parent=delegated_parent, clone=clone)
+
+
 @transaction.atomic
 def finish_board(run_id: UUID, team_id: int) -> None:
     job = BoardRun.objects.select_related("topic").filter(run_id=run_id, topic__team_id=team_id, finished=False).first()
     if not job:
         return
     run = api.get_task_run(run_id, team_id)
-    if not run or not run.is_terminal or run.task_id != job.task_id:
+    if run is not None and (not run.is_terminal or run.task_id != job.task_id):
         return
-    User.objects.select_for_update().only("pk").get(pk=job.topic.owner_id)
+    lock_owner(job.topic.owner_id)
     if not BoardRun.objects.filter(pk=job.pk, finished=False).update(finished=True):
         return
     topic = Topic.objects.for_team(team_id).select_for_update().get(pk=job.topic_id)
@@ -268,9 +413,9 @@ def finish_board(run_id: UUID, team_id: int) -> None:
         or not any(t["id"] == str(job.item_id) and t["column"] == "InProgress" for t in topic.state["tasks"])
     ):
         return
-    output = run.output if isinstance(run.output, dict) else {}
-    reply = output.get("reply")
-    answered = run.status == "completed" and isinstance(reply, str) and bool(reply.strip())
+    output = run.output if run and isinstance(run.output, dict) else {}
+    answer = run_answer(run)
+    answered = run is not None and run.status == "completed" and answer is not None
     asks_person = answered and output.get("needs_input") is True and job.parent_turn_id is None
     success = answered and not output.get("needs_input")
     topic.state = transition(
@@ -279,9 +424,7 @@ def finish_board(run_id: UUID, team_id: int) -> None:
         {
             "id": job.item_id,
             "stage": "question" if asks_person else "done" if success else "failed",
-            "text": reply
-            if isinstance(reply, str) and reply.strip()
-            else run.error_message or f"Run {run.status} without findings.",
+            "text": answer or failed_run_text(run, task=True),
         },
     )
     topic.revision += 1

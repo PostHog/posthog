@@ -14,6 +14,7 @@ import {
     IconChevronDown,
     IconChevronRight,
     IconEllipsis,
+    IconUpload,
 } from '@posthog/icons'
 import { Button, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@posthog/quill'
 
@@ -22,16 +23,20 @@ import { downloadBlob } from 'lib/components/ExportButton/exporter'
 import { Link } from 'lib/lemon-ui/Link'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 
+import { uploadChatFile } from './chatFiles'
 import { hogFileContentUrl, hogFileRevision } from './hogFileData'
 import { HogFileImage } from './HogFileImage'
 import { HogFileMedia, hogMediaType } from './HogFileMedia'
 import { HogFilePreview } from './HogFilePreview'
+import type { HogFileEntry } from './hogFilesLogic'
+import { HogFileTreeSkeleton } from './HogFileTreeSkeleton'
 import { HogFloat } from './HogFloat'
-import { HogLoading } from './HogLoading'
+import { HogNotFound } from './HogNotFound'
 import { hogUrl } from './hogSections'
 import { hogsLogic } from './hogsLogic'
+import { failureMessage } from './replica'
 import { useHogCommand } from './useHogCommand'
-import { HogFileEntry, useHogFiles } from './useHogFiles'
+import { useHogFiles } from './useHogFiles'
 import { useHogsResource } from './useHogsResource'
 
 export function HogFiles({
@@ -118,6 +123,23 @@ export function HogFiles({
         }
     }, [folder, list.value, activePath])
     const [hideTree, setHideTree] = useState(false)
+    const uploadPicker = useRef<HTMLInputElement>(null)
+    const [uploading, setUploading] = useState(false)
+    const [uploadError, setUploadError] = useState('')
+    async function upload(picked: File[]): Promise<void> {
+        setUploading(true)
+        setUploadError('')
+        try {
+            for (const file of picked) {
+                await uploadChatFile(project, hog, file)
+            }
+            list.retry()
+        } catch (failure) {
+            setUploadError(failureMessage(failure, 'Could not upload the file. Try again.'))
+        } finally {
+            setUploading(false)
+        }
+    }
     function copyLink(path: string, revision?: string | null): void {
         const isFolder = path.endsWith('/')
         const target = new URL(
@@ -235,7 +257,7 @@ export function HogFiles({
         )
     }
     if (!list.value) {
-        return <HogLoading label="Loading files…" />
+        return <HogFileTreeSkeleton />
     }
     const warning = list.warning && (
         <p role="alert">
@@ -249,16 +271,43 @@ export function HogFiles({
                 <div className="HogsWorkZero">
                     <HogFloat size={112} />
                     <h3>Nothing written yet</h3>
-                    <p>Notes, reports and tables this Hog and its tasks write are kept here. Ask it for one in chat.</p>
+                    <p>Files this Hog writes and files you upload are kept here.</p>
+                    <input
+                        type="file"
+                        multiple
+                        hidden
+                        ref={uploadPicker}
+                        onChange={(event) => {
+                            const picked = Array.from(event.target.files ?? [])
+                            event.target.value = ''
+                            void upload(picked)
+                        }}
+                    />
+                    <Button variant="outline" disabled={uploading} onClick={() => uploadPicker.current?.click()}>
+                        <IconUpload />
+                        {uploading ? 'Uploading…' : 'Upload file'}
+                    </Button>
+                    {uploadError && <p role="alert">{uploadError}</p>}
                 </div>
             </div>
+        )
+    }
+    const missingItem = !!onItem && !!activePath && !legacyFolder && !selected && !list.warning
+    if (missingItem) {
+        return (
+            <HogNotFound
+                title="File not found"
+                description="It may have been deleted, or the link is out of date."
+                action="Back to files"
+                onAction={() => choose(null)}
+            />
         )
     }
     const controls = selected && (
         <div className="HogsFiles__tools">
             <Button
                 size="icon-sm"
-                title="Download"
+                tooltip="Download"
                 aria-label="Download"
                 disabled={!preview.value}
                 onClick={() => {
@@ -310,7 +359,7 @@ export function HogFiles({
                                 <span>Files</span>
                                 <Button
                                     size="icon-sm"
-                                    title="Hide file tree"
+                                    tooltip="Hide file tree"
                                     aria-label="Hide file tree"
                                     onClick={() => setHideTree(true)}
                                 >
@@ -329,7 +378,7 @@ export function HogFiles({
                                     <Button
                                         size="icon-sm"
                                         autoFocus
-                                        title="Show file tree"
+                                        tooltip="Show file tree"
                                         aria-label="Show file tree"
                                         onClick={() => setHideTree(false)}
                                     >
@@ -356,7 +405,7 @@ export function HogFiles({
                                     {preview.error} <Button onClick={preview.retry}>Retry</Button>
                                 </p>
                             ) : !preview.value ? (
-                                <HogLoading label="Loading file…" />
+                                <HogFileTreeSkeleton label="Loading file" />
                             ) : preview.value.media ? (
                                 <HogFileMedia
                                     key={selectedUrl}

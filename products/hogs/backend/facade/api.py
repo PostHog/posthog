@@ -15,9 +15,11 @@ from products.hogs.backend.service import (
     list_topics,
     read_file,
     read_topic,
+    stop_chat,
     topic_context,
     topic_snapshot,
     upload,
+    write_topic_file,
 )
 from products.hogs.backend.sources import (
     add_topic_source,
@@ -62,5 +64,7 @@ __all__ = [
     "topic_artifacts",
     "read_topic_artifact",
     "send_task_message",
+    "stop_chat",
     "upload",
+    "write_topic_file",
 ]

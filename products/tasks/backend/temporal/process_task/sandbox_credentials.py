@@ -34,7 +34,6 @@ from products.tasks.backend.temporal.process_task.utils import (
     is_caller_token_run,
     is_slack_interaction_state,
     linked_repository_token,
-    personal_readonly_token,
     resolve_user_github_integration_for_task,
 )
 
@@ -844,11 +843,7 @@ class GitHubSandboxCredential:
         token = linked_repository_token(task, ctx.repositories)
         if token is not None or ctx.github_read_access:
             if token is None:
-                token = (
-                    personal_readonly_token(task, ctx.repositories)
-                    if task.profile == "hogs_repository"
-                    else get_readonly_github_token(ctx.team_id, repositories=ctx.repositories)
-                )
+                token = get_readonly_github_token(ctx.team_id, repositories=ctx.repositories)
             if token and _loop_owner_credentials_revoked(task, ctx.state):
                 token = None
             if token:

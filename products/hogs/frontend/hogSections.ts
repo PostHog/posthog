@@ -25,6 +25,8 @@ export const sections = {
 
 export type HogSection = keyof typeof sections | 'chat'
 
+export const HOG_NAME_MAX_LENGTH = 80
+
 export interface HogSectionProps {
     project: number
     hog: string
@@ -139,7 +141,7 @@ export function sectionItems(context: HogContext, section: keyof typeof sections
     switch (section) {
         case 'needs':
             return [
-                ...groupedReviews(tasks).map((group) => ({ id: group.tasks[0].id, label: group.title })),
+                ...groupedReviews(context).map((group) => ({ id: group.tasks[0].id, label: group.title })),
                 ...reviewThreads(context).map((thread) => ({ id: thread.id, label: thread.subject || thread.summary })),
             ]
         case 'tasks':

@@ -71,7 +71,7 @@ class TestDomainTasks(SimpleTestCase):
         state = _board(state, "start", "Checking first visits")
         state = _board(state, "question", "Which time range?")
         assert state["tasks"][0]["input_question"] == "Which time range?"
-        with pytest.raises(ValidationError, match="is in NeedsYou"):
+        with pytest.raises(ValidationError, match="task moved since you opened it"):
             _board(state, "done", "Too soon")
 
         state = _command(state, "MoveTask", task=_TASK, column="InProgress")
@@ -92,8 +92,8 @@ class TestDomainTasks(SimpleTestCase):
     @parameterized.expand(
         [
             ("stale", 1, None, "review has changed"),
-            ("denied", 0, "Deny", "rule blocks this action"),
-            ("duplicate_allowance", 0, "Ask", "duplicate ID"),
+            ("denied", 0, "Deny", "blocks this action"),
+            ("duplicate_allowance", 0, "Ask", "already made"),
         ]
     )
     def test_rejected_approval_preserves_pending_task(

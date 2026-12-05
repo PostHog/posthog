@@ -730,7 +730,6 @@ def test_run_token_defaults_to_the_dispatched_scopes(
         (None, False),
         ("business_knowledge", False),
         ("hogs", True),
-        ("hogs_repository", True),
     ],
 )
 @patch("products.tasks.backend.temporal.oauth._create_oauth_access_token_for_user", return_value="token")

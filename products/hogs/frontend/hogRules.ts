@@ -17,10 +17,36 @@ const decisions: readonly string[] = ['Allow', 'Ask', 'Deny']
 
 const actionNames: Record<string, string> = {
     'start-follow-up': 'starting follow-ups',
+    'user-reply': 'replies in your inbox',
+    'topic-reply': 'replies to other Hogs',
     'copy-change': 'copy-only changes',
     'slack-reply': 'replies in Slack',
     'slack-post-general': 'posts in #general',
     'merge-pr': 'pull request merges',
+}
+
+export const CHECKED_ACTIONS: { kind: string; label: string }[] = [
+    { kind: 'start-follow-up', label: 'Start a follow-up task' },
+    { kind: 'user-reply', label: 'Send a reply in your inbox' },
+    { kind: 'topic-reply', label: 'Send a reply to another Hog' },
+    { kind: 'slack-reply', label: 'Send a reply in Slack' },
+    { kind: 'slack-post-general', label: 'Post in #general on Slack' },
+]
+
+export const OTHER_ACTION = 'other'
+
+export function ruleKind(action: string, text: string, id: string): string {
+    if (action !== OTHER_ACTION) {
+        return action
+    }
+    const slug = text
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 80)
+        .replace(/-$/, '')
+    return slug || `rule-${id}`
 }
 
 export function actionName(kind: string): string {

@@ -1,10 +1,11 @@
 from uuid import UUID, uuid4
 
 from posthog.test.base import APIBaseTest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 from django.test import override_settings
 
+from parameterized import parameterized
 from rest_framework.exceptions import ValidationError
 
 from products.hogs.backend.board import finish_board
@@ -67,17 +68,44 @@ class TestTopics(APIBaseTest):
                     "topic": topic,
                     "command": {"kind": "AddTask", "id": task, "title": "Review onboarding"},
                 },
+                {"id": str(uuid4()), "topic": topic, "command": {"kind": "RemoveFact", "fact": str(uuid4())}},
             ]
         }
         first = self.client.post(url + "commands/", batch, format="json")
         assert first.status_code == 200, first.content
-        assert [r["status"] for r in first.json()["results"]] == ["applied", "applied"]
+        assert [r["status"] for r in first.json()["results"]] == ["applied", "applied", "rejected"]
+        assert first.json()["results"][2]["reason"] == "This fact no longer exists. Reload and try again."
         assert self.client.post(url + "commands/", batch, format="json").json() == first.json()
         page = self.client.get(url + "changes/").json()
         assert page["topics"][0]["revision"] == 2
         assert page["topics"][0]["state"]["tasks"][0]["id"] == task
         assert self.client.get(url + "changes/", {"cursor": page["cursor"]}).json()["topics"] == []
         assert self.client.get(url + "connections/").json()["connections"][0]["grants"] == [topic]
+
+        other = str(uuid4())
+        create = {"kind": "CreateTopicWithoutSort", "name": "Churn", "mission": "Explain churn"}
+        more = [{"id": str(uuid4()), "topic": other, "command": create}]
+        more += [
+            {
+                "id": str(uuid4()),
+                "topic": (topic, other)[n % 2],
+                "command": {"kind": "AddTask", "id": str(uuid4()), "title": f"Task {n}"},
+            }
+            for n in range(70)
+        ]
+        for start in range(0, len(more), 64):
+            self.client.post(url + "commands/", {"commands": more[start : start + 64]}, format="json")
+        replayed, cursor, pages = {}, 0, 0
+        while True:
+            page = self.client.get(url + "changes/", {"cursor": cursor}).json()
+            replayed.update({snapshot["state"]["topic"]["id"]: snapshot for snapshot in page["topics"]})
+            cursor, pages = page["cursor"], pages + 1
+            if not page["more"]:
+                break
+        compact = self.client.get(url + "changes/", {"cursor": 0, "compact": "1"}).json()
+        assert pages > 1
+        assert (compact["cursor"], compact["more"]) == (cursor, False)
+        assert {snapshot["state"]["topic"]["id"]: snapshot for snapshot in compact["topics"]} == replayed
 
     def test_repository_attachment_replay_replace_and_detach(self) -> None:
         topic_id, create_id = uuid4(), uuid4()
@@ -263,8 +291,52 @@ class TestTopics(APIBaseTest):
         threads = {thread["id"]: thread for thread in state["state"]["threads"]}
         assert threads[message]["state"] == "Handled"
         assert threads[message]["outcomes"] == []
-        assert threads[steer_message]["outcomes"] == [{"Reply": {"to": "User", "text": "Activation increased."}}]
+        assert threads[steer_message]["outcomes"] == [
+            {"Reply": {"to": "User", "text": "Activation increased.", "at": ANY, "run": str(turn.run_id)}}
+        ]
         assert not ChatTurn.objects.filter(topic_id=topic, finished_at=None).exists()
+
+    @parameterized.expand([("accepted", 200), ("unavailable", 400)])
+    def test_stop_closes_a_queued_chat_run_at_once(self, outcome: str, status: int) -> None:
+        url = f"/api/projects/{self.team.pk}/hogs/v1/"
+        topic, message = str(uuid4()), str(uuid4())
+        chat = {"kind": "Chat", "message_id": message, "task_id": str(uuid4()), "text": "What changed?"}
+        commands = [
+            {
+                "id": str(uuid4()),
+                "topic": topic,
+                "command": {"kind": "CreateTopicWithoutSort", "name": "A", "mission": ""},
+            },
+            {"id": str(uuid4()), "topic": topic, "command": chat},
+        ]
+        create = api.create_and_run_task
+        with (
+            patch(
+                "products.hogs.backend.chat.api.create_and_run_task",
+                side_effect=lambda **kwargs: create(**kwargs, start_workflow=False),
+            ),
+            patch("products.hogs.backend.chat.usage.task_run_usage_limited", return_value=False),
+            patch(
+                "products.hogs.backend.chat.access.get_desktop_access_decision",
+                return_value=access.DesktopAccessDecision.ALLOWED,
+            ),
+        ):
+            assert self.client.post(url + "commands/", {"commands": commands}, format="json").status_code == 200
+        assert self.client.get(url + f"topics/{topic}/").json()["live"] == {"threads": [message], "tasks": []}
+        with patch("products.tasks.backend.facade.cancellation.cancel_task_run", return_value=(outcome, None)):
+            stopped = self.client.post(url + f"topics/{topic}/threads/{message}/stop/")
+        assert stopped.status_code == status, stopped.content
+        snapshot = self.client.get(url + f"topics/{topic}/").json()
+        thread = next(thread for thread in snapshot["state"]["threads"] if thread["id"] == message)
+        if outcome == "accepted":
+            assert snapshot["live"] == {"threads": [], "tasks": []}
+            assert (thread["state"], thread["outcomes"]) == (
+                "Handled",
+                [{"Reply": {"to": "User", "text": "Stopped.", "at": ANY, "run": ANY}}],
+            )
+        else:
+            assert stopped.json()["detail"] == "Could not stop this run. Try again."
+            assert snapshot["live"]["threads"] == [message]
 
     def test_file_history_survives_a_competing_offline_write(self) -> None:
         topic = Topic.objects.for_team(self.team.id).create(
@@ -344,6 +416,22 @@ class TestTopics(APIBaseTest):
         followup = BoardRun.objects.exclude(pk=job.pk).get(topic_id=topic, item_id=item)
         assert followup.task_id == job.task_id
         assert self.run_details(followup.run_id).state["pending_user_message"] == "Which week?"
+        with (
+            patch("products.tasks.backend.facade.cancellation.cancel_task_run", return_value=("accepted", None)),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            send({"kind": "CancelRun", "task": item})
+        complete_task_run(team_id=self.team.pk, run_id=followup.run_id, output={"reply": "Late answer."})
+        finish_board(followup.run_id, self.team.pk)
+        row = self.client.get(url + f"topics/{topic}/").json()["state"]["tasks"][0]
+        assert (row["column"], row["result"]) == ("NeedsYou", "Run cancelled by person.")
+        stopped = self.client.get(conversation_url).json()["attempts"][-1]
+        assert (stopped["status"], stopped["reply"]) == ("cancelled", None)
+        with patch("products.hogs.backend.board.check_access"):
+            send({"kind": "SendBack", "task": item, "expected_review": row["review_version"], "note": "Use May."})
+        retry = BoardRun.objects.filter(topic_id=topic, item_id=item).latest("id")
+        assert retry.pk != followup.pk
+        assert self.run_details(retry.run_id).state["pending_user_message"] == "Use May."
 
     def test_offline_child_question_answer_and_recovery(self) -> None:
         topic_id, message_id = uuid4(), uuid4()
@@ -472,6 +560,6 @@ class TestTopics(APIBaseTest):
             reconcile_topic_tasks(self.team.pk, str(topic_id))
             topic.refresh_from_db()
             assert topic.state["threads"][0]["outcomes"][-1] == {
-                "Reply": {"to": "User", "text": "Both weeks use the same dates."}
+                "Reply": {"to": "User", "text": "Both weeks use the same dates.", "at": ANY, "run": str(resumed.run_id)}
             }
             assert next(item for item in topic.state["tasks"] if item["id"] == child["item_id"])["column"] == "Done"

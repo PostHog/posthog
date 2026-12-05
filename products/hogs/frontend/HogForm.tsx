@@ -1,26 +1,73 @@
 import './hogForm.scss'
 
 import { router } from 'kea-router'
-import { useRef, useState } from 'react'
+import { type KeyboardEvent, useCallback, useRef, useState } from 'react'
 
 import { IconAtSign, IconGitBranch, IconRocket, IconTrends } from '@posthog/icons'
 import { Button, Input, Textarea } from '@posthog/quill'
 
+import api from 'lib/api'
 import { Link } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
+import { tasksModelsRetrieve } from 'products/tasks/frontend/generated/api'
+import { ModelAccessEnumApi } from 'products/tasks/frontend/generated/api.schemas'
+
 import hogPortrait from '../assets/max/classic.png'
-import { CommandEnvelope, submitCommand } from './replica'
+import { HogModelChoice, type HogModelSelection, useResolvedHogModel } from './HogModelChoice'
+import { HOG_NAME_MAX_LENGTH } from './hogSections'
+import { CommandEnvelope, failureMessage, replicaUrl, submitCommand } from './replica'
+import { useHogsResource } from './useHogsResource'
 
 const missions = [
-    [IconRocket, 'Onboarding launch', 'Ship the new onboarding and get activation above 40%'],
-    [IconGitBranch, 'PR reviews', 'Keep every pull request review under a day'],
-    [IconTrends, 'Retention', 'Find out why weekly retention dropped and fix it'],
+    [IconRocket, 'Onboarding launch', 'Ship the new onboarding and raise activation'],
+    [IconGitBranch, 'PR reviews', 'Keep pull request reviews moving'],
+    [IconTrends, 'Retention', 'Find out why retention dropped and fix it'],
 ] as const
 
 interface FormProps {
     project: number
     onSaved: (id: string) => void
+}
+
+interface NewHogDraft {
+    name: string
+    mission: string
+}
+
+function draftKey(project: number): string {
+    return `hogs.newHogDraft.${project}`
+}
+
+function readDraft(project: number): NewHogDraft {
+    try {
+        const saved: unknown = JSON.parse(sessionStorage.getItem(draftKey(project)) ?? 'null')
+        if (saved && typeof saved === 'object' && 'mission' in saved && 'name' in saved) {
+            return { name: String(saved.name), mission: String(saved.mission) }
+        }
+    } catch {
+        return { name: '', mission: '' }
+    }
+    return { name: '', mission: '' }
+}
+
+function writeDraft(project: number, draft: NewHogDraft): void {
+    try {
+        if (draft.mission.trim() || draft.name.trim()) {
+            sessionStorage.setItem(draftKey(project), JSON.stringify(draft))
+        } else {
+            sessionStorage.removeItem(draftKey(project))
+        }
+    } catch {
+        return
+    }
+}
+
+function closesForm(event: KeyboardEvent<HTMLDivElement>): boolean {
+    const target = event.target as HTMLElement
+    const insideForm = event.currentTarget.contains(target)
+    const opensPopup = target.getAttribute('aria-expanded') === 'true'
+    return event.key === 'Escape' && insideForm && !opensPopup && !event.defaultPrevented
 }
 
 function MissionIdeas({ onPick }: { onPick: (name: string, mission: string) => void }): JSX.Element {
@@ -76,11 +123,32 @@ export function HogForm({
     onCancel = () => router.actions.push(urls.hogs()),
 }: FormProps & { initial?: { name: string; mission: string }; onCancel?: () => void }): JSX.Element {
     const nameField = useRef<HTMLInputElement>(null)
-    const [name, setName] = useState(initial?.name ?? '')
-    const [mission, setMission] = useState(initial?.mission ?? '')
+    const [draft, setDraftState] = useState<NewHogDraft>(() => (initial?.mission.trim() ? initial : readDraft(project)))
+    const { name, mission } = draft
+    const updateDraft = (change: Partial<NewHogDraft>): void => {
+        setDraftState((current) => {
+            const next = { ...current, ...change }
+            writeDraft(project, next)
+            return next
+        })
+    }
+    const setName = (value: string): void => updateDraft({ name: value })
+    const setMission = (value: string): void => updateDraft({ mission: value })
     const [saving, setSaving] = useState(false)
     const [error, setError] = useState('')
-    const pending = useRef<{ input: string; envelope: CommandEnvelope } | null>(null)
+    const [choice, setChoice] = useState<HogModelSelection>({ model: null, effort: null })
+    const models = useHogsResource(
+        useCallback(
+            async (signal: AbortSignal) =>
+                (await tasksModelsRetrieve(String(project), { signal })).models.filter(
+                    (option) => option.allowed !== false
+                ),
+            [project]
+        )
+    )
+    const resolved = useResolvedHogModel(models.value, choice)
+    const pickModel = Boolean(models.value) && (!resolved.isDefault || !resolved.defaultAvailable)
+    const pending = useRef<{ input: string; create: CommandEnvelope; chat: CommandEnvelope | null } | null>(null)
     const busy = useRef(false)
     const send = async (): Promise<void> => {
         if (busy.current || !mission.trim()) {
@@ -98,26 +166,52 @@ export function HogForm({
                 .slice(0, 6)
                 .join(' ')
                 .replace(/[.,;:?!]+$/, '')
-                .slice(0, 255) ||
+                .slice(0, HOG_NAME_MAX_LENGTH) ||
             'New Hog'
-        const input = JSON.stringify([project, title, mission.trim()])
+        const model = pickModel ? { model: resolved.model, effort: resolved.effort } : null
+        const input = JSON.stringify([project, title, mission.trim(), model])
         if (pending.current?.input !== input) {
+            const topic = crypto.randomUUID()
             pending.current = {
                 input,
-                envelope: {
+                create: {
                     id: crypto.randomUUID(),
-                    topic: crypto.randomUUID(),
-                    command: { kind: 'CreateTopic', name: title, mission: mission.trim() },
+                    topic,
+                    command: {
+                        kind: model ? 'CreateTopicWithoutSort' : 'CreateTopic',
+                        name: title,
+                        mission: mission.trim(),
+                    },
                 },
+                chat: model
+                    ? {
+                          id: crypto.randomUUID(),
+                          topic,
+                          command: {
+                              kind: 'Chat',
+                              text: mission.trim(),
+                              message_id: crypto.randomUUID(),
+                              task_id: crypto.randomUUID(),
+                          },
+                      }
+                    : null,
             }
         }
         try {
-            const { envelope } = pending.current
-            await submitCommand(project, envelope)
+            const { create, chat } = pending.current
+            await submitCommand(project, create)
+            if (model && chat) {
+                await api.put(`${replicaUrl(project)}/topics/${create.topic}/models/`, {
+                    ...model,
+                    billing: ModelAccessEnumApi.PosthogGateway,
+                })
+                await submitCommand(project, chat)
+            }
             pending.current = null
-            onSaved(envelope.topic)
+            writeDraft(project, { name: '', mission: '' })
+            onSaved(create.topic)
         } catch (failure) {
-            setError(failure instanceof Error ? failure.message : 'Could not create your Hog. Try again.')
+            setError(failureMessage(failure, 'Could not create your Hog. Try again.'))
         } finally {
             busy.current = false
             setSaving(false)
@@ -127,7 +221,7 @@ export function HogForm({
         <div
             className="HogsHogForm"
             onKeyDown={(event) => {
-                if (event.key === 'Escape' && !busy.current) {
+                if (closesForm(event) && !busy.current) {
                     event.preventDefault()
                     onCancel()
                 }
@@ -160,7 +254,7 @@ export function HogForm({
                         ref={nameField}
                         aria-label="Hog name (optional)"
                         placeholder="Hog name (optional)"
-                        maxLength={255}
+                        maxLength={HOG_NAME_MAX_LENGTH}
                         value={name}
                         disabled={saving}
                         onChange={(e) => setName(e.target.value)}
@@ -181,7 +275,13 @@ export function HogForm({
                 )}
             </form>
             <div className="HogsHogForm__destination">
-                <span>Lands in the sidebar.</span>
+                <HogModelChoice
+                    models={models.value}
+                    error={models.error}
+                    onRetry={models.retry}
+                    value={choice}
+                    onChange={setChoice}
+                />
                 <Button size="sm" disabled={saving} onClick={onCancel}>
                     <kbd>Esc</kbd> Cancel
                 </Button>

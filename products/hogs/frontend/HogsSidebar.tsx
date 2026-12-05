@@ -17,6 +17,12 @@ import {
 } from '@posthog/icons'
 import {
     Button,
+    Credenza,
+    CredenzaBody,
+    CredenzaContent,
+    CredenzaFooter,
+    CredenzaHeader,
+    CredenzaTitle,
     Input,
     DropdownMenu,
     DropdownMenuTrigger,
@@ -29,7 +35,6 @@ import {
 } from '@posthog/quill'
 
 import { useLocalStorage } from 'lib/hooks/useLocalStorage'
-import { LemonModal } from 'lib/lemon-ui/LemonModal'
 import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { stripMarkdown } from 'lib/utils/markdown'
@@ -37,12 +42,13 @@ import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
+import { HogLoadError } from './HogLoadError'
 import { HogPortrait } from './HogPortrait'
 import { HogRowsSkeleton } from './HogRowsSkeleton'
 import { HogSection, hogContext, hogPreview, hogUrl, sectionItems, sections } from './hogSections'
 import { HogSettings } from './HogSettings'
 import { hogsLogic } from './hogsLogic'
-import { HogSnapshot, conversation } from './replica'
+import { HogSnapshot, conversation, hogWorking } from './replica'
 import {
     Arrangement,
     Drop,
@@ -55,7 +61,7 @@ import {
     unchanged,
     ungroup,
 } from './sidebarArrangement'
-import { useHogHeaderActions } from './useHogHeaderActions'
+import { useDocumentSlot } from './useHogHeaderActions'
 
 interface SidebarDrag {
     kind: Drop['kind']
@@ -304,7 +310,7 @@ function useSidebarDrag(
 }
 
 function SidebarContents({ project, user }: { project: number; user: string }): JSX.Element {
-    const { hogs, archivedHogs } = useValues(hogsLogic({ project }))
+    const { hogs, archivedHogs, error } = useValues(hogsLogic({ project }))
     const { location } = useValues(router)
     const [folders, setFolders] = useLocalStorage<SidebarSection[]>(`hogs.folders.${user}.${project}`, [])
     const [looseOrder, setLooseOrder] = useLocalStorage<string[]>(`hogs.loose.${user}.${project}`, [])
@@ -312,6 +318,10 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
     const [editing, setEditing] = useState<string>()
     const [pendingMove, setPendingMove] = useState<string>()
     const [folderName, setFolderName] = useState('')
+    const closeSectionDialog = (): void => {
+        setPendingMove(undefined)
+        setEditing(undefined)
+    }
     const [settings, setSettings] = useState<string>()
     const searchInput = useRef<HTMLInputElement>(null)
     const resultList = useRef<HTMLDivElement>(null)
@@ -407,9 +417,7 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
                 : at.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
             : ''
         const current = location.pathname.endsWith('/hogs/' + topic.id)
-        const working =
-            conversation(entry).some((message) => message.waiting) ||
-            (entry.state.tasks ?? []).some((task) => task.column === 'InProgress')
+        const working = hogWorking(entry)
         const memberCount = position ? (membersOf(arrangement, position.section)?.length ?? 0) : 0
         return (
             <div
@@ -440,14 +448,7 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
                 </Link>
                 <DropdownMenu>
                     <DropdownMenuTrigger
-                        render={
-                            <button
-                                type="button"
-                                className="HogsTool"
-                                title="Hog actions"
-                                aria-label={`Actions for ${topic.name}`}
-                            />
-                        }
+                        render={<button type="button" className="HogsTool" aria-label={`Actions for ${topic.name}`} />}
                     >
                         <IconEllipsis />
                     </DropdownMenuTrigger>
@@ -525,8 +526,23 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
             return entry ? row(entry, { section, index }) : null
         })
 
-    const group = ({ id, name, members }: SidebarSection): JSX.Element => (
-        <details key={id} className="HogsSidebar__group" open>
+    const setCollapsed = (id: string, collapsed: boolean): void =>
+        saveArrangement({
+            ...arrangement,
+            sections: arrangement.sections.map((section) => (section.id === id ? { ...section, collapsed } : section)),
+        })
+    const group = ({ id, name, members, collapsed = false }: SidebarSection): JSX.Element => (
+        <details
+            key={id}
+            className="HogsSidebar__group"
+            open={!collapsed}
+            onToggle={(event) => {
+                const open = event.currentTarget.open
+                if (open === collapsed) {
+                    setCollapsed(id, !open)
+                }
+            }}
+        >
             <summary
                 data-sidebar-section={id}
                 data-lifted={lifted?.kind === 'section' && lifted.id === id ? true : undefined}
@@ -540,7 +556,6 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
                             <button
                                 className="HogsTool"
                                 type="button"
-                                title="Section actions"
                                 aria-label={`Actions for ${name}`}
                                 onClick={(e) => e.preventDefault()}
                             />
@@ -607,7 +622,7 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
             }
         }
     }
-    const paneActions = useHogHeaderActions('hogs-pane-actions')
+    const paneActions = useDocumentSlot('hogs-pane-actions')
     const tools = (
         <>
             <Button
@@ -699,7 +714,7 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
                     </div>
                 ) : (
                     <>
-                        {!hogs && <HogRowsSkeleton count={8} />}
+                        {!hogs && (error ? <HogLoadError project={project} /> : <HogRowsSkeleton count={8} />)}
                         {arrangement.loose.length > 0 && <div>{rows(arrangement.loose, null)}</div>}
                         {arrangement.sections.map(group)}
                     </>
@@ -713,68 +728,67 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
                 </div>
             )}
             {editing && (
-                <LemonModal
-                    isOpen
-                    title={editing === 'new' ? 'New section' : 'Rename section'}
-                    onClose={() => {
-                        setPendingMove(undefined)
-                        setEditing(undefined)
+                <Credenza
+                    open
+                    onOpenChange={(open) => {
+                        if (!open) {
+                            closeSectionDialog()
+                        }
                     }}
                 >
-                    <form
-                        data-quill
-                        onSubmit={(e) => {
-                            e.preventDefault()
-                            const name = folderName.trim()
-                            if (!name) {
-                                return
-                            }
-                            if (editing === 'new' && pendingMove) {
-                                saveArrangement({
-                                    loose: arrangement.loose.filter((id) => id !== pendingMove),
-                                    sections: [
-                                        ...arrangement.sections.map((f) => ({
-                                            ...f,
-                                            members: f.members.filter((id) => id !== pendingMove),
-                                        })),
-                                        { id: crypto.randomUUID(), name, members: [pendingMove] },
-                                    ],
-                                })
-                            } else {
-                                setFolders(
-                                    editing === 'new'
-                                        ? [...stored.sections, { id: crypto.randomUUID(), name, members: [] }]
-                                        : stored.sections.map((f) => (f.id === editing ? { ...f, name } : f))
-                                )
-                            }
-                            setPendingMove(undefined)
-                            setEditing(undefined)
-                        }}
-                    >
-                        <Input
-                            autoFocus
-                            required
-                            placeholder="Section name"
-                            aria-label="Section name"
-                            value={folderName}
-                            onChange={(e) => setFolderName(e.target.value)}
-                        />
-                        <div className="HogsActions">
-                            <Button
-                                type="button"
-                                onClick={() => {
-                                    setPendingMove(undefined)
-                                    setEditing(undefined)
+                    <CredenzaContent className="sm:max-w-115">
+                        <CredenzaHeader>
+                            <CredenzaTitle>{editing === 'new' ? 'New section' : 'Rename section'}</CredenzaTitle>
+                        </CredenzaHeader>
+                        <CredenzaBody>
+                            <form
+                                id="hogs-section-form"
+                                onSubmit={(e) => {
+                                    e.preventDefault()
+                                    const name = folderName.trim()
+                                    if (!name) {
+                                        return
+                                    }
+                                    if (editing === 'new' && pendingMove) {
+                                        saveArrangement({
+                                            loose: arrangement.loose.filter((id) => id !== pendingMove),
+                                            sections: [
+                                                ...arrangement.sections.map((f) => ({
+                                                    ...f,
+                                                    members: f.members.filter((id) => id !== pendingMove),
+                                                })),
+                                                { id: crypto.randomUUID(), name, members: [pendingMove] },
+                                            ],
+                                        })
+                                    } else {
+                                        setFolders(
+                                            editing === 'new'
+                                                ? [...stored.sections, { id: crypto.randomUUID(), name, members: [] }]
+                                                : stored.sections.map((f) => (f.id === editing ? { ...f, name } : f))
+                                        )
+                                    }
+                                    closeSectionDialog()
                                 }}
                             >
+                                <Input
+                                    required
+                                    placeholder="Section name"
+                                    aria-label="Section name"
+                                    value={folderName}
+                                    onChange={(e) => setFolderName(e.target.value)}
+                                />
+                            </form>
+                        </CredenzaBody>
+                        <CredenzaFooter>
+                            <Button type="button" variant="outline" onClick={closeSectionDialog}>
                                 Cancel
                             </Button>
-                            <Button type="submit" variant="primary">
+                            <Button type="submit" form="hogs-section-form" variant="primary">
                                 Save
                             </Button>
-                        </div>
-                    </form>
-                </LemonModal>
+                        </CredenzaFooter>
+                    </CredenzaContent>
+                </Credenza>
             )}
             {settings && snapshot(settings) && (
                 <HogSettings

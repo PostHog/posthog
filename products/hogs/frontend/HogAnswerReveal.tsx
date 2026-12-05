@@ -4,10 +4,10 @@ import { useState } from 'react'
 import { SETTLE_DELAY_S } from './HogTurnWork'
 import { peekTurn } from './turnWorkCache'
 
-export function HogAnswerReveal({ thread, children }: { thread?: string; children: React.ReactNode }): JSX.Element {
-    const [turn] = useState(() => (thread ? peekTurn(thread) : undefined))
-    const reveal = Boolean(turn?.settle)
-    const delay = turn?.open ? SETTLE_DELAY_S : 0.12
+export function HogAnswerReveal({ turn, children }: { turn?: string; children: React.ReactNode }): JSX.Element {
+    const [cached] = useState(() => (turn ? peekTurn(turn) : undefined))
+    const reveal = Boolean(cached?.settle)
+    const delay = cached?.open ? SETTLE_DELAY_S : 0.12
     return (
         <motion.div
             className={reveal ? 'overflow-hidden' : undefined}

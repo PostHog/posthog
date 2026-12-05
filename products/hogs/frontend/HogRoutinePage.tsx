@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import { IconChevronRight, IconPlay } from '@posthog/icons'
-import { Button, Spinner, Switch } from '@posthog/quill'
+import { Button, Skeleton, Spinner, Switch } from '@posthog/quill'
 
 import api from 'lib/api'
 import { dayjs } from 'lib/dayjs'
@@ -25,7 +25,7 @@ import type { HogInvocationResultApi } from 'products/workflows/frontend/generat
 import { readRunOutput, routineSteps, runResultPrefix } from './hogRoutineSteps'
 import { hogUrl } from './hogSections'
 import { Routine, WorkProps, useWorkRead, variantName } from './hogWorkState'
-import { replicaUrl } from './replica'
+import { failureMessage, replicaUrl } from './replica'
 import { useHogHeaderActions } from './useHogHeaderActions'
 import { useHogsResource } from './useHogsResource'
 
@@ -47,6 +47,22 @@ const statusLabels: Record<string, string> = {
 
 function statusTone(status: string): 'on' | 'off' | 'wait' {
     return ['failed', 'error'].includes(status) ? 'off' : ['succeeded', 'success'].includes(status) ? 'on' : 'wait'
+}
+
+function runBlockedReason(details: WorkflowDetails, routine: Routine): string | null {
+    if (!details.enabled) {
+        return 'Turn this routine on to run it.'
+    }
+    if (!details.manual_run_allowed) {
+        return 'Only scheduled or manual routines can run on request. Change its trigger in Workflows.'
+    }
+    if (routine.uncertain_manual_run) {
+        return 'The last run request did not confirm that it started. Check its status in Workflows.'
+    }
+    if (variantName(routine.health) === 'Failing') {
+        return 'This routine is failing. Fix it in Workflows, then run it again.'
+    }
+    return null
 }
 
 function duration(ms: number | null): string {
@@ -71,13 +87,22 @@ function RunOutput({ project, hog, path }: { project: number; hog: string; path:
         )
     )
     if (output.error) {
-        return <p className="HogsSectionIntro">Couldn’t load this run’s output.</p>
+        return (
+            <p className="HogsSectionIntro" role="alert">
+                Could not load the output of this run.{' '}
+                <Button size="xs" variant="link-muted" onClick={output.retry}>
+                    Retry
+                </Button>
+            </p>
+        )
     }
     if (output.value === undefined) {
         return (
-            <p className="HogsSectionIntro">
-                <Spinner /> Loading output…
-            </p>
+            <div className="HogsRoutineSkeleton" role="status" aria-label="Loading output">
+                <Skeleton className="h-3 w-4/5" />
+                <Skeleton className="h-3 w-3/5" />
+                <Skeleton className="h-3 w-2/3" />
+            </div>
         )
     }
     const view = readRunOutput(output.value, path.endsWith('.md'))
@@ -168,7 +193,7 @@ export function HogRoutinePage(props: WorkProps & { routine: Routine }): JSX.Ele
                 })
                 .catch((err) => {
                     if (active) {
-                        setHistoryError(err instanceof Error ? err.message : 'Couldn’t load recent runs.')
+                        setHistoryError(failureMessage(err, 'Could not load recent runs. Try again.'))
                     }
                 })
         }
@@ -205,7 +230,7 @@ export function HogRoutinePage(props: WorkProps & { routine: Routine }): JSX.Ele
             }
             setRefresh((i) => i + 1)
         } catch (e) {
-            setFailure(e instanceof Error ? e.message : 'Couldn’t update this routine.')
+            setFailure(failureMessage(e, 'Could not update this routine. Try again.'))
         } finally {
             setBusy(false)
         }
@@ -216,11 +241,7 @@ export function HogRoutinePage(props: WorkProps & { routine: Routine }): JSX.Ele
         details.data?.trigger || routine.trigger,
         connectors.value ?? new Map()
     )
-    const canRun =
-        !!details.data?.enabled &&
-        !!details.data.manual_run_allowed &&
-        !routine.uncertain_manual_run &&
-        variantName(routine.health) !== 'Failing'
+    const blocked = details.data ? runBlockedReason(details.data, routine) : null
     const outputFor = (runId: string): string | undefined => {
         const paths = (files.value ?? []).filter((path) => path.startsWith(runResultPrefix(routine.external_id, runId)))
         return paths.find((path) => path.endsWith('.md')) ?? paths[0]
@@ -235,7 +256,8 @@ export function HogRoutinePage(props: WorkProps & { routine: Routine }): JSX.Ele
                         size="sm"
                         variant="outline"
                         data-attr="hogs-routine-run"
-                        disabled={busy || !canRun}
+                        disabled={busy}
+                        disabledReason={blocked ?? undefined}
                         onClick={() => void act(true)}
                     >
                         <IconPlay /> Run now
@@ -256,6 +278,7 @@ export function HogRoutinePage(props: WorkProps & { routine: Routine }): JSX.Ele
                 ) : (
                     <Spinner />
                 )}
+                {blocked && <span className="HogsRoutine__blocked">{blocked}</span>}
                 <Link subtle className="HogsRoutine__open" to={urls.workflow(routine.external_id, 'workflow')}>
                     Open in Workflows
                 </Link>
@@ -264,11 +287,18 @@ export function HogRoutinePage(props: WorkProps & { routine: Routine }): JSX.Ele
             <section>
                 <h3 className="HogsKnowledgeLabel">What it does</h3>
                 {flow.error ? (
-                    <p className="HogsSectionIntro">Couldn’t load the workflow. {flow.error}</p>
-                ) : !flow.value ? (
-                    <p className="HogsSectionIntro">
-                        <Spinner /> Loading…
+                    <p className="HogsSectionIntro" role="alert">
+                        Could not load the steps of this routine.{' '}
+                        <Button size="xs" variant="link-muted" onClick={flow.retry}>
+                            Retry
+                        </Button>
                     </p>
+                ) : !flow.value ? (
+                    <div className="HogsRoutineSkeleton" role="status" aria-label="Loading steps">
+                        <Skeleton className="h-4 w-1/2" />
+                        <Skeleton className="h-4 w-2/5" />
+                        <Skeleton className="h-4 w-3/5" />
+                    </div>
                 ) : (
                     <ol className="HogsRoutine__steps">
                         {steps.map((step) => (

@@ -64,14 +64,14 @@ def _watch(watch_id: str) -> dict[str, str]:
     return {"id": watch_id, "connection": "example", "kind": "channel", "key": watch_id, "label": watch_id}
 
 
-def _routine(routine_id: str, *watches: dict[str, str]) -> dict[str, Any]:
+def _routine(routine_id: str) -> dict[str, Any]:
     return {
         "id": routine_id,
         "backend": "posthog",
         "external_id": routine_id,
         "name": routine_id,
         "trigger": "Manual",
-        "watches": list(watches),
+        "watches": [],
     }
 
 
@@ -82,7 +82,8 @@ def _apply(topic_state: dict[str, Any], kind: str, **fields: Any) -> None:
 def test_restoring_replacement_fact_preserves_evidence_chain(topic_state: dict[str, Any]) -> None:
     first, replacement = _fact("first"), _fact("replacement")
     _apply(topic_state, "AddFact", fact=first)
-    _apply(topic_state, "SupersedeFact", old="first", new=replacement)
+    _apply(topic_state, "AddFact", fact=replacement)
+    context.resolve_facts(topic_state, "replacement", "first", "KeepChanged", "User", _NOW)
     _apply(topic_state, "RemoveFact", fact="replacement")
 
     assert topic_state["topic"]["facts"] == [
@@ -90,7 +91,7 @@ def test_restoring_replacement_fact_preserves_evidence_chain(topic_state: dict[s
         {**_fact("replacement"), "withdrawn_at": _NOW},
     ]
     assert topic_state["removed_facts"] == {"replacement": _fact("replacement")}
-    with pytest.raises(ValidationError, match="unknown fact replacement"):
+    with pytest.raises(ValidationError, match="This fact no longer exists"):
         _apply(topic_state, "RemoveFact", fact="replacement")
 
     _apply(topic_state, "RestoreFact", fact="replacement")
@@ -155,57 +156,19 @@ def test_restore_rule_preserves_precedence_and_exact_expiry(topic_state: dict[st
     for rule_id in ("first", "second", "third"):
         _apply(topic_state, "AddRule", rule=_rule(rule_id))
     assert context.apply(topic_state, {"kind": "RemoveRule", "rule": "second"}, "2026-12-01T10:00:00.000000001Z")
-    with pytest.raises(ValidationError, match="duplicate ID second"):
+    with pytest.raises(ValidationError, match="already made"):
         _apply(topic_state, "AddRule", rule=_rule("second"))
-    with pytest.raises(ValidationError, match="unknown rule second"):
+    with pytest.raises(ValidationError, match="can no longer be restored"):
         context.apply(topic_state, {"kind": "RestoreRule", "rule": "second"}, "2026-12-31T10:00:00.000000001Z")
 
     assert context.apply(topic_state, {"kind": "RestoreRule", "rule": "second"}, "2026-12-31T10:00:00Z")
     assert [entry["id"] for entry in topic_state["topic"]["rules"]] == ["first", "second", "third"]
 
 
-def test_invalid_goal_guardrail_does_not_replace_saved_measurement(topic_state: dict[str, Any]) -> None:
-    valid = {"Target": {"current": 3, "target": 5, "unit": "hours"}}
-    _apply(topic_state, "AddGoal", goal={"id": "metric", "text": "Trial activation", "progress": valid})
-    unchanged = deepcopy(topic_state)
-    with pytest.raises(ValidationError, match="invalid measurement for goal metric"):
-        _apply(
-            topic_state,
-            "UpdateGoalProgress",
-            goal="metric",
-            progress={"Guardrail": {"current": 4, "low": 5, "high": 2, "unit": "hours"}},
-        )
-    assert topic_state == unchanged
-    _apply(topic_state, "UpdateGoalProgress", goal="metric", progress=None)
-    assert topic_state["topic"]["goals"][0]["progress"] is None
-
-
-def test_watch_updates_retain_route_ownership_and_release_reassigns(topic_state: dict[str, Any]) -> None:
-    first, second, third = (_watch(name) for name in ("first", "second", "third"))
-    _apply(topic_state, "SetWatch", watches=[first, second])
-    _apply(topic_state, "SetRoutine", routine=_routine("weekly", first))
-    _apply(topic_state, "SetContextSources", sources=[second])
-    _apply(topic_state, "SetTopicWatches", watches=[first, third])
-    _apply(topic_state, "SetRoutine", routine=_routine("weekly"))
-    topic = topic_state["topic"]
-    assert topic["fallback"]["watches"] == [third]
-    assert topic["routines"][0]["watches"] == [first]
-    assert topic["context_sources"] == [second]
-
-    saved = deepcopy(topic_state)
-    with pytest.raises(ValidationError, match="duplicate ID first"):
-        _apply(topic_state, "SetRoutineWatches", routine="weekly", watches=[first, first])
-    assert topic_state == saved
-
-    _apply(topic_state, "ReleaseSource", key="first")
-    assert topic["fallback"]["watches"] == [third, first]
-    assert topic["routines"][0]["watches"] == []
-
-
 def test_repository_retries_preserve_passive_sources_and_watch_owners(topic_state: dict[str, Any]) -> None:
     unrelated = _watch("channel")
-    _apply(topic_state, "SetWatch", watches=[unrelated])
-    _apply(topic_state, "SetContextSources", sources=[unrelated])
+    topic_state["topic"]["fallback"]["watches"] = [unrelated]
+    _apply(topic_state, "AddContextSource", source=unrelated)
     _apply(topic_state, "SelectGithubRepository", previous=None, id="first", repository="Example/Atlas")
     saved = deepcopy(topic_state)
     _apply(topic_state, "SelectGithubRepository", previous=None, id="duplicate", repository="example/atlas")

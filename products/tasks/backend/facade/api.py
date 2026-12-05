@@ -7715,19 +7715,6 @@ def get_pull_request_titles(team_id: int, user_id: int, task_ids: list[UUID]) ->
     return pull_request_titles(team_id, user_id, task_ids)
 
 
-def task_has_legacy_hogs_output(team_id: int, owner_id: int, task_id: UUID) -> bool:
-    return (
-        Task.objects.filter(
-            team_id=team_id,
-            created_by_id=owner_id,
-            pk=task_id,
-            profile__in=("hogs", "hogs_repository"),
-        )
-        .exclude(json_schema__properties__has_key="suggested_repository")
-        .exists()
-    )
-
-
 def get_task_repository_state(
     task_id: str | UUID, team_id: int, user_id: int | None
 ) -> contracts.TaskRepositoryState | None:

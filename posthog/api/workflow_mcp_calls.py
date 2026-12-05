@@ -8,6 +8,7 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.workflow_step_auth import WorkflowStepJWTAuthentication
+from posthog.exceptions_capture import capture_exception
 from posthog.jwt import PosthogJwtAudience
 from posthog.scoped_service_jwt import ScopedServiceJwtPurpose
 
@@ -50,5 +51,9 @@ class WorkflowMCPCallViewSet(viewsets.GenericViewSet):
         except (mcp_store.ToolCallError, mcp_store.ToolsFetchError) as exc:
             failed = True
             output = {"detail": str(exc)}
+        except Exception as exc:
+            capture_exception(exc)
+            failed = True
+            output = {"detail": "The MCP tool call failed with an unexpected error."}
         result = finish_tool_call(team_id, request.auth, prepared.receipt_id, failed, output)
         return Response(result.payload, status=result.status)

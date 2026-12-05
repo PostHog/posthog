@@ -1,29 +1,20 @@
 import './hogsWorkspace.scss'
 
-import { useActions, useValues } from 'kea'
-
-import { Button } from '@posthog/quill'
+import { useValues } from 'kea'
 
 import { Link } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
-import { HogLoading } from './HogLoading'
+import { HogListSkeleton } from './HogListSkeleton'
+import { HogLoadError } from './HogLoadError'
 import { HogPortrait } from './HogPortrait'
 import { hogsLogic } from './hogsLogic'
 
 export function HogList({ project, archived = false }: { project: number; archived?: boolean }): JSX.Element {
     const { hogs: activeHogs, archivedHogs, error } = useValues(hogsLogic({ project }))
     const hogs = archived ? (activeHogs ? archivedHogs : null) : activeHogs
-    const { refresh } = useActions(hogsLogic({ project }))
-    if (error) {
-        return (
-            <div role="alert">
-                Could not load Hogs. <Button onClick={refresh}>Retry</Button>
-            </div>
-        )
-    }
     if (!hogs) {
-        return <HogLoading label="Loading Hogs…" />
+        return error ? <HogLoadError project={project} /> : <HogListSkeleton label="Loading Hogs" />
     }
     const topics = Object.values(hogs)
         .map((snapshot) => snapshot.state.topic)

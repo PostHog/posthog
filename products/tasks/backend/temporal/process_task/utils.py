@@ -1292,21 +1292,6 @@ def personal_repository_installation(
     return None
 
 
-def personal_readonly_token(task: Task, repositories: Sequence[str]) -> str:
-    if (
-        task.github_user_integration_id
-        and task.created_by_id
-        and len(repositories) == 1
-        and repositories[0] == task.repository
-    ):
-        github = personal_repository_installation(task.created_by_id, repositories[0], task.github_user_integration_id)
-        if github:
-            token = _mint_repository_scoped_token(github, repositories, READONLY_SANDBOX_GITHUB_PERMISSIONS)
-            if token:
-                return token
-    raise CredentialUnavailableError("Reconnect GitHub to read the selected repository.", {"task_id": str(task.pk)})
-
-
 LINKED_REPOSITORY_WRITE_PERMISSIONS: dict[str, str] = {
     "contents": "write",
     "metadata": "read",
@@ -1671,8 +1656,6 @@ def _resolve_sandbox_github_token(
         and (linked := linked_repository_token(task, _sandbox_repositories(state, task.repository))) is not None
     ):
         return linked
-    if task is not None and task.profile == "hogs_repository":
-        return personal_readonly_token(task, _sandbox_repositories(state, task.repository))
     installation_team_id = _installation_team_id(team_id, task) if github_integration_id is not None else 0
     slack_interaction = is_slack_interaction_state(state)
     created_by = actor_user or created_by

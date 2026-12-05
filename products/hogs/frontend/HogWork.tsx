@@ -1,6 +1,7 @@
 import './hogsWorkspace.scss'
 import './hogWork.scss'
 
+import { useValues } from 'kea'
 import { router } from 'kea-router'
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -17,6 +18,7 @@ import {
     IconNewspaper,
     IconPlus,
     IconSparkles,
+    IconStopFilled,
 } from '@posthog/icons'
 import {
     Badge,
@@ -29,13 +31,16 @@ import {
     PopoverTrigger,
 } from '@posthog/quill'
 
-import { dayjs } from 'lib/dayjs'
+import { useLocalStorage } from 'lib/hooks/useLocalStorage'
 import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
+import { userLogic } from 'scenes/userLogic'
 
 import { HogFloat } from './HogFloat'
-import { HogLoading } from './HogLoading'
+import { HogListSkeleton } from './HogListSkeleton'
+import { HogNotFound } from './HogNotFound'
 import { hogUrl } from './hogSections'
 import { HogTaskMark } from './HogTaskMark'
+import { HogTime } from './HogTime'
 import {
     Column,
     WorkProps,
@@ -46,6 +51,7 @@ import {
     reviewThreads,
     selectedReviewThread,
     unopenedScoutReports,
+    useLiveTasks,
     useWorkState,
     variantName,
     visibleTask,
@@ -62,11 +68,13 @@ function TaskRow({
     onOpen,
     properties,
     subtasks = 0,
+    working,
 }: {
     task: WorkTask
     onOpen: () => void
     properties: string[]
     subtasks?: number
+    working: boolean
 }): JSX.Element {
     return (
         <button
@@ -92,31 +100,48 @@ function TaskRow({
                     </small>
                 )}
                 {properties.includes('Source') && task.origin?.label && <small>{task.origin.label}</small>}
-                {task.column === 'InProgress' && <small>Working</small>}
+                {working && <small>Working</small>}
                 {task.queued && task.column === 'Todo' && <small>Queued</small>}
                 {properties.includes('Model') && task.model && (
                     <span className="HogsModelMark" title={task.model} aria-label={task.model}>
                         <IconSparkles />
                     </span>
                 )}
-                {properties.includes('Date') && <small>{dayjs(task.updated_at).fromNow()}</small>}
+                {properties.includes('Date') && (
+                    <small>
+                        <HogTime time={task.updated_at} popover={false} />
+                    </small>
+                )}
             </span>
         </button>
     )
 }
 export function HogBoard(props: WorkProps): JSX.Element {
     const state = useWorkState(props.project, props.hog)
+    const liveTasks = useLiveTasks(props.project, props.hog)
     const { run, busy, error } = useHogCommand(props.project, props.hog)
     const toolbar = useHogHeaderActions()
-    const [board, setBoard] = useState(false)
+    const { user } = useValues(userLogic)
+    const [board, setBoard] = useLocalStorage<boolean>(`hogs.tasks.board.${user?.uuid ?? 'anonymous'}`, false)
     const [source, setSource] = useState(false)
     const [order, setOrder] = useState('Updated')
     const [properties, setProperties] = useState(['Source', 'Model', 'Date'])
     if (!state) {
-        return <HogLoading label="Loading tasks…" />
+        return <HogListSkeleton label="Loading tasks" />
     }
     if (props.item === 'new' || props.item === 'new-running') {
         return <NewHogTask {...props} />
+    }
+    const unknownItem = !!props.item && !(state.tasks ?? []).some((t) => t.id === props.item)
+    if (unknownItem) {
+        return (
+            <HogNotFound
+                title="Task not found"
+                description="It may have been deleted, or the link is out of date."
+                action="Back to tasks"
+                onAction={() => props.onItem(null)}
+            />
+        )
     }
     const tasks = (state.tasks ?? [])
         .filter(visibleTask)
@@ -266,6 +291,7 @@ export function HogBoard(props: WorkProps): JSX.Element {
                                         task={t}
                                         subtasks={childCounts.get(t.id)}
                                         properties={properties}
+                                        working={liveTasks.has(t.id)}
                                         onOpen={() => props.onItem(t.id)}
                                     />
                                 ))
@@ -297,7 +323,11 @@ function NeedsRow(props: {
             </span>
             <span className="HogsNeedsRow__meta">
                 {props.meta && <small>{props.meta}</small>}
-                {props.time && <time dateTime={props.time}>{dayjs(props.time).fromNow()}</time>}
+                {props.time && (
+                    <time dateTime={props.time}>
+                        <HogTime time={props.time} popover={false} />
+                    </time>
+                )}
                 <IconChevronRight />
             </span>
         </button>
@@ -306,9 +336,9 @@ function NeedsRow(props: {
 export function HogNeeds(props: WorkProps): JSX.Element {
     const state = useWorkState(props.project, props.hog)
     if (!state) {
-        return <HogLoading label="Loading reviews…" />
+        return <HogListSkeleton label="Loading reviews" />
     }
-    const reviews = groupedReviews(state.tasks ?? [])
+    const reviews = groupedReviews(state)
     const threads = reviewThreads(state)
     const task = reviews.flatMap((group) => group.tasks).find((task) => task.id === props.item)
     const thread = selectedReviewThread(state, props.item)
@@ -346,6 +376,8 @@ export function HogNeeds(props: WorkProps): JSX.Element {
                                     <IconMessage />
                                 ) : kind === 'Failed runs' ? (
                                     <IconWarning />
+                                ) : kind === 'Stopped runs' ? (
+                                    <IconStopFilled />
                                 ) : (
                                     <IconFlag />
                                 )
@@ -381,7 +413,7 @@ export function HogNeeds(props: WorkProps): JSX.Element {
 export function HogInbox(props: WorkProps): JSX.Element {
     const state = useWorkState(props.project, props.hog)
     if (!state) {
-        return <HogLoading label="Loading inbox…" />
+        return <HogListSkeleton label="Loading inbox" />
     }
     const reports = reportThreads(state)
     const thread = reports.find((t) => t.id === props.item)
@@ -402,7 +434,9 @@ export function HogInbox(props: WorkProps): JSX.Element {
                         <small>{t.report_sources?.verdict?.outcome ?? t.summary}</small>
                     </span>
                     {t.report_sources?.priority && <Badge>{t.report_sources.priority}</Badge>}
-                    <small>{dayjs(t.updated_at).fromNow()}</small>
+                    <small>
+                        <HogTime time={t.updated_at} popover={false} />
+                    </small>
                     <IconChevronRight />
                 </button>
             ))
@@ -433,7 +467,9 @@ export function HogInbox(props: WorkProps): JSX.Element {
                         <strong>{f.title}</strong>
                         <small>{f.summary}</small>
                     </span>
-                    <small>{dayjs(f.filed_at).fromNow()}</small>
+                    <small>
+                        <HogTime time={f.filed_at} popover={false} />
+                    </small>
                     <IconChevronRight />
                 </Link>
             ))}

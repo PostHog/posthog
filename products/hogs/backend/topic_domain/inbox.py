@@ -5,7 +5,7 @@ from uuid import UUID
 from rest_framework.exceptions import ValidationError
 
 from . import context, tasks
-from .common import lookup, record
+from .common import ALREADY_DONE, CHANGED, NOT_OFFERED, TASK_MOVED, lookup, record
 
 
 def _choices(thread: dict[str, Any]) -> dict[str, Any] | None:
@@ -44,7 +44,7 @@ def _message(
 
 def _check_message_id(state: dict[str, Any], message_id: str) -> None:
     if any(message["id"] == message_id for thread in state["threads"] for message in thread["messages"]):
-        raise ValidationError(f"duplicate ID {message_id}")
+        raise ValidationError(ALREADY_DONE)
 
 
 def _receive(state: dict[str, Any], message: dict[str, Any], key: str, thread_id: str, now: str) -> bool:
@@ -71,7 +71,7 @@ def _receive(state: dict[str, Any], message: dict[str, Any], key: str, thread_id
             isinstance(entry["kind"], dict) and entry["kind"].get("ThreadJoined", {}).get("incoming") == thread_id
             for entry in state["history"]
         ):
-            raise ValidationError(f"duplicate ID {thread_id}")
+            raise ValidationError(ALREADY_DONE)
         subject = next((line for raw in message["text"].split("\n") if (line := raw.strip())), key)
         state["threads"].append(
             {
@@ -141,7 +141,7 @@ def is_agent_report(thread: dict[str, Any]) -> bool:
 def apply_inbox_decision(state: dict[str, Any], thread_id: str, decision: dict[str, Any], now: str) -> None:
     thread = lookup(state["threads"], thread_id, "thread")
     if not thread["messages"]:
-        raise ValidationError(f"thread {thread_id} is not in the required state")
+        raise ValidationError(CHANGED)
     message_id = thread["messages"][-1]["id"]
     mode, details = next(iter(decision.items()))
     kinds = [{"ThreadUpdated": thread_id}]
@@ -191,7 +191,7 @@ def _receive_report(state: dict[str, Any], command: dict[str, Any], now: str) ->
         ((thread.get("report_sources") or {}).get("external") or {}).get("id") == report_id
         for thread in state["threads"]
     ):
-        raise ValidationError(f"duplicate ID {report_id}")
+        raise ValidationError(ALREADY_DONE)
     thread_id = command["thread"]
     _receive(
         state,
@@ -216,7 +216,7 @@ def _receive_report(state: dict[str, Any], command: dict[str, Any], now: str) ->
 
 def _set_report_verdict(state: dict[str, Any], thread: dict[str, Any], command: dict[str, Any], now: str) -> None:
     if not is_agent_report(thread):
-        raise ValidationError("This item is not an agent report")
+        raise ValidationError("This item is not an agent report.")
     outcome = command.get("outcome")
     sources = thread["report_sources"]
     if outcome is None:
@@ -238,7 +238,7 @@ def _reply(state: dict[str, Any], thread: dict[str, Any], message_id: str, text:
         _reply_target(messages[-1]) if messages else None,
     )
     if to is None:
-        raise ValidationError(f"thread {thread_id} is not in the required state")
+        raise ValidationError(CHANGED)
     messages.append(_message(message_id, "User", "You", now, text))
     thread["outcomes"].append({"Reply": {"to": to, "text": text}})
     if _choices(thread) is None:
@@ -264,7 +264,7 @@ def _file_choices(thread: dict[str, Any], path: str) -> list[dict[str, Any]]:
 
 def _delete_file(state: dict[str, Any], path: str, now: str) -> None:
     if not path.strip():
-        raise ValidationError("A nonempty name is required")
+        raise ValidationError("Choose a file to delete.")
     state["deleted_files"].setdefault(path, 0)
     for thread in state["threads"]:
         if _file_choices(thread, path):
@@ -314,7 +314,7 @@ def file(state: dict[str, Any], envelope: dict[str, Any], now: str) -> None:
     )
     thread = lookup(state["threads"], thread_id, "thread")
     if thread["state"] != "Sorting":
-        raise ValidationError(f"thread {thread_id} is not in the required state")
+        raise ValidationError(CHANGED)
     apply_inbox_decision(
         state,
         thread_id,
@@ -346,7 +346,7 @@ def _draft_reply(
     original = question_message(thread)
     target = _reply_target(original) if original is not None else None
     if original is None or target is None:
-        raise ValidationError(f"thread {thread_id} is not in the required state")
+        raise ValidationError(CHANGED)
     if target == "User":
         kind, destination = "user-reply", "your inbox"
     elif "Topic" in target:
@@ -381,10 +381,10 @@ def _accept_evidence(
     thread_id = thread["id"]
     message = next((message for message in thread["messages"] if message["id"] == details["message"]), None)
     if message is None:
-        raise ValidationError(f"choice was not offered on thread {thread_id}")
+        raise ValidationError(NOT_OFFERED)
     task_id = details.get("task")
     if task_id is not None and lookup(state["tasks"], task_id, "task")["column"] == "Done":
-        raise ValidationError(f"task {task_id} is in Done")
+        raise ValidationError(TASK_MOVED)
     outcomes = []
     if (text := details.get("fact")) is not None:
         target = _reply_target(message)
@@ -430,13 +430,13 @@ def _answer_suggestion(
     if kind == "AnswerInChat":
         messages = thread["messages"]
         if not messages or messages[0]["id"] != thread_id or _reply_target(messages[0]) != "User":
-            raise ValidationError(f"thread {thread_id} is not in the required state")
+            raise ValidationError(CHANGED)
         tasks.add_requested_task(state, task_id, thread_id, messages[0]["text"], "ChatAnswer", now)
         return "Queued a PostHog Task to answer."
     if kind == "Investigate":
         source = question_message(thread)
         if source is None:
-            raise ValidationError(f"thread {thread_id} is not in the required state")
+            raise ValidationError(CHANGED)
         tasks.add_requested_task(state, task_id, thread_id, f"Investigate: {source['text']}", "Investigate", now)
         return "Requested an investigation."
     if kind == "AcceptEvidence":
@@ -448,7 +448,7 @@ def _answer_suggestion(
         return "The repository selection has changed."
     if kind == "ChooseFileRevision":
         if thread["key"] != f"file-review/{details['candidate']}/{details['path']}":
-            raise ValidationError(f"choice was not offered on thread {thread_id}")
+            raise ValidationError(NOT_OFFERED)
         return "Selected the offline revision." if details["use_candidate"] else "Kept the current file revision."
     if kind == "ResolveFacts":
         resolution = details["resolution"]
@@ -460,7 +460,7 @@ def _answer_suggestion(
             "KeepDependent": "Kept the remaining fact.",
             "RetireDependent": "Retired the unsupported fact.",
         }[resolution]
-    raise ValidationError(f"choice was not offered on thread {thread_id}")
+    raise ValidationError(NOT_OFFERED)
 
 
 def _answer(state: dict[str, Any], thread: dict[str, Any], command: dict[str, Any], now: str) -> None:
@@ -469,10 +469,10 @@ def _answer(state: dict[str, Any], thread: dict[str, Any], command: dict[str, An
         raise ValidationError("This inbox question has changed. Open the current question to answer it.")
     question = _choices(thread)
     if question is None:
-        raise ValidationError(f"thread {thread_id} is not in the required state")
+        raise ValidationError(CHANGED)
     suggestion = command["suggestion"]
     if suggestion not in question["suggestions"]:
-        raise ValidationError(f"choice was not offered on thread {thread_id}")
+        raise ValidationError(NOT_OFFERED)
     task_id = command["task_id"]
     kind, details = next(iter(suggestion.items())) if isinstance(suggestion, dict) else (suggestion, {})
     if kind == "SortAgain":
@@ -537,10 +537,10 @@ def apply(state: dict[str, Any], command: dict[str, Any], now: str, *, command_i
     kind = command["kind"]
     if kind == "Chat":
         if any(task["id"] == command["task_id"] for task in state["tasks"]):
-            raise ValidationError(f"duplicate ID {command['task_id']}")
+            raise ValidationError(ALREADY_DONE)
         message_id = command["message_id"]
         if not _receive(state, _message(message_id, "User", "You", now, command["text"]), message_id, message_id, now):
-            raise ValidationError(f"duplicate ID {message_id}")
+            raise ValidationError(ALREADY_DONE)
     elif kind == "ReceiveReport":
         _receive_report(state, command, now)
     elif kind == "DeleteFile":

@@ -1,11 +1,6 @@
 .HogsKnowledge[data-section='mission'],
 .HogsKnowledge[data-section='facts'],
 .HogsKnowledge[data-section='rules'] {
-    .HogsCard + header,
-    .HogsCard + .HogsSection__title {
-        margin-top: 24px;
-    }
-
     header > p {
         margin: 3px 0 0;
         font-size: 12px;
@@ -36,41 +31,6 @@
     &[data-status='off']::before {
         background: var(--color-text-warning);
     }
-}
-
-.HogsKnowledge .HogsCard p.HogsMission {
-    color: var(--foreground);
-}
-
-.HogsKnowledge .HogsCard:has(.HogsRowGlyph) {
-    padding: 4px;
-}
-
-.HogsKnowledge .HogsCard:has(.HogsRowGlyph) > .HogsRecord,
-.HogsKnowledge .HogsCard:has(.HogsRowGlyph) > .HogsDetailRow {
-    padding-inline: 12px;
-    border-radius: 9px;
-}
-
-.HogsKnowledge .HogsCard:has(.HogsRowGlyph) > .HogsDetailRow {
-    padding-left: 56px;
-}
-
-.HogsKnowledge .HogsCard:has(.HogsRowGlyph) > .HogsDetailRow .HogsRowGlyph {
-    left: 12px;
-}
-
-.HogsKnowledge .HogsCard:has(.HogsRowGlyph) > .HogsRecord:hover,
-.HogsKnowledge .HogsCard:has(.HogsRowGlyph) > .HogsDetailRow:hover {
-    background: var(--fill-hover);
-}
-
-.HogsKnowledge .HogsCard > .HogsRecord .HogsDetailRow:hover {
-    background: transparent;
-}
-
-.HogsKnowledge .HogsCard:has(.HogsRowGlyph) > .HogsRecord + .HogsRecord {
-    border-top: 0;
 }
 
 .HogsRuleLink {
@@ -413,13 +373,6 @@ a.HogsListRow__main {
     color: var(--muted-foreground);
 }
 
-.HogsSourceSearch__links {
-    display: flex;
-    gap: 16px;
-    margin: 8px 0 0;
-    font-size: 12px;
-}
-
 .HogsListRow[data-compact] {
     .HogsListRow__head {
         align-items: center;
@@ -674,14 +627,29 @@ a.HogsListRow__main {
 
 .HogsRoutine__status {
     display: flex;
+    flex-wrap: wrap;
     gap: 12px;
     align-items: center;
     font-size: 13px;
 }
 
+.HogsRoutine__blocked {
+    min-width: 0;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--muted-foreground);
+}
+
 .HogsRoutine__open {
     margin-left: auto;
     font-size: 12px;
+}
+
+.HogsRoutineSkeleton {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 4px 0;
 }
 
 .HogsRoutine__steps {

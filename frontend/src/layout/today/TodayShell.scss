@@ -50,6 +50,7 @@ body.has-today-phone-layout {
     &[data-open='true'] {
         visibility: visible;
         opacity: 1;
+        transition-duration: 280ms, 200ms, 0s;
         transform: none;
     }
 

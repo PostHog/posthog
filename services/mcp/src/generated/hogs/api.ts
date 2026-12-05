@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 10 enabled ops
+ * PostHog API - MCP 12 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -103,6 +103,67 @@ export const HogsTopicsAddContextBody = () => zod.object({
         .max(hogsTopicsAddContextBodyActionMax)
         .default(hogsTopicsAddContextBodyActionDefault)
         .describe("Rule only: the kind of action, such as 'feature-flag-change'."),
+})
+
+export const HogsTopicsReadFileParams = () => zod.object({
+    id: zod.string(),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const hogsTopicsReadFileQueryOffsetDefault = 0
+export const hogsTopicsReadFileQueryOffsetMin = 0
+
+export const hogsTopicsReadFileQueryPathMax = 1024
+
+export const HogsTopicsReadFileQueryParams = () => zod.object({
+    offset: zod
+        .number()
+        .min(hogsTopicsReadFileQueryOffsetMin)
+        .default(hogsTopicsReadFileQueryOffsetDefault)
+        .describe('Character offset to start reading from.'),
+    path: zod
+        .string()
+        .min(1)
+        .max(hogsTopicsReadFileQueryPathMax)
+        .describe("The file path in the Hog, as listed in the topic's context.files."),
+})
+
+export const HogsTopicsWriteFileParams = () => zod.object({
+    id: zod.string(),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const hogsTopicsWriteFileBodyRequestIdMax = 200
+
+export const hogsTopicsWriteFileBodyPathMax = 1024
+
+export const hogsTopicsWriteFileBodyTextMax = 1000000
+
+export const HogsTopicsWriteFileBody = () => zod.object({
+    request_id: zod
+        .string()
+        .max(hogsTopicsWriteFileBodyRequestIdMax)
+        .describe(
+            "A stable ID for this write, reused when retrying. Any text up to 200 characters, such as a UUID or a short name like 'signups-report-1'."
+        ),
+    path: zod
+        .string()
+        .max(hogsTopicsWriteFileBodyPathMax)
+        .describe(
+            "Where to save the file in the Hog, as folder and file names separated by '\/', such as 'notes\/summary.md'. A path that already exists gets a new revision with this text."
+        ),
+    text: zod
+        .string()
+        .max(hogsTopicsWriteFileBodyTextMax)
+        .describe('The full text of the file, up to 1,000,000 characters.'),
 })
 
 export const HogsTopicsBindRoutineParams = () => zod.object({
@@ -216,10 +277,17 @@ export const HogsTopicsAnswerTaskParams = () => zod.object({
         ),
 })
 
+export const hogsTopicsAnswerTaskBodyRequestIdMax = 200
+
 export const hogsTopicsAnswerTaskBodyAnswerMax = 16000
 
 export const HogsTopicsAnswerTaskBody = () => zod.object({
-    request_id: zod.string().describe('A stable ID for this answer, reused when retrying.'),
+    request_id: zod
+        .string()
+        .max(hogsTopicsAnswerTaskBodyRequestIdMax)
+        .describe(
+            "A stable ID for this answer, reused when retrying. Any text up to 200 characters, such as a UUID or a short name like 'signups-report-1'."
+        ),
     item_id: zod.string().describe('The board item asking for input.'),
     question_run_id: zod.string().describe('The run ID that asked the question.'),
     answer: zod.string().max(hogsTopicsAnswerTaskBodyAnswerMax).describe("The person's answer to the child task."),
@@ -234,6 +302,8 @@ export const HogsTopicsStartTaskParams = () => zod.object({
         ),
 })
 
+export const hogsTopicsStartTaskBodyRequestIdMax = 200
+
 export const hogsTopicsStartTaskBodyTitleMax = 255
 
 export const hogsTopicsStartTaskBodyBriefMax = 16000
@@ -244,7 +314,12 @@ export const hogsTopicsStartTaskBodyCloneItemRegExp = new RegExp('^[A-Za-z0-9-]+
 export const hogsTopicsStartTaskBodyCloneMax = 10
 
 export const HogsTopicsStartTaskBody = () => zod.object({
-    request_id: zod.string().describe('A stable ID for this request, reused when retrying.'),
+    request_id: zod
+        .string()
+        .max(hogsTopicsStartTaskBodyRequestIdMax)
+        .describe(
+            "A stable ID for this request, reused when retrying. Any text up to 200 characters, such as a UUID or a short name like 'signups-report-1'."
+        ),
     title: zod.string().max(hogsTopicsStartTaskBodyTitleMax).describe('A short title for the task.'),
     brief: zod.string().max(hogsTopicsStartTaskBodyBriefMax).describe('The independent work and expected result.'),
     clone: zod
@@ -265,10 +340,17 @@ export const HogsTopicsWaitTasksParams = () => zod.object({
         ),
 })
 
+export const hogsTopicsWaitTasksBodyRequestIdMax = 200
+
 export const hogsTopicsWaitTasksBodyItemIdsMax = 20
 
 export const HogsTopicsWaitTasksBody = () => zod.object({
-    request_id: zod.string().describe('A stable ID for this wait, reused when retrying.'),
+    request_id: zod
+        .string()
+        .max(hogsTopicsWaitTasksBodyRequestIdMax)
+        .describe(
+            "A stable ID for this wait, reused when retrying. Any text up to 200 characters, such as a UUID or a short name like 'signups-report-1'."
+        ),
     item_ids: zod
         .array(zod.string())
         .max(hogsTopicsWaitTasksBodyItemIdsMax)

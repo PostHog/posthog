@@ -1,56 +1,59 @@
-# Hogs MCP architecture and feature plan
+# Hogs MCP tools
 
-Hogs uses the PostHog MCP server for work initiated in chat. Django owns private topics, Tasks owns agent execution, Signals owns Scouts and their findings, and Workflows owns deterministic routines.
+[mcp/tools.yaml](mcp/tools.yaml) defines the Hogs tools on the PostHog MCP server.
+Each tool calls an action of the topic API in [backend/presentation/views.py](backend/presentation/views.py), and Django checks the caller again on every call.
+Hogs chat and board runs read the [working-with-hogs skill](skills/working-with-hogs/SKILL.md) as their instructions.
 
-## Available in a topic
+## Who can call the tools
 
-Topic chat and tasks can call `hogs-topic-list`, `hogs-topic-get`, `hogs-scout-create`, and `hogs-scout-set-enabled`. Tasks supplies the [Hogs skill](skills/working-with-hogs/SKILL.md) and the MCP server filters the [product catalog](mcp/tools.yaml) by the session credential.
+A topic conversation run gets the `hogs:read`, `hogs_scout:read`, `hogs_scout:write` and `hogs_task:write` scopes.
+A board task run gets the same scopes without `hogs_task:write`, so a task cannot start, wait for or answer other tasks.
 
-The main topic conversation can also start independent tasks with `hogs-task-start`, wait for selected items with `hogs-task-wait`, and answer a child's question with `hogs-task-answer`. Each operation uses a stable request ID for retries. An answer identifies both the board item and the run that asked the question. Child tasks cannot delegate further.
+When the caller is a task, `hogs-topic-list` and `hogs-topic-get` only see topics bound to that task: the topic whose conversation it is, or a topic with a board item that ran in it.
+The Scout, routine, context, source and file write tools need a task credential, and a person signed in to the API cannot call them.
+The Scout and routine tools also need access to the canonical project.
+The task tools only work from the topic conversation's current run.
 
-A monitoring request creates a native Signals Scout. Users can pause or resume it in chat. Topic get reads the 50 most recent source-owned reports across the topic's Scouts, subject to the caller's Scout and inbox permissions. Linked Scouts appear under Routines. Explicit deterministic workflows remain separate.
+## Tools
 
-## Capability design
+| Tool                     | Scope              | What it does                                                                                                                                                                   |
+| ------------------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `hogs-topic-list`        | `hogs:read`        | Lists the caller's active topics in the project, with ID, title, mission, conversation task ID and creation time.                                                              |
+| `hogs-topic-get`         | `hogs:read`        | Reads one topic with its `context`. See [Topic get](#topic-get).                                                                                                               |
+| `hogs-task-start`        | `hogs_task:write`  | Starts a child task with a title and a brief, and adds it to the topic board. It can name linked GitHub repositories to clone. Returns the board item, task and run IDs.       |
+| `hogs-task-wait`         | `hogs_task:write`  | Waits for up to 20 child tasks. When they finish, Hogs starts a new conversation turn with their results.                                                                      |
+| `hogs-task-answer`       | `hogs_task:write`  | Sends the person's answer to a child task that asked a question, and resumes that task.                                                                                        |
+| `hogs-scout-create`      | `hogs_scout:write` | Creates a Signals Scout linked to the topic, with a name, instructions and an optional cron schedule. The same definition returns the Scout that already exists.               |
+| `hogs-scout-set-enabled` | `hogs_scout:write` | Pauses or resumes a Scout linked to the topic.                                                                                                                                 |
+| `hogs-routine-bind`      | `hogs_scout:write` | Shows an existing PostHog workflow under the topic's routines. It does not enable or run the workflow.                                                                         |
+| `hogs-topic-add-context` | `hogs_scout:write` | Saves a mission, goal, fact or rule on the topic. A new mission replaces the current one. A fact can carry a link to its evidence. Saving the same item twice changes nothing. |
+| `hogs-topic-add-source`  | `hogs_scout:write` | Links a source, such as a dashboard, a channel or a page, to the topic by its connection, kind, ID and label. Linking it twice changes nothing.                                |
+| `hogs-topic-file-read`   | `hogs:read`        | Reads up to 16,000 characters of one text file in the topic, with its revision and the offset of the next part.                                                                |
+| `hogs-topic-file-write`  | `hogs_scout:write` | Saves a text file of up to 1,000,000 characters in the topic's files. A path that exists gets a new revision. A retry with the same request ID and path saves nothing new.     |
 
-The operation names below identify capabilities. The current executable tool names are listed above.
+The task tools and `hogs-topic-file-write` take a request ID.
+It can be any text up to 200 characters, such as a UUID or a short name.
+Hogs turns a request ID that is not a UUID into a stable UUID for the topic.
+A retry with the same request ID returns the first result and does not start a second task.
+At most three child tasks run at once for each project member, across all of their topics.
 
-| Topic or workspace operations                                                                                                            | Product behavior                                                                                                                                                                                                                             |
-| ---------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `get_topic`, `list_topics`                                                                                                               | Keep the existing topic get/list endpoints. In a sandbox, resolve the caller's binding on the server. Return mission, goals, rules, facts and selected sources. Restrict sibling topics to deliberately granted access.                      |
-| `create_topic`                                                                                                                           | Keep interactive topic creation. Spawning another owner-level topic from an unattended agent would widen the current product contract.                                                                                                       |
-| `set_mission`, `add_goal`, `update_goal_progress`                                                                                        | Add a typed topic edit operation with these actions. Update the topic revision and command log.                                                                                                                                              |
-| `add_rule`, `remove_rule`                                                                                                                | Provide rule editing within the topic policy. Preserve the person's control over Ask and Deny rules.                                                                                                                                         |
-| `list_facts`, `add_fact`, `supersede_fact`, `remove_fact`                                                                                | Read current facts through topic get. Add a history query for retired facts and typed fact edits that record the originating task and preserve earlier versions.                                                                             |
-| `list_sources`, `add_context_source`, `remove_context_source`                                                                            | Search authorized PostHog objects and installed tools, then attach or detach a passive reference by stable identifier. Adding context does not start monitoring.                                                                             |
-| `set_scout_feed`                                                                                                                         | Replace project-wide keyword matching as the primary delivery mechanism with an explicit topic-to-Scout link. Offer an existing Scout link when the user names one.                                                                          |
-| `watch_sources`, `unwatch_sources`                                                                                                       | For investigative monitoring, create or update a native Scout's remit. Use a bound workflow trigger for an explicit deterministic automation. Show the chosen scope in details.                                                              |
-| `list_threads`, `get_thread`                                                                                                             | Add topic-scoped inbox queries. Return source report IDs, evidence, links, status and the user's verdict so an agent can recognize an existing finding.                                                                                      |
-| `list_tasks`, `get_task`                                                                                                                 | Read the topic board and item details. A board item ID and a PostHog Task ID identify different records; include both where linked.                                                                                                          |
-| `plan_task`, `move_task`, `complete_task`, `send_back`                                                                                   | Expose supported board transitions with their existing ownership and status checks. A queued item stays queued until started. Retrying a start must reuse the original run.                                                                  |
-| `list_files`, `read_file`, `write_file`                                                                                                  | Reuse the versioned topic file service behind task-bound endpoints. Return revision IDs and check the base revision on agent writes.                                                                                                         |
-| `publish_report`, `list_source_observations`                                                                                             | A native Scout publishes through Signals. Deliver its canonical report to the linked topic. Keep ordinary research findings attributable to their own Hogs Task. Add authorized observation reads for evidence and citations.                |
-| `ask_user`, `propose_action`                                                                                                             | Ask for genuinely missing input in the main conversation. Apply the person's standing rules to external actions and show one actionable question when a decision remains. Record the outcome in details.                                     |
-| `list_routine_templates`, `list_routines`, `create_routine`, `bind_routine`, `set_routine_sources`, `set_routine_enabled`, `run_routine` | Use Workflows for explicit repeatable actions. Reuse its permission checks, template IDs, enablement and execution records. Bind the workflow to the owning topic. An investigative request goes to Scouts even when it mentions a schedule. |
+## Topic get
 
-## Session identity and access
+`hogs-topic-get` returns the topic ID, title, mission, conversation task ID and creation time, and a `context` object with these keys:
 
-1. Start and resume Hogs Tasks with the same stored product profile. Tasks already sends project ID, task ID and origin on initial connection and on follow-up. The consumer currently defaults to `posthog-code` for several products. The MCP catalog requires a task ID matching token introspection and the server-issued `hogs_scout:read` scope. Scout writes additionally require `hogs_scout:write`; task delegation requires `hogs_task:write`, which child runs do not receive. Tasks withholds these grants from other stored profiles, even when a caller supplies Hogs origin or task headers. Preserve the scope ceiling on credential renewal. [Sandbox MCP configuration](../tasks/backend/temporal/process_task/utils.py) · [Token introspection](../../posthog/api/oauth/views.py)
-2. Apply Hogs visibility in the MCP request-state resolver before building the catalog. Use the same exclusions for named tools, CLI search and execution, and scope or feature hints. Apply the credential's scopes, read-only state and tool allowlist as additional limits. Keep ordinary PostHog research tools available. Exclude person-only topic creation from sandbox discovery even when a run can write Scout links. [Request-state resolver](../../services/mcp/src/hono/request-state-resolver.ts)
-3. Authorize every operation again in Django. Resolve team, owner and resource from the verified task. Chat and board jobs already map to topics. A linked Scout runs with its own Signals credential and emits through the native report channel. Preserve the separation between interactive device APIs and the smaller task API. [Hogs topic views](backend/presentation/views.py) · [Topic lookup](backend/service.py) · [Device endpoints](backend/presentation/replica.py)
-4. Add a specific write operation and scope when a Hogs task needs it. Keep broad replica command submission on the device interface. Pass mutations through the existing domain transitions and atomic command receipts. Include a stable operation key, and preserve domain-specific validation for claimable tasks, stale file writes and external effects. [Replication](backend/replication.py) · [File service](backend/files.py)
+- `goals`, `facts`, `rules` and `context_sources`: the topic's saved goals, facts, rules and linked sources.
+- `routines`: the linked routines, with ID, name, backend, external ID and trigger.
+- `routine_results`: the paths of up to 64 routine result files, newest first.
+- `files`: the paths of up to 200 other files in the topic, such as files the person attached, in path order. Read one with `hogs-topic-file-read`.
+- `scouts`: the linked Scouts and up to 50 of their most recent reports. This list is empty when the caller cannot read Scouts and inbox reports.
+- `github`: the GitHub repositories the person can link. Only the topic's own conversation gets this key.
+- `workflow_mcp`: the MCP store entries and the connections that workflows can use. The caller needs the `project:read` and `hog_flow:read` scopes and permission to edit workflows. A run limited to a list of MCP installations does not get this key, and neither does a call with `result_path`.
 
-## Scout creation and report delivery
+The tool takes these optional parameters:
 
-“Keep an eye on signup drop-off” should create a native Scout linked to this topic. “Every Monday, copy these rows to the target table” describes an explicit deterministic routine. A one-off investigation stays in chat. A request that already specifies the investigation and cadence can be acted on directly, with a short acknowledgement. Additional settings belong in details.
+- `result_path` reads one file from `routine_results`. The response adds `context.routine_result` with up to 16,000 characters of text and a `next_offset`. Pass `offset` to read the next part.
+- `workflow_server_id` adds the tools, input schemas and approval states of that workflow connection to `workflow_mcp`.
 
-Grant the narrowly scoped `hogs_scout:write` operation to a bound Hogs task. Use the Signals creation service to create the runnable Scout and its skill, preserving skill editor permission, Scout write permission, project access, billing and source access. Persist the binding with the Hogs topic. Use a stable idempotency key or explicit Scout identifier for retries. Signals permits different Scouts to share a display name. Under Routines, show each linked Scout with its own icon and its current state. The detail view can expose cadence, instructions, last run, canonical Scout and reports. [Signals tool contracts](../signals/mcp/tools.yaml) · [Canonical project authorization](../signals/backend/facade/scout_access.py)
+## Changing the tools
 
-The Scout skill should collect evidence, check for a prior report, and use the native report channel to emit a new finding or update the earlier one. Reconcile accepted findings against the durable topic link using the Signals report ID. A retry of the same report updates one finding. Keep report evidence, the canonical link, current status and the person's dismissal across repeated deliveries. Subsequent edits to a canonical report must reach the existing topic finding. Ensure a missed notification can be recovered after a worker restart. Deliver reports even when the owner has no active web session. [Signals report tools](../signals/mcp/tools.yaml) · [Hogs change feed](backend/service.py)
-
-## Delivery order and acceptance checks
-
-1. **Verify identity and skill delivery.** Exercise fresh and resumed chat and board runs in both MCP modes. Verify availability of `working-with-hogs` inside the actual sandbox. Tasks outside Hogs, a generic MCP client, another user's task, and a request with a forged Hogs header must receive the expected restricted catalog. Try a hidden tool by name as well as via discovery. The skill build discovers product directories, and the sandbox image installs its built output. Keep Scout-first defaults, approval behavior and tool usage in the shared skill. Reference it from a common Hogs task instruction for chat and board work. Release the bundle and sandbox together with the catalog. [Skill source](skills/working-with-hogs/SKILL.md) · [Discovery](../posthog_ai/scripts/build_skills/discovery.py) · [Sandbox bundle](../tasks/backend/sandbox/images/Dockerfile.sandbox-base)
-2. **Ship a full Scout loop.** From normal chat create a Scout, retry the request, run it, and emit a report. Verify the linked Scout and the finding in the topic, including after a missed event. Test a second Scout with the same display name, a report edit, a denied source, and a cross-project link. Confirm that opening details is optional.
-3. **Implement topic operations.** Start with inbox, board, files, sources and facts. Then add policy-aware changes to goals, rules and task state. Test the typed API, MCP invocation, replay, concurrency and the resulting topic state together. A successful terminal tool result must match persisted state.
-4. **Complete workflow support.** Check explicitly requested deterministic routines against the Workflows permission and activation paths. Django on port 8010 serves the product API.
-5. **Validate the product contracts.** Keep tool declarations in the product YAML and regenerate the OpenAPI clients, MCP definitions and CLI catalog with `bin/hogli build:openapi`. Run product and MCP tests against the same revisions, then start the PostHog stack. Use fresh workspace data throughout.
+Edit `mcp/tools.yaml`, then run `hogli build:openapi` to regenerate the MCP tool definitions.

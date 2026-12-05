@@ -1,0 +1,22 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "id": {
+            "type": "string"
+        },
+        "offset": {
+            "default": 0,
+            "description": "Character offset to start reading from.",
+            "minimum": 0,
+            "type": "number"
+        },
+        "path": {
+            "description": "The file path in the Hog, as listed in the topic's context.files.",
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+        }
+    },
+    "required": ["id", "path"],
+    "type": "object"
+}

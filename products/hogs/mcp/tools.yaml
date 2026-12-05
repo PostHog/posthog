@@ -11,7 +11,7 @@ tools:
             destructive: false
             idempotent: true
         title: Start a task
-        description: Start an independent task for this topic. Reuse the request ID when retrying.
+        description: Start an independent task for this topic. The request ID can be any short text, such as a UUID or a name like 'signups-report-1'. Reuse it when retrying.
     hogs-task-wait:
         operation: hogs_topics_wait_tasks
         enabled: true
@@ -20,7 +20,7 @@ tools:
             destructive: false
             idempotent: true
         title: Wait for tasks
-        description: Wait for the selected tasks. Reuse the request ID when retrying.
+        description: Wait for the selected tasks. The request ID can be any short text. Reuse it when retrying.
     hogs-task-answer:
         operation: hogs_topics_answer_task
         enabled: true
@@ -29,7 +29,7 @@ tools:
             destructive: false
             idempotent: true
         title: Answer a task
-        description: Send the person's answer to a task asking for input. Reuse the request ID when retrying.
+        description: Send the person's answer to a task asking for input. The request ID can be any short text. Reuse it when retrying.
     hogs-topic-list:
         operation: hogs_topics_list
         enabled: true
@@ -51,7 +51,7 @@ tools:
             destructive: false
             idempotent: true
         title: Read a Hogs topic
-        description: Read the mission and linked PostHog task for one topic.
+        description: Read one topic with its mission, its conversation task ID and its context. The context lists goals, facts, rules, sources, routines, the newest routine result paths and the linked Scouts with their recent reports. Pass result_path to read one routine result.
     hogs-scout-create:
         operation: hogs_topics_create_scout
         enabled: true
@@ -107,3 +107,25 @@ tools:
             idempotent: true
         title: Link a source to this topic
         description: Link a dashboard, insight, channel, project, page or another resource to the topic, so later work can read it. Find the resource first with the tools of its service and pass the ID that service uses. Use the MCP server name as the connection for a service outside PostHog. Linking the same resource twice changes nothing.
+    hogs-topic-file-read:
+        operation: hogs_topics_read_file
+        enabled: true
+        scopes:
+            - hogs:read
+        annotations:
+            readOnly: true
+            destructive: false
+            idempotent: true
+        title: Read a file in this topic
+        description: Read the text of one file saved in the topic, such as a file the person attached or a note you saved. The topic's context.files from hogs-topic-get lists the paths. A response holds up to 16,000 characters; pass next_offset as offset to read the next part.
+    hogs-topic-file-write:
+        operation: hogs_topics_write_file
+        enabled: true
+        scopes:
+            - hogs_scout:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Save a file in this topic
+        description: Save a text file in the topic's files, where the person can open it. Saving to a path that exists adds a new revision and keeps the earlier ones. Use a request ID for each write and reuse it when retrying; a retry with the same request ID and path saves nothing new.

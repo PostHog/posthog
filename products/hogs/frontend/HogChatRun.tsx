@@ -1,11 +1,11 @@
-import { useCallback, useState } from 'react'
+import { useState } from 'react'
 
 import { IconStopFilled } from '@posthog/icons'
-import { Button } from '@posthog/quill'
+import { Button, Spinner } from '@posthog/quill'
 
-import { tasksRunsCancelCreate } from 'products/tasks/frontend/generated/api'
+import api from 'lib/api'
 
-import { chatRunBinding } from './chatRunBinding'
+import { failureMessage, replicaUrl } from './replica'
 
 export function HogChatRun({
     project,
@@ -20,10 +20,6 @@ export function HogChatRun({
 }): JSX.Element {
     const [stopping, setStopping] = useState(false)
     const [error, setError] = useState('')
-    const getRun = useCallback(
-        (signal?: AbortSignal) => chatRunBinding(project, hog, thread, signal),
-        [project, hog, thread]
-    )
     return (
         <div>
             <Button
@@ -31,26 +27,25 @@ export function HogChatRun({
                 size="icon"
                 className="HogsChatComposer__send"
                 aria-label="Stop answering"
-                title="Stop answering"
+                tooltip="Stop answering"
                 disabled={stopping}
+                aria-busy={stopping || undefined}
                 onClick={async () => {
                     setStopping(true)
                     setError('')
                     try {
-                        const runHistory = await getRun()
-                        const run = runHistory?.attempts.at(-1)
-                        if (runHistory && run && !run.finished_at) {
-                            await tasksRunsCancelCreate(String(project), runHistory.task, run.id)
-                        }
+                        await api.create(
+                            `${replicaUrl(project)}/topics/${encodeURIComponent(hog)}/threads/${encodeURIComponent(thread)}/stop/`
+                        )
                         refresh()
                     } catch (failure) {
-                        setError(failure instanceof Error ? failure.message : 'Could not stop the answer.')
+                        setError(failureMessage(failure, 'Could not stop the answer. Try again.'))
                     } finally {
                         setStopping(false)
                     }
                 }}
             >
-                <IconStopFilled className="size-2.5" />
+                {stopping ? <Spinner /> : <IconStopFilled className="size-2.5" />}
             </Button>
             {error && <p role="alert">{error}</p>}
         </div>

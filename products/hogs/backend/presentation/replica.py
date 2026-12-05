@@ -102,7 +102,7 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     scope_object_read_actions = ["file_contents", "topic_models"]
     scope_object_write_actions = ["upload_file", "choose_model"]
     permission_classes = [IsAuthenticated]
-    path_parameters = {"topic_id": UUID, "item_id": UUID}
+    path_parameters = {"topic_id": UUID, "item_id": UUID, "thread_id": UUID}
     records_have_object_access_rules = False
 
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
@@ -120,20 +120,17 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     def commands(self, request: Request, **kwargs: Any) -> Response:
         envelopes = EnvelopeSerializer(data=request.data.get("commands"), many=True, max_length=64)
         envelopes.is_valid(raise_exception=True)
-        results = []
-        for envelope in envelopes.validated_data:
-            try:
-                result = api.command(
-                    self.team_id,
-                    request.user.pk,
-                    envelope["id"],
-                    envelope["topic"],
-                    envelope["command"],
-                    steer=envelope["steer"],
-                )
-            except serializers.ValidationError as error:
-                result = {"status": "rejected", "id": envelope["id"], "reason": str(error.detail)}
-            results.append(result)
+        results = [
+            api.command(
+                self.team_id,
+                request.user.pk,
+                envelope["id"],
+                envelope["topic"],
+                envelope["command"],
+                steer=envelope["steer"],
+            )
+            for envelope in envelopes.validated_data
+        ]
         return Response({"results": results})
 
     @action(detail=False, methods=["get"], required_scopes=["hogs:read"])
@@ -141,7 +138,10 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         cursor = serializers.IntegerField(min_value=0, max_value=2**63 - 1).run_validation(
             request.query_params.get("cursor", 0)
         )
-        return Response(api.changes(self.team_id, request.user.pk, cursor, include_scouts=show_scouts(self)))
+        compact = serializers.BooleanField().run_validation(request.query_params.get("compact", False))
+        return Response(
+            api.changes(self.team_id, request.user.pk, cursor, include_scouts=show_scouts(self), compact=compact)
+        )
 
     @action(
         detail=False, methods=["get"], url_path=r"topics/(?P<topic_id>[0-9a-fA-F-]{36})", required_scopes=["hogs:read"]
@@ -176,6 +176,15 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             message.validated_data.get("model"),
         )
         return HttpResponse("null", content_type="application/json")
+
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path=r"topics/(?P<topic_id>[0-9a-fA-F-]{36})/threads/(?P<thread_id>[0-9a-fA-F-]{36})/stop",
+        required_scopes=["hogs:write", "task:write"],
+    )
+    def stop_thread(self, request: Request, topic_id: UUID, thread_id: UUID, **kwargs: Any) -> Response:
+        return Response(api.stop_chat(self.team_id, request.user.pk, topic_id, thread_id))
 
     @action(detail=False, methods=["get"], required_scopes=["hogs:read"])
     def connections(self, request: Request, **kwargs: Any) -> Response:
@@ -232,8 +241,6 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
     @file_contents.mapping.put
     def upload_file(self, request: Request, topic_id: UUID, path: str, **kwargs: Any) -> HttpResponse:
-        if not path or len(path.encode()) > 1024 or any(part in ("", ".", "..") for part in path.split("/")):
-            raise serializers.ValidationError("Invalid file path.")
         key = serializers.UUIDField().run_validation(request.headers.get("Idempotency-Key", uuid4()))
         base = request.headers.get("x-hogs-base-revision")
         base = serializers.IntegerField(min_value=0).run_validation(base) if base is not None else None
@@ -362,4 +369,4 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         if found is None:
             return HttpResponse(status=413)
         data, content_type = found
-        return HttpResponse(data, content_type=content_type)
+        return HttpResponse(data, content_type=content_type, headers={"Content-Disposition": "attachment"})

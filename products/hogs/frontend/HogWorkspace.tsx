@@ -1,9 +1,9 @@
 import './hogWork.scss'
 import './hogsWorkspace.scss'
 
-import { useActions, useValues } from 'kea'
+import { useValues } from 'kea'
 import { router } from 'kea-router'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { IconChevronRight, IconCopy, IconEllipsis, IconSidePanel } from '@posthog/icons'
 import { Button } from '@posthog/quill'
@@ -14,13 +14,19 @@ import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { urls } from 'scenes/urls'
 
+import { ErrorBoundary } from '~/layout/ErrorBoundary/ErrorBoundary'
+import { todayShellLogic } from '~/layout/today/todayShellLogic'
+import { TodaySidebarBreadcrumb } from '~/layout/today/TodaySidebarBreadcrumb'
+
 import { HogArchived } from './HogArchived'
+import { HogConnectionNotice } from './HogConnectionNotice'
 import { HogConversation } from './HogConversation'
 import { HogDeskSkeleton } from './HogDeskSkeleton'
 import { HogFacts } from './HogFacts'
 import { HogFiles } from './HogFiles'
 import { HogFloat } from './HogFloat'
 import { HogKnowledge } from './HogKnowledge'
+import { HogLoadError } from './HogLoadError'
 import { HogOverview } from './HogOverview'
 import { HogPortrait } from './HogPortrait'
 import { HogRuleList } from './HogRuleList'
@@ -32,6 +38,7 @@ import { HogSources } from './HogSources'
 import { HogBoard, HogInbox, HogNeeds } from './HogWork'
 import { HogRoutines } from './HogWorkRoutines'
 import { selectedReviewThread } from './hogWorkState'
+import { HogSlotsContext } from './useHogHeaderActions'
 
 const panels = {
     chat: HogConversation,
@@ -55,10 +62,13 @@ export function HogWorkspace({
     item?: string
 }): JSX.Element {
     const { hogs, archivedHogs, error } = useValues(hogsLogic({ project }))
-    const { refresh } = useActions(hogsLogic({ project }))
+    const { sidebarBreadcrumbShown } = useValues(todayShellLogic)
     const [overview, setOverview] = useLocalStorage('hogs.overview', true)
     const [overlay, setOverlay] = useState(false)
     const [settings, setSettings] = useState(false)
+    const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null)
+    const [composerSlot, setComposerSlot] = useState<HTMLElement | null>(null)
+    const slots = useMemo(() => ({ header: headerSlot, composer: composerSlot }), [headerSlot, composerSlot])
     const desk = useRef<HTMLDivElement>(null)
     const page = useRef<HTMLDivElement>(null)
     useLayoutEffect(() => {
@@ -102,17 +112,7 @@ export function HogWorkspace({
         }
     })
     if (!hogs) {
-        return error ? (
-            <section className="HogsWorkZero">
-                <h3>Could not load this Hog</h3>
-                <p>{error}</p>
-                <Button variant="outline" onClick={refresh}>
-                    Try again
-                </Button>
-            </section>
-        ) : (
-            <HogDeskSkeleton />
-        )
+        return error ? <HogLoadError project={project} /> : <HogDeskSkeleton section={section} item={item} />
     }
     const snapshot = hogs[hog] ?? archivedHogs[hog]
     if (!snapshot) {
@@ -153,6 +153,7 @@ export function HogWorkspace({
         <div ref={desk} className="HogsDesk" data-overview={overview} data-overlay={overlay}>
             <div className="HogsDesk__primary">
                 <header className="HogsDesk__bar">
+                    {sidebarBreadcrumbShown && <TodaySidebarBreadcrumb />}
                     <Link to={hogUrl(hog)} className="HogsDesk__crumb">
                         <HogPortrait topic={context.topic} size={24} />
                         <span>{name}</span>
@@ -184,13 +185,13 @@ export function HogWorkspace({
                         </>
                     )}
                     <span className="flex-1" />
-                    <span id="hogs-header-actions" className="HogsDesk__tools" />
+                    <HogConnectionNotice project={project} />
+                    <span id="hogs-header-actions" ref={setHeaderSlot} className="HogsDesk__tools" />
                     <button
                         className="HogsTool"
                         type="button"
                         onClick={() => void copyToClipboard(window.location.href, 'Hog link')}
                         aria-label="Copy link"
-                        title="Copy link"
                     >
                         <IconCopy />
                     </button>
@@ -199,7 +200,6 @@ export function HogWorkspace({
                         className="HogsTool"
                         type="button"
                         aria-label="Hog settings"
-                        title="Hog settings"
                         onClick={() => setSettings(true)}
                     >
                         <IconEllipsis />
@@ -208,7 +208,6 @@ export function HogWorkspace({
                         className="HogsTool HogsDesk__show"
                         type="button"
                         aria-label="Show overview"
-                        title="Show overview"
                         ref={overviewToggle}
                         onClick={toggleOverview}
                     >
@@ -216,20 +215,24 @@ export function HogWorkspace({
                     </button>
                 </header>
                 <div ref={page} className={section === 'chat' ? 'HogsDesk__chat' : 'HogsDesk__page'} key={section}>
-                    {snapshot.state.archived ? (
-                        <HogArchived project={project} hog={hog} onSettings={() => setSettings(true)} />
-                    ) : Panel ? (
-                        <Panel {...props} />
-                    ) : section === 'facts' ? (
-                        <HogFacts {...props} context={context} />
-                    ) : section === 'rules' ? (
-                        <HogRuleList {...props} context={context} />
-                    ) : (
-                        <HogKnowledge {...props} context={context} />
-                    )}
+                    <HogSlotsContext.Provider value={slots}>
+                        <ErrorBoundary key={section + ':' + (item ?? '')} exceptionProps={{ feature: 'hogs' }}>
+                            {snapshot.state.archived ? (
+                                <HogArchived project={project} hog={hog} />
+                            ) : Panel ? (
+                                <Panel {...props} />
+                            ) : section === 'facts' ? (
+                                <HogFacts {...props} context={context} />
+                            ) : section === 'rules' ? (
+                                <HogRuleList {...props} context={context} />
+                            ) : (
+                                <HogKnowledge {...props} context={context} />
+                            )}
+                        </ErrorBoundary>
+                    </HogSlotsContext.Provider>
                 </div>
                 {!snapshot.state.archived && selectedTask && (
-                    <div id="hogs-task-composer" className="HogsDesk__composer" />
+                    <div id="hogs-task-composer" ref={setComposerSlot} className="HogsDesk__composer" />
                 )}
                 {!snapshot.state.archived &&
                     section !== 'chat' &&
@@ -251,17 +254,19 @@ export function HogWorkspace({
                     }}
                 />
             )}
-            <HogOverview
-                project={project}
-                context={context}
-                section={section}
-                navigate={() => setOverlay(false)}
-                dismiss={() => {
-                    focusToggle.current = true
-                    setOverview(false)
-                    setOverlay(false)
-                }}
-            />
+            <ErrorBoundary exceptionProps={{ feature: 'hogs' }}>
+                <HogOverview
+                    project={project}
+                    context={context}
+                    section={section}
+                    navigate={() => setOverlay(false)}
+                    dismiss={() => {
+                        focusToggle.current = true
+                        setOverview(false)
+                        setOverlay(false)
+                    }}
+                />
+            </ErrorBoundary>
             {settings && (
                 <HogSettings
                     snapshot={snapshot}

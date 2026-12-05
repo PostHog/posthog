@@ -10,14 +10,14 @@ import { HogChatComposer } from './HogChatComposer'
 import { hogFileContentUrl, hogFileRevision } from './hogFileData'
 import { hogContext, type HogSection, hogUrl, sectionItems } from './hogSections'
 import { hogsLogic } from './hogsLogic'
-import { conversation } from './replica'
+import { chatRunning } from './replica'
 import { useHogFiles } from './useHogFiles'
 
 const placeholders: Record<HogSection, string> = {
     tasks: 'Ask about tasks, or start a new one',
     inbox: 'Ask about the inbox',
     files: 'Ask about these files',
-    routines: 'Ask for a scout or a routine',
+    routines: 'Ask for a Scout or a routine',
     mission: 'Tell it how the mission should change',
     facts: 'Tell it something it should know',
     sources: 'Link a dashboard, flag or channel',
@@ -101,7 +101,7 @@ export function HogSectionComposer({
                 hog={hog}
                 draft=""
                 draftScope={[hog, section, item ?? ''].join(':')}
-                waiting={conversation(snapshot).some((message) => message.waiting)}
+                waiting={chatRunning(snapshot)}
                 starters={[]}
                 context={subject}
                 placeholder={placeholder}

@@ -85,6 +85,15 @@
     color: var(--color-text-error);
 }
 
+.HogsWork__icon[data-status='stopped'] {
+    color: var(--muted-foreground);
+
+    svg {
+        width: 10px;
+        height: 10px;
+    }
+}
+
 .HogsWork__icon[data-status='running'] .HogsWork__glyph svg {
     width: 12px;
     height: 12px;
@@ -131,6 +140,13 @@
     flex: none;
     font-weight: 500;
     color: var(--color-text-error);
+    white-space: nowrap;
+}
+
+.HogsWork__stopped {
+    flex: none;
+    font-weight: 500;
+    color: var(--muted-foreground);
     white-space: nowrap;
 }
 
@@ -317,4 +333,29 @@
 
 .HogsWork__current--thought {
     font-style: italic;
+}
+
+.HogsWork__retry {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    min-height: 28px;
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--muted-foreground);
+}
+
+.HogsWork__notice {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    min-height: var(--hogs-work-row);
+    padding-block: 5px;
+    margin: 0;
+    color: var(--muted-foreground);
+    text-wrap: pretty;
+
+    .HogsWork__icon {
+        margin-top: 1px;
+    }
 }

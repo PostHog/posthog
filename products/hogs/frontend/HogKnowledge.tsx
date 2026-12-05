@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import { IconPlus } from '@posthog/icons'
-import { Button, Textarea } from '@posthog/quill'
+import { Button, Field, FieldError, Textarea } from '@posthog/quill'
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
@@ -62,7 +62,7 @@ function goalReading({ progress }: Goal): GoalReading | null {
         value: amount(current, unit),
         reference:
             (over ? (current > high ? 'over ' : 'under ') : '') +
-            (low > 0 ? `range ${bare(low, unit)}–${bare(high, unit)}` : `limit ${bare(high, unit)}`),
+            (low > 0 ? `range ${bare(low, unit)} to ${bare(high, unit)}` : `limit ${bare(high, unit)}`),
         fill: position(current),
         marks: [],
         band: [low > 0 ? position(low) : 0, position(high)],
@@ -86,6 +86,7 @@ export function HogKnowledge({
         }
     }
     const [mission, setMission] = useState('')
+    const [openedWith, setOpenedWith] = useState('')
     const { run, busy, error } = useHogCommand(project, hog)
     const header = useHogHeaderActions()
     const { topic } = context
@@ -101,7 +102,7 @@ export function HogKnowledge({
     }, [item])
     return (
         <div className="HogsSection HogsKnowledge" data-section="mission">
-            {error && (
+            {error && !editing && (
                 <p role="alert" className="text-danger">
                     {error}
                 </p>
@@ -132,6 +133,7 @@ export function HogKnowledge({
                             data-attr="hogs-mission-edit"
                             onClick={() => {
                                 setMission(topic.mission)
+                                setOpenedWith(topic.mission)
                                 setEditing(true)
                             }}
                         >
@@ -143,23 +145,27 @@ export function HogKnowledge({
                     <form
                         onSubmit={async (event) => {
                             event.preventDefault()
-                            if (await run({ kind: 'SetMission', mission: mission.trim() })) {
+                            if (await run({ kind: 'SetMission', mission: mission.trim(), expected: openedWith })) {
                                 setEditing(false)
                             }
                         }}
                     >
-                        <Textarea
-                            autoFocus
-                            aria-label="Mission"
-                            value={mission}
-                            onChange={(e) => setMission(e.target.value)}
-                            onKeyDown={(e) => {
-                                if (e.key === 'Escape') {
-                                    e.preventDefault()
-                                    setEditing(false)
-                                }
-                            }}
-                        />
+                        <Field data-invalid={error ? true : undefined}>
+                            <Textarea
+                                autoFocus
+                                aria-label="Mission"
+                                aria-invalid={error ? true : undefined}
+                                value={mission}
+                                onChange={(e) => setMission(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Escape') {
+                                        e.preventDefault()
+                                        setEditing(false)
+                                    }
+                                }}
+                            />
+                            {error && <FieldError>{error}</FieldError>}
+                        </Field>
                         <div className="HogsActions">
                             <Button type="button" onClick={() => setEditing(false)}>
                                 Cancel

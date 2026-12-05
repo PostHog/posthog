@@ -20,7 +20,8 @@
             "type": "string"
         },
         "request_id": {
-            "description": "A stable ID for this request, reused when retrying.",
+            "description": "A stable ID for this request, reused when retrying. Any text up to 200 characters, such as a UUID or a short name like 'signups-report-1'.",
+            "maxLength": 200,
             "type": "string"
         },
         "title": {

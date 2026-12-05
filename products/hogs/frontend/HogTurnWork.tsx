@@ -1,20 +1,22 @@
 import './hogTurnWork.scss'
 
 import { AnimatePresence, MotionConfig, motion } from 'motion/react'
-import { useContext, useEffect, useId, useRef, useState } from 'react'
+import { useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 
-import { IconCheck, IconChevronRight, IconLightBulb, IconX } from '@posthog/icons'
+import { IconCheck, IconChevronRight, IconClock, IconLightBulb, IconStopFilled, IconX } from '@posthog/icons'
 import { Spinner } from '@posthog/quill'
 
 import { Link } from 'lib/lemon-ui/Link'
 
 import { HogWorkReadingContext } from './hogWorkReading'
-import type { RunStep, TurnWork, WorkItem } from './runLog'
+import { type RunStep, stoppedWork, type TurnWork, type WorkItem } from './runLog'
 
 const EASE_OUT = [0.23, 1, 0.32, 1] as const
 const EASE_IN_OUT = [0.77, 0, 0.175, 1] as const
 export const SETTLE_DELAY_S = 0.35
 const ROW_HEIGHT = 28
+const NOT_STARTED_AFTER_MS = 2 * 60 * 1000
+const CHAT_NOT_STARTED = 'This run has not started yet. It can take a few minutes. You can stop it and send again.'
 
 type Row = { kind: 'thought'; id: string; text: string } | { kind: 'step'; id: string; step: RunStep }
 
@@ -29,7 +31,7 @@ function visibleRows(work: TurnWork): Row[] {
 }
 
 function isRunning(step: RunStep): boolean {
-    return step.status !== 'completed' && step.status !== 'failed'
+    return step.status !== 'completed' && step.status !== 'failed' && step.status !== 'cancelled'
 }
 
 function firstSentence(text: string): string {
@@ -92,7 +94,11 @@ function Swap({ id, children, className }: { id: string; children: React.ReactNo
     )
 }
 
-function StatusIcon({ status }: { status: 'running' | 'done' | 'failed' | 'thought' }): JSX.Element {
+function StatusIcon({
+    status,
+}: {
+    status: 'running' | 'done' | 'failed' | 'stopped' | 'thought' | 'waiting'
+}): JSX.Element {
     return (
         <span className="HogsWork__icon" data-status={status}>
             <AnimatePresence mode="popLayout" initial={false}>
@@ -108,8 +114,12 @@ function StatusIcon({ status }: { status: 'running' | 'done' | 'failed' | 'thoug
                         <Spinner />
                     ) : status === 'failed' ? (
                         <IconX aria-label="Failed" />
+                    ) : status === 'stopped' ? (
+                        <IconStopFilled aria-label="Stopped" />
                     ) : status === 'thought' ? (
                         <IconLightBulb aria-hidden />
+                    ) : status === 'waiting' ? (
+                        <IconClock aria-hidden />
                     ) : (
                         <IconCheck aria-label="Done" />
                     )}
@@ -188,7 +198,9 @@ function WorkRow({
     const read = useContext(HogWorkReadingContext)
     const running = row.kind === 'step' && live && isRunning(row.step)
     const failed = row.kind === 'step' && row.step.status === 'failed'
-    const status = row.kind === 'thought' ? 'thought' : failed ? 'failed' : running ? 'running' : 'done'
+    const stopped = row.kind === 'step' && row.step.status === 'cancelled'
+    const status =
+        row.kind === 'thought' ? 'thought' : failed ? 'failed' : stopped ? 'stopped' : running ? 'running' : 'done'
     const canOpen =
         row.kind === 'thought' ? !streaming : row.step.input != null || row.step.output != null || Boolean(link)
     return (
@@ -233,6 +245,7 @@ function WorkRow({
                     <>
                         <span className="HogsWork__label">{row.step.label}</span>
                         {failed && <span className="HogsWork__failed">Failed</span>}
+                        {stopped && <span className="HogsWork__stopped">Stopped</span>}
                         {row.step.detail && <code className="HogsWork__tool">{row.step.detail}</code>}
                     </>
                 )}
@@ -314,6 +327,9 @@ export function HogTurnWork({
     onSettled,
     onOpenChange,
     status,
+    stopped = false,
+    failed = false,
+    notStartedText = CHAT_NOT_STARTED,
 }: {
     work: TurnWork
     live: boolean
@@ -325,6 +341,9 @@ export function HogTurnWork({
     onSettled?: () => void
     onOpenChange?: (open: boolean) => void
     status?: string
+    stopped?: boolean
+    failed?: boolean
+    notStartedText?: string
 }): JSX.Element | null {
     const listId = useId()
     const read = useContext(HogWorkReadingContext)
@@ -357,15 +376,26 @@ export function HogTurnWork({
     }, [live])
     const showLive = live || settling
     const now = useNow(live && Boolean(startedAt))
-    const rows = visibleRows(work)
+    const shown = useMemo(() => (stopped && !live ? stoppedWork(work) : work), [stopped, live, work])
+    const rows = visibleRows(shown)
     const steps = rows.flatMap((row) => (row.kind === 'step' ? [row.step] : []))
-    const failed = steps.filter((step) => step.status === 'failed').length
     const runningRow = rows.findLast((row) => row.kind === 'step' && isRunning(row.step))
     const currentRow = live && !open ? (runningRow ?? rows.at(-1)) : undefined
     if (!live && !rows.length) {
         return null
     }
     const started = startedAt ? Date.parse(startedAt) : NaN
+    const notStarted = live && !rows.length && Number.isFinite(started) && now - started > NOT_STARTED_AFTER_MS
+    if (notStarted) {
+        return (
+            <div className="HogsWork">
+                <p className="HogsWork__notice">
+                    <StatusIcon status="waiting" />
+                    <span>{notStartedText}</span>
+                </p>
+            </div>
+        )
+    }
     const ended = live ? now : finishedAt ? Date.parse(finishedAt) : NaN
     const duration = Number.isFinite(started) && Number.isFinite(ended) ? formatDuration(ended - started) : ''
     const headline = showLive
@@ -382,7 +412,8 @@ export function HogTurnWork({
           : currentRow === rows.at(-1)
             ? lastSentence(currentRow.text)
             : firstSentence(currentRow.text)
-    const headerStatus = showLive ? 'running' : failed ? 'failed' : 'done'
+    const headerStatus = showLive ? 'running' : failed ? 'failed' : stopped ? 'stopped' : 'done'
+    const outcomeLabel = { failed: 'Failed', stopped: 'Stopped', running: undefined, done: undefined }[headerStatus]
     return (
         <MotionConfig reducedMotion="user">
             <div className="HogsWork" data-live={showLive || undefined} data-open={open || undefined}>
@@ -402,7 +433,7 @@ export function HogTurnWork({
                     <StatusIcon status={headerStatus} />
                     <Swap id={headline} className="HogsWork__lead">
                         <span className="HogsWork__headline">{headline}</span>
-                        {failed > 0 && !showLive && <span className="HogsWork__failed">{failed} failed</span>}
+                        {outcomeLabel && <span className={`HogsWork__${headerStatus}`}>{outcomeLabel}</span>}
                         {duration && <span className="HogsWork__duration">{duration}</span>}
                         {rows.length > 0 && <IconChevronRight className="HogsWork__chevron" aria-hidden />}
                     </Swap>

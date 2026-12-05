@@ -8,8 +8,8 @@ import api from 'lib/api'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
 import { hogFileContentUrl } from './hogFileData'
+import type { HogFileEntry } from './hogFilesLogic'
 import { hogUrl } from './hogSections'
-import type { HogFileEntry } from './useHogFiles'
 import { useHogsResource } from './useHogsResource'
 
 const imagePath = /\.(png|jpe?g|gif|webp|avif)$/i

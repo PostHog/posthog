@@ -32,9 +32,12 @@ def test_archive_and_delete_control_future_writes():
 
 def test_envelope_cannot_edit_another_topic():
     state = edit(None, {"kind": "CreateTopic", "name": "Research", "mission": ""})
-    with pytest.raises(ValidationError, match="command belongs to topic"):
+    with pytest.raises(ValidationError, match="belongs to another Hog"):
         edit(state, {"kind": "DeleteTopic"}, UUID(int=2))
     assert state["deleted"] is False
+    with pytest.raises(ValidationError, match="changed in another tab"):
+        edit(state, {"kind": "SetMission", "mission": "Grow", "expected": "Stale"})
+    assert edit(state, {"kind": "SetMission", "mission": "Grow", "expected": ""})["topic"]["mission"] == "Grow"
 
 
 def test_task_approval_rejects_a_string_boolean_before_applying_the_action():

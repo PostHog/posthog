@@ -32,7 +32,7 @@ def identifier(value: Any) -> str:
     try:
         return str(UUID(text(value)))
     except ValueError as exc:
-        raise ValidationError("Expected a UUID.") from exc
+        raise ValidationError("Expected an ID.") from exc
 
 
 _TIMESTAMP = re.compile(r"(\d{4}-\d\d-\d\d)[Tt ](\d\d:\d\d:\d\d)(?:\.(\d+))?([Zz]|[+-]\d\d:\d\d)", re.ASCII)
@@ -101,7 +101,7 @@ def fields(**schema: Decoder) -> Decoder:
                 decoded = decoder(raw)
             except ValidationError:
                 if raw is _MISSING:
-                    raise ValidationError(f"missing field `{key}`") from None
+                    raise ValidationError("A required value is missing.") from None
                 raise
             if decoded is not _MISSING:
                 result[key] = decoded
@@ -142,7 +142,7 @@ def variants(*names: str, **payloads: Decoder) -> Decoder:
                 return {name: payloads[name](payload)}
             if name in names and payload is None:
                 return name
-        raise ValidationError(f"Expected one of {', '.join((*names, *payloads))}.")
+        raise ValidationError("This value is not one of the supported options.")
 
     return decode
 
@@ -207,15 +207,8 @@ COMMANDS = {
     "RestoreFact": fields(fact=identifier),
     "RestoreRule": fields(rule=identifier),
     "AddTask": fields(id=identifier, title=text),
-    "PlanTask": fields(
-        id=identifier,
-        title=text,
-        brief=text,
-        owner=variants("ChatAnswer", "Investigate", "Human", "Session", Routine=text),
-    ),
     "SetScoutFeed": fields(feed=nullable(text)),
     "SetReportVerdict": fields(thread=identifier, outcome=nullable(variants("Resolved", "Dismissed")), reason=text),
-    "AddReportTask": fields(thread=identifier, id=identifier, title=text, instructions=text),
     "AddConfiguredTask": fields(
         start=default(flag, True),
         id=identifier,
@@ -226,7 +219,6 @@ COMMANDS = {
         billing=nullable(text, omit=True),
         untitled=default(flag, False),
     ),
-    "AcceptTaskSuggestion": fields(parent=identifier, id=identifier, title=text),
     "Answer": fields(
         thread=identifier, expected_review=nullable(unsigned, omit=True), suggestion=suggestion, task_id=identifier
     ),
@@ -244,34 +236,34 @@ COMMANDS = {
     "MoveTask": fields(task=identifier, column=variants("Todo", "InProgress", "NeedsYou", "Done")),
     "StartTask": fields(task=identifier),
     "StartTaskWithInput": fields(task=identifier, message=text, model=nullable(text)),
-    "SetMission": fields(mission=text),
+    "SetMission": fields(mission=text, expected=nullable(text, omit=True)),
     "AddGoal": fields(goal=fields(id=identifier, text=text, progress=progress)),
-    "UpdateGoalProgress": fields(goal=identifier, progress=progress),
     "AddRule": fields(rule=rule),
     "RemoveRule": fields(rule=identifier),
-    "SetWatch": fields(watches=watches),
-    "SetTopicWatches": fields(watches=watches),
-    "SetContextSources": fields(sources=watches),
     "AddContextSource": fields(source=watch, by_agent=default(flag, False)),
     "SelectGithubRepository": fields(previous=nullable(identifier), id=identifier, repository=text),
     "RemoveContextSource": fields(source=identifier),
-    "SetRoutineWatches": fields(routine=text, watches=watches),
     "ReceiveReport": fields(
         thread=identifier, message=identifier, report_id=text, title=text, summary=text, url=text, at=timestamp
     ),
     "MarkSeen": fields(thread=identifier),
     "AddFact": fields(fact=fact),
-    "SupersedeFact": fields(old=identifier, new=fact),
     "RemoveFact": fields(fact=identifier),
     "Chat": fields(message_id=identifier, text=text, task_id=identifier, queue=default(flag, False)),
     "Reply": fields(thread=identifier, text=text),
     "Reconnect": fields(connection=text),
     "SetTopicSetting": fields(key=text, enabled=flag),
-    "ReleaseSource": fields(key=identifier),
-    "StartRoutine": fields(routine=text, variables=mapping),
     "AcknowledgeRoutineDispatch": fields(routine=text, expected=identifier),
     "SetRoutine": fields(
-        routine=fields(watches=default(watches, []), id=text, name=text, trigger=text, backend=text, external_id=text)
+        routine=fields(
+            watches=default(watches, []),
+            id=text,
+            name=text,
+            trigger=text,
+            backend=text,
+            external_id=text,
+            enabled=default(flag, True),
+        )
     ),
 }
 
@@ -279,10 +271,10 @@ COMMANDS = {
 def command(value: Any) -> dict:
     data = mapping(value)
     if "kind" not in data:
-        raise ValidationError("missing field `kind`")
+        raise ValidationError("A required value is missing.")
     kind = text(data["kind"])
     if kind not in COMMANDS:
-        raise ValidationError(f"Unknown topic command: {kind}")
+        raise ValidationError("This change is not supported. Update the app and try again.")
     return {"kind": kind, **COMMANDS[kind](data)}
 
 

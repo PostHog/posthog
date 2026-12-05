@@ -14,8 +14,10 @@ from products.hogs.backend.chat import start_turn
 from products.hogs.backend.domain import transition
 from products.hogs.backend.files import choose_revision
 from products.hogs.backend.github import selected_repositories
+from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.models import ChatTurn, CommandReceipt, Topic
 from products.hogs.backend.scouts import pause_scouts
+from products.hogs.backend.topic_domain.common import error_text
 from products.tasks.backend.facade.api import personal_repository_available
 
 
@@ -45,7 +47,7 @@ def apply_command(
     clone: tuple[str, ...] = (),
     steer: bool = False,
 ) -> dict[str, Any]:
-    User.objects.select_for_update().only("pk").get(pk=owner.pk)
+    lock_owner(owner.pk)
     topic = Topic.objects.for_team(team_id).filter(owner=owner, pk=topic_id).first()
     receipt = CommandReceipt.objects.filter(topic=topic, command_id=command_id).first() if topic else None
     if receipt:
@@ -63,7 +65,7 @@ def apply_command(
     )
     title = state["topic"]["name"]
     if not state["deleted"] and (not title.strip() or len(title) > 255):
-        raise ValidationError("Supply a topic title of up to 255 characters.")
+        raise ValidationError("Enter a Hog name of up to 255 characters.")
     created = topic is None
     previous_repositories = set(selected_repositories(topic.state)) if topic else set()
     if topic is None:
@@ -121,7 +123,7 @@ def apply_command(
         except ValidationError as error:
             thread = next(t for t in state["threads"] if t["id"] == str(message_id))
             thread["state"] = "Handled"
-            thread["outcomes"] = [{"Reply": {"to": "User", "text": str(error.detail)}}]
+            thread["outcomes"] = [{"Reply": {"to": "User", "text": error_text(error)}}]
         topic.state = state
         topic.save(update_fields=["state"])
     CommandReceipt.objects.create(command_id=command_id, topic=topic, revision=topic.revision)

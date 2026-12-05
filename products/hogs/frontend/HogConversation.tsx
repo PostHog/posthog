@@ -56,14 +56,16 @@ import { HogChatActivity } from './HogChatActivity'
 import { HogChatComposer } from './HogChatComposer'
 import { HogChatRun } from './HogChatRun'
 import { HogChatTasks } from './HogChatTasks'
-import { HogLoading } from './HogLoading'
+import { HogLoadError } from './HogLoadError'
 import { HogReplyWork } from './HogReplyWork'
 import { hogContext, hogUrl, sectionItems } from './hogSections'
 import { hogsLogic } from './hogsLogic'
 import { HogTime } from './HogTime'
+import { HogTranscriptSkeleton } from './HogTranscriptSkeleton'
 import { HogTurnWork } from './HogTurnWork'
 import { HogWorkReadingContext } from './hogWorkReading'
-import { conversation } from './replica'
+import { useWorkState } from './hogWorkState'
+import { conversation, liveRuns } from './replica'
 import { emptyWork } from './runLog'
 import { useHogCommand } from './useHogCommand'
 import { useHogFiles } from './useHogFiles'
@@ -133,6 +135,7 @@ export function HogConversation({ project, hog }: { project: number; hog: string
     const { hogs, error } = useValues(logic)
     const { refresh } = useActions(logic)
     const command = useHogCommand(project, hog)
+    const workState = useWorkState(project, hog)
     const snapshot = hogs?.[hog]
     const messages = snapshot && conversation(snapshot)
     const [hideBriefing, setHideBriefing] = useState(false)
@@ -161,13 +164,7 @@ export function HogConversation({ project, hog }: { project: number; hog: string
         }
     }, [hog, lastId, target])
     if (!hogs) {
-        return error ? (
-            <div role="alert">
-                {error} <Button onClick={refresh}>Retry</Button>
-            </div>
-        ) : (
-            <HogLoading label="Loading conversation…" />
-        )
+        return error ? <HogLoadError project={project} /> : <HogTranscriptSkeleton label="Loading conversation" />
     }
     if (!snapshot || !messages) {
         return <p>This Hog is unavailable in this project.</p>
@@ -179,20 +176,26 @@ export function HogConversation({ project, hog }: { project: number; hog: string
     )
     const needs = sectionItems(hogContext(snapshot), 'needs').filter((item) => item.id !== session?.id)
     const markReading = (): void => setReadingSince(lastId)
+    const linkedTarget = messages.some((message) => message.id === target) ? target : undefined
+    const missingTarget = !!target && !linkedTarget
+    const clearTarget = (): void => {
+        router.actions.replace(
+            router.values.location.pathname,
+            Object.fromEntries(Object.entries(searchParams).filter(([key]) => key !== 'item'))
+        )
+    }
+    const live = liveRuns(snapshot)
     const waitingThread = messages.filter((message) => message.waiting).at(-1)?.thread
     const waiting = Boolean(waitingThread)
     const activeSession = snapshot.state.tasks?.find(
-        (task) =>
-            task.assignment === 'ChatAnswer' &&
-            task.from_thread === waitingThread &&
-            ['Todo', 'InProgress'].includes(task.column)
+        (task) => task.assignment === 'ChatAnswer' && task.from_thread === waitingThread && live.tasks.has(task.id)
     )
     return (
         <section ref={chat} className="HogsChat" aria-label="Conversation">
             <HogWorkReadingContext.Provider value={markReading}>
                 <ChatMessageScrollerProvider
-                    autoScroll={!target && readingSince !== lastId}
-                    defaultScrollPosition={target ? 'start' : 'end'}
+                    autoScroll={!linkedTarget && readingSince !== lastId}
+                    defaultScrollPosition={linkedTarget ? 'start' : 'end'}
                 >
                     <ChatMessageScroller className="HogsChat__scroller flex-1">
                         <ChatMessageScrollerViewport tabIndex={0} className="HogsChat__transcript">
@@ -217,9 +220,14 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                         className="group/hogs-turn focus-visible:outline"
                                     >
                                         {message.replyThread && (
-                                            <HogReplyWork project={project} hog={hog} thread={message.replyThread} />
+                                            <HogReplyWork
+                                                project={project}
+                                                hog={hog}
+                                                thread={message.replyThread}
+                                                run={message.run}
+                                            />
                                         )}
-                                        <HogAnswerReveal thread={message.replyThread}>
+                                        <HogAnswerReveal turn={message.run ?? message.replyThread}>
                                             {message.fromUser ? (
                                                 <>
                                                     {userParts.get(message.id)!.body && (
@@ -296,6 +304,8 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                             {references.get(message.id)?.some((ref) => ref.task) && (
                                                 <HogChatTasks
                                                     hog={hog}
+                                                    live={live.tasks}
+                                                    state={workState}
                                                     tasks={references
                                                         .get(message.id)!
                                                         .flatMap((ref) => (ref.task ? [ref.task] : []))}
@@ -324,6 +334,7 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                                 project={project}
                                                 hog={hog}
                                                 thread={waitingThread}
+                                                revision={snapshot.revision}
                                             />
                                         )}
                                     </ChatMessageScrollerItem>
@@ -334,6 +345,19 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                 </ChatMessageScrollerProvider>
             </HogWorkReadingContext.Provider>
             <div className="HogsChat__column HogsChat__footer">
+                {missingTarget && (
+                    <Callout tone="info" role="status" className="mb-2">
+                        <CalloutIcon />
+                        <CalloutContent>
+                            <CalloutTitle>Message not found</CalloutTitle>
+                            <CalloutDescription>
+                                The linked message is not in this chat. It may have been deleted, or the link is out of
+                                date.
+                            </CalloutDescription>
+                        </CalloutContent>
+                        <CalloutClose aria-label="Dismiss" onClick={clearTarget} />
+                    </Callout>
+                )}
                 {needs.length > 0 && !hideBriefing && (
                     <Callout className="mb-2">
                         <CalloutIcon>
@@ -401,11 +425,11 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                         </CalloutActions>
                     </Callout>
                 )}
-                {(error || command.error) && (
+                {command.error && (
                     <Callout tone="destructive" role="alert" className="mb-2">
                         <CalloutIcon />
                         <CalloutContent>
-                            <CalloutDescription>{error || command.error}</CalloutDescription>
+                            <CalloutDescription>{command.error}</CalloutDescription>
                         </CalloutContent>
                         <CalloutActions>
                             <Button size="sm" variant="outline" onClick={refresh}>
@@ -421,7 +445,7 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                             <Button
                                 className="HogsChatComposer__send"
                                 aria-label="Stop answering"
-                                title="Stop answering"
+                                tooltip="Stop answering"
                                 variant="secondary"
                                 size="icon"
                                 disabled={command.busy}

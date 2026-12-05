@@ -16,6 +16,7 @@ from posthog.models import Team, User
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
+from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.models import CommandReceipt, Topic
 from products.signals.backend.facade import api as signals
 from products.signals.backend.facade.taxonomy import SignalSourceProduct
@@ -72,7 +73,7 @@ def reconcile_scouts(team_id: int, owner_id: int) -> None:
         return
     # Every producer assigns receipts under the same owner lock. Otherwise a device can pass a still-uncommitted
     # receipt while consuming a newer one from another topic.
-    User.objects.select_for_update().only("pk").get(pk=owner_id)
+    lock_owner(owner_id)
     for topic in topics.select_for_update(of=("self",)).select_related("team").order_by("pk"):
         rows = linked_scouts(topic)
         _announce(topic, rows)
@@ -126,7 +127,7 @@ def bound_topic(team: Team, user: User, task_id: UUID, topic_id: UUID) -> Topic:
     task = task_control_runtime_and_origin(task_id, team.pk, user.pk)
     if task is None or task.origin_product != SOURCE:
         raise PermissionDenied("A Hogs task is required to change this topic.")
-    User.objects.select_for_update().only("pk").get(pk=user.pk)
+    lock_owner(user.pk)
     topic = get_object_or_404(
         Topic.objects.for_team(team.pk).select_for_update(),
         owner_id=user.pk,

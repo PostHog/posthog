@@ -271,7 +271,7 @@ class TaskProcessingContext:
         Independent of ``repositories``: a run that pins repos still clones them, with a token
         that carries ``contents: read`` and nothing else.
         """
-        return self.profile_key == "hogs_repository" or (self.state or {}).get("github_read_access") is True
+        return (self.state or {}).get("github_read_access") is True
 
     @property
     def github_token_scope(self) -> Literal["read", "push"] | None:
@@ -1035,7 +1035,6 @@ def _agent_egress_git_enabled(
         return False
     return bool(
         enrollment is not None
-        and context.profile_key != "hogs_repository"
         and enrollment.route_git_reads
         and context.github_read_access
         and {repository.lower() for repository in checkouts} <= {repository.lower() for repository in repositories}

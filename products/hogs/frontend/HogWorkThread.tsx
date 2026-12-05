@@ -17,7 +17,7 @@ import { hogUrl } from './hogSections'
 import { hogsLogic } from './hogsLogic'
 import { HogTime } from './HogTime'
 import { Variant, WorkProps, WorkThread, reportThreads, useWorkState, variantName } from './hogWorkState'
-import { conversation } from './replica'
+import { chatRunning } from './replica'
 import { useHogCommand } from './useHogCommand'
 
 type SuggestionData = {
@@ -120,7 +120,7 @@ export function HogThreadDetail(props: WorkProps & { thread: WorkThread }): JSX.
             task_id: crypto.randomUUID(),
             text: `${text}\n\nReport ${thread.id}`,
         }
-        if (snapshot && conversation(snapshot).some((m) => m.waiting)) {
+        if (snapshot && chatRunning(snapshot)) {
             if (!queued) {
                 setQueuedChat(props.hog, {
                     status: 'queued',

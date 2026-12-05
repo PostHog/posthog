@@ -201,7 +201,7 @@ class TestTopicScouts(APIBaseTest):
             ("No data", "posthog-scout")
         ]
 
-    def test_agent_saves_a_goal_a_fact_a_rule_and_a_source_once_each(self):
+    def test_agent_saves_context_a_source_and_a_file_once_each(self):
         bodies = [
             (
                 "context/",
@@ -224,11 +224,15 @@ class TestTopicScouts(APIBaseTest):
                 },
             ),
             ("sources/", {"connection": "notion", "kind": "page", "key": "a1b2", "label": "Upload runbook"}),
+            ("files/write/", {"request_id": "qa-note", "path": "notes/qa.md", "text": "QA file test\n"}),
         ]
         for path, body in bodies:
             for _ in range(2):
                 response = self.agent.post(self.url + path, body, format="json")
                 assert response.status_code == 200, response.content
+        read = self.agent.get(self.url + "files/", {"path": "notes/qa.md"}).json()
+        assert (read["text"], read["revision"], read["next_offset"]) == ("QA file test\n", 1, None)
+        assert self.agent.get(self.url).json()["context"]["files"] == ["notes/qa.md"]
         self.topic.refresh_from_db()
         topic = self.topic.state["topic"]
         assert [g["text"] for g in topic["goals"]] == ["Weekly rage clicks under 200"]

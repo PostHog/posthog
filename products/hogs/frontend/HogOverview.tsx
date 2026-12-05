@@ -16,11 +16,12 @@ import {
     IconSidePanel,
     IconDirectedGraph,
 } from '@posthog/icons'
+import { Button } from '@posthog/quill'
 
 import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
 
 import { HogContext, HogSection, hogUrl, sectionItems, sections } from './hogSections'
-import { reportThreads, visibleTask } from './hogWorkState'
+import { reportThreads, useLiveTasks, visibleTask } from './hogWorkState'
 import { useHogFiles } from './useHogFiles'
 
 const icons = {
@@ -35,12 +36,17 @@ const icons = {
     rules: IconShield,
 }
 
-function summary(context: HogContext, section: keyof typeof sections, count: number): string {
+function summary(
+    context: HogContext,
+    section: keyof typeof sections,
+    count: number,
+    liveTasks: ReadonlySet<string>
+): string {
     if (section === 'needs') {
         return count ? `${count} waiting` : ''
     }
     if (section === 'tasks') {
-        const running = context.tasks?.filter((t) => visibleTask(t) && t.column === 'InProgress').length
+        const running = context.tasks?.filter((t) => visibleTask(t) && liveTasks.has(t.id)).length
         if (running) {
             return `${running} running`
         }
@@ -76,17 +82,12 @@ export function HogOverview({
     const [expanded, setExpanded] = useState<Partial<Record<keyof typeof sections, boolean>>>({})
     const hog = context.topic.id
     const files = useHogFiles(project, hog)
+    const liveTasks = useLiveTasks(project, hog)
     return (
         <aside className="HogsOverview" aria-label="Hog overview">
             <header>
                 <h2>Overview</h2>
-                <button
-                    type="button"
-                    className="HogsTool"
-                    onClick={dismiss}
-                    aria-label="Hide overview"
-                    title="Hide overview"
-                >
+                <button type="button" className="HogsTool" onClick={dismiss} aria-label="Hide overview">
                     <IconSidePanel />
                 </button>
             </header>
@@ -97,6 +98,8 @@ export function HogOverview({
                         key === 'files'
                             ? (files.value ?? []).map(({ path }) => ({ id: path, label: path }))
                             : sectionItems(context, key)
+                    const filesUnknown = key === 'files' && (!files.value || !!files.warning)
+                    const filesFailed = key === 'files' && (!!files.error || !!files.warning)
                     return (
                         <div key={key} className="HogsOverview__group">
                             <div className="HogsOverview__row" data-active={section === key}>
@@ -107,10 +110,18 @@ export function HogOverview({
                                 >
                                     <Icon />
                                     <span>{sections[key]}</span>
-                                    <small>
-                                        {key === 'files' && !files.value ? '' : summary(context, key, items.length)}
-                                    </small>
+                                    <small>{filesUnknown ? '' : summary(context, key, items.length, liveTasks)}</small>
                                 </LinkPrimitive>
+                                {filesFailed && (
+                                    <Button
+                                        size="xs"
+                                        variant="link-muted"
+                                        aria-label="Retry loading files"
+                                        onClick={files.retry}
+                                    >
+                                        Retry
+                                    </Button>
+                                )}
                                 <button
                                     className="HogsTool"
                                     type="button"

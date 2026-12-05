@@ -124,6 +124,11 @@
     white-space: nowrap;
 }
 
+small > .HogsTime {
+    font-size: inherit;
+    color: inherit;
+}
+
 .HogsChatFooter__actions {
     display: inline-flex;
     opacity: 0;
@@ -139,4 +144,48 @@
     .HogsChatFooter__actions {
         transition: none;
     }
+}
+
+.group\/hogs-turn[data-selected] {
+    border-radius: 10px;
+    animation: HogsTurn__highlight 2.4s ease-out;
+}
+
+@keyframes HogsTurn__highlight {
+    0%,
+    30% {
+        background: color-mix(in oklab, var(--color-accent) 14%, transparent);
+        box-shadow: 0 0 0 8px color-mix(in oklab, var(--color-accent) 14%, transparent);
+    }
+
+    100% {
+        background: transparent;
+        box-shadow: 0 0 0 8px transparent;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .group\/hogs-turn[data-selected] {
+        background: var(--fill-hover);
+        box-shadow: 0 0 0 8px var(--fill-hover);
+        animation: none;
+    }
+}
+
+.HogsChipNote {
+    flex: none;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+}
+
+.HogsModelError {
+    display: inline-flex;
+    gap: 2px;
+    align-items: center;
+}
+
+.HogsModelSkeleton {
+    width: 132px;
+    height: 28px;
+    border-radius: 6px;
 }

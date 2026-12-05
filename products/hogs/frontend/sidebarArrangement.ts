@@ -2,6 +2,7 @@ export interface SidebarSection {
     id: string
     name: string
     members: string[]
+    collapsed?: boolean
 }
 
 export interface Arrangement {

@@ -129,7 +129,6 @@
         .HogsAttention__group h2,
         .HogsWorkReviewTitle,
         :not(.HogsWorkBoard) > .HogsWorkGroup > summary,
-        .HogsKnowledge > .HogsSection__title,
         .HogsKnowledge > header
     ) {
     position: sticky;
@@ -176,7 +175,6 @@
             .HogsAttention__group h2,
             .HogsWorkReviewTitle,
             :not(.HogsWorkBoard) > .HogsWorkGroup > summary,
-            .HogsKnowledge > .HogsSection__title,
             .HogsKnowledge > header
         )::after {
         opacity: 1;
@@ -201,8 +199,7 @@
     height: 16px;
 }
 
-.HogsTool:hover,
-.HogsDetailRow:hover {
+.HogsTool:hover {
     color: var(--foreground);
     background: var(--fill-hover);
 }
@@ -322,8 +319,6 @@
     font-weight: 600;
 }
 
-.HogsSection__title,
-.HogsRecord,
 .HogsActions,
 .HogsHomeBar {
     display: flex;
@@ -337,13 +332,6 @@
     margin-top: 8px;
 }
 
-.HogsCard {
-    padding: 14px 16px;
-    border: 1px solid var(--border);
-    border-radius: 9px;
-}
-
-.HogsCard h3,
 .HogsSection h3,
 .HogsQuiet h2 {
     margin: 0 0 4px;
@@ -351,35 +339,11 @@
     font-weight: 600;
 }
 
-.HogsCard p,
 .HogsQuiet p,
 .HogsNew p {
     margin: 0;
     line-height: 1.5;
     color: var(--muted-foreground);
-}
-
-.HogsCard > .HogsRecord + .HogsRecord {
-    border-top: 1px solid var(--border);
-}
-
-.HogsRecord small,
-.HogsDetailRow small {
-    display: block;
-    font-size: 12px;
-    font-weight: 400;
-    color: var(--muted-foreground);
-}
-
-.HogsDetailRow {
-    display: block;
-    width: 100%;
-    padding: 8px 0;
-    text-align: left;
-    cursor: pointer;
-    background: transparent;
-    border: 0;
-    border-radius: 4px;
 }
 
 .HogsIconPicker {
@@ -546,8 +510,21 @@
     display: flex;
     gap: 8px;
     align-items: center;
+    min-width: 0;
     margin: 0 0 4px;
     font-size: 15px;
+
+    > * {
+        flex: none;
+    }
+
+    > a {
+        flex: 0 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
 }
 
 .HogsAttention__group a {
@@ -570,70 +547,14 @@
     }
 }
 
-.HogsKnowledge .HogsCard {
-    padding: 8px 16px;
-    background: var(--fill-hover);
-    border-color: transparent;
-    border-radius: 12px;
-}
-
-.HogsKnowledge .HogsCard:has(> p),
-.HogsKnowledge .HogsCard:has(> h2),
-.HogsKnowledge .HogsCard:has(> h3),
-.HogsKnowledge .HogsCard.HogsRecord {
-    padding-block: 14px;
-}
-
-.HogsKnowledge .HogsDetailRow:has(.HogsRowGlyph),
-.HogsKnowledge .HogsRecord > span:has(.HogsRowGlyph) {
-    position: relative;
-    min-height: 48px;
-    padding: 9px 5px 9px 44px;
-}
-
-.HogsKnowledge .HogsRecord strong,
-.HogsKnowledge .HogsDetailRow strong {
-    font-weight: 500;
-}
-
 .HogsKnowledge small {
     margin-top: 3px;
 }
 
-.HogsRowGlyph {
-    position: absolute;
-    top: 50%;
-    left: 0;
-    display: grid;
-    place-items: center;
-    width: 32px;
-    height: 32px;
-    color: var(--muted-foreground);
-    background: var(--hogs-paper);
-    border-radius: 8px;
-    transform: translateY(-50%);
-}
-
-.HogsRowGlyph svg {
-    width: 16px;
-    height: 16px;
-}
-
 @media (hover: hover) {
-    .HogsKnowledge .HogsRecord:not(:hover, :focus-within) .HogsKnowledge__remove,
     .HogsOverview__row:not(:hover, :focus-within) > button[aria-expanded='false'] {
         opacity: 0;
     }
-}
-
-.HogsFactEvidence {
-    padding-top: 16px;
-}
-
-.HogsFactEvidence blockquote {
-    padding: 4px 12px;
-    margin: 8px 0;
-    border-inline-start: 2px solid var(--border);
 }
 
 .HogsHomeBar h1 {
@@ -727,17 +648,16 @@
         gap: 4px;
         padding-inline: 10px;
     }
-}
 
-.HogsLoading {
-    display: flex;
-    flex: 1;
-    gap: 8px;
-    align-items: center;
-    justify-content: center;
-    min-height: 160px;
-    font-size: 13px;
-    color: var(--muted-foreground);
+    .HogsDesk__crumb {
+        flex-shrink: 3;
+        min-width: 24px;
+    }
+
+    .HogsDesk__bar:not(:has(.HogsDesk__detail)) > a:not(.HogsDesk__crumb, .HogsDesk__parent) {
+        flex-shrink: 1;
+        min-width: 0;
+    }
 }
 
 .HogsDeskSkeleton__portrait {
@@ -794,4 +714,31 @@
 .HogsDeskSkeleton__item {
     width: 70%;
     height: 12px;
+}
+
+.HogsTranscriptSkeleton {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    width: 100%;
+    padding-block: 24px;
+}
+
+.HogsReconnecting {
+    display: inline-flex;
+    flex: none;
+    gap: 6px;
+    align-items: center;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+
+    &::before {
+        width: 6px;
+        height: 6px;
+        content: '';
+        background: var(--color-text-warning, currentColor);
+        border-radius: 50%;
+    }
 }

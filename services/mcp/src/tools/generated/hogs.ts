@@ -312,6 +312,59 @@ const hogsTopicAddSource = (): ToolBase<ReturnType<typeof HogsTopicAddSourceSche
     },
 })
 
+const HogsTopicFileReadSchema = () => {
+    const HogsTopicsReadFileParams = orvalSchemas.HogsTopicsReadFileParams()
+    const HogsTopicsReadFileQueryParams = orvalSchemas.HogsTopicsReadFileQueryParams()
+    return HogsTopicsReadFileParams.omit({ project_id: true }).extend(HogsTopicsReadFileQueryParams.shape)
+}
+
+const hogsTopicFileRead = (): ToolBase<ReturnType<typeof HogsTopicFileReadSchema>, Schemas.HogsFileText> => ({
+    name: 'hogs-topic-file-read',
+    schema: HogsTopicFileReadSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof HogsTopicFileReadSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.HogsFileText>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/hogs/topics/${encodeURIComponent(String(params.id))}/files/`,
+            query: {
+                offset: params.offset,
+                path: params.path,
+            },
+        })
+        return result
+    },
+})
+
+const HogsTopicFileWriteSchema = () => {
+    const HogsTopicsWriteFileBody = orvalSchemas.HogsTopicsWriteFileBody()
+    const HogsTopicsWriteFileParams = orvalSchemas.HogsTopicsWriteFileParams()
+    return HogsTopicsWriteFileParams.omit({ project_id: true }).extend(HogsTopicsWriteFileBody.shape)
+}
+
+const hogsTopicFileWrite = (): ToolBase<ReturnType<typeof HogsTopicFileWriteSchema>, Schemas.HogsFileWritten> => ({
+    name: 'hogs-topic-file-write',
+    schema: HogsTopicFileWriteSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof HogsTopicFileWriteSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.request_id !== undefined) {
+            body['request_id'] = params.request_id
+        }
+        if (params.path !== undefined) {
+            body['path'] = params.path
+        }
+        if (params.text !== undefined) {
+            body['text'] = params.text
+        }
+        const result = await context.api.request<Schemas.HogsFileWritten>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/hogs/topics/${encodeURIComponent(String(params.id))}/files/write/`,
+            body,
+        })
+        return result
+    },
+})
+
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'hogs-task-start': hogsTaskStart,
     'hogs-task-wait': hogsTaskWait,
@@ -323,4 +376,6 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'hogs-routine-bind': hogsRoutineBind,
     'hogs-topic-add-context': hogsTopicAddContext,
     'hogs-topic-add-source': hogsTopicAddSource,
+    'hogs-topic-file-read': hogsTopicFileRead,
+    'hogs-topic-file-write': hogsTopicFileWrite,
 }

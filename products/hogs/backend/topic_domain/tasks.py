@@ -3,10 +3,12 @@ from typing import Any
 from rest_framework.exceptions import ValidationError
 
 from . import context, inbox
-from .common import lookup, record
+from .common import ALREADY_DONE, TASK_MOVED, lookup, record
 
 _COLUMNS = {"Todo": "To do", "InProgress": "In progress", "NeedsYou": "Needs you", "Done": "Done"}
 _STALE_REVIEW = "This task review has changed. Open the current proposal to review it."
+_RULE_BLOCKS = "A rule on this Hog blocks this action. Change the rule to allow it."
+_APPROVE_FIRST = "Approve this task before you start it."
 _START_FOLLOW_UP = "start-follow-up"
 _ACTION_LABELS = {
     _START_FOLLOW_UP: "starting follow-ups",
@@ -49,7 +51,7 @@ def new_task(
 def insert_task(state: dict[str, Any], task: dict[str, Any], now: str) -> None:
     task_id = task["id"]
     if any(item["id"] == task_id for item in state["tasks"]):
-        raise ValidationError(f"duplicate ID {task_id}")
+        raise ValidationError(ALREADY_DONE)
     if task["from_thread"] is not None:
         source = lookup(state["threads"], task["from_thread"], "thread")
         if task.get("parent") is None and source.get("parent_task") is not None:
@@ -125,11 +127,11 @@ def _pending_start(task: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _start_error(state: dict[str, Any], task: dict[str, Any], action: dict[str, Any]) -> str | None:
-    verdict, rule = decide(state["topic"]["rules"], action)
+    verdict, _ = decide(state["topic"]["rules"], action)
     if verdict == "Deny":
-        return f"A current topic rule blocks this action ({rule})."
+        return _RULE_BLOCKS
     if verdict == "Ask" and task.get("approval_rule") is None:
-        return f"approve task {task['id']} before starting it"
+        return _APPROVE_FIRST
     return None
 
 
@@ -144,7 +146,7 @@ def add_requested_task(
 
 def _task_in(task: dict[str, Any], column: str) -> None:
     if task["column"] != column:
-        raise ValidationError(f"task {task['id']} is in {task['column']}")
+        raise ValidationError(TASK_MOVED)
 
 
 def _log(task: dict[str, Any], text: str, now: str) -> None:
@@ -208,7 +210,7 @@ def move_task(state: dict[str, Any], task_id: str, column: str, now: str) -> Non
         return
     if column in ("Todo", "InProgress"):
         if task["review_before_start"]:
-            raise ValidationError(f"approve task {task_id} before starting it")
+            raise ValidationError(_APPROVE_FIRST)
         if task["column"] != "InProgress" and (action := _follow_up_action(task)) is not None:
             if error := _start_error(state, task, action):
                 raise ValidationError(error)
@@ -233,17 +235,17 @@ def approve(state: dict[str, Any], task_id: str, draft: str | None, now: str) ->
     rules = state["topic"]["rules"]
     if task["review_before_start"]:
         if (action := _follow_up_action(task)) is not None:
-            verdict, rule = decide(rules, action)
+            verdict, _ = decide(rules, action)
             if verdict == "Deny":
-                raise ValidationError(f"A current topic rule blocks this action ({rule}).")
+                raise ValidationError(_RULE_BLOCKS)
         task.update(review_before_start=False, action=None, result=None)
         _move_with_log(state, task, "Todo", "User", "Approved starting the task.", now)
         return
     action = task["action"]
     if action is not None:
-        verdict, rule = decide(rules, action)
+        verdict, _ = decide(rules, action)
         if verdict == "Deny":
-            raise ValidationError(f"A current topic rule blocks this action ({rule}).")
+            raise ValidationError(_RULE_BLOCKS)
         context.check_action_evidence(state, action)
     if draft is not None:
         task["draft"] = draft
@@ -292,9 +294,9 @@ def _allow_command(state: dict[str, Any], task: dict[str, Any], command: dict[st
         raise ValidationError(_STALE_REVIEW)
     action = _reviewed_action(task)
     if action is not None:
-        verdict, denying_rule = decide(state["topic"]["rules"], action)
+        verdict, _ = decide(state["topic"]["rules"], action)
         if verdict == "Deny":
-            raise ValidationError(f"A current topic rule blocks this action ({denying_rule}).")
+            raise ValidationError(_RULE_BLOCKS)
     context.add_rule(state, rule, now)
 
 
@@ -321,48 +323,10 @@ def _decline_follow_up(state: dict[str, Any], task: dict[str, Any], now: str) ->
     _move_with_log(state, task, "Done", "User", text, now)
 
 
-def _accept_suggestion(state: dict[str, Any], command: dict[str, Any], now: str) -> None:
-    parent_id, title = command["parent"], command["title"]
-    parent = lookup(state["tasks"], parent_id, "task")
-    suggestions = parent.get("suggestions", [])
-    if title not in suggestions:
-        raise ValidationError(_STALE_REVIEW)
-    child = new_task(command["id"], title, "User", parent["from_thread"], now)
-    child.update(parent=parent_id, queued=True)
-    insert_task(state, child, now)
-    suggestions.remove(title)
-    if not suggestions:
-        parent.pop("suggestions", None)
-    record(
-        state,
-        now,
-        "User",
-        {"Task": parent_id},
-        "Created a task from a suggested next step.",
-        [{"TaskUpdated": parent_id}],
-    )
-
-
-def _add_report_task(state: dict[str, Any], command: dict[str, Any], now: str) -> None:
-    report = lookup(state["threads"], command["thread"], "thread")
-    if not inbox.is_agent_report(report):
-        raise ValidationError("This item is not an agent report")
-    message = inbox.question_message(report)
-    detail = message["text"] if message is not None else ""
-    instructions = [command["instructions"].strip(), f"# {report['subject']}", detail]
-    sources = report.get("report_sources") or {}
-    for evidence in sources.get("evidence", []):
-        instructions.append(f"Evidence: {evidence['description']}\nSource: {evidence['source_id']}")
-    instructions.extend(f"Source: {reference}" for reference in sources.get("references", []))
-    task = new_task(command["id"], command["title"], "User", command["thread"], now)
-    task.update(instructions="\n\n".join(instructions), queued=True)
-    insert_task(state, task, now)
-
-
 def _start_queued(state: dict[str, Any], task: dict[str, Any], command: dict[str, Any], now: str) -> None:
     task_id = task["id"]
     if not task["queued"]:
-        raise ValidationError(f"task {task_id} is not queued")
+        raise ValidationError("This task is no longer waiting to start. Reload and try again.")
     move_task(state, task_id, "InProgress", now)
     if command["kind"] == "StartTaskWithInput":
         if command.get("model") is not None:
@@ -381,17 +345,6 @@ def _add_configured(state: dict[str, Any], command: dict[str, Any], now: str) ->
     for field in ("model", "reasoning_effort", "instructions", "billing"):
         if command.get(field) is not None:
             task[field] = command[field]
-    insert_task(state, task, now)
-
-
-def _plan_task(state: dict[str, Any], command: dict[str, Any], now: str) -> None:
-    owner = command["owner"]
-    if owner not in ("Human", "Session", "Investigate"):
-        raise ValidationError("A planned task is for the person, the topic agent or a sub-agent")
-    task = new_task(command["id"], command["title"], "Agent", None, now)
-    task["assignment"] = owner
-    if brief := command["brief"].strip():
-        task["instructions"] = brief
     insert_task(state, task, now)
 
 
@@ -450,7 +403,7 @@ def board(state: dict[str, Any], envelope: dict[str, Any], now: str) -> None:
         _move_with_log(state, task, "NeedsYou", "Agent", text, now)
     else:
         if task["column"] not in ("Todo", "InProgress"):
-            raise ValidationError(f"task {task['id']} is in {task['column']}")
+            raise ValidationError(TASK_MOVED)
         task.update(action=None, result=text)
         _move_with_log(state, task, "NeedsYou", "Agent", text, now)
 
@@ -461,12 +414,6 @@ def apply(state: dict[str, Any], command: dict[str, Any], now: str) -> bool:
         add_task(state, command["id"], command["title"], "User", None, now)
     elif kind == "AddConfiguredTask":
         _add_configured(state, command, now)
-    elif kind == "PlanTask":
-        _plan_task(state, command, now)
-    elif kind == "AddReportTask":
-        _add_report_task(state, command, now)
-    elif kind == "AcceptTaskSuggestion":
-        _accept_suggestion(state, command, now)
     elif kind in (
         "DeleteTask",
         "Approve",

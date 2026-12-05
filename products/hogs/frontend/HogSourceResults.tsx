@@ -18,7 +18,7 @@ import { hogUrl } from './hogSections'
 import { hogsLogic } from './hogsLogic'
 import { HogSourceIcon } from './HogSourceIcon'
 import { Source, Watch, sourceKindLabel, sourceMatches } from './hogSourceTypes'
-import { replicaUrl } from './replica'
+import { failureMessage, replicaUrl } from './replica'
 import { useHogCommand } from './useHogCommand'
 import { type HogsResource, useHogsResource } from './useHogsResource'
 import { type SourceScope, fixedScopes, hogsScope } from './useSourceScopes'
@@ -149,54 +149,59 @@ export function HogSourceResults({
     const unlinked = (items: Source[] | undefined): Source[] | undefined =>
         items?.filter((source) => !sourceMatches(watches, source).linked || added.has(sourceId(source)))
 
-    const sections: { key: string; title: string; items: Source[] | undefined; loading: boolean; failed?: string }[] =
-        all
-            ? [
-                  {
-                      key: 'posthog',
-                      title: 'PostHog',
-                      items: unlinked(posthog.value),
-                      loading: loading(posthog),
-                      failed: posthog.error,
-                  },
-                  {
-                      key: 'github',
-                      title: 'GitHub',
-                      items: unlinked(github.value?.filter((s) => matches(s, query))),
-                      loading: loading(github),
-                      failed: github.error,
-                  },
-                  {
-                      key: 'topic',
-                      title: 'Hogs',
-                      items: unlinked(otherHogs.filter((s) => matches(s, query))),
-                      loading: false,
-                  },
-              ]
-            : [
-                  {
-                      key: scope,
-                      title: current?.title ?? '',
-                      items: unlinked(
-                          scope === 'posthog'
-                              ? posthog.value
-                              : scope === 'github'
-                                ? github.value?.filter((s) => matches(s, query))
-                                : scope === 'topic'
-                                  ? otherHogs.filter((s) => matches(s, query))
-                                  : scope.startsWith('servers/')
-                                    ? remote.value?.items
-                                    : remote.value?.items.filter((s) => matches(s, query))
-                      ),
-                      loading:
-                          scope === 'posthog'
-                              ? loading(posthog)
-                              : scope === 'github'
-                                ? loading(github)
-                                : loading(remote),
-                      failed: scope === 'posthog' ? posthog.error : scope === 'github' ? github.error : remote.error,
-                  },
-              ]
+    const sections: {
+        key: string
+        title: string
+        items: Source[] | undefined
+        loading: boolean
+        failed?: string
+        retry?: () => void
+    }[] = all
+        ? [
+              {
+                  key: 'posthog',
+                  title: 'PostHog',
+                  items: unlinked(posthog.value),
+                  loading: loading(posthog),
+                  failed: posthog.error,
+                  retry: posthog.retry,
+              },
+              {
+                  key: 'github',
+                  title: 'GitHub',
+                  items: unlinked(github.value?.filter((s) => matches(s, query))),
+                  loading: loading(github),
+                  failed: github.error,
+                  retry: github.retry,
+              },
+              {
+                  key: 'topic',
+                  title: 'Hogs',
+                  items: unlinked(otherHogs.filter((s) => matches(s, query))),
+                  loading: false,
+              },
+          ]
+        : [
+              {
+                  key: scope,
+                  title: current?.title ?? '',
+                  items: unlinked(
+                      scope === 'posthog'
+                          ? posthog.value
+                          : scope === 'github'
+                            ? github.value?.filter((s) => matches(s, query))
+                            : scope === 'topic'
+                              ? otherHogs.filter((s) => matches(s, query))
+                              : scope.startsWith('servers/')
+                                ? remote.value?.items
+                                : remote.value?.items.filter((s) => matches(s, query))
+                  ),
+                  loading:
+                      scope === 'posthog' ? loading(posthog) : scope === 'github' ? loading(github) : loading(remote),
+                  failed: scope === 'posthog' ? posthog.error : scope === 'github' ? github.error : remote.error,
+                  retry: scope === 'posthog' ? posthog.retry : scope === 'github' ? github.retry : remote.retry,
+              },
+          ]
     const shown = sections.filter((section) => section.loading || section.failed || section.items?.length)
 
     const add = async (source: Source): Promise<void> => {
@@ -268,9 +273,7 @@ export function HogSourceResults({
                                     )
                                     remote.retry()
                                 } catch (cause) {
-                                    setApprovalError(
-                                        cause instanceof Error ? cause.message : 'Couldn’t allow search. Try again.'
-                                    )
+                                    setApprovalError(failureMessage(cause, 'Could not allow search. Try again.'))
                                 } finally {
                                     setAllowing(false)
                                 }
@@ -292,7 +295,12 @@ export function HogSourceResults({
                         <h3 className="HogsKnowledgeLabel">Add from {section.title}</h3>
                         {section.failed ? (
                             <p className="HogsSourceResults__note" role="alert">
-                                Couldn’t load {section.title}. {section.failed}
+                                Could not search {section.title}.{' '}
+                                {section.retry && (
+                                    <Button size="xs" variant="link-muted" onClick={section.retry}>
+                                        Retry
+                                    </Button>
+                                )}
                             </p>
                         ) : section.loading && !items.length ? (
                             <p className="HogsSourceResults__note" role="status">

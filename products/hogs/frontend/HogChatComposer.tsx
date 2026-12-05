@@ -1,7 +1,15 @@
 import './hogChat.scss'
 
 import { useActions, useValues } from 'kea'
-import { type ClipboardEventHandler, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
+import {
+    type ClipboardEventHandler,
+    type KeyboardEvent,
+    type ReactNode,
+    type RefObject,
+    useEffect,
+    useRef,
+    useState,
+} from 'react'
 
 import { IconDocument, IconFolder, IconPlus, IconUpload } from '@posthog/icons'
 import {
@@ -12,7 +20,6 @@ import {
     CalloutDescription,
     CalloutIcon,
     Chip,
-    ChipClose,
     DropdownMenu,
     DropdownMenuContent,
     DropdownMenuItem,
@@ -30,11 +37,28 @@ import {
 } from 'products/posthog_ai/frontend/api/composer'
 import { QueuedMessageList } from 'products/posthog_ai/frontend/api/primitives'
 
-import { attachExisting, type ChatAttachment, listChatFiles, uploadChatFile } from './chatFiles'
+import {
+    attachExisting,
+    type ChatAttachment,
+    deleteChatUpload,
+    listChatFiles,
+    unusedUploads,
+    uploadChatFile,
+} from './chatFiles'
+import type { QueuedChat } from './chatQueueStorage'
+import { HogAttachmentChip } from './HogAttachmentChip'
 import { HogMentionMenu } from './HogMentionMenu'
 import { HogModelPicker } from './HogModelPicker'
 import { hogsLogic } from './hogsLogic'
-import { type CommandEnvelope, submitCommand } from './replica'
+import {
+    type CommandEnvelope,
+    failureMessage,
+    HogNotice,
+    joinedMessage,
+    messageParts,
+    sentText,
+    submitCommand,
+} from './replica'
 
 export function HogComposerFrame({
     value,
@@ -100,6 +124,8 @@ export function HogComposerFrame({
     )
 }
 
+const MAX_MESSAGE_LENGTH = 32000
+
 function draftStorageKey(project: number, scope: string): string {
     return `hogs.chatDraft.${project}.${scope}`
 }
@@ -110,6 +136,25 @@ function readDraft(project: number, scope: string): string {
     } catch {
         return ''
     }
+}
+
+function uniqueByPath(files: ChatAttachment[]): ChatAttachment[] {
+    return files.filter((file, index) => files.findIndex((other) => other.path === file.path) === index)
+}
+
+function withoutBlocks(text: string, blocks: string[]): string {
+    return blocks
+        .reduce((current, block) => {
+            const joined = `\n\n${block}`
+            return current.includes(joined) ? current.replace(joined, '') : current.replace(block, '')
+        }, text)
+        .trim()
+}
+
+function contextLabels(text: string): string[] {
+    return messageParts(sentText(text))
+        .context.split('\n\n')
+        .filter((label) => label.startsWith('About the '))
 }
 
 function writeDraft(project: number, scope: string, text: string): void {
@@ -155,12 +200,17 @@ export function HogChatComposer({
     const [attachments, setAttachments] = useState<ChatAttachment[]>([])
     const [paths, setPaths] = useState<string[]>()
     const logic = hogsLogic({ project })
-    const { queuedChats } = useValues(logic)
+    const { queuedChats, hogs } = useValues(logic)
     const { refresh, setQueuedChat, flushQueuedChats, steerQueuedChat } = useActions(logic)
     const queued = queuedChats[hog]
+    const [queueEditor, setQueueEditor] = useState(0)
+    const queueKey = `${queued?.envelope.id}:${queueEditor}`
+    const [collapsedQueue, setCollapsedQueue] = useState<string | null>(null)
+    const queueCollapsed = collapsedQueue === queueKey
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState('')
     const lock = useRef(false)
+    const uploads = useRef<File[]>([])
     const picker = useRef<HTMLInputElement>(null)
     const field = useRef<HTMLTextAreaElement>(null)
     const pending = useRef<{ text: string; envelope: CommandEnvelope }>()
@@ -173,7 +223,10 @@ export function HogChatComposer({
         }
     }, [draft])
 
-    async function perform(action: () => Promise<void>): Promise<void> {
+    async function perform(
+        action: () => Promise<void>,
+        failed = 'Could not save this change. Try again.'
+    ): Promise<void> {
         if (lock.current) {
             return
         }
@@ -183,10 +236,11 @@ export function HogChatComposer({
         try {
             await action()
         } catch (failure) {
-            setError(failure instanceof Error ? failure.message : 'Something went wrong. Try again.')
+            setError(failureMessage(failure, failed))
         } finally {
             lock.current = false
             setBusy(false)
+            uploadQueued()
         }
     }
 
@@ -200,8 +254,10 @@ export function HogChatComposer({
                 const fullText = [text.trim(), await context?.text(), ...attachments.map((file) => file.text)]
                     .filter(Boolean)
                     .join('\n\n')
-                if (fullText.length > 32000) {
-                    throw new Error('Shorten your message or remove an attachment to stay within 32,000 characters.')
+                if (fullText.length > MAX_MESSAGE_LENGTH) {
+                    throw new HogNotice(
+                        'Shorten your message or remove an attachment to stay within 32,000 characters.'
+                    )
                 }
                 pending.current = {
                     text: message,
@@ -223,13 +279,18 @@ export function HogChatComposer({
                           ...queued.envelope,
                           command: {
                               ...queued.envelope.command,
-                              text: [String(queued.envelope.command.text), pending.current.envelope.command.text].join(
-                                  '\n\n'
-                              ),
+                              text: joinedMessage([
+                                  messageParts(String(queued.envelope.command.text)),
+                                  messageParts(String(pending.current.envelope.command.text)),
+                              ]),
                           },
                       }
                     : pending.current.envelope
-                setQueuedChat(hog, { status: 'queued', envelope })
+                setQueuedChat(hog, {
+                    status: 'queued',
+                    envelope,
+                    attachments: [...(queued?.attachments ?? []), ...attachments],
+                })
             } else {
                 await submitCommand(project, pending.current.envelope)
             }
@@ -239,21 +300,156 @@ export function HogChatComposer({
             setPaths(undefined)
             refresh()
             onSent?.()
-        })
+        }, 'Could not send your message. Try again.')
         field.current?.focus()
     }
 
     function add(file: ChatAttachment): void {
-        setAttachments((current) => [...current.filter((item) => item.path !== file.path), file])
+        setAttachments((current) => {
+            const uploaded = file.uploaded || current.some((item) => item.path === file.path && item.uploaded)
+            return [...current.filter((item) => item.path !== file.path), { ...file, uploaded }]
+        })
+    }
+
+    async function discardUploads(paths: string[], attached: ChatAttachment[], queuedText: string): Promise<void> {
+        const snapshot = hogs?.[hog]
+        if (!snapshot) {
+            return
+        }
+        const sent = snapshot.state.threads.flatMap((thread) => thread.messages.map((item) => item.text))
+        const unused = unusedUploads(
+            paths,
+            attached.map((file) => file.path),
+            [queuedText, ...sent]
+        )
+        try {
+            for (const path of unused) {
+                await deleteChatUpload(project, hog, path)
+            }
+        } catch (failure) {
+            setError(failureMessage(failure, 'Could not delete a file you removed. Delete it in Files.'))
+        } finally {
+            if (unused.length) {
+                refresh()
+            }
+        }
+    }
+
+    function uploadedPaths(files: ChatAttachment[] | undefined): string[] {
+        return (files ?? []).filter((file) => file.uploaded).map((file) => file.path)
+    }
+
+    function removeAttachment(path: string): void {
+        const removed = attachments.filter((file) => file.path === path)
+        const rest = attachments.filter((file) => file.path !== path)
+        setAttachments(rest)
+        void discardUploads(uploadedPaths(removed), rest, String(queued?.envelope.command.text ?? ''))
+    }
+
+    function updateQueued(chat: QueuedChat, text: string, files: ChatAttachment[]): void {
+        setQueuedChat(hog, {
+            ...chat,
+            status: 'queued',
+            error: undefined,
+            attachments: files,
+            envelope: { ...chat.envelope, command: { ...chat.envelope.command, text } },
+        })
+    }
+
+    function removeQueued(): void {
+        if (!queued) {
+            return
+        }
+        setQueuedChat(hog, null)
+        if (queued.status === 'queued') {
+            void discardUploads(uploadedPaths(queued.attachments), attachments, '')
+        }
+    }
+
+    function removeQueuedAttachment(path: string): void {
+        if (!queued) {
+            return
+        }
+        const removed = (queued.attachments ?? []).filter((file) => file.path === path)
+        const kept = (queued.attachments ?? []).filter((file) => file.path !== path)
+        const text = withoutBlocks(
+            String(queued.envelope.command.text),
+            removed.map((file) => file.text)
+        )
+        if (!text) {
+            removeQueued()
+            return
+        }
+        updateQueued(queued, text, kept)
+        if (queued.status === 'queued') {
+            void discardUploads(uploadedPaths(removed), attachments, text)
+        }
+    }
+
+    function saveQueuedBody(body: string): void {
+        if (!queued) {
+            return
+        }
+        const { context } = messageParts(String(queued.envelope.command.text))
+        updateQueued(queued, joinedMessage([{ body: body.trim(), context }]), queued.attachments ?? [])
+    }
+
+    function saveQueuedOnEnter(event: KeyboardEvent<HTMLDivElement>): void {
+        const target = event.target
+        const inEditor = target instanceof HTMLTextAreaElement && !!target.closest('[data-attr="run-queue-editor"]')
+        const modified = event.shiftKey || event.altKey || event.metaKey || event.ctrlKey
+        const plainEnter = event.key === 'Enter' && !modified && !event.nativeEvent.isComposing
+        if (!inEditor || !plainEnter) {
+            return
+        }
+        event.preventDefault()
+        if (!target.value.trim()) {
+            return
+        }
+        saveQueuedBody(target.value)
+        setQueueEditor((key) => key + 1)
+        field.current?.focus()
+    }
+
+    function uploadQueued(): void {
+        if (lock.current || !uploads.current.length) {
+            return
+        }
+        void perform(async () => {
+            try {
+                for (let file = uploads.current.shift(); file; file = uploads.current.shift()) {
+                    add(await uploadChatFile(project, hog, file))
+                }
+            } catch (failure) {
+                uploads.current = []
+                throw failure
+            }
+        }, 'Could not attach the file. Try again.')
     }
 
     function upload(files: File[]): void {
-        void perform(async () => {
-            for (const file of files) {
-                add(await uploadChatFile(project, hog, file))
-            }
-        })
+        uploads.current.push(...files)
+        uploadQueued()
     }
+
+    const queuedChips = queued
+        ? [
+              ...contextLabels(String(queued.envelope.command.text)).map((label) => (
+                  <Chip key={label} className="max-w-full">
+                      <span className="truncate">{label}</span>
+                  </Chip>
+              )),
+              ...uniqueByPath(queued.attachments ?? []).map((file) => (
+                  <HogAttachmentChip
+                      key={file.path}
+                      file={file}
+                      disabled={queued.status === 'sending'}
+                      onRemove={() => removeQueuedAttachment(file.path)}
+                  />
+              )),
+          ]
+        : []
+    const showQueuedChips = queuedChips.length > 0 && !queueCollapsed
 
     return (
         <div
@@ -290,28 +486,46 @@ export function HogChatComposer({
                 </div>
             )}
             {queued && (
-                <QueuedMessageList
-                    messages={[{ id: queued.envelope.id, content: String(queued.envelope.command.text) }]}
-                    onUpdate={(_, content) =>
-                        setQueuedChat(hog, {
-                            ...queued,
-                            status: 'queued',
-                            error: undefined,
-                            envelope: { ...queued.envelope, command: { ...queued.envelope.command, text: content } },
-                        })
-                    }
-                    onRemove={() => setQueuedChat(hog, null)}
-                    onSteer={() => {
-                        if (waiting) {
-                            steerQueuedChat(hog)
-                        } else {
-                            setQueuedChat(hog, { ...queued, status: 'queued', error: undefined })
-                            flushQueuedChats()
+                <div
+                    onKeyDownCapture={saveQueuedOnEnter}
+                    onClickCapture={(event) => {
+                        if ((event.target as HTMLElement).closest('[data-attr="run-queue-toggle"]')) {
+                            setCollapsedQueue(queueCollapsed ? null : queueKey)
                         }
                     }}
-                    steerPending={queued.status === 'sending'}
-                    hold={queued.status === 'failed' ? 'unconfirmed' : null}
-                />
+                >
+                    <QueuedMessageList
+                        key={queueKey}
+                        messages={[
+                            {
+                                id: queued.envelope.id,
+                                content: messageParts(String(queued.envelope.command.text)).body,
+                            },
+                        ]}
+                        onUpdate={(_, content) => saveQueuedBody(content)}
+                        onRemove={removeQueued}
+                        onSteer={() => {
+                            if (waiting) {
+                                steerQueuedChat(hog)
+                            } else {
+                                setQueuedChat(hog, { ...queued, status: 'queued', error: undefined })
+                                flushQueuedChats()
+                            }
+                        }}
+                        steerPending={queued.status === 'sending'}
+                        hold={queued.status === 'failed' ? 'unconfirmed' : null}
+                    />
+                    {showQueuedChips && (
+                        <div
+                            data-quill
+                            className="-mt-1 mb-2 flex flex-wrap gap-1"
+                            role="group"
+                            aria-label="Queued attachments"
+                        >
+                            {queuedChips}
+                        </div>
+                    )}
+                </div>
             )}
             {(error || queued?.error) && (
                 <Callout tone="destructive" role="alert" className="mb-2">
@@ -327,7 +541,13 @@ export function HogChatComposer({
             </div>
             <HogComposerFrame
                 value={text}
-                onChange={(value) => setText(value.slice(0, 32000))}
+                onChange={(value) => {
+                    const cut = value.length > MAX_MESSAGE_LENGTH
+                    if (cut) {
+                        setError('Text past 32,000 characters was cut. Send the rest in another message.')
+                    }
+                    setText(cut ? value.slice(0, MAX_MESSAGE_LENGTH) : value)
+                }}
                 onSubmit={() => void send()}
                 busy={busy}
                 placeholder={placeholder}
@@ -350,17 +570,13 @@ export function HogChatComposer({
                                     <span className="truncate">{context.label}</span>
                                 </Chip>
                             )}
-                            {attachments.map(({ path }) => (
-                                <Chip key={path} className="max-w-full">
-                                    <IconDocument />
-                                    <span className="truncate">{path}</span>
-                                    <ChipClose
-                                        type="button"
-                                        disabled={busy}
-                                        aria-label={`Remove ${path}`}
-                                        onClick={() => setAttachments(attachments.filter((file) => file.path !== path))}
-                                    />
-                                </Chip>
+                            {attachments.map((attachment) => (
+                                <HogAttachmentChip
+                                    key={attachment.path}
+                                    file={attachment}
+                                    disabled={busy}
+                                    onRemove={() => removeAttachment(attachment.path)}
+                                />
                             ))}
                         </>
                     )
@@ -415,7 +631,7 @@ export function HogChatComposer({
                                                         void perform(async () => {
                                                             add(await attachExisting(project, hog, path))
                                                             field.current?.focus()
-                                                        })
+                                                        }, 'Could not attach the file. Try again.')
                                                     }
                                                 >
                                                     <IconDocument />

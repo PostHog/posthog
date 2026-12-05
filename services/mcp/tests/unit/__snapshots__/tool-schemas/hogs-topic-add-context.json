@@ -21,8 +21,20 @@
             "type": "string"
         },
         "kind": {
-            "description": "What to add: a goal, a fact, or a rule about what you may do.\n\n* `goal` - goal\n* `fact` - fact\n* `rule` - rule",
-            "enum": ["goal", "fact", "rule"],
+            "description": "What to save: a new mission that replaces the current one, a goal, a fact, or a rule about what you may do.\n\n* `mission` - mission\n* `goal` - goal\n* `fact` - fact\n* `rule` - rule",
+            "enum": ["mission", "goal", "fact", "rule"],
+            "type": "string"
+        },
+        "source_label": {
+            "default": "",
+            "description": "Fact only: the name a person sees for the evidence, such as the insight name.",
+            "maxLength": 120,
+            "type": "string"
+        },
+        "source_url": {
+            "default": "",
+            "description": "Fact only: the link to the evidence for the fact, such as the URL of the insight, experiment, recording or pull request you read it from.",
+            "maxLength": 1000,
             "type": "string"
         },
         "target": {
@@ -30,7 +42,7 @@
             "type": "number"
         },
         "text": {
-            "description": "The goal, fact or rule, as one clear sentence.",
+            "description": "The mission, goal, fact or rule, as one clear sentence.",
             "maxLength": 500,
             "type": "string"
         },

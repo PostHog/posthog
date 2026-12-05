@@ -1,19 +1,29 @@
 import api, { getCookie } from 'lib/api'
 
-import { replicaUrl } from './replica'
+import { HogNotice, replicaUrl, submitCommand } from './replica'
 
 export interface ChatAttachment {
     path: string
     text: string
+    binary: boolean
+    uploaded?: boolean
 }
 
 function topicFiles(project: number, hog: string): string {
     return `/${replicaUrl(project)}/topics/${encodeURIComponent(hog)}/files/`
 }
 
+function fileUrl(project: number, hog: string, path: string): string {
+    return topicFiles(project, hog) + path.split('/').map(encodeURIComponent).join('/') + '/'
+}
+
 export async function chatAttachment(path: string, response: Response): Promise<ChatAttachment> {
-    const bytes = await response.arrayBuffer()
+    return attachmentFromBytes(path, await response.arrayBuffer(), response.headers.get('x-hogs-revision'))
+}
+
+function attachmentFromBytes(path: string, bytes: ArrayBuffer, revision: string | null): ChatAttachment {
     let excerpt: string
+    let binary = false
     try {
         excerpt = Array.from(
             new TextDecoder('utf-8', { fatal: true }).decode(bytes.slice(0, 16004), {
@@ -23,12 +33,48 @@ export async function chatAttachment(path: string, response: Response): Promise<
             .slice(0, 4000)
             .join('')
     } catch {
-        excerpt = `Binary file, ${bytes.byteLength} bytes.`
+        binary = true
+        excerpt = `Saved in this Hog's files at ${path}. It is not a text file, so its contents are not included.`
     }
     return {
         path,
-        text: `File · ${path} (${response.headers.has('x-hogs-revision') ? 'revision ' + response.headers.get('x-hogs-revision') : 'artifact'})\n\n${excerpt}`,
+        binary,
+        text: `File · ${path} (${revision !== null ? 'revision ' + revision : 'artifact'})\n\n${excerpt}`,
     }
+}
+
+function sameBytes(left: ArrayBuffer, right: ArrayBuffer): boolean {
+    if (left.byteLength !== right.byteLength) {
+        return false
+    }
+    const a = new Uint8Array(left)
+    const b = new Uint8Array(right)
+    return a.every((byte, index) => byte === b[index])
+}
+
+async function matchingUpload(
+    project: number,
+    hog: string,
+    path: string,
+    bytes: ArrayBuffer
+): Promise<ChatAttachment | null> {
+    const response = await api.getResponse(fileUrl(project, hog, path))
+    const stored = await response.arrayBuffer()
+    return sameBytes(stored, bytes) ? attachmentFromBytes(path, stored, response.headers.get('x-hogs-revision')) : null
+}
+
+export function mentionsFile(text: string, path: string): boolean {
+    return text.includes(`File · ${path} (`)
+}
+
+export function unusedUploads(paths: string[], attachedPaths: string[], texts: string[]): string[] {
+    return [...new Set(paths)].filter(
+        (path) => !attachedPaths.includes(path) && !texts.some((text) => mentionsFile(text, path))
+    )
+}
+
+export function deleteChatUpload(project: number, hog: string, path: string): Promise<void> {
+    return submitCommand(project, { id: crypto.randomUUID(), topic: hog, command: { kind: 'DeleteFile', path } })
 }
 
 export function listChatFiles(project: number, hog: string): Promise<string[]> {
@@ -36,20 +82,22 @@ export function listChatFiles(project: number, hog: string): Promise<string[]> {
 }
 
 export async function attachExisting(project: number, hog: string, path: string): Promise<ChatAttachment> {
-    const response = await api.getResponse(
-        topicFiles(project, hog) + path.split('/').map(encodeURIComponent).join('/') + '/'
-    )
-    return chatAttachment(path, response)
+    return chatAttachment(path, await api.getResponse(fileUrl(project, hog, path)))
 }
 
 export async function uploadChatFile(project: number, hog: string, file: File): Promise<ChatAttachment> {
     if (file.size > 16 * 1024 * 1024) {
-        throw new Error('Choose a file up to 16 MiB.')
+        throw new HogNotice('Choose a file up to 16 MB.')
     }
     const existing = new Set(await listChatFiles(project, hog))
+    const bytes = await file.arrayBuffer()
     let name = file.name
     const dot = name.lastIndexOf('.')
     for (let i = 2; existing.has(`uploads/${name}`); i++) {
+        const match = await matchingUpload(project, hog, `uploads/${name}`, bytes)
+        if (match) {
+            return match
+        }
         name = dot > 0 ? `${file.name.slice(0, dot)} (${i})${file.name.slice(dot)}` : `${file.name} (${i})`
     }
     const path = `uploads/${name}`
@@ -61,10 +109,10 @@ export async function uploadChatFile(project: number, hog: string, file: File): 
             'Idempotency-Key': crypto.randomUUID(),
             'x-hogs-base-revision': '0',
         },
-        body: file,
+        body: bytes,
     })
     if (!response.ok || response.headers.has('x-hogs-conflict-head')) {
-        throw new Error(`Could not attach ${file.name}. Try again.`)
+        throw new HogNotice(`Could not attach ${file.name}. Try again.`)
     }
-    return chatAttachment(path, response)
+    return { ...(await chatAttachment(path, response)), uploaded: true }
 }

@@ -6,7 +6,7 @@ from uuid import UUID, uuid5
 from django.db import transaction
 
 from pydantic import JsonValue
-from rest_framework.exceptions import APIException, NotFound
+from rest_framework.exceptions import APIException, NotFound, ValidationError
 
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
@@ -135,6 +135,8 @@ def provider_candidates(team_id: int, integration_id: int) -> list[SourceCandida
 def add_topic_source(
     *, team: Team, user: User, task_id: UUID, topic_id: UUID, connection: str, kind: str, key: str, label: str
 ) -> SourceCandidate:
+    if connection == "github" and kind == "repository":
+        raise ValidationError("A person must approve each repository. Return its full name in suggested_repository.")
     topic = bound_topic(team, user, task_id, topic_id)
     source = {
         "id": str(uuid5(topic.pk, f"source:{connection}:{kind}:{key}")),

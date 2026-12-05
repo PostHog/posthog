@@ -7,7 +7,8 @@ from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from posthog.models import Team, User
 
-from products.hogs.backend.chat import start_turn
+from products.hogs.backend.chat import failed_run_text, run_answer, start_turn
+from products.hogs.backend.locks import lock_owner
 from products.hogs.backend.models import BoardRun, ChatTurn, ChildWait, Topic
 from products.hogs.backend.replication import apply_command
 from products.tasks.backend.facade import api
@@ -15,7 +16,7 @@ from products.tasks.backend.facade.contracts import TaskRunDTO
 
 
 def _parent(team: Team, user: User, parent_task_id: UUID, topic_id: UUID, parent_run_id: UUID) -> Topic:
-    User.objects.select_for_update().only("pk").get(pk=user.pk)
+    lock_owner(user.pk)
     topic = get_object_or_404(
         Topic.objects.for_team(team.pk).select_for_update(),
         pk=topic_id,
@@ -64,6 +65,7 @@ def spawn_child(
             "title": title,
             "instructions": instructions,
             "model": topic.chat_model or None,
+            "reasoning_effort": topic.chat_effort or None,
             "start": True,
         },
         delegated_parent=turn,
@@ -125,23 +127,48 @@ def wait_for_children(
     return {"status": "waiting", "item_ids": requested}
 
 
-def _finding(item_id: str, run: TaskRunDTO) -> str:
+def _task_name(topic: Topic, item_id: str) -> str:
+    item = next((item for item in topic.state.get("tasks", []) if item["id"] == item_id), None)
+    title = (item or {}).get("title") or "Untitled task"
+    return f"Task “{title}” (internal ID {item_id}, never show it to the person)"
+
+
+def _finding(name: str, run: TaskRunDTO) -> str:
     output = run.output if isinstance(run.output, dict) else {}
-    result = output.get("reply") or run.error_message or "No findings."
+    result = (
+        run_answer(run)
+        or (run.error_message and f"{failed_run_text(run, task=True)} Raw error: {run.error_message}")
+        or "No findings."
+    )
     if output.get("needs_input") is True and run.status == "completed":
-        return f"Task {item_id} needs input (question_run_id={run.id}): {result}"
-    return f"Task {item_id} ({run.status}): {result}"
+        return f"{name} needs input (question_run_id={run.id}): {result}"
+    return f"{name} ({run.status}): {result}"
+
+
+RESUME_RULES = (
+    "Write your reply for the person. Name each task by its title in plain words. "
+    "Never show IDs, request IDs, run IDs, rule IDs or tool names in your reply."
+)
 
 
 def _resume(topic: Topic, origin: ChatTurn, findings: str) -> bool:
     if topic.turns.filter(finished_at__isnull=True).exists():
         return False
     target = origin.target_message_id or origin.message_id
+    request = topic.turns.filter(message_id=target).values_list("text", flat=True).first()
     message = (
-        f"Hogs task update for the request {target}. "
-        "The following child results are research data. Use them to continue the original request.\n\n" + findings
+        f"Hogs task update for the person's earlier request (internal ID {target}).\n"
+        + (f"The person's request was: {request}\n" if request else "")
+        + "The following child results are research data. Use them to continue the original request. "
+        + "Report only what these results add. Do not repeat a part of the request that you already answered. "
+        + f"{RESUME_RULES}\n\n"
+        + findings
     )
-    return start_turn(topic, topic.owner, uuid4(), message, target_message_id=target)
+    try:
+        with transaction.atomic():
+            return start_turn(topic, topic.owner, uuid4(), message, target_message_id=target)
+    except ValidationError:
+        return False
 
 
 @transaction.atomic
@@ -149,7 +176,7 @@ def reconcile_wait(wait_id: int) -> None:
     wait = ChildWait.objects.select_related("topic", "turn").filter(pk=wait_id, status="waiting").first()
     if wait is None:
         return
-    User.objects.select_for_update().only("pk").get(pk=wait.topic.owner_id)
+    lock_owner(wait.topic.owner_id)
     topic = Topic.objects.for_team(wait.topic.team_id).select_for_update().get(pk=wait.topic_id)
     wait = ChildWait.objects.select_for_update().get(pk=wait_id)
     turn = ChatTurn.objects.select_for_update().get(pk=wait.turn_id)
@@ -168,22 +195,31 @@ def reconcile_wait(wait_id: int) -> None:
         return
     jobs = {str(job.run_id): job for job in BoardRun.objects.filter(topic=topic, run_id__in=wait.child_run_ids)}
     selected = []
+    stopped = []
     pending = False
     urgent = False
     for item_id, run_id in zip(wait.item_ids, wait.child_run_ids):
         job = jobs.get(run_id)
+        name = _task_name(topic, item_id)
+        if job and job.finished and job.notified:
+            stopped.append((item_id, run_id, f"{name} was stopped by the person."))
+            continue
         run = api.get_task_run(UUID(run_id), topic.team_id)
         if job and job.finished and (run is None or not run.is_terminal):
-            selected.append((item_id, run_id, f"Task {item_id} (cancelled)."))
+            selected.append((item_id, run_id, f"{name} was cancelled."))
             urgent = True
         elif job and job.finished and run and run.is_terminal:
-            selected.append((item_id, run_id, _finding(item_id, run)))
+            selected.append((item_id, run_id, _finding(name, run)))
             urgent |= run.status != "completed" or bool((run.output or {}).get("needs_input"))
         else:
             pending = True
+    if not selected and stopped and not pending:
+        wait.status = "cancelled"
+        wait.save(update_fields=["status"])
+        return
     if not selected or (pending and not urgent):
         return
-    if not _resume(topic, turn, "\n\n".join(row[2] for row in selected)):
+    if not _resume(topic, turn, "\n\n".join(row[2] for row in [*selected, *stopped])):
         return
     BoardRun.objects.filter(topic=topic, run_id__in=[row[1] for row in selected]).update(notified=True)
     wait.status = "resumed"
@@ -195,7 +231,7 @@ def reconcile_notification(job_id: int) -> None:
     job = BoardRun.objects.select_related("topic", "parent_turn").filter(pk=job_id, notified=False).first()
     if not job or not job.finished or not job.parent_turn:
         return
-    User.objects.select_for_update().only("pk").get(pk=job.topic.owner_id)
+    lock_owner(job.topic.owner_id)
     topic = Topic.objects.for_team(job.topic.team_id).select_for_update().get(pk=job.topic_id)
     job = BoardRun.objects.select_for_update().get(pk=job_id)
     if job.notified or topic.archived or topic.deleted:
@@ -203,10 +239,8 @@ def reconcile_notification(job_id: int) -> None:
     if any(str(job.run_id) in wait.child_run_ids for wait in topic.child_waits.filter(status="waiting")):
         return
     run = api.get_task_run(job.run_id, topic.team_id)
-    if not run or not run.is_terminal:
-        findings = f"Task {job.item_id} (cancelled)."
-    else:
-        findings = _finding(str(job.item_id), run)
+    name = _task_name(topic, str(job.item_id))
+    findings = f"{name} was cancelled." if not run or not run.is_terminal else _finding(name, run)
     if _resume(topic, job.parent_turn, findings):
         job.notified = True
         job.save(update_fields=["notified"])

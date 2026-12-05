@@ -1,5 +1,5 @@
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from django.db import models
 
@@ -170,8 +170,25 @@ class HogsConversationBindingSerializer(serializers.Serializer):
     task_id = serializers.UUIDField()
 
 
+REQUEST_ID_HELP = (
+    "A stable ID for this {}, reused when retrying. Any text up to 200 characters, such as a UUID or a short "
+    "name like 'signups-report-1'."
+)
+
+
+def request_id_field(subject: str) -> serializers.CharField:
+    return serializers.CharField(max_length=200, help_text=REQUEST_ID_HELP.format(subject))
+
+
+def request_key(topic_id: UUID, request_id: str) -> UUID:
+    try:
+        return UUID(request_id)
+    except ValueError:
+        return uuid5(topic_id, f"request:{request_id}")
+
+
 class HogsTaskStartSerializer(serializers.Serializer):
-    request_id = serializers.UUIDField(help_text="A stable ID for this request, reused when retrying.")
+    request_id = request_id_field("request")
     title = serializers.CharField(max_length=255, help_text="A short title for the task.")
     brief = serializers.CharField(max_length=16000, help_text="The independent work and expected result.")
     clone = serializers.ListField(
@@ -193,7 +210,7 @@ class HogsTaskStartResultSerializer(serializers.Serializer):
 
 
 class HogsTaskWaitSerializer(serializers.Serializer):
-    request_id = serializers.UUIDField(help_text="A stable ID for this wait, reused when retrying.")
+    request_id = request_id_field("wait")
     item_ids = serializers.ListField(
         child=serializers.UUIDField(),
         allow_empty=False,
@@ -203,7 +220,7 @@ class HogsTaskWaitSerializer(serializers.Serializer):
 
 
 class HogsTaskAnswerSerializer(serializers.Serializer):
-    request_id = serializers.UUIDField(help_text="A stable ID for this answer, reused when retrying.")
+    request_id = request_id_field("answer")
     item_id = serializers.UUIDField(help_text="The board item asking for input.")
     question_run_id = serializers.UUIDField(help_text="The run ID that asked the question.")
     answer = serializers.CharField(max_length=16000, help_text="The person's answer to the child task.")
@@ -212,6 +229,61 @@ class HogsTaskAnswerSerializer(serializers.Serializer):
 class HogsTaskWaitResultSerializer(serializers.Serializer):
     status = serializers.CharField(help_text="The wait status.")
     item_ids = serializers.ListField(child=serializers.UUIDField(), help_text="The selected board item IDs.")
+
+
+class HogsFileReadSerializer(serializers.Serializer):
+    path = serializers.CharField(
+        max_length=1024, help_text="The file path in the Hog, as listed in the topic's context.files."
+    )
+    offset = serializers.IntegerField(
+        required=False, default=0, min_value=0, help_text="Character offset to start reading from."
+    )
+
+
+class HogsFileTextSerializer(serializers.Serializer):
+    path = serializers.CharField(help_text="The file path in the Hog.")
+    revision = serializers.IntegerField(help_text="The file revision this text comes from.")
+    text = serializers.CharField(help_text="Up to 16,000 characters of the file, starting at the offset.")
+    next_offset = serializers.IntegerField(
+        allow_null=True, help_text="Pass this as offset to read the next part. Null when the file ends here."
+    )
+
+
+class HogsFileWriteSerializer(serializers.Serializer):
+    request_id = request_id_field("write")
+    path = serializers.CharField(
+        max_length=1024,
+        help_text=(
+            "Where to save the file in the Hog, as folder and file names separated by '/', such as "
+            "'notes/summary.md'. A path that already exists gets a new revision with this text."
+        ),
+    )
+    text = serializers.CharField(
+        max_length=1_000_000,
+        allow_blank=True,
+        trim_whitespace=False,
+        help_text="The full text of the file, up to 1,000,000 characters.",
+    )
+
+
+class HogsFileWrittenSerializer(serializers.Serializer):
+    path = serializers.CharField(help_text="The saved file path.")
+    revision = serializers.IntegerField(help_text="The revision this write created.")
+
+
+def file_text(team_id: int, owner_id: int, topic_id: UUID, path: str, offset: int) -> dict[str, Any]:
+    file = api.read_file(team_id, owner_id, topic_id, path, None)
+    try:
+        text = file.contents.decode()
+    except UnicodeDecodeError:
+        raise serializers.ValidationError("This file is not text. Open it from the Hog's files.")
+    end = offset + 16000
+    return {
+        "path": path,
+        "revision": file.revision,
+        "text": text[offset:end],
+        "next_offset": end if end < len(text) else None,
+    }
 
 
 class HogsTopicSerializer(serializers.Serializer):
@@ -296,16 +368,7 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             if not path.startswith("Routine results/"):
                 raise serializers.ValidationError("Choose a routine result from this topic.")
             offset = serializers.IntegerField(min_value=0).run_validation(request.query_params.get("offset", 0))
-            try:
-                text = api.read_file(self.team_id, request.user.pk, topic.id, path, None).contents.decode()
-            except UnicodeDecodeError:
-                raise serializers.ValidationError("Open this binary result from the topic’s files.")
-            end = offset + 16000
-            detail["context"]["routine_result"] = {
-                "path": path,
-                "text": text[offset:end],
-                "next_offset": end if end < len(text) else None,
-            }
+            detail["context"]["routine_result"] = file_text(self.team_id, request.user.pk, topic.id, path, offset)
         return Response(detail)
 
     def create(self, request: Request, **kwargs: Any) -> Response:
@@ -340,7 +403,7 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             parent_task_id=starter.parent_task_id,
             parent_run_id=starter.parent_run_id,
             topic_id=pk,
-            request_id=payload.validated_data["request_id"],
+            request_id=request_key(pk, payload.validated_data["request_id"]),
             title=payload.validated_data["title"],
             instructions=payload.validated_data["brief"],
             clone=tuple(payload.validated_data["clone"]),
@@ -361,7 +424,7 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             parent_task_id=starter.parent_task_id,
             parent_run_id=starter.parent_run_id,
             topic_id=pk,
-            request_id=payload.validated_data["request_id"],
+            request_id=request_key(pk, payload.validated_data["request_id"]),
             item_ids=payload.validated_data["item_ids"],
         )
         return Response(HogsTaskWaitResultSerializer(result).data)
@@ -382,7 +445,7 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             parent_task_id=starter.parent_task_id,
             parent_run_id=starter.parent_run_id,
             topic_id=pk,
-            request_id=payload.validated_data["request_id"],
+            request_id=request_key(pk, payload.validated_data["request_id"]),
             item_id=payload.validated_data["item_id"],
             question_run_id=payload.validated_data["question_run_id"],
             answer=payload.validated_data["answer"],
@@ -497,3 +560,39 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             source_label=data["source_label"],
         )
         return Response(HogsContextSerializer(result).data)
+
+    @extend_schema(
+        operation_id="hogs_topics_read_file", parameters=[HogsFileReadSerializer], responses=HogsFileTextSerializer
+    )
+    @action(methods=["get"], detail=True, url_path="files", required_scopes=["hogs:read"])
+    def read_file(self, request: Request, pk: UUID, **kwargs: Any) -> Response:
+        query = HogsFileReadSerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        api.read_topic(self.team_id, request.user.pk, pk, self._conversation(request))
+        text = file_text(
+            self.team_id, request.user.pk, pk, query.validated_data["path"], query.validated_data["offset"]
+        )
+        return Response(HogsFileTextSerializer(text).data)
+
+    @extend_schema(
+        operation_id="hogs_topics_write_file", request=HogsFileWriteSerializer, responses=HogsFileWrittenSerializer
+    )
+    @action(methods=["post"], detail=True, url_path="files/write", required_scopes=["hogs_scout:write"])
+    def write_file(self, request: Request, pk: UUID, **kwargs: Any) -> Response:
+        task_id = self._conversation(request)
+        if task_id is None:
+            raise PermissionDenied("Save this from its Hogs topic.")
+        payload = HogsFileWriteSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        file = api.write_topic_file(
+            team=self.team,
+            user=request.user,
+            task_id=task_id,
+            topic_id=pk,
+            request_id=payload.validated_data["request_id"],
+            path=payload.validated_data["path"],
+            text=payload.validated_data["text"],
+        )
+        return Response(
+            HogsFileWrittenSerializer({"path": payload.validated_data["path"], "revision": file.revision}).data
+        )

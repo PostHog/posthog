@@ -4,13 +4,17 @@ import './hogWork.scss'
 
 import { useEffect } from 'react'
 
+import { IconPlus } from '@posthog/icons'
 import { Button } from '@posthog/quill'
+
+import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
 import { HogFactConflict } from './HogFactConflict'
 import { HogFactItem } from './HogFactItem'
 import { type FactChoice, type FactReview, factReviews } from './hogFactReviews'
 import { HogFloat } from './HogFloat'
-import { HogContext, HogSectionProps, currentFacts } from './hogSections'
+import { HogNotFound } from './HogNotFound'
+import { HogContext, HogSectionProps, currentFacts, hogUrl } from './hogSections'
 import { selectedReviewThread } from './hogWorkState'
 import { useHogCommand } from './useHogCommand'
 
@@ -28,12 +32,24 @@ export function HogFacts({
     const reviewed = new Set(reviews.flatMap((review) => review.facts))
     const quiet = facts.filter((f) => !reviewed.has(f.id))
     const removed = Object.values(context.removed_facts ?? {})
+    const missingItem = !!item && !reviewed.has(item) && !facts.some((f) => f.id === item)
 
     useEffect(() => {
         if (item) {
             document.getElementById(`hogs-fact-${item}`)?.scrollIntoView({ block: 'nearest' })
         }
     }, [item])
+
+    if (missingItem) {
+        return (
+            <HogNotFound
+                title="Fact not found"
+                description="It may have been removed, or the link is out of date."
+                action="Back to facts"
+                onAction={() => onItem(null)}
+            />
+        )
+    }
 
     const conflict = (review: FactReview): JSX.Element => {
         const thread = selectedReviewThread(context, review.thread)
@@ -104,6 +120,17 @@ export function HogFacts({
                     <p>
                         The agent saves facts it learns from chat and the inbox. You can also tell it what to remember.
                     </p>
+                    <Button
+                        variant="outline"
+                        data-attr="hogs-fact-empty-add"
+                        nativeButton={false}
+                        render={
+                            <LinkPrimitive to={hogUrl(hog) + '?draft=' + encodeURIComponent('Remember this fact: ')} />
+                        }
+                    >
+                        <IconPlus />
+                        Add a fact
+                    </Button>
                 </div>
             )}
             {removed.length > 0 && (

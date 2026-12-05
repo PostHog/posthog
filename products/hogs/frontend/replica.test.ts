@@ -31,8 +31,13 @@ function snapshot(column: string, extra = {}): HogSnapshot {
     }
 }
 
-it('shows the attachment label and pending reply while a linked chat task runs', () => {
-    expect(conversation(snapshot('InProgress'))).toEqual([
+it('shows the attachment label and a pending reply only while the linked chat task has a live run', () => {
+    const hog = snapshot('InProgress')
+    expect(conversation(hog)).toEqual([
+        expect.objectContaining({ text: 'Read this\n\nFile · report.txt', waiting: false }),
+    ])
+    hog.live = { threads: [], tasks: ['answer'] }
+    expect(conversation(hog)).toEqual([
         expect.objectContaining({ text: 'Read this\n\nFile · report.txt', waiting: true }),
     ])
 })
@@ -48,7 +53,7 @@ it('places a delegated task on the request, its fact receipt on the reply, and a
     const hog = snapshot('Done')
     const ask = hog.state.threads[0]
     ask.messages[0] = { ...ask.messages[0], at: '2025-01-01T10:00:00Z' }
-    ask.updated_at = '2025-01-01T10:10:00Z'
+    ask.updated_at = '2025-01-01T10:30:00Z'
     ask.outcomes = [{ Task: 'work' }, { Reply: { to: 'User', text: 'Ready' } }]
     hog.state.tasks = [{ id: 'work', title: 'Review the report', column: 'Done' }]
     hog.state.activity = [
@@ -66,4 +71,11 @@ it('places a delegated task on the request, its fact receipt on the reply, and a
         { text: 'Review the report', section: 'tasks', item: 'work', task: hog.state.tasks[0] },
     ])
     expect(references.get(messages[1].id)).toEqual([{ text: 'Saved a finding', section: 'facts', item: 'finding' }])
+    ask.outcomes.push({ Reply: { to: 'User', text: 'Update', at: '2025-01-01T10:40:00Z', run: 'resume' } })
+    expect(conversation(hog).map(({ text, run }) => [text, run])).toEqual([
+        ['Read this\n\nFile · report.txt', undefined],
+        ['Ready', undefined],
+        ['Sweep ran · nothing new', undefined],
+        ['Update', 'resume'],
+    ])
 })

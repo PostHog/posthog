@@ -17,11 +17,13 @@ import { signalsScoutConfigUpdate } from 'products/signals/frontend/generated/ap
 
 import { HogComposerFrame } from './HogChatComposer'
 import { HogFloat } from './HogFloat'
-import { HogLoading } from './HogLoading'
+import { HogListSkeleton } from './HogListSkeleton'
+import { HogNotFound } from './HogNotFound'
 import { HogRoutinePage } from './HogRoutinePage'
 import { hogUrl } from './hogSections'
 import { hogsLogic } from './hogsLogic'
 import { Scout, WorkProps, useWorkState, variantName } from './hogWorkState'
+import { failureMessage } from './replica'
 import { useHogCommand } from './useHogCommand'
 import { useHogHeaderActions } from './useHogHeaderActions'
 
@@ -66,7 +68,7 @@ function ScoutPage(props: WorkProps & { scout: Scout }): JSX.Element {
                             await signalsScoutConfigUpdate(String(props.project), scout.id, { enabled })
                             refresh()
                         } catch (e) {
-                            setError(e instanceof Error ? e.message : 'Could not update the scout.')
+                            setError(failureMessage(e, 'Could not update the scout. Try again.'))
                         } finally {
                             setBusy(false)
                         }
@@ -164,7 +166,7 @@ export function HogRoutines(props: WorkProps): JSX.Element {
     const state = useWorkState(props.project, props.hog)
     const header = useHogHeaderActions()
     if (!state) {
-        return <HogLoading label="Loading routines…" />
+        return <HogListSkeleton label="Loading routines" rows={4} />
     }
     const routines = (state.topic.routines ?? []).filter((r) => r.backend === 'posthog')
     const routine = routines.find((r) => r.id === props.item)
@@ -177,6 +179,16 @@ export function HogRoutines(props: WorkProps): JSX.Element {
     }
     if (props.item === 'new') {
         return <NewRoutine {...props} />
+    }
+    if (props.item) {
+        return (
+            <HogNotFound
+                title="Routine not found"
+                description="It may have been deleted, or the link is out of date."
+                action="Back to routines"
+                onAction={() => props.onItem(null)}
+            />
+        )
     }
     if (!routines.length && !state.scouts?.length) {
         return (

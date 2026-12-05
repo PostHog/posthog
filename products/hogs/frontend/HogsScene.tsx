@@ -1,8 +1,9 @@
 import './hogsWorkspace.scss'
 import './hogWork.scss'
 
-import { useActions, useValues } from 'kea'
+import { useActions, useMountedLogic, useValues } from 'kea'
 import { router } from 'kea-router'
+import { useEffect } from 'react'
 
 import {
     IconArchive,
@@ -12,6 +13,7 @@ import {
     IconFolder,
     IconMessage,
     IconPlus,
+    IconStopFilled,
     IconWarning,
 } from '@posthog/icons'
 import { Button } from '@posthog/quill'
@@ -22,19 +24,26 @@ import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { stripMarkdown } from 'lib/utils/markdown'
 import { SceneExport } from 'scenes/sceneTypes'
+import { personalCodexIntegrationLogic } from 'scenes/settings/user/personalCodexIntegrationLogic'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
+import { todayShellLogic } from '~/layout/today/todayShellLogic'
+import { TodaySidebarBreadcrumb } from '~/layout/today/TodaySidebarBreadcrumb'
 
+import { HogConnectionNotice } from './HogConnectionNotice'
+import { HogDeskSkeleton } from './HogDeskSkeleton'
 import { HogFloat } from './HogFloat'
 import { FirstHog, HogForm } from './HogForm'
 import { HogList } from './HogList'
-import { HogLoading } from './HogLoading'
+import { HogListSkeleton } from './HogListSkeleton'
+import { HogLoadError } from './HogLoadError'
 import { HogPortrait } from './HogPortrait'
 import { HogSection, hogContext, hogUrl, sectionItems, sections } from './hogSections'
 import { hogsLogic } from './hogsLogic'
 import { HogWorkspace } from './HogWorkspace'
+import { heldOutcome } from './hogWorkState'
 
 export const scene: SceneExport = {
     component: HogsScene,
@@ -44,6 +53,7 @@ export const scene: SceneExport = {
 function HogsHome({ project, area }: { project: number; area?: string }): JSX.Element {
     const { hogs, error } = useValues(hogsLogic({ project }))
     const { refresh } = useActions(hogsLogic({ project }))
+    const { sidebarBreadcrumbShown } = useValues(todayShellLogic)
     const waiting = Object.values(hogs ?? {})
         .map((snapshot) => {
             const context = hogContext(snapshot)
@@ -56,6 +66,7 @@ function HogsHome({ project, area }: { project: number; area?: string }): JSX.El
     return (
         <div className="HogsLanding">
             <header className="HogsHomeBar">
+                {sidebarBreadcrumbShown && <TodaySidebarBreadcrumb />}
                 <h1>
                     {area === 'new' ? (
                         <IconPlus />
@@ -74,8 +85,15 @@ function HogsHome({ project, area }: { project: number; area?: string }): JSX.El
                             ? 'Archived Hogs'
                             : 'Needs you'}
                 </h1>
+                <span className="flex-1" />
+                <HogConnectionNotice project={project} />
                 {!creating && (
-                    <Button size="sm" variant="outline" render={<LinkPrimitive to={urls.hogs() + '?area=new'} />}>
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        nativeButton={false}
+                        render={<LinkPrimitive to={urls.hogs() + '?area=new'} />}
+                    >
                         <IconPlus />
                         New Hog
                     </Button>
@@ -99,11 +117,9 @@ function HogsHome({ project, area }: { project: number; area?: string }): JSX.El
                 ) : (
                     <div className="HogsAttention">
                         {!hogs && error ? (
-                            <div role="alert">
-                                Could not load Hogs. <Button onClick={refresh}>Retry</Button>
-                            </div>
+                            <HogLoadError project={project} />
                         ) : !hogs ? (
-                            <HogLoading label="Loading Hogs…" />
+                            <HogListSkeleton label="Loading Hogs" />
                         ) : waiting.length ? (
                             waiting.map(({ context, items }) => (
                                 <section className="HogsAttention__group" key={context.topic.id}>
@@ -120,22 +136,24 @@ function HogsHome({ project, area }: { project: number; area?: string }): JSX.El
                                                 ? thread.state.NeedsYou.reason
                                                 : undefined
                                         const target = hogUrl(context.topic.id, 'needs', entry.id)
+                                        const outcome =
+                                            task && task.assignment !== 'Human' && !task.review_before_start
+                                                ? heldOutcome(context, task)
+                                                : 'waiting'
                                         return (
                                             <Link
                                                 to={target}
                                                 className="HogsNeedsRow"
-                                                data-tone={
-                                                    task && !task.input_question && task.result && !task.action
-                                                        ? 'danger'
-                                                        : undefined
-                                                }
+                                                data-tone={outcome === 'failed' ? 'danger' : undefined}
                                                 key={entry.id}
                                             >
                                                 <span className="HogsNeedsRow__icon">
                                                     {task?.input_question ? (
                                                         <IconMessage />
-                                                    ) : task && task.result && !task.action ? (
+                                                    ) : outcome === 'failed' ? (
                                                         <IconWarning />
+                                                    ) : outcome === 'stopped' ? (
+                                                        <IconStopFilled />
                                                     ) : (
                                                         <IconFlag />
                                                     )}
@@ -182,9 +200,17 @@ function HogsScene({ id }: { id?: string }): JSX.Element {
     const area = params.get('area') ?? undefined
     const item = params.get('item') ?? undefined
     const { currentTeamId } = useValues(teamLogic)
-    const page: HogSection = section && Object.hasOwn(sections, section) ? (section as keyof typeof sections) : 'chat'
+    const known = !section || Object.hasOwn(sections, section)
+    const page: HogSection = known && section ? (section as keyof typeof sections) : 'chat'
     const { featureFlags } = useValues(featureFlagLogic)
-    if (!featureFlags[FEATURE_FLAGS.HOGS]) {
+    useMountedLogic(personalCodexIntegrationLogic)
+    useEffect(() => {
+        if (id && !known) {
+            router.actions.replace(hogUrl(id))
+        }
+    }, [id, known])
+    const available = Boolean(featureFlags[FEATURE_FLAGS.HOGS] && featureFlags[FEATURE_FLAGS.TODAY_RAIL_NAV])
+    if (!available) {
         return <NotFound object="page" />
     }
     return (
@@ -201,8 +227,10 @@ function HogsScene({ id }: { id?: string }): JSX.Element {
                 ) : (
                     <HogsHome key={currentTeamId} project={currentTeamId} area={area} />
                 )
+            ) : id ? (
+                <HogDeskSkeleton section={page} item={item} />
             ) : (
-                <HogLoading label="Loading project…" />
+                <HogListSkeleton label="Loading project" />
             )}
         </SceneContent>
     )

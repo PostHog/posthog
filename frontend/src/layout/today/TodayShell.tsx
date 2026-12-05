@@ -136,6 +136,7 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
     const sidebarRef = useRef<HTMLDivElement | null>(null)
     const drawerRef = useRef<HTMLElement | null>(null)
     const returnFocusRef = useRef<HTMLElement | null>(null)
+    const drawerOpenedRef = useRef(false)
 
     const resizerLogicProps: ResizerLogicProps = {
         // pinned: storage key for the persisted width. Renaming it resets everyone's sidebar width.
@@ -159,13 +160,17 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
             return
         }
         if (sidebarVisible) {
-            returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+            const active = document.activeElement
+            drawerOpenedRef.current = true
+            returnFocusRef.current = active instanceof HTMLElement && active !== document.body ? active : null
             drawerRef.current?.focus()
-        } else if (returnFocusRef.current) {
-            if (returnFocusRef.current.isConnected) {
-                returnFocusRef.current.focus()
-            }
+        } else if (drawerOpenedRef.current) {
+            const opener = returnFocusRef.current?.isConnected
+                ? returnFocusRef.current
+                : document.querySelector<HTMLElement>('[data-attr="today-scene-show-sidebar"]')
+            drawerOpenedRef.current = false
             returnFocusRef.current = null
+            opener?.focus()
         }
     }, [mobileLayout, sidebarVisible])
 

@@ -1,12 +1,28 @@
 import { buildUserScopedPersistenceConfig } from 'lib/logic/persistence'
 import { getCurrentTeamIdOrNone, getCurrentUserIdOrNone } from 'lib/utils/getAppContext'
 
+import type { ChatAttachment } from './chatFiles'
 import type { CommandEnvelope } from './replica'
 
 export interface QueuedChat {
     envelope: CommandEnvelope
     status: 'queued' | 'sending' | 'failed'
     error?: string
+    attachments?: ChatAttachment[]
+}
+
+function restoredAttachments(saved: unknown): ChatAttachment[] | undefined {
+    if (!Array.isArray(saved)) {
+        return undefined
+    }
+    const attachments = saved.filter(
+        (item): item is ChatAttachment =>
+            typeof item?.path === 'string' &&
+            typeof item.text === 'string' &&
+            typeof item.binary === 'boolean' &&
+            ['boolean', 'undefined'].includes(typeof item.uploaded)
+    )
+    return attachments.length === saved.length ? attachments : undefined
 }
 
 export function chatQueueKey(project: number): string | null {
@@ -40,10 +56,12 @@ export function restoreChatQueue(key: string | null): Record<string, QueuedChat>
             ) {
                 continue
             }
+            const attachments = restoredAttachments(chat.attachments)
             queue[hog] = {
                 envelope,
                 status: chat.status === 'sending' ? 'queued' : chat.status,
                 ...(typeof chat.error === 'string' && { error: chat.error }),
+                ...(attachments && { attachments }),
             }
         }
         return queue

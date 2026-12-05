@@ -12,6 +12,9 @@ import type {
     HogsContextAddApi,
     HogsContextApi,
     HogsConversationBindingApi,
+    HogsFileTextApi,
+    HogsFileWriteApi,
+    HogsFileWrittenApi,
     HogsRoutineApi,
     HogsRoutineBindApi,
     HogsScoutApi,
@@ -27,6 +30,7 @@ import type {
     HogsTopicApi,
     HogsTopicDetailsApi,
     HogsTopicsListParams,
+    HogsTopicsReadFileParams,
     HogsTopicsRetrieveParams,
     PaginatedHogsTopicListApi,
 } from './api.schemas'
@@ -153,6 +157,52 @@ export const hogsTopicsConversationCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(hogsConversationBindingApi),
+    })
+}
+
+export const getHogsTopicsReadFileUrl = (projectId: string, id: string, params: HogsTopicsReadFileParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/hogs/topics/${id}/files/?${stringifiedParams}`
+        : `/api/projects/${projectId}/hogs/topics/${id}/files/`
+}
+
+export const hogsTopicsReadFile = async (
+    projectId: string,
+    id: string,
+    params: HogsTopicsReadFileParams,
+    options?: RequestInit
+): Promise<HogsFileTextApi> => {
+    return apiMutator<HogsFileTextApi>(getHogsTopicsReadFileUrl(projectId, id, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getHogsTopicsWriteFileUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/hogs/topics/${id}/files/write/`
+}
+
+export const hogsTopicsWriteFile = async (
+    projectId: string,
+    id: string,
+    hogsFileWriteApi: HogsFileWriteApi,
+    options?: RequestInit
+): Promise<HogsFileWrittenApi> => {
+    return apiMutator<HogsFileWrittenApi>(getHogsTopicsWriteFileUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(hogsFileWriteApi),
     })
 }
 

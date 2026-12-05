@@ -11,11 +11,11 @@ import {
     CardTitle,
 } from '@posthog/quill'
 
-import { dayjs } from 'lib/dayjs'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
 import type { FactChoice, FactReview } from './hogFactReviews'
 import { Fact, hogUrl } from './hogSections'
+import { HogTime } from './HogTime'
 
 const withdrawals = new Set(['KeepDependent', 'RetireDependent'])
 const footerLabels: Record<string, string> = {
@@ -97,9 +97,7 @@ export function HogFactConflict({
             <CardContent>
                 {facts.map((fact) => {
                     const choice = answerable ? rowChoice(review.choices, fact.id) : undefined
-                    const meta = [roleLabel(review.choices, fact.id), dayjs(fact.provenance.at).fromNow()]
-                        .filter(Boolean)
-                        .join(' · ')
+                    const role = roleLabel(review.choices, fact.id)
                     return (
                         <div
                             key={fact.id}
@@ -109,7 +107,10 @@ export function HogFactConflict({
                         >
                             <span className="HogsFactConflict__fact">
                                 <span className="HogsKnowledgeRow__text">{fact.text}</span>
-                                <span className="HogsKnowledgeRow__meta">{meta}</span>
+                                <span className="HogsKnowledgeRow__meta">
+                                    {role && `${role} · `}
+                                    <HogTime time={fact.provenance.at} />
+                                </span>
                             </span>
                             {choice && (
                                 <Button

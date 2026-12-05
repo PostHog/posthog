@@ -121,6 +121,17 @@ export function foldWork(work: TurnWork, update: Record<string, unknown> | undef
     return { items, steps }
 }
 
+export function stoppedWork(work: TurnWork): TurnWork {
+    const last = work.items.findLast((item) => item.kind === 'step')?.id
+    const steps = new Map(work.steps)
+    for (const [id, step] of steps) {
+        if (step.status !== 'completed' && (step.status !== 'failed' || id === last)) {
+            steps.set(id, { ...step, status: 'cancelled' })
+        }
+    }
+    return { ...work, steps }
+}
+
 export function readRunWork(logs: string): TurnWork {
     let work = emptyWork()
     for (const line of logs.split('\n')) {
@@ -136,9 +147,22 @@ export function readRunWork(logs: string): TurnWork {
     return work
 }
 
-export function readRunLog(logs: string): { messages: string[]; steps: RunStep[] } {
-    const messages: string[] = []
+export interface RunMessage {
+    fromUser: boolean
+    text: string
+}
+
+export function readRunLog(logs: string): { messages: RunMessage[]; steps: RunStep[] } {
+    const messages: RunMessage[] = []
     const steps = new Map<string, RunStep>()
+    const add = (fromUser: boolean, text: string): void => {
+        const last = messages.at(-1)
+        if (last && !fromUser && !last.fromUser) {
+            last.text += text
+        } else {
+            messages.push({ fromUser, text })
+        }
+    }
     for (const line of logs.split('\n')) {
         if (!line) {
             continue
@@ -147,12 +171,12 @@ export function readRunLog(logs: string): { messages: string[]; steps: RunStep[]
             const { notification } = JSON.parse(line)
             const update = notification?.params?.update
             if (update?.sessionUpdate === 'agent_message_chunk' && typeof update.content?.text === 'string') {
-                messages.push(update.content.text)
+                add(false, update.content.text)
             } else if (
                 notification?.method === '_posthog/user_message' &&
                 typeof notification.params?.content === 'string'
             ) {
-                messages.push('\n' + notification.params.content + '\n')
+                add(true, notification.params.content)
             } else if (update?.toolCallId && ['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
                 applyToolUpdate(steps, update)
             }

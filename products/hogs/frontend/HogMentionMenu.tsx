@@ -1,5 +1,5 @@
 import { useValues } from 'kea'
-import { type RefObject, useEffect, useState } from 'react'
+import { type RefObject, useEffect, useRef, useState } from 'react'
 
 import { Button, MenuLabel } from '@posthog/quill'
 
@@ -33,6 +33,7 @@ export function HogMentionMenu({
                   .slice(0, 6)
     const [active, setActive] = useState(0)
     const [dismissedFor, setDismissedFor] = useState<string | null>(null)
+    const inserted = useRef<string | null>(null)
     const visible = matches.length > 0 && dismissedFor !== text
     const activeIndex = Math.min(active, Math.max(matches.length - 1, 0))
 
@@ -42,9 +43,28 @@ export function HogMentionMenu({
         if (!mention) {
             return
         }
-        onSelect(`${text.slice(0, mention.index + mention[1].length)}@${name} `)
+        const next = `${text.slice(0, mention.index + mention[1].length)}@${name} `
+        inserted.current = next
+        onSelect(next)
         textAreaRef.current?.focus()
     }
+
+    useEffect(() => {
+        const textarea = textAreaRef.current
+        if (!textarea || inserted.current === null) {
+            return
+        }
+        const handleKeyDown = (event: KeyboardEvent): void => {
+            const atInsertedEnd =
+                textarea.value === inserted.current && textarea.selectionStart === textarea.value.length
+            inserted.current = null
+            if (event.key === ' ' && atInsertedEnd) {
+                event.preventDefault()
+            }
+        }
+        textarea.addEventListener('keydown', handleKeyDown, { once: true })
+        return () => textarea.removeEventListener('keydown', handleKeyDown)
+    }, [text, textAreaRef])
 
     useEffect(() => {
         if (!visible) {
@@ -81,7 +101,7 @@ export function HogMentionMenu({
             className={`quill-menu__content absolute bottom-1.5 left-0 w-[min(320px,100%)] ${COMPOSER_MENU_CLASS}`}
         >
             <div className="quill-menu__scroller" role="listbox" aria-label="Mention a Hog">
-                <MenuLabel>Hogs</MenuLabel>
+                <MenuLabel className="normal-case tracking-normal">Hogs</MenuLabel>
                 {matches.map((hog, index) => (
                     <Button
                         type="button"

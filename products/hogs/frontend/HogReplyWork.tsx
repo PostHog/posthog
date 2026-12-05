@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
+import { Button } from '@posthog/quill'
+
 import { chatRunBinding } from './chatRunBinding'
 import { chatToolResults } from './chatToolResults'
 import { HogTurnWork } from './HogTurnWork'
@@ -42,21 +44,37 @@ function useNearViewport(): [React.RefObject<HTMLDivElement>, boolean] {
     return [ref, near]
 }
 
-export function HogReplyWork({ project, hog, thread }: { project: number; hog: string; thread: string }): JSX.Element {
-    const [cached] = useState(() => peekTurn(thread))
+export function HogReplyWork({
+    project,
+    hog,
+    thread,
+    run,
+}: {
+    project: number
+    hog: string
+    thread: string
+    run?: string
+}): JSX.Element {
+    const key = run ?? thread
+    const [cached] = useState(() => peekTurn(key))
     const [loaded, setLoaded] = useState<LoadedTurn | null | undefined>(
         cached
             ? {
                   work: cached.work,
                   startedAt: cached.startedAt,
                   finishedAt: cached.finishedAt ?? (cached.settle ? new Date().toISOString() : undefined),
-                  links: {},
+                  links: cached.links ?? {},
+                  stopped: cached.stopped,
+                  failed: cached.failed,
               }
             : undefined
     )
     const [ref, near] = useNearViewport()
+    const [failed, setFailed] = useState(false)
+    const [attempt, setAttempt] = useState(0)
+    const settledInCache = Boolean(cached && !cached.settle && cached.links && cached.finishedAt)
     useEffect(() => {
-        if (!near && !cached) {
+        if (settledInCache || (!near && !cached)) {
             return
         }
         const controller = new AbortController()
@@ -65,31 +83,42 @@ export function HogReplyWork({ project, hog, thread }: { project: number; hog: s
                 if (controller.signal.aborted) {
                     return
                 }
-                if (!binding) {
+                const own = run ? binding?.attempts.filter((attempt) => attempt.id === run) : binding?.attempts
+                if (!own?.length) {
                     setLoaded((previous) => previous ?? null)
                     return
                 }
-                const attempts = binding.attempts.filter((attempt) => attempt.logs)
+                const attempts = own.filter((attempt) => attempt.logs)
+                const last = own.at(-1)
                 const turn = {
                     work: mergeWork(attempts.map((attempt) => readRunWork(attempt.logs!))),
-                    startedAt: binding.attempts[0]?.started_at ?? undefined,
-                    finishedAt: binding.attempts.at(-1)?.finished_at ?? undefined,
+                    startedAt: own[0].started_at ?? undefined,
+                    finishedAt: last?.finished_at ?? undefined,
+                    stopped: last?.status === 'cancelled',
+                    failed: last?.status === 'failed',
+                    links: Object.fromEntries(
+                        attempts.flatMap((attempt) => chatToolResults(attempt.logs!)).map((link) => [link.id, link.url])
+                    ),
                 }
-                rememberTurn(thread, turn)
+                rememberTurn(key, turn)
+                setFailed(false)
                 setLoaded((previous) => ({
                     ...turn,
                     ...(cached?.settle && previous
                         ? { startedAt: previous.startedAt, finishedAt: previous.finishedAt }
                         : {}),
-                    links: Object.fromEntries(
-                        attempts.flatMap((attempt) => chatToolResults(attempt.logs!)).map((link) => [link.id, link.url])
-                    ),
                 }))
             },
-            () => setLoaded((previous) => previous ?? null)
+            () => {
+                if (!controller.signal.aborted) {
+                    setFailed(true)
+                    setLoaded((previous) => previous ?? null)
+                }
+            }
         )
         return () => controller.abort()
-    }, [near, cached, project, hog, thread])
+    }, [settledInCache, near, cached, project, hog, thread, run, key, attempt])
+    const showRetry = failed && !loaded
     return (
         <div ref={ref} className="HogsReplyWork">
             {loaded === undefined ? (
@@ -101,10 +130,26 @@ export function HogReplyWork({ project, hog, thread }: { project: number; hog: s
                     startedAt={loaded.startedAt}
                     finishedAt={loaded.finishedAt}
                     links={loaded.links}
+                    stopped={loaded.stopped}
+                    failed={loaded.failed}
                     settle={cached?.settle}
                     startOpen={Boolean(cached?.settle && cached.open)}
-                    onSettled={() => markTurnSettled(thread)}
+                    onSettled={() => markTurnSettled(key)}
                 />
+            ) : showRetry ? (
+                <p className="HogsWork__retry" role="alert">
+                    Could not load the steps for this reply.
+                    <Button
+                        size="xs"
+                        variant="link-muted"
+                        onClick={() => {
+                            setFailed(false)
+                            setAttempt((count) => count + 1)
+                        }}
+                    >
+                        Retry
+                    </Button>
+                </p>
             ) : null}
         </div>
     )

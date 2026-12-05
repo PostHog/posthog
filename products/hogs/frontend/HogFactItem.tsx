@@ -3,16 +3,21 @@ import './hogKnowledge.scss'
 import { IconChevronRight, IconTrash } from '@posthog/icons'
 import { Button } from '@posthog/quill'
 
-import { dayjs } from 'lib/dayjs'
 import { Link } from 'lib/lemon-ui/Link'
 
 import { Fact, HogContext, hogUrl } from './hogSections'
+import { HogTime } from './HogTime'
 
 const channels: Record<string, string> = { 'topic chat': 'chat', topic: 'the Hog' }
 
-function factSource(fact: Fact): string {
+function factSource(fact: Fact, popover: boolean): JSX.Element {
     const where = fact.provenance.source?.label || (channels[fact.provenance.via] ?? fact.provenance.via)
-    return [where && `From ${where}`, dayjs(fact.provenance.at).fromNow()].filter(Boolean).join(' · ')
+    return (
+        <>
+            {where && `From ${where} · `}
+            <HogTime time={fact.provenance.at} popover={popover} />
+        </>
+    )
 }
 
 export function HogFactItem({
@@ -47,7 +52,7 @@ export function HogFactItem({
     const body = (
         <span className="HogsKnowledgeRow__body">
             <span className="HogsKnowledgeRow__text">{fact.text}</span>
-            <span className="HogsKnowledgeRow__meta">{factSource(fact)}</span>
+            <span className="HogsKnowledgeRow__meta">{factSource(fact, !expandable)}</span>
         </span>
     )
     return (
@@ -71,7 +76,7 @@ export function HogFactItem({
                     size="icon-sm"
                     variant="link-muted"
                     aria-label="Remove fact"
-                    title="Remove fact"
+                    tooltip="Remove fact"
                     data-attr="hogs-fact-remove"
                     disabled={busy}
                     onClick={onRemove}

@@ -3,8 +3,8 @@ import { useMemo } from 'react'
 import type { LemonMarkdownComponents } from 'lib/lemon-ui/LemonMarkdown'
 import { Link } from 'lib/lemon-ui/Link'
 
+import type { HogFileEntry } from './hogFilesLogic'
 import { hogUrl } from './hogSections'
-import type { HogFileEntry } from './useHogFiles'
 
 export function chatFileLink(href: string, hog: string, files?: HogFileEntry[]): string | null {
     if (!href || href.startsWith('#')) {

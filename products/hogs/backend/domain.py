@@ -88,24 +88,24 @@ def _edit_topic(state: dict, envelope: dict, now: str) -> None:
     command = envelope["command"]
     kind = command["kind"]
     if topic["id"] != envelope["topic"]:
-        raise ValidationError(f"command belongs to topic {envelope['topic']}")
+        raise ValidationError("This change belongs to another Hog.")
     if (
         state["deleted"]
         or state["archived"]
         and kind not in {"ArchiveTopic", "UnarchiveTopic", "DeleteTopic", "RenameTopic", "SetTopicIcon"}
     ):
-        raise ValidationError("Topic is archived or deleted")
+        raise ValidationError("This Hog is archived or deleted. Unarchive it to make changes.")
     match kind:
         case "SetTopicIcon":
             icon = command["icon"]
             if icon["hedgehog"] not in _PORTRAITS or icon["color"] not in _COLORS:
-                raise ValidationError("Choose a supported topic icon and color")
+                raise ValidationError("Choose a supported icon and color.")
             topic["icon"] = icon
             message = "Changed topic icon."
         case "RenameTopic":
             name = command["name"].strip()
             if not name:
-                raise ValidationError("A nonempty name is required")
+                raise ValidationError("Enter a name.")
             topic["name"] = name
             message = f"Renamed topic to {name}."
         case "ArchiveTopic" | "UnarchiveTopic":
@@ -117,7 +117,7 @@ def _edit_topic(state: dict, envelope: dict, now: str) -> None:
             state["deleted"] = True
             return
         case "CreateTopic" | "CreateTopicWithoutSort":
-            raise ValidationError(f"topic {topic['id']} already exists")
+            raise ValidationError("This Hog already exists.")
         case "Reconnect":
             return
         case _:
@@ -154,7 +154,7 @@ def transition(
         if state is None:
             command = request["command"]
             if command["kind"] not in {"CreateTopic", "CreateTopicWithoutSort"}:
-                raise ValidationError("expected a CreateTopic command")
+                raise ValidationError("This Hog no longer exists. Reload and try again.")
             created = _new_topic(request["topic"], command["name"], at)
             context.apply(created, {"kind": "SetMission", "mission": command["mission"]}, at)
             return created

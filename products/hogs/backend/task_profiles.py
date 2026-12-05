@@ -1,4 +1,3 @@
-from dataclasses import replace
 from pathlib import Path
 
 from posthog.temporal.oauth import resolve_scopes
@@ -22,6 +21,20 @@ def agent_instructions() -> str:
     # Use the product skill as the source of instructions for every Hogs task.
     skill = Path(__file__).resolve().parents[1] / "skills/working-with-hogs/SKILL.md"
     return skill.read_text().split("---", 2)[2].strip()
+
+
+RULE_DECISIONS = {"Allow": "Allow", "Ask": "Ask the person first", "Deny": "Deny"}
+
+
+def rule_instructions(state: dict) -> str:
+    lines = []
+    for rule in (state.get("topic") or {}).get("rules", []):
+        effect, kind = next(iter(rule["effect"].items()))
+        if effect in RULE_DECISIONS:
+            lines.append(f"- {RULE_DECISIONS[effect]}, action kind `{kind}`: {rule['text']}")
+    if not lines:
+        return "This topic has no rules."
+    return "Rules of this topic, oldest first:\n" + "\n".join(lines)
 
 
 HOGS_READ_SCOPES = [
@@ -82,16 +95,7 @@ HOGS = TaskProfile(
     finish_in_flight=True,
 )
 
-HOGS_REPOSITORY = replace(
-    HOGS,
-    key="hogs_repository",
-    github_resolution=GithubResolution.WITH_REPOSITORY,
-    github_access=GithubAccess.READ,
-    user_authorable_prs=False,
-    default_pr_authorship=PrAuthorship.BOT,
-)
-
-PROFILES = (HOGS, HOGS_REPOSITORY)
+PROFILES = (HOGS,)
 
 
 def register() -> None:

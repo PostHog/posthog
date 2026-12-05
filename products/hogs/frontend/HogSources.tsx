@@ -3,10 +3,23 @@ import './hogKnowledge.scss'
 import './hogWork.scss'
 
 import { useValues } from 'kea'
+import { router } from 'kea-router'
 import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 
-import { IconSearch, IconTrash } from '@posthog/icons'
-import { Button, InputGroup, InputGroupAddon, InputGroupInput, ToggleGroup, ToggleGroupItem } from '@posthog/quill'
+import { IconChevronDown, IconPlus, IconSearch, IconTrash } from '@posthog/icons'
+import {
+    Button,
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+    InputGroup,
+    InputGroupAddon,
+    InputGroupInput,
+    ToggleGroup,
+    ToggleGroupItem,
+} from '@posthog/quill'
 
 import { useDebouncedValue } from 'lib/hooks/useDebouncedValue'
 import { Link } from 'lib/lemon-ui/Link'
@@ -19,6 +32,7 @@ import { HogSourceIcon } from './HogSourceIcon'
 import { HogSourceResults } from './HogSourceResults'
 import { Watch, sourceKindLabel, sourceServiceLabel } from './hogSourceTypes'
 import { useHogCommand } from './useHogCommand'
+import { useHogHeaderActions } from './useHogHeaderActions'
 import { fixedScopes, hogsScope, useSourceScopes } from './useSourceScopes'
 
 const entities: Record<string, string> = {
@@ -104,7 +118,7 @@ function SourceRow({
                     size="icon-sm"
                     variant="link-muted"
                     aria-label={`Unlink ${watch.label}`}
-                    title="Unlink source"
+                    tooltip="Unlink source"
                     data-attr="hogs-source-unlink"
                     disabled={busy}
                     onClick={onUnlink}
@@ -131,6 +145,7 @@ export function HogSources({
     const context = snapshot && hogContext(snapshot)
     const watches = (context?.topic.context_sources ?? []) as Watch[]
     const { run, busy, error } = useHogCommand(project, hog)
+    const header = useHogHeaderActions()
     const connected = useSourceScopes(project)
     const [search, setSearch] = useState('')
     const [scope, setScope] = useState('all')
@@ -166,6 +181,36 @@ export function HogSources({
 
     return (
         <div className="HogsSection HogsKnowledge" data-section="sources">
+            {header &&
+                createPortal(
+                    <DropdownMenu>
+                        <DropdownMenuTrigger
+                            render={<Button size="sm" variant="outline" data-attr="hogs-source-connections" />}
+                        >
+                            Connections
+                            <IconChevronDown />
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                            <DropdownMenuItem
+                                data-attr="hogs-source-connect-app"
+                                onClick={() => router.actions.push(urls.settings('mcp-servers', 'mcp-servers-manage'))}
+                            >
+                                Connect an app
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                                data-attr="hogs-source-manage-github"
+                                onClick={() =>
+                                    router.actions.push(
+                                        urls.settings('user-personal-integrations', 'personal-integrations-github')
+                                    )
+                                }
+                            >
+                                Manage GitHub
+                            </DropdownMenuItem>
+                        </DropdownMenuContent>
+                    </DropdownMenu>,
+                    header
+                )}
             <p className="HogsSectionIntro">What the agent reads when it works on this Hog.</p>
             <div className="HogsSourceSearch">
                 <InputGroup>
@@ -173,6 +218,7 @@ export function HogSources({
                         <IconSearch />
                     </InputGroupAddon>
                     <InputGroupInput
+                        id="hogs-source-search"
                         type="search"
                         aria-label="Search or add sources"
                         placeholder={
@@ -221,7 +267,15 @@ export function HogSources({
                 <div className="HogsWorkZero">
                     <HogFloat size={112} />
                     <h3>No sources yet</h3>
-                    <p>Search above, or pick a service, to add what the agent should read.</p>
+                    <p>Add the dashboards, flags, repositories and services the agent should read.</p>
+                    <Button
+                        variant="outline"
+                        data-attr="hogs-source-add"
+                        onClick={() => document.getElementById('hogs-source-search')?.focus()}
+                    >
+                        <IconPlus />
+                        Add a source
+                    </Button>
                 </div>
             ) : (
                 matching.length > 0 &&
@@ -273,14 +327,6 @@ export function HogSources({
                     onScope={setScope}
                 />
             )}
-            <p className="HogsSourceSearch__links">
-                <Link subtle to={urls.settings('mcp-servers', 'mcp-servers-manage')}>
-                    Connect an app
-                </Link>
-                <Link subtle to={urls.settings('user-personal-integrations', 'personal-integrations-github')}>
-                    Manage GitHub
-                </Link>
-            </p>
         </div>
     )
 }

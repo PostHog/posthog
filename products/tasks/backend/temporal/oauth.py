@@ -257,7 +257,7 @@ def create_oauth_access_token(
     # Only a server-created Hogs profile may carry the topic-scoped scout grants.
     # A client-supplied origin or explicit scope list cannot opt another task into Hogs.
     hogs_grants = {"hogs_scout:read", "hogs_scout:write", "hogs_task:write"}.intersection(resolved_scopes)
-    if hogs_grants and (task.stored_profile is None or task.stored_profile.key not in {"hogs", "hogs_repository"}):
+    if hogs_grants and (task.stored_profile is None or task.stored_profile.key != "hogs"):
         withheld.update(hogs_grants)
     if "internal_run:write" in resolved_scopes:
         # Flat scopes regain shared internal grants when resolved again during minting.

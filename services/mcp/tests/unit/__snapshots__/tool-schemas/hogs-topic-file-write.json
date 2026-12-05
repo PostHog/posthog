@@ -1,0 +1,25 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "id": {
+            "type": "string"
+        },
+        "path": {
+            "description": "Where to save the file in the Hog, as folder and file names separated by '/', such as 'notes/summary.md'. A path that already exists gets a new revision with this text.",
+            "maxLength": 1024,
+            "type": "string"
+        },
+        "request_id": {
+            "description": "A stable ID for this write, reused when retrying. Any text up to 200 characters, such as a UUID or a short name like 'signups-report-1'.",
+            "maxLength": 200,
+            "type": "string"
+        },
+        "text": {
+            "description": "The full text of the file, up to 1,000,000 characters.",
+            "maxLength": 1000000,
+            "type": "string"
+        }
+    },
+    "required": ["id", "request_id", "path", "text"],
+    "type": "object"
+}

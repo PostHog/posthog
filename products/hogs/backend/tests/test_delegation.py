@@ -163,7 +163,7 @@ class TestDelegation(APIBaseTest):
         runs = {
             self.turn.run_id: SimpleNamespace(is_terminal=True, status="completed"),
             first.run_id: SimpleNamespace(
-                is_terminal=True, status="failed", output={}, error_message="Failed", id=first.run_id
+                is_terminal=True, status="failed", output={}, error_message="Failed", id=first.run_id, state={}
             ),
             second.run_id: SimpleNamespace(is_terminal=False),
         }
@@ -182,6 +182,54 @@ class TestDelegation(APIBaseTest):
         assert wait.status == "resumed"
         assert first.notified and not second.notified
         assert ChatTurn.objects.get(run_id=new_run).target_message_id == self.turn.message_id
+
+    def test_child_stopped_by_the_person_does_not_resume_the_parent(self) -> None:
+        item = uuid4()
+        apply_command(
+            self.team.pk,
+            self.user,
+            uuid4(),
+            self.topic_id,
+            {"kind": "AddConfiguredTask", "id": str(item), "title": "Review", "start": False},
+        )
+        apply_command(
+            self.team.pk,
+            self.user,
+            uuid4(),
+            self.topic_id,
+            {"kind": "MoveTask", "task": str(item), "column": "InProgress"},
+        )
+        job = BoardRun.objects.create(
+            topic=self.topic, item_id=item, task_id=uuid4(), run_id=uuid4(), parent_turn=self.turn
+        )
+        wait_for_children(
+            self.team, self.user, self.topic.conversation_id, self.turn.run_id, self.topic_id, uuid4(), [item]
+        )
+        wait = ChildWait.objects.get(topic=self.topic)
+        self.turn.finished_at = timezone.now()
+        self.turn.save(update_fields=["finished_at"])
+        with (
+            patch("products.tasks.backend.facade.cancellation.cancel_task_run", return_value=("accepted", None)),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            apply_command(self.team.pk, self.user, uuid4(), self.topic_id, {"kind": "CancelRun", "task": str(item)})
+        runs = {
+            self.turn.run_id: SimpleNamespace(is_terminal=True, status="completed"),
+            job.run_id: SimpleNamespace(is_terminal=False),
+        }
+        with (
+            patch(
+                "products.hogs.backend.delegation.api.get_task_run", side_effect=lambda run_id, team_id: runs[run_id]
+            ),
+            patch("products.hogs.backend.delegation.api.run_task") as resume,
+            patch("products.hogs.backend.chat.check_access"),
+        ):
+            reconcile_wait(wait.pk)
+            reconcile_notification(job.pk)
+        wait.refresh_from_db()
+        assert wait.status == "cancelled"
+        assert not resume.called
+        assert ChatTurn.objects.filter(topic=self.topic).count() == 1
 
     def test_automatic_notification_waits_for_active_user_turn(self) -> None:
         job = BoardRun.objects.create(
