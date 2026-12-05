@@ -629,6 +629,12 @@ class QueryTags(BaseModel):
     # Hash of the tables, day-rounded events time range and event names a HogQL query reads
     # (posthog/hogql/cost/read_signature.py), so query_log can show which queries repeat a read.
     read_signature: Optional[str] = None
+    # Set by HogQL query sharing (posthog/hogql/multi_query_execution.py), so query_log shows which queries were
+    # fused and why the others ran alone. A shared query carries the rule and how many queries it served. A query
+    # that ran alone on a project with sharing on carries the reason.
+    sharing_rule: Optional[str] = None
+    sharing_queries: Optional[int] = None
+    sharing_reason: Optional[str] = None
     # Set by the HogQL cost planner before execution and compared against read_rows / read_bytes in
     # query_log to calibrate it. None until the estimator runs.
     estimated_rows: Optional[int] = None

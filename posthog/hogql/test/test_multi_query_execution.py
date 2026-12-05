@@ -12,13 +12,19 @@ from posthog.schema import HogQLQueryResponse
 from posthog.hogql.constants import LimitContext
 from posthog.hogql.multi_query import ExecutionGroup, SharingQuery
 from posthog.hogql.multi_query_execution import (
+    NO_SHARING_RULE_REASON,
+    PREPARE_FAILED_REASON,
     SHARED_EXECUTION_FAILED_REASON,
+    SHARING_DISABLED_REASON,
     FallbackOutcome,
     MultiQueryExecutor,
+    SeparateOutcome,
     SharedOutcome,
 )
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query import HogQLQueryExecutor
+
+from posthog.clickhouse.query_tagging import QueryTags, get_query_tags
 
 POSTHOG_AI_ROW_CAP = 500
 COLUMNS = ["a", "b", "c", "d"]
@@ -83,6 +89,63 @@ class TestMultiQueryExecutorExecuteGroup(SimpleTestCase):
                     for query_id in ("first", "second")
                 },
             )
+
+    @parameterized.expand(
+        [
+            ("shareable", True, None, None),
+            ("sharing_disabled", False, None, SHARING_DISABLED_REASON),
+            ("no_rule", True, "SELECT 1", NO_SHARING_RULE_REASON),
+            ("prepare_fails", True, RuntimeError("cold cache"), PREPARE_FAILED_REASON),
+        ]
+    )
+    def test_prepare_says_why_a_query_runs_alone(
+        self, _name: str, sharing_enabled: bool, prepared: str | Exception | None, reason: str | None
+    ) -> None:
+        executor = self.executor()
+        executor.query_type = "HogQLQuery"
+        executor.connection_id = None
+        executor.send_raw_query = False
+        executor.query = "SELECT count() AS n FROM events"
+        executor.prepare_for_sharing.side_effect = (
+            prepared
+            if isinstance(prepared, Exception)
+            else lambda *, query_id, scope_key: SharingQuery(
+                query_id=query_id,
+                query=parse_select(prepared or "SELECT count() AS n FROM events"),
+                context_key=scope_key,
+                sharing_enabled=sharing_enabled,
+            )
+        )
+
+        with patch("posthog.hogql.multi_query_execution.capture_exception") as captured:
+            outcome = MultiQueryExecutor().prepare(executor, query_id="first", scope_key="request")
+
+        if reason is None:
+            self.assertIsInstance(outcome, SharingQuery)
+        else:
+            self.assertEqual(outcome, SeparateOutcome(query_id="first", reason=reason))
+        self.assertEqual(captured.call_count, 1 if isinstance(prepared, Exception) else 0)
+
+    def test_queries_carry_their_sharing_outcome_as_query_tags(self) -> None:
+        seen: list[QueryTags] = []
+
+        def run() -> HogQLQueryResponse:
+            seen.append(get_query_tags().model_copy())
+            return HogQLQueryResponse(results=[(7, 7, 7, 7)], columns=COLUMNS, types=TYPES)
+
+        shared, alone = Mock(), Mock()
+        shared.execute.side_effect = run
+        alone.execute.side_effect = run
+
+        self.execute_group(MultiQueryExecutor(), shared)
+        MultiQueryExecutor.execute_separately(alone, NO_SHARING_RULE_REASON)
+
+        self.assertEqual(
+            [(tags.sharing_rule, tags.sharing_queries, tags.sharing_reason) for tags in seen],
+            [("count_fusion", 2, None), (None, None, NO_SHARING_RULE_REASON)],
+        )
+        self.assertEqual(get_query_tags().sharing_rule, None)
+        self.assertEqual(get_query_tags().sharing_reason, None)
 
     @parameterized.expand([("before_run", True), ("during_run", False)])
     def test_cancellation_raises_instead_of_falling_back(self, _name: str, cancel_before: bool) -> None:
