@@ -1,6 +1,6 @@
 # PostHog SDKs for transactional email
 
-Read the section for the backend's language. Each SDK sends both of the skill's **Send forms** with one `send` call, and every SDK but Node.js sends a batch with one batch call. Each section below gives the fields' names in that SDK and the minimum version that takes every field named here. Every SDK also takes an idempotency key, retries network errors, rate limits and a `503` with that key, and doesn't retry a `not_found` from a status read.
+Read the section for the backend's language. Each SDK sends both of the skill's **Send forms** with one `send` call, and every SDK sends a batch with one batch call. Each section below gives the fields' names in that SDK and the minimum version that takes every field named here. Every SDK also takes an idempotency key, retries network errors, rate limits and a `503` with that key, and doesn't retry a `not_found` from a status read.
 
 The **Scheduled send** and **Batch** lines give the version that each needs, which is later than the send's. Every SDK refuses a scheduled send with `scheduling_requires_cloud` when the app host isn't PostHog Cloud, and reports `schedule_not_confirmed` with the message ID when PostHog didn't confirm the time. A batch result holds one result per recipient, in order, each with its position, `to`, idempotency key, status (`queued`, `failed` or `unconfirmed`), message ID and error. When PostHog refuses the batch as a whole, the SDK's batch error still holds every recipient's result.
 
@@ -13,7 +13,7 @@ The **Scheduled send** and **Batch** lines give the version that each needs, whi
 - **Result:** `{ data, error }`. It doesn't throw on an API error. `data.id` is the message ID, and `error.code` is the error code.
 - **Status:** `posthog.emails.get(messageId)` returns `{ data, error }`.
 - **Scheduled send:** `scheduledAt` on either form, a `Date` or an ISO 8601 string with an offset, in `6.6.0` or later. `data.scheduledAt` is the confirmed time, or `null` when the email goes out now.
-- **Batch:** no `posthog-node` release has a batch method yet. Send a batch with `POST /api/messaging/send/email_batch/` over HTTP, as the skill's batch section says.
+- **Batch:** `posthog.emails.batch({ templateId, templateData }, [{ to, distinctId, templateData, idempotencyKey }])`, in `6.7.0` or later (or `POST /api/messaging/send/email_batch/` on older versions). It returns `{ data, error }`: `data.results` holds each recipient, and an `error` for the whole batch carries `error.results`.
 
 ## Python
 
