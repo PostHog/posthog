@@ -4,6 +4,10 @@ from rest_framework import exceptions
 
 from posthog.schema import HogQLQueryModifiers
 
+from posthog.hogql.modifiers import can_use_sessions_v1
+
+from posthog.schema_enums import SessionTableVersion
+
 from products.web_analytics.backend.hogql_queries.custom_bot_definitions import (
     MAX_CUSTOM_BOT_DEFINITIONS,
     assert_patterns_compile as assert_custom_bot_patterns_compile,
@@ -79,3 +83,18 @@ def validate_modifiers(value: dict | None) -> dict | None:
             raise exceptions.ValidationError({"customBotDefinitions": str(error)})
 
     return value
+
+
+def validate_session_table_version(value: dict | None, stored: object, team_id: int | None) -> None:
+    if value is None or value.get("sessionTableVersion") != SessionTableVersion.V1:
+        return
+    # A team that stored v1 before it was retired can save its other modifiers, which resend the stored v1.
+    # Queries resolve that v1 to AUTO anyway.
+    stored_version = stored.get("sessionTableVersion") if isinstance(stored, dict) else None
+    if stored_version == SessionTableVersion.V1 or can_use_sessions_v1(team_id):
+        return
+    raise exceptions.ValidationError(
+        {
+            "sessionTableVersion": "Version 1 of the sessions table is no longer available. Choose Auto, Version 2 or Version 3."
+        }
+    )
