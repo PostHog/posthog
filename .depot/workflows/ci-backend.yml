@@ -5535,7 +5535,7 @@ jobs:
             - name: Capture test selection verdict to DevEx PostHog
               if: ${{ !cancelled() && steps.verdict-event.outputs.properties != '' }}
               continue-on-error: true
-              uses: PostHog/posthog-github-action@9a6a19d360820ab4d95ecc4a5a7564062c895f84 # v1.3.0
+              uses: PostHog/posthog-github-action@e2b4660315e1cdf938f7917358f25e47f566535e # v2.0.0
               with:
                   posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
                   event: 'posthog-ci-test-selection-verdict'
@@ -5553,7 +5553,7 @@ jobs:
             - name: Capture runtime test selection verdict to DevEx PostHog
               if: ${{ !cancelled() && steps.runtime-verdict-event.outputs.properties != '' }}
               continue-on-error: true
-              uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
+              uses: PostHog/posthog-github-action@e2b4660315e1cdf938f7917358f25e47f566535e # v2.0.0
               with:
                   posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
                   event: 'posthog-ci-runtime-test-selection-verdict'
@@ -5579,7 +5579,7 @@ jobs:
               # so this guard stays on the step for the Depot copy of this job to run.
               if: github.run_attempt == '1'
               continue-on-error: true
-              uses: PostHog/posthog-github-action@9a6a19d360820ab4d95ecc4a5a7564062c895f84 # v1.3.0
+              uses: PostHog/posthog-github-action@e2b4660315e1cdf938f7917358f25e47f566535e # v2.0.0
               with:
                   posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
                   event: 'posthog-ci-test-selection'
