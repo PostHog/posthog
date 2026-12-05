@@ -591,6 +591,40 @@ class TestConversationEvents(BaseTest):
         else:
             assert "project" not in groups
 
+    @parameterized.expand(
+        [
+            ("current_org_is_the_newer_membership", "newer", "newer"),
+            ("no_current_org", None, "older"),
+            ("current_org_is_not_a_membership", "elsewhere", "older"),
+        ]
+    )
+    @patch("products.conversations.backend.events.capture_internal")
+    @patch("products.conversations.backend.events.get_persons_by_distinct_ids")
+    def test_capture_ticket_created_multi_org_requester_gets_current_org(
+        self, _name, current_org, expected_org, mock_get_persons, mock_capture
+    ):
+        from posthog.models.person.person import Person
+
+        orgs = {
+            "older": Organization.objects.create(name="Older Org"),
+            "newer": Organization.objects.create(name="Newer Org"),
+            "elsewhere": Organization.objects.create(name="Org They Left"),
+        }
+        person_user = User.objects.create(email="customer@example.com", distinct_id="customer-123")
+        OrganizationMembership.objects.create(user=person_user, organization=orgs["older"])
+        OrganizationMembership.objects.create(user=person_user, organization=orgs["newer"])
+        person_user.current_organization = orgs[current_org] if current_org else None
+        person_user.save(update_fields=["current_organization"])
+
+        mock_get_persons.return_value = [Person(team_id=self.team.id, is_identified=True)]
+
+        capture_ticket_created(self.ticket)
+
+        groups = mock_capture.call_args.kwargs["properties"]["$groups"]
+        assert groups["organization"] == str(orgs[expected_org].id)
+        self.ticket.refresh_from_db()
+        assert self.ticket.organization_id == str(orgs[expected_org].id)
+
     @patch("products.conversations.backend.events.capture_internal")
     @patch("products.conversations.backend.events.get_persons_by_distinct_ids")
     def test_capture_message_received_groups_from_person_org(self, mock_get_persons, mock_capture):
